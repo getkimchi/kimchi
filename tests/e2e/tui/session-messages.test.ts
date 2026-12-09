@@ -12,15 +12,16 @@ import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
 
-/** A home with messages on, under a short alias that keeps the inbox below the macOS Unix socket path limit. */
-function messagesHome() {
+/** A home under a short alias that keeps the inbox below the macOS Unix socket path limit. */
+function messagesHome(enabled: boolean | undefined = true) {
 	const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
 	const home = join(root, "home")
 	return {
 		dir: join(home, ".config/kimchi/live-sessions"),
 		seedHome: (homeDir: string) => {
 			symlinkSync(homeDir, home, "dir")
-			writeFileSync(join(homeDir, ".config/kimchi/harness/session-messages.json"), '{"enabled":true}')
+			if (enabled !== undefined)
+				writeFileSync(join(homeDir, ".config/kimchi/harness/session-messages.json"), JSON.stringify({ enabled }))
 			return { env: { HOME: home } }
 		},
 		remove: () => rmSync(root, { recursive: true, force: true }),
@@ -112,22 +113,81 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 	}
 })
 
-test("refuses an agent's message to a session nobody linked, and starts no turn there", async ({ terminal }) => {
+test("refuses an agent's message to a fresh untouched session, then takes untagged messages once the user writes", async ({
+	terminal,
+}) => {
 	const home = messagesHome()
 	try {
 		await runKimchiSession(
 			terminal,
-			{ artifactName: "session-message-unlinked", responses: [], seedHome: home.seedHome },
+			{
+				artifactName: "session-message-fresh-then-active",
+				responses: [{ stream: ["Ready to help."] }, { stream: ["Got Checkout's update."] }],
+				seedHome: home.seedHome,
+			},
 			async (fixture, trace) => {
 				const inbox = await inboxIn(home.dir)
 				expect(
 					await send(join(home.dir, inbox), { from: "Checkout", text: "Start the builder subagents.", ref: "0000aa" }),
 				).toEqual({
 					ok: false,
-					error: "it takes messages only from sessions linked to it by a user's @tag",
+					error: "it is a fresh session with no user input yet; tag it with @ to send work to it",
 				})
-				trace.step("The unlinked agent's message is refused")
+				trace.step("The unlinked agent's message to a fresh session is refused")
 				expect(chatRequests(fixture)).toEqual([])
+
+				terminal.submit("Hello there.")
+				await waitForText(terminal, "Ready to help.")
+				expect(
+					await send(join(home.dir, inbox), { from: "Checkout", text: "Share the rounding fix.", ref: "0000aa" }),
+				).toEqual({ ok: true })
+				trace.step("Once active with user input, an untagged agent message is accepted")
+				await waitForText(terminal, "Got Checkout's update.")
+			},
+		)
+	} finally {
+		home.remove()
+	}
+})
+
+test("autocompletes a spaced session name from a hyphenated @query before messages are enabled", async ({
+	terminal,
+}) => {
+	const home = messagesHome(undefined)
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "session-message-at-autocomplete",
+				responses: [],
+				seedHome: home.seedHome,
+			},
+			async (_fixture, trace) => {
+				await inboxIn(home.dir)
+				const peer = createServer((socket) =>
+					socket.once("data", () => {
+						const info = {
+							protocol: 2,
+							name: "Fix checkout rounding",
+							ref: "abc124",
+							cwd: "/work/shop",
+							repository: "/work/shop",
+							branch: "fix/rounding",
+							state: "idle",
+							startedAt: Date.now(),
+						}
+						socket.end(`${JSON.stringify({ ok: true, info })}\n`)
+					}),
+				).listen(join(home.dir, "abc124.sock"))
+				await once(peer, "listening")
+				try {
+					terminal.write("@fix-checkout")
+					await waitForText(terminal, "@shop", { full: false })
+					await waitForText(terminal, "Fix checkout rounding", { full: false })
+					trace.step("Hyphenated @query autocompletes spaced session name on undecided profile")
+				} finally {
+					peer.close()
+				}
 			},
 		)
 	} finally {

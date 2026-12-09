@@ -8,8 +8,9 @@ take no part, so a program driving Kimchi never sees a turn it did not start.
 ## Turn it on
 
 Messages between sessions are off until you allow them. Kimchi asks once: the first time
-you tag a session with `@`, or the agent is about to start a subagent while another live
-session works in the same repository (worktrees of one repository count):
+you tag a session with `@`, the agent tries to message or watch another session, or the
+agent is about to start a subagent while another active session works in the same
+repository (worktrees of one repository count):
 
 ```text
 Ask your other session instead?
@@ -44,9 +45,12 @@ Ask @web-app to run its tests and reply to me.
 The agent uses three tools:
 
 - `list_agents` shows this session's subagents first (ID, type, status, task, start time),
-  then each other session as `name [ref]`, idle or busy, with its branch, folder, start time and
-  whether it works in the same repository. Linked sessions, which the agent can message, are
-  listed apart from the others.
+  then each other session as `name [ref]`, idle or busy, with its branch, folder, start time,
+  whether it works in the same repository, and its `@tag`. Sessions the agent can message
+  directly (active sessions with user input, plus sessions linked by a user) are listed apart
+  from fresh sessions with no user input yet. Before messages are enabled, `list_agents`
+  still lists live sessions read-only; after a no, it lists subagents and points to
+  `/session-messages enable`.
   A session's name is its session name (set with `/name` or picked after the first turn)
   or, before that, the folder name. The ref is the last six characters of the session id.
 - `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
@@ -57,7 +61,8 @@ The agent uses three tools:
 ### Tag sessions with @
 
 Type `@` in the prompt. Live sessions come first, each with its branch, state and folder,
-then files; typing narrows the list by name or branch.
+then files; typing narrows the list by name, folder or branch (separators like `-`, `_`, `/`
+and spaces match interchangeably, so `@checkout-rounding` matches `Checkout rounding`).
 
 ```text
 @api                    feat/v2-endpoint · busy · ~/code/shop-api
@@ -73,10 +78,11 @@ src/
   shape`. It sends each session its part and tells them about each other, so they can work
   it out as a team.
 
-A tag links the tagged session, and the first message links back; sessions tagged in one
-prompt can message each other. A yes to the subagent question links the sessions it names.
-A session nobody linked takes no message from an agent; older builds reach it only through
-a leading tag.
+Agents can message any active session (one that already has user input) by name without an
+`@tag`. Fresh sessions with no user input yet take no message from an agent until a user
+links them with `@` (or sends a leading tag directly to them); sessions tagged in one prompt
+can message each other as a team. A yes to the subagent question links the active sessions
+it names.
 Names with spaces, quotes or backslashes use JSON quoting, as in `@"Checkout \"VAT\" fix"`.
 Two sessions with one name get their ref, as in `@"shop [e50820]"`. You can still type in either session.
 
@@ -135,10 +141,11 @@ you write. A session on an older Kimchi build is never asked. A forwarded answer
 
 ## Permission modes
 
-The one question is whether sessions may message each other. Once that is yes, a session
-takes every message from a linked session without asking, in any permission mode. What its
-agent then does follows that session's own mode: in default or auto mode it still asks
-before the tools it always asks about. Subagents follow their parent session's mode.
+The one question is whether sessions may message each other. Once that is yes, an active
+session (or a fresh session linked by a user's `@tag`) takes messages without asking again,
+in any permission mode. What its agent then does follows that session's own mode: in default
+or auto mode it still asks before the tools it always asks about. Subagents follow their
+parent session's mode.
 
 ## Studio and other ACP clients
 

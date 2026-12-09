@@ -15,17 +15,19 @@
  * run can be adjusted from here; tags elsewhere leave it to the agent, which
  * sends each session its part and can make them a team.
  *
- * Agents message only sessions a user linked: a tag in a prompt, a yes to
- * the subagent question, or a message this session accepted. Sessions tagged
- * in one prompt form a team: a message names the target's team, and the
- * target links them. A session nobody linked takes no message from an
- * agent, only a user's own words sent with a leading tag.
+ * Agents can message any active session (one that already has user input),
+ * plus sessions a user linked via a prompt tag, a yes to the subagent
+ * question, or an accepted message. Sessions tagged in one prompt form a
+ * team: a message names the target's team, and the target links them. A
+ * fresh session with no user input yet takes no message from an agent until
+ * a user links it with a tag (or writes to it directly with a leading tag).
  *
  * Messages between sessions stay off until the user allows them, once per
  * profile (`session-messages.json`, like PR watching's `pr-watch.json`): a
- * session asks the first time its agent is about to start a subagent while
- * another live session works in the same repository. Until then sessions
- * only answer who they are, so they can find each other.
+ * session asks on the first @tag, the first message_agent / watch_session
+ * call, or when the agent is about to start a subagent while another active
+ * session works in the same repository. Until then sessions only answer who
+ * they are, so they can find each other.
  *
  * Every TUI session listens on a Unix socket in a private (0700)
  * folder, `~/.config/kimchi/live-sessions/<ref>.sock`, where ref is the
@@ -165,7 +167,7 @@ export const REMEMBERED = "Yes lets your sessions message each other from now on
 export const ENABLED_NOTICE = "Sessions on this machine can message each other. /session-messages disable turns it off."
 export const DISABLED_NOTICE = "Session messages are off. /session-messages enable turns them on."
 const UNDECIDED_NOTICE =
-	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @, or the agent is about to start a subagent while another session works in this repository. /session-messages enable turns them on."
+	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @, the agent messages another session, or the agent is about to start a subagent while another active session works in this repository. /session-messages enable turns them on."
 
 /** What the receiving user sees: who wrote and what, without the wrapper and reply line meant for the model. */
 const renderMessage: MessageRenderer<{ from?: string; title?: string; text?: string; note?: string }> = (
@@ -373,10 +375,20 @@ const escapeMarkup = (value: string) =>
 const aliasesOf = (peer: SessionInfo) =>
 	[basename(peer.cwd), peer.branch, peer.name, address(peer), peer.ref].filter((alias) => alias !== undefined)
 
-/** The one live session a word names; a word two sessions answer to names neither. */
+/** Fold case and runs of spaces, slashes, underscores or hyphens so @fix-auth matches "Fix auth" and feat/fix-auth. */
+const normalizeSlug = (value: string) => value.toLowerCase().replace(/[\s/_-]+/g, "-")
+
+/** The one live session a word names: exact, then case-insensitive, then slug-normalized; ambiguity stops immediately. */
 function sessionNamed(word: string, peers: SessionInfo[]): SessionInfo | undefined {
-	const named = peers.filter((peer) => aliasesOf(peer).includes(word))
-	return named.length === 1 ? named[0] : undefined
+	const exact = peers.filter((peer) => aliasesOf(peer).includes(word))
+	if (exact.length > 0) return exact.length === 1 ? exact[0] : undefined
+	const lower = word.toLowerCase()
+	const folded = peers.filter((peer) => aliasesOf(peer).some((alias) => alias.toLowerCase() === lower))
+	if (folded.length > 0) return folded.length === 1 ? folded[0] : undefined
+	const slug = normalizeSlug(word)
+	if (!slug) return undefined
+	const slugged = peers.filter((peer) => aliasesOf(peer).some((alias) => normalizeSlug(alias) === slug))
+	return slugged.length === 1 ? slugged[0] : undefined
 }
 
 /**
@@ -385,13 +397,13 @@ function sessionNamed(word: string, peers: SessionInfo[]): SessionInfo | undefin
  */
 export function tagOf(peer: SessionInfo, peers: SessionInfo[]): string {
 	const label = [basename(peer.cwd), peer.name].find((word) => sessionNamed(word, peers) === peer) ?? address(peer)
-	return /[\s"\\]|[,.;:!?)]$/.test(label) ? `@${JSON.stringify(label)}` : `@${label}`
+	return /[\s"\\]|[,.;:!?)\]`}>]$/.test(label) ? `@${JSON.stringify(label)}` : `@${label}`
 }
 
 /** JSON quoting lets names containing whitespace, quotes and backslashes round-trip. */
 function tagWords(text: string): Array<{ word: string; start: number; end: number }> {
 	const words: Array<{ word: string; start: number; end: number }> = []
-	const tokens = /(?:^|(?<=[\s(]))@("(?:\\.|[^"\\])*"|[^\s"]+)/gu
+	const tokens = /(?:^|(?<=(?:^|\s)[([{<`]*))@("(?:\\.|[^"\\])*"|[^\s"]+)/gu
 	for (const match of text.matchAll(tokens)) {
 		const token = match[1]
 		if (token.startsWith('"')) {
@@ -401,7 +413,7 @@ function tagWords(text: string): Array<{ word: string; start: number; end: numbe
 				/* Incomplete escapes are ordinary text. */
 			}
 		} else {
-			const word = token.replace(/[,.;:!?)]*$/, "")
+			const word = token.replace(/[,.;:!?)\]`}>]*$/, "")
 			words.push({ word, start: match.index, end: match.index + 1 + word.length })
 		}
 	}
@@ -431,9 +443,9 @@ function leadingTags(text: string, peers: SessionInfo[]): { targets: SessionInfo
 	return { targets, rest: text.slice(position).trim() }
 }
 
-/** The @word being typed before the cursor, when the file list found nothing to offer. */
+/** The @word being typed before the cursor, matching pi-tui's opening-wrapper boundaries. */
 function typedTag(before: string): string | undefined {
-	return before.match(/(?:^|[\s(])(@(?:"(?:\\.|[^"\\])*"?|[^\s"]*))$/u)?.[1]
+	return before.match(/(?:^|\s)[([{<`]*(@(?:"(?:\\.|[^"\\])*"?|[^\s"]*))$/u)?.[1]
 }
 
 /** A session's ref: the last six hex digits of its id (Pi ids are UUIDv7, so the first ones are a timestamp). */
@@ -443,7 +455,8 @@ const shortHome = (path: string) => (path.startsWith(homedir()) ? `~${path.slice
 
 const branchOf = (cwd: string) => new Promise<string | undefined>((resolve) => refreshGitBranch(resolve, cwd))
 
-async function listPeers(dir: string, selfRef: string | undefined): Promise<SessionInfo[]> {
+async function listPeers(dir: string, selfRef: string | undefined, signal?: AbortSignal): Promise<SessionInfo[]> {
+	if (signal?.aborted) return []
 	let files: string[]
 	try {
 		files = readdirSync(dir)
@@ -456,10 +469,10 @@ async function listPeers(dir: string, selfRef: string | undefined): Promise<Sess
 			.map(async (file) => {
 				const path = join(dir, file)
 				try {
-					const reply = await ask(path, { type: "info" })
+					const reply = await ask(path, { type: "info" }, undefined, signal)
 					return reply.ok && reply.info && file === `${reply.info.ref}.sock` ? reply.info : undefined
 				} catch (err) {
-					if ((err as NodeJS.ErrnoException).code === "ECONNREFUSED") rmSync(path, { force: true })
+					if (!signal?.aborted && (err as NodeJS.ErrnoException).code === "ECONNREFUSED") rmSync(path, { force: true })
 					return undefined
 				}
 			}),
@@ -503,7 +516,7 @@ const text = (value: string, details: Record<string, unknown> = {}) => ({
 	details,
 })
 
-export const LIST_AGENTS_DESCRIPTION = `List this session's subagents (ID, type, status, task, start time), then the other interactive Kimchi sessions on this machine (name [ref], branch, idle or busy, folder, start time, and whether it works in the same repository). A subagent's address is its ID; a session's is its name. message_agent reaches only linked sessions: ones your user tagged or agreed to ask here, ones that messaged this session, and ones tagged together with this session. To check or build on another session's work, ask a linked session what it changed, or read its folder; leave its files to it: keep your checks in your own folder, and send it what you find so it can fix its work. Never poll this to wait for an answer: replies and results arrive by themselves.`
+export const LIST_AGENTS_DESCRIPTION = `List this session's subagents (ID, type, status, task, start time), then the other interactive Kimchi sessions on this machine (name [ref], branch, idle or busy, folder, start time, whether it works in the same repository, and its @tag). Use this whenever your user asks to find another session or types an @session-name tag. A subagent's address is its ID; a session's is its name or @tag. message_agent reaches any active session (one that already has user input) as well as sessions your user tagged or that messaged this session; fresh sessions with no user input yet take messages only after your user tags them with @ here. To check or build on another session's work, ask that session what it changed, or read its folder; leave its files to it: keep your checks in your own folder, and send it what you find so it can fix its work. Never poll this to wait for an answer: replies and results arrive by themselves.`
 
 export const SEND_MESSAGE_DESCRIPTION = `Send a message to one of your subagents or to another Kimchi session on this machine (find both with list_agents).
 
@@ -511,7 +524,7 @@ A subagent is addressed by its ID. A running one reads the message when its curr
 
 A session is addressed by its name. The message reaches that session's conversation when its current step ends, or starts a turn when it is idle, wrapped as <cross-session-message from="name [ref]">. A successful send means it arrived, not that it was read or acted on. To reply to a <cross-session-message>, use its from attribute as to. Send the text itself: the other session cannot see your files' contents unless you name a path it can read.
 
-Your user can tag sessions in a prompt as @name or @"name with spaces": send each tagged session its part of the request, with the tag as to. You can message only linked sessions: ones your user tagged or agreed to ask here, ones that messaged this session, and ones tagged together with this session; to involve any other session, ask your user to tag it. Sessions tagged together in one prompt can work as a team: name the others in each message so they can message each other directly.
+Your user can tag sessions in a prompt as @name or @"name with spaces": send each tagged session its part of the request, with the tag as to. You can message any active session (one that already has user input) by name without an @tag, as well as sessions your user tagged or that messaged this session; a fresh session with no user input yet takes messages only after your user tags it with @ here. Sessions tagged together in one prompt can work as a team: name the others in each message so they can message each other directly.
 
 Send no thanks, acknowledgements or "no action needed" notes, and never send the same message twice: every message wakes the other session, and a repeat within seconds is refused. After a set number of messages between sessions (${DEFAULT_HOP_LIMIT} unless the user changed it) with no user writing in between, sending waits until a user writes again.
 
@@ -534,6 +547,12 @@ export function createSessionMessagesExtension(
 		let server: net.Server | undefined
 		let self: { ref: string; ctx: ExtensionContext; repository: string; startedAt: number } | undefined
 		let toolsRegistered = false
+		/** Whether a user has written in this session (locally, in its persisted history, or via a leading @tag). */
+		let hasUserInput = false
+		const historyHasUserInput = (ctx: ExtensionContext) => {
+			const entries = ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? []
+			return entries.some((entry) => entry.type === "message" && entry.message.role === "user")
+		}
 		/** After a yes, the rest of that turn's subagents wait too, so the agent picks where each one goes. */
 		let handOverTo: SessionInfo[] | undefined
 		/** Messages between sessions since a user last wrote, up to the one this session works on; 0 once its user writes. */
@@ -635,6 +654,7 @@ export function createSessionMessagesExtension(
 				state: self.ctx.isIdle() ? "idle" : "busy",
 				startedAt: self.startedAt,
 				approvals: true,
+				...(hasUserInput ? {} : { fresh: true }),
 			}
 
 		/**
@@ -665,7 +685,7 @@ export function createSessionMessagesExtension(
 		async function offer(task: unknown, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> {
 			const me = self
 			if (!me || readPreference() !== undefined) return undefined
-			const peers = (await listPeers(dir, me.ref)).filter((peer) => peer.repository === me.repository)
+			const peers = (await listPeers(dir, me.ref)).filter((peer) => !peer.fresh && peer.repository === me.repository)
 			if (peers.length === 0) return undefined
 			const names = new Intl.ListFormat("en").format(peers.map((peer) => `“${address(peer)}”`))
 			const { enabled, answer } = await allow(
@@ -675,7 +695,6 @@ export function createSessionMessagesExtension(
 			)
 			// Another session's answer turns messages on but hands nothing over from here.
 			if (!enabled || answer !== true) return undefined
-			registerTools()
 			linkTeam(peers)
 			handOverTo = peers
 			return hold(peers, task)
@@ -1029,12 +1048,15 @@ export function createSessionMessagesExtension(
 			const matchedGrant = !byUser && request.inReplyTo !== undefined && grant?.ref === request.ref ? grant : undefined
 			const authorizedReply =
 				matchedGrant && matchedGrant.mode === mode && request.mode === mode ? matchedGrant : undefined
-			// A current sender checks its own links first; this stops older builds, which send no team.
+			// Active sessions take messages from any peer; untouched fresh sessions require a user's @tag or link.
 			const linked =
 				(request.ref !== undefined && links.has(request.ref)) ||
 				(self !== undefined && request.team?.includes(self.ref))
-			if (!byUser && !authorizedReply && !linked)
-				return reply({ ok: false, error: "it takes messages only from sessions linked to it by a user's @tag" })
+			if (!byUser && !authorizedReply && !linked && !hasUserInput)
+				return reply({
+					ok: false,
+					error: "it is a fresh session with no user input yet; tag it with @ to send work to it",
+				})
 			const from = authorizedReply?.from ?? request.from
 			// A verdict decides a call and is shown, not steered in; two calls may get the same words within seconds.
 			if (takeVerdict(request, from)) {
@@ -1058,7 +1080,7 @@ export function createSessionMessagesExtension(
 				return reply({ ok: true })
 			}
 			const deliver = () => {
-				registerTools()
+				if (byUser) hasUserInput = true
 				if (matchedGrant && request.inReplyTo) grants.delete(request.inReplyTo)
 				// Approvals leave the count alone, so a session can still report back after several of them.
 				if (!request.approval) hops = byUser ? 0 : Math.max(hops, request.hops, (authorizedReply?.hops ?? 0) + 1)
@@ -1132,9 +1154,9 @@ export function createSessionMessagesExtension(
 		) {
 			const { approval, verdict } = sendOptions
 			const to = address(target)
-			if (!links.has(target.ref))
+			if (target.fresh && !links.has(target.ref))
 				return text(
-					`Not sent: ${to} is not linked to this session. Ask your user to tag it with @ in a prompt here; a session that messages this one is linked too.`,
+					`Not sent: ${to} is a fresh session with no user input yet. Ask your user to tag it with @ in a prompt here to send work to it.`,
 					{ to, delivered: false },
 				)
 			if (target.protocol !== SESSION_PROTOCOL)
@@ -1260,11 +1282,13 @@ export function createSessionMessagesExtension(
 				const typed = typedTag(line.slice(0, cursorCol))
 				const offerSessions = typed !== undefined && readPreference() !== false
 				const [files, peers] = await Promise.all([
-					current.getSuggestions(lines, cursorLine, cursorCol, options),
-					offerSessions ? listPeers(dir, self?.ref) : [],
+					Promise.resolve()
+						.then(() => current.getSuggestions(lines, cursorLine, cursorCol, options))
+						.catch(() => null),
+					offerSessions ? listPeers(dir, self?.ref, options.signal) : [],
 				])
 				const prefix = typed ?? (files?.prefix.startsWith("@") ? files.prefix : undefined)
-				if (!prefix || !offerSessions) return files
+				if (!prefix || !offerSessions || options.signal.aborted) return files
 				// A session tagged elsewhere in the prompt is not offered twice.
 				const others = [
 					...lines.slice(0, cursorLine),
@@ -1277,9 +1301,15 @@ export function createSessionMessagesExtension(
 					.replace(/"$/, "")
 					.replace(/\\(["\\])/g, "$1")
 					.toLowerCase()
+				const normalizedQuery = normalizeSlug(query)
 				const tagged = taggedIn(others, peers)
 				const sessions = peers.flatMap((peer): AutocompleteItem[] => {
-					if (tagged.includes(peer) || !aliasesOf(peer).some((alias) => alias.toLowerCase().includes(query))) return []
+					const matches = aliasesOf(peer).some(
+						(alias) =>
+							alias.toLowerCase().includes(query) ||
+							(normalizedQuery.length > 0 && normalizeSlug(alias).includes(normalizedQuery)),
+					)
+					if (tagged.includes(peer) || !matches) return []
 					const tag = tagOf(peer, peers)
 					// Branch first, for choosing between sessions of one repository; then what it does, or where.
 					const label = tagWords(tag)[0]?.word
@@ -1292,6 +1322,7 @@ export function createSessionMessagesExtension(
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!takesPart(ctx.mode)) return
+			hasUserInput = historyHasUserInput(ctx)
 			releaseHooks?.()
 			releaseHooks = registerRequesterHooks(ctx.sessionManager.getSessionId(), {
 				routeQuestionnaire,
@@ -1302,7 +1333,7 @@ export function createSessionMessagesExtension(
 				},
 				routeApproval: askToApprove,
 			})
-			if (readPreference() === true) registerTools()
+			registerTools()
 			// Pi drops every wrapper when it switches sessions, so each start adds it again. ACP has no @ list.
 			if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withSessions)
 			const ref = refOf(ctx.sessionManager.getSessionId())
@@ -1363,11 +1394,6 @@ export function createSessionMessagesExtension(
 			}
 		})
 
-		// Another session may have turned messages on since this one started.
-		pi.on("before_agent_start", (_event, ctx) => {
-			if (takesPart(ctx.mode) && readPreference() === true) registerTools()
-		})
-
 		pi.on("tool_call", (event, ctx) => {
 			if (event.toolName === "questionnaire") {
 				const { held } = routeQuestionnaire(ctx, event.toolCallId)
@@ -1386,6 +1412,7 @@ export function createSessionMessagesExtension(
 		pi.on("input", async (event, ctx) => {
 			// What the user wrote (not an extension's injection) starts the hop count again, and asks here again.
 			if (event.source === "extension") return undefined
+			hasUserInput = true
 			hops = 0
 			localInputs++
 			endAnswerWait()
@@ -1403,7 +1430,6 @@ export function createSessionMessagesExtension(
 			const tags = tagged.map((peer) => tagOf(peer, peers)).join(", ")
 			const { enabled, answer } = await allow(`Message ${tags}?`, "", ctx)
 			if (!enabled || answer === false) return undefined
-			registerTools()
 			linkTeam(tagged)
 			const { targets, rest } = leadingTags(event.text, peers)
 			// The agent passes on what it cannot: an ACP prompt it never saw would end with nothing on the client's
@@ -1423,7 +1449,10 @@ export function createSessionMessagesExtension(
 
 		// The user's words enter the conversation in the turn that works on them.
 		pi.on("message_start", (event) => {
-			if (event.message.role === "user" && takenThisTurn < localInputs) takenThisTurn++
+			if (event.message.role === "user") {
+				hasUserInput = true
+				if (takenThisTurn < localInputs) takenThisTurn++
+			}
 		})
 
 		pi.on("turn_end", () => {
@@ -1454,6 +1483,7 @@ export function createSessionMessagesExtension(
 			server?.close()
 			self = undefined
 			server = undefined
+			hasUserInput = false
 			// Closing a watched socket also reports exit when the process cannot run this handler.
 			for (const socket of incoming) socket.destroy()
 			for (const socket of outgoing) socket.destroy()
@@ -1566,7 +1596,6 @@ export function createSessionMessagesExtension(
 				closeApprovalDialogs(ctx, me ? `${address(me)} turned session messages off; decide this call here.` : undefined)
 				incomingApprovals.clear()
 			}
-			if (preference === true && takesPart(ctx.mode)) registerTools()
 			return preference
 		}
 
@@ -1577,12 +1606,13 @@ export function createSessionMessagesExtension(
 				name: "list_agents",
 				label: "list_agents",
 				description: LIST_AGENTS_DESCRIPTION,
-				promptSnippet: "list your subagents and the other Kimchi sessions on this machine",
+				promptSnippet: "list your subagents and other live Kimchi sessions (with their @tags) on this machine",
 				parameters: Type.Object({}),
-				async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+				async execute(_toolCallId, _params, signal, _onUpdate, ctx) {
 					const me = describe()
 					const subagents = listSubagents(ctx.sessionManager.getSessionId())
-					const peers = await listPeers(dir, me?.ref)
+					const preference = readPreference()
+					const peers = preference === false ? [] : await listPeers(dir, me?.ref, signal)
 					const sections = [
 						me
 							? `This session is ${address(me)}, the name other sessions use to message it (not listed below).`
@@ -1605,20 +1635,37 @@ export function createSessionMessagesExtension(
 									peer.cwd,
 									...(peer.repository === me?.repository ? ["same repository"] : []),
 									`started ${ago(peer.startedAt)}`,
+									`tag ${tagOf(peer, peers)}`,
 								].join("  ·  "),
 							)
 							.join("\n")
-					const linked = peers.filter((peer) => links.has(peer.ref))
-					const others = peers.filter((peer) => !links.has(peer.ref))
-					if (readPreference() !== true) sections.push(DISABLED_NOTICE)
-					else if (peers.length === 0) sections.push("No other Kimchi session is running on this machine.")
-					else {
-						if (linked.length > 0)
-							sections.push(`Linked sessions (${linked.length}), which message_agent reaches:\n${rowsOf(linked)}`)
-						if (others.length > 0)
+					if (preference === false) {
+						sections.push(
+							`${DISABLED_NOTICE} Open /session-messages to change settings, or tag a session with @ after enabling.`,
+						)
+					} else {
+						if (preference === undefined) {
 							sections.push(
-								`Other sessions (${others.length}); message one only after your user tags it with @ here:\n${rowsOf(others)}`,
+								"Session messages are not enabled yet: calling message_agent or tagging a session with @ asks your user once to allow them (or they can run /session-messages enable).",
 							)
+						}
+						if (peers.length === 0) sections.push("No other Kimchi session is running on this machine.")
+						else {
+							const reachable = peers.filter((peer) => !peer.fresh || links.has(peer.ref))
+							const fresh = peers.filter((peer) => peer.fresh && !links.has(peer.ref))
+							if (reachable.length > 0) {
+								const reach =
+									preference === undefined
+										? "which message_agent can reach once enabled"
+										: "which message_agent reaches"
+								sections.push(`Other sessions (${reachable.length}), ${reach}:\n${rowsOf(reachable)}`)
+							}
+							if (fresh.length > 0) {
+								sections.push(
+									`Fresh sessions with no user input yet (${fresh.length}); message one only after your user tags it with @ here:\n${rowsOf(fresh)}`,
+								)
+							}
+						}
 					}
 					return text(sections.join("\n\n"), {
 						subagents: subagents.map(({ id, type, status }) => ({ id, type, status })),
@@ -1631,7 +1678,7 @@ export function createSessionMessagesExtension(
 				name: "message_agent",
 				label: "message_agent",
 				description: SEND_MESSAGE_DESCRIPTION,
-				promptSnippet: "message one of your subagents or another Kimchi session on this machine",
+				promptSnippet: "message one of your subagents or another active Kimchi session on this machine",
 				parameters: Type.Object({
 					to: Type.String({
 						description:
@@ -1642,14 +1689,32 @@ export function createSessionMessagesExtension(
 							"Plain text. Its first line is what the other session's user sees first: make it a clear sentence.",
 					}),
 				}),
-				async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 					const subagent = listSubagents(ctx.sessionManager.getSessionId()).find(
 						(agent) => agent.id === params.to.trim(),
 					)
 					if (subagent) return text(await messageSubagent(subagent.id, params.message), { to: subagent.id })
-					if (readPreference() !== true) return text(DISABLED_NOTICE)
-					const target = resolveTarget(await listPeers(dir, self?.ref), params.to)
+					const preference = readPreference()
+					if (preference === false) return text(DISABLED_NOTICE)
+					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
 					if (typeof target === "string") return text(target)
+					const to = address(target)
+					if (target.fresh && !links.has(target.ref))
+						return text(
+							`Not sent: ${to} is a fresh session with no user input yet. Ask your user to tag it with @ in a prompt here to send work to it.`,
+							{ to, delivered: false },
+						)
+					if (target.protocol !== SESSION_PROTOCOL)
+						return text(`Not delivered to ${to}: restart that session with the current Kimchi build.`, {
+							to,
+							delivered: false,
+						})
+					if (preference === undefined) {
+						const { enabled, answer } = await allow(`Message ${to}?`, "", ctx)
+						if (!enabled) return text(DISABLED_NOTICE, { to, delivered: false })
+						if (answer === false)
+							return text(`Not sent: your user chose not to message ${to}.`, { to, delivered: false })
+					}
 					const { verdict, code } = readVerdict(params.message)
 					const verdictKey = verdict ? `${target.ref} ${code}` : undefined
 					const isVerdict = verdictKey !== undefined && incomingApprovals.has(verdictKey)
@@ -1667,9 +1732,10 @@ export function createSessionMessagesExtension(
 				parameters: Type.Object({
 					to: Type.String({ description: "A session name or @tag from list_agents or the prompt." }),
 				}),
-				async execute(_toolCallId, params) {
-					if (readPreference() !== true) return text(DISABLED_NOTICE)
-					const target = resolveTarget(await listPeers(dir, self?.ref), params.to)
+				async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+					const preference = readPreference()
+					if (preference === false) return text(DISABLED_NOTICE)
+					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
 					if (typeof target === "string") return text(target)
 					const to = address(target)
 					if (target.protocol !== SESSION_PROTOCOL)
@@ -1677,6 +1743,12 @@ export function createSessionMessagesExtension(
 							to,
 							watching: false,
 						})
+					if (preference === undefined) {
+						const { enabled, answer } = await allow(`Watch ${to}?`, "", ctx)
+						if (!enabled) return text(DISABLED_NOTICE, { to, watching: false })
+						if (answer === false)
+							return text(`Not watching ${to}: your user chose not to watch it.`, { to, watching: false })
+					}
 					const existing = watching.get(target.ref)
 					const request =
 						existing ??

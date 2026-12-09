@@ -18,6 +18,8 @@ export interface SessionInfo {
 	startedAt: number
 	/** It takes approval requests and answers them with a code; older sessions do not say so. */
 	approvals?: boolean
+	/** No user input yet: agents message it only after a user links it with @. */
+	fresh?: boolean
 }
 
 export const isRef = (value: unknown): value is string =>
@@ -34,6 +36,7 @@ function isInfo(value: unknown): value is SessionInfo {
 		(p.branch === undefined || typeof p.branch === "string") &&
 		(p.state === "idle" || p.state === "busy") &&
 		(p.approvals === undefined || typeof p.approvals === "boolean") &&
+		(p.fresh === undefined || typeof p.fresh === "boolean") &&
 		Number.isFinite(p.startedAt)
 	)
 }
@@ -131,11 +134,15 @@ export function ask(
 	path: string,
 	request: Request,
 	pending?: { sockets: Set<net.Socket>; complete: (outcome: Outcome) => void },
+	signal?: AbortSignal,
 ): Promise<Reply> {
+	if (signal?.aborted) return Promise.reject(new Error("aborted"))
 	return new Promise((resolve, reject) => {
 		const socket = net.createConnection(path)
 		pending?.sockets.add(socket)
 		const timer = setTimeout(() => socket.destroy(new Error("no answer")), REQUEST_TIMEOUT_MS)
+		const onAbort = () => socket.destroy(new Error("aborted"))
+		signal?.addEventListener("abort", onAbort, { once: true })
 		let waiting: "watch" | "approval" | undefined
 		let expiry: NodeJS.Timeout | undefined
 		const finish = (outcome: Outcome) => {
@@ -146,6 +153,7 @@ export function ask(
 		socket.once("close", () => {
 			clearTimeout(timer)
 			clearTimeout(expiry)
+			signal?.removeEventListener("abort", onAbort)
 			if (waiting) finish(waiting === "watch" ? "exited" : "disconnected")
 			pending?.sockets.delete(socket)
 			reject(new Error("connection closed before a reply"))

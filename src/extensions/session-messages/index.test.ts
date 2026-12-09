@@ -108,42 +108,51 @@ async function startSession(
 		mode?: "tui" | "rpc"
 		/** Folders that do not exist count as their own repository. */
 		cwd?: string
-		/** "unset" leaves the choice unasked; most cases run with messages allowed. */
-		preference?: "on" | "unset"
+		/** "unset" leaves the choice unasked; "off" disables it; most cases run with messages allowed. */
+		preference?: "on" | "off" | "unset"
+		/** Seed persisted user history so this session starts active rather than fresh. */
+		active?: boolean
 		/** The user's answer if this session asks. */
 		answer?: boolean
 		/** An extension Kimchi registers before session messages, in its order. */
 		before?: (pi: ExtensionAPI) => void
 	},
 ) {
-	if ((options.preference ?? "on") === "on") {
+	const preference = options.preference ?? "on"
+	if (preference !== "unset") {
 		mkdirSync(dirname(dir), { recursive: true })
-		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true }))
+		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: preference === "on" }))
 	}
 	const harness = createExtensionApi()
 	harness.api.getSessionName = () => options.name
 	options.before?.(harness.api)
 	createSessionMessagesExtension({ dir, preferenceFile: preferenceFile(dir) })(harness.api)
+	const history = options.active
+		? [{ type: "message", message: { role: "user", content: [{ type: "text", text: "hi" }] } }]
+		: []
 	const ctx = createContext({
 		mode: options.mode ?? "tui",
 		cwd: options.cwd ?? `/work/${options.name}`,
 		isIdle: vi.fn(() => options.idle ?? true),
-		sessionManager: { getSessionId: () => options.id },
+		sessionManager: { getSessionId: () => options.id, getBranch: () => history as never },
 		ui: { confirm: vi.fn(async () => options.answer ?? true), select: vi.fn() },
 	})
 	await harness.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 	const stop = () => harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
 	running.push(stop)
 	const run = async (tool: string, params: Record<string, string>) => {
-		const result = await harness
-			.getRegisteredTool(tool)
-			.execute(
-				"call",
-				params as never,
-				undefined,
-				undefined,
-				createToolContext({ cwd: ctx.cwd, sessionManager: { getSessionId: () => options.id } }),
-			)
+		const result = await harness.getRegisteredTool(tool).execute(
+			"call",
+			params as never,
+			undefined,
+			undefined,
+			createToolContext({
+				cwd: ctx.cwd,
+				mode: ctx.mode,
+				sessionManager: { getSessionId: () => options.id, getBranch: () => history as never },
+				ui: ctx.ui,
+			}),
+		)
 		return (result.content[0] as { text: string }).text
 	}
 	/** The user presses Enter on this prompt: the input handlers' results. */
@@ -1531,18 +1540,44 @@ describe("session-messages", () => {
 		)
 	})
 
-	it("refuses an agent's message to a session no user linked; that session gets nothing and starts no turn", async () => {
+	it("refuses an agent's message to a fresh untouched session; that session gets nothing and starts no turn", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1", cwd: "/work/shop" })
-		// In the same repository; nobody tagged it.
+		// In the same repository; no user input and nobody tagged it.
 		const fresh = await startSession(dir, { id: A2, name: "fresh", cwd: "/work/shop" })
 		expect(await a1.run("list_agents", {})).toContain(
-			"Other sessions (1); message one only after your user tags it with @ here:\n  fresh [000002]",
+			"Fresh sessions with no user input yet (1); message one only after your user tags it with @ here:\n  fresh [000002]",
 		)
 		expect(await a1.run("message_agent", { to: "fresh", message: "Start the builder subagents." })).toBe(
-			"Not sent: fresh [000002] is not linked to this session. Ask your user to tag it with @ in a prompt here; a session that messages this one is linked too.",
+			"Not sent: fresh [000002] is a fresh session with no user input yet. Ask your user to tag it with @ in a prompt here to send work to it.",
 		)
 		expect(fresh.harness.sendMessage).not.toHaveBeenCalled()
+	})
+
+	it("lets an agent message any active session without an @tag (local input or resumed history)", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1", active: true })
+		const resumed = await startSession(dir, { id: A2, name: "resumed", active: true })
+		const typed = await startSession(dir, { id: A3, name: "typed" })
+		// Before local input, typed is fresh and refused.
+		expect(await a1.run("message_agent", { to: "typed", message: "Hi." })).toContain(
+			"is a fresh session with no user input yet",
+		)
+		// Resumed session (persisted user history) accepts untagged agent messages right away.
+		const listing = await a1.run("list_agents", {})
+		expect(listing).toContain("Other sessions (1), which message_agent reaches:\n  resumed [000002]")
+		expect(listing).toContain("tag @resumed")
+		expect(listing).toContain("Fresh sessions with no user input yet (1);")
+		expect(await a1.run("message_agent", { to: "resumed", message: "Check the checkout diff." })).toContain(
+			"Delivered to resumed [000002]",
+		)
+		expect(resumed.harness.sendMessage).toHaveBeenCalledTimes(1)
+		// Once the user writes in typed, it becomes active and accepts untagged agent messages too.
+		await typed.type("work on billing")
+		expect(await a1.run("message_agent", { to: "typed", message: "Coordinate on billing." })).toContain(
+			"Delivered to typed [000003]",
+		)
+		expect(typed.harness.sendMessage).toHaveBeenCalledTimes(1)
 	})
 
 	it("links a session the user tags inside a prompt, so the agent can message it and it can reply", async () => {
@@ -1565,7 +1600,7 @@ describe("session-messages", () => {
 		await a.type("ask @b and @c to agree on the endpoint")
 		await a.type("and ask @c for the tests")
 		expect(await b.run("message_agent", { to: "c", message: "Use v2?" })).toContain(
-			"Not sent: c [000003] is not linked",
+			"Not sent: c [000003] is a fresh session with no user input yet",
 		)
 		await a.run("message_agent", { to: "b", message: "Agree on the endpoint with c [000003]." })
 		await a.run("message_agent", { to: "c", message: "Agree on the endpoint with b [000002]." })
@@ -1604,27 +1639,27 @@ describe("session-messages", () => {
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		expect(await a1.type(`${SKILL_INVOKE_PREFIX}review\n\nAsk @a2 for its diff.\n\nthe checkout`)).toEqual([undefined])
 		expect(await a1.run("message_agent", { to: "a2", message: "Send me your diff." })).toContain(
-			"Not sent: a2 [000002] is not linked",
+			"Not sent: a2 [000002] is a fresh session with no user input yet",
 		)
 		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
 	})
 
-	it("passes no links on: sessions that each tagged one hub cannot message each other through it", async () => {
+	it("passes no links on: a hub linked to a fresh session does not grant other sessions access to that fresh session", async () => {
 		const dir = tempDir()
 		const a = await startSession(dir, { id: A1, name: "a" })
 		const hub = await startSession(dir, { id: A2, name: "hub" })
-		const c = await startSession(dir, { id: A3, name: "c" })
+		await startSession(dir, { id: A3, name: "c" })
 		await a.type("ask @hub for the schema")
-		await c.type("ask @hub for the schema")
+		await hub.type("ask @c for the schema")
 		await a.run("message_agent", { to: "hub", message: "Send me the schema." })
-		await c.run("message_agent", { to: "hub", message: "Send me the schema too." })
+		await hub.run("message_agent", { to: "c", message: "Send me the schema too." })
 		expect(await hub.run("message_agent", { to: "a", message: "Here it is." })).toContain("Delivered to a [000001]")
 		expect(await a.run("message_agent", { to: "c", message: "Use this schema." })).toContain(
-			"Not sent: c [000003] is not linked",
+			"Not sent: c [000003] is a fresh session with no user input yet",
 		)
 	})
 
-	it("keeps sessions tagged in separate prompts apart", async () => {
+	it("keeps fresh sessions tagged in separate prompts apart", async () => {
 		const dir = tempDir()
 		const a = await startSession(dir, { id: A1, name: "a" })
 		const b = await startSession(dir, { id: A2, name: "b" })
@@ -1634,11 +1669,11 @@ describe("session-messages", () => {
 		await a.run("message_agent", { to: "b", message: "Send me the schema." })
 		await a.run("message_agent", { to: "c", message: "Send me the tests." })
 		expect(await b.run("message_agent", { to: "c", message: "Here is the schema." })).toContain(
-			"Not sent: c [000003] is not linked",
+			"Not sent: c [000003] is a fresh session with no user input yet",
 		)
 	})
 
-	it("refuses an agent frame without a team from a sender no user linked, as older builds send, but takes a user's leading tag", async () => {
+	it("refuses an agent frame without a team to a fresh session, as older builds send, but takes a user's leading tag", async () => {
 		const dir = tempDir()
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
 		const inbox = join(dir, "000002.sock")
@@ -1651,12 +1686,12 @@ describe("session-messages", () => {
 		} as const
 		expect(await ask(inbox, { ...frame, hops: 1 })).toEqual({
 			ok: false,
-			error: "it takes messages only from sessions linked to it by a user's @tag",
+			error: "it is a fresh session with no user input yet; tag it with @ to send work to it",
 		})
 		for (const hops of [0, 1]) {
 			expect(await ask(inbox, { ...frame, hops, approval: "0123456789ab", human: true })).toEqual({
 				ok: false,
-				error: "it takes messages only from sessions linked to it by a user's @tag",
+				error: "it is a fresh session with no user input yet; tag it with @ to send work to it",
 			})
 		}
 		expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
@@ -1670,6 +1705,12 @@ describe("session-messages", () => {
 			expect.objectContaining({ details: expect.objectContaining({ title: "From you in old [0000aa]" }) }),
 			STEER_AND_WAKE,
 		)
+		// After taking a user's leading tag, the session is active, yet still rejects un-delegated approval frames.
+		expect(await ask(inbox, { ...frame, hops: 1, approval: "0123456789ac", human: true })).toEqual({
+			ok: false,
+			error: "it approves calls only for sessions it delegated work to",
+		})
+		expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
 	})
 
 	it("notes on the leading-tag card that only the tagged session acts on the prompt", async () => {
@@ -1701,7 +1742,7 @@ describe("session-messages", () => {
 		vi.mocked(listSubagents).mockImplementation((sessionId) => (sessionId === a1Id ? [explorer] : []))
 		vi.mocked(messageSubagent).mockResolvedValue("Steering message sent to agent agent-7.")
 		const a1 = await startSession(dir, { id: a1Id, name: "a1" })
-		await startSession(dir, { id: A2, name: "agent-7" })
+		await startSession(dir, { id: A2, name: "agent-7", active: true })
 
 		const listing = await a1.run("list_agents", {})
 		expect(listing).toContain("Subagents (1):\n  agent-7  ·  Explore  ·  running  ·  map the repo  ·  started just now")
@@ -2253,7 +2294,8 @@ describe("session-messages", () => {
 		expect(await a1.type("@a2 use v2 instead")).toEqual([undefined])
 		expect(savedPreference(dir)).toBe(false)
 		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
-		expect(a1.harness.registerTool).not.toHaveBeenCalled()
+		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toBe(DISABLED_NOTICE)
+		expect(await a1.run("list_agents", {})).toContain(DISABLED_NOTICE)
 		const files = { prefix: "@", items: [{ value: "@src/", label: "src/" }] }
 		expect(await atList(a1, files)("@")).toBe(files)
 		expect(await a1.type("@a2 again")).toEqual([undefined])
@@ -2347,7 +2389,7 @@ describe("session-messages", () => {
 		expect(await a1.run("list_agents", {})).toContain("No other Kimchi session is running on this machine.")
 	})
 
-	it("asks once, when the agent is about to start a subagent while another session works in the same repository", async () => {
+	it("asks once, when the agent is about to start a subagent while another active session works in the same repository", async () => {
 		const dir = tempDir()
 		const other = await startSession(dir, {
 			id: A3,
@@ -2355,9 +2397,9 @@ describe("session-messages", () => {
 			cwd: "/work/elsewhere",
 			preference: "unset",
 		})
-		const a2 = await startSession(dir, {
-			id: A2,
-			name: "a2",
+		const freshSameRepo = await startSession(dir, {
+			id: "00000000-0000-7000-8000-000000000004",
+			name: "blank",
 			cwd: "/work/shop",
 			preference: "unset",
 		})
@@ -2369,10 +2411,19 @@ describe("session-messages", () => {
 			answer: true,
 		})
 
-		// Nothing is asked at startup, nor for a subagent with no other session in its repository.
+		// Nothing is asked at startup, for another repository, or when the only same-repo peer is fresh.
 		expect(await startSubagent(other)).toEqual([undefined])
+		expect(await startSubagent(a1, "Check blank peer")).toEqual([undefined])
 		expect(other.ctx.ui.confirm).not.toHaveBeenCalled()
 		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+
+		const a2 = await startSession(dir, {
+			id: A2,
+			name: "a2",
+			cwd: "/work/shop",
+			preference: "unset",
+			active: true,
+		})
 
 		// Yes stops that subagent and tells the agent where the work can go instead.
 		expect(await startSubagent(a1, "Fix checkout rounding")).toEqual([
@@ -2398,22 +2449,23 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.confirm).toHaveBeenCalledTimes(1)
 		expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
 
-		// The yes links the sessions it named; list_agents shows them apart from the others.
+		// list_agents shows active/reachable sessions apart from untouched fresh ones.
 		const listing = await a1.run("list_agents", {})
 		expect(listing).toContain(
-			"Linked sessions (1), which message_agent reaches:\n  a2 [000002]  ·  idle  ·  /work/shop  ·  same repository",
+			"Other sessions (1), which message_agent reaches:\n  a2 [000002]  ·  idle  ·  /work/shop  ·  same repository",
 		)
-		expect(listing).toContain(
-			"Other sessions (1); message one only after your user tags it with @ here:\n  other [000003]  ·  idle  ·  /work/elsewhere",
-		)
+		expect(listing).toContain("Fresh sessions with no user input yet (2);")
+		expect(listing).toContain("other [000003]  ·  idle  ·  /work/elsewhere")
 		expect(await a1.run("message_agent", { to: "other", message: "Take the checkout bug." })).toContain(
-			"Not sent: other [000003] is not linked to this session.",
+			"Not sent: other [000003] is a fresh session with no user input yet.",
 		)
+		expect(await a1.run("message_agent", { to: "blank", message: "Take the checkout bug." })).toContain(
+			"Not sent: blank [000004] is a fresh session with no user input yet.",
+		)
+		expect(freshSameRepo.harness.sendMessage).not.toHaveBeenCalled()
 		expect(await a1.run("message_agent", { to: "a2", message: "Take the checkout bug." })).toContain(
 			"Delivered to a2 [000002]",
 		)
-		// The message itself gives the session that started before the answer its tools, so it can reply
-		// in the turn the message starts.
 		expect(a2.harness.registerTool).toHaveBeenCalled()
 		expect(await a2.run("message_agent", { to: "a1", message: "On it." })).toContain("Delivered to a1")
 	})
@@ -2425,6 +2477,7 @@ describe("session-messages", () => {
 			name: "a2",
 			cwd: "/work/shop",
 			preference: "unset",
+			active: true,
 		})
 		const a1 = await startSession(dir, {
 			id: A1,
@@ -2440,7 +2493,7 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.notify).toHaveBeenCalledTimes(1)
 		expect(a1.ctx.ui.notify).toHaveBeenCalledWith(DISABLED_NOTICE, "info")
 		expect(savedPreference(dir)).toBe(false)
-		expect(a1.harness.registerTool).not.toHaveBeenCalled()
+		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toBe(DISABLED_NOTICE)
 		await startSubagent(a1)
 		expect(a1.ctx.ui.confirm).toHaveBeenCalledTimes(1)
 
@@ -2464,15 +2517,14 @@ describe("session-messages", () => {
 		})
 		expect(await a1.type("@a2 use v2 instead")).toEqual([undefined])
 		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
-		await a1.harness.emit("before_agent_start", { type: "before_agent_start" }, a1.ctx)
 		expect(await a1.run("message_agent", { to: "a2", message: "Use v2." })).toContain(
-			"Not sent: a2 [000002] is not linked",
+			"Not sent: a2 [000002] is a fresh session with no user input yet",
 		)
 	})
 
 	it("hands nothing over when another session's answer, not this user's, turns messages on", async () => {
 		const dir = tempDir()
-		const a2 = await startSession(dir, { id: A2, name: "a2", cwd: "/work/shop", preference: "unset" })
+		const a2 = await startSession(dir, { id: A2, name: "a2", cwd: "/work/shop", preference: "unset", active: true })
 		const a1 = await startSession(dir, { id: A1, name: "a1", cwd: "/work/shop", preference: "unset" })
 		// This user says no while another session's user turns messages on.
 		vi.mocked(a1.ctx.ui.confirm).mockImplementation(async () => {
@@ -2482,11 +2534,6 @@ describe("session-messages", () => {
 		expect(await startSubagent(a1)).toEqual([undefined])
 		expect(savedPreference(dir)).toBe(true)
 		expect(await startSubagent(a1)).toEqual([undefined])
-		// The next turn has the tools; a2 is still not linked.
-		await a1.harness.emit("before_agent_start", { type: "before_agent_start" }, a1.ctx)
-		expect(await a1.run("message_agent", { to: "a2", message: "Take the checkout bug." })).toContain(
-			"Not sent: a2 [000002] is not linked",
-		)
 		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
 	})
 
@@ -2505,5 +2552,204 @@ describe("session-messages", () => {
 		expect(await a1.run("list_agents", {})).toContain("No other Kimchi session is running on this machine.")
 		expect(existsSync(crashed)).toBe(false)
 		expect(existsSync(join(dir, "000001.sock"))).toBe(true)
+	})
+
+	it("discovers live sessions with @tags before enable, and skips socket probing when disabled", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset" })
+		// Two peers share folder "shop" across active and fresh buckets: tags must still disambiguate.
+		await startSession(dir, { id: A2, name: "Fix checkout", cwd: "/one/shop", preference: "unset", active: true })
+		await startSession(dir, { id: A3, name: "Blank tab", cwd: "/two/shop", preference: "unset" })
+
+		const undecided = await a1.run("list_agents", {})
+		expect(undecided).toContain("Session messages are not enabled yet")
+		expect(undecided).toContain("Other sessions (1), which message_agent can reach once enabled:")
+		expect(undecided).toContain('tag @"Fix checkout"')
+		expect(undecided).toContain("Fresh sessions with no user input yet (1);")
+		expect(undecided).toContain('tag @"Blank tab"')
+		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+
+		// Disabled: must not probe peer sockets and must not leak peers in details, while keeping subagents.
+		const explorer = {
+			id: "agent-9",
+			type: "Explore",
+			status: "running",
+			description: "scan routes",
+			startedAt: Date.now(),
+		} as AgentRecord
+		vi.mocked(listSubagents).mockReturnValue([explorer])
+		let probed = false
+		const spy = net.createServer((socket) => {
+			probed = true
+			socket.destroy()
+		})
+		await new Promise<void>((resolve) => spy.listen(join(dir, "fffff9.sock"), resolve))
+		running.push(() => new Promise((resolve) => spy.close(resolve)))
+
+		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false }))
+		const result = await a1.harness
+			.getRegisteredTool("list_agents")
+			.execute(
+				"call",
+				{} as never,
+				undefined,
+				undefined,
+				createToolContext({ cwd: a1.ctx.cwd, sessionManager: { getSessionId: () => A1 }, ui: a1.ctx.ui }),
+			)
+		const disabledText = (result.content[0] as { text: string }).text
+		expect(disabledText).toContain("Subagents (1):")
+		expect(disabledText).toContain("agent-9")
+		expect(disabledText).toContain(DISABLED_NOTICE)
+		expect(disabledText).not.toContain("Fix checkout")
+		expect((result.details as { peers: unknown[] }).peers).toEqual([])
+		expect(probed).toBe(false)
+	})
+
+	it("asks once in-flow on first message_agent or watch_session, and skips prompting when the call would be refused", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset", answer: true })
+		const fresh = await startSession(dir, { id: A2, name: "blank", preference: "unset" })
+		const active = await startSession(dir, { id: A3, name: "billing", idle: false, preference: "unset", active: true })
+
+		// Missing peer and fresh unlinked peer fail fast without prompting to enable.
+		expect(await a1.run("message_agent", { to: "ghost", message: "Hi." })).toContain(
+			'No subagent or live session is called "ghost"',
+		)
+		expect(await a1.run("message_agent", { to: "blank", message: "Hi." })).toContain(
+			"is a fresh session with no user input yet",
+		)
+		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+		expect(fresh.harness.sendMessage).not.toHaveBeenCalled()
+
+		// Active peer prompts once and delivers right away on Yes.
+		expect(await a1.run("message_agent", { to: "billing", message: "Add a rounding test." })).toContain(
+			"Delivered to billing [000003]",
+		)
+		expect(a1.ctx.ui.confirm).toHaveBeenCalledTimes(1)
+		expect(a1.ctx.ui.confirm).toHaveBeenCalledWith("Message billing [000003]?", REMEMBERED)
+		expect(savedPreference(dir)).toBe(true)
+		expect(active.harness.sendMessage).toHaveBeenCalledTimes(1)
+
+		// Watch on a fresh undecided profile asks once and starts watching on Yes.
+		const dir2 = tempDir()
+		const w1 = await startSession(dir2, { id: A1, name: "w1", preference: "unset", answer: true })
+		await startSession(dir2, { id: A2, name: "worker", idle: false, preference: "unset", active: true })
+		expect(await w1.run("watch_session", { to: "worker" })).toContain("Watching worker [000002]")
+		expect(w1.ctx.ui.confirm).toHaveBeenCalledWith("Watch worker [000002]?", REMEMBERED)
+
+		// Local No while another session concurrently enables must NOT send.
+		const dir3 = tempDir()
+		const c1 = await startSession(dir3, { id: A1, name: "c1", preference: "unset" })
+		const c2 = await startSession(dir3, { id: A2, name: "c2", preference: "unset", active: true })
+		vi.mocked(c1.ctx.ui.confirm).mockImplementation(async () => {
+			writeFileSync(preferenceFile(dir3), JSON.stringify({ enabled: true }))
+			return false
+		})
+		expect(await c1.run("message_agent", { to: "c2", message: "Do not send." })).toContain("chose not to message")
+		expect(c2.harness.sendMessage).not.toHaveBeenCalled()
+	})
+
+	it("matches hyphenated and case-folded @queries, handles pi-tui wrappers, and stays resilient to errors and aborts", async () => {
+		const dir = tempDir()
+		const authRepo = repository(dir, "feat/fix-auth")
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const auth = await startSession(dir, {
+			id: A2,
+			name: "Fix auth bug",
+			cwd: authRepo,
+			active: true,
+		})
+		const checkout = await startSession(dir, {
+			id: A3,
+			name: "Checkout rounding",
+			cwd: "/work/shop",
+			active: true,
+		})
+
+		// Hyphenated queries match spaced names and slashed branches in @ autocomplete.
+		expect((await atList(a1)("@checkout-round"))?.items.map(({ value }) => value)).toEqual(["@shop"])
+		expect((await atList(a1)("@fix-auth-bug"))?.items.map(({ value }) => value)).toEqual(["@feat-fix-auth"])
+		expect((await atList(a1)("@feat-fix"))?.items.map(({ value }) => value)).toEqual(["@feat-fix-auth"])
+
+		// Wrapper boundaries match pi-tui: [@, `@, {@, <@, (@ trigger autocomplete and tag resolution; foo[@ does not.
+		for (const prefix of ["[@checkout-round", "`@checkout-round", "{@checkout-round", "<@checkout-round"]) {
+			expect((await atList(a1)(prefix))?.items.map(({ value }) => value)).toEqual(["@shop"])
+		}
+		expect(await atList(a1)("foo[@checkout-round")).toBeNull()
+
+		// Case-insensitive & whole-slug unique resolution works in @tags and message_agent.
+		expect(await a1.type("@CHECKOUT-ROUNDING check tax")).toEqual([{ action: "handled" }])
+		expect(checkout.harness.sendMessage).toHaveBeenCalledTimes(1)
+		expect(await a1.run("message_agent", { to: "@fix-auth-bug", message: "Re-run auth tests." })).toContain(
+			"Delivered to Fix auth bug [000002]",
+		)
+		expect(auth.harness.sendMessage).toHaveBeenCalledTimes(1)
+
+		// Ambiguity at any tier stops immediately (never falls through or picks arbitrarily).
+		const dir2 = tempDir()
+		const s1 = await startSession(dir2, { id: A1, name: "s1" })
+		await startSession(dir2, { id: A2, name: "API", cwd: "/work/API", active: true })
+		await startSession(dir2, { id: A3, name: "api", cwd: "/work/api", active: true })
+		// Exact case still resolves uniquely; mixed case is ambiguous.
+		expect(await s1.run("message_agent", { to: "@API", message: "Upper." })).toContain("Delivered to API [000002]")
+		expect(await s1.run("message_agent", { to: "@Api", message: "Ambiguous." })).toContain(
+			'No subagent or live session is called "Api"',
+		)
+
+		// Names ending in closing wrappers quote in tagOf and round-trip cleanly.
+		const dir3 = tempDir()
+		const r1 = await startSession(dir3, { id: A1, name: "r1" })
+		const bracket = await startSession(dir3, { id: A2, name: "api[1]", cwd: "/work/api[1]", active: true })
+		const sessions = await liveSessions(A1, r1.ctx.cwd, { dir: dir3, preferenceFile: preferenceFile(dir3) })
+		expect(sessions[0]?.tag).toBe('@"api[1]"')
+		expect(await r1.type(`${sessions[0]?.tag} check`)).toEqual([{ action: "handled" }])
+		expect(bracket.harness.sendMessage).toHaveBeenCalledTimes(1)
+		// Wrapped unquoted tags in prose resolve too (and are excluded from duplicate @ suggestions).
+		const freshWrap = await startSession(dir, {
+			id: "00000000-0000-7000-8000-000000000004",
+			name: "blank",
+			cwd: "/work/blank",
+		})
+		expect((await atList(a1)("check [@shop] and `@feat-fix-auth` and @"))?.items.map(({ value }) => value)).toEqual([
+			"@blank",
+		])
+		expect(await a1.type("check [@blank] and `@feat-fix-auth`")).toEqual([undefined])
+		expect(await a1.run("message_agent", { to: "blank", message: "linked via bracket" })).toContain(
+			"Delivered to blank [000004]",
+		)
+		expect(freshWrap.harness.sendMessage).toHaveBeenCalledTimes(1)
+
+		// Throwing file provider does not break session suggestions.
+		const wrap = vi.mocked(a1.ctx.ui.addAutocompleteProvider).mock.calls[0][0]
+		const provider = wrap({
+			getSuggestions: async () => {
+				throw new Error("fd failed")
+			},
+			applyCompletion: vi.fn(),
+		})
+		const resilient = await provider.getSuggestions(["@checkout-round"], 0, "@checkout-round".length, {
+			signal: new AbortController().signal,
+		})
+		expect(resilient?.items.map(({ value }) => value)).toEqual(["@shop"])
+
+		// AbortSignal cancels a probe against a frozen socket quickly without deleting the socket file.
+		const dir4 = tempDir()
+		const f1 = await startSession(dir4, { id: A1, name: "f1" })
+		const frozenPath = join(dir4, "fffff8.sock")
+		const held: net.Socket[] = []
+		const frozen = net.createServer((socket) => held.push(socket))
+		await new Promise<void>((resolve) => frozen.listen(frozenPath, resolve))
+		running.push(() => {
+			for (const socket of held) socket.destroy()
+			return new Promise((resolve) => frozen.close(resolve))
+		})
+		const fWrap = vi.mocked(f1.ctx.ui.addAutocompleteProvider).mock.calls[0][0]
+		const fProvider = fWrap({ getSuggestions: async () => null, applyCompletion: vi.fn() })
+		const controller = new AbortController()
+		setTimeout(() => controller.abort(), 30)
+		const started = Date.now()
+		expect(await fProvider.getSuggestions(["@"], 0, 1, { signal: controller.signal })).toBeNull()
+		expect(Date.now() - started).toBeLessThan(300)
+		expect(existsSync(frozenPath)).toBe(true)
 	})
 })
