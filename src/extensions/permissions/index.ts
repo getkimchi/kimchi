@@ -93,7 +93,7 @@ import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
 import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
 import type { Word } from "./bash-model.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
-import { classifyToolCallViaBreaker } from "./classifier-breaker.js"
+import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
 	CLASSIFIER_RECOVERED_NOTICE,
 	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
@@ -137,7 +137,11 @@ import {
 	registerParentSurface,
 	unregisterParentSurface,
 } from "./parent-surface-registry.js"
-import { PERMISSION_EVENTS, type PermissionDecision } from "./permissions-events.js"
+import {
+	PERMISSION_EVENTS,
+	type PermissionDecision,
+	type PermissionDecisionSourceDetail,
+} from "./permissions-events.js"
 import {
 	clampMode,
 	getAllowedModes,
@@ -370,6 +374,9 @@ async function hasDeterministicUserApprovalScope(
 	workspaceRoots?: WorkerWorkspaceRoots,
 ): Promise<boolean> {
 	if (toolName !== "bash" || typeof input.command !== "string") return false
+	// Newlines can execute a separate command outside the parsed install prefix,
+	// and a final backslash leaves shell parsing incomplete. Keep consent static.
+	if (/[\r\n]/.test(input.command) || input.command.endsWith("\\")) return false
 	const checkoutRoot = resolve(cwd, workspaceRoots?.checkoutRoot ?? cwd)
 	const outputRoots = (workspaceRoots?.outputRoots ?? []).map((root) => resolve(cwd, root))
 	const roots = [checkoutRoot, ...outputRoots]
@@ -614,6 +621,51 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		} else {
 			// stderr for both levels: stdout is program output in print runs.
 			console.error(message)
+		}
+	}
+
+	/** Emit health for a real classifier call, plus recovery and prompt notices. */
+	function reportClassifierHealth(
+		ctx: ExtensionContext,
+		outcome: BreakerOutcome,
+		candidates: Parameters<typeof classifierHealth>[1],
+		missingRefs: string[],
+		promptAvailable: boolean,
+	): void {
+		const { result, tripped, recovered, fromBreaker } = outcome
+		// Health events describe real classifier calls; a stored breaker failure
+		// is a cache hit, not a new failure.
+		if (!fromBreaker) {
+			const health = classifierHealth(result, candidates, missingRefs, ctx.signal)
+			if (health) {
+				pi.events.emit(health.channel, health.payload)
+				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_DEGRADED) {
+					// A fallback model answered: informational, and it recurs on
+					// every call while a model ref is missing. Only the session
+					// that owns a UI shows it, once — a worker forwarding it would
+					// toast the parent on every subagent run.
+					if (ctx.hasUI && !classifierWarnings.has(health.notifyKey)) {
+						classifierWarnings.add(health.notifyKey)
+						reportClassifierNotice(ctx, health.message, "warning")
+					}
+				} else if (promptAvailable) {
+					// The health line is for the prompt path only: without a
+					// prompt the call is blocked below, and that notice names the
+					// cause — sending both would warn twice for one call. A trip
+					// warns every time; failures the breaker ignores (bad output,
+					// no candidates, no API key) warn once per session.
+					if (tripped) {
+						reportClassifierNotice(ctx, health.message, "warning")
+					} else if (!classifierWarnings.has(health.notifyKey)) {
+						classifierWarnings.add(health.notifyKey)
+						reportClassifierNotice(ctx, health.message, "warning")
+					}
+				}
+			}
+		}
+		if (recovered) {
+			// A probe succeeded and closed the breaker — say so once.
+			reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
 		}
 	}
 
@@ -2277,16 +2329,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					const command = typeof input.command === "string" ? input.command : ""
 					const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
 					if (decision.kind !== "continue") {
-						const sourceDetail =
-							decision.source === "plan"
-								? decision.kind === "block"
-									? "plan_gate"
-									: "plan_readonly"
-								: decision.source === "compound"
-									? "compound_rule"
-									: decision.source === "hard-block"
-										? "yolo_hard_block"
-										: ruleSourceDetail(decision.rule)
+						const sourceDetail = sharedBashPolicySourceDetail(decision)
 						emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
 						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 					}
@@ -2435,12 +2478,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				if (canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) || (userApprovals?.length ?? 0) > 0) {
 					const { candidates, missingRefs } = resolveClassifierCandidates(ctx.modelRegistry)
-					const {
-						result: verdict,
-						tripped,
-						recovered,
-						fromBreaker,
-					} = await classifyToolCallViaBreaker(
+					const firstClassification = await classifyToolCallViaBreaker(
 						candidates,
 						ctx.modelRegistry,
 						{
@@ -2457,40 +2495,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						},
 						ctx.signal,
 					)
-					// Health events describe real classifier calls; a stored breaker
-					// failure is a cache hit, not a new failure.
-					if (!fromBreaker) {
-						const health = classifierHealth(verdict, candidates, missingRefs, ctx.signal)
-						if (health) {
-							pi.events.emit(health.channel, health.payload)
-							if (health.channel === PERMISSION_EVENTS.CLASSIFIER_DEGRADED) {
-								// A fallback model answered: informational, and it recurs on
-								// every call while a model ref is missing. Only the session
-								// that owns a UI shows it, once — a worker forwarding it would
-								// toast the parent on every subagent run.
-								if (ctx.hasUI && !classifierWarnings.has(health.notifyKey)) {
-									classifierWarnings.add(health.notifyKey)
-									reportClassifierNotice(ctx, health.message, "warning")
-								}
-							} else if (promptAvailable) {
-								// The health line is for the prompt path only: without a
-								// prompt the call is blocked below, and that notice names the
-								// cause — sending both would warn twice for one call. A trip
-								// warns every time; failures the breaker ignores (bad output,
-								// no candidates, no API key) warn once per session.
-								if (tripped) {
-									reportClassifierNotice(ctx, health.message, "warning")
-								} else if (!classifierWarnings.has(health.notifyKey)) {
-									classifierWarnings.add(health.notifyKey)
-									reportClassifierNotice(ctx, health.message, "warning")
-								}
-							}
-						}
-					}
-					if (recovered) {
-						// A probe succeeded and closed the breaker — say so once.
-						reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
-					}
+					let verdict = firstClassification.result
+					reportClassifierHealth(ctx, firstClassification, candidates, missingRefs, promptAvailable)
 
 					// The classifier can take many seconds, and a mode change in that
 					// time found no prompt of this call to withdraw. Acting on the
@@ -2499,6 +2505,84 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					// the same. Decide again under the current mode instead.
 					refreshWorkerPolicy(ctx)
 					if (getRuntimePermissionMode().mode !== mode) continue
+
+					const firstClassificationFailed = !verdict.ok && verdict.failureCode !== "aborted"
+					let consentRequested =
+						!firstClassificationFailed && (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
+					const consentAccepted =
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						(await hasDeterministicUserApprovalScope(toolName, input, ctx.cwd, workspaceRoots))
+					// Scope resolution performs filesystem awaits too. Re-read the live
+					// worker policy before either acceptance path uses the captured mode.
+					refreshWorkerPolicy(ctx)
+					if (getRuntimePermissionMode().mode !== mode) continue
+					if (toolName === "bash") {
+						const command = typeof input.command === "string" ? input.command : ""
+						const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							const sourceDetail = sharedBashPolicySourceDetail(decision)
+							emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+						}
+					}
+
+					// `userApproved` says consent applied, not that the safe verdict relied on it.
+					// If deterministic consent did not accept the call, ask whether the identical
+					// call is safe without approvals before abandoning the ordinary safe fast path.
+					if (
+						mode === "auto" &&
+						verdict.ok &&
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						!consentAccepted &&
+						canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)
+					) {
+						const consentFreeClassification = await classifyToolCallViaBreaker(
+							candidates,
+							ctx.modelRegistry,
+							{
+								toolName,
+								input,
+								cwd: ctx.cwd,
+								...(classifierWorkspaceRoots?.length ? { workspaceRoots: classifierWorkspaceRoots } : {}),
+							},
+							{
+								context: ctx,
+								timeoutMs: loaded.config.classifierTimeoutMs,
+								maxTotalMs: loaded.config.classifierMaxTotalMs,
+							},
+							ctx.signal,
+						)
+						verdict = consentFreeClassification.result
+						reportClassifierHealth(ctx, consentFreeClassification, candidates, missingRefs, promptAvailable)
+						if (ctx.signal?.aborted || verdict.failureCode === "aborted") {
+							emitOutcomeDecision(pi, event, mode, "aborted")
+							const settledOutcome = settleWorkerAbort("aborted")
+							if (promptAbortedByModeChange(settledOutcome)) continue
+							return settledOutcome
+						}
+
+						// The second classifier await has the same stale-policy hazards as the first.
+						refreshWorkerPolicy(ctx)
+						if (getRuntimePermissionMode().mode !== mode) continue
+						if (toolName === "bash") {
+							const command = typeof input.command === "string" ? input.command : ""
+							const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
+							if (decision.kind !== "continue") {
+								const sourceDetail = sharedBashPolicySourceDetail(decision)
+								emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+								return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+							}
+						} else {
+							const match = evaluateRules(allRules(), toolName, input)
+							if (match.decision === "deny") {
+								emitToolDecision(pi, event, mode, "reject", ruleSourceDetail(match.rule))
+								return { block: true, reason: `Denied by rule ${formatRule(match.rule)}` }
+							}
+						}
+						if (verdict.ok) consentRequested = false
+					}
 
 					// A failed classification (timeout, provider error, bad output) is not
 					// a verdict: it never confirms the call. With a prompt the user is
@@ -2548,15 +2632,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
-					const consentRequested = (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
-					const consentAccepted =
-						verdict.verdict === "safe" &&
-						consentRequested &&
-						(await hasDeterministicUserApprovalScope(toolName, input, ctx.cwd, workspaceRoots))
-					// Scope resolution performs filesystem awaits too. Re-read the live
-					// worker policy before either acceptance path uses the captured mode.
-					refreshWorkerPolicy(ctx)
-					if (getRuntimePermissionMode().mode !== mode) continue
 					if (
 						verdict.verdict === "safe" &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
@@ -3190,6 +3265,15 @@ type SharedBashPolicyDecision =
 	| { kind: "continue" }
 	| { kind: "allow"; source: "plan" | "compound" | "rule"; rule?: Rule }
 	| { kind: "block"; source: "plan" | "compound" | "hard-block" | "rule"; reason: string; rule?: Rule }
+
+function sharedBashPolicySourceDetail(
+	decision: Exclude<SharedBashPolicyDecision, { kind: "continue" }>,
+): PermissionDecisionSourceDetail {
+	if (decision.source === "plan") return decision.kind === "block" ? "plan_gate" : "plan_readonly"
+	if (decision.source === "compound") return "compound_rule"
+	if (decision.source === "hard-block") return "yolo_hard_block"
+	return ruleSourceDetail(decision.rule)
+}
 
 /** Deterministic bash policy shared by ordinary main-session and worker gates. */
 function sharedBashPolicy(
