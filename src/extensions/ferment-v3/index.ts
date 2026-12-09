@@ -15,7 +15,7 @@ import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-b
 import { currentBranch } from "../pull-request-status/branch-status.js"
 import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { startFermentRun } from "./command.js"
-import { decideCompletion, type GitDelta, isV3AwaitingUserAnswer, readGitDelta } from "./completion.js"
+import { decideCompletion, type GitDelta, isParkedOnUser, readGitDelta } from "./completion.js"
 import { lookupDeadline, NEVER_ABORTED } from "./git.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import {
@@ -267,8 +267,13 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		}
 		const assistant = lastAssistant(ctx)
 		// A PR turn that ends waiting on the user (approving demo evidence, picking a label) keeps the run
-		// in opening_pr; the PR is looked up again after the next turn.
-		if (assistant?.role === "assistant" && isV3AwaitingUserAnswer(assistant)) return
+		// in opening_pr; the PR is looked up again after the next turn. A false positive is let through once,
+		// like in the working phase.
+		if (assistant?.role === "assistant" && isParkedOnUser(assistant, data.awaitingUserSkipped)) {
+			data.awaitingUserSkipped = true
+			return
+		}
+		data.awaitingUserSkipped = false
 		const source = await prSource(ctx, data)
 		const reason = await describePullRequestFailure({
 			cwd: source.cwd,

@@ -238,6 +238,59 @@ describe("Ferment V3 lifecycle wiring", () => {
 		})
 	})
 
+	it("lets a PR-turn false positive through once, like the working phase", async () => {
+		const last = createAssistantEntry([{ type: "text", text: "Committed. Is the branch pushed? It seems so." }])
+		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([])
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_failed",
+		})
+	})
+
+	it("ends the PR phase when the final message only has a URL or a question mark inside code", async () => {
+		const last = createAssistantEntry([
+			{ type: "text", text: "Pushed to https://github.com/acme/widgets/tree/feat?x=1, checked with `git status?`." },
+		])
+		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY).at(-1)).toMatchObject({
+			phase: "ended",
+			outcome: "pr_failed",
+		})
+	})
+
+	it("parks a real approval request again after the user's reply resets the escape", async () => {
+		const approval = createAssistantEntry([
+			{
+				type: "text",
+				text: "Please approve this evidence scenario so I can record it and finish opening the PR.",
+			},
+		])
+		const ctx = createContext({ sessionManager: { getBranch: () => [approval] } })
+		const harness = setup(ctx)
+		await harness.emit("session_start", {}, ctx)
+		setCurrentFermentRun("test-session", run({ phase: "opening_pr" }))
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		await harness.emit("message_start", { message: { role: "user", content: "Use the second scenario." } }, ctx)
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+
+		expect(harness.getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)).toEqual([])
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
 	it("ends pr_failed when the PR turn ends without a PR and without asking", async () => {
 		const last = createAssistantEntry([{ type: "text", text: "Committed the change locally.\nNothing else to do." }])
 		const ctx = createContext({ sessionManager: { getBranch: () => [last] } })

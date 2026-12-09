@@ -41,6 +41,15 @@ export function isV3AwaitingUserAnswer(message: AssistantMessage): boolean {
 	)
 }
 
+/**
+ * The one rule for pausing a Ferment run while the agent seems to wait on the user. `escapeUsed` is the
+ * one-time escape: after one pause, the next settle passes a false positive instead of parking the run until the
+ * user types.
+ */
+export function isParkedOnUser(message: AssistantMessage, escapeUsed: boolean): boolean {
+	return isV3AwaitingUserAnswer(message) && !escapeUsed
+}
+
 export function decideCompletion(input: {
 	outcome: "completed" | "aborted" | "error"
 	lastAssistant: AssistantMessage | undefined
@@ -53,7 +62,7 @@ export function decideCompletion(input: {
 	if (input.outcome !== "completed") return { kind: "skip", reason: "not_completed" }
 	if (
 		input.lastAssistant?.stopReason !== "stop" ||
-		(isV3AwaitingUserAnswer(input.lastAssistant) && input.retryAwaitingUser !== true)
+		isParkedOnUser(input.lastAssistant, input.retryAwaitingUser === true)
 	)
 		return { kind: "skip", reason: "awaiting_user" }
 	if (input.pendingInput) return { kind: "skip", reason: "pending_input" }
