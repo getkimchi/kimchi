@@ -50,7 +50,7 @@ test("interactive TUI sessions carry the task and done rules, and none of the re
 				"## Available Tools",
 				"## Single-Model Mode",
 			]) {
-				expect(prompt, `removed section present: ${removed}`).not.toContain(removed)
+				expect(prompt.includes(removed)).toBe(false)
 			}
 
 			// Codemode's own guidance reaches the model through the tool
