@@ -1082,6 +1082,47 @@ describe("worker mode", () => {
 		expect(onError).not.toHaveBeenCalled()
 	})
 
+	it("reports the third consecutive heartbeat-stalled worker pass without requeueing it", async () => {
+		enableWorker()
+		workerBody = async () => ({
+			outcome: "ok",
+			channels: { pullRequests: { outcome: "failed", error: "Refused after 2001 ms" } },
+			heartbeatStalled: true,
+		})
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(3)
+		expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Refused after 2001 ms"))
+	})
+
+	it("resets the silent rerun count after an ordinary successful worker pass", async () => {
+		enableWorker()
+		let calls = 0
+		workerBody = async () => {
+			calls++
+			if (calls === 1 || calls === 3 || calls === 4)
+				return {
+					outcome: "ok",
+					channels: { pullRequests: { outcome: "failed", error: "Refused after 2001 ms" } },
+					heartbeatStalled: true,
+				}
+			return { outcome: "ok", channels: {} }
+		}
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(2)
+		expect(onError).not.toHaveBeenCalled()
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(5), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(5)
+		expect(onError).not.toHaveBeenCalled()
+	})
+
 	it("does not requeue a heartbeat-stalled worker pass whose channels are all ok", async () => {
 		enableWorker()
 		workerResult = { outcome: "ok", channels: { files: { outcome: "ok" } }, heartbeatStalled: true }

@@ -61,6 +61,8 @@ export const WORKER_PASS_DEADLINE_MS = 5 * 60_000
 /** This many worker crashes inside the window turn the worker off for the rest of the process. */
 export const WORKER_CRASH_LIMIT = 3
 export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
+/** How many consecutive passes with late heartbeats are rerun silently. */
+export const WORKER_STALL_RERUN_LIMIT = 2
 
 /** Worker health for this process: off after a failed start, or after too many crashes. */
 const workerHealth = { disabled: false, crashes: [] as number[] }
@@ -96,6 +98,8 @@ interface Supervisor {
 	hadPass?: boolean
 	running?: Promise<void>
 	worker?: ReconcileWorker
+	/** Consecutive stalled passes already rerun without reporting their failures. */
+	stallReruns?: number
 	requested?: boolean
 	nextRepository?: string
 	/** Continuation repair progress, carried across passes (PassResult.progress). */
@@ -272,11 +276,14 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 				try {
 					const result = await pass
 					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
-					// writes. That is not a failure of the lookup: say nothing and run the pass again.
-					const stalled =
+					// writes. That is not a failure of the lookup: retry silently up to the consecutive-rerun limit.
+					const stalledPass =
 						result.heartbeatStalled === true &&
 						Object.values(result.channels).some((channel) => channel?.outcome === "failed")
+					const stalled = stalledPass && (owner.stallReruns ?? 0) < WORKER_STALL_RERUN_LIMIT
+					owner.stallReruns = stalled ? (owner.stallReruns ?? 0) + 1 : 0
 					if (stalled) debug("Reconcile worker pass ran with late heartbeats; running it again")
+					else if (stalledPass) debug("Reconcile worker pass ran with late heartbeats; silent rerun limit reached")
 					if (result.nextRepository !== undefined) owner.nextRepository = result.nextRepository
 					if (result.channels.pullRequests?.outcome === "failed" && !stalled)
 						reportError(owner, new Error(result.channels.pullRequests.error ?? "Reconciliation unavailable"))
