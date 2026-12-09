@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
@@ -112,6 +113,14 @@ interface ReconciliationSubscriber {
 }
 const supervisors = new Map<string, Supervisor>()
 
+/** The grant failed because another process held the ledger writer for the whole bounded wait. */
+function isLedgerWriterBusy(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	if (error.name === "LedgerBusyError") return true
+	const code = "code" in error ? String(error.code) : ""
+	return code === "pr-cost-ledger/busy" || code.startsWith("SQLITE_BUSY")
+}
+
 async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 	const directory = join(agentDir, "work-attribution")
 	await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -139,25 +148,33 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 	}
 	let epoch: number | undefined
 	try {
-		epoch = acquireLedgerWriterEpoch(agentDir)
-	} catch (error) {
-		debug("Could not grant a ledger writer epoch: %o", error)
-	}
-	try {
+		try {
+			epoch = acquireLedgerWriterEpoch(agentDir)
+		} catch (error) {
+			if (isLedgerWriterBusy(error)) {
+				debug("The ledger writer is busy; skipping this reconciliation pass")
+				return
+			}
+			debug("Could not grant a ledger writer epoch: %o", error)
+		}
 		const files = [...owner.subscribers].some((subscriber) => subscriber.kind === "files")
 		// The reporting channel runs for the reporting session's cwd, read fresh at
 		// every pass the way the old onReport closure read its captured context.
 		const reportingCwd = owner.channels.has("reporting")
 			? [...owner.subscribers].find((subscriber) => subscriber.kind === "reporting")?.reportingCwd?.()
 			: undefined
+		// Captured before the pass exists. Subscriber callbacks run in it, so work they start does
+		// not inherit the pass's ledger write fence and outlive it.
+		const outsidePass = AsyncLocalStorage.snapshot()
 		const input: PassInput = {
 			files: files || undefined,
 			pullRequests: owner.channels.has("pull-requests")
 				? {
-						onUpdate: (update) => {
-							for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
-						},
-						onError: (error) => reportError(owner, error),
+						onUpdate: (update) =>
+							outsidePass(() => {
+								for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+							}),
+						onError: (error) => outsidePass(() => reportError(owner, error)),
 						signal: owner.channels.get("pull-requests")?.controller.signal,
 					}
 				: undefined,
@@ -171,7 +188,8 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					: undefined,
 			nextRepository: owner.nextRepository,
 			// The epoch fences this pass's ledger writes against a pass granted later by another
-			// lease holder; without one the pass runs unfenced, as every pass did before.
+			// lease holder. A pass runs unfenced only when the grant failed for a reason other than
+			// a busy writer, or the ledger has no cross-process store.
 			...(epoch === undefined ? {} : { epoch }),
 			// Cross-pass continuation progress: the pass materializes it once and returns
 			// it in PassResult.progress, exactly how the old scan() body threaded `owner`.
@@ -231,7 +249,9 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 			// The worker protocol cancels a whole pass, not one channel, so any enabled
 			// channel aborting cancels the pass.
 			const passSignal = AbortSignal.any([signal, ...enabledChannels.map(([, channel]) => channel.controller.signal)])
-			const onLeaseLost = () => worker.kill()
+			// A lost lease means another process may already be reconciling, so the worker is not
+			// given time to unwind.
+			const onLeaseLost = () => worker.kill({ force: true })
 			leaseLost.signal.addEventListener("abort", onLeaseLost, { once: true })
 			try {
 				const pass = worker.runPass(
@@ -251,11 +271,21 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 				for (const [, channel] of enabledChannels) channel.running = drained
 				try {
 					const result = await pass
-					owner.nextRepository = result.nextRepository
-					if (result.channels.pullRequests?.outcome === "failed")
+					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
+					// writes. That is not a failure of the lookup: say nothing and run the pass again.
+					const stalled =
+						result.heartbeatStalled === true &&
+						Object.values(result.channels).some((channel) => channel?.outcome === "failed")
+					if (stalled) debug("Reconcile worker pass ran with late heartbeats; running it again")
+					if (result.nextRepository !== undefined) owner.nextRepository = result.nextRepository
+					if (result.channels.pullRequests?.outcome === "failed" && !stalled)
 						reportError(owner, new Error(result.channels.pullRequests.error ?? "Reconciliation unavailable"))
 					drainDurableUpdates(agentDir, owner)
-					if (result.outcome === "canceled" && !owner.controller.signal.aborted && !leaseLost.signal.aborted)
+					if (
+						(result.outcome === "canceled" || stalled) &&
+						!owner.controller.signal.aborted &&
+						!leaseLost.signal.aborted
+					)
 						owner.requested = true
 				} catch (error) {
 					if (!(error instanceof WorkerFailure)) throw error

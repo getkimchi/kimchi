@@ -1,8 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
-import type { ContinuationProgress, PassInput, PassRun, ReconcileChannel } from "@getkimchi/kimchi-bridge/reconcile"
+import type {
+	ContinuationProgress,
+	PassInput,
+	PassRun,
+	ReconcileChannel,
+	WorkPullRequestUpdate,
+} from "@getkimchi/kimchi-bridge/reconcile"
 import {
 	debugWorkAttribution,
 	readWorkPullRequestUpdates,
@@ -25,14 +32,20 @@ import {
 	WORKER_CRASH_WINDOW_MS,
 	WORKER_PASS_DEADLINE_MS,
 } from "./reconcile-supervisor.js"
-import { type ReconcileWorkerOptions, WorkerFailure, type WorkerLaunch, type WorkerPass } from "./reconcile-worker.js"
+import {
+	type ReconcileWorkerOptions,
+	WorkerFailure,
+	type WorkerLaunch,
+	type WorkerPass,
+	type WorkerPassResult,
+} from "./reconcile-worker.js"
 import { resolveWorkerLaunch } from "./reconcile-worker-launch.js"
 
 const workerMock = vi.hoisted(() => {
 	const instances: ReconcileWorker[] = []
 	class ReconcileWorker {
 		alive = false
-		runPass = vi.fn(async (pass: WorkerPass, signal: AbortSignal): Promise<PassResult> => {
+		runPass = vi.fn(async (pass: WorkerPass, signal: AbortSignal): Promise<WorkerPassResult> => {
 			this.alive = true
 			if (workerBody) return workerBody(pass, signal)
 			if (workerError !== undefined) throw workerError
@@ -95,9 +108,9 @@ const workerLaunch: WorkerLaunch = {
 	env: {},
 	build: "a".repeat(40),
 }
-let workerResult: PassResult
+let workerResult: WorkerPassResult
 let workerError: unknown
-let workerBody: ((pass: WorkerPass, signal: AbortSignal) => Promise<PassResult>) | undefined
+let workerBody: ((pass: WorkerPass, signal: AbortSignal) => Promise<WorkerPassResult>) | undefined
 
 function enableWorker(): void {
 	mockedAcquireEpoch.mockReturnValue(7)
@@ -552,6 +565,47 @@ describe("shared file reconciliation", () => {
 		expect(onError).toHaveBeenCalledExactlyOnceWith(lookupError)
 		expect(warn).not.toHaveBeenCalled()
 	})
+	it("runs in-process subscriber callbacks and their follow-up work outside the pass context", async () => {
+		const marker = new AsyncLocalStorage<string>()
+		const observations: { label: string; store: string | undefined }[] = []
+		const observe = (label: string) => observations.push({ label, store: marker.getStore() })
+		const update: WorkPullRequestUpdate = {
+			workId: "11111111-1111-4111-8111-111111111111",
+			sessionId: "session-1",
+			cwd: "/repository-a",
+			repository: "/repository-a/.git",
+			worktree: "/repository-a",
+			sha: "a".repeat(40),
+			pullRequests: [],
+		}
+		passBody = async (input) => {
+			await marker.run("inside-pass", async () => {
+				await input.pullRequests?.onUpdate?.(update)
+				await input.pullRequests?.onError?.(new Error("x"))
+			})
+		}
+		stops.push(
+			subscribePullRequestReconciliation({
+				onPullRequest: () => {
+					observe("update direct")
+					void Promise.resolve().then(() => observe("update promise"))
+					setTimeout(() => observe("update timer"), 0)
+				},
+				onError: () => {
+					observe("error direct")
+					void Promise.resolve().then(() => observe("error promise"))
+					setTimeout(() => observe("error timer"), 0)
+				},
+			}),
+		)
+		await vi.waitFor(() => expect(observations).toHaveLength(6))
+		expect(observations.map((observation) => observation.label).sort()).toEqual(
+			["update direct", "update promise", "update timer", "error direct", "error promise", "error timer"].sort(),
+		)
+		expect(observations.every((observation) => observation.store === undefined)).toBe(true)
+		marker.run("inside-pass", () => expect(marker.getStore()).toBe("inside-pass"))
+	})
+
 	it("retries a failed pass on the next interval without console warnings", async () => {
 		const onError = vi.fn()
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -910,6 +964,46 @@ describe("worker mode", () => {
 		expect(mockedResolveWorkerLaunch).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		["SQLITE_BUSY", Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })],
+		["LedgerBusyError", Object.assign(new Error("ledger busy"), { name: "LedgerBusyError" })],
+	])("skips and releases a pass when the writer grant reports %s", async (_name, busyError) => {
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw busyError
+		})
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		expect(workerPassCalls()).toBe(0)
+		expect(mockedAcquireEpoch).toHaveBeenCalledOnce()
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(passInputs).toHaveLength(1))
+		expect(mockedAcquireEpoch).toHaveBeenCalledTimes(2)
+	})
+
+	it("keeps a live worker idle when a later writer grant is busy", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const worker = workerMock.instances[0]
+		expect(worker.alive).toBe(true)
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
+		})
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(1)
+		expect(worker.alive).toBe(true)
+		expect(worker.kill).not.toHaveBeenCalled()
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(2))
+	})
+
 	it("constructs one worker with the launch metadata and runs the subscribed channels", async () => {
 		enableWorker()
 		vi.stubEnv("KIMCHI_E2E_COST_REPORT_REFRESH_MS", "2500")
@@ -950,15 +1044,65 @@ describe("worker mode", () => {
 		expect(workerMock.instances[0].runPass.mock.calls[1][0].nextRepository).toBe("/repository-b")
 	})
 
-	it("reports a failed worker pull-request channel to its subscriber", async () => {
+	it("keeps the worker repository rotation when a canceled result omits nextRepository", async () => {
+		enableWorker()
+		let calls = 0
+		workerBody = async () => {
+			calls++
+			if (calls === 1) return { outcome: "ok", channels: {}, nextRepository: "/repo-b" }
+			if (calls === 2) return { outcome: "canceled", channels: { files: { outcome: "canceled" } } }
+			return { outcome: "ok", channels: {} }
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(3))
+		expect(workerMock.instances[0].runPass.mock.calls[2][0].nextRepository).toBe("/repo-b")
+	})
+
+	it("suppresses and requeues a heartbeat-stalled worker pass with a failed lookup", async () => {
+		enableWorker()
+		let calls = 0
+		workerBody = async () => {
+			calls++
+			if (calls === 1)
+				return {
+					outcome: "ok",
+					channels: { pullRequests: { outcome: "failed", error: "Refused after 2001 ms" } },
+					heartbeatStalled: true,
+				}
+			return { outcome: "ok", channels: {} }
+		}
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(2)
+		expect(onError).not.toHaveBeenCalled()
+	})
+
+	it("does not requeue a heartbeat-stalled worker pass whose channels are all ok", async () => {
+		enableWorker()
+		workerResult = { outcome: "ok", channels: { files: { outcome: "ok" } }, heartbeatStalled: true }
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(1)
+	})
+
+	it("reports a failed worker pull-request channel to its subscriber without requeueing", async () => {
 		enableWorker()
 		workerResult = {
 			outcome: "ok",
 			channels: { pullRequests: { outcome: "failed", error: "PR lookup unavailable" } },
 		}
+		const releases = trackPassReleases()
 		const onError = vi.fn()
 		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
 		await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("PR lookup unavailable")))
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(1)
 	})
 
 	it("drains durable pull-request updates after a worker pass", async () => {
@@ -1078,7 +1222,7 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
 		compromised?.(Object.assign(new Error("Lease lost"), { code: "ECOMPROMISED" }))
 		const worker = workerMock.instances[0]
-		expect(worker.kill).toHaveBeenCalledOnce()
+		expect(worker.kill).toHaveBeenCalledExactlyOnceWith({ force: true })
 		workerBody = undefined
 		rejectWorker(new WorkerFailure("stopped", "worker killed"))
 		await stop()

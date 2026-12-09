@@ -25,6 +25,7 @@ import {
 	WORKER_CANCEL_GRACE_MS,
 	WORKER_DEADLINE_GRACE_MS,
 	WORKER_HEARTBEAT_INTERVAL_MS,
+	WORKER_KILL_GRACE_MS,
 	WORKER_POLICY_RESOURCES,
 	WORKER_READY_TIMEOUT_MS,
 	WORKER_STOP_WAIT_MS,
@@ -57,8 +58,13 @@ class FakeChild extends EventEmitter {
 	readonly stdout = new PassThrough()
 	readonly stderr = new PassThrough()
 	readonly written: ParentMessage[] = []
-	readonly kill = vi.fn(() => {
-		this.emit("exit", null, "SIGTERM")
+	ignoreTerm = false
+	exitCode: number | null = null
+	signalCode: NodeJS.Signals | null = null
+	readonly kill = vi.fn((signal?: NodeJS.Signals) => {
+		if (this.ignoreTerm && (signal === undefined || signal === "SIGTERM")) return true
+		this.signalCode = signal ?? "SIGTERM"
+		this.emit("exit", this.exitCode, this.signalCode)
 		return true
 	})
 	readonly ref = vi.fn()
@@ -331,6 +337,46 @@ describe("ReconcileWorker", () => {
 		expect(child.written.filter((entry) => entry.type === "heartbeat")).toHaveLength(4)
 	})
 
+	it("marks a pass when consecutive running heartbeats are more than 1.5 s apart", async () => {
+		vi.useFakeTimers()
+		let now = 0
+		vi.spyOn(performance, "now").mockImplementation(() => now)
+		const harness = createHarness()
+		const { run, child, message } = await beginPass(harness)
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		now = 500
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		now = 2_100
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		child.send({ type: "done", id: message.id, result: OK_RESULT })
+		await expect(run).resolves.toEqual({ ...OK_RESULT, heartbeatStalled: true })
+	})
+
+	it("omits heartbeatStalled for regular heartbeats and resets the measurement between passes", async () => {
+		vi.useFakeTimers()
+		let now = 0
+		vi.spyOn(performance, "now").mockImplementation(() => now)
+		const harness = createHarness()
+		const first = await beginPass(harness)
+		now = 500
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		first.child.send({ type: "done", id: first.message.id, result: OK_RESULT })
+		const firstResult = await first.run
+		expect(firstResult).toEqual(OK_RESULT)
+		expect(firstResult).not.toHaveProperty("heartbeatStalled")
+
+		// An idle gap is not a gap between heartbeats of a running pass.
+		now = 10_000
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		const second = await beginPass(harness)
+		now = 10_500
+		await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS)
+		second.child.send({ type: "done", id: second.message.id, result: OK_RESULT })
+		const secondResult = await second.run
+		expect(secondResult).toEqual(OK_RESULT)
+		expect(secondResult).not.toHaveProperty("heartbeatStalled")
+	})
+
 	it("answers every request kind with a parser-valid minimal result", async () => {
 		const harness = createHarness()
 		const { run, child, message } = await beginPass(harness)
@@ -534,6 +580,52 @@ describe("ReconcileWorker", () => {
 		await vi.advanceTimersByTimeAsync(deadlineMs + WORKER_DEADLINE_GRACE_MS)
 		const error = await rejection
 		expect(error.kind).toBe("timeout")
+		expect(child.kill).toHaveBeenCalledOnce()
+	})
+
+	it("destroys stdin and escalates a deadline kill to SIGKILL when the child ignores SIGTERM", async () => {
+		vi.useFakeTimers()
+		const harness = createHarness()
+		const { run, child } = await beginPass(harness, defaultPass({ deadlineMs: 1_000 }))
+		child.ignoreTerm = true
+		const destroy = vi.spyOn(child.stdin, "destroy")
+		const rejection = rejectionOf(run)
+		await vi.advanceTimersByTimeAsync(1_000 + WORKER_DEADLINE_GRACE_MS)
+		await rejection
+		expect(destroy).toHaveBeenCalledOnce()
+		expect(child.kill).toHaveBeenCalledOnce()
+		expect(child.kill.mock.calls[0]).toEqual([])
+		await vi.advanceTimersByTimeAsync(WORKER_KILL_GRACE_MS)
+		expect(child.kill).toHaveBeenCalledTimes(2)
+		expect(child.kill).toHaveBeenNthCalledWith(2, "SIGKILL")
+	})
+
+	it("does not escalate a deadline kill when the plain kill exits the child", async () => {
+		vi.useFakeTimers()
+		const harness = createHarness()
+		const { run, child } = await beginPass(harness, defaultPass({ deadlineMs: 1_000 }))
+		const destroy = vi.spyOn(child.stdin, "destroy")
+		const rejection = rejectionOf(run)
+		await vi.advanceTimersByTimeAsync(1_000 + WORKER_DEADLINE_GRACE_MS)
+		await rejection
+		expect(destroy).toHaveBeenCalledOnce()
+		expect(child.kill).toHaveBeenCalledOnce()
+		expect(child.kill.mock.calls[0]).toEqual([])
+		await vi.advanceTimersByTimeAsync(WORKER_KILL_GRACE_MS)
+		expect(child.kill).toHaveBeenCalledOnce()
+	})
+
+	it("force kills through stdin and SIGKILL without leaving a grace timer", async () => {
+		vi.useFakeTimers()
+		const harness = createHarness()
+		const { run, child, message } = await beginPass(harness)
+		child.send({ type: "done", id: message.id, result: OK_RESULT })
+		await run
+		const destroy = vi.spyOn(child.stdin, "destroy")
+		harness.worker.kill({ force: true })
+		expect(destroy).toHaveBeenCalledOnce()
+		expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL")
+		await vi.advanceTimersByTimeAsync(WORKER_KILL_GRACE_MS * 2)
 		expect(child.kill).toHaveBeenCalledOnce()
 	})
 
