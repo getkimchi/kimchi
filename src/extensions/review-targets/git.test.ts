@@ -9,6 +9,7 @@ import {
 	gitResultError,
 	gitText,
 	REVIEW_CLEANUP_GIT_TIMEOUT_MS,
+	repositoryRoot,
 	reviewCleanupGitOptions,
 	withReviewTargetFetchAuthorization,
 } from "./git.js"
@@ -100,6 +101,14 @@ describe("review target Git execution", () => {
 
 		expect(error.message).toBe("git fetch failed: git timed out after 30000ms")
 		expect(error).toMatchObject({ stderr })
+	})
+
+	it("preserves cancellation from repository-root resolution", async () => {
+		const controller = new AbortController()
+		const reason = new Error("Escape during repository root resolution")
+		controller.abort(reason)
+
+		await expect(repositoryRoot(repo, controller.signal)).rejects.toBe(reason)
 	})
 
 	it("pairs a fresh cleanup signal with its numeric timeout", () => {

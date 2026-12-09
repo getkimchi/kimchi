@@ -536,6 +536,124 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		}
 	}
 
+	function blockRepositoryRootResolution(name: string): string {
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, `${name}-git`)
+		const startedMarker = join(sandbox, `${name}-started`)
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" rev-parse --show-toplevel "*) printf started > "$REVIEW_TEST_REV_PARSE_STARTED"; exec sleep 30 ;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_REV_PARSE_STARTED", startedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		return startedMarker
+	}
+
+	async function waitForMarker(marker: string): Promise<void> {
+		const timeout = Date.now() + 5_000
+		while (!existsSync(marker)) {
+			if (Date.now() > timeout) throw new Error(`Timed out waiting for Git marker ${marker}.`)
+			await waitForDelay(10)
+		}
+	}
+
+	it("publishes a cancelled fallback when initial repository-root resolution is aborted", async () => {
+		const resolved = await target()
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const startedMarker = blockRepositoryRootResolution("initial-rev-parse")
+		const controller = new AbortController()
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, resolved, {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		controller.abort(new Error("Escape during repository root resolution"))
+
+		const result = await running
+		expect(ready).toBe(result)
+		expect(requests).toHaveLength(0)
+		expect(result.state.lenses[0]?.status).toBe("cancelled")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
+	})
+
+	it("publishes a cancelled wrap-up fallback when checkout-root resolution is aborted", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const requestCount = requests.length
+		const startedMarker = blockRepositoryRootResolution("wrap-up-rev-parse")
+		const controller = new AbortController()
+		const running = wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			signal: controller.signal,
+		})
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		controller.abort(new Error("Escape during wrap-up repository root resolution"))
+
+		const result = await running
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
+		expect(requests).toHaveLength(requestCount)
+	})
+
+	it("surfaces no-runner target cleanup failure after publishing the cancelled result", async () => {
+		const resolved = await target()
+		const cleanupError = new Error("Persistent snapshot cleanup failure")
+		resolved.cleanup = vi.fn(async () => {
+			throw cleanupError
+		})
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const startedMarker = blockRepositoryRootResolution("initial-rev-parse-cleanup")
+		const controller = new AbortController()
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, resolved, {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		const reason = new Error("Escape during repository root resolution")
+		controller.abort(reason)
+
+		const outcome = await running.catch((error: unknown) => error)
+		expect(ready).toBeDefined()
+		expect(requests).toHaveLength(0)
+		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
+		expect(outcome).toBeInstanceOf(Error)
+		if (!(outcome instanceof Error)) throw new Error("Expected cleanup rejection after fallback publication")
+		expect(outcome.message).toContain(reason.message)
+		expect(outcome.message).toContain("Cleanup also failed")
+		expect(outcome.message).toContain(cleanupError.message)
+		expect(existsSync(ready?.summaryPath ?? "")).toBe(true)
+	})
+
 	it("keeps the run failure primary and reveals nested checkout cleanup causes", async () => {
 		const { ctx } = await scriptedContext(defaultScript)
 		const resolved = await target()
@@ -2271,6 +2389,19 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const registrations = execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8" })
 		for (const checkout of result.reviewPaths?.checkoutPaths ?? []) expect(registrations).not.toContain(checkout)
 		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+
+		const summaryBeforeWrapUp = readFileSync(result.summaryPath, "utf8")
+		expect((await readReviewOrchestrationState(outputDir))?.timeLimitReached).toBe(false)
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+		})
+		expect(requests).toHaveLength(0)
+		expect(resumed.summary.completion?.time_limit_reached).toBe(false)
+		expect(readFileSync(resumed.summaryPath, "utf8")).toBe(summaryBeforeWrapUp)
 	})
 
 	it("publishes the bounded fallback before final-write cutoff when initial checkout stalls", async () => {
@@ -2319,6 +2450,20 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const reviewRoot = result.reviewPaths?.reviewRoot
 		expect(reviewRoot).toBeDefined()
 		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+		expect(result.summary.completion?.time_limit_reached).toBe(true)
+
+		const summaryBeforeWrapUp = readFileSync(result.summaryPath, "utf8")
+		expect((await readReviewOrchestrationState(outputDir))?.timeLimitReached).toBe(true)
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+		})
+		expect(requests).toHaveLength(0)
+		expect(resumed.summary.completion?.time_limit_reached).toBe(true)
+		expect(readFileSync(resumed.summaryPath, "utf8")).toBe(summaryBeforeWrapUp)
 	})
 
 	it("honours abort while lenses finish after an orchestrator failure", async () => {

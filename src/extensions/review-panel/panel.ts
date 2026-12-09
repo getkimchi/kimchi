@@ -1,6 +1,6 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { withCleanupError } from "../../shared/cleanup-error.js"
+import { isCombinedCleanupError, withCleanupError } from "../../shared/cleanup-error.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
@@ -99,16 +99,20 @@ function testGraceMs(name: "SUBMIT" | "CANCELLATION", productionMs: number): num
 const DEFAULT_SUBMIT_GRACE_MS = testGraceMs("SUBMIT", 30_000)
 const DEFAULT_CANCELLATION_GRACE_MS = testGraceMs("CANCELLATION", 1_000)
 const CLEANUP_EXIT_MARGIN_MS = 100
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 export const REVIEW_PANEL_FINAL_WRITE_HEADROOM_MS = 5_000
 
 function isInitialSetupCancellation(error: unknown, signal?: AbortSignal): boolean {
 	if (!signal?.aborted) return false
 	const seen = new Set<unknown>()
-	let current = error
-	while (current && !seen.has(current)) {
+	const pending = [error]
+	while (pending.length > 0) {
+		const current = pending.pop()
+		if (!current || seen.has(current)) continue
 		if (current === signal.reason || (current instanceof Error && current.name === "AbortError")) return true
 		seen.add(current)
-		current = current instanceof Error ? current.cause : undefined
+		if (current instanceof AggregateError) pending.push(...current.errors)
+		if (current instanceof Error) pending.push(current.cause)
 	}
 	return false
 }
@@ -207,14 +211,23 @@ function armInitialPreparationDeadline(
 	// Initial fallback has no orchestration to settle; retain one cancellation grace for publication.
 	const cutoff = deadline - headroomMs - DEFAULT_CANCELLATION_GRACE_MS
 	const abort = () => controller.abort(new Error("Review initial worktree preparation reached the manifest deadline."))
-	const remaining = cutoff - Date.now()
-	const timer = remaining > 0 ? setTimeout(abort, remaining) : undefined
-	if (timer === undefined) abort()
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const arm = () => {
+		const remaining = cutoff - Date.now()
+		if (remaining <= 0) {
+			timer = undefined
+			abort()
+			return
+		}
+		timer = setTimeout(arm, Math.min(remaining, MAX_TIMER_DELAY_MS))
+	}
+	arm()
 	return {
 		signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
 		deadlineSignal: controller.signal,
 		clear: () => {
 			if (timer !== undefined) clearTimeout(timer)
+			timer = undefined
 		},
 	}
 }
@@ -1689,12 +1702,42 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				}
 			} catch (error) {
 				if (!isInitialSetupCancellation(error, initialDeadline.signal)) throw error
+				if (isCombinedCleanupError(error)) {
+					hasCleanupFailure = true
+					cleanupFailure = error
+				}
 				return undefined
 			} finally {
 				initialDeadline.clear()
 			}
 		})()
 		if (initial === undefined) {
+			const timeLimitReached = initialDeadline.deadlineSignal?.aborted === true
+			await ReviewOrchestrationStore.create(outputDir, {
+				setup: {
+					schema_version: REVIEW_SETUP_STATE_VERSION,
+					startedAt: startOfSetup,
+					cutoffAt: reviewSetupCutoff(startOfSetup, deadline, headroomMs, options.reconciliationReserveMs),
+					cutoffFired: timeLimitReached,
+					worktrees: [],
+				},
+				orchestration: {
+					schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+					phase: "failed",
+					execute: options.execute === true,
+					lensesStarted: false,
+					orchestrator: { id: "orchestrator", status: "cancelled", worktreePath: "" },
+					followUps: [],
+					shared: { artifacts: [], paths: [], commands: [] },
+					suiteOutcome: {
+						status: "not_run",
+						note: "Review was cancelled before initial worktree preparation completed.",
+					},
+					timeLimitReached,
+					unresolvedQuestions: [],
+					resolvedEnvironmentGaps: [],
+				},
+			})
 			phase = "reserve"
 			await store.update((state) => {
 				for (const lens of state.lenses) {
@@ -1711,7 +1754,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 				worktreeRoot: runner?.worktrees.runDir,
 				hasVerifier: false,
 				environmentGaps: options.environmentGaps,
-				timeLimitReached: initialDeadline.deadlineSignal?.aborted === true,
+				timeLimitReached,
 			})
 			await usage.flush()
 			options.onProgress?.(result.progress)
@@ -1916,17 +1959,28 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					}
 				} catch (error) {
 					if (!isInitialSetupCancellation(error, checkoutDeadline.signal)) throw error
+					if (isCombinedCleanupError(error)) {
+						hasCleanupFailure = true
+						cleanupFailure = error
+					}
 					return undefined
 				} finally {
 					checkoutDeadline.clear()
 				}
 			})()
 			if (checkout === undefined) {
+				const checkoutTimeLimitReached = checkoutDeadline.deadlineSignal?.aborted === true
+				await orchestration.updateSetup((state) => {
+					state.cutoffFired ||= checkoutTimeLimitReached
+				})
+				await orchestration.updateOrchestration((state) => {
+					state.timeLimitReached = state.timeLimitReached === true || checkoutTimeLimitReached
+				})
 				result = await finalizeWithWriterRescan(store, outputDir, {
 					worktreeRoot: runner?.worktrees.runDir,
 					hasVerifier: false,
 					environmentGaps: options.environmentGaps,
-					timeLimitReached: checkoutDeadline.deadlineSignal?.aborted === true,
+					timeLimitReached: orchestration.orchestrationState.timeLimitReached,
 				})
 			} else {
 				const { runner: resumedRunner, worktree } = checkout
@@ -2009,4 +2063,9 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	if (hasCleanupFailure) throw cleanupFailure
 	if (completed === undefined) throw new Error("Review panel wrap-up finished without a result.")
 	return completed
+}
+
+export const REVIEW_PANEL_TESTING = {
+	armInitialPreparationDeadline,
+	cancellationGraceMs: DEFAULT_CANCELLATION_GRACE_MS,
 }

@@ -67,6 +67,10 @@ class CombinedCleanupError extends AggregateError {
 	}
 }
 
+export function isCombinedCleanupError(error: unknown): boolean {
+	return error instanceof CombinedCleanupError
+}
+
 /** Keep the operation failure primary while retaining bounded cleanup diagnostics on every surface. */
 export function withCleanupError(primary: unknown, cleanup: unknown): Error {
 	const context = `Cleanup also failed: ${formatCleanupError(cleanup)}`

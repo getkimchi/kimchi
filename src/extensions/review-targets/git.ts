@@ -409,6 +409,7 @@ export async function repositoryRoot(cwd: string, signal?: AbortSignal): Promise
 		if (!root) throw new Error("no worktree root")
 		return await realpath(root)
 	} catch (error) {
+		signal?.throwIfAborted()
 		if (error instanceof ReviewTargetError && error.code === "missing_object") throw error
 		throw new ReviewTargetError("not_a_worktree", `${cwd} is not inside a Git working tree: ${errorMessage(error)}`)
 	}

@@ -9,6 +9,7 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs"
@@ -246,6 +247,29 @@ describe("review worktree lifecycle", () => {
 		for (const worktree of worktrees) expect(existsSync(worktree.path)).toBe(false)
 		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktrees[0]?.path ?? "")
 		expect(existsSync(pool.runDir)).toBe(false)
+	})
+
+	it.skipIf(process.platform === "win32")("refuses fallback removal through a replaced parent symlink", async () => {
+		installGitWrapper(sandbox, `case " $* " in\n *" worktree remove "*) exit 86 ;;\nesac`)
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("replaced-parent")
+		const parent = dirname(worktree.path)
+		const originalParent = `${parent}-original`
+		const unrelated = join(sandbox, "unrelated")
+		const victim = join(unrelated, "checkout", "valuable.txt")
+		mkdirSync(dirname(victim), { recursive: true })
+		writeFileSync(victim, "must survive review cleanup\n")
+		renameSync(parent, originalParent)
+		symlinkSync(unrelated, parent, "dir")
+
+		try {
+			await expect(pool.cleanup()).rejects.toThrow("Could not remove every reviewer worktree")
+			expect(readFileSync(victim, "utf8")).toBe("must survive review cleanup\n")
+		} finally {
+			rmSync(parent, { force: true })
+			if (existsSync(originalParent)) renameSync(originalParent, parent)
+			await pool.cleanup().catch(() => {})
+		}
 	})
 
 	it.skipIf(process.platform === "win32")(

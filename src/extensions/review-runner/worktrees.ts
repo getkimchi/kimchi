@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
-import { link, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises"
+import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { withCleanupError } from "../../shared/cleanup-error.js"
 import { removeReviewTree } from "../../shared/remove-review-tree.js"
 import {
 	currentReviewHost,
@@ -98,6 +99,40 @@ async function pathExists(path: string): Promise<boolean> {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
 		throw error
 	}
+}
+
+/** Move one validated worktree parent aside before recursive removal. Renaming a
+ * replaced parent symlink only moves the link; it never moves or removes its target. */
+async function removeOwnedWorktreeFallback(runDir: string, checkoutPath: string): Promise<void> {
+	const unsafe = (detail: string) =>
+		new Error(`Refusing reviewer worktree fallback removal outside review-owned state: ${detail}`)
+	if (!contained(runDir, checkoutPath) || checkoutPath === runDir)
+		throw unsafe("the checkout path escapes the run root.")
+	const parent = dirname(checkoutPath)
+	if (!contained(runDir, parent) || parent === runDir) throw unsafe("the checkout has no owned parent directory.")
+
+	const rootMetadata = await lstat(runDir)
+	if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory())
+		throw unsafe("the run root is not a real directory.")
+	let current = runDir
+	for (const component of relative(runDir, checkoutPath).split(/[\\/]/).filter(Boolean)) {
+		current = join(current, component)
+		const metadata = await lstat(current).catch((error: unknown) => {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+			throw error
+		})
+		if (metadata === undefined) return
+		if (metadata.isSymbolicLink()) throw unsafe(`${current} is a symlink.`)
+		if (current !== checkoutPath && !metadata.isDirectory()) throw unsafe(`${current} is not a directory.`)
+	}
+	const [resolvedRoot, resolvedParent] = await Promise.all([realpath(runDir), realpath(parent)])
+	if (!contained(resolvedRoot, resolvedParent) || resolvedRoot === resolvedParent) {
+		throw unsafe("the resolved checkout parent escapes the run root.")
+	}
+
+	const quarantine = join(runDir, `.cleanup-${randomUUID()}`)
+	await rename(parent, quarantine)
+	await removeReviewTree(quarantine)
 }
 
 async function reviewOwnerState(manifest: WorktreeManifest): Promise<"live" | "dead" | "unknown"> {
@@ -387,6 +422,7 @@ class WorktreePool implements ReviewWorktreePool {
 			const failures: unknown[] = []
 			for (const entry of [...this.entries.values()].reverse()) {
 				const removalErrors: unknown[] = []
+				let fallbackFailed = false
 				try {
 					if (await pathExists(entry.path)) {
 						await gitText(this.repository, ["worktree", "remove", "--force", entry.path], {
@@ -396,13 +432,14 @@ class WorktreePool implements ReviewWorktreePool {
 				} catch (error) {
 					removalErrors.push(error)
 					try {
-						await removeReviewTree(entry.path)
+						await removeOwnedWorktreeFallback(this.runDir, entry.path)
 					} catch (fallbackError) {
+						fallbackFailed = true
 						removalErrors.push(fallbackError)
 					}
 				}
 				try {
-					if (await pathExists(entry.path)) {
+					if (fallbackFailed || (await pathExists(entry.path))) {
 						failures.push(
 							new AggregateError(removalErrors, `Could not remove reviewer worktree checkout ${entry.path}.`),
 						)
@@ -518,8 +555,26 @@ export async function createReviewWorktreePool(options: ReviewWorktreeOptions): 
 			options.worktreeCrashPoint,
 		)
 	} catch (error) {
-		if (runDir) await removeReviewTree(runDir).catch(() => {})
-		await options.target.cleanup().catch(() => {})
+		const cleanupErrors: unknown[] = []
+		if (runDir) {
+			try {
+				await removeReviewTree(runDir)
+			} catch (cleanupError) {
+				cleanupErrors.push(cleanupError)
+			}
+		}
+		try {
+			await options.target.cleanup()
+		} catch (cleanupError) {
+			cleanupErrors.push(cleanupError)
+		}
+		if (cleanupErrors.length > 0) {
+			const cleanup =
+				cleanupErrors.length === 1
+					? cleanupErrors[0]
+					: new AggregateError(cleanupErrors, "Could not clean up the incomplete reviewer worktree pool.")
+			throw withCleanupError(error, cleanup)
+		}
 		throw error
 	}
 }
@@ -612,7 +667,7 @@ export async function recoverReviewWorktrees(
 						if (result.exitCode !== 0 && (await pathExists(join(path, ".git")))) {
 							throw gitResultError(args, result)
 						}
-						await removeReviewTree(path)
+						await removeOwnedWorktreeFallback(runDir, path)
 					}
 					removedWorktrees.push(path)
 				}
