@@ -1796,8 +1796,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							changeMode(ctx, current, { mode: "plan", initiatedBy: "user", source: "runtime" }, "ferment_restore")
 						}
 					}
+					let started = false
 					try {
 						const result = await startFermentRun(pi, ctx, objective, "plan_review")
+						started = result.started
 						if (result.started) activePlanSlug = undefined
 						else restorePlan()
 					} catch (error) {
@@ -1805,7 +1807,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						const message = error instanceof Error ? error.message : String(error)
 						notifyUser(ctx, `Could not start this plan as a ferment: ${message}.`, "error")
 					} finally {
-						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
+						if (!started) notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
 					}
 				})
 			} else if (payload.decision === "start_cloud") {

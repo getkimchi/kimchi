@@ -2,7 +2,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import type { ClientCapabilities } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { ADVERTISED_CAPABILITIES } from "../../../src/modes/acp/capabilities.js"
 import type { FakeResponseScript } from "../tui/support/fake-openai-server.js"
 import { createPRWatchTargets } from "../tui/support/pr-watch-targets.js"
 import { chatRequests } from "../tui/support/wire-requests.js"
@@ -11,6 +13,10 @@ import { newSession, prompt } from "./support/scenarios.js"
 
 const PR_URL = "https://github.com/example/kimchi-lab/pull/42"
 const GH_LOG = "gh-calls.log"
+const PLAN_REVIEW_CAPABILITIES: ClientCapabilities = {
+	fs: { readTextFile: false, writeTextFile: false },
+	elicitation: { form: {} },
+}
 
 function responses(watchAvailable: boolean): FakeResponseScript[] {
 	return [
@@ -265,6 +271,41 @@ describe("Ferment V3 ACP flow", () => {
 		// Plan-only policy resolves startup to Plan mode; the direct org-policy command guard is unit-tested.
 		expect(policy.chunks).toContain("Leave Plan mode to start a /ferment run.")
 		expect(chatRequests(restricted)).toHaveLength(0)
+	})
+
+	it("keeps the original Plan-review prompt open through Start as ferment and allows a follow-up", async () => {
+		const fixture = await startAcpFixture({
+			artifactName: "ferment-v3-plan-review",
+			extraArgs: ["--plan"],
+			responses: [
+				{
+					stream: ["Here is my plan."],
+					toolCalls: [
+						{
+							function: {
+								name: "submit_plan",
+								arguments: JSON.stringify({ plan: "# Plan: Cache Layer\n\n## Goal\nAdd a cache layer." }),
+							},
+						},
+					],
+				},
+				{ stream: ["Ferment output inside the original prompt."] },
+				{ stream: ["Follow-up output."] },
+			],
+			clientCapabilities: PLAN_REVIEW_CAPABILITIES,
+			clientMeta: { "kimchi.dev": { ...ADVERTISED_CAPABILITIES } },
+		})
+		fixtures.push(fixture)
+		const sessionId = await newSession(fixture, fixture.workDir)
+		fixture.client.answerNextElicitationWith({ action: "accept", content: { value: "Start as ferment" } })
+
+		const first = await prompt(fixture, sessionId, "Make me a plan and ferment it")
+		expect(first.stopReason).toBe("end_turn")
+		expect(first.chunks).toContain("Ferment output inside the original prompt.")
+
+		const followUp = await prompt(fixture, sessionId, "Confirm the session still works")
+		expect(followUp.stopReason).toBe("end_turn")
+		expect(followUp.chunks).toContain("Follow-up output.")
 	})
 
 	it("replays the visible PR answer but not the custom run entry", async () => {
