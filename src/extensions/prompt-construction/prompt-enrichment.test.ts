@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { arch, version as osVersion, platform, release, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai"
-import { type ExtensionAPI, loadSkillsFromDir, type ToolInfo } from "@earendil-works/pi-coding-agent"
+import {
+	DefaultPackageManager,
+	type ExtensionAPI,
+	loadSkillsFromDir,
+	type ToolInfo,
+} from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
@@ -711,6 +716,36 @@ describe("prompt enrichment skills", () => {
 
 		const paths = result?.skillPaths ?? []
 		expect(paths.some((p) => p.includes(".claude"))).toBe(false)
+	})
+
+	it("skips native package resolution during resources_discover when no configured Claude path exists", async () => {
+		const cwd = join(dir, "project")
+		const nativeSkills = join(dir, "configured", "skills")
+		mkdirSync(cwd, { recursive: true })
+		mkdirSync(nativeSkills, { recursive: true })
+		const resolveSpy = vi.spyOn(DefaultPackageManager.prototype, "resolve")
+
+		// Empty configured skill paths -> no native inventory resolution.
+		const emptyHandler = buildPromptExtensionWithHandlers([]).resourcesDiscover
+		if (!emptyHandler) throw new Error("resources_discover handler was not registered")
+		await emptyHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Native-only configured skill paths -> still no native inventory resolution.
+		const nativeHandler = buildPromptExtensionWithHandlers([nativeSkills]).resourcesDiscover
+		if (!nativeHandler) throw new Error("resources_discover handler was not registered")
+		await nativeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Configured Claude skill path present on disk -> resolves native inventory once.
+		writeRawSkill(
+			join(cwd, ".claude", "skills", "rex", "SKILL.md"),
+			"---\nname: rex\ndescription: Rex.\n---\nRun rex.\n",
+		)
+		const claudeHandler = buildPromptExtensionWithHandlers([".claude/skills"]).resourcesDiscover
+		if (!claudeHandler) throw new Error("resources_discover handler was not registered")
+		await claudeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).toHaveBeenCalledTimes(1)
 	})
 })
 

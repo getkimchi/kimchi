@@ -86,19 +86,28 @@ export function clearProjectScopeTrust(cwd: string): void {
 }
 
 /**
- * Whether project-scoped resources under `cwd` (default: the process cwd) may
- * take effect. Returns the nearest recorded decision for cwd or one of its
- * ancestors; no recorded decision means untrusted.
+ * Nearest recorded in-memory project-trust decision for `cwd` (default: the
+ * process cwd) or one of its ancestors, or `undefined` when no decision has
+ * been recorded yet.
  */
-export function isProjectScopeAllowed(cwd: string = process.cwd()): boolean {
+export function getProjectScopeTrustDecision(cwd: string = process.cwd()): boolean | undefined {
 	let current = resolve(cwd)
 	while (true) {
 		const decision = projectScopeTrustByCwd.get(current)
 		if (decision !== undefined) return decision
 		const parent = dirname(current)
-		if (parent === current) return false
+		if (parent === current) return undefined
 		current = parent
 	}
+}
+
+/**
+ * Whether project-scoped resources under `cwd` (default: the process cwd) may
+ * take effect. Returns the nearest recorded decision for cwd or one of its
+ * ancestors; no recorded decision means untrusted.
+ */
+export function isProjectScopeAllowed(cwd: string = process.cwd()): boolean {
+	return getProjectScopeTrustDecision(cwd) === true
 }
 
 /** Test hook: forget every recorded decision. */
