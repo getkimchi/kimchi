@@ -2211,19 +2211,21 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		)
 	})
 
-	it("publishes a bounded cancelled result when initial worktree creation is aborted", async () => {
+	it("drains an in-flight add before cleaning up an aborted initial checkout", async () => {
 		const controller = new AbortController()
 		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
 		const wrapperDir = join(sandbox, "blocked-git")
 		const startedMarker = join(sandbox, "worktree-add-started")
+		const finishedMarker = join(sandbox, "worktree-add-finished")
 		mkdirSync(wrapperDir)
 		const wrapper = join(wrapperDir, "git")
 		writeFileSync(
 			wrapper,
-			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*)\n  ( trap 'printf interrupted > "$REVIEW_TEST_WORKTREE_ADD_FINISHED"; exit 143' TERM; printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; sleep 0.3; "${realGit}" "$@"; printf finished > "$REVIEW_TEST_WORKTREE_ADD_FINISHED" ) > /dev/null 2>&1 &\n  child=$!\n  trap 'exit 143' TERM INT HUP\n  wait "$child"\n  exit $?\n ;;\nesac\nexec "${realGit}" "$@"\n`,
 		)
 		execFileSync("chmod", ["+x", wrapper])
 		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_STARTED", startedMarker)
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_FINISHED", finishedMarker)
 		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
@@ -2248,6 +2250,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		controller.abort(new Error("Escape during initial worktree creation"))
 
 		const result = await running
+		while (!existsSync(finishedMarker)) {
+			if (Date.now() > abortBy) throw new Error("Timed out waiting for the detached worktree add.")
+			await waitForDelay(10)
+		}
 		expect(ready).toBe(result)
 		expect(requests).toHaveLength(0)
 		expect(result.state.lenses).toEqual([
@@ -2261,6 +2267,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(existsSync(result.summaryPath)).toBe(true)
 		const reviewRoot = result.reviewPaths?.reviewRoot
 		expect(reviewRoot).toBeDefined()
+		for (const checkout of result.reviewPaths?.checkoutPaths ?? []) expect(existsSync(checkout)).toBe(false)
+		const registrations = execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8" })
+		for (const checkout of result.reviewPaths?.checkoutPaths ?? []) expect(registrations).not.toContain(checkout)
 		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
 	})
 

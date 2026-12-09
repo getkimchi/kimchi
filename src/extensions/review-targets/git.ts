@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -55,6 +55,8 @@ export interface GitRunOptions {
 	config?: readonly string[]
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
+	/** On POSIX, own a process group and stop all checkout writers when the signal aborts. */
+	processGroup?: "owned"
 }
 
 /** Fresh, consistently paired signal and numeric timeout for post-cancellation cleanup Git commands. */
@@ -94,6 +96,12 @@ export class GitCommandError extends Error {
 	}
 }
 
+export class GitProcessGroupCleanupError extends Error {
+	constructor(readonly processGroupId: number) {
+		super(`Git checkout process group ${processGroupId} did not exit within the post-cancellation cleanup bound.`)
+	}
+}
+
 function missingObjectOutput(value: string): boolean {
 	return /missing (?:blob|tree|commit|object)|unable to read (?:tree )?[0-9a-f]{7,64}|could not fetch .+ from promisor remote|object not found|no such object/i.test(
 		value,
@@ -128,6 +136,104 @@ function finished(raw: RawGitResult): GitResult {
 	}
 }
 
+async function awaitOwnedProcessGroupExit(processGroupId: number): Promise<void> {
+	const deadline = Date.now() + REVIEW_CLEANUP_GIT_TIMEOUT_MS
+	for (;;) {
+		try {
+			process.kill(-processGroupId, 0)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") return
+		}
+		if (Date.now() >= deadline) throw new GitProcessGroupCleanupError(processGroupId)
+		await new Promise((resolve) => setTimeout(resolve, 10))
+	}
+}
+
+function runOwnedRaw(
+	commandArgs: readonly string[],
+	env: NodeJS.ProcessEnv,
+	options: GitRunOptions,
+): Promise<RawGitResult> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("git", commandArgs, {
+			env,
+			signal: options.signal,
+			detached: true,
+			stdio: ["pipe", "pipe", "pipe"],
+		})
+		const processGroupId = child.pid
+		const stdout: Buffer[] = []
+		const stderr: Buffer[] = []
+		let failure: GitProcessError | undefined
+		let timedOut = false
+		let outputBytes = 0
+		let timer: NodeJS.Timeout | undefined
+		const stop = () => {
+			if (processGroupId === undefined) return
+			try {
+				process.kill(-processGroupId, "SIGTERM")
+			} catch {
+				// A concurrently exiting group is drained by the close handler below.
+			}
+		}
+		options.signal?.addEventListener("abort", stop, { once: true })
+		const timeoutMs = options.timeout ?? GIT_TIMEOUT_MS
+		if (timeoutMs > 0) {
+			timer = setTimeout(() => {
+				timedOut = true
+				failure = Object.assign(new Error(`Git command timed out after ${timeoutMs}ms`), {
+					killed: true,
+				})
+				stop()
+			}, timeoutMs)
+		}
+		const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+			chunks.push(chunk)
+			outputBytes += chunk.byteLength
+			if (outputBytes > MAX_GIT_OUTPUT_BYTES && !failure) {
+				failure = Object.assign(new Error("Git command output exceeded the maximum buffer size."), {
+					code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+				})
+				stop()
+			}
+		}
+		child.stdout.on("data", collect(stdout))
+		child.stderr.on("data", collect(stderr))
+		child.once("error", (error) => {
+			failure ??= error as GitProcessError
+		})
+		child.once("close", (code, signal) => {
+			if (timer) clearTimeout(timer)
+			options.signal?.removeEventListener("abort", stop)
+			if (!failure && (code !== 0 || signal !== null)) {
+				failure = Object.assign(
+					new Error(signal ? `Git process received ${signal}.` : `Git process exited with ${code}.`),
+					{
+						code: code ?? signal ?? 1,
+						killed: signal !== null,
+					},
+				)
+			}
+			const result = {
+				stdout: Buffer.concat(stdout),
+				stderr: Buffer.concat(stderr),
+				...(failure ? { failure } : {}),
+				...(timedOut && !options.signal?.aborted ? { timedOut: true } : {}),
+			}
+			if (processGroupId === undefined) {
+				resolve(result)
+				return
+			}
+			void awaitOwnedProcessGroupExit(processGroupId).then(
+				() => resolve(result),
+				(error) => reject(error),
+			)
+		})
+		child.stdin.on("error", () => {})
+		child.stdin.end(options.input)
+	})
+}
+
 function runRaw(
 	cwd: string,
 	args: readonly string[],
@@ -136,10 +242,23 @@ function runRaw(
 	extraConfig: readonly string[],
 	options: GitRunOptions,
 ): Promise<RawGitResult> {
+	const commandArgs = [
+		"-c",
+		"core.fsmonitor=false",
+		"-c",
+		`core.hooksPath=${hooksDir}`,
+		...extraConfig,
+		"-C",
+		cwd,
+		...args,
+	]
+	if (options.processGroup === "owned" && process.platform !== "win32") {
+		return runOwnedRaw(commandArgs, env, options)
+	}
 	return new Promise((resolve) => {
 		const child = execFile(
 			"git",
-			["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${hooksDir}`, ...extraConfig, "-C", cwd, ...args],
+			commandArgs,
 			{
 				encoding: "buffer",
 				timeout: options.timeout ?? GIT_TIMEOUT_MS,

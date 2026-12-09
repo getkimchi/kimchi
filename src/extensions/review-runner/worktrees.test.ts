@@ -358,6 +358,47 @@ describe("review worktree lifecycle", () => {
 		expect(refExists(repo, target.scope.pinned.snapshotRef ?? "")).toBe(false)
 	})
 
+	it("drains an interrupted add before removing its pending checkout and manifest", async () => {
+		const startedMarker = join(sandbox, "pool-add-started")
+		const finishedMarker = join(sandbox, "pool-add-finished")
+		installGitWrapper(
+			sandbox,
+			`case " $* " in\n *" worktree add "*)\n  ( trap 'printf interrupted > "$REVIEW_TEST_POOL_ADD_FINISHED"; exit 143' TERM; printf started > "$REVIEW_TEST_POOL_ADD_STARTED"; sleep 0.3; "$REVIEW_TEST_REAL_GIT" "$@"; printf finished > "$REVIEW_TEST_POOL_ADD_FINISHED" ) > /dev/null 2>&1 &\n  child=$!\n  trap 'exit 143' TERM INT HUP\n  wait "$child"\n  exit $?\n ;;\nesac`,
+		)
+		vi.stubEnv("REVIEW_TEST_POOL_ADD_STARTED", startedMarker)
+		vi.stubEnv("REVIEW_TEST_POOL_ADD_FINISHED", finishedMarker)
+		const controller = new AbortController()
+		const pool = await createReviewWorktreePool({
+			target: await branchTarget(),
+			outputDir,
+			rootDir,
+			signal: controller.signal,
+		})
+		const creating = pool.getWorktree("interrupted")
+		const deadline = Date.now() + 5_000
+		while (!existsSync(startedMarker)) {
+			if (Date.now() > deadline) throw new Error("Timed out starting the worktree add")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		const manifest = JSON.parse(readFileSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST), "utf8")) as {
+			worktrees: Array<{ path: string; status: string }>
+		}
+		const pendingPath = manifest.worktrees[0]?.path
+		expect(manifest.worktrees).toEqual([expect.objectContaining({ path: pendingPath, status: "pending" })])
+		controller.abort(new Error("interrupt checkout setup"))
+		await expect(creating).rejects.toThrow()
+		await expect(pool.cleanup()).resolves.toBeUndefined()
+		while (!existsSync(finishedMarker)) {
+			if (Date.now() > deadline) throw new Error("Timed out draining the worktree add")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		expect(pendingPath).toBeDefined()
+		expect(existsSync(pendingPath ?? "")).toBe(false)
+		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(pendingPath)
+		expect(existsSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST))).toBe(false)
+		expect(existsSync(pool.runDir)).toBe(false)
+	})
+
 	it("removes worktrees before the snapshot ref and makes cleanup idempotent", async () => {
 		writeFileSync(join(repo, "file.txt"), "working tree\n")
 		const target = await resolveReviewTarget(parseReviewTargetArgs(["working-tree"]) as ExplicitReviewRequest, {
@@ -412,6 +453,75 @@ describe("review worktree lifecycle", () => {
 		expect(existsSync(pool.runDir)).toBe(false)
 		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree.path)
 		expect(refExists(repo, snapshotRef ?? "")).toBe(false)
+	})
+
+	it("reclaims a fresh dead-owner manifest while preserving live and unverifiable owners", async () => {
+		const deadPool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const livePool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const unknownPool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const deadWorktree = await deadPool.getWorktree("dead")
+		const liveWorktree = await livePool.getWorktree("live")
+		const unknownWorktree = await unknownPool.getWorktree("unknown")
+		try {
+			await markManifestProcessExited(deadPool.runDir)
+			const unknownManifestPath = join(unknownPool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+			const unknownManifest = JSON.parse(readFileSync(unknownManifestPath, "utf8")) as Record<string, unknown>
+			writeFileSync(
+				unknownManifestPath,
+				`${JSON.stringify({ ...unknownManifest, ownerHost: "other-host" }, null, 2)}\n`,
+			)
+
+			const recovered = await recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })
+
+			expect(recovered.map((run) => run.runDir)).toEqual([deadPool.runDir])
+			expect(existsSync(deadWorktree.path)).toBe(false)
+			expect(existsSync(deadPool.runDir)).toBe(false)
+			expect(existsSync(liveWorktree.path)).toBe(true)
+			expect(existsSync(livePool.runDir)).toBe(true)
+			expect(existsSync(unknownWorktree.path)).toBe(true)
+			expect(existsSync(unknownPool.runDir)).toBe(true)
+		} finally {
+			await deadPool.cleanup().catch(() => {})
+			await livePool.cleanup()
+			await unknownPool.cleanup()
+		}
+	})
+
+	it("treats a matching PID with a different start identity as a dead owner", async () => {
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("reused-pid")
+		const manifestPath = join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>
+		writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, ownerStart: "different-start" }, null, 2)}\n`)
+		try {
+			await expect(recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })).resolves.toEqual([
+				expect.objectContaining({ runDir: pool.runDir, removedWorktrees: [worktree.path] }),
+			])
+			expect(existsSync(worktree.path)).toBe(false)
+			expect(existsSync(pool.runDir)).toBe(false)
+		} finally {
+			await pool.cleanup().catch(() => {})
+		}
+	})
+
+	it("reclaims an age-expired manifest when its owner cannot be verified", async () => {
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("missing-owner-old")
+		const manifestPath = join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>
+		manifest.ownerStart = undefined
+		writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+		const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+		utimesSync(manifestPath, old, old)
+		try {
+			await expect(recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })).resolves.toEqual([
+				expect.objectContaining({ runDir: pool.runDir, removedWorktrees: [worktree.path] }),
+			])
+			expect(existsSync(worktree.path)).toBe(false)
+			expect(existsSync(pool.runDir)).toBe(false)
+		} finally {
+			if (existsSync(pool.runDir)) await pool.cleanup()
+		}
 	})
 
 	it("reclaims dead manifest state after its repository is deleted", async () => {

@@ -67,6 +67,7 @@ import {
 	emitReviewChildUsage,
 	emitReviewSystemMessage,
 	flushReviewPrintEvents,
+	type ReviewPrintTermination,
 	startReviewPrintTermination,
 	updateReviewPrintProgress,
 } from "./stream.js"
@@ -1000,6 +1001,7 @@ export async function runReviewCommand(
 	// Stream setup and TUI startup must remain synchronous with command dispatch.
 	configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	const deps = { ...dependencies, ...options.dependencies }
+	let localPrintTermination: ReviewPrintTermination | undefined
 	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
 		showReviewStartupIndicator(ctx, "Starting review…")
 	}
@@ -1011,7 +1013,20 @@ export async function runReviewCommand(
 			throw invalid(
 				"Local /review targets require experimental mode or --review print mode; use --manifest or wrap-up.",
 			)
-		} else await runLocal(args, ctx, pi, deps)
+		} else {
+			if (isPrintModeEnabled()) {
+				localPrintTermination = startReviewPrintTermination({
+					deadlineMs: Number.POSITIVE_INFINITY,
+					abort: (reason) => {
+						void cancelActiveReview(
+							ctx.sessionManager.getSessionId(),
+							reason instanceof Error ? reason.message : String(reason),
+						)
+					},
+				})
+			}
+			await runLocal(args, ctx, pi, deps)
+		}
 	} catch (error) {
 		if (isPrintModeEnabled() || !ctx.hasUI || ctx.mode === "print" || ctx.mode === "json") {
 			printReviewError(error)
@@ -1025,6 +1040,7 @@ export async function runReviewCommand(
 		}
 	} finally {
 		clearReviewWidget(ctx)
+		await localPrintTermination?.finish()
 		await flushReviewPrintEvents()
 	}
 }

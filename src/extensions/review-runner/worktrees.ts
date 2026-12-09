@@ -11,9 +11,11 @@ import {
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
 import {
 	GIT_NO_TIMEOUT,
+	GitProcessGroupCleanupError,
 	gitBytes,
 	gitResultError,
 	gitText,
+	REVIEW_CLEANUP_GIT_TIMEOUT_MS,
 	repositoryRoot,
 	reviewCleanupGitOptions,
 } from "../review-targets/git.js"
@@ -98,10 +100,9 @@ async function pathExists(path: string): Promise<boolean> {
 	}
 }
 
-async function ownerIsLive(manifest: WorktreeManifest): Promise<boolean> {
-	if (manifest.ownerPid === undefined && manifest.ownerHost === undefined && manifest.ownerStart === undefined) {
-		// Unknown ownership is not proof that reclamation is safe.
-		return true
+async function reviewOwnerState(manifest: WorktreeManifest): Promise<"live" | "dead" | "unknown"> {
+	if (manifest.ownerPid === undefined || manifest.ownerHost === undefined || manifest.ownerStart === undefined) {
+		return "unknown"
 	}
 	if (
 		typeof manifest.ownerPid !== "number" ||
@@ -114,20 +115,19 @@ async function ownerIsLive(manifest: WorktreeManifest): Promise<boolean> {
 	) {
 		throw new Error("Reviewer worktree manifest has an unsafe owner identity.")
 	}
-	// Hostnames can change with the network. A foreign or unverifiable owner
-	// belongs to another review namespace and must never be reclaimed locally.
-	if (manifest.ownerHost !== currentReviewHost()) return true
+	// Hostnames can change with the network. Only the caller's age cutoff may
+	// authorize reclaiming a foreign host's unverifiable manifest.
+	if (manifest.ownerHost !== currentReviewHost()) return "unknown"
 	try {
 		process.kill(manifest.ownerPid, 0)
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
-		return true
+		if ((error as NodeJS.ErrnoException).code === "ESRCH") return "dead"
+		return "unknown"
 	}
 	try {
-		return (await reviewProcessStartIdentity(manifest.ownerPid)) === manifest.ownerStart
+		return (await reviewProcessStartIdentity(manifest.ownerPid)) === manifest.ownerStart ? "live" : "dead"
 	} catch {
-		// Unknown liveness preserves another root; it never guesses from PID reuse.
-		return true
+		return "unknown"
 	}
 }
 
@@ -195,6 +195,7 @@ class WorktreePool implements ReviewWorktreePool {
 	}> = []
 	private activeLeases = 0
 	private cleaned = false
+	private checkoutSettlementFailed = false
 	private cleanupPromise?: Promise<void>
 
 	constructor(
@@ -206,7 +207,17 @@ class WorktreePool implements ReviewWorktreePool {
 		private readonly manifest: WorktreeManifest,
 		private readonly signal?: AbortSignal,
 		private readonly crashPoint?: ReviewWorktreeOptions["worktreeCrashPoint"],
-	) {}
+	) {
+		this.signal?.addEventListener(
+			"abort",
+			() => {
+				// Start stopping and draining checkout writers before report finalization
+				// consumes the shorter outer cancellation window.
+				void this.cleanup().catch(() => {})
+			},
+			{ once: true },
+		)
+	}
 
 	async getWorktree(
 		id: string,
@@ -263,6 +274,7 @@ class WorktreePool implements ReviewWorktreePool {
 				await gitText(this.repository, ["worktree", "add", "--quiet", "--detach", path, worktreeBase.pinnedSha], {
 					signal: this.signal,
 					timeout: GIT_NO_TIMEOUT,
+					processGroup: "owned",
 				})
 				await this.crashPoint?.("after-add", { path, runDir: this.runDir })
 				const gitAdminDir = await captureReviewWorktreeGitAdmin(path, this.signal)
@@ -277,8 +289,9 @@ class WorktreePool implements ReviewWorktreePool {
 				this.worktrees.set(key, worktree)
 				return worktree
 			} catch (error) {
-				await removeReviewTree(path).catch(() => {})
+				if (error instanceof GitProcessGroupCleanupError) this.checkoutSettlementFailed = true
 				if (!this.signal?.aborted) {
+					await removeReviewTree(path).catch(() => {})
 					await gitText(this.repository, ["worktree", "prune"], reviewCleanupGitOptions()).catch(() => {})
 				}
 				throw error
@@ -346,14 +359,31 @@ class WorktreePool implements ReviewWorktreePool {
 		}
 	}
 
-	cleanup = (): Promise<void> => {
-		if (this.cleanupPromise) return this.cleanupPromise
-		this.cleaned = true
-		for (const waiter of this.waiters.splice(0)) {
-			waiter.signal?.removeEventListener("abort", waiter.onAbort ?? (() => {}))
-			waiter.reject(new Error("Reviewer worktrees were cleaned up before a lease became available."))
+	private async drainPendingCheckouts(): Promise<void> {
+		const creations = [...this.pending.values()]
+		if (this.checkoutSettlementFailed) {
+			throw new Error("An interrupted reviewer checkout process could not be reaped; its manifest was retained.")
 		}
-		const operation = serializeRepository(this.repository, async () => {
+		if (creations.length === 0) return
+		const signal = AbortSignal.timeout(REVIEW_CLEANUP_GIT_TIMEOUT_MS)
+		let onTimeout!: () => void
+		const timeout = new Promise<never>((_resolve, reject) => {
+			onTimeout = () => reject(new Error("Timed out draining in-flight reviewer checkout processes."))
+			signal.addEventListener("abort", onTimeout, { once: true })
+		})
+		try {
+			if (signal.aborted) onTimeout()
+			await Promise.race([Promise.allSettled(creations).then(() => undefined), timeout])
+		} finally {
+			signal.removeEventListener("abort", onTimeout)
+		}
+		if (this.checkoutSettlementFailed) {
+			throw new Error("An interrupted reviewer checkout process could not be reaped; its manifest was retained.")
+		}
+	}
+
+	private async removeAfterDrain(): Promise<void> {
+		await serializeRepository(this.repository, async () => {
 			const failures: unknown[] = []
 			for (const entry of [...this.entries.values()].reverse()) {
 				const removalErrors: unknown[] = []
@@ -427,6 +457,16 @@ class WorktreePool implements ReviewWorktreePool {
 			await this.releaseTarget()
 			await removeReviewTree(this.runDir)
 		})
+	}
+
+	cleanup = (): Promise<void> => {
+		if (this.cleanupPromise) return this.cleanupPromise
+		this.cleaned = true
+		for (const waiter of this.waiters.splice(0)) {
+			waiter.signal?.removeEventListener("abort", waiter.onAbort ?? (() => {}))
+			waiter.reject(new Error("Reviewer worktrees were cleaned up before a lease became available."))
+		}
+		const operation = this.drainPendingCheckouts().then(() => this.removeAfterDrain())
 		this.cleanupPromise = operation.catch((error) => {
 			this.cleanupPromise = undefined
 			throw error
@@ -542,9 +582,12 @@ export async function recoverReviewWorktrees(
 			const manifestPath = join(runDir, MANIFEST)
 			if (!(await pathExists(manifestPath))) continue
 			const metadata = await stat(manifestPath)
-			if (options.olderThanMs > 0 && metadata.mtimeMs > cutoff) continue
 			const manifest = parseManifest(runDir, JSON.parse(await readFile(manifestPath, "utf8")))
-			if (await ownerIsLive(manifest)) continue
+			const ownerState = await reviewOwnerState(manifest)
+			if (ownerState === "live") continue
+			// A zero age threshold is used for local crash recovery, never as evidence
+			// that a foreign or otherwise unverifiable owner can be reclaimed.
+			if (ownerState === "unknown" && (options.olderThanMs === 0 || metadata.mtimeMs > cutoff)) continue
 			await serializeRepository(manifest.repository, async () => {
 				if (!(await pathExists(manifest.repository))) {
 					await removeReviewTree(runDir)

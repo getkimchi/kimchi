@@ -77,7 +77,7 @@ function sameListenerRegistration(left: RawSignalListener, right: RawSignalListe
 	)
 }
 
-/** Scoped replacement for upstream print-mode's immediate TERM disposal. Only
+/** Scoped replacement for upstream print-mode's immediate signal disposal. Only
  * an active review command installs this; ordinary print sessions are untouched. */
 export class ReviewPrintTermination {
 	private readonly previous = new Map<NodeJS.Signals, NodeJS.SignalsListener[]>()
@@ -86,7 +86,8 @@ export class ReviewPrintTermination {
 	private terminated = false
 	private finished = false
 	private forced = false
-	private readonly terminateHandler = () => this.terminate()
+	private signalExitCode: 129 | 130 | 143 = 143
+	private readonly terminateHandler = (signal: NodeJS.Signals) => this.terminate(signal)
 
 	constructor(private readonly options: ReviewPrintTerminationOptions) {}
 
@@ -95,7 +96,9 @@ export class ReviewPrintTermination {
 	}
 
 	start(): void {
-		for (const signal of ["SIGTERM"] as const) {
+		const signals: NodeJS.Signals[] =
+			process.platform === "win32" ? ["SIGTERM", "SIGINT"] : ["SIGTERM", "SIGHUP", "SIGINT"]
+		for (const signal of signals) {
 			const listeners = process.rawListeners(signal) as NodeJS.SignalsListener[]
 			this.previous.set(signal, listeners)
 			for (const listener of listeners) process.off(signal, listener)
@@ -117,10 +120,10 @@ export class ReviewPrintTermination {
 			this.abortController.abort(new Error("Review print finalization grace expired."))
 			emitReviewAgentSettled()
 			void flushReviewPrintEvents().finally(() => {
-				process.exitCode = 143
-				// Last-resort watchdog only. Normal and TERM finalization return through
-				// the ordinary print host and never need an immediate process.exit.
-				process.exit(143)
+				process.exitCode = this.signalExitCode
+				// Last-resort watchdog only. Normal signal finalization returns through
+				// the ordinary print host and never needs an immediate process.exit.
+				process.exit(this.signalExitCode)
 			})
 		}
 		const arm = () => {
@@ -130,13 +133,20 @@ export class ReviewPrintTermination {
 		arm()
 	}
 
-	private terminate(): void {
-		if (this.finished || this.terminated) return
-		this.terminated = true
-		const reason = new Error("Review print received SIGTERM; finalizing durable review output.")
-		this.options.abort(reason)
-		this.abortController.abort(reason)
-		process.exitCode = 143
+	private terminate(signal: NodeJS.Signals): void {
+		if (this.finished) return
+		const exitCode = signal === "SIGHUP" ? 129 : signal === "SIGINT" ? 130 : 143
+		if (this.terminated) {
+			this.forced = true
+			process.exit(exitCode)
+		} else {
+			this.terminated = true
+			this.signalExitCode = exitCode
+			const reason = new Error(`Review print received ${signal}; finalizing durable review output.`)
+			this.options.abort(reason)
+			this.abortController.abort(reason)
+			process.exitCode = exitCode
+		}
 	}
 
 	async finish(): Promise<void> {
@@ -156,7 +166,7 @@ export class ReviewPrintTermination {
 		}
 		this.previous.clear()
 		termination = undefined
-		if (this.terminated && !this.forced) process.exitCode = 143
+		if (this.terminated && !this.forced) process.exitCode = this.signalExitCode
 	}
 }
 
