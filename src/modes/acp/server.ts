@@ -127,6 +127,7 @@ import { resolveMarkerForDisplay } from "../../extensions/display-budget.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
+import { FIND_OUTPUT_ENTRY_TYPE, isFindCommandEntryData } from "../../extensions/find-command.js"
 import { installKimchiOAuth } from "../../extensions/login/flow.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
@@ -3152,6 +3153,26 @@ export class KimchiAcpAgent {
 			case "thinking_level_changed": {
 				if (this.subagentRegistry.has(sessionId)) return
 				this.rememberModelThinking(entry, event.level)
+				return
+			}
+			case "entry_appended": {
+				// /find is executed locally by the shared extension command handler.
+				// Its metadata-only output never joins model context; project it as
+				// ordinary assistant text so default ACP clients can render it.
+				if (
+					event.entry.type === "custom" &&
+					event.entry.customType === FIND_OUTPUT_ENTRY_TYPE &&
+					isFindCommandEntryData(event.entry.data)
+				) {
+					this.send({
+						sessionId,
+						update: {
+							sessionUpdate: "agent_message_chunk",
+							messageId: `km.${randomUUID()}`,
+							content: { type: "text", text: `${event.entry.data.text}\n\n` },
+						},
+					})
+				}
 				return
 			}
 			case "message_start": {

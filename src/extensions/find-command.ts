@@ -1,7 +1,12 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat"
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { isKimchiProvider } from "../kimchi-provider.js"
+import { isResourceEnabled } from "../resources/store.js"
 import { notifyUser } from "../utils/notify-user.js"
+import { isExperimentalFeaturesEnabled } from "./experimental.js"
+import { FACTORIES_RESOURCE_ID } from "./factories/index.js"
+import { isRedactionEnabled } from "./pii-redaction/config.js"
+import { redactTextOrThrow } from "./pii-redaction/redactor.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
 export interface FindMatch {
@@ -9,8 +14,13 @@ export interface FindMatch {
 	reason: string
 }
 
-/** Catalog passed to the model: the same names and hints /help renders. */
-const COMMAND_CATALOG = Object.entries(SLASH_COMMANDS).map(([name, { hint }]) => ({ name, description: hint }))
+/** Catalog passed to the model: the visible commands /help would render. */
+function commandCatalog(terminal: boolean): Array<{ name: string; description: string }> {
+	return Object.entries(SLASH_COMMANDS)
+		.filter(([key]) => key !== "review" || isExperimentalFeaturesEnabled())
+		.filter(([key]) => key !== "factories" || (terminal && isResourceEnabled(FACTORIES_RESOURCE_ID)))
+		.map(([name, { hint }]) => ({ name, description: hint }))
+}
 const KNOWN_COMMANDS = new Set(Object.keys(SLASH_COMMANDS))
 
 const FIND_SYSTEM_PROMPT = `You help users find the right slash command in the Kimchi coding harness.
@@ -25,6 +35,11 @@ The command is the catalog name without the leading slash; the reason is one sho
 
 const MAX_MATCHES = 5
 const FIND_OUTPUT_CUSTOM_TYPE = "find-command:output"
+export const FIND_OUTPUT_ENTRY_TYPE = "find-command-output"
+
+export function isFindCommandEntryData(data: unknown): data is { text: string } {
+	return typeof data === "object" && data !== null && typeof (data as { text?: unknown }).text === "string"
+}
 
 /** GLM routes can otherwise mix reasoning into the JSON reply. */
 const FIND_RESPONSE_FORMAT = {
@@ -52,7 +67,7 @@ const FIND_RESPONSE_FORMAT = {
 } as const
 
 /** Parse the model's JSON reply, tolerating a surrounding code fence. */
-export function parseFindMatches(text: string): FindMatch[] {
+export function parseFindMatches(text: string, knownCommands: ReadonlySet<string> = KNOWN_COMMANDS): FindMatch[] {
 	const cleaned = text
 		.trim()
 		.replace(/^```(?:json)?\s*/i, "")
@@ -70,10 +85,11 @@ export function parseFindMatches(text: string): FindMatch[] {
 		if (typeof match !== "object" || match === null) return []
 		const { command, reason } = match as { command?: unknown; reason?: unknown }
 		if (typeof command !== "string" || typeof reason !== "string") return []
-		const name = command.replace(/^\//, "").trim()
-		if (!KNOWN_COMMANDS.has(name) || seen.has(name)) return []
+		const name = command.trim().replace(/^\//, "")
+		const reasonText = reason.trim().replace(/\s+/g, " ")
+		if (!knownCommands.has(name) || seen.has(name) || !reasonText) return []
 		seen.add(name)
-		return [{ command: name, reason: reason.trim().replace(/\s+/g, " ") }]
+		return [{ command: name, reason: reasonText }]
 	})
 }
 
@@ -86,13 +102,14 @@ export async function findCommands(query: string, ctx: ExtensionCommandContext):
 	if (!model) throw new Error("No model is selected")
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model)
 	if (!auth.ok) throw new Error(auth.error)
+	const commands = commandCatalog(ctx.mode === "tui")
+	let content = JSON.stringify({ query, commands })
+	if (isRedactionEnabled()) content = await redactTextOrThrow(content)
 	const response = await completeSimple(
 		{ ...model, baseUrl: auth.baseUrl ?? model.baseUrl },
 		{
 			systemPrompt: FIND_SYSTEM_PROMPT,
-			messages: [
-				{ role: "user", content: JSON.stringify({ query, commands: COMMAND_CATALOG }), timestamp: Date.now() },
-			],
+			messages: [{ role: "user", content, timestamp: Date.now() }],
 		},
 		{
 			apiKey: auth.apiKey,
@@ -115,21 +132,26 @@ export async function findCommands(query: string, ctx: ExtensionCommandContext):
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
 		.join("")
-	return parseFindMatches(text).slice(0, MAX_MATCHES)
+	return parseFindMatches(text, new Set(commands.map(({ name }) => name))).slice(0, MAX_MATCHES)
 }
 
 export default function findCommandExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("find", {
 		description: "Find a command for what you want to do or see: /find organization id",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			// TUI keeps toast output; ACP needs a normal display message because
-			// default clients do not render extension notifications. Print mode
-			// has neither UI and falls back to the process output stream.
+			// ACP projects the metadata-only entry as agent text without adding
+			// discovery output to later model context. JSON mode serializes a
+			// display message instead of corrupting its JSONL stream with raw text.
 			const output = async (message: string, severity: "info" | "error") => {
 				if (ctx.mode === "tui") {
 					ctx.ui.notify(message, severity)
+				} else if (ctx.mode === "json") {
+					await pi.sendMessage(
+						{ customType: FIND_OUTPUT_CUSTOM_TYPE, content: message, display: true },
+						{ triggerTurn: false },
+					)
 				} else if (ctx.hasUI) {
-					await pi.sendMessage({ customType: FIND_OUTPUT_CUSTOM_TYPE, content: message, display: true })
+					pi.appendEntry(FIND_OUTPUT_ENTRY_TYPE, { text: message })
 				} else {
 					notifyUser(ctx, message, severity)
 				}

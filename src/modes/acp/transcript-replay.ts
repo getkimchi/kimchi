@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto"
 import type { SessionNotification, SessionUpdate, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent"
 import { ARTIFACTS_ENTRY_TYPE, type ArtifactsEntry } from "../../extensions/artifacts/recorder.js"
 import { snapshotArtifactsOptedIn } from "../../extensions/artifacts/snapshot-policy.js"
+import { FIND_OUTPUT_ENTRY_TYPE, isFindCommandEntryData } from "../../extensions/find-command.js"
 import { parseToolCallId } from "../../sandbox/worker/acp-protocol.js"
 import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from "../../shared/bash-background-settle.js"
 import { TurnArtifactBuffer } from "./artifact-links.js"
@@ -262,6 +264,18 @@ export function replayTranscript(
 	for (const entry of entries) {
 		if (entry && entry.type === "custom") {
 			const custom = entry as { customType?: unknown; data?: unknown }
+			if (custom.customType === FIND_OUTPUT_ENTRY_TYPE && isFindCommandEntryData(custom.data)) {
+				flushTurnArtifacts()
+				host.send({
+					sessionId,
+					update: {
+						sessionUpdate: "agent_message_chunk",
+						messageId: `km.${randomUUID()}`,
+						content: { type: "text", text: host.displayText(sessionId, `${custom.data.text}\n\n`) },
+					},
+				})
+				continue
+			}
 			if (custom.customType === COMPACT_COMMAND_ENTRY_TYPE && isCompactCommandEntryData(custom.data)) {
 				// A locally-handled /compact command never became a session
 				// message, so re-surface it here as the user message the client

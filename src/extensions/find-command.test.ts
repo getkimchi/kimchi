@@ -1,18 +1,44 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { completeSimple } from "@earendil-works/pi-ai/compat"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createModel } from "./__mocks__/model-registry.js"
 import findCommandExtension, { findCommands, parseFindMatches } from "./find-command.js"
+import { isRedactionEnabled } from "./pii-redaction/config.js"
+import { redactTextOrThrow } from "./pii-redaction/redactor.js"
 
 vi.mock("@earendil-works/pi-ai/compat", () => ({ completeSimple: vi.fn() }))
+vi.mock("./pii-redaction/config.js", () => ({ isRedactionEnabled: vi.fn(() => false) }))
+vi.mock("./pii-redaction/redactor.js", () => ({ redactTextOrThrow: vi.fn(async (text: string) => text) }))
 
 const completeSimpleMock = vi.mocked(completeSimple)
+const isRedactionEnabledMock = vi.mocked(isRedactionEnabled)
+const redactTextOrThrowMock = vi.mocked(redactTextOrThrow)
 
-function reply(text: string): Awaited<ReturnType<typeof completeSimple>> {
-	return { stopReason: "stop", content: [{ type: "text", text }] } as unknown as Awaited<
-		ReturnType<typeof completeSimple>
-	>
+function assistantMessage(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [],
+		api: "openai-completions",
+		provider: "kimchi-dev",
+		model: "test-model",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: 0,
+		...overrides,
+	}
+}
+
+function reply(text: string): AssistantMessage {
+	return assistantMessage({ content: [{ type: "text", text }] })
 }
 
 function context() {
@@ -52,6 +78,18 @@ describe("parseFindMatches", () => {
 		expect(parseFindMatches('{"matches":[]}')).toEqual([])
 	})
 
+	it("should ignore malformed entries and accept whitespace before a slash", () => {
+		expect(
+			parseFindMatches(
+				'{"matches":[null,{"command":1,"reason":"bad"},{"command":"help"},{"command":" /help","reason":" lists commands "},{"command":"status","reason":"   "}]}',
+			),
+		).toEqual([{ command: "help", reason: "lists commands" }])
+	})
+
+	it("should reject a reply without a matches array", () => {
+		expect(() => parseFindMatches("{}")).toThrow("Find command reply is missing a matches array")
+	})
+
 	it("should report malformed JSON without leaking a raw SyntaxError", () => {
 		expect(() => parseFindMatches("not json")).toThrow("The model returned an invalid JSON response")
 	})
@@ -79,6 +117,7 @@ describe("findCommands", () => {
 			description: "Show version, login, session, model, and MCP status",
 		})
 		expect(payload.commands.some(({ name }) => name === "find")).toBe(true)
+		expect(payload.commands.some(({ name }) => name === "review" || name === "factories")).toBe(false)
 		expect(completeSimpleMock.mock.calls[0]?.[2]?.samplingParams).toMatchObject({
 			response_format: { type: "json_schema" },
 		})
@@ -94,6 +133,37 @@ describe("findCommands", () => {
 		await expect(findCommands("anything", context())).resolves.toHaveLength(5)
 	})
 
+	it("should omit structured-output sampling for non-Kimchi providers", async () => {
+		completeSimpleMock.mockResolvedValue(reply('{"matches":[]}'))
+		const ctx = { ...createCommandContext(), model: createModel("test-model", "anthropic") }
+
+		await findCommands("org_id", ctx)
+
+		expect(completeSimpleMock.mock.calls[0]?.[2]?.samplingParams).toBeUndefined()
+	})
+
+	it("should throw when no model is selected", async () => {
+		await expect(findCommands("org_id", createCommandContext())).rejects.toThrow("No model is selected")
+		expect(completeSimpleMock).not.toHaveBeenCalled()
+	})
+
+	it("should redact the query before sending it when PII redaction is enabled", async () => {
+		isRedactionEnabledMock.mockReturnValue(true)
+		redactTextOrThrowMock.mockImplementation(async (text: string) => text.replaceAll("sk-prod-secret", "[REDACTED]"))
+		completeSimpleMock.mockResolvedValue(reply('{"matches":[]}'))
+		try {
+			await findCommands("where is sk-prod-secret shown?", context())
+
+			expect(redactTextOrThrowMock).toHaveBeenCalledOnce()
+			const content = completeSimpleMock.mock.calls[0]?.[1]?.messages[0]?.content
+			expect(content).not.toContain("sk-prod-secret")
+			expect(content).toContain("[REDACTED]")
+		} finally {
+			isRedactionEnabledMock.mockReturnValue(false)
+			redactTextOrThrowMock.mockImplementation(async (text: string) => text)
+		}
+	})
+
 	it("should throw when model authentication is unavailable", async () => {
 		const ctx = context()
 		vi.mocked(ctx.modelRegistry.getApiKeyAndHeaders).mockResolvedValue({ ok: false, error: "auth expired" })
@@ -103,9 +173,7 @@ describe("findCommands", () => {
 	})
 
 	it("should throw when the model reply is truncated", async () => {
-		completeSimpleMock.mockResolvedValue({ stopReason: "length", content: [] } as unknown as Awaited<
-			ReturnType<typeof completeSimple>
-		>)
+		completeSimpleMock.mockResolvedValue(assistantMessage({ stopReason: "length" }))
 
 		await expect(findCommands("org_id", context())).rejects.toThrow("Reply ended: length")
 	})
@@ -146,17 +214,33 @@ describe("find command handler", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith('No command found for "make me a sandwich".', "info")
 	})
 
-	it("should publish a display message for ACP instead of an invisible notification", async () => {
-		const { api, getRegisteredCommand, sendMessage } = createExtensionApi()
+	it("should append metadata-only output for ACP instead of polluting model context", async () => {
+		const { api, getRegisteredCommand, getAppendedEntries, sendMessage } = createExtensionApi()
 		findCommandExtension(api)
 		const ctx = { ...context(), mode: "rpc" as const }
 		await getRegisteredCommand("find").handler(" ", ctx)
 
-		expect(sendMessage).toHaveBeenCalledWith({
-			customType: "find-command:output",
-			content: "Usage: /find <what you want to do or see> — e.g. /find organization id",
-			display: true,
-		})
+		expect(getAppendedEntries<{ text: string }>("find-command-output")).toEqual([
+			{ text: "Usage: /find <what you want to do or see> — e.g. /find organization id" },
+		])
+		expect(sendMessage).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("should serialize output as a non-steering display message in JSON mode", async () => {
+		const { api, getRegisteredCommand, sendMessage } = createExtensionApi()
+		findCommandExtension(api)
+		const ctx = { ...context(), mode: "json" as const, hasUI: false }
+		await getRegisteredCommand("find").handler(" ", ctx)
+
+		expect(sendMessage).toHaveBeenCalledWith(
+			{
+				customType: "find-command:output",
+				content: "Usage: /find <what you want to do or see> — e.g. /find organization id",
+				display: true,
+			},
+			{ triggerTurn: false },
+		)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
@@ -174,11 +258,7 @@ describe("find command handler", () => {
 	})
 
 	it("should surface model errors without throwing", async () => {
-		completeSimpleMock.mockResolvedValue({
-			stopReason: "error",
-			errorMessage: "network down",
-			content: [],
-		} as unknown as Awaited<ReturnType<typeof completeSimple>>)
+		completeSimpleMock.mockResolvedValue(assistantMessage({ stopReason: "error", errorMessage: "network down" }))
 		const ctx = context()
 		await registeredHandler()("org id", ctx)
 
