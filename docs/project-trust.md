@@ -167,7 +167,9 @@ A TypeScript tool call that is running when the denial arrives fails with
 `TypeScript LSP stopped because project trust was revoked.` It never returns
 cached diagnostics. The denial does not count as a server failure, so a later
 grant in the same session starts TypeScript again on the next file touch or
-tool call.
+tool call. At the start of the next turn, the TypeScript LSP tools and prompt
+guidance are hidden and the status shows the blocked state. A later grant
+shows them again at the start of the following turn.
 
 On macOS and Linux, each TypeScript server runs in its own process group.
 Revocation kills the group and waits until no process in it remains. A

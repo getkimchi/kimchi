@@ -611,6 +611,104 @@ describe("lazy activation — TypeScript project trust", () => {
 	})
 })
 
+describe("TypeScript trust changes between turns", () => {
+	const BLOCKED_STATUS = "LSP: TypeScript disabled (project not trusted)"
+	const TRUST_ERROR = "TypeScript LSP is disabled because this project is not trusted. Trust the project and retry."
+
+	async function startTurn(ext: ReturnType<typeof makeSession>, ctx: ReturnType<typeof createContext>) {
+		await ext.getHandler<unknown, unknown>("before_agent_start")({ type: "before_agent_start" }, ctx)
+	}
+
+	async function startTrustedSession(markers: string[], available: string[]) {
+		const dir = makeTempDir("kimchi-lsp-ts-revoke-")
+		for (const marker of markers) seedMarker(dir, marker)
+		binaries.available = available
+		setProjectWorkspaceCodeAllowed(dir, true)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+		return { dir, ext, ctx }
+	}
+
+	it("hides the tools and guidance after a denial, then restores them after a grant", async () => {
+		const { dir, ext, ctx } = await startTrustedSession(["package.json"], ["typescript-language-server"])
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).toContain(name)
+		expect(blockCapture.block?.render()).toContain("TypeScript")
+
+		setProjectWorkspaceCodeAllowed(dir, false)
+		expect(blockCapture.block?.render()).toBeUndefined()
+		await startTurn(ext, ctx)
+
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).not.toContain(name)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+		const hover = ext.getRegisteredTool("lsp_hover")
+		const params = { file_path: path.join(dir, "src", "app.ts"), line: 0, character: 0 }
+		await expect(hover.execute("stale", params, undefined, undefined, createToolContext())).rejects.toThrow(TRUST_ERROR)
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+
+		setProjectWorkspaceCodeAllowed(dir, true)
+		await startTurn(ext, ctx)
+
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).toContain(name)
+		expect(blockCapture.block?.render()).toContain("TypeScript")
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", "LSP: typescript-language-server")
+		// The grant itself never spawns; the next tool call does.
+		expect(mocks.getOrCreateClient).not.toHaveBeenCalled()
+		await hover.execute("after-grant", params, undefined, undefined, createToolContext())
+		expect(mocks.getOrCreateClient).toHaveBeenCalledTimes(1)
+	})
+
+	it("leaves the tools and status alone while trust does not change", async () => {
+		const { ext, ctx } = await startTrustedSession(["package.json"], ["typescript-language-server"])
+		vi.mocked(ctx.ui.setStatus).mockClear()
+
+		await startTurn(ext, ctx)
+		await startTurn(ext, ctx)
+
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).toContain(name)
+		expect(ctx.ui.setStatus).not.toHaveBeenCalled()
+	})
+
+	it("sets the blocked status only once while the denial lasts", async () => {
+		const { dir, ext, ctx } = await startTrustedSession(["package.json"], ["typescript-language-server"])
+		setProjectWorkspaceCodeAllowed(dir, false)
+		vi.mocked(ctx.ui.setStatus).mockClear()
+
+		await startTurn(ext, ctx)
+		await startTurn(ext, ctx)
+
+		expect(ctx.ui.setStatus).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith("lsp", BLOCKED_STATUS)
+	})
+
+	it("does not reveal the tools in a session without any server", async () => {
+		const dir = makeTempDir("kimchi-lsp-no-server-")
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+		vi.mocked(ctx.ui.setStatus).mockClear()
+
+		await startTurn(ext, ctx)
+
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).not.toContain(name)
+		expect(ctx.ui.setStatus).not.toHaveBeenCalled()
+	})
+
+	it("does not restore TypeScript after a denial that came before session start", async () => {
+		const dir = makeTempDir("kimchi-lsp-ts-blocked-start-")
+		seedMarker(dir, "package.json")
+		binaries.available = ["typescript-language-server"]
+		setProjectWorkspaceCodeAllowed(dir, false)
+		const ext = makeSession()
+		const ctx = await startSession(ext, dir)
+
+		setProjectWorkspaceCodeAllowed(dir, true)
+		await startTurn(ext, ctx)
+
+		// A start-time block still activates lazily on the next touch or tool call.
+		for (const name of LSP_TOOL_NAMES) expect(activeTools(ext)).not.toContain(name)
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("lsp", BLOCKED_STATUS)
+	})
+})
+
 describe("lazy activation — TypeScript repository boundaries", () => {
 	function seedClassicPackage(root: string): void {
 		seedMarker(root, "package.json")
