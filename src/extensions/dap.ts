@@ -15,6 +15,7 @@
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 import type { ExtensionAPI, ExtensionUIContext, ToolCallEvent } from "@earendil-works/pi-coding-agent"
+import { setProjectScopeTrusted, subscribeProjectScopeTrustChanged } from "../project-scope-trust.js"
 import { isAgentWorker } from "./agent-worker-context.js"
 import {
 	adapterExists,
@@ -24,6 +25,7 @@ import {
 	resolveAdapterForProgram,
 } from "./dap/adapters.js"
 import { DapClientRegistry } from "./dap/client.js"
+import { assertDapProjectTrusted, isDapProjectTrusted } from "./dap/project-trust.js"
 import { DapSessionRegistry } from "./dap/session.js"
 import {
 	createLayer1Tools,
@@ -33,6 +35,7 @@ import {
 	DAP_SESSION_TOOL_NAMES,
 	type LaunchSessionOptions,
 } from "./dap/tools.js"
+import type { DapAdapterConfig } from "./dap/types.js"
 import { createDeferredReveal } from "./deferred-reveal.js"
 import { createSystemPromptBlocks } from "./prompt-construction/index.js"
 import { createToolVisibility } from "./prompt-construction/tool-visibility.js"
@@ -285,9 +288,11 @@ export default function (pi: ExtensionAPI) {
 	// surfaced via the unified resources_discover mechanism; no deploy step needed.
 
 	let cwd = ""
-	let activeAdapters = detectAdapters("")
-	let missingAdapters = detectMissingAdapters("")
+	let activeAdapters: DapAdapterConfig[] = []
+	let missingAdapters: DapAdapterConfig[] = []
 	let ui: ExtensionUIContext | undefined
+	let lastDapTrust: boolean | undefined
+	let unsubscribeTrust: (() => void) | undefined
 
 	// Per-extension-instance registries. Held in closure scope (not module-level)
 	// so two activations of this extension in the same process do not share
@@ -402,16 +407,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		cwd = ctx.cwd
 		ui = ctx.ui
-		goSkillActive = false
-		pythonSkillActive = false
-		tsSkillActive = false
-		javaSkillActive = false
-		rubySkillActive = false
-		phpSkillActive = false
-		activeAdapters = detectAdapters(cwd)
-		missingAdapters = detectMissingAdapters(cwd)
-
-		updateStatusFooter()
+		lastDapTrust = undefined
+		resetLanguageSkills()
+		setProjectScopeTrusted(cwd, ctx.isProjectTrusted())
+		unsubscribeTrust?.()
+		unsubscribeTrust = subscribeProjectScopeTrustChanged(reconcileDapTrust)
+		reconcileDapTrust()
 
 		// Register Layer 1 tools (idempotent — registerTool replaces by name).
 		// Deps are wired here so tools.ts stays free of extension wiring. Layer 1
@@ -421,6 +422,7 @@ export default function (pi: ExtensionAPI) {
 		// tools whose session no longer exists by the time the model sees them.
 		const deps = {
 			cwd,
+			assertTrusted: () => assertDapProjectTrusted(cwd),
 			getSession: (id: string) => sessionRegistry.get(id),
 			removeSession: (id: string) => sessionRegistry.remove(id),
 			launchSession: async (opts: LaunchSessionOptions) => launchSession(opts),
@@ -446,6 +448,12 @@ export default function (pi: ExtensionAPI) {
 	})
 
 	pi.on("session_shutdown", async () => {
+		unsubscribeTrust?.()
+		unsubscribeTrust = undefined
+		lastDapTrust = undefined
+		activeAdapters = []
+		missingAdapters = []
+		resetLanguageSkills()
 		// Await both: today these are sync, but awaiting makes the handler safe
 		// against them becoming async later (a fire-and-forget promise here would
 		// race process exit or the next session start).
@@ -471,6 +479,38 @@ export default function (pi: ExtensionAPI) {
 	})
 
 	// ── Helpers ─────────────────────────────────────────────────────────────────
+
+	function resetLanguageSkills(): void {
+		goSkillActive = false
+		pythonSkillActive = false
+		tsSkillActive = false
+		javaSkillActive = false
+		rubySkillActive = false
+		phpSkillActive = false
+	}
+
+	function reconcileDapTrust(): void {
+		const trusted = isDapProjectTrusted(cwd)
+		if (trusted === lastDapTrust) return
+		const wasTrusted = lastDapTrust === true
+		lastDapTrust = trusted
+
+		if (!trusted) {
+			activeAdapters = []
+			missingAdapters = []
+			resetLanguageSkills()
+			updateStatusFooter()
+			if (wasTrusted) {
+				sessionRegistry.clearAll()
+				clientRegistry.shutdownAll()
+			}
+			return
+		}
+
+		activeAdapters = detectAdapters(cwd)
+		missingAdapters = detectMissingAdapters(cwd)
+		updateStatusFooter()
+	}
 
 	function updateStatusFooter(): void {
 		if (!ui) return
@@ -500,6 +540,9 @@ export default function (pi: ExtensionAPI) {
 	/** Launch a debug session: resolve the adapter, connect the DapClient, create
 	 *  the DapSession, and call session.launch(). Used by the debug_launch tool. */
 	async function launchSession(opts: LaunchSessionOptions) {
+		reconcileDapTrust()
+		assertDapProjectTrusted(cwd)
+
 		const program = resolvePath(opts.program)
 
 		// Resolve adapter by explicit name, file extension, directory contents,
@@ -530,7 +573,7 @@ export default function (pi: ExtensionAPI) {
 		// not be installed (probe happened at session_start, or the model picked
 		// an explicit adapter name). Fail with an actionable error instead of
 		// spawning a missing binary.
-		if (!adapterExists(adapter)) {
+		if (!adapterExists(adapter, cwd)) {
 			throw new Error(
 				`DAP adapter "${adapter.name}" is not installed or not on PATH.${adapter.installHint ? ` Install with: ${adapter.installHint}` : ""}`,
 			)
@@ -541,6 +584,12 @@ export default function (pi: ExtensionAPI) {
 		// so debug_terminate can never cross-kill another session's client.
 		const sessionId = randomUUID()
 		const client = await clientRegistry.getOrCreate(adapter, cwd, sessionId)
+		try {
+			assertDapProjectTrusted(cwd)
+		} catch (err) {
+			client.proc.kill()
+			throw err
+		}
 		const session = sessionRegistry.create({ adapter, cwd, client, id: sessionId, timeoutMs: opts.sessionTimeoutMs })
 		try {
 			await session.launch({

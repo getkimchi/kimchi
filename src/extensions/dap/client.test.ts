@@ -12,12 +12,15 @@
 
 import { type ChildProcess, spawn as nodeSpawn } from "node:child_process"
 import fs from "node:fs"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import type { BunProcess } from "../lsp/types.js"
 import { DapClientRegistry, logSwallow, sendRequest } from "./client.js"
+import { DAP_PROJECT_TRUST_ERROR } from "./project-trust.js"
 import type { DapAdapterConfig, DapClient } from "./types.js"
 
 // Mock debuglog the same way work-attribution's tests do (#1362): capture the
@@ -42,6 +45,16 @@ const FAKE_CONFIG: DapAdapterConfig = {
 }
 
 const CWD = "/tmp/dap-client-test"
+
+beforeEach(() => {
+	resetProjectScopeTrustForTests()
+	setProjectScopeTrusted(CWD, true)
+	setProjectScopeTrusted(os.tmpdir(), true)
+})
+
+afterEach(() => {
+	resetProjectScopeTrustForTests()
+})
 
 function frame(msg: unknown): string {
 	const content = JSON.stringify(msg)
@@ -84,6 +97,7 @@ interface FakeProc {
 	enqueue: (msg: unknown) => void
 	/** Enqueue raw bytes (garbage/unframed) into the fake stdout. */
 	enqueueRaw: (bytes: Uint8Array) => void
+	exit: () => void
 	isKilled: () => boolean
 }
 
@@ -102,6 +116,7 @@ function createFakeProc(): FakeProc {
 	})
 	const written: string[] = []
 	let killed = false
+	let resolveExited!: () => void
 	const proc: BunProcess = {
 		stdin: {
 			write(data: Uint8Array | string) {
@@ -130,8 +145,10 @@ function createFakeProc(): FakeProc {
 				// already closed
 			}
 		},
-		// Never resolves on its own; only kill() ends the session.
-		exited: new Promise<void>(() => {}),
+		// Tests can settle this explicitly to exercise process-exit cleanup.
+		exited: new Promise<void>((resolve) => {
+			resolveExited = resolve
+		}),
 		exitCode: null,
 	}
 	return {
@@ -143,6 +160,7 @@ function createFakeProc(): FakeProc {
 		enqueueRaw: (bytes: Uint8Array) => {
 			stdoutController?.enqueue(bytes)
 		},
+		exit: () => resolveExited(),
 		isKilled: () => killed,
 	}
 }
@@ -162,6 +180,28 @@ async function answerInitialize(fake: FakeProc, body: unknown = { supportsTermin
 		success: true,
 		body,
 	})
+}
+
+function createBareClient(proc: BunProcess, cwd = CWD): DapClient {
+	return {
+		name: "test-client",
+		cwd,
+		proc,
+		seq: 0,
+		capabilities: null,
+		pendingRequests: new Map(),
+		messageBuffer: Buffer.alloc(0),
+		isReading: false,
+		threadId: null,
+		stoppedEvent: null,
+		stoppedWaiters: [],
+		boundBreakpointIds: new Set(),
+		breakpointBoundWaiters: [],
+		terminatedWaiters: [],
+		outputLines: [],
+		terminated: false,
+		initializedPromise: Promise.resolve(),
+	}
 }
 
 // =============================================================================
@@ -506,6 +546,110 @@ describe("DAP client (in-memory fake adapter)", () => {
 		})
 	})
 
+	describe("project trust enforcement", () => {
+		it("denied getOrCreate rejects without spawning an adapter", async () => {
+			const spawnMock = vi.fn(() => fake.proc)
+			// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+			;(globalThis as any).Bun = { spawn: spawnMock }
+			setProjectScopeTrusted(CWD, false)
+
+			const pending = registry.getOrCreate(FAKE_CONFIG, CWD)
+			registry.shutdownAll()
+
+			await expect(pending).rejects.toThrow(DAP_PROJECT_TRUST_ERROR)
+			expect(spawnMock).not.toHaveBeenCalled()
+			expect(fake.written).toHaveLength(0)
+		})
+
+		it("denied getOrCreate does not reuse an existing client", async () => {
+			const clientPromise = registry.getOrCreate(FAKE_CONFIG, CWD)
+			await answerInitialize(fake)
+			await clientPromise
+			setProjectScopeTrusted(CWD, false)
+
+			await expect(registry.getOrCreate(FAKE_CONFIG, CWD)).rejects.toThrow(DAP_PROJECT_TRUST_ERROR)
+		})
+
+		it("denied parent sendRequest rejects without writing", async () => {
+			const client = createBareClient(fake.proc)
+			setProjectScopeTrusted(CWD, false)
+
+			await expect(sendRequest(client, "threads", {}, 25)).rejects.toThrow(DAP_PROJECT_TRUST_ERROR)
+			expect(fake.written).toHaveLength(0)
+		})
+
+		it("denied child sendRequest rejects without writing to either connection", async () => {
+			const childFake = createFakeProc()
+			const childCwd = "/tmp/dap-client-untrusted-child"
+			const parent = createBareClient(fake.proc)
+			parent.childClient = createBareClient(childFake.proc, childCwd)
+			setProjectScopeTrusted(childCwd, false)
+
+			await expect(sendRequest(parent, "threads", {}, 25)).rejects.toThrow(DAP_PROJECT_TRUST_ERROR)
+			expect(fake.written).toHaveLength(0)
+			expect(childFake.written).toHaveLength(0)
+		})
+
+		it("rechecks trust after childClientReady before routing a request", async () => {
+			const childFake = createFakeProc()
+			const parent = createBareClient(fake.proc)
+			parent.childClient = createBareClient(childFake.proc)
+			let resolveReady!: () => void
+			parent.childClientReady = new Promise<void>((resolve) => {
+				resolveReady = resolve
+			})
+
+			const pending = sendRequest(parent, "threads", {}, 25)
+			setProjectScopeTrusted(CWD, false)
+			resolveReady()
+
+			await expect(pending).rejects.toThrow(DAP_PROJECT_TRUST_ERROR)
+			expect(fake.written).toHaveLength(0)
+			expect(childFake.written).toHaveLength(0)
+		})
+
+		it("shutdownAll kills and rejects TCP startup still waiting for the listening line", async () => {
+			vi.useFakeTimers()
+			try {
+				const pending = registry.getOrCreate({ ...FAKE_CONFIG, args: ["adapter.js"], transport: { kind: "tcp" } }, CWD)
+
+				registry.shutdownAll()
+
+				expect(fake.isKilled()).toBe(true)
+				await expect(pending).rejects.toThrow("DAP shutdown")
+				expect(fake.written).toHaveLength(0)
+			} finally {
+				fake.proc.kill()
+				vi.useRealTimers()
+			}
+		})
+
+		it("shutdownAll kills the process and socket during a blocked TCP connection", async () => {
+			vi.useFakeTimers()
+			const socket = new net.Socket()
+			const destroySocket = vi.spyOn(socket, "destroy")
+			const createConnection = vi.spyOn(net, "createConnection").mockReturnValue(socket)
+			try {
+				const pending = registry.getOrCreate({ ...FAKE_CONFIG, args: ["adapter.js"], transport: { kind: "tcp" } }, CWD)
+				fake.enqueueRaw(encode("Debug server listening at 127.0.0.1:43210\n"))
+				for (let i = 0; i < 10 && createConnection.mock.calls.length === 0; i++) await Promise.resolve()
+				expect(createConnection).toHaveBeenCalledOnce()
+
+				registry.shutdownAll()
+
+				expect(fake.isKilled()).toBe(true)
+				expect(destroySocket).toHaveBeenCalled()
+				await expect(pending).rejects.toThrow("DAP shutdown")
+				expect(fake.written).toHaveLength(0)
+			} finally {
+				fake.proc.kill()
+				socket.destroy()
+				createConnection.mockRestore()
+				vi.useRealTimers()
+			}
+		})
+	})
+
 	describe("message buffer cap", () => {
 		it("rejects pending requests when the adapter floods >10MB of unframed bytes", async () => {
 			const clientPromise = registry.getOrCreate(FAKE_CONFIG, CWD)
@@ -605,6 +749,29 @@ describe("DAP client (in-memory fake adapter)", () => {
 			k1.proc.kill()
 			await new Promise((resolve) => setTimeout(resolve, 0))
 			expect(k2.isKilled()).toBe(false)
+		})
+
+		it("an old client exit does not unregister its same-key replacement", async () => {
+			const replacementFake = createFakeProc()
+			const fakes = [fake, replacementFake]
+			let spawnCount = 0
+			// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+			;(globalThis as any).Bun = {
+				spawn: () => fakes[spawnCount++]?.proc,
+			}
+			const firstPromise = registry.getOrCreate(FAKE_CONFIG, CWD)
+			await answerInitialize(fake)
+			const first = await firstPromise
+			first.terminated = true
+			const replacementPromise = registry.getOrCreate(FAKE_CONFIG, CWD)
+			await answerInitialize(replacementFake)
+			const replacement = await replacementPromise
+
+			fake.exit()
+			await Promise.resolve()
+
+			expect(registry.getAll()).toEqual([replacement])
+			await expect(registry.getOrCreate(FAKE_CONFIG, CWD)).resolves.toBe(replacement)
 		})
 
 		it("getOrCreate with the same scope dedupes to one client", async () => {

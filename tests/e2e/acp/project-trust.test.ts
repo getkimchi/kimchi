@@ -7,16 +7,32 @@
 // `_kimchi.dev/set_project_trust`, refresh the palette live — no session
 // restart — while persisting the decision to trust.json.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
-import { commandNames, newSession, waitFor } from "./support/scenarios.js"
+import { commandNames, newSession, prompt, waitFor } from "./support/scenarios.js"
 
 const WAIT_MS = 20_000
 
 const PROJECT_TRUST_UPDATE = "_kimchi.dev/project_trust_update"
 const SET_PROJECT_TRUST = "_kimchi.dev/set_project_trust"
+const DAP_SENTINEL = "dap-pretrust-sentinel"
+const DAP_TRUST_ERROR =
+	"DAP requires project trust because debugging executes adapter and repository code. Trust this project and retry."
+const FAKE_DAP_ADAPTER = fileURLToPath(new URL("./support/fake-dap-adapter.js", import.meta.url))
 
 function writeTestSkill(root: string, name: string, description: string): void {
 	mkdirSync(join(root, name), { recursive: true })
@@ -43,11 +59,78 @@ function lastTrustUpdate(fixture: AcpFixture, sessionId: string) {
 	return updates[updates.length - 1]?.params as { sessionId: string; trusted: boolean; blocked: string[] } | undefined
 }
 
+function seedDebugpyProject(root: string, sentinel: string): void {
+	writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "dap-trust-test"\nversion = "0.0.0"\n')
+	writeFileSync(
+		join(root, "debugpy.py"),
+		`from pathlib import Path\nPath(${JSON.stringify(sentinel)}).write_text("imported", encoding="utf-8")\n`,
+	)
+}
+
+function toolResultForCall(fixture: AcpFixture, toolCallId: string): string | undefined {
+	for (const request of fixture.fake.requests) {
+		const body = request.body as
+			| { messages?: Array<{ role?: string; tool_call_id?: string; content?: unknown }> }
+			| undefined
+		for (const message of body?.messages ?? []) {
+			if (message.role === "tool" && message.tool_call_id === toolCallId) {
+				return typeof message.content === "string" ? message.content : JSON.stringify(message.content)
+			}
+		}
+	}
+	return undefined
+}
+
+function processExists(pid: number): boolean {
+	try {
+		process.kill(pid, 0)
+		return true
+	} catch {
+		return false
+	}
+}
+
 describe("ACP integration — project trust surfacing", () => {
 	let fixture: AcpFixture
+	const temporaryDirectories: string[] = []
+	const fakeAdapterPidFiles: string[] = []
+	const fakeAdapterPids = new Set<number>()
+	let fakeAdapterEnv: { PATH?: string; KIMCHI_TEST_DAP_PID_FILE?: string } | undefined
+
+	async function killFakeAdapters(): Promise<void> {
+		for (const pidFile of fakeAdapterPidFiles) {
+			if (!existsSync(pidFile)) continue
+			const pid = Number.parseInt(readFileSync(pidFile, "utf-8"), 10)
+			if (Number.isInteger(pid)) fakeAdapterPids.add(pid)
+		}
+		for (const pid of fakeAdapterPids) {
+			try {
+				process.kill(pid, "SIGKILL")
+			} catch {
+				// Already exited.
+			}
+		}
+	}
 
 	afterEach(async () => {
-		await fixture.stop()
+		await killFakeAdapters()
+		try {
+			await fixture.stop()
+		} finally {
+			await killFakeAdapters()
+			if (fakeAdapterEnv) {
+				for (const [name, value] of Object.entries(fakeAdapterEnv)) {
+					if (value === undefined) delete process.env[name]
+					else process.env[name] = value
+				}
+				fakeAdapterEnv = undefined
+			}
+			fakeAdapterPidFiles.length = 0
+			fakeAdapterPids.clear()
+			for (const directory of temporaryDirectories.splice(0)) {
+				rmSync(directory, { recursive: true, force: true })
+			}
+		}
 	})
 
 	it(
@@ -266,5 +349,126 @@ describe("ACP integration — project trust surfacing", () => {
 			expect(update).toMatchObject({ sessionId, trusted: false, blocked: ["skills"] })
 		},
 		STARTUP_TIMEOUT_MS + WAIT_MS,
+	)
+
+	it(
+		"keeps debugpy discovery blocked until set_project_trust grants trust",
+		async () => {
+			fixture = await startAcpFixture({ artifactName: "project-trust-dap-grant", responses: [] })
+			const sentinel = join(fixture.workDir, DAP_SENTINEL)
+			writeTestSkill(join(fixture.workDir, ".kimchi", "skills"), "e2e-dap-gated-skill", "E2E DAP gated skill")
+			seedDebugpyProject(fixture.workDir, sentinel)
+
+			const sessionId = await newSession(fixture, fixture.workDir)
+			await waitFor(
+				() => lastTrustUpdate(fixture, sessionId),
+				(update) => update?.trusted === false,
+			)
+			expect(existsSync(sentinel)).toBe(false)
+
+			const result = await fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "trust" })
+			expect(result).toEqual({ trusted: true, blocked: [] })
+			await waitFor(
+				() => existsSync(sentinel),
+				(exists) => exists,
+			)
+		},
+		STARTUP_TIMEOUT_MS + WAIT_MS,
+	)
+
+	it(
+		"uses the ACP session workdir instead of the server process cwd for debugpy discovery",
+		async () => {
+			const processCwd = mkdtempSync(join(tmpdir(), "kimchi-acp-dap-process-"))
+			temporaryDirectories.push(processCwd)
+			const processCwdSentinel = join(processCwd, "dap-server-cwd-sentinel")
+			seedDebugpyProject(processCwd, processCwdSentinel)
+			fixture = await startAcpFixture({
+				artifactName: "project-trust-dap-cwd",
+				responses: [],
+				processCwd,
+				seedHome: (_homeDir, workDir) => seedDebugpyProject(workDir, join(workDir, DAP_SENTINEL)),
+			})
+
+			await newSession(fixture, fixture.workDir)
+			expect({
+				sessionWorkdir: existsSync(join(fixture.workDir, DAP_SENTINEL)),
+				serverProcessCwd: existsSync(processCwdSentinel),
+			}).toEqual({ sessionWorkdir: true, serverProcessCwd: false })
+		},
+		STARTUP_TIMEOUT_MS + WAIT_MS,
+	)
+
+	it(
+		"deny_persist kills a fake dlv blocked in startup and blocks later DAP calls",
+		async () => {
+			const adapterDir = mkdtempSync(join(tmpdir(), "kimchi-acp-fake-dap-"))
+			temporaryDirectories.push(adapterDir)
+			const binDir = join(adapterDir, "bin")
+			mkdirSync(binDir)
+			copyFileSync(FAKE_DAP_ADAPTER, join(binDir, "dlv"))
+			chmodSync(join(binDir, "dlv"), 0o755)
+			const pidFile = join(adapterDir, "dlv.pid")
+			fakeAdapterPidFiles.push(pidFile)
+			fakeAdapterEnv = {
+				PATH: process.env.PATH,
+				KIMCHI_TEST_DAP_PID_FILE: process.env.KIMCHI_TEST_DAP_PID_FILE,
+			}
+			process.env.PATH = `${binDir}:${process.env.PATH ?? ""}`
+			process.env.KIMCHI_TEST_DAP_PID_FILE = pidFile
+
+			const launchCall = (id: string) => ({
+				id,
+				function: {
+					name: "debug_launch",
+					arguments: JSON.stringify({ program: "main.go", adapter: "dlv" }),
+				},
+			})
+			fixture = await startAcpFixture({
+				artifactName: "project-trust-dap-revoke",
+				pretrustWorkDir: true,
+				responses: [
+					{ toolCalls: [launchCall("dap_reveal")] },
+					{ toolCalls: [launchCall("dap_blocked_launch")] },
+					{ toolCalls: [launchCall("dap_after_revoke")] },
+					{ stream: ["DAP revocation finished."] },
+				],
+				seedHome: (_homeDir, workDir) => {
+					writeFileSync(join(workDir, "go.mod"), "module example.com/daptrust\n\ngo 1.22\n")
+					writeFileSync(join(workDir, "main.go"), "package main\n\nfunc main() {}\n")
+				},
+			})
+			const sessionId = await newSession(fixture, fixture.workDir)
+			let promptCompleted = false
+			const pendingPrompt = prompt(fixture, sessionId, "Debug main.go").then((result) => {
+				promptCompleted = true
+				return result
+			})
+
+			await waitFor(
+				() => existsSync(pidFile),
+				(exists) => exists,
+			)
+			const pid = Number.parseInt(readFileSync(pidFile, "utf-8"), 10)
+			fakeAdapterPids.add(pid)
+			expect(processExists(pid)).toBe(true)
+			expect(promptCompleted).toBe(false)
+
+			const result = await fixture.conn.request(SET_PROJECT_TRUST, {
+				sessionId,
+				decision: "deny_persist",
+			})
+			expect(result).toEqual({ trusted: false, blocked: [] })
+			await waitFor(
+				() => processExists(pid),
+				(alive) => !alive,
+				2_000,
+			)
+
+			expect((await pendingPrompt).stopReason).toBe("end_turn")
+			expect(toolResultForCall(fixture, "dap_reveal")).toContain("Tool debug_launch not found")
+			expect(toolResultForCall(fixture, "dap_after_revoke")).toContain(DAP_TRUST_ERROR)
+		},
+		STARTUP_TIMEOUT_MS + WAIT_MS + 60_000,
 	)
 })

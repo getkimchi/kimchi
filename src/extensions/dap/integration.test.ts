@@ -22,10 +22,12 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { allAdapters, resolveJsDebugScript } from "./adapters.js"
 import { DapClientRegistry } from "./client.js"
 import type { ComposedDeps } from "./composed.js"
 import { debugLastError, debugStateAt, debugTraceCalls } from "./composed.js"
+import { assertDapProjectTrusted } from "./project-trust.js"
 import { DapSessionRegistry } from "./session.js"
 
 // =============================================================================
@@ -42,12 +44,14 @@ function binaryAvailable(name: string): boolean {
 }
 
 const HAS_DLV = binaryAvailable("dlv")
+setProjectScopeTrusted(process.cwd(), true)
+setProjectScopeTrusted(os.tmpdir(), true)
 // js-debug nested sessions (startDebugging reverse request → child DAP
 // connection) ARE implemented in client.ts and unit-tested in
 // nested-session.test.ts; integrate for real whenever a dapDebugServer.js
 // script is resolvable. Local note: not installed in this repo's layout, so
 // these tests skip except where JS_DEBUG_PATH / an npm prefix provides it.
-const HAS_JS_DEBUG = resolveJsDebugScript() !== null
+const HAS_JS_DEBUG = resolveJsDebugScript(process.cwd()) !== null
 // debugpy spawns via `python3 -m debugpy.adapter` — there is no `debugpy`
 // binary on PATH, so detectability = "python3 can import debugpy".
 const HAS_DEBUGPY = (() => {
@@ -96,6 +100,7 @@ function makeDeps(cwd: string): ComposedDeps {
 	const sessionRegistry = new DapSessionRegistry()
 	return {
 		cwd,
+		assertTrusted: () => assertDapProjectTrusted(cwd),
 		getSession: (id: string) => sessionRegistry.get(id),
 		launchSession: async (opts: { program: string; stopOnEntry?: boolean; sourceFileHint?: string }) => {
 			const { resolveAdapterForProgram } = await import("./adapters.js")
@@ -423,6 +428,7 @@ beforeEach(() => {
 })
 
 afterAll(() => {
+	resetProjectScopeTrustForTests()
 	// Give subprocesses a moment to die after SIGKILL
 	const childCount = childProcessCount()
 	// Allow some slack for vitest workers, but the count should not have grown

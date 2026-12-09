@@ -70,10 +70,36 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
  * - the ACP server's `createSessionSettings` after its headless resolution.
  */
 const projectScopeTrustByCwd = new Map<string, boolean>()
+const projectScopeTrustListeners = new Set<() => void>()
+let projectScopeTrustNotificationPending = false
+
+function scheduleProjectScopeTrustNotification(): void {
+	if (projectScopeTrustNotificationPending) return
+	projectScopeTrustNotificationPending = true
+	queueMicrotask(() => {
+		projectScopeTrustNotificationPending = false
+		for (const listener of [...projectScopeTrustListeners]) {
+			try {
+				listener()
+			} catch {
+				// A listener failure must not block trust updates for other listeners.
+			}
+		}
+	})
+}
+
+/** Subscribe to batched project-trust changes. Returns an idempotent unsubscribe function. */
+export function subscribeProjectScopeTrustChanged(listener: () => void): () => void {
+	projectScopeTrustListeners.add(listener)
+	return () => {
+		projectScopeTrustListeners.delete(listener)
+	}
+}
 
 /** Record the project-trust decision for a session cwd. */
 export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
 	projectScopeTrustByCwd.set(resolve(cwd), trusted)
+	scheduleProjectScopeTrustNotification()
 }
 
 /**
@@ -83,6 +109,7 @@ export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
  */
 export function clearProjectScopeTrust(cwd: string): void {
 	projectScopeTrustByCwd.delete(resolve(cwd))
+	scheduleProjectScopeTrustNotification()
 }
 
 /**

@@ -2,8 +2,10 @@
 import { spawn } from "node:child_process"
 import net from "node:net"
 import { debuglog } from "node:util"
+import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import type { BunProcess } from "../lsp/types.js"
 import { resolveJsDebugScript } from "./adapters.js"
+import { assertDapProjectTrusted, DapProjectTrustError } from "./project-trust.js"
 import type {
 	DapAdapterConfig,
 	DapCapabilities,
@@ -43,9 +45,21 @@ function wrapSocketAsProcess(
 ): TcpProcessHandle {
 	const reader = new ReadableStream<Uint8Array>({
 		start(controller) {
+			let settled = false
+			const close = () => {
+				if (settled) return
+				settled = true
+				controller.close()
+			}
 			socket.on("data", (data: Buffer) => controller.enqueue(new Uint8Array(data)))
-			socket.on("end", () => controller.close())
-			socket.on("error", (err: Error) => controller.error(err))
+			socket.on("end", close)
+			// destroy() emits close without guaranteeing end or error.
+			socket.on("close", close)
+			socket.on("error", (err: Error) => {
+				if (settled) return
+				settled = true
+				controller.error(err)
+			})
 		},
 	})
 	return {
@@ -165,14 +179,20 @@ function spawnChildProcessAsBunProcess(argv: string[], cwd: string): BunProcess 
 	return wrapped
 }
 
+interface TcpStartupControl {
+	trackKill: (kill: () => void) => void
+	assertActive: () => void
+}
+
 /** Spawn a TCP-based DAP adapter (js-debug's dapDebugServer.js), wait for the
  *  `Debug server listening at <host>:<port>` line, connect a TCP socket, and
  *  return a BunProcess wrapping the socket plus the resolved host:port (stored
  *  on the DapClient so a child connection can be opened on `startDebugging`).
- *  Resolves the script path from config.args (if set) or resolveJsDebugScript(). */
+ *  Resolves the script path from config.args (if set) or resolveJsDebugScript(cwd). */
 async function spawnTcpAdapterForConfig(
 	config: DapAdapterConfig,
 	cwd: string,
+	control: TcpStartupControl,
 ): Promise<{ proc: BunProcess; addr: { host: string; port: number } }> {
 	// Resolve the dapDebugServer.js script path + port arg. config.args may
 	// already contain ["<script>", "0", "127.0.0.1"] if a caller set them;
@@ -181,7 +201,7 @@ async function spawnTcpAdapterForConfig(
 	if (config.args && config.args.length > 0) {
 		argv = [config.command, ...config.args]
 	} else {
-		const script = resolveJsDebugScript()
+		const script = resolveJsDebugScript(cwd)
 		if (!script) {
 			throw new Error("js-debug dapDebugServer.js not found. Set JS_DEBUG_PATH or install js-debug-adapter.")
 		}
@@ -285,9 +305,11 @@ async function spawnTcpAdapterForConfig(
 		})
 	}
 
+	control.trackKill(() => childProc.kill())
 	let addr: { host: string; port: number }
 	try {
 		addr = await listeningPromise
+		control.assertActive()
 	} catch (err) {
 		// Listening failed (timeout or spawn error) — the process is not tracked
 		// by any client yet, so kill it here rather than leaking it.
@@ -298,11 +320,20 @@ async function spawnTcpAdapterForConfig(
 	}
 
 	const socket = net.createConnection({ host: addr.host, port: addr.port })
-	await new Promise<void>((resolve, reject) => {
-		socket.once("connect", resolve)
-		socket.once("error", reject)
-	})
-	return { proc: wrapSocketAsProcess(socket, childProc), addr }
+	control.trackKill(() => socket.destroy())
+	try {
+		await new Promise<void>((resolve, reject) => {
+			socket.once("connect", resolve)
+			socket.once("error", reject)
+			socket.once("close", () => reject(new Error("DAP TCP connection closed")))
+		})
+		control.assertActive()
+		return { proc: wrapSocketAsProcess(socket, childProc), addr }
+	} catch (err) {
+		socket.destroy()
+		childProc.kill()
+		throw err
+	}
 }
 
 // =============================================================================
@@ -357,6 +388,16 @@ function rejectWaiters(state: DapClient, err: Error): void {
 	for (const w of stopped) w.reject(err)
 	const terminated = state.terminatedWaiters.splice(0)
 	for (const w of terminated) w.reject(err)
+}
+
+function rejectPending(client: DapClient, err: Error): void {
+	for (const pending of client.pendingRequests.values()) pending.reject(err)
+	client.pendingRequests.clear()
+}
+
+function cancelStartingChild(client: DapClient, err: Error): void {
+	client.startingChild?.cancel(err)
+	client.startingChild = undefined
 }
 
 /** Cap on unparsed buffered bytes before the connection is treated as broken.
@@ -580,11 +621,19 @@ async function handleStartDebuggingRequest(client: DapClient, message: DapReques
 		resolveReady = resolve
 	})
 	try {
+		assertDapProjectTrusted(client.cwd)
 		const child = await startChildSession(client, configuration)
+		if (client.terminated) {
+			child.proc.kill()
+			throw new Error("DAP shutdown")
+		}
 		client.childClient = child
+		if (client.startingChild?.proc === child.proc) client.startingChild = undefined
 		await sendResponse(client, message.seq, message.command, true, undefined, undefined)
 	} catch (err) {
-		client.childSetupError = err instanceof Error ? err : new Error(String(err))
+		const setupError = err instanceof Error ? err : new Error(String(err))
+		cancelStartingChild(client, setupError)
+		client.childSetupError = setupError
 		await sendResponse(
 			client,
 			message.seq,
@@ -626,97 +675,135 @@ async function startChildSession(parent: DapClient, configuration: Record<string
 	}
 	const { host, port } = parent.parentServer
 	const socket = net.createConnection({ host, port })
-	await new Promise<void>((resolve, reject) => {
-		socket.once("connect", resolve)
-		socket.once("error", reject)
-	})
 	const proc = wrapSocketAsProcess(socket, noopChildProc())
-
-	const child: DapClient = {
-		name: `${parent.name}:child`,
-		cwd: parent.cwd,
-		proc,
-		seq: 0,
-		capabilities: null,
-		pendingRequests: new Map(),
-		messageBuffer: Buffer.alloc(0),
-		isReading: false,
-		threadId: null,
-		stoppedEvent: null,
-		stoppedWaiters: [],
-		boundBreakpointIds: new Set(),
-		breakpointBoundWaiters: [],
-		terminatedWaiters: [],
-		outputLines: [],
-		terminated: false,
-		initializedPromise: undefined as unknown as Promise<void>,
-		// The child can itself receive a startDebugging (deeper nesting) — store
-		// the same server address so a grandchild can connect if ever needed.
-		parentServer: parent.parentServer,
-	}
-	child.initializedPromise = new Promise((resolve) => {
-		child.initializedResolve = resolve
+	let child: DapClient | undefined
+	let cancelError: Error | undefined
+	let rejectCancelled!: (err: Error) => void
+	const cancelled = new Promise<never>((_, reject) => {
+		rejectCancelled = reject
 	})
+	const cancel = (err: Error) => {
+		if (cancelError) return
+		cancelError = err
+		proc.kill()
+		if (child) rejectPending(child, err)
+		rejectCancelled(err)
+	}
+	parent.startingChild = { proc, cancel }
+	const awaitStage = <T>(stage: Promise<T>): Promise<T> => Promise.race([stage, cancelled])
+	// Adapter errors on these stages are tolerated; cancellation and trust loss are not.
+	const rethrowIfFatal = (err: unknown) => {
+		if (cancelError) throw cancelError
+		if (err instanceof DapProjectTrustError) throw err
+	}
 
-	// Start the child reader, routing event-driven state to the PARENT client.
-	startMessageReader(child, parent)
-	// Drain the child's stderr (empty for a TCP socket, but keeps the contract).
-	;(async () => {
-		const reader = child.proc.stderr.getReader()
-		try {
-			while (true) {
-				const { done } = await reader.read()
-				if (done) break
-			}
-		} finally {
-			reader.releaseLock()
+	try {
+		await awaitStage(
+			new Promise<void>((resolve, reject) => {
+				socket.once("connect", resolve)
+				socket.once("error", reject)
+				socket.once("close", () => reject(new Error("DAP child connection closed")))
+			}),
+		)
+		assertDapProjectTrusted(parent.cwd)
+
+		const created: DapClient = {
+			name: `${parent.name}:child`,
+			cwd: parent.cwd,
+			proc,
+			seq: 0,
+			capabilities: null,
+			pendingRequests: new Map(),
+			messageBuffer: Buffer.alloc(0),
+			isReading: false,
+			threadId: null,
+			stoppedEvent: null,
+			stoppedWaiters: [],
+			boundBreakpointIds: new Set(),
+			breakpointBoundWaiters: [],
+			terminatedWaiters: [],
+			outputLines: [],
+			terminated: false,
+			initializedPromise: undefined as unknown as Promise<void>,
+			// The child can itself receive a startDebugging (deeper nesting) — store
+			// the same server address so a grandchild can connect if ever needed.
+			parentServer: parent.parentServer,
 		}
-	})()
+		created.initializedPromise = new Promise((resolve) => {
+			created.initializedResolve = resolve
+		})
+		child = created
 
-	const initBody = await sendRequest(child, "initialize", {
-		clientID: "kimchi",
-		clientName: "Kimchi DAP Client",
-		adapterID: "pwa-node",
-		locale: "en-US",
-		linesStartAt1: true,
-		columnsStartAt1: true,
-		supportsVariableType: false,
-		supportsVariablePaging: false,
-		supportsRunInTerminalRequest: false,
-		supportsStartDebuggingRequest: true,
-		supportsProgressReporting: false,
-		supportsInvalidatedEvent: false,
-		supportsMemoryReferences: false,
-		pathFormat: "path",
-	})
-	child.capabilities = (initBody as DapCapabilities) ?? null
+		// Start the child reader, routing event-driven state to the PARENT client.
+		startMessageReader(child, parent)
+		// Drain the child's stderr (empty for a TCP socket, but keeps the contract).
+		;(async () => {
+			const reader = proc.stderr.getReader()
+			try {
+				while (true) {
+					const { done } = await reader.read()
+					if (done) break
+				}
+			} finally {
+				reader.releaseLock()
+			}
+		})()
 
-	// Fire launch without awaiting — js-debug defers the launch response until
-	// after configurationDone, so awaiting would deadlock. Await it last.
-	const launchP = sendRequest(child, "launch", configuration, 30_000)
-	// Wait for the child's `initialized` event (per-connection) before sending
-	// configurationDone, matching the DAP ordering: initialized → configurationDone.
-	await Promise.race([child.initializedPromise, new Promise((r) => setTimeout(r, 5000))])
-	// Replay any breakpoints the session layer already sent to the parent —
-	// they targeted a parent that has no debuggee, and the debuggee only
-	// starts running at the child's configurationDone below, so re-applying
-	// them here lands them before execution begins (mirrors how VS Code
-	// re-applies breakpoints to child debug sessions).
-	if (parent.replayBreakpoints) {
-		await parent.replayBreakpoints(child)
+		const initBody = await awaitStage(
+			sendRequest(child, "initialize", {
+				clientID: "kimchi",
+				clientName: "Kimchi DAP Client",
+				adapterID: "pwa-node",
+				locale: "en-US",
+				linesStartAt1: true,
+				columnsStartAt1: true,
+				supportsVariableType: false,
+				supportsVariablePaging: false,
+				supportsRunInTerminalRequest: false,
+				supportsStartDebuggingRequest: true,
+				supportsProgressReporting: false,
+				supportsInvalidatedEvent: false,
+				supportsMemoryReferences: false,
+				pathFormat: "path",
+			}),
+		)
+		child.capabilities = (initBody as DapCapabilities) ?? null
+
+		// Fire launch without awaiting — js-debug defers the launch response until
+		// after configurationDone, so awaiting would deadlock. Await it last.
+		const launchP = sendRequest(child, "launch", configuration, 30_000)
+		// A later setup failure must not leave this deferred rejection unobserved.
+		launchP.catch(() => {})
+
+		// Wait for the child's `initialized` event (per-connection) before sending
+		// configurationDone, matching the DAP ordering: initialized → configurationDone.
+		await awaitStage(raceWithTimeout(child.initializedPromise, 5000, undefined))
+		// Replay any breakpoints the session layer already sent to the parent —
+		// they targeted a parent that has no debuggee, and the debuggee only
+		// starts running at the child's configurationDone below, so re-applying
+		// them here lands them before execution begins (mirrors how VS Code
+		// re-applies breakpoints to child debug sessions).
+		if (parent.replayBreakpoints) {
+			await awaitStage(parent.replayBreakpoints(child))
+		}
+		try {
+			await awaitStage(sendRequest(child, "configurationDone", {}, 10_000))
+		} catch (err) {
+			rethrowIfFatal(err)
+			// Some adapters reject/timeout configurationDone — proceed regardless.
+		}
+		try {
+			await awaitStage(launchP)
+		} catch (err) {
+			rethrowIfFatal(err)
+			// The launch response may be deferred or error after configurationDone;
+			// the child is still usable for subsequent debug requests.
+		}
+		return child
+	} catch (err) {
+		if (child) rejectPending(child, err instanceof Error ? err : new Error(String(err)))
+		throw err
 	}
-	try {
-		await sendRequest(child, "configurationDone", {}, 10_000)
-	} catch {
-		// Some adapters reject/timeout configurationDone — proceed regardless.
-	}
-	try {
-		await launchP
-	} catch {
-		// The launch response may be deferred or error after configurationDone;
-		// the child is still usable for subsequent debug requests.
-	}
-	return child
 }
 
 // =============================================================================
@@ -734,6 +821,7 @@ async function startChildSession(parent: DapClient, configuration: Record<string
 export class DapClientRegistry {
 	private readonly clients = new Map<string, DapClient>()
 	private readonly clientLocks = new Map<string, Promise<DapClient>>()
+	private readonly starting = new Set<{ cancel: (err: Error) => void }>()
 
 	/** Return the existing client for (command, cwd, scope) if present, else
 	 *  spawn the adapter subprocess, run the initialize
@@ -746,6 +834,7 @@ export class DapClientRegistry {
 	 *  per-session keys one session's terminate can never cross-kill another's.
 	 *  Omitting scope uses the shared (command, cwd) key (tests, static callers). */
 	async getOrCreate(config: DapAdapterConfig, cwd: string, scope?: string): Promise<DapClient> {
+		assertDapProjectTrusted(cwd)
 		const key = scope ? `${config.command}:${cwd}:${scope}` : `${config.command}:${cwd}`
 
 		const existing = this.clients.get(key)
@@ -761,17 +850,47 @@ export class DapClientRegistry {
 		const existingLock = this.clientLocks.get(key)
 		if (existingLock) return existingLock
 
-		const clientPromise = (async () => {
+		let rejectCancelled!: (err: Error) => void
+		const cancelled = new Promise<never>((_, reject) => {
+			rejectCancelled = reject
+		})
+		const kills: Array<() => void> = []
+		let cancelError: Error | undefined
+		const handle = {
+			trackKill: (kill: () => void) => {
+				kills.push(kill)
+				if (cancelError) kill()
+			},
+			assertActive: () => {
+				if (cancelError) throw cancelError
+			},
+			cancel: (err: Error) => {
+				if (cancelError) return
+				cancelError = err
+				for (const kill of kills) kill()
+				rejectCancelled(err)
+			},
+		}
+		this.starting.add(handle)
+		let clientPromise!: Promise<DapClient>
+		const creation = (async () => {
 			// For TCP-based adapters (js-debug), spawn the server and connect a socket.
 			// For stdio adapters (dlv, debugpy, lldb-dap), spawn the adapter directly.
 			let proc: BunProcess
 			let parentServer: { host: string; port: number } | undefined
 			if (config.transport?.kind === "tcp") {
-				const tcp = await spawnTcpAdapterForConfig(config, cwd)
+				const tcp = await spawnTcpAdapterForConfig(config, cwd, handle)
 				proc = tcp.proc
 				parentServer = tcp.addr
 			} else {
 				proc = spawnStdioAdapter(config, cwd)
+			}
+			try {
+				handle.assertActive()
+				assertDapProjectTrusted(cwd)
+			} catch (err) {
+				proc.kill()
+				throw err
 			}
 
 			const client: DapClient = {
@@ -800,11 +919,12 @@ export class DapClientRegistry {
 				client.initializedResolve = resolve
 			})
 			this.clients.set(key, client)
+			this.starting.delete(handle)
 
 			// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 			;(proc as any).exited.then(() => {
-				this.clients.delete(key)
-				this.clientLocks.delete(key)
+				if (this.clients.get(key) === client) this.clients.delete(key)
+				if (this.clientLocks.get(key) === clientPromise) this.clientLocks.delete(key)
 				const spawnErr = (proc as Partial<SpawnTrackedProcess>).spawnError
 				// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 				const adapterExitCode = (proc as any).exitCode
@@ -855,14 +975,15 @@ export class DapClientRegistry {
 				client.capabilities = (initBody as DapCapabilities) ?? null
 				return client
 			} catch (err) {
-				this.clients.delete(key)
-				this.clientLocks.delete(key)
+				if (this.clients.get(key) === client) this.clients.delete(key)
 				proc.kill()
 				throw err
-			} finally {
-				this.clientLocks.delete(key)
 			}
 		})()
+		clientPromise = Promise.race([creation, cancelled]).finally(() => {
+			this.starting.delete(handle)
+			if (this.clientLocks.get(key) === clientPromise) this.clientLocks.delete(key)
+		})
 
 		this.clientLocks.set(key, clientPromise)
 		return clientPromise
@@ -876,11 +997,14 @@ export class DapClientRegistry {
 		const all = Array.from(this.clients.values())
 		this.clients.clear()
 		const err = new Error("DAP shutdown")
+		for (const start of this.starting) start.cancel(err)
+		this.starting.clear()
 		for (const client of all) {
 			for (const pending of client.pendingRequests.values()) pending.reject(err)
 			client.pendingRequests.clear()
 			rejectWaiters(client, err)
 			client.terminated = true
+			cancelStartingChild(client, err)
 			client.proc.kill()
 			if (client.childClient) {
 				for (const pending of client.childClient.pendingRequests.values()) pending.reject(err)
@@ -912,6 +1036,7 @@ export async function sendRequest(
 	args?: unknown,
 	timeoutMs?: number,
 ): Promise<unknown> {
+	assertDapProjectTrusted(client.cwd)
 	// js-debug nested session: once a child client exists (or is being set up),
 	// route every request to the child connection. Awaiting `childClientReady`
 	// ensures the child's initialize + launch + configurationDone handshake has
@@ -924,6 +1049,7 @@ export async function sendRequest(
 		} catch {
 			// Setup failed — childClient remains unset; fall through to the parent.
 		}
+		assertDapProjectTrusted(client.cwd)
 	}
 	if (client.childClient) {
 		return sendRequest(client.childClient, command, args, timeoutMs)
