@@ -160,6 +160,37 @@ describe("review print termination", () => {
 		expect(exit).toHaveBeenCalledTimes(1)
 	})
 
+	it("allows a repeated signal to force exit while final output is backpressured", async () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const callbacks: Array<(error?: Error | null) => void> = []
+		vi.mocked(process.stdout.write).mockImplementation(((
+			chunk: string | Uint8Array,
+			encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+			callback?: (error?: Error | null) => void,
+		) => {
+			rawChunks.push(String(chunk))
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback
+			if (String(chunk).length === 0) done?.()
+			else if (done) callbacks.push(done)
+			return false
+		}) as typeof process.stdout.write)
+		const previous = signalListeners("SIGTERM")
+		const termination = startTermination()
+		const terminate = signalListeners("SIGTERM").find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error("Missing scoped SIGTERM listener")
+
+		terminate("SIGTERM")
+		const finishing = termination.finish()
+		await Promise.resolve()
+		terminate("SIGTERM")
+		const forcedExitCalls = exit.mock.calls.length
+		for (const callback of callbacks.splice(0)) callback()
+		await finishing
+
+		expect(forcedExitCalls).toBe(1)
+		expect(exit).toHaveBeenCalledExactlyOnceWith(143)
+	})
+
 	it("uses exit 143 when the watchdog expires before finish", async () => {
 		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
 		const abort = vi.fn()

@@ -134,12 +134,11 @@ export class ReviewPrintTermination {
 	}
 
 	private terminate(signal: NodeJS.Signals): void {
-		if (this.finished) return
 		const exitCode = signal === "SIGHUP" ? 129 : signal === "SIGINT" ? 130 : 143
 		if (this.terminated) {
 			this.forced = true
 			process.exit(exitCode)
-		} else {
+		} else if (!this.finished) {
 			this.terminated = true
 			this.signalExitCode = exitCode
 			const reason = new Error(`Review print received ${signal}; finalizing durable review output.`)

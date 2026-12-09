@@ -231,6 +231,7 @@ class WorktreePool implements ReviewWorktreePool {
 	private activeLeases = 0
 	private cleaned = false
 	private checkoutSettlementFailed = false
+	private interruptedDrain?: Promise<void>
 	private cleanupPromise?: Promise<void>
 
 	constructor(
@@ -246,9 +247,10 @@ class WorktreePool implements ReviewWorktreePool {
 		this.signal?.addEventListener(
 			"abort",
 			() => {
-				// Start stopping and draining checkout writers before report finalization
-				// consumes the shorter outer cancellation window.
-				void this.cleanup().catch(() => {})
+				// Git receives this same signal and starts stopping owned checkout writers.
+				// Drain them now, but leave deletion to the runner after its agents settle.
+				this.interruptedDrain = this.drainPendingCheckouts()
+				void this.interruptedDrain.catch(() => {})
 			},
 			{ once: true },
 		)
@@ -503,7 +505,7 @@ class WorktreePool implements ReviewWorktreePool {
 			waiter.signal?.removeEventListener("abort", waiter.onAbort ?? (() => {}))
 			waiter.reject(new Error("Reviewer worktrees were cleaned up before a lease became available."))
 		}
-		const operation = this.drainPendingCheckouts().then(() => this.removeAfterDrain())
+		const operation = (this.interruptedDrain ?? this.drainPendingCheckouts()).then(() => this.removeAfterDrain())
 		this.cleanupPromise = operation.catch((error) => {
 			this.cleanupPromise = undefined
 			throw error
