@@ -52,7 +52,7 @@ Deferred tool visibility is unchanged. A guessed debug tool can still receive th
 DAP requires project trust because debugging executes adapter and repository code. Trust this project and retry.
 ```
 
-Granting trust applies to the live session without a restart. Discovery runs again and trusted adapter controls become available. Revoking trust immediately cancels blocked startup work, terminates active DAP sessions and their adapter or debuggee processes, and cleans up deferred child launches. This can discard debuggee runtime state. Later DAP calls return the trust error until the project is trusted again.
+Granting trust applies to the live session without a restart. Discovery runs again and trusted adapter controls become available. Revoking trust immediately cancels blocked startup work, terminates active DAP sessions and their adapter processes, and cleans up deferred child launches. This can discard debuggee runtime state. A debuggee that the adapter runs as a separate process is not killed. Later DAP calls return the trust error until the project is trusted again.
 
 Detection APIs require the session cwd explicitly. They must not fall back to the ACP server process cwd:
 
