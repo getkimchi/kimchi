@@ -16,6 +16,7 @@ import {
 	backendFor,
 	capture,
 	importJournalSlice,
+	importSpool,
 	readRecords,
 	type StoredRecord,
 } from "@getkimchi/kimchi-bridge/ledger"
@@ -73,6 +74,14 @@ function path(workId: string) {
 }
 function summary(workId: string) {
 	return savedWorkSummary(dir, workId)
+}
+/** capture returns once its bounded busy window closes, parking a contended record in the spool
+ *  instead of committing it. The authority reads in these tests never import the spool, so open
+ *  the backend first (no cold-open spool branch) and drain whatever capture parked. */
+function captureCommitted(agentDir: string, record: WorkRecord, sourcePath: string | null): void {
+	backendFor(agentDir)
+	capture(agentDir, record, sourcePath)
+	importSpool(agentDir)
 }
 function recoverProjection(workId: string): void {
 	const backend = backendFor(dir)
@@ -1174,7 +1183,7 @@ describe("readable work summaries", () => {
 		expect(retry).toMatchObject({ type: "request", workId, sessionId: "parent", scope: null })
 		expect(retry.requestId).toEqual(expect.any(String))
 		vi.restoreAllMocks()
-		capture(dir, retry, failed.sourcePath)
+		captureCommitted(dir, retry, failed.sourcePath)
 		expect(backend.readRecords({ workId }).slice(0, authority.length)).toEqual(authority)
 		expect(backend.readRecords({ workId })).toHaveLength(authority.length + 1)
 		expect(backend.getHead(workId)).toBeDefined()
@@ -1183,7 +1192,7 @@ describe("readable work summaries", () => {
 			expect.objectContaining({ requestId: retry.requestId, scope: null }),
 		])
 		const recovered = structuredClone(backend.readRecords({ workId }))
-		capture(dir, retry, failed.sourcePath)
+		captureCommitted(dir, retry, failed.sourcePath)
 		expect(backend.readRecords({ workId })).toEqual(recovered)
 		expect(backend.readLog(workId, "requests")).toHaveLength(2)
 		expect(fs.existsSync(path(workId))).toBe(false)
