@@ -107,6 +107,35 @@ describe("isUnderBundledSkillsDir", () => {
 		}
 	})
 
+	it("keeps dot-prefixed folders inside an existing root without allowing escapes", () => {
+		root = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-root-"))
+		try {
+			const dotPrefixed = join(root, "..foo", "x.js")
+			expect(isUnderBundledSkillsDir(dotPrefixed, root, "/cwd")).toBe(true)
+			expect(isUnderBundledSkillsDir(join(root, "..", "x.js"), root, "/cwd")).toBe(false)
+			expect(isUnderBundledSkillsDir(join(root, "..", "other", "x.js"), root, "/cwd")).toBe(false)
+
+			mkdirSync(join(root, "..foo"))
+			expect(isUnderBundledSkillsDir(dotPrefixed, root, "/cwd")).toBe(true)
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
+	})
+
+	it("keeps dot-prefixed folders inside a missing root without allowing escapes", () => {
+		const parent = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-parent-"))
+		root = join(parent, "bundle")
+		try {
+			expect(isUnderBundledSkillsDir(join(root, "..foo", "x.js"), root, "/cwd", { allowMissingRoot: true })).toBe(true)
+			expect(isUnderBundledSkillsDir(join(root, "..", "x.js"), root, "/cwd", { allowMissingRoot: true })).toBe(false)
+			expect(isUnderBundledSkillsDir(join(root, "..", "other", "x.js"), root, "/cwd", { allowMissingRoot: true })).toBe(
+				false,
+			)
+		} finally {
+			rmSync(parent, { recursive: true, force: true })
+		}
+	})
+
 	it("resolves an existing-root target with the file tools' path rules", () => {
 		const home = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-home-"))
 		root = join(home, "bundle")

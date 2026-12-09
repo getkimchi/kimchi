@@ -12,7 +12,7 @@
  */
 
 import { realpathSync } from "node:fs"
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import { resolveToolPath } from "../artifacts/paths.js"
 import { DOC_CLI_READ_ONLY_COMMANDS, DOC_CLI_SKILLS, type DocCliSkill } from "../documents/doc-cli-skills.js"
 import { isHardBlockedBash, parseCommandSegments, splitLeadingEnv, stripTrailingOutputFilters } from "./taxonomy.js"
@@ -158,7 +158,7 @@ export function isUnderBundledSkillsDir(
 	const platform = options.platform ?? process.platform
 	const foldCase = resolvedRoot === null && (platform === "darwin" || platform === "win32")
 	const rel = foldCase ? relative(root.toLowerCase(), existing.toLowerCase()) : relative(root, existing)
-	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+	return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
 }
 
 function safeRealpath(path: string): string | null {
