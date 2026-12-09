@@ -28,6 +28,8 @@ interface ThinkingStepsGlobalState {
 	patchInstallPromise?: PatchInstallPromise | undefined
 	lastThinkingDurationMs?: number | undefined
 	lastThinkingMessageTimestamp?: number | undefined
+	/** Per-message durations, in memory only. Optional so an older state object still fits. */
+	thinkingSpans?: Map<number, ThinkingSpan> | undefined
 }
 
 interface LegacyThinkingStepsGlobalState {
@@ -436,6 +438,7 @@ export function resetThinkingStepsViewState(scopeKey?: string): void {
 	globalState.activeByScopeKey = { [DEFAULT_SCOPE_KEY]: {} }
 	globalState.lastActiveByScopeKey = { [DEFAULT_SCOPE_KEY]: { active: false } }
 	globalState.refreshToggleByScope = {}
+	globalState.thinkingSpans = undefined
 	clearThinkingMessageOwnership()
 }
 
@@ -469,9 +472,49 @@ export function setPatchInstallPromise(installPromise: PatchInstallPromise | und
 	globalState.patchInstallPromise = installPromise
 }
 
-export function setLastThinkingDuration(messageTimestamp: number, durationMs: number): void {
+// A long session would grow the map without end; rows only need recent turns.
+const MAX_THINKING_SPANS = 500
+
+/** When a message's thinking started and ended, in epoch ms. */
+export interface ThinkingSpan {
+	startedAt: number
+	endedAt: number
+}
+
+function storeThinkingSpan(messageTimestamp: number, span: ThinkingSpan): void {
+	globalState.thinkingSpans ??= new Map()
+	const spans = globalState.thinkingSpans
+	spans.delete(messageTimestamp)
+	spans.set(messageTimestamp, span)
+	if (spans.size > MAX_THINKING_SPANS) {
+		const oldest = spans.keys().next().value
+		if (oldest !== undefined) spans.delete(oldest)
+	}
+}
+
+/** Thinking that ended normally: also the newest, which the classic label reads. */
+export function recordThinkingDuration(messageTimestamp: number, startedAt: number, endedAt: number): void {
 	globalState.lastThinkingMessageTimestamp = messageTimestamp
-	globalState.lastThinkingDurationMs = durationMs
+	globalState.lastThinkingDurationMs = endedAt - startedAt
+	storeThinkingSpan(messageTimestamp, { startedAt, endedAt })
+}
+
+/**
+ * Thinking cut off by an abort sends no end event. Keep its time for rows and
+ * quiet labels, but not as "last": the classic label shows a duration only for
+ * thinking that ended normally.
+ */
+export function recordInterruptedThinking(messageTimestamp: number, startedAt: number, endedAt: number): void {
+	storeThinkingSpan(messageTimestamp, { startedAt, endedAt })
+}
+
+export function getThinkingSpan(messageTimestamp: number): ThinkingSpan | undefined {
+	return globalState.thinkingSpans?.get(messageTimestamp)
+}
+
+export function getThinkingDuration(messageTimestamp: number): number | undefined {
+	const span = getThinkingSpan(messageTimestamp)
+	return span && span.endedAt - span.startedAt
 }
 
 export function getLastThinkingDuration(): { messageTimestamp: number; durationMs: number } | undefined {

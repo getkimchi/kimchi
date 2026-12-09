@@ -9,17 +9,14 @@ import type { TelemetryContext } from "../session-context.js"
 
 export const COLLAPSE_WORK_SETTING_CHANGED_EVENT = "collapse_work.setting_changed"
 
-const SCOPES = new Set(["global", "project"])
-const SOURCES = new Set(["settings-ui"])
-
 function isPayload(raw: unknown): raw is WorkCollapseSettingChangedPayload {
 	if (typeof raw !== "object" || raw === null) return false
 	const p = raw as Record<string, unknown>
 	return (
 		isCollapseWorkMode(p.oldMode) &&
 		isCollapseWorkMode(p.newMode) &&
-		SCOPES.has(p.scope as string) &&
-		SOURCES.has(p.source as string)
+		(p.scope === "global" || p.scope === "project") &&
+		p.source === "settings-ui"
 	)
 }
 

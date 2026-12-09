@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent"
 import { Box, Container, SettingsList, type SettingsListTheme, visibleWidth } from "@earendil-works/pi-tui"
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolBlockView } from "../components/tool-block.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -13,11 +13,8 @@ import registerToolGrouping, {
 	buildCurrentToolLine,
 	buildGroupSummaryText,
 	buildRowView,
-	classifyTool,
 	formatSummary,
-	getCollapseWorkMode,
 	getParent,
-	invalidateCollapseWorkModeCache,
 	maybeInjectCollapseWorkSetting,
 	patchAddChild,
 	renderWorkRow,
@@ -28,6 +25,8 @@ import { patchAssistantMessageRender } from "./tool-rendering.js"
 import type { FoldSegment } from "./work-collapse/fold-plan.js"
 import { collectFoldUnits, resetFoldPlanCache } from "./work-collapse/fold-units.js"
 import { messagePartKind } from "./work-collapse/message-parts.js"
+import { setQuietWorkOverrideForTest } from "./work-collapse/quiet-work.js"
+import { classifyTool } from "./work-collapse/tool-category.js"
 import { applyExpandStep, getWorkViewLevel, isRowOpen, toggleRowOpen } from "./work-collapse/view-state.js"
 
 // cli.ts registers tool-rendering before tool-grouping, so the grouping patch
@@ -59,7 +58,14 @@ vi.mock("./work-collapse-settings.js", async (importOriginal) => ({
 	isCollapseWorkOverriddenByProject: () => false,
 }))
 
+// These tests pin the collapse-work view without quiet work. Quiet work tests
+// turn it on themselves.
+beforeEach(() => {
+	setQuietWorkOverrideForTest(false)
+})
+
 afterEach(() => {
+	setQuietWorkOverrideForTest(undefined)
 	vi.useRealTimers()
 	settings.mode = "tools"
 	settings.reads = 0
@@ -452,6 +458,68 @@ describe("buildRowView", () => {
 	})
 })
 
+describe("row text with thinking time", () => {
+	const plainTheme = { fg: (_key: string, value: string) => value }
+	function finishedRun(): object[] {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
+		;(run[1] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
+		return run
+	}
+	const header = (segment: FoldSegment) => buildRowView(segment, plainTheme, HINT).render(120)[0] ?? ""
+
+	it("puts thought first in the counts", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 8_000 } }
+		expect(header(segment)).toContain("✓ Worked for 5.0s · thought 8s, read 2 files")
+	})
+
+	it("rounds the thinking time down to whole seconds, like the Worked for line", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 2_600 } }
+		expect(header(segment)).toContain("· thought 2s, read 2 files")
+	})
+
+	it("spans the row time over its thinking too", () => {
+		const now = Date.now()
+		const segment = {
+			...segmentOf(finishedRun()),
+			thought: { durationMs: 3_000, startedAt: now - 9_000, endedAt: now - 6_000 },
+		}
+		expect(header(segment)).toContain("✓ Worked for 9.0s · thought 3s, read 2 files")
+	})
+
+	it("ends the row time at thinking that comes after its tools", () => {
+		const now = Date.now()
+		const segment = {
+			...segmentOf(finishedRun()),
+			thought: { durationMs: 2_000, startedAt: now + 1_000, endedAt: now + 3_000 },
+		}
+		expect(header(segment)).toContain("✓ Worked for 8.0s")
+	})
+
+	it("keeps a running row's timer on the clock with thinking before it", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const now = Date.now()
+		const run = [mockToolFull("read", { path: "a.ts" }, { isPartial: true })]
+		;(run[0] as any).rendererState = { _executionStartedAt: now - 2_000 }
+		const segment = { ...segmentOf(run), thought: { durationMs: 4_000, startedAt: now - 7_000, endedAt: now - 3_000 } }
+		expect(header(segment)).toContain("⟳ Working for 7.0s · thought 4s, reading 1 file")
+	})
+
+	it("says thought <1s for a short think", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 400 } }
+		expect(header(segment)).toContain("· thought <1s, read 2 files")
+	})
+
+	it("says thought without seconds when no duration is known", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: {} }
+		expect(header(segment)).toContain("· thought, read 2 files")
+	})
+
+	it("has no thought text when the row has no thinking", () => {
+		expect(header(segmentOf(finishedRun()))).not.toContain("thought")
+	})
+})
+
 describe("buildRowView live timer on mixed runs", () => {
 	const plainTheme = {
 		fg: (_key: string, value: string) => value,
@@ -794,36 +862,6 @@ describe("settings write failures", () => {
 	})
 })
 
-describe("getCollapseWorkMode caching", () => {
-	it("reads the settings file at most once within the TTL window", () => {
-		resetToolGroupingSessionState()
-		settings.reads = 0
-		vi.useFakeTimers()
-		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
-
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(settings.reads).toBe(1)
-
-		// After the TTL elapses the next read re-consults the file.
-		vi.advanceTimersByTime(5_001)
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(settings.reads).toBe(2)
-	})
-
-	it("invalidateCollapseWorkModeCache forces the next read to observe a change", () => {
-		resetToolGroupingSessionState()
-		settings.reads = 0
-		expect(getCollapseWorkMode()).toBe("tools")
-		settings.mode = "off"
-		// Without invalidation the cached value is still served.
-		expect(getCollapseWorkMode()).toBe("tools")
-		invalidateCollapseWorkModeCache()
-		expect(getCollapseWorkMode()).toBe("off")
-	})
-})
-
 describe("maybeInjectCollapseWorkSetting", () => {
 	function makeList() {
 		const items: Array<{ id: string; label: string; description: string; currentValue: string; values: string[] }> = []
@@ -1040,6 +1078,37 @@ describe("fold render patches", () => {
 		const classicLines = [...classicAssistantRender.call(m1, 80), ...classicAssistantRender.call(m2, 80)]
 		const noteLines = parent.render(80).filter((l: string) => l.includes("FIRST_NOTE") || l.includes("SECOND_NOTE"))
 		for (const line of noteLines) expect(classicLines).toContain(line)
+	})
+
+	it("quiet work folds the turn's thinking into its rows and shows thought in the row", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const { parent } = typicalTurn()
+		const out = text(parent.render(80))
+		expect(out).not.toContain("THINKING_LABEL")
+		expect(out.match(/Done · thought, read \d files/g)).toHaveLength(2)
+		expect(out).toContain("FIRST_NOTE")
+		expect(out).toContain("SECOND_NOTE")
+		expect(out).toContain("FINAL_ANSWER")
+		await endSession()
+	})
+
+	it("quiet work makes a single tool a row", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const parent = chat(message([x("NOTE"), call("A")]), tool("A"), message([x("ANSWER")]))
+		const out = text(parent.render(80))
+		expect(out).toContain("Done · read 1 file")
+		expect(out).not.toContain("call-A")
+		await endSession()
 	})
 
 	it("all mode folds the interstitial note and keeps the final answer", () => {

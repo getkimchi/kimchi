@@ -46,7 +46,7 @@ import * as Diff from "diff"
 import type { BundledLanguage, BundledTheme } from "shiki"
 import type { TSchema } from "typebox"
 import { liveTheme } from "../components/live-theme.js"
-import { formatDuration } from "../extensions/format.js"
+import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
@@ -489,32 +489,6 @@ function resetWorkedDuration(): void {
 	workedDurationHolds.clear()
 	currentAgentWorkStartMs = undefined
 	currentAssistantMessageStartMs = undefined
-}
-
-function formatWorkedDuration(ms: number): string {
-	const safeMs = Math.max(0, Number.isFinite(ms) ? ms : 0)
-	if (safeMs < 60_000) {
-		return `${Math.max(0, Math.floor(safeMs / 1000))}s`
-	}
-	let days = Math.floor(safeMs / 86_400_000)
-	let hours = Math.floor((safeMs % 86_400_000) / 3_600_000)
-	let minutes = Math.floor((safeMs % 3_600_000) / 60_000)
-	let seconds = Math.round((safeMs % 60_000) / 1000)
-	if (seconds === 60) {
-		seconds = 0
-		minutes++
-	}
-	if (minutes === 60) {
-		minutes = 0
-		hours++
-	}
-	if (hours === 24) {
-		hours = 0
-		days++
-	}
-	if (days > 0) return `${days}d ${hours}h ${minutes}m`
-	if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`
-	return `${minutes}m ${seconds}s`
 }
 
 /**

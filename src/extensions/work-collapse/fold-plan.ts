@@ -4,6 +4,8 @@
  * so the rules can be read and tested without a TUI.
  */
 
+import type { ThinkingPartInfo } from "./message-parts.js"
+
 export type FoldMode = "all" | "tools"
 
 /** `interrupted`: it never got a result and the agent is idle, so it will not finish. */
@@ -19,9 +21,10 @@ export type FoldToolUnit = {
 /**
  * `live`: its message is still streaming, so the user must see it.
  * `turnStart`: a user prompt, so the work after it is the current turn.
+ * Thinking `collapsed`, `label`, `startedAt`, `endedAt`: see `ThinkingPartInfo`.
  */
 export type FoldUnit =
-	| { kind: "thinking"; ref: object; live: boolean }
+	| ({ kind: "thinking"; ref: object; live: boolean } & Partial<ThinkingPartInfo>)
 	| { kind: "text"; ref: object; live: boolean }
 	| FoldToolUnit
 	| { kind: "breaker"; ref: object; turnStart?: true }
@@ -36,6 +39,12 @@ export interface FoldSegment {
 	failedCount: number
 	interruptedCount: number
 	open: boolean
+	/**
+	 * Quiet work only: the row holds collapsed thinking. `durationMs` sums the
+	 * known durations; it is missing when none is known (after a resume).
+	 * `startedAt`/`endedAt` span the known thinking, so the row time covers it.
+	 */
+	thought?: { durationMs?: number; startedAt?: number; endedAt?: number }
 }
 
 export type FoldRole =
@@ -52,6 +61,17 @@ export interface FoldPlan {
 	/** Unknown refs are `normal`. */
 	roleOf(ref: object): FoldRole
 }
+
+/**
+ * `quiet`: quiet work is on, so every tool run is a row and collapsed thinking
+ * folds into rows. `turnActive`: the agent still works on the last turn.
+ */
+export interface FoldOptions {
+	quiet: boolean
+	turnActive: boolean
+}
+
+export const DEFAULT_FOLD_OPTIONS: FoldOptions = { quiet: false, turnActive: false }
 
 const NORMAL: FoldRole = { kind: "normal" }
 const HIDDEN: FoldRole = { kind: "hidden" }
@@ -103,23 +123,112 @@ function splitSegments(units: readonly FoldUnit[], mode: FoldMode): FoldUnit[][]
 	return groups
 }
 
-/** Work the user is watching happen now: it never hides behind a row. */
-function isLive(unit: FoldUnit): boolean {
+function isCollapsedThinking(unit: FoldUnit): boolean {
+	return unit.kind === "thinking" && unit.collapsed === true
+}
+
+/** Thinking text the user shows (ctrl+t), or an untagged part: anything but the one-line label. */
+function isShownThinking(unit: FoldUnit): boolean {
+	return unit.kind === "thinking" && unit.collapsed !== true
+}
+
+/**
+ * Work the user is watching happen now: it never hides behind a row. In quiet
+ * work a collapsed label is settled, so it never counts as live.
+ */
+function isLive(unit: FoldUnit, quiet: boolean): boolean {
 	if (unit.kind === "tool") return unit.running
 	if (unit.kind === "breaker") return false
+	if (quiet && isCollapsedThinking(unit)) return false
 	return unit.live
 }
 
-export function planFold(units: readonly FoldUnit[], mode: FoldMode, isRowOpen: (key: string) => boolean): FoldPlan {
+/** Without quiet work, one tool reads better classic, and all-running work has nothing to sum up. */
+function earnsRow(tools: readonly FoldToolUnit[], quiet: boolean): boolean {
+	if (quiet) return tools.length > 0
+	return tools.length >= 2 && !tools.every((tool) => tool.running)
+}
+
+interface LeadingUnits {
+	attached: Array<{ unit: FoldUnit; segment: FoldSegment }>
+	/** Collapsed thinking with no row to join. */
+	orphans: number[]
+}
+
+/**
+ * Quiet work: units outside every row join the row of the next tool, unless a
+ * breaker comes first. That is collapsed thinking anywhere, and in "all" mode
+ * the note before a turn's first tool once the turn is over (while it runs,
+ * the note tells the user the plan).
+ */
+function attachLeadingUnits(
+	units: readonly FoldUnit[],
+	mode: FoldMode,
+	segmentOfTool: ReadonlyMap<object, FoldSegment>,
+	isRowMember: (ref: object) => boolean,
+	inActiveTurn: (index: number) => boolean,
+): LeadingUnits {
+	const attached: LeadingUnits["attached"] = []
+	const orphans: number[] = []
+	let pending: Array<{ unit: FoldUnit; index: number }> = []
+	let toolSinceBreaker = false
+	const orphanPending = () => {
+		for (const { unit, index } of pending) if (unit.kind === "thinking") orphans.push(index)
+		pending = []
+	}
+	units.forEach((unit, index) => {
+		if (unit.kind === "breaker") {
+			orphanPending()
+			toolSinceBreaker = false
+			return
+		}
+		if (unit.kind === "tool") {
+			const segment = segmentOfTool.get(unit.ref)
+			if (segment) for (const { unit: leading } of pending) attached.push({ unit: leading, segment })
+			else orphanPending()
+			pending = []
+			toolSinceBreaker = true
+			return
+		}
+		if (isRowMember(unit.ref)) return
+		if (isCollapsedThinking(unit)) pending.push({ unit, index })
+		else if (mode === "all" && unit.kind === "text" && !toolSinceBreaker && !unit.live && !inActiveTurn(index)) {
+			pending.push({ unit, index })
+		}
+	})
+	orphanPending()
+	return { attached, orphans }
+}
+
+function thoughtOf(units: readonly FoldUnit[]): FoldSegment["thought"] {
+	let found = false
+	const thought: NonNullable<FoldSegment["thought"]> = {}
+	for (const unit of units) {
+		if (unit.kind !== "thinking" || !unit.collapsed) continue
+		found = true
+		const { startedAt, endedAt } = unit
+		if (!unit.label || startedAt === undefined || endedAt === undefined) continue
+		thought.durationMs = (thought.durationMs ?? 0) + (endedAt - startedAt)
+		thought.startedAt = Math.min(thought.startedAt ?? startedAt, startedAt)
+		thought.endedAt = Math.max(thought.endedAt ?? endedAt, endedAt)
+	}
+	return found ? thought : undefined
+}
+
+export function planFold(
+	units: readonly FoldUnit[],
+	mode: FoldMode,
+	isRowOpen: (key: string) => boolean,
+	options: FoldOptions = DEFAULT_FOLD_OPTIONS,
+): FoldPlan {
 	const roles = new Map<object, FoldRole>()
 	const segments: FoldSegment[] = []
+	const segmentOfTool = new Map<object, FoldSegment>()
 
 	for (const members of splitSegments(units, mode)) {
 		const tools = members.filter((m): m is FoldToolUnit => m.kind === "tool")
 		const first = tools[0]
-		// One tool reads better classic (it names the file or command). With
-		// every tool still running there is nothing finished to sum up yet.
-		if (!first || tools.length < 2 || tools.every((tool) => tool.running)) continue
+		if (!first || !earnsRow(tools, options.quiet)) continue
 
 		const open = isRowOpen(first.key)
 		const segment: FoldSegment = {
@@ -132,17 +241,40 @@ export function planFold(units: readonly FoldUnit[], mode: FoldMode, isRowOpen: 
 			open,
 		}
 		segments.push(segment)
+		for (const tool of tools) segmentOfTool.set(tool.ref, segment)
 
-		const [owner, ...rest] = members
+		// Quiet work makes even one tool a row, so thinking the user chose to
+		// see (ctrl+t) must stay visible in place instead of folding.
+		const visible = options.quiet ? members.filter(isShownThinking) : []
+		const [owner, ...rest] = members.filter((member) => !visible.includes(member))
 		if (!owner) continue
-		roles.set(owner.ref, { kind: "row", segment, renderSelf: open || isLive(owner) })
-		for (const member of rest) roles.set(member.ref, open || isLive(member) ? NORMAL : HIDDEN)
+		roles.set(owner.ref, { kind: "row", segment, renderSelf: open || isLive(owner, options.quiet) })
+		for (const member of rest) roles.set(member.ref, open || isLive(member, options.quiet) ? NORMAL : HIDDEN)
+		for (const member of visible) roles.set(member.ref, NORMAL)
 	}
 
 	// Rows of earlier turns are often far up in scrollback, where an "open"
 	// step would change nothing the user can see.
 	const turnStart = units.findLastIndex((unit) => unit.kind === "breaker" && unit.turnStart === true)
 	const currentTurn = new Set(units.slice(turnStart + 1).map((unit) => unit.ref))
+
+	if (options.quiet) {
+		const inActiveTurn = (index: number) => options.turnActive && index > turnStart
+		const { attached, orphans } = attachLeadingUnits(units, mode, segmentOfTool, (ref) => roles.has(ref), inActiveTurn)
+		for (const { unit, segment } of attached) roles.set(unit.ref, segment.open ? NORMAL : HIDDEN)
+		// A label that shows during the turn and then folds would flicker; with no
+		// row to join it shows once the turn ends.
+		for (const index of orphans) {
+			const unit = units[index]
+			if (unit) roles.set(unit.ref, inActiveTurn(index) ? HIDDEN : NORMAL)
+		}
+		const attachedTo = new Map<FoldSegment, FoldUnit[]>()
+		for (const { unit, segment } of attached) attachedTo.set(segment, [...(attachedTo.get(segment) ?? []), unit])
+		for (const segment of segments) {
+			const thought = thoughtOf([...segment.members, ...(attachedTo.get(segment) ?? [])])
+			if (thought) segment.thought = thought
+		}
+	}
 
 	return {
 		segments,

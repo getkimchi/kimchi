@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { type FoldMode, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
+import {
+	DEFAULT_FOLD_OPTIONS,
+	type FoldMode,
+	type FoldOptions,
+	type FoldPlan,
+	type FoldUnit,
+	planFold,
+} from "./fold-plan.js"
 
 // Tiny fixture builders. Each unit's ref is a fresh object with a readable name.
 type Opts = { running?: boolean; failed?: boolean; interrupted?: boolean }
@@ -281,5 +288,243 @@ describe("planFold hasCurrentTurnRow", () => {
 		const units = [t("A"), t("B"), user("u"), t("C"), t("D")]
 		const p = plan(units, "all")
 		expect(roles(units, p)).toEqual({ A: "row", B: "hidden", u: "normal", C: "row", D: "hidden" })
+	})
+})
+
+// A settled "Thought for" label of a user who hides thinking.
+const qth = (id: string, durationMs?: number, live = false): FoldUnit => ({
+	kind: "thinking",
+	ref: { id },
+	live,
+	collapsed: true,
+	label: true,
+	...(durationMs === undefined ? {} : { startedAt: 0, endedAt: durationMs }),
+})
+// The gap after a collapsed label: it hides with the label but has no duration.
+const qgap = (id: string): FoldUnit => ({ kind: "thinking", ref: { id }, live: false, collapsed: true, label: false })
+const quiet: FoldOptions = { quiet: true, turnActive: false }
+const quietLive: FoldOptions = { quiet: true, turnActive: true }
+
+function qplan(
+	units: FoldUnit[],
+	mode: FoldMode = "tools",
+	options = quiet,
+	isOpen: (key: string) => boolean = closed,
+) {
+	return planFold(units, mode, isOpen, options)
+}
+
+describe("planFold with quiet work", () => {
+	it("quiet off is the default and keeps a one-tool segment classic", () => {
+		const units = [t("A")]
+		expect(roles(units, planFold(units, "tools", closed, DEFAULT_FOLD_OPTIONS))).toEqual({ A: "normal" })
+		expect(DEFAULT_FOLD_OPTIONS).toEqual({ quiet: false, turnActive: false })
+	})
+
+	it("makes a one-tool segment a row", () => {
+		const units = [t("A")]
+		const p = qplan(units)
+		expect(roles(units, p)).toEqual({ A: "row" })
+		expect(p.segments).toHaveLength(1)
+	})
+
+	it("makes an all-running segment a row with the running tool rendering itself", () => {
+		const units = [t("A", { running: true })]
+		expect(roles(units, qplan(units))).toEqual({ A: "row+self" })
+	})
+
+	it("keeps a running tool's live block under the row and folds it when it finishes", () => {
+		const running = [t("A"), t("B", { running: true })]
+		expect(roles(running, qplan(running, "tools", quietLive))).toEqual({ A: "row", B: "normal" })
+		const done = [t("A"), t("B")]
+		expect(roles(done, qplan(done))).toEqual({ A: "row", B: "hidden" })
+	})
+
+	it("folds the first thinking of a turn into the first row past its note", () => {
+		const units = [user(), qth("th1", 8_000), x("x1"), t("A"), t("B")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th1: "hidden", x1: "normal", A: "row", B: "hidden" })
+		expect(p.segments[0]?.thought).toEqual({ durationMs: 8_000, startedAt: 0, endedAt: 8_000 })
+	})
+
+	it("hides the gap of a folded label with it, without counting it", () => {
+		const units = [user(), qth("th1", 2_000), qgap("gap"), x("x1"), t("A")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th1: "hidden", gap: "hidden" })
+		expect(p.segments[0]?.thought).toEqual({ durationMs: 2_000, startedAt: 0, endedAt: 2_000 })
+	})
+
+	it("keeps thinking right after a row in that row", () => {
+		const units = [user(), t("A"), t("B"), qth("th2", 1_000), x("x2"), t("C")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th2: "hidden", x2: "normal" })
+		expect(p.segments[0]?.thought).toEqual({ durationMs: 1_000, startedAt: 0, endedAt: 1_000 })
+		expect(p.segments[1]?.thought).toBeUndefined()
+	})
+
+	it("joins loose thinking after text to the next row", () => {
+		const units = [user(), t("A"), x("x1"), qth("th", 4_000), x("x2"), t("B")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th: "hidden", x1: "normal", x2: "normal", B: "row" })
+		expect(p.segments[1]?.thought).toEqual({ durationMs: 4_000, startedAt: 0, endedAt: 4_000 })
+	})
+
+	it("turns pending thinking into an orphan at a breaker", () => {
+		const units = [qth("th"), br(), t("A")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th: "normal", A: "row" })
+		expect(p.segments[0]?.thought).toBeUndefined()
+	})
+
+	it("folds thinking after a decision-tool breaker into the next row", () => {
+		const units = [user(), t("A"), br("ask"), qth("th", 3_000), x("x"), t("B")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th: "hidden", B: "row" })
+		expect(p.segments[1]?.thought).toEqual({ durationMs: 3_000, startedAt: 0, endedAt: 3_000 })
+	})
+
+	it("hides orphan thinking while the turn is active and shows it after", () => {
+		const units = [user(), qth("th", 5_000), x("x")]
+		expect(roles(units, qplan(units, "tools", quietLive))).toMatchObject({ th: "hidden", x: "normal" })
+		expect(roles(units, qplan(units, "tools", quiet))).toMatchObject({ th: "normal", x: "normal" })
+		expect(qplan(units).segments).toEqual([])
+	})
+
+	it("hides a settled label while its message still streams text", () => {
+		const units = [user(), qth("th", 2_000, true), x("x", true)]
+		expect(roles(units, qplan(units, "tools", quietLive))).toMatchObject({ th: "hidden", x: "normal" })
+	})
+
+	it("hides a settled label inside a row while its message still streams", () => {
+		const units = [user(), t("A"), qth("th", 2_000, true), x("x", true)]
+		expect(roles(units, qplan(units, "tools", quietLive))).toMatchObject({ A: "row", th: "hidden", x: "normal" })
+	})
+
+	it("shows orphans of earlier turns even while the current turn is active", () => {
+		const units = [user("u1"), qth("old"), x("answer"), user("u2"), qth("new")]
+		expect(roles(units, qplan(units, "tools", quietLive))).toMatchObject({ old: "normal", new: "hidden" })
+	})
+
+	it("folds the first note in all mode once the turn is not active", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B"), x("final")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toMatchObject({ x1: "hidden", A: "row", x2: "hidden", B: "hidden", final: "normal" })
+	})
+
+	it("keeps the first note in all mode while the turn is active", () => {
+		const units = [user(), x("x1"), t("A"), x("x2"), t("B")]
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({ x1: "normal", A: "row" })
+	})
+
+	it("folds the first note of an earlier turn in all mode while a new turn runs", () => {
+		const units = [user("u1"), x("x1"), t("A"), x("final"), user("u2"), x("x2"), t("B")]
+		expect(roles(units, qplan(units, "all", quietLive))).toMatchObject({ x1: "hidden", final: "normal", x2: "normal" })
+	})
+
+	it("folds the first note after a decision-tool breaker in all mode", () => {
+		const units = [user(), t("A"), br("ask"), x("x1"), t("B"), x("final")]
+		expect(roles(units, qplan(units, "all"))).toMatchObject({ x1: "hidden", B: "row", final: "normal" })
+	})
+
+	it("never folds the first note in tools mode", () => {
+		const units = [user(), x("x1"), t("A"), x("final")]
+		expect(roles(units, qplan(units, "tools"))).toMatchObject({ x1: "normal", A: "row", final: "normal" })
+	})
+
+	it("keeps text between two rows visible in tools mode", () => {
+		const units = [user(), t("A"), x("between"), t("B"), x("final")]
+		expect(roles(units, qplan(units, "tools"))).toMatchObject({
+			A: "row",
+			between: "normal",
+			B: "row",
+			final: "normal",
+		})
+	})
+
+	it("always shows the final answer", () => {
+		const units = [user(), qth("th", 1_000), t("A"), qth("th2", 1_000), x("final")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toMatchObject({ final: "normal" })
+	})
+
+	it("shows attached units in place when their row is open", () => {
+		const units = [user(), qth("th1", 1_000), x("x1"), t("A"), t("B")]
+		const open = (key: string) => key === "A"
+		expect(roles(units, qplan(units, "all", quiet, open))).toMatchObject({
+			th1: "normal",
+			x1: "normal",
+			A: "row+self",
+			B: "normal",
+		})
+	})
+
+	it("spans the thinking from the first start to the last end", () => {
+		const timed = (id: string, startedAt: number, endedAt: number): FoldUnit => ({
+			kind: "thinking",
+			ref: { id },
+			live: false,
+			collapsed: true,
+			label: true,
+			startedAt,
+			endedAt,
+		})
+		const units = [user(), timed("a", 1_000, 4_000), x("note"), t("A"), timed("b", 9_000, 10_000), x("n2"), t("B")]
+		expect(qplan(units).segments[0]?.thought).toEqual({ durationMs: 4_000, startedAt: 1_000, endedAt: 10_000 })
+	})
+
+	it("sums known durations and has no seconds when none is known", () => {
+		const members = [user(), qth("a", 3_000), t("A"), qth("b", 5_000), x("x"), t("B")]
+		expect(qplan(members).segments[0]?.thought).toEqual({ durationMs: 8_000, startedAt: 0, endedAt: 5_000 })
+		const summed = [user(), qth("a", 3_000), x("note"), qth("b", 5_000), x("n2"), t("A")]
+		expect(qplan(summed).segments[0]?.thought).toEqual({ durationMs: 8_000, startedAt: 0, endedAt: 5_000 })
+		const unknown = [user(), qth("a"), x("note"), t("A")]
+		expect(qplan(unknown).segments[0]?.thought).toEqual({})
+		const mixed = [user(), qth("a", 2_000), x("note"), qth("b"), x("n2"), t("A")]
+		expect(qplan(mixed).segments[0]?.thought).toEqual({ durationMs: 2_000, startedAt: 0, endedAt: 2_000 })
+	})
+
+	it("never attaches thinking the user shows", () => {
+		const units = [user(), th("th"), x("x1"), t("A")]
+		const p = qplan(units)
+		expect(roles(units, p)).toMatchObject({ th: "normal", A: "row" })
+		expect(p.segments[0]?.thought).toBeUndefined()
+	})
+
+	it("never hides thinking the user shows behind a row", () => {
+		const units = [user(), th("lead"), t("A"), th("after"), t("B")]
+		const p = qplan(units)
+		expect(roles(units, p)).toEqual({ user: "normal", lead: "normal", A: "row", after: "normal", B: "hidden" })
+		expect(p.segments[0]?.key).toBe("A")
+	})
+
+	it("keeps quiet off folding shown thinking as before", () => {
+		const units = [th("lead"), t("A"), t("B")]
+		expect(roles(units, plan(units))).toEqual({ lead: "row", A: "hidden", B: "hidden" })
+	})
+
+	it("still splits rows at decision tools", () => {
+		const units = [t("A"), br("ask"), t("B")]
+		const p = qplan(units, "all")
+		expect(p.segments.map((s) => s.key)).toEqual(["A", "B"])
+		expect(roles(units, p)).toMatchObject({ A: "row", ask: "normal", B: "row" })
+	})
+
+	it("keeps a turn with thinking and no tools as one classic line", () => {
+		const units = [user(), qth("th", 2_000), x("answer")]
+		const p = qplan(units, "all")
+		expect(p.segments).toEqual([])
+		expect(roles(units, p)).toEqual({ user: "normal", th: "normal", answer: "normal" })
+	})
+
+	it("gives an empty turn no rows", () => {
+		expect(qplan([user()]).segments).toEqual([])
+		expect(qplan([]).segments).toEqual([])
+	})
+
+	it("keeps failed and interrupted counts", () => {
+		const units = [t("A", { failed: true }), t("B", { interrupted: true })]
+		const p = qplan(units)
+		expect(p.segments[0]?.failedCount).toBe(1)
+		expect(p.segments[0]?.interruptedCount).toBe(1)
 	})
 })

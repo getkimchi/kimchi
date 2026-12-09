@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { Box, type Component, Container, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { ToolBlockView } from "../components/tool-block.js"
+import { formatThinkingTime } from "./format.js"
 import {
 	formatToolTimer,
 	frameToolBlockLines,
@@ -20,6 +21,15 @@ import type { FoldRole, FoldSegment, FoldToolUnit } from "./work-collapse/fold-p
 import { getFoldPlan, invalidateFoldPlans, resetFoldPlanCache } from "./work-collapse/fold-units.js"
 import { messagePartKind } from "./work-collapse/message-parts.js"
 import {
+	collapseWorkProjectTrustedFor,
+	currentCollapseWorkCwd,
+	getCollapseWorkMode,
+	invalidateCollapseWorkModeCache,
+	setCollapseWorkSessionCwd,
+} from "./work-collapse/mode.js"
+import { invalidateQuietWorkCache, isQuietWorkActive } from "./work-collapse/quiet-work.js"
+import { type Category, classifyTool } from "./work-collapse/tool-category.js"
+import {
 	getWorkViewLevel,
 	isRowOpen,
 	resetWorkViewState,
@@ -29,11 +39,8 @@ import {
 } from "./work-collapse/view-state.js"
 import {
 	COLLAPSE_WORK_MODES,
-	type CollapseWorkMode,
 	isCollapseWorkMode,
 	isCollapseWorkOverriddenByProject,
-	readCollapseWorkMode,
-	resolveCollapseWorkProjectTrust,
 	writeCollapseWorkMode,
 } from "./work-collapse-settings.js"
 
@@ -45,9 +52,6 @@ import {
 // this module assumes a SINGLE interactive session per process: `session_start`
 // resets all of them (cwd, settings cache, row view state) so a new session can
 // never inherit the previous one's state.
-
-/** Session cwd captured at `session_start`; `process.cwd()` only before that. */
-let sessionCwd: string | undefined
 
 /** `ctx.ui.notify`, captured at `session_start` for `/settings` write failures. */
 let sessionNotify: ((message: string, type?: "info" | "warning" | "error") => void) | undefined
@@ -61,131 +65,15 @@ let sessionUi: Pick<ExtensionUIContext, "theme" | "getToolsExpanded"> | undefine
 /** `ctx.isIdle`, captured at `session_start`. Tells a running tool from an interrupted one. */
 let sessionIsIdle: (() => boolean) | undefined
 
-interface CollapseWorkModeCache {
-	cwd: string
-	projectTrusted: boolean
-	mode: CollapseWorkMode
-	timestamp: number
-}
-
-/** Resolved mode — keeps the render path free of per-component settings reads. */
-let collapseWorkModeCache: CollapseWorkModeCache | undefined
-let collapseWorkTrustCache: { cwd: string; trusted: boolean } | undefined
-
-/**
- * Mirrors the settings module's own file TTL: after this window we re-resolve
- * (at worst one synchronous read per window, never per component per frame).
- */
-const COLLAPSE_WORK_MODE_TTL_MS = 5_000
-
-function currentSessionCwd(): string {
-	return sessionCwd ?? process.cwd()
-}
-
-function projectTrustedFor(cwd: string): boolean {
-	if (collapseWorkTrustCache?.cwd === cwd) return collapseWorkTrustCache.trusted
-	const trusted = resolveCollapseWorkProjectTrust(cwd)
-	collapseWorkTrustCache = { cwd, trusted }
-	return trusted
-}
-
-/**
- * Effective collapse mode for the current session.
- *
- * Memoized per (cwd, project-trust). Every tool/assistant component asks for it
- * on every frame, but only the first caller in a TTL window — or the first
- * after a write / `session_start` — reads the settings files.
- */
-export function getCollapseWorkMode(): CollapseWorkMode {
-	const cwd = currentSessionCwd()
-	const projectTrusted = projectTrustedFor(cwd)
-	const now = Date.now()
-	const cached = collapseWorkModeCache
-	if (
-		cached &&
-		cached.cwd === cwd &&
-		cached.projectTrusted === projectTrusted &&
-		now - cached.timestamp < COLLAPSE_WORK_MODE_TTL_MS
-	) {
-		return cached.mode
-	}
-	const mode = readCollapseWorkMode(cwd, { projectTrusted })
-	collapseWorkModeCache = { cwd, projectTrusted, mode, timestamp: now }
-	return mode
-}
-
-/** Drop every memoized settings value — call after a write or a cwd change. */
-export function invalidateCollapseWorkModeCache(): void {
-	collapseWorkModeCache = undefined
-}
-
 /** Reset every session-scoped global. Called from `session_start` (and tests). */
 export function resetToolGroupingSessionState(cwd?: string): void {
-	sessionCwd = cwd
+	setCollapseWorkSessionCwd(cwd)
+	invalidateQuietWorkCache()
 	sessionNotify = undefined
-	collapseWorkModeCache = undefined
-	collapseWorkTrustCache = undefined
 	sessionUi = undefined
 	sessionIsIdle = undefined
 	resetWorkViewState()
 	resetFoldPlanCache()
-}
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export type Category =
-	| "file"
-	| "pattern"
-	| "directory"
-	| "edit"
-	| "command"
-	| "web-fetch"
-	| "web-search"
-	| "agent"
-	| "operation"
-
-// ---------------------------------------------------------------------------
-// classifyTool
-// ---------------------------------------------------------------------------
-
-const BASH_DIRECTORY_CMDS = new Set(["ls", "fd", "find"])
-const BASH_PATTERN_CMDS = new Set(["grep", "rg"])
-const BASH_FILE_CMDS = new Set(["cat", "head", "tail", "read"])
-
-export function classifyTool(toolName: string, args: Record<string, unknown>): Category {
-	switch (toolName) {
-		case "read":
-			return "file"
-		case "grep":
-		case "find":
-			return "pattern"
-		case "ls":
-			return "directory"
-		case "write":
-		case "edit":
-		case "multiedit":
-		case "lsp_rename":
-			return "edit"
-		case "web_fetch":
-			return "web-fetch"
-		case "web_search":
-			return "web-search"
-		case "Agent":
-		case "subagent":
-			return "agent"
-		case "bash": {
-			const command = typeof args.command === "string" ? args.command.trim() : ""
-			const firstWord = command.split(/\s+/)[0] ?? ""
-			if (BASH_DIRECTORY_CMDS.has(firstWord)) return "directory"
-			if (BASH_PATTERN_CMDS.has(firstWord)) return "pattern"
-			if (BASH_FILE_CMDS.has(firstWord)) return "file"
-			return "command"
-		}
-		default:
-			return "operation"
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +145,6 @@ export function patchAddChild(): void {
 // ---------------------------------------------------------------------------
 
 interface ToolState {
-	isPartial: boolean
 	args: Record<string, unknown>
 }
 
@@ -313,7 +200,12 @@ export function buildCurrentToolLine(tool: object): string {
 // Row view
 // ---------------------------------------------------------------------------
 
-function runTimeBounds(run: object[]): { startedAt: number | undefined; endedAt: number | undefined } {
+interface TimeBounds {
+	startedAt: number | undefined
+	endedAt: number | undefined
+}
+
+function runTimeBounds(run: object[]): TimeBounds {
 	let startedAt: number | undefined
 	let endedAt: number | undefined
 	for (const tool of run) {
@@ -325,6 +217,19 @@ function runTimeBounds(run: object[]): { startedAt: number | undefined; endedAt:
 		if (typeof e === "number" && (endedAt === undefined || e > endedAt)) endedAt = e
 	}
 	return { startedAt, endedAt }
+}
+
+/** Combine two optional bounds; a missing one leaves the other. */
+function pickBound(choose: (a: number, b: number) => number, a?: number, b?: number): number | undefined {
+	return a === undefined ? b : b === undefined ? a : choose(a, b)
+}
+
+/** Quiet work folds thinking into the row, so its time must cover the thinking too. */
+function withThinking(bounds: TimeBounds, thought: FoldSegment["thought"]): TimeBounds {
+	return {
+		startedAt: pickBound(Math.min, bounds.startedAt, thought?.startedAt),
+		endedAt: pickBound(Math.max, bounds.endedAt, thought?.endedAt),
+	}
 }
 
 /** The row only paints with `fg`, so a plain stub works without a session UI. */
@@ -340,15 +245,21 @@ function countText(count: number, label: string): string {
 	return `${count} ${label} ${count === 1 ? "call" : "calls"}`
 }
 
+/** No duration known (a resume): just `thought`. */
+export function formatThoughtCount(thought: { durationMs?: number }): string {
+	return thought.durationMs === undefined ? "thought" : `thought ${formatThinkingTime(thought.durationMs)}`
+}
+
 /** The row's left text: status icon, duration, counts, failures and interruptions. */
 function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	const refs = segment.tools.map((tool) => tool.ref)
 	const isInProgress = segment.inProgress
-	const summaryText = buildGroupSummaryText(segment.tools)
+	const thought = segment.thought ? formatThoughtCount(segment.thought) : ""
+	const summaryText = [thought, buildGroupSummaryText(segment.tools)].filter(Boolean).join(", ")
 
 	// "Worked for Xs" spans the whole segment: first start to last end. While a
 	// member runs there is no end yet, so the timer must advance live.
-	const { startedAt, endedAt } = runTimeBounds(refs)
+	const { startedAt, endedAt } = withThinking(runTimeBounds(refs), segment.thought)
 	// A settled row never reads the clock: an interrupted call has a start but
 	// no end, and its row would otherwise keep counting after the interruption.
 	const end = isInProgress ? Date.now() : endedAt
@@ -489,7 +400,7 @@ function currentPlan(component: object) {
 	if (!parent) return undefined
 	const mode = getCollapseWorkMode()
 	if (mode === "off") return undefined
-	return getFoldPlan(parent, mode, rowShownOpen, agentIdle())
+	return getFoldPlan(parent, mode, rowShownOpen, agentIdle(), isQuietWorkActive())
 }
 
 /** Without a session, a pending tool stays running: that is how upstream draws it. */
@@ -751,8 +662,8 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 	const items = candidate.items as SettingsListItem[]
 	if (items.some((item) => item?.id === COLLAPSE_WORK_ITEM_ID)) return false
 
-	const cwd = currentSessionCwd()
-	const projectTrusted = projectTrustedFor(cwd)
+	const cwd = currentCollapseWorkCwd()
+	const projectTrusted = collapseWorkProjectTrustedFor(cwd)
 	// A project override wins over the global file: say so, otherwise the row
 	// looks like a control that does nothing.
 	const overridden = isCollapseWorkOverriddenByProject(cwd, { projectTrusted })

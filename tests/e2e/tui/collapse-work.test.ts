@@ -3,9 +3,18 @@ import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { fullText, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
-import { launchKimchi, runKimchiSession, setCollapseWorkMode, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	launchKimchi,
+	runKimchiSession,
+	setCollapseWorkMode,
+	setQuietWork,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
+
+// These scenarios pin the collapse-work view without quiet work.
+// quiet-work.test.ts covers the quiet view.
 
 const ALPHA = "ALPHA_COLLAPSE_CONTENT"
 const BETA = "BETA_COLLAPSE_CONTENT"
@@ -87,6 +96,7 @@ for (const mode of ["all", "tools", "off"] as const) {
 				exitMarker,
 				seedHome(homeDir, workDir) {
 					setCollapseWorkMode(homeDir, mode)
+					setQuietWork(homeDir, false)
 					seedFiles(workDir)
 				},
 				responses: singleReadResponses(),
@@ -131,6 +141,7 @@ test("collapseWork tools: two segments give two rows with the commentary between
 			artifactName: "collapse-work-tools-two-rows",
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: twoSegmentResponses(),
@@ -155,6 +166,7 @@ test("collapseWork all: one row per turn and only the final answer", async ({ te
 			artifactName: "collapse-work-all-one-row",
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "all")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: twoSegmentResponses(),
@@ -180,6 +192,7 @@ test("collapseWork tools: thinking inside a segment folds, the first thinking st
 			models: REASONING_MODELS,
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: [
@@ -206,6 +219,7 @@ test("collapseWork: ctrl+o steps through headers, full output, and back", async 
 			artifactName: "collapse-work-ctrl-o-cycle",
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: twoSegmentResponses(),
@@ -246,6 +260,7 @@ test("collapseWork: ctrl+o shows full output at once when the current turn has n
 			artifactName: "collapse-work-ctrl-o-no-current-row",
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: [...twoSegmentResponses(), { toolCalls: [read("r-solo", 0, "a.txt")] }, { stream: [SECOND_FINAL] }],
@@ -278,6 +293,7 @@ test("collapseWork: a click opens only the clicked row", async ({ terminal }) =>
 			sessionTuiMode: "fullscreen",
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: twoSegmentResponses(),
@@ -310,6 +326,7 @@ for (const mode of ["all", "tools"] as const) {
 				artifactName: `collapse-work-${mode}-failure`,
 				seedHome(homeDir, workDir) {
 					setCollapseWorkMode(homeDir, mode)
+					setQuietWork(homeDir, false)
 					seedFiles(workDir)
 				},
 				responses: [
@@ -358,6 +375,7 @@ for (const mode of ["all", "tools"] as const) {
 				extraArgs: ["--plan=true"],
 				seedHome(homeDir, workDir) {
 					setCollapseWorkMode(homeDir, mode)
+					setQuietWork(homeDir, false)
 					seedFiles(workDir)
 				},
 				responses: [
@@ -384,6 +402,7 @@ test("collapseWork all: a questionnaire is never folded", async ({ terminal }) =
 			extraArgs: ["--plan=true"],
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "all")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: [
@@ -439,6 +458,7 @@ test("collapseWork tools: --continue shows the same rows", async ({ terminal }) 
 			exitMarker,
 			seedHome(homeDir, workDir) {
 				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
 				seedFiles(workDir)
 			},
 			responses: twoSegmentResponses(),

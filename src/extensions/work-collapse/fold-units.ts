@@ -6,8 +6,8 @@ import {
 import { Spacer } from "@earendil-works/pi-tui"
 import { isUserDecisionTool } from "../../shared/planning/tool-catalog.js"
 import { isHiddenToolBlockName, isToolExecutionLike } from "../tool-rendering.js"
-import { type FoldMode, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
-import { messagePartKind } from "./message-parts.js"
+import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
+import { messagePartKind, thinkingPartInfo } from "./message-parts.js"
 
 interface ToolState {
 	isPartial?: unknown
@@ -66,7 +66,9 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 			for (const part of message.parts) {
 				const kind = messagePartKind(part)
 				if (kind === "spacer") continue
-				units.push(kind === "status" ? { kind: "breaker", ref: part } : { kind, ref: part, live: message.live })
+				if (kind === "status") units.push({ kind: "breaker", ref: part })
+				else if (kind === "thinking") units.push({ kind, ref: part, live: message.live, ...thinkingPartInfo(part) })
+				else units.push({ kind, ref: part, live: message.live })
 			}
 			continue
 		}
@@ -89,6 +91,7 @@ interface CachedPlan {
 	length: number
 	mode: FoldMode
 	agentIdle: boolean
+	quiet: boolean
 	plan: FoldPlan
 }
 
@@ -109,23 +112,34 @@ function endFrame(): void {
 	rowsThisFrame = false
 }
 
-/** `agentIdle`: the main session's run state. A separate-run container ignores it. */
+/**
+ * `agentIdle`: the main session's run state. `quiet`: quiet work is active.
+ * A separate-run container ignores both: its run state is not the main
+ * session's, so it cannot know when its turn ends.
+ */
 export function getFoldPlan(
 	container: { readonly children: readonly object[] },
 	mode: FoldMode,
 	isRowOpen: (key: string) => boolean,
 	agentIdle: boolean,
+	quiet: boolean,
 ): FoldPlan {
 	const { children } = container
 	const separate = separateRuns.has(container)
 	const idle = agentIdle && !separate
+	const options: FoldOptions = { quiet: quiet && !separate, turnActive: !idle }
 	// The length guards against a child added and rendered in the same tick.
 	const hit = cache.find(
-		(c) => c.children === children && c.length === children.length && c.mode === mode && c.agentIdle === idle,
+		(c) =>
+			c.children === children &&
+			c.length === children.length &&
+			c.mode === mode &&
+			c.agentIdle === idle &&
+			c.quiet === options.quiet,
 	)
 	if (hit) return hit.plan
-	const plan = planFold(collectFoldUnits(children, idle), mode, isRowOpen)
-	cache.push({ children, length: children.length, mode, agentIdle: idle, plan })
+	const plan = planFold(collectFoldUnits(children, idle), mode, isRowOpen, options)
+	cache.push({ children, length: children.length, mode, agentIdle: idle, quiet: options.quiet, plan })
 	if (plan.hasCurrentTurnRow && !separate) rowsThisFrame = true
 	if (!clearScheduled) {
 		clearScheduled = true

@@ -49,20 +49,37 @@ export function harnessSettingsPath(homeDir: string): string {
 	return join(homeDir, ".config", "kimchi", "harness", "settings.json")
 }
 
-/** Set how completed work folds in the fixture's isolated harness settings.json.
- *  Call from `seedHome`, after the fixture has seeded its settings file. */
-export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
+/** Merge `patch` into the fixture's isolated harness settings.json. Call from
+ *  `seedHome`, after the fixture has seeded its settings file. */
+function patchHarnessSettings(
+	homeDir: string,
+	caller: string,
+	patch: (settings: Record<string, unknown>) => Record<string, unknown>,
+): void {
 	const settingsPath = harnessSettingsPath(homeDir)
 	let settings: Record<string, unknown>
 	try {
 		settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
 	} catch (error) {
 		throw new Error(
-			`setCollapseWorkMode: unable to read ${settingsPath} — call from seedHome; the fixture writes valid harness settings.json before seedHome runs`,
+			`${caller}: unable to read ${settingsPath} — call from seedHome; the fixture writes valid harness settings.json before seedHome runs`,
 			{ cause: error },
 		)
 	}
-	writeFileSync(settingsPath, JSON.stringify({ ...settings, collapseWork: mode }, null, "\t"))
+	writeFileSync(settingsPath, JSON.stringify(patch(settings), null, "\t"))
+}
+
+/** Set how completed work folds in the fixture's isolated harness settings.json. */
+export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
+	patchHarnessSettings(homeDir, "setCollapseWorkMode", (settings) => ({ ...settings, collapseWork: mode }))
+}
+
+/** Turn the quiet-work view (resource `extensions.quiet-work`) on or off. */
+export function setQuietWork(homeDir: string, enabled: boolean): void {
+	patchHarnessSettings(homeDir, "setQuietWork", (settings) => {
+		const resources = typeof settings.resources === "object" && settings.resources !== null ? settings.resources : {}
+		return { ...settings, resources: { ...resources, "extensions.quiet-work": enabled } }
+	})
 }
 
 /** Pin status line elements in the fixture's isolated harness settings.json.

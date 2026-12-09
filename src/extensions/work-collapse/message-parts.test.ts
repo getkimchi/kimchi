@@ -1,6 +1,6 @@
 import { Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
-import { messagePartKind, tagMessagePart } from "./message-parts.js"
+import { messagePartKind, tagMessagePart, tagThinkingPart, thinkingPartInfo } from "./message-parts.js"
 
 describe("message parts", () => {
 	it("returns the tag of a tagged child", () => {
@@ -25,5 +25,18 @@ describe("message parts", () => {
 		expect(messagePartKind(new Text("x", 0, 0))).toBe("text")
 		expect(messagePartKind(new Markdown("x", 0, 0, {} as never))).toBe("text")
 		expect(messagePartKind({})).toBe("text")
+	})
+
+	it("tagThinkingPart stores info and kind thinking", () => {
+		const child = new Text("Thought for 3s", 0, 0)
+		const info = { collapsed: true, label: true, startedAt: 1_000, endedAt: 4_000 }
+		expect(tagThinkingPart(child, info)).toBe(child)
+		expect(messagePartKind(child)).toBe("thinking")
+		expect(thinkingPartInfo(child)).toEqual(info)
+	})
+
+	it("untagged parts and plain thinking tags have no thinking info", () => {
+		expect(thinkingPartInfo(new Text("x", 0, 0))).toBeUndefined()
+		expect(thinkingPartInfo(tagMessagePart(new Text("x", 0, 0), "thinking"))).toBeUndefined()
 	})
 })

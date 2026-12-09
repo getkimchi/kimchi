@@ -35,9 +35,11 @@ import {
 } from "./shared-status-line.js"
 import { createWorkingAnimator, type WorkingAnimator } from "./spinner.js"
 import { createStopBackgroundPrompt } from "./stop-background/prompt.js"
-import { getCollapseWorkMode } from "./tool-grouping.js"
 import { createBranchPoller } from "./ui-branch-poll.js"
+import { type ActivityPhase, ActivityTracker, verbForTool } from "./work-collapse/activity.js"
 import { invalidateFoldPlans, lastFrameHadCurrentTurnRow } from "./work-collapse/fold-units.js"
+import { getCollapseWorkMode } from "./work-collapse/mode.js"
+import { isQuietWorkActive } from "./work-collapse/quiet-work.js"
 import { pressExpandKey } from "./work-collapse/view-state.js"
 
 export { requestSharedStatusLineRender, setSessionModeOnboardingStatusLineSuppressed } from "./shared-status-line.js"
@@ -129,10 +131,23 @@ let currentIdeSelectionIndicatorText: string | null = null
 let lastCtrlCTime = 0
 const CTRL_C_EXIT_WINDOW_MS = 500
 
+/** Stream events that change what the quiet-work status line says. */
+const STREAM_PHASES: Partial<Record<string, ActivityPhase>> = {
+	thinking_start: "Thinking",
+	thinking_delta: "Thinking",
+	text_start: "Writing",
+	text_delta: "Writing",
+	// After thinking, a long tool-call argument can stream for a while; it is not thinking.
+	thinking_end: "Working",
+	toolcall_start: "Working",
+}
+
 // Working animation controller — replaced every turn_start. Module-level so
 // helpers outside `uiExtension` (e.g. `withWorkingHidden`) can pause/resume it
 // without owning it.
 let workingAnimator: WorkingAnimator | undefined
+/** What the quiet-work status line names. Fed by stream and tool events. */
+const activity = new ActivityTracker()
 let workingAnimationPauseDepth = 0
 const workingIndicatorHolds = new Set<symbol>()
 const workedForMessageHolds = new Set<symbol>()
@@ -145,11 +160,14 @@ function startWorkingIndicator(ctx: Pick<ExtensionContext, "ui">): void {
 	ctx.ui.setWorkingVisible(true)
 	workingAnimator?.stop()
 	workingAnimationPauseDepth = 0
-	workingAnimator = createWorkingAnimator((char, message) => {
-		const accent = resolvedAccentFg(ctx.ui.theme)
-		ctx.ui.setWorkingIndicator({ frames: [`${accent}${char}${RST_FG}`] })
-		ctx.ui.setWorkingMessage(`${accent}${message}${RST_FG}`)
-	})
+	workingAnimator = createWorkingAnimator(
+		(char, message) => {
+			const accent = resolvedAccentFg(ctx.ui.theme)
+			ctx.ui.setWorkingIndicator({ frames: [`${accent}${char}${RST_FG}`] })
+			ctx.ui.setWorkingMessage(`${accent}${message}${RST_FG}`)
+		},
+		isQuietWorkActive() ? () => activity.text(Date.now()) : undefined,
+	)
 }
 
 function stopWorkingIndicator(ctx: Pick<ExtensionContext, "ui">): void {
@@ -681,11 +699,14 @@ export default function uiExtension(pi: ExtensionAPI) {
 		workedForTimer = undefined
 		currentCtx = ctx
 		turnStartMs = Date.now()
+		activity.setPhase("Working", turnStartMs)
 		refresh("generating")
 		startWorkingIndicator(ctx)
 	})
 	pi.on("message_update", (event, ctx) => {
 		const evt = event.assistantMessageEvent as { type: string }
+		const phase = STREAM_PHASES[evt.type]
+		if (phase) activity.setPhase(phase, Date.now())
 		if (evt.type === "thinking_start" && ctx) {
 			// Re-arm: a permission prompt or tool result may have stopped the
 			// spinner. Reasoning is in flight — keep the cooking animation visible.
@@ -694,6 +715,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	})
 	pi.on("message_start", (event, ctx) => {
 		if (event.message.role !== "assistant") return
+		activity.setPhase("Working", Date.now())
 		// Re-arm the spinner. The upstream TUI only creates its loader once
 		// session.isStreaming is true (which becomes true around message_start),
 		// so the setWorkingVisible(true) call at turn_start was a rendering
@@ -708,12 +730,14 @@ export default function uiExtension(pi: ExtensionAPI) {
 		// render cleanly. turn_end will follow up with the "Worked for Xs" display.
 		stopWorkingIndicator(ctx)
 	})
-	pi.on("tool_execution_start", (_, ctx) => {
+	pi.on("tool_execution_start", (event, ctx) => {
+		activity.startTool(event.toolCallId, verbForTool(event.toolName, event.args ?? {}), Date.now())
 		// Re-arm: a permission prompt may have stopped the spinner during the
 		// tool's argument-collection phase. The turn is still in flight.
 		startWorkingIndicator(ctx)
 	})
-	pi.on("tool_execution_end", () => {
+	pi.on("tool_execution_end", (event) => {
+		activity.endTool(event.toolCallId, Date.now())
 		// The turn is still active — keep the indicator running. It stops at the
 		// next message_end (assistant text follows) or turn_end (model stops).
 	})
@@ -740,6 +764,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 		stopPrompt.onRunStart()
 	})
 	pi.on("agent_start", () => {
+		activity.reset(Date.now())
 		stopPrompt.onRunStart()
 	})
 	pi.on("agent_settled", (_event, ctx) => {
@@ -748,6 +773,8 @@ export default function uiExtension(pi: ExtensionAPI) {
 	pi.on("agent_end", (_, ctx) => {
 		clearTimeout(workedForTimer)
 		workedForTimer = undefined
+		// An interrupted tool may never send its end event.
+		activity.reset(Date.now())
 		stopWorkingIndicator(ctx)
 	})
 	pi.on("model_select", (_, ctx) => {

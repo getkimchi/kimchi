@@ -4,7 +4,13 @@ import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
 import { fullText, viewText, waitForText } from "./support/assertions.js"
 import type { FakeToolCall } from "./support/fake-openai-server.js"
-import { PROMPT_READY, runKimchiSession, setCollapseWorkMode, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	PROMPT_READY,
+	runKimchiSession,
+	setCollapseWorkMode,
+	setQuietWork,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -18,6 +24,8 @@ test("Bash uses one descriptive header like Grep and expands the submitted comma
 			env: { KIMCHI_PERMISSIONS: "yolo" },
 			seedHome: (home, workDir) => {
 				setCollapseWorkMode(home, "tools")
+				// These tests read the classic Bash block, which quiet work folds into a row.
+				setQuietWork(home, false)
 				writeFileSync(join(workDir, "sample.txt"), "card-output\n")
 			},
 			responses: [
@@ -237,6 +245,8 @@ test("inspect a running Bash command without interrupting it or asking the model
 			env: { KIMCHI_PERMISSIONS: "default" },
 			seedHome: (home, workDir) => {
 				setCollapseWorkMode(home, "tools")
+				// These tests read the classic Bash block, which quiet work folds into a row.
+				setQuietWork(home, false)
 				for (const [file, text] of Object.entries({
 					"initial.txt": "output-before-checkin",
 					"waiting.txt": "output-during-control-wait",

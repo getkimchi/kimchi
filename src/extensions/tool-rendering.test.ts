@@ -1582,8 +1582,7 @@ describe("removeImageChildren (read-image collapse)", () => {
 })
 
 describe("frameToolBlockLines", () => {
-	const plain = (lines: string[]) => lines.map((line) => line.replace(ANSI_SGR_RE, ""))
-	const ANSI_SGR_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g")
+	const plain = (lines: string[]) => lines.map(stripSgr)
 
 	it("returns the lines unchanged in default mode", () => {
 		const rendered = ["", " ▍ row"]

@@ -2,7 +2,7 @@ import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { isToolExpanded, registerToolCall, resetState } from "../expand-state.js"
-import { createCommandContext, createReplacedSessionContext } from "./__mocks__/context.js"
+import { createCommandContext, createContext, createReplacedSessionContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { isBareExitAlias } from "./exit-utils.js"
 import uiExtension, {
@@ -14,6 +14,7 @@ import uiExtension, {
 	withWorkingHidden,
 } from "./ui.js"
 import { getFoldPlan, resetFoldPlanCache } from "./work-collapse/fold-units.js"
+import { setQuietWorkOverrideForTest } from "./work-collapse/quiet-work.js"
 import { getWorkViewLevel, resetWorkViewState } from "./work-collapse/view-state.js"
 
 // Helper to create a minimal Model mock
@@ -103,7 +104,7 @@ describe("handleExpandKey", () => {
 
 	/** Renders one frame with a row in the current turn. */
 	function frameWithRow() {
-		getFoldPlan({ children: [doneTool("a"), doneTool("b")] }, "tools", () => false, false)
+		getFoldPlan({ children: [doneTool("a"), doneTool("b")] }, "tools", () => false, false, false)
 	}
 
 	afterEach(() => {
@@ -152,9 +153,9 @@ describe("handleExpandKey", () => {
 	it("drops cached fold plans so the next frame sees the new level", () => {
 		const { press } = setup()
 		const children = [doneTool("a"), doneTool("b")]
-		const before = getFoldPlan({ children }, "tools", () => false, false)
+		const before = getFoldPlan({ children }, "tools", () => false, false, false)
 		press(false)
-		expect(getFoldPlan({ children }, "tools", () => false, false)).not.toBe(before)
+		expect(getFoldPlan({ children }, "tools", () => false, false, false)).not.toBe(before)
 	})
 })
 
@@ -249,6 +250,97 @@ describe("worked-for message hold", () => {
 		release()
 		await harness.getHandler("turn_end")({ type: "turn_end" } as never, ctx)
 		expect(setWorkingMessage.mock.lastCall?.[0]).toContain("Worked for")
+	})
+})
+
+describe("quiet work status line", () => {
+	afterEach(() => {
+		__setWorkingAnimatorForTest(undefined)
+		setQuietWorkOverrideForTest(undefined)
+		vi.useRealTimers()
+	})
+
+	async function startTurn() {
+		vi.useFakeTimers()
+		const harness = createExtensionApi()
+		uiExtension(harness.api)
+		const ctx = createContext()
+		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
+		await harness.getHandler("turn_start")({ type: "turn_start" } as never, ctx)
+		const setWorkingMessage = vi.mocked(ctx.ui.setWorkingMessage)
+		return { harness, ctx, setWorkingMessage, last: () => String(setWorkingMessage.mock.lastCall?.[0] ?? "") }
+	}
+
+	const toolStart = (id: string, toolName: string, args: Record<string, unknown> = {}) =>
+		({ type: "tool_execution_start", toolCallId: id, toolName, args }) as never
+	const update = (type: string) => ({ type: "message_update", assistantMessageEvent: { type } }) as never
+
+	it("shows the tool verb on the working line", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, last } = await startTurn()
+		await harness.getHandler("tool_execution_start")(toolStart("c1", "read", { path: "a.ts" }), ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).toContain("Reading file")
+		vi.advanceTimersByTime(2_000)
+		expect(last()).toMatch(/Reading file {2}2s/)
+	})
+
+	it("says Thinking while thinking streams and Writing while text streams", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, last } = await startTurn()
+		await harness.getHandler("message_update")(update("thinking_start"), ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).toContain("Thinking")
+		await harness.getHandler("message_update")(update("text_delta"), ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).toContain("Writing")
+	})
+
+	it("goes back to Working when a tool ends", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, last } = await startTurn()
+		await harness.getHandler("tool_execution_start")(toolStart("c1", "bash", { command: "sleep 3" }), ctx)
+		await harness.getHandler("tool_execution_end")({ type: "tool_execution_end", toolCallId: "c1" } as never, ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).toContain("Working")
+		expect(last()).not.toContain("Running command")
+	})
+
+	it("starts each run's timer at zero", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, last } = await startTurn()
+		vi.advanceTimersByTime(300_000)
+		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
+		await harness.getHandler("agent_start")({ type: "agent_start" } as never, ctx)
+		await harness.getHandler("turn_start")({ type: "turn_start" } as never, ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).toMatch(/Working(?! {2}\d)/)
+	})
+
+	it("keeps the cooking phrases when quiet work is off", async () => {
+		setQuietWorkOverrideForTest(false)
+		const { harness, ctx, last } = await startTurn()
+		await harness.getHandler("tool_execution_start")(toolStart("c1", "read"), ctx)
+		vi.advanceTimersByTime(300)
+		expect(last()).not.toContain("Reading file")
+		expect(last()).toMatch(/Stirring|Marinating|Chopping|Mixing|Salting|Grinding|Packing|Massaging|Reducing|Cooking/)
+	})
+
+	it("agent_end stops the line", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, setWorkingMessage } = await startTurn()
+		vi.advanceTimersByTime(300)
+		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
+		setWorkingMessage.mockClear()
+		vi.advanceTimersByTime(5_000)
+		expect(setWorkingMessage).not.toHaveBeenCalled()
+	})
+
+	it("keeps the Worked for message at turn end", async () => {
+		setQuietWorkOverrideForTest(true)
+		const { harness, ctx, last } = await startTurn()
+		await harness.getHandler("turn_end")({ type: "turn_end" } as never, ctx)
+		expect(last()).toContain("✻ Worked for")
 	})
 })
 

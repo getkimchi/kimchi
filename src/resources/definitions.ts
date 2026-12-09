@@ -8,6 +8,7 @@ import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/i
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
 import { CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID } from "../extensions/prompt-construction/claude-code-instructions-resource.js"
 import { SIDE_CHAT_PILL_RESOURCE_ID } from "../extensions/side-chat/resource.js"
+import { QUIET_WORK_RESOURCE_ID } from "../extensions/work-collapse/quiet-work-resource.js"
 import { discoverBashHookResources } from "./bash-hook-discovery.js"
 import { discoverClaudeCodeHookResourceDefinitions } from "./claude-code-hook-resources.js"
 import { discoverKimchiHookResourceDefinitions } from "./kimchi-hook-resources.js"
@@ -336,6 +337,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 			"Redact PII and secrets from prompts, tool results, and stored sessions. Tier policy: checksum-validated and prefixed detectors on; bare-shape detectors (dates, national IDs, unsigned secrets) off unless context-anchored. Tune via settings.json redaction.categories / redaction.entities (docs/pii-redaction-policy.md).",
 		defaultEnabled: false,
 		restartRequired: true,
+	},
+	{
+		id: QUIET_WORK_RESOURCE_ID,
+		kind: "extensions",
+		label: "Quiet work view",
+		description:
+			"With collapse work on, hide thinking text, fold thinking and single tools into rows, and show what the agent is doing in the status line. No effect when collapse work is off.",
+		defaultEnabled: true,
+		restartRequired: false,
 	},
 ]
 

@@ -9,7 +9,7 @@ import {
 	markSeparateRun,
 	resetFoldPlanCache,
 } from "./fold-units.js"
-import { tagMessagePart } from "./message-parts.js"
+import { tagMessagePart, tagThinkingPart } from "./message-parts.js"
 
 const tool = (id: string, extra: Record<string, unknown> = {}) => ({
 	toolName: "read",
@@ -95,6 +95,26 @@ describe("collectFoldUnits", () => {
 		])
 	})
 
+	it("copies thinking info into the unit", () => {
+		const label = tagThinkingPart(new Text("Thought for 3s", 0, 0), {
+			collapsed: true,
+			label: true,
+			startedAt: 1_000,
+			endedAt: 4_000,
+		})
+		const gap = tagThinkingPart(new Spacer(1), { collapsed: true, label: false })
+		expect(collectFoldUnits([assistant([label, gap])], false)).toEqual([
+			{ kind: "thinking", ref: label, live: false, collapsed: true, label: true, startedAt: 1_000, endedAt: 4_000 },
+			{ kind: "thinking", ref: gap, live: false, collapsed: true, label: false },
+		])
+	})
+
+	it("parts without thinking info give a plain thinking unit", () => {
+		const thinking = tagMessagePart(new Text("t", 0, 0), "thinking")
+		const [unit] = collectFoldUnits([assistant([thinking])], false)
+		expect(unit).toStrictEqual({ kind: "thinking", ref: thinking, live: false })
+	})
+
 	it("treats only a strict true streaming flag as live", () => {
 		const thinking = tagMessagePart(new Text("t", 0, 0), "thinking")
 		expect(collectFoldUnits([assistant([thinking], false)], false)).toEqual([
@@ -112,26 +132,26 @@ describe("collectFoldUnits", () => {
 describe("getFoldPlan", () => {
 	it("returns the same plan within one tick and a fresh one after", async () => {
 		const children = [tool("a"), tool("b")]
-		const first = getFoldPlan({ children }, "tools", closed, false)
-		expect(getFoldPlan({ children }, "tools", closed, false)).toBe(first)
+		const first = getFoldPlan({ children }, "tools", closed, false, false)
+		expect(getFoldPlan({ children }, "tools", closed, false, false)).toBe(first)
 		await Promise.resolve()
-		expect(getFoldPlan({ children }, "tools", closed, false)).not.toBe(first)
+		expect(getFoldPlan({ children }, "tools", closed, false, false)).not.toBe(first)
 	})
 
 	it("recomputes when the mode or the child count changes", () => {
 		const children: object[] = [tool("a"), tool("b")]
-		const first = getFoldPlan({ children }, "tools", closed, false)
-		expect(getFoldPlan({ children }, "all", closed, false)).not.toBe(first)
-		const before = getFoldPlan({ children }, "tools", closed, false)
+		const first = getFoldPlan({ children }, "tools", closed, false, false)
+		expect(getFoldPlan({ children }, "all", closed, false, false)).not.toBe(first)
+		const before = getFoldPlan({ children }, "tools", closed, false, false)
 		children.push(tool("c"))
-		const after = getFoldPlan({ children }, "tools", closed, false)
+		const after = getFoldPlan({ children }, "tools", closed, false, false)
 		expect(after).not.toBe(before)
 		expect(after.segments[0]?.tools).toHaveLength(3)
 	})
 
 	it("reports whether the last frame had a row", async () => {
 		expect(lastFrameHadCurrentTurnRow()).toBe(false)
-		getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false)
+		getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false, false)
 		expect(lastFrameHadCurrentTurnRow()).toBe(true)
 		await Promise.resolve()
 		expect(lastFrameHadCurrentTurnRow()).toBe(true)
@@ -141,8 +161,8 @@ describe("getFoldPlan", () => {
 
 	it("recomputes when the agent goes idle", () => {
 		const children = [tool("a"), tool("b", { isPartial: true })]
-		const busy = getFoldPlan({ children }, "tools", closed, false)
-		const idle = getFoldPlan({ children }, "tools", closed, true)
+		const busy = getFoldPlan({ children }, "tools", closed, false, false)
+		const idle = getFoldPlan({ children }, "tools", closed, true, false)
 		expect(idle).not.toBe(busy)
 		expect(busy.segments[0]?.inProgress).toBe(true)
 		expect(idle.segments[0]?.inProgress).toBe(false)
@@ -152,7 +172,7 @@ describe("getFoldPlan", () => {
 	it("keeps a pending tool running in a separate-run container while the main agent is idle", () => {
 		const container = { children: [tool("a"), tool("b", { isPartial: true })] }
 		markSeparateRun(container)
-		const plan = getFoldPlan(container, "tools", closed, true)
+		const plan = getFoldPlan(container, "tools", closed, true, false)
 		expect(plan.segments[0]?.inProgress).toBe(true)
 		expect(plan.segments[0]?.interruptedCount).toBe(0)
 	})
@@ -160,7 +180,7 @@ describe("getFoldPlan", () => {
 	it("does not count rows of a separate-run container for ctrl+o", () => {
 		const container = { children: [tool("a"), tool("b")] }
 		markSeparateRun(container)
-		expect(getFoldPlan(container, "tools", closed, false).segments).toHaveLength(1)
+		expect(getFoldPlan(container, "tools", closed, false, false).segments).toHaveLength(1)
 		expect(lastFrameHadCurrentTurnRow()).toBe(false)
 	})
 
@@ -170,14 +190,47 @@ describe("getFoldPlan", () => {
 			"tools",
 			closed,
 			false,
+			false,
 		)
 		expect(lastFrameHadCurrentTurnRow()).toBe(false)
 	})
 
+	it("makes a one-tool segment a row with quiet work", () => {
+		expect(getFoldPlan({ children: [tool("a")] }, "tools", closed, false, true).segments).toHaveLength(1)
+		resetFoldPlanCache()
+		expect(getFoldPlan({ children: [tool("a")] }, "tools", closed, false, false).segments).toHaveLength(0)
+	})
+
+	it("keeps quiet work off for a separate-run container", () => {
+		const container = { children: [tool("a")] }
+		markSeparateRun(container)
+		expect(getFoldPlan(container, "tools", closed, false, true).segments).toHaveLength(0)
+	})
+
+	it("does not serve a plan built with another quiet value", () => {
+		const children = [tool("a")]
+		const loud = getFoldPlan({ children }, "tools", closed, false, false)
+		const quiet = getFoldPlan({ children }, "tools", closed, false, true)
+		expect(quiet).not.toBe(loud)
+		expect(quiet.segments).toHaveLength(1)
+	})
+
+	it("treats a busy main agent as an active turn for quiet work", () => {
+		const label = tagThinkingPart(new Text("Thought", 0, 0), {
+			collapsed: true,
+			label: true,
+			startedAt: 0,
+			endedAt: 1_000,
+		})
+		const children = [new UserMessageComponent("go"), assistant([label])]
+		expect(getFoldPlan({ children }, "tools", closed, false, true).roleOf(label)).toEqual({ kind: "hidden" })
+		expect(getFoldPlan({ children }, "tools", closed, true, true).roleOf(label)).toEqual({ kind: "normal" })
+	})
+
 	it("reports no rows after a frame without rows", async () => {
-		getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false)
+		getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false, false)
 		await Promise.resolve()
-		getFoldPlan({ children: [tool("c")] }, "tools", closed, false)
+		getFoldPlan({ children: [tool("c")] }, "tools", closed, false, false)
 		await Promise.resolve()
 		expect(lastFrameHadCurrentTurnRow()).toBe(false)
 	})
@@ -186,9 +239,9 @@ describe("getFoldPlan", () => {
 describe("invalidateFoldPlans", () => {
 	it("drops the cached plan so a row toggle shows in the same tick, and keeps the row flag", () => {
 		const children = [tool("a"), tool("b")]
-		const first = getFoldPlan({ children }, "tools", closed, false)
+		const first = getFoldPlan({ children }, "tools", closed, false, false)
 		invalidateFoldPlans()
-		const second = getFoldPlan({ children }, "tools", () => true, false)
+		const second = getFoldPlan({ children }, "tools", () => true, false, false)
 		expect(second).not.toBe(first)
 		expect(second.segments[0]?.open).toBe(true)
 		expect(lastFrameHadCurrentTurnRow()).toBe(true)
