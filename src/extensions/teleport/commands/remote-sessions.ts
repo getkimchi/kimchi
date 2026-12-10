@@ -1,5 +1,9 @@
 import { basename, isAbsolute, join } from "node:path"
-import { authenticateWorkspace, createOrUpdateWorkspace } from "../../../sandbox/cloud/auth.js"
+import {
+	authenticateWorkspace,
+	authenticateWorkspaceProbe,
+	createOrUpdateWorkspace,
+} from "../../../sandbox/cloud/auth.js"
 import { verifyApiKey } from "../../../sandbox/cloud/keys.js"
 import { getQuotaUsage } from "../../../sandbox/cloud/quota.js"
 import type { Workspace } from "../../../sandbox/cloud/types.js"
@@ -61,7 +65,7 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
 		await ensureIncludeDirective(ctx)
 		await syncSshConfig(workspaces, ctx)
 
-		const nodes = await buildTree(workspaces, ctx, fallbackName)
+		const nodes = await buildTree(workspaces, ctx)
 		status(ctx, undefined)
 
 		const result = await pickRemoteSessions(ctx, nodes, quotaPromise)
@@ -161,17 +165,16 @@ export async function runRemoteSessions(_args: string, ctx: TeleportContext): Pr
 }
 
 /**
- * Fetch every workspace's sessions in a single pass and assemble the tree:
- * one workspace node per workspace, with its visible sessions as children.
+ * Fetch every active workspace's sessions in a single pass and assemble the tree.
+ * Listing must never resume a workspace: hibernated and archived workers are
+ * skipped, and other workers use read-only authentication without an upsert or resume.
  */
-export async function buildTree(
-	workspaces: Workspace[],
-	ctx: TeleportContext,
-	fallbackName: string,
-): Promise<RemoteWorkspaceNode[]> {
+export async function buildTree(workspaces: Workspace[], ctx: TeleportContext): Promise<RemoteWorkspaceNode[]> {
 	const results = await Promise.allSettled(
-		workspaces.map(async (ws): Promise<SessionRow[]> => {
-			const creds = await authenticateWorkspace(ws.id, ctx.credentials, ws.name || fallbackName, {
+		workspaces.map(async (ws): Promise<SessionRow[] | undefined> => {
+			if (ws.status === "hibernated" || ws.status === "archived") return undefined
+
+			const creds = await authenticateWorkspaceProbe(ws.id, ctx.credentials, {
 				endpoint: ctx.endpoint,
 			})
 			const client = new WorkerClient(creds)
@@ -184,8 +187,8 @@ export async function buildTree(
 
 	const nodes = workspaces.map((ws, idx): RemoteWorkspaceNode => {
 		const res = results[idx]
-		const reachable = res?.status === "fulfilled"
-		const sessions = reachable ? res.value : []
+		const sessionsListed = res?.status === "fulfilled" && res.value !== undefined
+		const sessions = res?.status === "fulfilled" ? (res.value ?? []) : []
 		sessions.sort((a, b) => {
 			const at = a.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
 			const bt = b.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
@@ -200,13 +203,13 @@ export async function buildTree(
 				createdAt: ws.createdAt,
 				lastActivityAt: ws.lastActivityAt,
 				host: ws.host,
-				sessionCount: reachable ? sessions.length : "?",
+				sessionCount: sessionsListed ? sessions.length : "?",
 				cpuMillicores: ws.cpuMillicores,
 				ramBytes: ws.ramBytes,
 				pvcSizeBytes: ws.pvcSizeBytes,
 			},
 			sessions,
-			unreachable: !reachable,
+			unreachable: res?.status === "rejected",
 		}
 	})
 

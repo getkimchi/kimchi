@@ -248,7 +248,8 @@ describe("listWorkspaces", () => {
 	it.each([
 		["INITIALIZING", "active"],
 		["ACTIVE", "active"],
-		["SUSPENDED", "idle"],
+		["SUSPENDED", "hibernated"],
+		["ARCHIVED", "archived"],
 		["DELETING", "completed"],
 		["STATUS_UNSPECIFIED", "idle"],
 		["WHO_KNOWS", "idle"],

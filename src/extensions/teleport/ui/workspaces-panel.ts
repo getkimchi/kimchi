@@ -73,6 +73,8 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 const STATUS_LABEL: Record<WorkspaceStatus, string> = {
 	active: "active",
 	idle: "idle",
+	hibernated: "hibernated",
+	archived: "archived",
 	completed: "completed",
 }
 
@@ -82,6 +84,8 @@ function statusLabel(s: WorkspaceStatus): string {
 		case "active":
 			return fg("36", text)
 		case "idle":
+		case "hibernated":
+		case "archived":
 		case "completed":
 			return dim(text)
 	}
