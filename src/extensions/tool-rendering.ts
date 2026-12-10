@@ -3212,12 +3212,25 @@ function renderGenericToolResult(
 	)
 }
 
-function getTextContent(result: AgentToolResult<unknown>): string {
+function getTextContent(result: { content?: unknown } | undefined): string {
 	if (!Array.isArray(result?.content)) return ""
 	return result.content
 		.filter((block): block is TextContent => block?.type === "text" && typeof block.text === "string")
 		.map((block) => block.text)
 		.join("\n")
+}
+
+/** web_fetch reports failures as normal text so the model reads them, not as tool errors. */
+function webFetchErrorLine(name: string, result: { content?: unknown } | undefined): string | undefined {
+	return name === "web_fetch" ? fetchErrorLine(getTextContent(result).trim()) : undefined
+}
+
+/** A failed tool result, including a web_fetch failure that carries no isError flag. */
+export function isFailedToolResult(
+	name: string,
+	result: { isError?: unknown; content?: unknown } | undefined,
+): boolean {
+	return result?.isError === true || webFetchErrorLine(name, result) !== undefined
 }
 
 function getStringArg(args: unknown, ...keys: string[]): string {
@@ -4250,8 +4263,7 @@ function renderOpenAiToolResult(
 		return renderTaskListResult(lines, expanded, theme, ctx)
 	}
 
-	// web_fetch reports failures as normal text so the model reads them, not as tool errors.
-	const fetchError = name === "web_fetch" ? fetchErrorLine(raw) : undefined
+	const fetchError = webFetchErrorLine(name, result)
 	const failed = ctx.isError || fetchError !== undefined
 	const statusText = failed
 		? theme.fg("error", fetchError ?? lines[0])

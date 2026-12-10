@@ -28,6 +28,18 @@ const closed = () => false
 afterEach(() => resetFoldPlanCache())
 
 describe("collectFoldUnits", () => {
+	it("marks a web_fetch as failed only when its text starts with the fetch error prefix", () => {
+		const text = (value: string) => ({ content: [{ type: "text", text: value }] })
+		const fetchFailed = tool("a", { toolName: "web_fetch", result: text("Error: getaddrinfo ENOTFOUND x.invalid") })
+		const fetchOk = tool("b", { toolName: "web_fetch", result: text("# Page\nError: quoted in the body") })
+		const fetchEmpty = tool("c", { toolName: "web_fetch", result: { content: [] } })
+		const otherTool = tool("d", { result: text("Error: only web_fetch reports failures as text") })
+		const failedFlags = collectFoldUnits([fetchFailed, fetchOk, fetchEmpty, otherTool], false).map(
+			(unit) => unit.kind === "tool" && unit.failed,
+		)
+		expect(failedFlags).toEqual([true, false, false, false])
+	})
+
 	it("skips spacers", () => {
 		expect(collectFoldUnits([new Spacer(1)], false)).toEqual([])
 	})

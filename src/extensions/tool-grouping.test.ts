@@ -1120,6 +1120,24 @@ describe("fold render patches", () => {
 		await endSession()
 	})
 
+	it("quiet work marks a single failed web_fetch row as failed", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const fetch = tool("A")
+		fetch.toolName = "web_fetch"
+		fetch.args = { url: "https://x.invalid" }
+		fetch.result = { content: [{ type: "text", text: "Error: getaddrinfo ENOTFOUND x.invalid" }] }
+		const parent = chat(message([x("NOTE"), call("A")]), fetch, message([x("ANSWER")]))
+		const out = text(parent.render(80))
+		expect(out).toContain("✗")
+		expect(out).toContain("1 failed call")
+		await endSession()
+	})
+
 	it("all mode folds the interstitial note and keeps the final answer", () => {
 		settings.mode = "all"
 		const { parent } = typicalTurn()

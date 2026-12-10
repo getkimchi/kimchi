@@ -5,13 +5,13 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { Spacer } from "@earendil-works/pi-tui"
 import { isUserDecisionTool } from "../../shared/planning/tool-catalog.js"
-import { isHiddenToolBlockName, isToolExecutionLike } from "../tool-rendering.js"
+import { isFailedToolResult, isHiddenToolBlockName, isToolExecutionLike } from "../tool-rendering.js"
 import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
 import { messagePartKind, thinkingPartInfo } from "./message-parts.js"
 
 interface ToolState {
 	isPartial?: unknown
-	result?: { isError?: unknown }
+	result?: { isError?: unknown; content?: unknown }
 }
 
 interface AssistantLike {
@@ -52,7 +52,7 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 				ref: child,
 				key: child.toolCallId,
 				running: pending && !agentIdle,
-				failed: child.result?.isError === true,
+				failed: isFailedToolResult(child.toolName, child.result),
 				interrupted: pending && agentIdle,
 			})
 			continue
