@@ -258,6 +258,27 @@ describe("startNewSession", () => {
 		expect(m.createTabsOverlay).toHaveBeenCalled()
 	})
 
+	it.each([
+		["a trailing newline", "repository not found\n"],
+		["trailing CRLF and spaces", "repository not found\r\n  "],
+	])("trims %s from the clone error in the warning", async (_label, message) => {
+		m.createSession.mockRejectedValueOnce(new Error(message))
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "warning")).toContain(
+			"Could not clone acme/widgets: repository not found. The session started in the workspace home.",
+		)
+	})
+
+	it("keeps a line break inside the clone error", async () => {
+		m.createSession.mockRejectedValueOnce(new Error("fatal: clone failed\nexit 128\n"))
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "warning")).toContain(
+			"Could not clone acme/widgets: fatal: clone failed\nexit 128. The session started in the workspace home.",
+		)
+	})
+
 	it("refuses when the retry without the clone fails too", async () => {
 		m.createSession.mockRejectedValueOnce(new Error("clone failed")).mockRejectedValueOnce(new Error("worker down"))
 		const { ctx, ui } = makeCtx()

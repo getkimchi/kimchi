@@ -167,7 +167,9 @@ async function createWithFallback(
 			if (ctx.signal?.aborted) throw retryErr
 			refuse(ctx, `Could not create session: ${errorText(retryErr)}`)
 		}
-		warn(ctx, `Could not clone ${plan.repo}: ${errorText(err)}. The session started in the workspace home.`)
+		// The worker's clone error ends with a newline, which would put the "." on a line of its own.
+		const reason = errorText(err).trimEnd()
+		warn(ctx, `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`)
 		return session
 	}
 }
