@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
+import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getVersion } from "../utils.js"
 import { buildCompactLogoLines, buildInfoLines, buildLogoLines } from "./logo-art.js"
 
@@ -45,6 +46,26 @@ export function computeHeaderLayout(width: number, logoWidth: number): HeaderLay
 	const span = Math.max(logoWidth, logoWidth + 2 * gutter)
 	return { span, rightColWidth }
 }
+
+/** Under the rule on Remote: missing tools on the sandbox. */
+export const REMOTE_INSTALL_HINT = "If you're missing any dependencies, ask Kimchi to install them."
+
+/** Local tip label — short heading above the benefit line. */
+export const LOCAL_REMOTE_LABEL = "Remote workspaces:"
+
+/** Local tip body — how to start Remote (includes `/remote-workspaces`). */
+export const LOCAL_REMOTE_BENEFIT =
+	"Use /remote-workspaces and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop."
+
+/** Remote tip body — manage + laptop benefit (exit lives at the bottom). */
+export const REMOTE_SESSION_BENEFIT =
+	"Use /remote-workspaces to manage workspaces and sessions. The agent keeps working even if you close your laptop."
+
+/** Under the rule on Local: how to leave a Remote session later. */
+export const LEAVE_REMOTE_HINT = "To leave a remote session use /exit"
+
+/** Remote tip footer — pinned to the bottom of the header box. */
+export const REMOTE_EXIT_HINT = "To exit the remote session, use /exit."
 
 export class LogoHeader implements Component {
 	private readonly theme: Theme
@@ -110,27 +131,37 @@ export class LogoHeader implements Component {
 			return w > span ? truncateToWidth(line, span) : line
 		})
 
-		// Right column content (static text — no dynamic tip mechanism exists yet)
-		const accentText = (text: string) => theme.fg("accent", text)
-		const labelLine = "Kimchi's special:"
-		const tip1Text = `Use ${accentText("/ferment")} to hand off a large task with minimal interruption.`
-		const tip2Text =
-			this.getRightColumnNotice?.() ??
-			`To leave the Ferment mode and return to a regular coding session, use ${accentText("/ferment exit")}.`
+		// Right column: heading → benefit → rule → secondary; Remote pins exit to the box bottom.
+		const workspace = readRemoteWorkspacePresentation()
+		const labelLine = workspace ? undefined : LOCAL_REMOTE_LABEL
+		// Accent only on slash commands.
+		const accentCommand = (hint: string, command: string) => hint.replace(command, `${accentOpen}${command}${RST_FG}`)
+		const tip1Text = workspace
+			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote-workspaces")
+			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote-workspaces")
+		const secondaryText = workspace ? REMOTE_INSTALL_HINT : accentCommand(LEAVE_REMOTE_HINT, "/exit")
 
-		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
+		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
-		const wrap2 = wrapTextWithAnsi(tip2Text, rightColWidth)
 		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
-
-		const rightLines: string[] = [...labelWrap, ...wrap1, hrLine, ...wrap2]
+		const secondary = this.getRightColumnNotice?.() ?? secondaryText
+		const topRightLines = [
+			...labelWrap,
+			...wrap1,
+			...(secondary
+				? [hrLine, ...secondary.split("\n").flatMap((paragraph) => wrapTextWithAnsi(paragraph, rightColWidth))]
+				: []),
+		]
+		const footerRightLines = workspace ? wrapTextWithAnsi(accentCommand(REMOTE_EXIT_HINT, "/exit"), rightColWidth) : []
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
 		const unitHeight = logoHeight + midGap + infoLineCount
 		const minVerticalPad = 2
 		const leftContentHeight = unitHeight + 2 * minVerticalPad
-		const totalHeight = Math.max(rightLines.length, leftContentHeight)
+		const totalHeight = Math.max(topRightLines.length + footerRightLines.length, leftContentHeight)
+		const footerPad = Math.max(0, totalHeight - topRightLines.length - footerRightLines.length)
+		const rightLines = [...topRightLines, ...Array(footerPad).fill(""), ...footerRightLines]
 
 		const logoTop = Math.floor((totalHeight - unitHeight) / 2)
 		const infoRowStart = logoTop + logoHeight + midGap

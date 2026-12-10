@@ -88,6 +88,12 @@ describe("initial state", () => {
 		expect(state.totalTabs).toBe(4)
 		expect(state.currentTab).toBe(0)
 	})
+
+	it("text as first question opens input mode immediately", () => {
+		const state = initialState([textQ(), singleQ()])
+		expect(state.inputMode).toBe(true)
+		expect(state.inputQuestionId).toBe("q1")
+	})
 })
 
 // ─── Group 2: Tab navigation (multi-question) ─────────────────────────────────
@@ -126,9 +132,10 @@ describe("tab navigation (multi-question)", () => {
 	})
 
 	it("tab navigation is a no-op when isMulti=false", () => {
-		const { state, effects } = reduce(initialState([textQ()]), { kind: "key-right" })
-		expect(state.currentTab).toBe(0)
-		expect(effects).toHaveLength(0)
+		const { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
+		const result = reduce(state, { kind: "key-right" })
+		expect(result.state.currentTab).toBe(0)
+		expect(result.effects).toHaveLength(0)
 	})
 })
 
@@ -196,9 +203,15 @@ describe("single/confirm answer + advance", () => {
 
 describe("multi-select toggles", () => {
 	it("key-space on a regular row adds the index to multiToggles and writes an Answer with values/labels/indices", () => {
-		const { state } = reduce(initialState([multiQ()]), { kind: "key-space" })
+		const { state, effects } = reduce(initialState([multiQ()]), { kind: "key-space" })
 		const toggled = state.multiToggles.get("q1")
 		expect(toggled?.has(0)).toBe(true)
+		expect(effects).toContainEqual({
+			kind: "multi-toggle",
+			questionId: "q1",
+			optionId: "a",
+			selected: true,
+		})
 		const answer = state.answers.get("q1")
 		expect(answer?.values).toEqual(["a"])
 		expect(answer?.labels).toEqual(["Alpha"])
@@ -306,15 +319,12 @@ describe('multi-select "Other" lifecycle', () => {
 
 describe("free-text questions", () => {
 	it("Enter on a text question opens input mode pre-filled from existing custom answer", () => {
-		// Pre-seed state with a custom answer, then open editor via Enter
+		// Exit the auto-opened editor, then re-open via Enter with a seeded answer
 		let s = initialState([textQ()])
-		// Manually inject a custom answer by going through the submit flow first
-		;({ state: s } = reduce(s, { kind: "key-enter" }))
-		;({ state: s } = reduce(s, { kind: "editor-submit", value: "my answer" }))
-		// Simulate re-opening the same text question in a fresh state (same id)
-		const reopened = { ...initialState([{ ...textQ(), id: "q1" }]) }
-		const seeded: typeof reopened = {
-			...reopened,
+		;({ state: s } = reduce(s, { kind: "key-escape" }))
+		expect(s.inputMode).toBe(false)
+		const seeded: typeof s = {
+			...s,
 			answers: new Map([["q1", { id: "q1", value: "my answer", label: "my answer", wasCustom: true }]]),
 		}
 		const { state: after, effects } = reduce(seeded, { kind: "key-enter" })
@@ -322,8 +332,27 @@ describe("free-text questions", () => {
 		expect(effects).toContainEqual({ kind: "editor-set-text", text: "my answer" })
 	})
 
+	it("Enter on a text question prefills defaultValue when unanswered", () => {
+		let s = initialState([{ ...textQ(), defaultValue: "suggested-name" }])
+		;({ state: s } = reduce(s, { kind: "key-escape" }))
+		const { effects } = reduce(s, { kind: "key-enter" })
+		expect(effects).toContainEqual({ kind: "editor-set-text", text: "suggested-name" })
+	})
+
+	it("navigating onto a text tab opens the editor with defaultValue", () => {
+		const { state, effects } = reduce(initialState([singleQ(), { ...textQ(), id: "name", defaultValue: "demo" }]), {
+			kind: "key-right",
+		})
+		expect(state.currentTab).toBe(1)
+		expect(state.inputMode).toBe(true)
+		expect(state.inputQuestionId).toBe("name")
+		expect(effects).toContainEqual({ kind: "editor-set-text", text: "demo" })
+	})
+
 	it('printable char-typed opens input mode and emits [editor-set-text "", editor-handle-input "x"]', () => {
-		const { state, effects } = reduce(initialState([textQ()]), { kind: "char-typed", char: "x" })
+		let s = initialState([textQ()])
+		;({ state: s } = reduce(s, { kind: "key-escape" }))
+		const { state, effects } = reduce(s, { kind: "char-typed", char: "x" })
 		expect(state.inputMode).toBe(true)
 		expect(state.inputQuestionId).toBe("q1")
 		expect(effects).toContainEqual({ kind: "editor-set-text", text: "" })
@@ -332,13 +361,16 @@ describe("free-text questions", () => {
 	})
 
 	it("char-typed with a control char (< ' ') is a no-op when not in input mode", () => {
-		const { state, effects } = reduce(initialState([textQ()]), { kind: "char-typed", char: "\x01" })
+		let s = initialState([textQ()])
+		;({ state: s } = reduce(s, { kind: "key-escape" }))
+		const { state, effects } = reduce(s, { kind: "char-typed", char: "\x01" })
 		expect(state.inputMode).toBe(false)
 		expect(effects).toHaveLength(0)
 	})
 
 	it("editor-submit on a text question in single-question flow emits [done]", () => {
-		const { state } = reduce(initialState([textQ()]), { kind: "key-enter" })
+		const state = initialState([textQ()])
+		expect(state.inputMode).toBe(true)
 		const { effects } = reduce(state, { kind: "editor-submit", value: "the answer" })
 		expect(effects).toContainEqual({ kind: "done", cancelled: false })
 	})
@@ -465,7 +497,8 @@ describe("select-option event", () => {
 	})
 
 	it("text question: select-option is ignored (no options)", () => {
-		const { effects } = reduce(initialState([textQ()]), { kind: "select-option", index: 0 })
+		const { state } = reduce(initialState([textQ()]), { kind: "key-escape" })
+		const { effects } = reduce(state, { kind: "select-option", index: 0 })
 		expect(effects).toHaveLength(0)
 	})
 })

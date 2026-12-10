@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import { type TUI, visibleWidth } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, type TUI, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it, vi } from "vitest"
 import { createQuestionForm } from "./questionnaire-form.js"
 import type { Question } from "./questionnaire-reducer.js"
@@ -17,8 +17,8 @@ function makeTui(cols = 80): TUI {
 
 function makeTheme(): Theme {
 	return {
-		fg: (_color: string, s: string) => s,
-		bg: (_color: string, s: string) => s,
+		fg: (color: string, s: string) => `[${color}]${s}[/${color}]`,
+		bg: (color: string, s: string) => `{${color}}${s}{/${color}}`,
 		bold: (s: string) => s,
 	} as unknown as Theme
 }
@@ -61,6 +61,34 @@ describe("createQuestionForm render", () => {
 		expect(text).toContain("Test")
 		expect(text).toContain("Pick one")
 		expect(text).toContain("Option A")
+	})
+
+	it("opens text questions with a placeholder under the prompt, not Your answer", () => {
+		const { form } = makeForm([
+			{
+				...TEXT_QUESTION,
+				prompt: "Workspace name",
+				placeholder: "Start typing to enter name",
+			},
+		])
+		// Theme + Input fake-cursor wraps the first placeholder grapheme separately.
+		const text = stripTerminalSequences(form.render(60).join("\n")).replace(/\[[^\]]+\]/g, "")
+		expect(text).toContain("Workspace name")
+		expect(text).toContain("Start typing to enter name")
+		expect(text).not.toContain("Your answer")
+		expect(text).toContain("Enter to continue")
+	})
+
+	it("paints the focused option with accent so the selection reads as orange", () => {
+		const { form } = makeForm([SINGLE_QUESTION])
+		const text = form.render(60).join("\n")
+		expect(text).toContain("[accent]> [/accent]")
+		expect(text).toContain("[accent]1. Option A[/accent]")
+		expect(text).toContain("[text]2. Option B[/text]")
+		form.handleInput?.("\x1b[B") // down → Option B
+		const moved = form.render(60).join("\n")
+		expect(moved).toContain("[accent]2. Option B[/accent]")
+		expect(moved).toContain("[text]1. Option A[/text]")
 	})
 
 	describe("narrow terminals", () => {

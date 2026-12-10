@@ -8,9 +8,11 @@ import {
 	SessionSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { setKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import "./session-selector-adapter.js"
+import { stubAccount } from "./extensions/__mocks__/account.js"
 import { prepareAgentSessionFile } from "./extensions/agents/manager/session-file.js"
+import { registerResumeRemoteHost } from "./extensions/resume-remote-start.js"
 
 function session(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
 	return {
@@ -84,7 +86,7 @@ describe("resume explorer using the upstream selector", () => {
 			component.handleInput("\x05")
 			expect(text(component)).toContain("[Explorer] Find the retry boundary")
 			expect(text(component)).toContain("Session:       child")
-			expect(text(component)).toContain("2/2 sessions · 1 background check hidden")
+			expect(text(component)).toContain("2/2 conversations · 1 background check hidden")
 			expect(text(component)).not.toContain("[background check]")
 			component.handleInput("retry")
 			expect(text(component)).toContain("[Explorer] Find the retry boundary")
@@ -100,7 +102,7 @@ describe("resume explorer using the upstream selector", () => {
 		const after = text(component, width).split("\n")
 		expect(after.join("\n")).toContain("File:")
 		expect(after).toHaveLength(before.length)
-		for (const label of ["Last active", "Session 0", "Created:", "First message:"]) {
+		for (const label of ["Title", "Session 0", "Created:", "First message:"]) {
 			expect(after.findIndex((line) => line.includes(label))).toBe(before.findIndex((line) => line.includes(label)))
 		}
 		component.handleInput("\x06")
@@ -181,18 +183,18 @@ describe("resume explorer using the upstream selector", () => {
 		})
 		expect(text(component)).toContain("[background check] Ferment V2 evaluator")
 		component.handleInput("\x05")
-		expect(text(component)).toContain("No visible sessions")
+		expect(text(component)).toContain("No visible conversations")
 		component.handleInput("internal")
-		expect(text(component)).toContain("No matching sessions")
+		expect(text(component)).toContain("No matching conversations")
 		component.handleInput("\x05")
 		expect(text(component)).toContain("Parent:        parent.jsonl")
-		expect(text(component)).toContain("1/1 sessions")
+		expect(text(component)).toContain("1/1 conversations")
 		component.handleInput("\t")
 		await vi.waitFor(() => expect(text(component)).toContain("Parent:        Session parent"))
 		expect(text(component)).toContain("All folders · Best match")
-		expect(text(component)).toContain("1/1 sessions · 2 in scope")
+		expect(text(component)).toContain("1/1 conversations · 2 in scope")
 		component.handleInput("\x05")
-		expect(text(component)).toContain("No matching sessions")
+		expect(text(component)).toContain("No matching conversations")
 		component.handleInput("\r")
 		expect(select).not.toHaveBeenCalled()
 		component.handleInput("\x05")
@@ -209,7 +211,7 @@ describe("resume explorer using the upstream selector", () => {
 		const rename = vi.fn(async () => {})
 		const { component } = await picker([internal, session("parent", { name: undefined })], { rename })
 		component.handleInput("\x0e")
-		expect(text(component)).toContain("1/1 sessions")
+		expect(text(component)).toContain("1/1 conversations")
 		expect(text(component)).toContain("[background check] Ferment V2 evaluator")
 		component.handleInput("\x12")
 		expect(text(component)).toContain("Rename Session")
@@ -225,9 +227,9 @@ describe("resume explorer using the upstream selector", () => {
 		expect(text(component)).toContain("Threads · Named only")
 		expect(text(component)).toContain("[background check]")
 		component.handleInput("\x05")
-		expect(text(component)).toContain("No named sessions")
+		expect(text(component)).toContain("No named conversations")
 		component.handleInput("\x0e")
-		expect(text(component)).toContain("1/1 sessions · 1 background check hidden")
+		expect(text(component)).toContain("1/1 conversations · 1 background check hidden")
 	})
 
 	it("shows internal children as a tree by default and restores the parent when hiding", async () => {
@@ -269,32 +271,30 @@ describe("resume explorer using the upstream selector", () => {
 		expect(select).toHaveBeenCalledWith(parent.path)
 	})
 
-	it("shows project labels only in all-folder rows", async () => {
+	it("shows local · project in the Location column for every row", async () => {
 		const { component } = await picker([session("a")], {
 			all: async () => [session("a"), session("b", { cwd: "/work/other-project" })],
 		})
-		expect(text(component)).not.toMatch(/Project\s+Session/)
+		expect(text(component)).toContain("Location")
+		expect(text(component)).toContain("local · kimchi")
 		component.handleInput("\t")
-		await vi.waitFor(() => expect(text(component)).toContain("1/2 sessions"))
-		expect(text(component)).toMatch(/Project\s+Session/)
-		expect(text(component)).toMatch(/other-project\s+Session b/)
+		await vi.waitFor(() => expect(text(component)).toContain("1/2 conversations"))
+		expect(text(component)).toContain("local · other-project")
 	})
 
-	it("uses local calendar dates and includes years for older sessions", async () => {
+	it("shows relative ages in the When column", async () => {
 		vi.useFakeTimers()
 		vi.setSystemTime(new Date(2026, 8, 23, 15, 0))
 		try {
 			const { component } = await picker([
 				session("today", { modified: new Date(2026, 8, 23, 14, 32) }),
-				session("yesterday", { modified: new Date(2026, 8, 22, 23, 59) }),
+				session("hours", { modified: new Date(2026, 8, 23, 12, 0) }),
 				session("old", { modified: new Date(2025, 8, 18, 10, 0) }),
 			])
 			const rendered = text(component)
-			expect(rendered).toContain("Today 14:32")
-			expect(rendered).toContain("Yesterday")
-			expect(rendered).toContain(
-				new Date(2025, 8, 18).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }),
-			)
+			expect(rendered).toContain("28m ago")
+			expect(rendered).toContain("3h ago")
+			expect(rendered).toMatch(/\d+d ago/)
 		} finally {
 			vi.useRealTimers()
 		}
@@ -311,14 +311,14 @@ describe("resume explorer using the upstream selector", () => {
 			internal,
 		])
 		component.handleInput("\x05")
-		expect(text(component)).toContain("1/1 sessions · 1 background check hidden")
+		expect(text(component)).toContain("1/1 conversations · 1 background check hidden")
 		expect(text(component)).not.toContain("Ferment V2 evaluator")
 		component.handleInput("\x05")
-		expect(text(component)).toContain("1/2 sessions")
+		expect(text(component)).toContain("1/2 conversations")
 		expect(text(component)).toContain("Ferment V2 evaluator")
 		component.handleInput("\x1b[B")
 		component.handleInput("\x05")
-		expect(text(component)).toContain("1/1 sessions")
+		expect(text(component)).toContain("1/1 conversations")
 		component.handleInput("\r")
 		expect(select).toHaveBeenCalledWith("/tmp/branch.jsonl")
 	})
@@ -328,8 +328,8 @@ describe("resume explorer using the upstream selector", () => {
 		const parent = session("parent", { modified: new Date("2026-01-01T08:00:00Z") })
 		const { component } = await picker([child, parent], { currentPath: child.path })
 		const tree = text(component)
-		expect(tree).toContain("Resume session · Current folder · Threads")
-		expect(tree).toContain("[current] Session child")
+		expect(tree).toContain("Conversations · [ Local ]  Remote   ← → · Current folder · Threads")
+		expect(tree).toContain("[CURRENT] Session child")
 		expect(tree.indexOf("Session parent")).toBeLessThan(tree.indexOf("Session child"))
 		component.handleInput("\x1b[B")
 		const rendered = text(component)
@@ -353,7 +353,7 @@ describe("resume explorer using the upstream selector", () => {
 		const target = session("needle-id")
 		const { component, select } = await picker([target])
 		component.handleInput(query)
-		expect(text(component)).toContain("1/1 sessions")
+		expect(text(component)).toContain("1/1 conversations")
 		component.handleInput("\r")
 		expect(select).toHaveBeenCalledWith(target.path)
 	})
@@ -366,7 +366,7 @@ describe("resume explorer using the upstream selector", () => {
 		component.handleInput("\x1b[B")
 		component.handleInput("unique-needle")
 		expect(text(component)).toContain("unique-needle found here")
-		expect(text(component)).toContain("1/1 sessions · 2 in scope")
+		expect(text(component)).toContain("1/1 conversations · 2 in scope")
 		component.handleInput("\x15")
 		component.handleInput("\r")
 		expect(select).toHaveBeenCalledWith("/tmp/a.jsonl")
@@ -381,7 +381,7 @@ describe("resume explorer using the upstream selector", () => {
 		])
 		const height = component.render(width).length
 		component.handleInput("\x1b[B")
-		expect(text(component, width)).toContain("2/2 sessions")
+		expect(text(component, width)).toContain("2/2 conversations")
 		expect(component.render(width)).toHaveLength(height)
 		component.handleInput("\x1b[A")
 		expect(component.render(width)).toHaveLength(height)
@@ -395,9 +395,9 @@ describe("resume explorer using the upstream selector", () => {
 		expect(select).not.toHaveBeenCalled()
 		component.handleInput("\x15")
 		component.handleInput("zzzzzzzzzzz")
-		expect(text(component)).toContain("No matching sessions")
+		expect(text(component)).toContain("No matching conversations")
 		const empty = await picker([])
-		expect(text(empty.component)).toContain("No sessions in this folder")
+		expect(text(empty.component)).toContain("No conversations in this folder")
 	})
 
 	it("shows the exact phrase context instead of an earlier individual word", async () => {
@@ -455,7 +455,7 @@ describe("resume explorer using the upstream selector", () => {
 		})
 		const { component, select } = await picker([session("here")], { all: () => all })
 		component.handleInput("\t")
-		expect(text(component)).toContain("Loading sessions")
+		expect(text(component)).toContain("Loading conversations")
 		component.handleInput("\r")
 		expect(select).not.toHaveBeenCalled()
 		component.handleInput("\x04")
@@ -474,7 +474,7 @@ describe("resume explorer using the upstream selector", () => {
 		component.handleInput("\x1b[B")
 		component.handleInput("\t")
 		await vi.waitFor(() => expect(text(component)).not.toContain("Loading"))
-		expect(text(component)).toContain("1/1 sessions")
+		expect(text(component)).toContain("1/1 conversations")
 		component.handleInput("\r")
 		expect(select).toHaveBeenCalledWith("/tmp/other.jsonl")
 	})
@@ -493,9 +493,10 @@ describe("resume explorer using the upstream selector", () => {
 			expect(component.render(80).length).toBeLessThanOrEqual(21)
 			component.handleInput("\x1b[6~")
 			const rendered = text(component, 80)
-			expect(rendered).toContain("Search names")
+			expect(rendered).toContain("Type to search conversations")
+			expect(rendered).toContain("[ Local ]")
 			expect(rendered).toContain("Session:       3")
-			expect(rendered).toContain("4/20 sessions")
+			expect(rendered).toContain("4/20 conversations")
 		} finally {
 			process.stdout.rows = rows
 		}
@@ -513,13 +514,13 @@ describe("resume explorer using the upstream selector", () => {
 		component.handleInput("New name")
 		component.handleInput("\r")
 		await vi.waitFor(() => expect(rename).toHaveBeenCalledWith("/tmp/a.jsonl", "New name"))
-		await vi.waitFor(() => expect(text(component)).toContain("Resume session"))
+		await vi.waitFor(() => expect(text(component)).toContain("Conversations"))
 		component.handleInput("\x04")
 		expect(text(component)).toContain("Delete session?")
 		component.handleInput("\x05")
 		expect(text(component)).toContain("Delete session?")
 		expect(text(component)).toContain("enter confirm deletion")
-		expect(text(component)).not.toContain("enter resume")
+		expect(text(component)).not.toContain("enter select")
 		component.handleInput("\x1b")
 		expect(cancel).not.toHaveBeenCalled()
 		component.handleInput("\x1b")
@@ -548,7 +549,7 @@ describe("resume explorer using the upstream selector", () => {
 		const lines = component.render(width)
 		expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true)
 		expect(lines.join("\n")).not.toContain("injected-title")
-		expect(text(component, width)).toContain("Last active")
+		expect(text(component, width)).toContain("Title")
 	})
 
 	it("keeps the distinguishing folder and file names visible in long paths", async () => {
@@ -562,5 +563,211 @@ describe("resume explorer using the upstream selector", () => {
 		expect(text(component, 60)).toContain("/my-project")
 		expect(text(component, 60)).toContain("/my-session.jsonl")
 		expect(component.render(60).every((line) => visibleWidth(line) <= 60)).toBe(true)
+	})
+
+	describe("Local and Remote tabs", () => {
+		const LEFT = "\x1b[D"
+		const RIGHT = "\x1b[C"
+		const DOWN = "\x1b[B"
+		let restore = () => {}
+		beforeEach(() => {
+			restore = stubAccount("one")
+		})
+		afterEach(() => restore())
+
+		it("puts the tabs on the title row, immediately left of Current folder", async () => {
+			const { component } = await picker([session("a")])
+			const rows = text(component).split("\n")
+			const title = rows.find((row) => row.includes("Conversations")) ?? ""
+			expect(title).toContain("[ Local ]")
+			expect(title).toContain("Remote")
+			expect(title).not.toContain("[ Remote ]")
+			expect(title.indexOf("[ Local ]")).toBeLessThan(title.indexOf("Current folder"))
+			const searchAt = rows.findIndex((row) => row.startsWith(">"))
+			expect(rows[searchAt + 1]).toContain("Type to search conversations")
+		})
+
+		it("keeps the tab bar on the same row in both tabs, so it does not jump when switching", async () => {
+			const { component } = await picker([session("a")])
+			const rowOfTabs = () =>
+				text(component)
+					.split("\n")
+					.findIndex((row) => /\[ (Local|Remote) \]/.test(row))
+			const local = rowOfTabs()
+			component.handleInput(RIGHT)
+			expect(rowOfTabs()).toBe(local)
+			component.handleInput(LEFT)
+			expect(rowOfTabs()).toBe(local)
+		})
+
+		it("right switches to Remote with remote · workspace in the Location column", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			const out = text(component)
+			expect(out).toContain("[ Remote ]")
+			expect(out).toContain("remote · storefront-redesign")
+			expect(out).toContain("Fix flaky checkout tests")
+			expect(out).toContain("Running")
+			expect(out).not.toContain("billing-webhooks")
+			expect(out).not.toContain("Session a")
+			expect(out).not.toContain("Search works in the Local tab")
+		})
+
+		it("aligns Title, Location, and Status columns on the Remote tab", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			const rows = text(component, 100).split("\n")
+			const header = rows.find((row) => row.includes("Title") && row.includes("Location")) ?? ""
+			const running = rows.find((row) => row.includes("Fix flaky checkout tests")) ?? ""
+			expect(header).toContain("Status")
+			expect(running).toContain("remote · storefront-redesign")
+			expect(running).toContain("Running")
+			expect(header.indexOf("Location")).toBe(running.indexOf("remote ·"))
+			expect(header.indexOf("Status")).toBe(running.indexOf("Running"))
+		})
+
+		it("left switches back to Local and its sessions", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput(LEFT)
+			const out = text(component)
+			expect(out).toContain("[ Local ]")
+			expect(out).toContain("Session a")
+			expect(out).not.toContain("Fix flaky checkout tests")
+		})
+
+		it("keeps the arrows for the search box while a query is typed in the Local tab", async () => {
+			const { component } = await picker([session("a"), session("b")])
+			component.handleInput("a")
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("[ Local ]")
+			expect(text(component)).not.toContain("[ Remote ]")
+		})
+
+		it("moves through the remote sessions with up and down, one row at a time", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("1/3 remote conversations")
+			component.handleInput(DOWN)
+			expect(text(component)).toContain("2/3 remote conversations")
+		})
+
+		it("ignores typing in the Remote tab, so the hidden search is not edited", async () => {
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput("z")
+			component.handleInput(LEFT)
+			expect(text(component)).not.toContain("z")
+			expect(text(component)).toContain("Session a")
+		})
+
+		it("escape still cancels from the Remote tab", async () => {
+			const { component, cancel } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			component.handleInput("\x1b")
+			expect(cancel).toHaveBeenCalledOnce()
+		})
+
+		it("shows Enter resume on the Remote tab, matching Local", async () => {
+			const { component } = await picker([session("a")])
+			registerResumeRemoteHost(component, { done: vi.fn(), newSession: vi.fn(async () => {}) })
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("enter select")
+			expect(text(component)).not.toContain("enter open")
+		})
+
+		it("enter on a remote session resumes that session on its workspace through the host", async () => {
+			const { component } = await picker([session("a")])
+			const done = vi.fn()
+			const newSession = vi.fn(async () => {})
+			registerResumeRemoteHost(component, { done, newSession })
+			component.handleInput(RIGHT)
+			component.handleInput("\r")
+			await vi.waitFor(() => expect(newSession).toHaveBeenCalledOnce())
+			expect(done).toHaveBeenCalledOnce()
+		})
+
+		it("enter does nothing when the selector has no host (opened by --resume, outside the TUI)", async () => {
+			const { component, select } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("Open /resume inside Kimchi to continue")
+			component.handleInput("\r")
+			expect(select).not.toHaveBeenCalled()
+		})
+
+		it("shows an empty state, not a list, when the account has no workspace", async () => {
+			restore()
+			restore = stubAccount("none")
+			const { component } = await picker([session("a")])
+			component.handleInput(RIGHT)
+			expect(text(component)).toContain("No remote sessions yet")
+			expect(text(component)).toContain("create one in the console")
+			expect(() => component.handleInput(DOWN)).not.toThrow()
+		})
+
+		it("keeps the Remote tab inside the same row budget as the Local tab at 80 by 24", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 24
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				expect(component.render(80).length).toBeLessThanOrEqual(21)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
+
+		it("scrolls the Remote list with the selection when the terminal is short, never losing the selected row", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 18
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				const seen = new Set<string>()
+				for (let step = 0; step < 5; step++) {
+					const out = text(component, 80)
+					// the selected row (marked ›) is always on screen, and the footer is never cut off
+					expect(out).toMatch(/›\s+.*(Running|Waiting|Completed|Disconnected)/)
+					expect(out).toContain("remote conversations")
+					expect(out).toContain("cancel")
+					expect(component.render(80).length).toBeLessThanOrEqual(15)
+					for (const name of ["Fix flaky checkout tests", "Investigate bundle size", "Read dependency audit"]) {
+						if (out.includes(name)) seen.add(name)
+					}
+					component.handleInput(DOWN)
+				}
+				// walking the whole list reveals every session even though they cannot all fit at once
+				expect(seen.size).toBe(3)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
+
+		it("shows the whole Remote list on a tall terminal", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 60
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				const out = text(component, 100)
+				for (const name of ["Fix flaky checkout tests", "Investigate bundle size", "Read dependency audit"]) {
+					expect(out).toContain(name)
+				}
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
+
+		it("fits an 80 by 24 terminal in the Remote tab too", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 24
+			try {
+				const { component } = await picker([session("a")])
+				component.handleInput(RIGHT)
+				for (const line of component.render(80)) expect(visibleWidth(line)).toBeLessThanOrEqual(80)
+			} finally {
+				process.stdout.rows = rows
+			}
+		})
 	})
 })

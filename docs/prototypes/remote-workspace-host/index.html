@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kimchi · Remote Workspace prototype</title>
+<style>
+	:root { color-scheme: dark; --bg: #1b1b1d; --panel: #26262a; --line: #3a3a40; --text: #ececf0; --dim: #9a9aa5; --accent: #ff6b4a; }
+	* { box-sizing: border-box; }
+	html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+	body { display: grid; grid-template-columns: 88px 300px minmax(0, 1fr); gap: 16px; padding: 16px; }
+	.nav { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 8px; display: flex; flex-direction: column; gap: 6px; }
+	.nav-label { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding: 0 8px 6px; }
+	.nav button { font: inherit; color: var(--dim); background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 10px 8px; cursor: pointer; text-align: left; width: 100%; }
+	.nav button:hover { border-color: var(--line); color: var(--text); }
+	.nav button.active { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+	.nav button strong { display: block; font-size: 14px; }
+	.nav button span { display: block; font-size: 11px; color: var(--dim); margin-top: 2px; }
+	aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; overflow: auto; }
+	h1 { font-size: 15px; margin: 0 0 2px; }
+	.sub { color: var(--dim); margin: 0 0 16px; font-size: 12.5px; }
+	fieldset { border: 0; padding: 0; margin: 0 0 18px; }
+	legend { font-weight: 600; padding: 0; margin-bottom: 8px; }
+	label.opt { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; padding: 8px 10px; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+	label.opt:hover { border-color: var(--dim); }
+	label.opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+	label.opt:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+	label.opt input { margin: 3px 0 0; accent-color: var(--accent); }
+	label.opt small { grid-column: 2; color: var(--dim); }
+	button.action { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+	button.action:hover { border-color: var(--dim); }
+	.try { margin: 0; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; color: var(--dim); font-size: 12.5px; }
+	.try code { color: var(--text); background: #00000055; border-radius: 4px; padding: 1px 5px; font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+	.try p { margin: 0 0 6px; }
+	.status { margin: 14px 0 0; color: var(--dim); font-size: 12px; min-height: 1.4em; }
+	main { min-width: 0; min-height: 0; }
+	iframe { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #000; }
+	.v2-only { display: none; }
+	body[data-ux="v2"] .v1-only { display: none; }
+	body[data-ux="v2"] .v2-only { display: block; }
+	@media (max-width: 900px) {
+		body { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(360px, 1fr); }
+		.nav { flex-direction: row; align-items: stretch; }
+		.nav-label { display: none; }
+		.nav button { flex: 1; text-align: center; }
+	}
+</style>
+</head>
+<body data-ux="v1">
+<nav class="nav" aria-label="Prototype version">
+	<div class="nav-label">Prototype</div>
+	<button type="button" id="nav-v1" class="active" data-version="v1"><strong>V1</strong><span>Project / home folder</span></button>
+	<button type="button" id="nav-v2" data-version="v2"><strong>V2</strong><span>Always local start</span></button>
+</nav>
+
+<aside aria-label="Saved defaults">
+	<h1>Saved defaults</h1>
+	<p class="sub">Bare <code>kimchi</code> always starts locally — no Local/Remote question. Use <code>/remote-workspaces</code> or <code>ctrl+e</code> for Remote. Defaults below are separate per V1/V2.</p>
+
+	<fieldset id="account">
+		<legend>User has...</legend>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="one"><span>One workspace</span><small>Used automatically, no chooser.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="many"><span>Several workspaces</span><small>List and choose in <code>/remote-workspaces</code>.</small></label>
+		<label class="opt"><input type="radio" name="accountWorkspaces" value="none"><span>No workspace yet</span><small><code>/remote-workspaces</code> opens create flow right away.</small></label>
+	</fieldset>
+
+	<fieldset id="startfolder" class="v1-only">
+		<legend>Remote starts in</legend>
+		<label class="opt"><input type="radio" name="startFolder" value="project"><span>Project folder</span><small>cd'd into the repo; branch asked when it can be cloned.</small></label>
+		<label class="opt"><input type="radio" name="startFolder" value="home"><span>Home folder</span><small>Always the workspace's home, nothing copied.</small></label>
+	</fieldset>
+
+	<fieldset id="folder">
+		<legend>Current folder</legend>
+		<label class="opt"><input type="radio" name="folder" value="git"><span>Git folder</span><small>Clones the repo when Remote starts from project.</small></label>
+		<label class="opt"><input type="radio" name="folder" value="not-git"><span>Not a git folder</span><small>Nothing copied, starts in an empty folder.</small></label>
+	</fieldset>
+
+	<fieldset id="connectors">
+		<legend>Org Connectors</legend>
+		<label class="opt"><input type="radio" name="connectors" value="configured"><span>OAuth apps set up</span><small>Create flow lists GitHub / GitLab to connect.</small></label>
+		<label class="opt"><input type="radio" name="connectors" value="none"><span>No OAuth apps</span><small>Create flow asks user to ask admin under Connectors.</small></label>
+	</fieldset>
+
+	<fieldset>
+		<button class="action" id="reset" type="button">Clear saved defaults</button>
+	</fieldset>
+
+	<div class="try">
+		<p>Type in the terminal:</p>
+		<p><code>kimchi</code> always starts locally</p>
+		<p><code>/remote-workspaces</code> — create and manage remote workspaces and sessions</p>
+		<p><code>ctrl+e</code> — switch this session to Remote</p>
+	</div>
+	<p class="status" id="status" role="status"></p>
+</aside>
+
+<main>
+	<iframe id="terminal" src="/term/" title="Terminal" allow="clipboard-read; clipboard-write"></iframe>
+</main>
+
+<script>
+	const statusEl = document.getElementById("status");
+	let ux = "v1";
+	let state = { startLocation: "local", defaultWorkspace: undefined };
+	let account = { workspaces: "one" };
+	let folder = { folder: "git" };
+	let startFolder = { startFolder: "project" };
+	let connectors = { connectors: "configured" };
+	let saving = false;
+
+	function render() {
+		document.body.dataset.ux = ux;
+		document.getElementById("nav-v1").classList.toggle("active", ux === "v1");
+		document.getElementById("nav-v2").classList.toggle("active", ux === "v2");
+		for (const input of document.querySelectorAll('input[name="accountWorkspaces"]')) input.checked = input.value === account.workspaces;
+		for (const input of document.querySelectorAll('input[name="folder"]')) input.checked = input.value === folder.folder;
+		for (const input of document.querySelectorAll('input[name="startFolder"]')) input.checked = input.value === startFolder.startFolder;
+		for (const input of document.querySelectorAll('input[name="connectors"]')) input.checked = input.value === connectors.connectors;
+		for (const input of document.querySelectorAll('input[name="folder"]')) {
+			input.disabled = ux === "v1" && startFolder.startFolder === "home";
+		}
+	}
+
+	async function save(next) {
+		saving = true;
+		state = next;
+		render();
+		try {
+			const response = await fetch("/api/preferences", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(next),
+			});
+			state = await response.json();
+			statusEl.textContent = "Saved. Applies the next time you run kimchi.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		} finally {
+			saving = false;
+			render();
+		}
+	}
+
+	async function switchUx(version) {
+		if (version === ux) return;
+		try {
+			const payload = await (await fetch("/api/ux", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ version }),
+			})).json();
+			ux = payload.version;
+			state = payload.preferences;
+			account = payload.account;
+			folder = payload.folder;
+			startFolder = payload.startFolder;
+			connectors = payload.connectors;
+			statusEl.textContent = ux === "v2"
+				? "Switched to V2 — defaults are separate from V1."
+				: "Switched to V1 — project/home folder defaults restored.";
+			render();
+		} catch {
+			statusEl.textContent = "Could not switch prototype version.";
+		}
+	}
+
+	document.getElementById("nav-v1").addEventListener("click", () => switchUx("v1"));
+	document.getElementById("nav-v2").addEventListener("click", () => switchUx("v2"));
+
+	document.getElementById("account").addEventListener("change", async (event) => {
+		try {
+			account = await (await fetch("/api/account", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ workspaces: event.target.value }),
+			})).json();
+			statusEl.textContent = ({
+				none: "Account now has no workspaces.",
+				one: "Account now has one workspace.",
+				many: "Account now has several workspaces — try /remote-workspaces.",
+			})[account.workspaces];
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
+	document.getElementById("startfolder").addEventListener("change", async (event) => {
+		try {
+			startFolder = await (await fetch("/api/startfolder", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ startFolder: event.target.value }),
+			})).json();
+			statusEl.textContent = startFolder.startFolder === "home" ? "Remote sessions start in the home folder." : "Remote sessions start in the project folder.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
+	document.getElementById("folder").addEventListener("change", async (event) => {
+		try {
+			folder = await (await fetch("/api/folder", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ folder: event.target.value }),
+			})).json();
+			statusEl.textContent = folder.folder === "git" ? "Pretending the folder is a git repo." : "Pretending the folder is not a git repo.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
+	document.getElementById("connectors").addEventListener("change", async (event) => {
+		try {
+			connectors = await (await fetch("/api/connectors", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ connectors: event.target.value }),
+			})).json();
+			statusEl.textContent = connectors.connectors === "none"
+				? "No OAuth apps — create flow shows ask-admin Connectors state."
+				: "OAuth apps configured — create flow lists GitHub / GitLab.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
+	document.getElementById("reset").addEventListener("click", () => {
+		save({ startLocation: "local", defaultWorkspace: undefined });
+	});
+
+	async function poll() {
+		if (saving) return;
+		try {
+			const next = await (await fetch("/api/preferences", { cache: "no-store" })).json();
+			if (JSON.stringify(next) !== JSON.stringify(state)) {
+				state = next;
+				render();
+				statusEl.textContent = "Updated from the terminal.";
+			}
+		} catch {}
+	}
+
+	async function boot() {
+		try {
+			const snapshot = await (await fetch("/api/ux", { cache: "no-store" })).json();
+			ux = snapshot.version;
+			state = snapshot.preferences;
+			account = snapshot.account;
+			folder = snapshot.folder;
+			startFolder = snapshot.startFolder;
+			connectors = snapshot.connectors ?? { connectors: "configured" };
+		} catch {
+			await Promise.all([
+				fetch("/api/startfolder", { cache: "no-store" }).then((r) => r.json()).then((next) => { startFolder = next; }).catch(() => {}),
+				fetch("/api/folder", { cache: "no-store" }).then((r) => r.json()).then((next) => { folder = next; }).catch(() => {}),
+				fetch("/api/account", { cache: "no-store" }).then((r) => r.json()).then((next) => { account = next; }).catch(() => {}),
+				fetch("/api/connectors", { cache: "no-store" }).then((r) => r.json()).then((next) => { connectors = next; }).catch(() => {}),
+				poll(),
+			]);
+		}
+		render();
+	}
+	boot();
+	setInterval(poll, 1000);
+	document.getElementById("terminal").addEventListener("load", (event) => event.target.contentWindow?.focus());
+</script>
+</body>
+</html>

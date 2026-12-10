@@ -28,6 +28,7 @@ import {
 	type SessionResourceFlags,
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
+	stripRemotePrototypeArgs,
 } from "./cli-args.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
@@ -173,8 +174,20 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import { applyRemoteSettingsPatch } from "./extensions/remote-settings.js"
+import { applyRemoteWindowTitlePatch } from "./extensions/remote-window-title.js"
+import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
+import {
+	clearRemoteWorkspaceBrowserRequested,
+	readRemoteWorkspaceBrowserRequested,
+} from "./extensions/remote-workspace-prototype-context.js"
+import {
+	applyPrototypeQuietStartup,
+	isRemoteWorkspacePrototype,
+} from "./extensions/remote-workspace-prototype-quiet.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
+import { applyResumeRemotePatch } from "./extensions/resume-remote-start.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
 import reviewSubmitExtension from "./extensions/review-submit/index.js"
 import { createRunOutcomeTracker } from "./extensions/run-outcome.js"
@@ -273,6 +286,13 @@ installPiNativeCompatibilityShim()
 // suppressed / sanitized before reaching the terminal. Must run before any
 // InteractiveMode instance is constructed.
 applyInteractiveErrorSurfacePatch()
+// Adds the Remote start-location / default-workspace rows to /settings (no extension hook upstream).
+applyRemoteSettingsPatch()
+// Keeps the cloud in the terminal window title while remote, across upstream's own title repaints.
+applyRemoteWindowTitlePatch()
+applyPrototypeQuietStartup()
+// /resume Remote tab: lets the selector start a new session presented as a remote workspace.
+applyResumeRemotePatch()
 // Carve AssistantMessageComponent's rendering for refused turns: print the
 // notice as warning-colored plain text instead of markdown. Must run before any
 // component instance is constructed.
@@ -535,11 +555,58 @@ async function cliMain(): Promise<void> {
 			await drainPreSessionTelemetry()
 			process.exit(dispatch.exitCode)
 		}
+		const skipLocationAfterWorkspaces = dispatch.kind === "continue-session"
+		if (skipLocationAfterWorkspaces && originalArgs[0] === "workspaces") {
+			// Drop the subcommand so pi's main() starts a normal interactive session.
+			originalArgs.splice(0, 1)
+		}
 
 		if (helpOrVersion) {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Experimental: `--flow=<id>` starts one scenario directly (used by the browser host page).
+			const requestedFlow = getParsedCliArgs().options.flow
+			if (requestedFlow && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
+				const { runFlowById } = await import("./commands/prototype-flows.js")
+				const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+				const flowExitCode = await runFlowById(requestedFlow, process.cwd(), runRemoteWorkspaceBrowserBeforeSession)
+				if (flowExitCode !== undefined) {
+					await drainPreSessionTelemetry()
+					process.exitCode = flowExitCode
+					return
+				}
+			} else if (getParsedCliArgs().options.flows && terminalIo.stdinIsTTY && terminalIo.stdoutIsTTY && !IS_ACP_MODE) {
+				const { runPrototypeFlows } = await import("./commands/prototype-flows.js")
+				if ((await runPrototypeFlows(process.cwd())) === "quit") {
+					await drainPreSessionTelemetry()
+					process.exitCode = 0
+					return
+				}
+			} else if (!skipLocationAfterWorkspaces) {
+				// Choose the execution location BEFORE any agent session exists.
+				const { runExecutionLocationPrototype } = await import("./commands/execution-location.js")
+				const { readWorkspacePreferences } = await import("./extensions/remote-workspace-prototype-preferences.js")
+				const locationExitCode = await runExecutionLocationPrototype({
+					args: originalArgs,
+					io: terminalIo,
+					nonInteractiveMode: IS_ACP_MODE,
+					cwd: process.cwd(),
+					preferences: readWorkspacePreferences(),
+				})
+				if (locationExitCode !== undefined) {
+					await drainPreSessionTelemetry()
+					process.exitCode = locationExitCode
+					return
+				}
+				if (readRemoteWorkspaceBrowserRequested()) {
+					const { runRemoteWorkspaceBrowserBeforeSession } = await import("./extensions/remote-workspace-browser.js")
+					await runRemoteWorkspaceBrowserBeforeSession()
+					clearRemoteWorkspaceBrowserRequested()
+				}
+			}
+			// `kimchi workspaces` already set Remote presentation — continue straight into the session.
+
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
@@ -862,7 +929,7 @@ async function cliMain(): Promise<void> {
 				...atFileArgs.args,
 			]
 
-			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
+			// Cache Kimchi-local flags, then strip prototype-only --remote before upstream parses argv.
 			populateCliArgs(rawArgs)
 			const reviewRequiredError = printReviewRequiredError(rawArgs)
 			if (reviewRequiredError) throw new Error(reviewRequiredError)
@@ -879,7 +946,7 @@ async function cliMain(): Promise<void> {
 			// extensions/bash-background/tool-coupling.ts). Explicit
 			// `--exclude-tools bash_control` is honored: those sessions fall back
 			// to plain blocking bash instead (execute-time availability check).
-			const piArgs = coupleBashControlToolArg(rawArgs)
+			const piArgs = coupleBashControlToolArg(stripRemotePrototypeArgs(rawArgs))
 			if (getParsedCliArgs().options.review === true && !piArgs.includes("--no-context-files")) {
 				// APA supplies review instructions through review-context/. Disable
 				// upstream global and ancestor AGENTS.md/CLAUDE.md discovery too.
@@ -898,7 +965,7 @@ async function cliMain(): Promise<void> {
 
 			// Emit warnings for terminals that don't support modifier-aware Enter.
 			// Runs after the keyboard-capability probe so the result is available.
-			if (terminalStartupOutputAllowed) emitTerminalCompatWarning(agentDir)
+			if (terminalStartupOutputAllowed && !isRemoteWorkspacePrototype()) emitTerminalCompatWarning(agentDir)
 
 			// Compare contents and only write when they differ. Restarts in a second
 			// terminal must be byte-identical no-ops because pi runs `fs.watch` on the
@@ -1171,6 +1238,7 @@ async function cliMain(): Promise<void> {
 				bugReportDestinationExtension,
 				tagsExtension,
 				teleportExtension,
+				remoteWorkspaceCommandExtension,
 				...enabledExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },

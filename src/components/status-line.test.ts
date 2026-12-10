@@ -7,6 +7,10 @@ import * as AGENTS from "../extensions/agents/index.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../extensions/auto-model/state.js"
 import { setBillingStatusForTest } from "../extensions/billing/status.js"
 import * as FERMENT from "../extensions/ferment/index.js"
+import {
+	clearRemoteWorkspacePresentation,
+	setRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
 import * as TAGS from "../extensions/tags.js"
 import type { Ferment } from "../ferment/types.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels } from "../models.js"
@@ -150,6 +154,37 @@ function createMockStatusLineData(opts?: {
 		getGitBranch: vi.fn(() => (opts?.gitBranch === undefined ? "feature" : opts.gitBranch)),
 	} as unknown as ReadonlyFooterDataProvider
 }
+
+describe("environment segment (Remote indicator)", () => {
+	afterEach(() => clearRemoteWorkspacePresentation())
+
+	it("shows the REMOTE · workspace indicator while Remote, including on the controls line", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const context = {
+			ctx: createMockContext(),
+			theme: createMockTheme(),
+			statusLineData: createMockStatusLineData(),
+		}
+		const segment = buildStatusLineSegments(context, new Set()).find((item) => item.id === "environment")
+		expect(stripAnsi(segment?.text ?? "")).toBe("REMOTE · storefront-redesign")
+		expect(buildControlsLineSegments(context).some((item) => item.id === "environment")).toBe(true)
+	})
+
+	it("stays off while Local, and respects the customize-status-line hidden opt-out", () => {
+		const context = {
+			ctx: createMockContext(),
+			theme: createMockTheme(),
+			statusLineData: createMockStatusLineData(),
+		}
+		expect(buildStatusLineSegments(context, new Set()).some((item) => item.id === "environment")).toBe(false)
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		expect(
+			buildStatusLineSegments(context, new Set(), new Set<SegmentId>(["environment"])).some(
+				(item) => item.id === "environment",
+			),
+		).toBe(false)
+	})
+})
 
 describe("work-tree segment", () => {
 	it("names the active worktree directory in the status line, not under custom scripts", () => {

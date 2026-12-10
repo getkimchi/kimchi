@@ -1,5 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { RST_FG } from "../ansi.js"
+import { startFolderLabel } from "../commands/remote-start-decision.js"
+import { displayBranch, readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { getFolder, getGitBranch, getVersion } from "../utils.js"
 
 let cachedVersion: string | undefined
@@ -71,13 +73,30 @@ export function buildInfoLines(
 	if (!cachedVersion) cachedVersion = getVersion()
 	const dim = theme.getFgAnsi("dim")
 	const branchColor = theme.getFgAnsi("mdLink")
-	let folder = getFolder()
+	const workspace = readRemoteWorkspacePresentation()
+	let folder = workspace ? startFolderLabel(workspace) : getFolder()
 	if (folderMaxWidth !== undefined && folder.length > folderMaxWidth) {
 		folder = truncatePath(folder, folderMaxWidth)
 	}
-	const branch = getBranch ? getBranch() : getGitBranch()
+	// Remote: the label leads, then version and sandbox path, then the branch this session started from
+	// (picked at startup). Local: version and folder, then the checked-out branch.
+	// The "main" display name applies to the Remote session's branch only. The local header shows the real
+	// checkout, which must stay exactly what git reports.
+	const branch = workspace
+		? workspace.branch === undefined
+			? undefined
+			: displayBranch(workspace.branch)
+		: getBranch
+			? getBranch()
+			: getGitBranch()
 	const vdot = ` ${dim}·${RST_FG} `
-	const lines: string[] = [`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`]
+	const lines: string[] = []
+	if (workspace) {
+		lines.push(`${branchColor}REMOTE · ${workspace.workspaceName}${RST_FG}`)
+	} else {
+		lines.push(`${branchColor}LOCAL${RST_FG}`)
+	}
+	lines.push(`${dim}v${cachedVersion}${RST_FG}${vdot}${dim}${folder}${RST_FG}`)
 	if (branch) {
 		lines.push(`${branchColor}${branch}${RST_FG}`)
 	}

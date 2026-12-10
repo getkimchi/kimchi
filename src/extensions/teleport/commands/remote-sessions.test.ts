@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -13,9 +16,11 @@ const {
 	pickRemoteSessionsMock,
 	runAttachSessionMock,
 	runTerminalMock,
+	runChildWithTTYHandoffMock,
 	ensureIncludeDirectiveMock,
 	syncSshConfigMock,
-	runSyncArgsMock,
+	runFirstWorkspaceSetupMock,
+	getSideChatHostMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
 	verifyApiKeyMock: vi.fn(),
@@ -28,13 +33,16 @@ const {
 	pickRemoteSessionsMock: vi.fn(),
 	runAttachSessionMock: vi.fn(),
 	runTerminalMock: vi.fn(),
+	runChildWithTTYHandoffMock: vi.fn(),
 	ensureIncludeDirectiveMock: vi.fn(),
 	syncSshConfigMock: vi.fn(),
-	runSyncArgsMock: vi.fn(),
+	runFirstWorkspaceSetupMock: vi.fn(),
+	getSideChatHostMock: vi.fn(),
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({
 	authenticateWorkspace: authMock,
+	authenticateWorkspaceProbe: authMock,
 	createOrUpdateWorkspace: createOrUpdateWorkspaceMock,
 }))
 vi.mock("../../../sandbox/cloud/keys.js", () => ({ verifyApiKey: verifyApiKeyMock }))
@@ -57,11 +65,18 @@ vi.mock("../../../sandbox/worker/sessions.js", () => ({
 }))
 vi.mock("../ui/remote-sessions-panel.js", () => ({ pickRemoteSessions: pickRemoteSessionsMock }))
 vi.mock("./attach.js", () => ({ runAttachSession: runAttachSessionMock }))
-vi.mock("./sync.js", () => ({ runSyncArgs: runSyncArgsMock }))
 vi.mock("./terminal.js", () => ({ runTerminal: runTerminalMock }))
+vi.mock("../ui/tty-handoff.js", () => ({ runChildWithTTYHandoff: runChildWithTTYHandoffMock }))
 vi.mock("../ssh-config/sync.js", () => ({
 	ensureIncludeDirective: ensureIncludeDirectiveMock,
 	syncSshConfig: syncSshConfigMock,
+}))
+vi.mock("../../../commands/first-workspace-setup.js", () => ({
+	runFirstWorkspaceSetupInSessionDefault: runFirstWorkspaceSetupMock,
+}))
+vi.mock("../../side-chat/harness.js", () => ({
+	getSideChatHost: getSideChatHostMock,
+	missingHarnessMembers: () => [],
 }))
 
 import type { QuotaUsage, Workspace } from "../../../sandbox/cloud/types.js"
@@ -69,7 +84,7 @@ import type { Session } from "../../../sandbox/worker/types.js"
 import type { TeleportContext } from "../types.js"
 import type { RemoteWorkspaceNode } from "../ui/remote-sessions-panel.js"
 import { TeleportRefusal } from "./errors.js"
-import { buildTree, deriveStatus, runRemoteSessions, toRow } from "./remote-sessions.js"
+import { buildPrototypeRemoteTree, buildTree, deriveStatus, runRemoteSessions, toRow } from "./remote-sessions.js"
 
 const CREDS = {
 	connectToken: "tok",
@@ -188,9 +203,13 @@ beforeEach(() => {
 	pickRemoteSessionsMock.mockReset().mockResolvedValue(undefined)
 	runAttachSessionMock.mockReset().mockResolvedValue(undefined)
 	runTerminalMock.mockReset().mockResolvedValue(undefined)
+	runChildWithTTYHandoffMock.mockReset().mockResolvedValue(0)
 	ensureIncludeDirectiveMock.mockReset().mockResolvedValue(undefined)
 	syncSshConfigMock.mockReset().mockResolvedValue(undefined)
-	runSyncArgsMock.mockReset().mockResolvedValue(undefined)
+	runFirstWorkspaceSetupMock.mockReset().mockResolvedValue(undefined)
+	getSideChatHostMock.mockReset().mockReturnValue({
+		ui: { stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
+	})
 })
 
 describe("deriveStatus", () => {
@@ -230,6 +249,20 @@ describe("toRow", () => {
 	})
 })
 
+describe("buildPrototypeRemoteTree", () => {
+	it("attaches mock sessions under prototype workspaces for the /remote demo", () => {
+		const nodes = buildPrototypeRemoteTree(new Date("2026-05-17T12:00:00Z"))
+		expect(nodes.map((node) => node.row.name)).toEqual(["storefront-redesign"])
+		expect(nodes[0]?.row.sessionCount).toBe(3)
+		expect(nodes[0]?.sessions.map((session) => session.sessionName)).toEqual([
+			"Fix flaky checkout tests",
+			"Investigate bundle size",
+			"Read dependency audit",
+		])
+		expect(nodes[0]?.sessions[0]?.status).toBe("active")
+	})
+})
+
 describe("buildTree", () => {
 	it("counts visible sessions and nests them under their workspace", async () => {
 		listSessionsMock.mockResolvedValue([
@@ -237,24 +270,35 @@ describe("buildTree", () => {
 			session({ name: "rpc", agentMode: "RPC" }), // filtered out
 		])
 		const { ctx } = makeCtx()
-		const nodes = await buildTree([ws("w-1", "alpha")], ctx, "proj")
+		const nodes = await buildTree([ws("w-1", "alpha")], ctx)
 		expect(nodes).toHaveLength(1)
 		expect(nodes[0]?.unreachable).toBe(false)
 		expect(nodes[0]?.row.sessionCount).toBe(1)
 		expect(nodes[0]?.sessions.map((s) => s.sessionName)).toEqual(["v-1"])
 	})
 
-	it("marks a workspace unreachable when listing sessions fails", async () => {
+	it("marks an active workspace unreachable when listing sessions fails", async () => {
 		authMock.mockImplementation(async (id: string) => {
 			if (id === "w-2") throw new Error("nope")
 			return CREDS
 		})
 		const { ctx } = makeCtx()
-		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], ctx, "proj")
+		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], ctx)
 		const beta = nodes.find((n) => n.row.id === "w-2")
 		expect(beta?.unreachable).toBe(true)
 		expect(beta?.row.sessionCount).toBe("?")
 		expect(beta?.sessions).toEqual([])
+	})
+
+	it("keeps hibernated (idle) workspaces as idle when the probe fails", async () => {
+		authMock.mockRejectedValue(new Error("worker asleep"))
+		const { ctx } = makeCtx()
+		const hibernated = { ...ws("w-hib", "storefront"), status: "idle" as const }
+		const nodes = await buildTree([hibernated], ctx)
+		expect(nodes[0]?.unreachable).toBe(false)
+		expect(nodes[0]?.row.status).toBe("idle")
+		expect(nodes[0]?.row.sessionCount).toBe(0)
+		expect(nodes[0]?.sessions).toEqual([])
 	})
 
 	it("disambiguates workspace display names with an id-based suffix on name collisions", async () => {
@@ -265,7 +309,6 @@ describe("buildTree", () => {
 				ws("ac0ca279-247b-4107-b553-7662e1725f5e", "gemini-check"),
 			],
 			ctx,
-			"proj",
 		)
 		expect(nodes[0]?.row.displayName).toBe("gemini-check-23d3a753")
 		expect(nodes[1]?.row.displayName).toBe("gemini-check-ac0ca279")
@@ -273,7 +316,7 @@ describe("buildTree", () => {
 
 	it("keeps the raw name when workspace names are unique", async () => {
 		const { ctx } = makeCtx()
-		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], ctx, "proj")
+		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], ctx)
 		expect(nodes[0]?.row.displayName).toBe("alpha")
 		expect(nodes[1]?.row.displayName).toBe("beta")
 	})
@@ -283,7 +326,6 @@ describe("buildTree", () => {
 		const nodes = await buildTree(
 			[{ ...ws("w-1", "alpha"), cpuMillicores: 1500, ramBytes: 6442450944, pvcSizeBytes: 21474836480 }],
 			ctx,
-			"proj",
 		)
 		expect(nodes[0]?.row).toMatchObject({
 			cpuMillicores: 1500,
@@ -294,7 +336,7 @@ describe("buildTree", () => {
 
 	it("leaves resource fields undefined on workspace rows when the server omits them", async () => {
 		const { ctx } = makeCtx()
-		const nodes = await buildTree([ws("w-1", "alpha")], ctx, "proj")
+		const nodes = await buildTree([ws("w-1", "alpha")], ctx)
 		expect(nodes[0]?.row.cpuMillicores).toBeUndefined()
 		expect(nodes[0]?.row.ramBytes).toBeUndefined()
 		expect(nodes[0]?.row.pvcSizeBytes).toBeUndefined()
@@ -331,6 +373,38 @@ describe("runRemoteSessions", () => {
 		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(1)
 	})
 
+	it("opens a prototype SSH-like bash shell when Enter opens a workspace", async () => {
+		const prefs = process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+		const account = process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT
+		const dir = mkdtempSync(join(tmpdir(), "remote-ssh-"))
+		const accountFile = join(dir, "account.json")
+		writeFileSync(accountFile, `${JSON.stringify({ workspaces: "one" })}\n`)
+		process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = join(dir, "prefs.json")
+		process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT = accountFile
+		try {
+			pickRemoteSessionsMock.mockResolvedValue({
+				action: "open-terminal",
+				node: workspaceNode({ row: { id: "proto-alpha", name: "alpha", status: "active", sessionCount: 1 } }),
+			})
+			const { ctx } = makeCtx()
+			await runRemoteSessions("", ctx)
+			expect(runChildWithTTYHandoffMock).toHaveBeenCalledWith(
+				expect.objectContaining({
+					cmd: "bash",
+					args: expect.arrayContaining(["-i"]),
+					tui: expect.objectContaining({ stop: expect.any(Function), start: expect.any(Function) }),
+				}),
+			)
+			expect(runTerminalMock).not.toHaveBeenCalled()
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+			if (prefs === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+			else process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = prefs
+			if (account === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT
+			else process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT = account
+		}
+	})
+
 	it("attaches the kimchi PTY on action='open-session' and returns", async () => {
 		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
 		pickRemoteSessionsMock.mockResolvedValue({
@@ -345,266 +419,48 @@ describe("runRemoteSessions", () => {
 		)
 	})
 
-	it("renames a workspace then re-shows the picker", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({ action: "rename-workspace", node: workspaceNode() })
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.input.mockResolvedValue("renamed")
-		await runRemoteSessions("", ctx)
-		expect(createOrUpdateWorkspaceMock).toHaveBeenCalledWith("org-1", "w-1", ctx.credentials, "renamed", {
-			endpoint: "https://api.example.com",
-		})
-		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(2)
-	})
-
-	it("deletes a workspace after confirmation then re-shows the picker", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "delete-workspace",
-				node: workspaceNode({ row: { id: "w-1", name: "alpha", status: "active", sessionCount: 0 } }),
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.confirm.mockResolvedValue(true)
-		await runRemoteSessions("", ctx)
-		expect(deleteWorkspaceMock).toHaveBeenCalledWith("org-1", "w-1", ctx.credentials, {
-			endpoint: "https://api.example.com",
-		})
-		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(2)
-	})
-
-	it("does not delete a workspace when confirmation is declined", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "delete-workspace",
-				node: workspaceNode({ row: { id: "w-1", name: "alpha", status: "active", sessionCount: 0 } }),
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.confirm.mockResolvedValue(false)
-		await runRemoteSessions("", ctx)
-		expect(deleteWorkspaceMock).not.toHaveBeenCalled()
-	})
-
-	it("warns that only sessions can be synced on action='sync-workspace'", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({ action: "sync-workspace", node: workspaceNode() })
-			.mockResolvedValueOnce(undefined)
+	it("skips the empty panel and points at the console when there are no workspaces", async () => {
+		listWorkspacesMock.mockResolvedValue([])
 		const { ctx, ui } = makeCtx()
 		await runRemoteSessions("", ctx)
 		expect(ui.notify).toHaveBeenCalledWith(
-			"Only sessions can be synced. Select a session under workspace alpha and press s.",
-			"warning",
+			"Create a workspace in the Kimchi console, then reopen /remote-workspaces.",
+			"info",
 		)
-		expect(runSyncArgsMock).not.toHaveBeenCalled()
-		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(2)
+		expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
+		expect(runFirstWorkspaceSetupMock).not.toHaveBeenCalled()
 	})
 
-	it("runs a sync-up from the questionnaire on action='sync-session'", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					cwd: "/remote/proj",
-					status: "active",
-					clientConnected: true,
-				},
+	it("opens creation immediately on the prototype host when the account has no workspaces", async () => {
+		const prefs = process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+		const account = process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT
+		const dir = mkdtempSync(join(tmpdir(), "remote-empty-"))
+		const accountFile = join(dir, "account.json")
+		writeFileSync(accountFile, `${JSON.stringify({ workspaces: "none" })}\n`)
+		process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = join(dir, "prefs.json")
+		process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT = accountFile
+		try {
+			runFirstWorkspaceSetupMock.mockResolvedValue({
+				workspaceName: "demo",
+				templateName: "kimchi-default",
+				cloned: false,
+				entry: "kimchi",
 			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue("Sync Up  (local → remote)")
-		ui.input.mockResolvedValue("")
-		await runRemoteSessions("", ctx)
-		expect(ui.select).toHaveBeenCalledWith("Sync s-1 (alpha)", [
-			"Sync Up  (local → remote)",
-			"Sync Down  (remote → local)",
-		])
-		// Empty submits fall back to the defaults shown in the prompt titles.
-		expect(ui.input).toHaveBeenNthCalledWith(1, "Source path (local, default: /work/proj)")
-		expect(ui.input).toHaveBeenNthCalledWith(2, "Destination path (remote, on the workspace, default: /remote/proj)")
-		expect(runSyncArgsMock).toHaveBeenCalledWith(
-			{
-				direction: "up",
-				workspace: "w-1",
-				source: "/work/proj",
-				target: "/remote/proj",
-				exclude: [],
-				includeIgnored: false,
-				delete: false,
-				dryRun: false,
-			},
-			ctx,
-		)
-	})
-
-	it("runs a sync-down from the questionnaire and honours edited paths", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					cwd: "/remote/proj",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue("Sync Down  (remote → local)")
-		ui.input.mockResolvedValueOnce("/remote/src").mockResolvedValueOnce("/local/dst")
-		await runRemoteSessions("", ctx)
-		expect(ui.input).toHaveBeenNthCalledWith(1, "Source path (remote, on the workspace, default: /remote/proj)")
-		expect(ui.input).toHaveBeenNthCalledWith(2, "Destination path (local, default: /work/proj)")
-		expect(runSyncArgsMock).toHaveBeenCalledWith(
-			{
-				direction: "down",
-				workspace: "w-1",
-				source: "/remote/src",
-				target: "/local/dst",
-				exclude: [],
-				includeIgnored: false,
-				delete: false,
-				dryRun: false,
-			},
-			ctx,
-		)
-	})
-
-	it("resolves relative paths against the corresponding defaults", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					cwd: "/remote/proj",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue("Sync Up  (local → remote)")
-		ui.input.mockResolvedValueOnce("sub/dir").mockResolvedValueOnce("out")
-		await runRemoteSessions("", ctx)
-		expect(runSyncArgsMock).toHaveBeenCalledWith(
-			{
-				direction: "up",
-				workspace: "w-1",
-				source: "/work/proj/sub/dir",
-				target: "/remote/proj/out",
-				exclude: [],
-				includeIgnored: false,
-				delete: false,
-				dryRun: false,
-			},
-			ctx,
-		)
-	})
-
-	it("warns and re-shows the picker when the sync fails", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					cwd: "/remote/proj",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue("Sync Up  (local → remote)")
-		ui.input.mockResolvedValue("")
-		runSyncArgsMock.mockRejectedValue(new Error("rsync failed"))
-		await expect(runRemoteSessions("", ctx)).resolves.toBeUndefined()
-		expect(ui.notify).toHaveBeenCalledWith("Could not sync session: rsync failed", "warning")
-		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(2)
-	})
-
-	it("falls back to ~ without a trailing slash when the session has no cwd", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue("Sync Down  (remote → local)")
-		ui.input.mockResolvedValue("")
-		await runRemoteSessions("", ctx)
-		expect(ui.input).toHaveBeenNthCalledWith(1, "Source path (remote, on the workspace, default: ~)")
-		expect(runSyncArgsMock).toHaveBeenCalledWith(
-			expect.objectContaining({ direction: "down", source: "~", target: "/work/proj" }),
-			ctx,
-		)
-	})
-
-	it("skips the sync when the direction picker is dismissed", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "sync-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.select.mockResolvedValue(undefined)
-		await runRemoteSessions("", ctx)
-		expect(ui.input).not.toHaveBeenCalled()
-		expect(runSyncArgsMock).not.toHaveBeenCalled()
-	})
-
-	it("deletes a session after confirmation then re-shows the picker", async () => {
-		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
-		pickRemoteSessionsMock
-			.mockResolvedValueOnce({
-				action: "delete-session",
-				node: {
-					workspaceId: "w-1",
-					workspaceName: "alpha",
-					sessionName: "s-1",
-					status: "active",
-					clientConnected: true,
-				},
-			})
-			.mockResolvedValueOnce(undefined)
-		const { ctx, ui } = makeCtx()
-		ui.confirm.mockResolvedValue(true)
-		await runRemoteSessions("", ctx)
-		expect(deleteSessionMock).toHaveBeenCalledWith(expect.anything(), "s-1", undefined)
-		expect(pickRemoteSessionsMock).toHaveBeenCalledTimes(2)
+			const { ctx } = makeCtx()
+			await runRemoteSessions("", ctx)
+			expect(runFirstWorkspaceSetupMock).toHaveBeenCalledWith({ cwd: ctx.cwd, ui: ctx.ui })
+			expect(pickRemoteSessionsMock).not.toHaveBeenCalled()
+			const { readRemoteWorkspacePresentation } = await import("../../remote-workspace-prototype-context.js")
+			expect(readRemoteWorkspacePresentation()?.workspaceName).toBe("demo")
+		} finally {
+			const { clearRemoteWorkspacePresentation } = await import("../../remote-workspace-prototype-context.js")
+			clearRemoteWorkspacePresentation()
+			rmSync(dir, { recursive: true, force: true })
+			if (prefs === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS
+			else process.env.KIMCHI_REMOTE_PROTOTYPE_PREFS = prefs
+			if (account === undefined) delete process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT
+			else process.env.KIMCHI_REMOTE_PROTOTYPE_ACCOUNT = account
+		}
 	})
 
 	it("passes quota usage into the picker alongside the workspace tree", async () => {

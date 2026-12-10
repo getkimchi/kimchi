@@ -1,0 +1,233 @@
+# Remote Workspace prototype
+
+Experimental, **in-memory** Kimchi flows for workspace creation and ongoing sessions. No API calls, actual provisioning, file copies, or SSH connections are made. Workspace/session data and the `REMOTE` logo label are bundled examples, so another developer can exercise the exact same flows on their machine.
+
+## Run this branch
+
+Prerequisites: Node.js 22.19+ and pnpm 10.8.1 (available through Corepack).
+
+```sh
+git clone -b workspace-improvements git@gitlab.com:castai/kimchi/kimchi.git workspace-improvements
+cd workspace-improvements
+corepack enable
+corepack prepare pnpm@10.8.1 --activate
+pnpm install --frozen-lockfile
+pnpm run build:binary
+```
+
+The currently already-launched tmux preview sessions are local-only. Do not use those tmux session names on another machine; use the commands below instead.
+
+## Entry points
+
+### New session: Local or Remote Workspace
+
+Starts with the location picker. Choosing Local continues with ordinary Kimchi. Choosing Remote opens workspace reuse/create options, then shows the `REMOTE` logo label and usage tips under the Kimchi wordmark.
+
+```sh
+cd workspace-improvements && ./dist/bin/kimchi --plan=true
+```
+
+This also covers **Use an existing Remote Workspace** and **Create new Remote Workspace**. Creation opens the console; configuration does not happen in Kimchi’s TUI.
+
+### When no start location has been chosen
+
+The question is asked **in the terminal before Kimchi starts a session**, not inside an already-running TUI. Typing `kimchi` shows the Kimchi wordmark, then the same questionnaire component used for Remote setup: **Start a Kimchi session**, the one **Local or remote?** question, **Local** and **Remote Workspace** options (focused option in accent/orange). Subtext says “Your choice is remembered. Change it in /settings or with ctrl+e before the first message.” It has no unnecessary Workspace/Branch tabs.
+
+- **Local** saves Local and then starts an ordinary Kimchi session.
+- **Remote Workspace** saves Remote and continues in the terminal with workspace reuse (and a branch question when a repo can be cloned), then starts the Remote session. The initial option text is the same for everyone; only **after** choosing Remote does a user with no workspace get the console-create → wait → start-session flow.
+- **Escape** cancels without saving and exits, so the question comes back next time.
+
+The state means only "not chosen yet": it says nothing about whether the user is new. Once there is a remembered choice, startup skips the location question entirely. If Remote was chosen but no usable workspace is remembered, startup goes straight to choosing one — still before the session. Resume, fork, and reload bypass the location question as before. There is no `--remote` / `--local` launcher flag — use `/remote-workspaces` or `/remote-start` inside Kimchi.
+
+### Remembered defaults
+
+The first successful Remote start saves your location and target workspace in `remote-workspace-preferences.json` inside the harness configuration directory.
+
+- On the next bare `kimchi`, a valid saved Remote target starts directly—no location prompt.
+- A saved Local start also skips the location prompt without exposing your previous Remote selection.
+- `/remote-workspaces` browses workspaces and their sessions (Enter opens; → drills into sessions).
+- `/resume` inside Kimchi browses all sessions (Local + Remote tabs; **Enter resume** on a Remote row). `kimchi --flow=browse` still opens the older Remote-only browser for demos.
+- `/remote-start` inside Kimchi starts a **new** Remote session for this folder.
+- If a remembered workspace disappears, the normal reuse/creation selector comes back instead of silently sending you local.
+
+### Start a new Remote session: `/remote-start`
+
+```sh
+cd workspace-improvements && ./dist/bin/kimchi --plan=true
+# then /remote-start
+```
+
+Uses your workspace, then (from a local session) **current folder vs from scratch**, then **branch** when you stay with a cloneable repo (or the empty/home path). Escape cancels.
+
+### Remote YOLO warning
+
+Press Shift+Tab to cycle the permission modes. The YOLO warning in the status line depends on where the session runs:
+
+- **Remote session:** "All permission checks disabled, good thing you're in an isolated remote workspace".
+- **Local session:** "WARNING: all permission checks disabled. Press ctrl+e to move this session to a remote workspace."
+
+The local line is deliberately **passive**: it only names `ctrl+e` as the way out. Shift+Tab passes through YOLO on its way around the modes, so a dialog or prompt here would fire on people who are just cycling past it. It is one short line with nothing to dismiss.
+
+A standalone binary is not necessary for source development:
+
+```sh
+cd workspace-improvements && pnpm run prototype:remote-workspace
+```
+
+That alias opens the prototype host shell. The pre-session host uses the actual `Question`/`createQuestionForm` component for `/remote-start` and first-run flows; `remote-start-terminal-questionnaire.ts` is only its small terminal adapter. For ongoing sessions use `/resume` or `/remote-workspaces`. `/workspaces` opens a bottom picker: list workspaces (no sessions), **Edit** a workspace to see **Connections** (GitHub OAuth — same `select_account` link as first-workspace provisioning), and connect if needed. `pnpm run dev -- --flow=browse` still demos the older Remote-only browser.
+
+## Flow navigator
+
+Run `./dist/bin/kimchi --flows` to trigger every scenario from one menu, without having to reset your saved preferences by hand:
+
+| Flow | Equivalent real launch |
+| --- | --- |
+| No start location chosen yet | `kimchi` with no saved start location |
+| Returning Remote user | `kimchi` with a remembered default workspace |
+| Returning Local user | `kimchi` with Local remembered |
+| Remote chosen: reuse a workspace or create one | the workspace step, including the console handoff |
+| Remembered workspace no longer exists | fallback to reuse / create |
+| Browse ongoing sessions | `kimchi --flow=browse` |
+
+Each flow runs the real startup code against throwaway preferences, so your saved defaults are never changed. After a flow you can go back to the menu, or **Launch Kimchi this way** to enter a real session with that result (for example the Remote header and YOLO messaging).
+
+### Browser host: type `kimchi`, with live defaults on the left
+
+```sh
+brew install ttyd            # one-time
+pnpm run build:binary
+node docs/prototypes/remote-workspace-host/serve.mjs
+```
+
+Open <http://localhost:7680/>. The far-left nav switches **V1** / **V2** (separate saved defaults). The middle panel edits those defaults; the right side is a **real shell** (bash in a PTY, rendered by xterm.js through `ttyd`) with `kimchi` on its PATH.
+
+- **V1:** Local/Remote start question + remembered start location. Same controls as before: **Local or remote as default?**, **User has...**, **Remote starts in**, **Current folder**.
+- **V2:** bare `kimchi` always starts locally (no Local/Remote question, no “Remote starts in” control). Use `/remote-workspaces` for Remote. The local header tip points at `/remote-workspaces`. Defaults for V2 are stored separately from V1.
+
+Shared controls:
+
+- **User has...:** one workspace / several / no workspace yet.
+- **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in. **Git folder** (the default) behaves as a repo with an `origin`; **Not a git folder** starts in an empty workspace folder.
+- **Clear saved defaults** (scoped to the active V1/V2).
+
+The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.
+
+It is live in both directions. Change a default and the next `kimchi` honours it; choose Local/Remote or pin a workspace inside Kimchi and the sidebar updates within a second.
+
+Safety: the shell uses a **sandbox preferences file** (`KIMCHI_REMOTE_PROTOTYPE_PREFS`), so your real `~/.config/kimchi` is untouched. Because it is a full shell, `ttyd` listens only on a private Unix socket and is reached through the page's own origin; foreign `Origin`/`Host` requests are rejected. Only `127.0.0.1:7680` is open. Stop it with Ctrl+C.
+
+### Workspaces: one or several
+
+Most developers have **one workspace**; the prototype also models **several**. The sidebar's **User has...** switch picks the persona:
+
+- **One workspace** (the default): a new Remote start uses it without a workspace chooser. Startup says "Using your workspace: storefront-redesign." and goes straight to the start questionnaire; `ctrl+e` and `/remote-start` do the same.
+- **Several workspaces:** `kimchi workspaces` lists every workspace (sessions stay in `/resume`) and lets you switch or start a new Remote session. Startup Remote can also ask which workspace when there is more than one.
+- **`kimchi workspaces`** (also `kimchi workspaces list`): the CLI home for browsing workspaces. Interactive TTY opens the same workspace picker as `/workspaces`; non-TTY prints a list. Starting/switching hands off into a Kimchi Remote session.
+- **No workspace yet:** after choosing Remote (or `+ New workspace` / Set up with Kimchi), Kimchi runs a **bottom stepped create**:
+  1. **Pick a template** (or **Create new template…** → console templates page).
+  2. **Name** the workspace.
+  3. **Connections** — Space to select GitHub/GitLab; on submit, OAuth opens in the browser for each. Add now or you can’t add them after create.
+  4. **Credentials** — console credentials page, or skip (can’t add later).
+  5. **Create** — clones the local repo when cwd is a git folder with `origin`; otherwise skips clone.
+  6. **Done:** **Start a Remote Kimchi session** or **SSH into this workspace**.
+  - **Open the console** (as-is path from `kimchi workspaces` / first-run menu): still opens the workspaces page, waits ~5s, marks one workspace ready, then offers to start Remote.
+
+### What the Remote session starts from
+
+Nothing is ever copied from your computer. The prototype option **Remote starts in** and the current folder decide the start:
+
+| Setting / folder | What happens |
+| --- | --- |
+| **Project folder** + git folder with an `origin` | From a local session (`/remote-start`): **Current folder** (repo detected — clone and choose a branch) or **From scratch** (home `~/sandbox`). Current folder / initial Remote then asks **which branch**; the session runs in `~/shop` (named after the repo on the workspace). |
+| **Project folder** + not a git folder | Nothing is cloned or copied. Kimchi says so and the session starts in an **empty folder** named after the local one: `~/sandbox/kimchi/<your-folder>`. No questions. |
+| **Project folder** + a git folder with no `origin` | Nothing is cloned or copied. Kimchi says so and the session starts in the workspace's **home folder** (`~/sandbox`). No questions. |
+| **Home folder** | Always the workspace's home folder (`~/sandbox`), whatever the local folder is. No questions. |
+
+There is no redundant "Remote Workspace session started…" toast. The header is the source of truth for where the session starts. Nothing is copied in any of the empty-folder or home-folder cases.
+
+While a prototype-specific environment is configured, incidental personal-skill diagnostics and tmux-key-protocol notices are suppressed by a guarded wrapper (`remote-workspace-prototype-quiet.ts`). Skill discovery and loading are unchanged, deliberate verbose diagnostics still work, and ordinary sessions outside the prototype keep their normal warnings.
+
+This one rule is used when starting a **new** remote session: bare `kimchi` with Remote remembered, `ctrl+e` inside a local session, or the scripted `--flows` walkthroughs. **Current folder + current branch** are the default. The `ctrl+e` hotpath applies those defaults with `skipBranch` (no questionnaire). `/remote-start` can still offer branch or Current folder vs From scratch. **From scratch** in `~/sandbox` remains possible through the home-folder setting. The branch choice is per session and is never saved as a default.
+
+The header reflects the start. Local sessions show a **LOCAL** line (same place and color as Remote). Remote sessions show `REMOTE · <workspace>`, then the version and folder on one line, then the **branch** on the line below when a repo was cloned. The session folder is `~/shop` (repo clone), `~/sandbox/kimchi/<folder>` (empty start) or `~/sandbox` (home). The folder test is the same one the real clone path applies (git repo plus origin), so the prototype never promises more than it can do.
+
+For the demo, a branch this repo calls `master` is **shown as `main`** in the Remote header and window title. This is display only: git is untouched, and picking "main" still resolves to the real `master`. The local header keeps showing the real checked-out branch. Change `displayBranch` in `src/extensions/remote-workspace-prototype-context.ts` to alter or remove it.
+
+### `/resume`: Local and Remote tabs
+
+`/resume` has two tabs on its title row, immediately left of the current-folder scope: `Sessions · [ Local ]  Remote · Current folder`, switched with the **left and right arrows**:
+
+- **Local** is the normal session list, unchanged. While you have typed a search query the arrows stay with the search box (moving the cursor), so editing a query is unaffected; clear the query to switch tabs.
+- **Remote** is a column-aligned table: **Session / Status / Branch / Changes**, one row per session, grouped by workspace. Every session keeps the same line shape, including `—` for unknown information. Up/down moves the selection, **Enter resume** connects to / resumes that session, and Escape cancels. Narrow terminals drop optional columns before shrinking them unreadably. Longer lists scroll without losing the selected row or footer.
+
+Prototype limit: Enter on a remote session does **not** reattach to a live VM (there isn’t one yet). It closes `/resume` and starts a fresh session presented as that workspace (and branch), and remembers the workspace as your Remote default. Starting a **new** Remote session (repo detected → branch) is `/remote-start`, not `/resume`. A `/resume` opened outside the TUI (`kimchi --resume`) shows the tab but says to open `/resume` inside Kimchi, since it has no session to start from.
+
+The tabs stay on the same title row when switching, so they do not jump or take a row from the search/list area. The Remote tab has no inert search row. Its list scrolls with the selection on short terminals, keeping the selected session and footer visible. Both tabs' row budgets are covered by the small-terminal tests.
+
+### Switching environment with ctrl+e
+
+Header tip hierarchy (Local): **Remote workspaces:** → `Use /remote-workspaces and run Kimchi in an isolated and secure virtual machine…` (`/remote-workspaces` in accent) → rule → `To leave a remote session use /exit` (`/exit` in accent). No ctrl+e tip.
+
+Header tip hierarchy (Remote): `Use /remote-workspaces to manage workspaces and sessions. To exit the remote session, use /exit.` (`/remote-workspaces` and `/exit` in accent) → rule → `If you're missing any dependencies, ask Kimchi to install them.` No ctrl+e tip.
+
+The questionnaire uses accent (orange on the pre-session theme) for the focused option’s `>` marker and label, so you can see which choice is selected; unfocused options stay normal text.
+
+- **ctrl+e** still switches the *current* session between Local and Remote in place before the first message (no new session), but it is not advertised in the header tip. Local to Remote runs the same workspace and folder rule as above; Remote to Local switches back with no prompt. The header repaints immediately.
+- After the first message the key goes back to the editor (end of line). A resumed conversation counts as already started.
+- ctrl+e is also the editor's "end of line", which the End key still does. It is claimed through raw input only while switching is allowed, so there is no "shortcut conflict" notice at startup.
+
+### Console handoff
+
+When the user already has a workspace and chooses to create another, or picks **Open the console** on first setup, Kimchi **asks first**, then opens the console's **Workspaces** page (it lists workspaces and has **New workspace**) at `<console>/workspaces`, i.e. https://app.kimchi.dev/workspaces. The base follows the configured region, so EU users land on `app.eu.kimchi.dev`, and `KIMCHI_WEB_APP_URL` still overrides it. First-time users can instead **Set up with Kimchi** in the terminal (see **No workspace yet** above).
+
+The route is `WORKSPACES_PAGE_PATH` in `src/commands/new-workspace.ts`. Creation has its own constant, `CREATE_WORKSPACE_PATH`, currently the same page, in case the console later gets a dedicated creation route. This is not the web IDE link (`/remote-sessions/<workspaceId>/ide`), which belongs to a different feature and is untouched.
+
+### Remote in the window title
+
+While the session is remote, the terminal **window or tab title** reads `kimchi - Remote - <branch> - <directory>`, for example `kimchi - Remote - main - ~/shop` or `kimchi - Remote - feature/checkout - ~/shop`. The directory is where the session runs **on the workspace**, never your local folder, and the branch is left out when no repository was cloned (`kimchi - Remote - ~/sandbox`, or for a non-git folder `kimchi - Remote - ~/sandbox/kimchi/notes`). A session name, when there is one, follows `Remote`. Local sessions keep upstream's `kimchi - <folder>`, and the title reverts when you switch back to local. This is the title bar of the terminal window (on macOS the Terminal/iTerm title). The header and the bottom status line use the same `REMOTE · workspace` indicator.
+
+The title appears with the home folder first and fills in the branch and directory once the branch question is answered (or defaults apply).
+
+**Check it natively** (the browser host can't show it, because its tab is the browser's): run the prototype in your own terminal app with
+
+```sh
+pnpm run build:binary                              # once, and after code changes
+docs/prototypes/remote-workspace-host/native.sh remote   # starts in a Remote session: cloud in the title
+docs/prototypes/remote-workspace-host/native.sh local    # starts local; press ctrl+e to flip and watch the title
+docs/prototypes/remote-workspace-host/native.sh ask      # shows the Local/Remote question first
+```
+
+The script uses throwaway settings in a temp folder that is deleted on exit, so your real saved defaults are untouched.
+
+Upstream rewrites the title on its own (startup, renames, session switches), so the harness wraps the method that builds it (`src/extensions/remote-window-title.ts`) and each repaint carries the pixel cloud. Session names are stripped of control characters before they reach the title.
+
+### `/remote-start`: start a new Remote session for this folder
+
+`/resume` is the place to **see and resume** sessions (Local + Remote tabs). `/remote-workspaces` browses workspaces and their sessions. `/remote-start` **starts a new** Remote session for the current folder from a local session: workspace (or first-workspace setup), then **Current folder** vs **From scratch**, then **branch** when applicable.
+
+- **One workspace:** goes straight into the questionnaire, then starts a new session.
+- **No workspace yet:** same choice as startup — **Set up with Kimchi** (repo → template → Git browser auth → branch) or open the console.
+- **Escape:** cancels the questionnaire without starting anything.
+
+Prototype limits: no VM is created and nothing is transferred; the “remote session” is a new session carrying the Remote presentation. `/remote-start` is TUI-only for now (not registered in ACP).
+
+The older Remote-only browser (`RemoteWorkspaceBrowser`) remains available for the scripted `--flow=browse` walkthrough. Prefer `/resume`’s Remote tab for browsing in the product UI.
+
+For scripted walkthroughs without a shell, `kimchi --flows` and `kimchi --flow=<id>` still run each scenario on throwaway preferences.
+
+## Try it in 2 minutes
+
+1. **Try a new session:** Clone and build as above, then run `./dist/bin/kimchi --plan=true`.
+   - Choose **On this computer** for a local session or **In a Remote Workspace** for the prototype flow.
+   - If you choose Remote with **No workspace yet** in the sidebar: pick **Set up with Kimchi** (Kimchi starts → repo → GitHub login → workspace ready → Start a Remote session) or open the console and wait ~5s for the prototype “workspace ready” signal.
+   - With **One workspace**, an initial Remote goes straight to branch when a repo can be cloned; `/remote-start` from Local also asks **Current folder** vs **From scratch**.
+   - When Kimchi opens, look for **`REMOTE` below the logo**, with usage tips on the right.
+2. **Start a new Remote session:** Run `./dist/bin/kimchi --plan=true`, then `/remote-start` or `/workspaces` inside Kimchi.
+3. **Browse and resume sessions:** Run `/resume` inside Kimchi (Local + Remote tabs). On the Remote tab, **Enter resume** connects to the selected session. `./dist/bin/kimchi --flow=browse --plan=true` still opens the older Remote-only browser for scripted demos.
+4. **Preview the remote YOLO warning:** In a selected workspace, press **Shift+Tab twice** to enter YOLO. Read the isolated-workspace warning, then press **Shift+Tab twice more** to return to Plan mode.
+
+## Scope
+
+- No real workspace API or credentials are required to view the illustrative browser.
+- The harness still starts normally afterwards; chatting with real models requires the appropriate Kimchi sign-in/configuration for that checkout.
+- These are throwaway product experiments, not production remote execution.

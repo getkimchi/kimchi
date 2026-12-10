@@ -179,6 +179,7 @@ import {
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
 import type { ModeChangeReason, PermissionMode, PermissionModeState, RiskScore, Rule, RuleSource } from "./types.js"
+import { getYoloWorkspaceWarning } from "./workspace-warning.js"
 
 /**
  * Check whether a file path is within .kimchi/plans/ relative to cwd.
@@ -806,7 +807,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				"permissions-warning",
 				dangerBypass
 					? "WARNING: ALL permission checks disabled, including your deny rules. Use only in throwaway/sandbox environments."
-					: "WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
+					: getYoloWorkspaceWarning(),
 			)
 		} else if (!hasExecutableMode()) {
 			// Org policy is plan-only: no approved plan can ever proceed to

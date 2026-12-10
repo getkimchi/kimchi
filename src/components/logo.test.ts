@@ -1,6 +1,11 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { RST_FG } from "../ansi.js"
+import {
+	clearRemoteWorkspacePresentation,
+	setRemoteWorkspacePresentation,
+} from "../extensions/remote-workspace-prototype-context.js"
 
 const getVersionMock = vi.fn(() => "1.0.0-test")
 const getFolderMock = vi.fn(() => "/project")
@@ -12,7 +17,15 @@ vi.mock("../utils.js", () => ({
 	getGitBranch: () => getGitBranchMock(),
 }))
 
-const { LogoHeader } = await import("./logo.js")
+const {
+	LogoHeader,
+	LEAVE_REMOTE_HINT,
+	LOCAL_REMOTE_BENEFIT,
+	REMOTE_EXIT_HINT,
+	REMOTE_INSTALL_HINT,
+	REMOTE_SESSION_BENEFIT,
+} = await import("./logo.js")
+const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
 const ANSI_ESCAPE = /\x1b\[[\d;]*m/g
@@ -41,12 +54,14 @@ function createMockTheme(): Theme {
 
 describe("LogoHeader", () => {
 	beforeEach(() => {
+		clearRemoteWorkspacePresentation()
 		getVersionMock.mockReturnValue("1.0.0-test")
 		getFolderMock.mockReturnValue("/project")
 		getGitBranchMock.mockReturnValue("main")
 	})
 
 	afterEach(() => {
+		clearRemoteWorkspacePresentation()
 		vi.clearAllMocks()
 	})
 
@@ -81,9 +96,25 @@ describe("LogoHeader", () => {
 
 		// Contains right column content
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi's special:")
-		expect(rightText).toContain("/ferment")
-		expect(rightText).toContain("exit")
+		expect(rightText).toContain("Remote")
+		expect(rightText).not.toContain("Kimchi special")
+		// Strip the box edges too, so the whole request is checked after wrapping.
+		const tip = lines
+			.slice(1, -1)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
+		expect(tip).toContain("Remote workspaces:")
+		expect(tip).toContain(LOCAL_REMOTE_BENEFIT)
+		expect(rightText).toContain("/remote-workspaces")
+		expect(rightText).toContain(LEAVE_REMOTE_HINT)
+		expect(rightText).not.toContain("/remote to create and manage")
+		expect(rightText).not.toContain("/remote-start")
+		expect(rightText).not.toContain("/resume")
+		expect(rightText).not.toContain("ctrl+e")
+		expect(rightText).not.toContain("network access")
+		expect(rightText).not.toContain("Templates set up")
 
 		// Contains a horizontal rule in the right column
 		const hrRow = lines.slice(1, -1).find((l) => {
@@ -98,6 +129,39 @@ describe("LogoHeader", () => {
 		}
 	})
 
+	it("points a local session to /remote-workspaces and /exit", () => {
+		const theme = createMockTheme()
+		const text = (): string =>
+			new LogoHeader(theme)
+				.render(140)
+				.map(stripAnsi)
+				.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+				.join(" ")
+				.replace(/\s+/g, " ")
+		expect(text()).toContain(LOCAL_REMOTE_BENEFIT)
+		expect(text()).toContain(LEAVE_REMOTE_HINT)
+		expect(text()).not.toContain("/remote to create and manage")
+		expect(text()).not.toContain("/remote-start")
+		expect(text()).not.toContain("/resume")
+		expect(text()).not.toContain("ctrl+e")
+	})
+
+	it("highlights /remote-workspaces and /exit on Local", () => {
+		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
+		expect(rendered).toContain(`\x1b[36m/remote-workspaces${RST_FG}`)
+		expect(rendered).toContain(`\x1b[36m/exit${RST_FG}`)
+		expect(rendered).not.toContain(`\x1b[36m/resume${RST_FG}`)
+	})
+
+	it("highlights /remote-workspaces and /exit on Remote", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
+		expect(rendered).toContain(`\x1b[36m/remote-workspaces${RST_FG}`)
+		expect(rendered).toContain(`\x1b[36m/exit${RST_FG}`)
+		expect(rendered).not.toContain(`\x1b[36m/resume${RST_FG}`)
+		expect(rendered).not.toContain(`\x1b[36mctrl+e${RST_FG}`)
+	})
+
 	it("wraps right column text at width 60", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme)
@@ -110,11 +174,20 @@ describe("LogoHeader", () => {
 		// Right column text wraps, so total height should be taller than logo + version
 		expect(lines.length).toBeGreaterThan(8)
 
-		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
-		expect(rightText).toContain("Kimchi")
-		expect(rightText).toContain("special")
-		expect(rightText).toContain("ferment")
-		expect(rightText).toContain("exit")
+		const rightText = lines
+			.slice(1, -1)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
+		expect(rightText).toContain("Remote workspaces:")
+		expect(rightText).toContain("isolated and secure")
+		// Hyphenated command may wrap mid-token at this width.
+		expect(rightText.replace(/ /g, "")).toContain("/remote-workspaces")
+		expect(rightText).toContain("/exit")
+		expect(rightText).not.toContain("/remote-start")
+		expect(rightText).not.toContain("/resume")
+		expect(rightText).not.toContain("ctrl+e")
 
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(60)
@@ -133,9 +206,8 @@ describe("LogoHeader", () => {
 		// Right column content wraps aggressively but remains present.
 		const rightChars = stripAnsi(lines.slice(1, -1).join(""))
 		expect(rightChars).toMatch(/K/i)
-		expect(rightChars).toMatch(/s\s*p\s*e\s*c/i)
-		expect(rightChars).toMatch(/f\s*e\s*r\s*m/i)
-		expect(rightChars).toMatch(/e\s*x\s*i\s*t/i)
+		expect(rightChars).toMatch(/w\s*o\s*r\s*k/i)
+		expect(rightChars).toMatch(/r\s*e\s*m\s*o\s*t\s*e/i)
 		const contentRows = lines.slice(1, -1)
 		const rowsWithRightContent = contentRows.filter((l) => {
 			const stripped = stripAnsi(l)
@@ -148,7 +220,7 @@ describe("LogoHeader", () => {
 		}
 	})
 
-	it("uses accent color for borders, divider, and highlighted commands", () => {
+	it("uses accent color for borders and divider", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme)
 		const lines = header.render(120)
@@ -157,30 +229,246 @@ describe("LogoHeader", () => {
 		for (const line of lines) {
 			expect(line).toContain("\x1b[36m")
 		}
-
-		// Highlighted commands use theme.fg("accent", ...) which wraps with accent + reset
-		const rightSection = lines.slice(1, -1).join("\n")
-		expect(rightSection).toContain("\x1b[36m/ferment\x1b[0m")
-		expect(rightSection).toContain("\x1b[36m/ferment exit\x1b[0m")
 	})
 
-	it("shows a long blocked-Community notice instead of the secondary ferment tip", () => {
+	it("shows a long blocked-Community notice instead of the template guidance", () => {
 		const theme = createMockTheme()
 		const header = new LogoHeader(theme, {
 			getRightColumnNotice: () =>
 				"You are using the Community tier. You can bring your own inference to the harness. To use Kimchi inference, upgrade to Coder.",
 		})
 		const lines = header.render(120)
-		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
+		const rightText = lines
+			.slice(1, -1)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
 
-		expect(rightText).toContain("Kimchi's special:")
-		expect(rightText).toContain("/ferment")
+		expect(rightText).toContain("Remote workspaces:")
+		expect(rightText).toContain("isolated and secure")
 		expect(rightText).toContain("You are using the Community tier")
 		expect(rightText).toContain("bring your own")
 		expect(rightText).toContain("inference to the harness")
 		expect(rightText).toContain("upgrade")
 		expect(rightText).toContain("to Coder.")
-		expect(rightText).not.toContain("ferment exit")
+		expect(rightText).not.toContain("ctrl+e")
+	})
+
+	describe("remote header folder line", () => {
+		const rows = () => new LogoHeader(createMockTheme()).render(140).slice(1, -1).map(stripAnsi).join("\n")
+		const base = { workspaceName: "storefront-redesign", templateName: "team-frontend" }
+
+		it("shows the project folder on the workspace when a repo is cloned (main checkout)", () => {
+			setRemoteWorkspacePresentation({ ...base, repoFolder: "shop", branch: "main" })
+			expect(rows()).toContain("v1.0.0-test · ~/shop")
+		})
+
+		it("shows the repo clone folder for any branch (including feature/checkout)", () => {
+			setRemoteWorkspacePresentation({ ...base, repoFolder: "shop", branch: "feature/checkout" })
+			expect(rows()).toContain("v1.0.0-test · ~/shop")
+		})
+
+		it("shows the home folder when nothing was cloned", () => {
+			setRemoteWorkspacePresentation({ ...base, startsInHome: true })
+			expect(rows()).toContain("v1.0.0-test · ~/sandbox")
+		})
+
+		it("shows the empty folder, named after the local one, when the folder was not a git repo", () => {
+			setRemoteWorkspacePresentation({ ...base, emptyFolder: "notes" })
+			expect(rows()).toContain("v1.0.0-test · ~/sandbox/kimchi/notes")
+		})
+	})
+
+	describe("remote header line order", () => {
+		function infoRows(): string[] {
+			const header = new LogoHeader(createMockTheme())
+			const rows = header.render(120).slice(1, -1).map(stripAnsi)
+			return rows.filter((row) => /REMOTE ·|v1\.0\.0-test|feature\/checkout/.test(row))
+		}
+		const rowIndex = (rows: string[], needle: string) => rows.findIndex((row) => row.includes(needle))
+
+		it("puts the REMOTE line above the directory line", () => {
+			getFolderMock.mockReturnValue("/Users/someone/project")
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+			const rows = infoRows()
+			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeGreaterThanOrEqual(0)
+			expect(rowIndex(rows, "REMOTE · storefront-redesign")).toBeLessThan(rowIndex(rows, "v1.0.0-test · ~"))
+		})
+
+		it("shows the branch the session started from below the directory", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				branch: "feature/checkout",
+			})
+			const rows = infoRows()
+			expect(rowIndex(rows, "feature/checkout")).toBeGreaterThan(rowIndex(rows, "v1.0.0-test · ~"))
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+		})
+
+		it("shows no branch line when none was picked, and never the local checkout's branch", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+			expect(text).toContain("REMOTE · storefront-redesign")
+		})
+
+		it("shows the workspace home folder and no branch when the session did not clone a repo", () => {
+			getGitBranchMock.mockReturnValue("some-local-branch")
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				startsInHome: true,
+			})
+			const rows = infoRows()
+			expect(rows.join(" ")).toContain("v1.0.0-test · ~/sandbox")
+			expect(rows.join(" ")).not.toContain("~/sandbox/kimchi/")
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("some-local-branch")
+		})
+
+		it("shows the Remote session's master branch as main", () => {
+			setRemoteWorkspacePresentation({
+				workspaceName: "storefront-redesign",
+				templateName: "team-frontend",
+				branch: "master",
+			})
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).not.toContain("master")
+			expect(text).toMatch(/\bmain\b/)
+		})
+
+		it("leaves the local header's branch exactly as git reports it", () => {
+			getGitBranchMock.mockReturnValue("master")
+			const text = new LogoHeader(createMockTheme()).render(120).map(stripAnsi).join(" ")
+			expect(text).toContain("master")
+		})
+
+		it("keeps the local header as LOCAL, then version and folder, then branch", () => {
+			getFolderMock.mockReturnValue("/Users/someone/project")
+			getGitBranchMock.mockReturnValue("main")
+			const header = new LogoHeader(createMockTheme())
+			const rows = header.render(120).slice(1, -1).map(stripAnsi)
+			expect(rowIndex(rows, "LOCAL")).toBeGreaterThanOrEqual(0)
+			expect(rowIndex(rows, "LOCAL")).toBeLessThan(rowIndex(rows, "v1.0.0-test · /Users/someone/project"))
+			expect(rowIndex(rows, "v1.0.0-test · /Users/someone/project")).toBeLessThan(rowIndex(rows, "main"))
+			expect(rows.join(" ")).not.toContain("REMOTE")
+		})
+	})
+
+	it("shows only the remote workspace label and path below the logo with usage tips on the right", () => {
+		getFolderMock.mockReturnValue("/Users/someone/Documents/vibe/workspace-improvements")
+		getGitBranchMock.mockReturnValue("workspace-improvements")
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme)
+		const text = header.render(120).map(stripAnsi).join(" ")
+
+		// a remote session with no repo folder (no branch picked) shows the workspace home
+		expect(text).toContain("v1.0.0-test · ~/sandbox")
+		expect(text).not.toContain("~/sandbox/kimchi/")
+		expect(text).toContain("REMOTE · storefront-redesign")
+		expect(text).not.toContain("template: team-frontend")
+		expect(text).not.toContain("workspace-improvements")
+		// The tip wraps inside its column, so compare the words with the box edges and line breaks removed.
+		const tip = header
+			.render(120)
+			.map(stripAnsi)
+			.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			.join(" ")
+			.replace(/\s+/g, " ")
+		expect(tip).not.toContain("Using this remote workspace:")
+		expect(tip).toContain(REMOTE_SESSION_BENEFIT)
+		expect(tip).toContain(REMOTE_INSTALL_HINT)
+		expect(tip).toContain(REMOTE_EXIT_HINT)
+		expect(tip).toContain("close your laptop")
+		expect(tip).not.toContain("/resume")
+		expect(text).not.toContain("Inspect ongoing sessions")
+		expect(text).not.toContain("uncommitted changes")
+		expect(text).not.toContain("Run builds, tests, and agents in this cloud VM")
+		expect(text).not.toContain("Reconnect over SSH")
+		expect(text).not.toContain("open the Web IDE")
+		expect(text).not.toContain("Connected to Remote Workspace")
+	})
+
+	it("shows REMOTE · workspace without a cloud icon", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const wide = new LogoHeader(createMockTheme()).render(140).map(stripAnsi).join("\n")
+		expect(wide).toContain("REMOTE · storefront-redesign")
+		expect(wide).not.toContain("⢤⢥⢥⢥⠤")
+		for (const width of [120, 80, 60, 45]) {
+			const text = new LogoHeader(createMockTheme()).render(width).map(stripAnsi).join("\n")
+			expect(text).toContain("REMOTE")
+			expect(text).not.toContain("⢤⢥⢥⢥⠤")
+		}
+	})
+
+	describe("Remote header tip (top right)", () => {
+		const remote = () =>
+			setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		const text = (width = 140) => new LogoHeader(createMockTheme()).render(width).map(stripAnsi).join(" ")
+
+		it("keeps manage + laptop above the rule, install under it, and exit pinned to the bottom", () => {
+			remote()
+			const lines = new LogoHeader(createMockTheme()).render(150).map(stripAnsi)
+			const rows = lines.map((row) => row.split("│").slice(-2, -1)[0] ?? "")
+			const ruleAt = rows.findIndex((row) => /─{10,}/.test(row))
+			expect(ruleAt).toBeGreaterThan(0)
+			const above = rows.slice(0, ruleAt).join(" ").replace(/\s+/g, " ")
+			const below = rows
+				.slice(ruleAt + 1)
+				.join(" ")
+				.replace(/\s+/g, " ")
+			expect(above).toContain("/remote-workspaces to manage workspaces and sessions")
+			expect(above).toContain("close your laptop")
+			expect(above).not.toContain("/exit")
+			expect(above).not.toContain(REMOTE_INSTALL_HINT)
+			expect(below).toContain(REMOTE_INSTALL_HINT)
+			expect(below).toContain(REMOTE_EXIT_HINT)
+			expect(below).not.toContain("/remote-workspaces")
+			expect(below).not.toContain("ctrl+e")
+
+			// Exit is the last non-empty right-column row (flush to the box bottom).
+			const lastContent = [...rows].reverse().find((row) => row.trim().length > 0) ?? ""
+			expect(lastContent.replace(/\s+/g, " ").trim()).toContain("To exit the remote session")
+			expect(lastContent).toContain("/exit")
+			const installAt = rows.findIndex((row) => row.includes("missing any dependencies"))
+			const exitAt = rows.findIndex((row) => row.includes("To exit the remote session"))
+			expect(installAt).toBeGreaterThan(ruleAt)
+			expect(exitAt).toBeGreaterThan(installAt)
+		})
+
+		it("keeps the install hint out of the local header", () => {
+			expect(text()).not.toContain(REMOTE_INSTALL_HINT)
+		})
+
+		it("does not change the local header's tip", () => {
+			expect(text()).toContain("Remote workspaces:")
+			expect(text()).not.toContain("Using this remote workspace:")
+		})
+	})
+
+	it("keeps every Remote header line within the width, wide or narrow", () => {
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		for (const width of [140, 120, 100, 80, 60, 45]) {
+			for (const line of new LogoHeader(createMockTheme()).render(width)) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			}
+		}
+	})
+
+	it("does not add the cloud antenna anywhere to the logo, including remote", () => {
+		const theme = createMockTheme()
+		expect(buildLogoLines(theme)[0]).not.toContain("☁")
+		expect(buildCompactLogoLines(theme)[0]).not.toContain("☁")
+
+		setRemoteWorkspacePresentation({ workspaceName: "storefront-redesign", templateName: "team-frontend" })
+		expect(buildLogoLines(theme)[0]).not.toContain("☁")
+		expect(buildCompactLogoLines(theme)[0]).not.toContain("☁")
 	})
 
 	it("centers the logo and info lines vertically as a unit", () => {

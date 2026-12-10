@@ -27,6 +27,7 @@ import {
 	resolveBashProcessLimitSeconds,
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
+	stripRemotePrototypeArgs,
 } from "./cli-args.js"
 import { DANGEROUS_BYPASS_FLAG } from "./extensions/permissions/constants.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
@@ -704,6 +705,22 @@ describe("--tui-mode", () => {
 		expect(parsePiArgs(["--tui-mode", "tiny"]).diagnostics).toEqual([
 			{ type: "error", message: 'Invalid TUI mode "tiny". Valid values: regular, fullscreen' },
 		])
+	})
+})
+
+describe("experimental remote launcher flag", () => {
+	it("parses --flow=<id> and strips it before upstream sees the args", () => {
+		populateCliArgs(["--flow=not-chosen"])
+		expect(getParsedCliArgs().options.flow).toBe("not-chosen")
+		expect(stripRemotePrototypeArgs(["--plan=true", "--flow=not-chosen", "--flow", "browse", "--flows", "x"])).toEqual([
+			"--plan=true",
+			"x",
+		])
+	})
+
+	it("strips retired --remote/--local forms without disturbing other args", () => {
+		expect(stripRemotePrototypeArgs(["--remote", "--model", "auto", "task"])).toEqual(["--model", "auto", "task"])
+		expect(stripRemotePrototypeArgs(["--remote=true", "--remote=false", "--local", "--plan"])).toEqual(["--plan"])
 	})
 })
 

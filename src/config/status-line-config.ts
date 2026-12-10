@@ -19,6 +19,7 @@ export type StatusLineElementId =
 	| "work-pr"
 	| "shells"
 	| "memory"
+	| "environment"
 
 export type StatusLineConfig = { pinned: StatusLineElementId[]; hidden: StatusLineElementId[] }
 
@@ -54,6 +55,12 @@ export const STATUS_LINE_ELEMENTS: StatusLineElement[] = [
 		label: "Model",
 		description: "Active model  → ctrl+p",
 		canPin: false,
+	},
+	{
+		id: "environment",
+		label: "Remote indicator",
+		description: "REMOTE · workspace (shown only in a Remote session)",
+		defaultVisible: true,
 	},
 	{
 		id: "thinking",

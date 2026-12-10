@@ -339,7 +339,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 		if (existing.some((s) => s.name === sessionName)) {
 			refuse(
 				ctx,
-				`Session "${sessionName}" already exists in workspace ${workspaceId}. Use /remote-sessions to attach.`,
+				`Session "${sessionName}" already exists in workspace ${workspaceId}. Use /remote-workspaces to attach.`,
 			)
 		}
 		const sessionCwd = clonePlan
@@ -495,7 +495,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 		progress.stop()
 		if (signal.aborted) {
 			const wsHint = creds
-				? ` Workspace ${workspaceId} is still up. Use /remote-sessions to remove or /teleport ${workspaceId} to resume.`
+				? ` Workspace ${workspaceId} is still up. Use /remote-workspaces to remove or /teleport ${workspaceId} to resume.`
 				: ""
 			ctx.ui.notify(`Teleport cancelled.${wsHint}`, "info")
 			return

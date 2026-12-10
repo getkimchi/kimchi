@@ -160,6 +160,7 @@ export function createContext(
 			notify: vi.fn(),
 			custom: vi.fn(),
 			setStatus: vi.fn(),
+			setTitle: vi.fn(),
 			setWidget: vi.fn(),
 			setWorkingVisible: vi.fn(),
 			setEditorText: vi.fn(),
@@ -178,6 +179,8 @@ export function createContext(
 				? overrides.sessionManager
 				: ({
 						getSessionId: () => "test-session",
+						getSessionName: () => undefined,
+						getCwd: () => "/tmp",
 						getSessionDir: () => "",
 						getSessionFile: () => undefined,
 						getEntries: () => [],

@@ -21,6 +21,7 @@ import { getActiveFerment, getFermentContinuationPolicy } from "../extensions/fe
 import { formatFermentStatusLineDisplay } from "../extensions/ferment/status-line.js"
 import { formatCount } from "../extensions/format.js"
 import { getPermissionMode } from "../extensions/permissions/mode-controller.js"
+import { readRemoteWorkspacePresentation } from "../extensions/remote-workspace-prototype-context.js"
 import { peekActiveTags } from "../extensions/tags.js"
 import { getActiveAnchor } from "../shared/active-anchor.js"
 import { thinkingSelection } from "../thinking-selection.js"
@@ -46,6 +47,7 @@ export type SegmentId =
 	| "shells"
 	| "memory"
 	| "work-tree"
+	| "environment"
 
 /** Raw inputs preserved on segments that have compact forms, so compaction
  *  steps can rebuild the colorized text without round-tripping through ANSI.
@@ -619,6 +621,19 @@ function buildPermissionsSegment(
 	return { id: "permissions", text: mode, width: visibleWidth(mode) }
 }
 
+/**
+ * Remote indicator for the bottom bar — same REMOTE · workspace as the header.
+ * Hidden when local; opt-out via /customize-status-line (`hidden`).
+ */
+function buildEnvironmentSegment(theme: Theme, hidden: boolean): Segment | null {
+	if (hidden) return null
+	const workspace = readRemoteWorkspacePresentation()
+	if (!workspace) return null
+	const label = `REMOTE · ${workspace.workspaceName}`
+	const text = theme.fg("mdLink", label)
+	return { id: "environment", text, width: visibleWidth(text) }
+}
+
 function buildDapSegment(theme: Theme, statusLineData: ReadonlyFooterDataProvider, pinned: boolean): Segment | null {
 	if (!pinned) return null
 	const dapStatus = statusLineData.getExtensionStatuses().get("dap")
@@ -827,6 +842,7 @@ export function buildStatusLineSegments(
 	return [
 		buildPermissionsSegment(theme, statusLineData, pinned.has("permissions")),
 		buildModelSegment(ctx, theme),
+		buildEnvironmentSegment(theme, hidden.has("environment")),
 		buildThinkingSegment(ctx, theme, pinned.has("thinking")),
 		buildFermentSegment(theme, pinned.has("ferment"), statusLineData),
 		buildCreditsSegment(theme, pinned.has("credits")),
@@ -853,6 +869,7 @@ export function buildStatusLineSegments(
 const CONTROLS_LINE_IDS: ReadonlySet<SegmentId> = new Set([
 	"permissions",
 	"model",
+	"environment",
 	"ferment",
 	"credits",
 	"budget",

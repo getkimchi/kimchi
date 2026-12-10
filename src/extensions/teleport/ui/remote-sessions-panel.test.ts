@@ -81,26 +81,53 @@ function selectedLine(panel: RemoteSessionsPanel): string | undefined {
 
 describe("RemoteSessionsPanel", () => {
 	describe("render", () => {
-		it("renders title, headers, hint, workspaces and nested sessions with connectors", () => {
+		it("renders workspaces only at the top level, with session counts and a drill hint", () => {
 			const { panel } = makePanel()
 			const text = panel.render(120).map(stripAnsi).join("\n")
 
-			expect(text).toContain("Remote Sessions")
-			expect(text).toContain("NAME / SESSION")
+			expect(text).toContain(" Remote workspaces ")
+			expect(text).toContain("WORKSPACE")
+			expect(text).toContain("SESSIONS")
 			expect(text).toContain("STATUS")
 			expect(text).toContain("LAST ACTIVITY")
-			expect(text).toContain("alpha")
+			expect(text).toContain("+ Create new workspace")
+			expect(text).toContain("alpha ›")
 			expect(text).toContain("beta")
-			expect(text).toContain("pty-abc12")
-			expect(text).toContain("pty-def34")
-			// tree connectors: non-last session uses ├─, last uses └─
-			expect(text).toContain("├─ pty-abc12")
-			expect(text).toContain("└─ pty-def34")
-			expect(text).toContain("navigate")
-			expect(text).toContain("rename")
+			expect(text).not.toContain("pty-abc12")
+			expect(text).not.toContain("pty-def34")
+			expect(text).toContain("→: sessions")
+			expect(text).toContain("n: new session")
+			expect(text).toContain("c: create workspace")
+			expect(text).not.toContain("rename")
+			expect(text).not.toContain("delete")
+			expect(text).not.toContain("sync")
+			const alpha = text.split("\n").find((line) => line.includes("alpha ›"))
+			expect(alpha).toMatch(/2/)
+			// Create action stays above the first workspace row.
+			expect(text.indexOf("+ Create new workspace")).toBeLessThan(text.indexOf("alpha ›"))
 		})
 
-		it("renders unreachable status for a workspace whose worker failed, and no children", () => {
+		it("does not show VM resource columns in the table", () => {
+			const { panel } = makePanel()
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).not.toContain("CPU")
+			expect(text).not.toContain("RAM")
+			expect(text).not.toContain("Storage")
+			expect(text).not.toContain("1500m")
+			expect(text).not.toContain("6Gi")
+			expect(text).not.toContain("20Gi")
+		})
+
+		it("hides the SESSIONS column after drilling into a workspace", () => {
+			const { panel } = makePanel()
+			panel.handleInput("\x1b[C")
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("SESSION")
+			expect(text).not.toContain("SESSIONS")
+			expect(text).toContain("pty-abc12")
+		})
+
+		it("renders unreachable status for a workspace whose worker failed", () => {
 			const { panel } = makePanel([
 				node({ row: { id: "ws-x", name: "gamma", status: "active", sessionCount: "?" }, unreachable: true }),
 			])
@@ -109,70 +136,82 @@ describe("RemoteSessionsPanel", () => {
 			expect(text).toContain("unreachable")
 		})
 
-		it("renders '(no workspaces)' when empty", () => {
+		it("still shows + Create new workspace when there are no workspaces yet", () => {
 			const { panel } = makePanel([])
 			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("(no workspaces)")
+			expect(text).toContain("+ Create new workspace")
+			expect(text).toContain("c: create workspace")
+			expect(text).not.toContain("You don't have any workspaces yet")
+			expect(selectedLine(panel)).toContain("+ Create new workspace")
 		})
 	})
 
-	describe("resource columns", () => {
-		it("shows resource values on workspace rows only; session rows stay blank", () => {
+	describe("drill-down", () => {
+		it("right arrow opens the selected workspace's sessions", () => {
 			const { panel } = makePanel()
-			const lines = panel.render(120).map(stripAnsi)
-			const wsLine = lines.find((l) => l.includes("alpha"))
-			const sessionLine = lines.find((l) => l.includes("pty-abc12"))
-			expect(wsLine).toContain("1500m")
-			expect(wsLine).toContain("6Gi")
-			expect(wsLine).toContain("20Gi")
-			expect(sessionLine).not.toContain("1500m")
-			expect(sessionLine).not.toContain("6Gi")
-			expect(sessionLine).not.toContain("20Gi")
+			panel.handleInput("\x1b[C")
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("Remote workspace: alpha")
+			expect(text).toContain("SESSION")
+			expect(text).toContain("pty-abc12")
+			expect(text).toContain("pty-def34")
+			expect(text).not.toContain("beta")
+			expect(selectedLine(panel)).toContain("pty-abc12")
 		})
 
-		it("renders '-' on workspace rows when the server omitted resource fields", () => {
-			const { panel } = makePanel([
-				node({
-					row: {
-						id: "ws-x",
-						name: "gamma",
-						status: "active",
-						sessionCount: 0,
-						cpuMillicores: undefined,
-						ramBytes: undefined,
-						pvcSizeBytes: undefined,
-					},
-				}),
-			])
-			const line = panel
-				.render(120)
-				.map(stripAnsi)
-				.find((l) => l.includes("gamma"))
-			// CPU, RAM and PVC cells are the only dash sources on this line
-			// (name/status/relative times never contain dashes).
-			expect((line?.match(/-/g) ?? []).length).toBe(3)
+		it("left arrow returns to the workspace list on the same row", () => {
+			const { panel } = makePanel()
+			panel.handleInput("j") // beta
+			panel.handleInput("k") // alpha
+			panel.handleInput("\x1b[C")
+			panel.handleInput("\x1b[D")
+			expect(selectedLine(panel)).toContain("alpha")
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("beta")
+			expect(text).not.toContain("pty-abc12")
+		})
+
+		it("esc goes back from sessions before closing the panel", () => {
+			const { panel, done } = makePanel()
+			panel.handleInput("\x1b[C")
+			panel.handleInput("\x1b")
+			expect(done).not.toHaveBeenCalled()
+			expect(selectedLine(panel)).toContain("alpha")
+			panel.handleInput("\x1b")
+			expect(done).toHaveBeenCalledWith(undefined)
+		})
+
+		it("shows an empty sessions message when the workspace has none", () => {
+			const { panel } = makePanel()
+			panel.handleInput("j") // beta
+			panel.handleInput("\x1b[C")
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("(no sessions in this workspace)")
 		})
 	})
 
 	describe("navigation", () => {
-		it("walks across workspace and session entries with j/k", () => {
+		it("walks workspace rows with j/k at the top level", () => {
 			const { panel } = makePanel()
-			// entries: [alpha, pty-abc12, pty-def34, beta]
 			expect(selectedLine(panel)).toContain("alpha")
-			panel.handleInput("j")
-			expect(selectedLine(panel)).toContain("pty-abc12")
-			panel.handleInput("j")
-			expect(selectedLine(panel)).toContain("pty-def34")
 			panel.handleInput("j")
 			expect(selectedLine(panel)).toContain("beta")
 			panel.handleInput("k")
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("walks session rows after drilling in", () => {
+			const { panel } = makePanel()
+			panel.handleInput("\x1b[C")
+			expect(selectedLine(panel)).toContain("pty-abc12")
+			panel.handleInput("j")
 			expect(selectedLine(panel)).toContain("pty-def34")
 		})
 
 		it("clamps at top and bottom", () => {
 			const { panel } = makePanel()
 			panel.handleInput("k")
-			expect(selectedLine(panel)).toContain("alpha")
+			expect(selectedLine(panel)).toContain("+ Create new workspace")
 			for (let i = 0; i < 10; i++) panel.handleInput("j")
 			expect(selectedLine(panel)).toContain("beta")
 		})
@@ -185,66 +224,58 @@ describe("RemoteSessionsPanel", () => {
 			expect(done).toHaveBeenCalledWith({ action: "open-terminal", node: treeNodes[0] })
 		})
 
+		it("Enter on + Create new workspace resolves action='create-workspace'", () => {
+			const { panel, done } = makePanel()
+			panel.handleInput("k") // move onto the create row at the top
+			panel.handleInput("\r")
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+		})
+
+		it("'c' starts create-workspace from the workspace list", () => {
+			const { panel, done } = makePanel()
+			panel.handleInput("c")
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+		})
+
 		it("Enter on a session resolves action='open-session'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("j")
+			panel.handleInput("\x1b[C")
 			panel.handleInput("\r")
 			expect(done).toHaveBeenCalledWith({ action: "open-session", node: treeNodes[0]?.sessions[0] })
 		})
 
-		it("'d' on a workspace resolves action='delete-workspace'", () => {
+		it("'n' on a workspace resolves action='new-session'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("d")
-			expect(done).toHaveBeenCalledWith({ action: "delete-workspace", node: treeNodes[0] })
+			panel.handleInput("n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
 		})
 
-		it("'d' on a session resolves action='delete-session'", () => {
+		it("'n' while drilled into sessions starts a new session in that workspace", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("d")
-			expect(done).toHaveBeenCalledWith({ action: "delete-session", node: treeNodes[0]?.sessions[0] })
+			panel.handleInput("\x1b[C")
+			panel.handleInput("n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
 		})
 
-		it("'r' on a workspace resolves action='rename-workspace'", () => {
+		it("'d' and 'r' are no-ops after rename/delete were removed from /remote", () => {
 			const { panel, done } = makePanel()
+			panel.handleInput("d")
 			panel.handleInput("r")
-			expect(done).toHaveBeenCalledWith({ action: "rename-workspace", node: treeNodes[0] })
-		})
-
-		it("'r' is a no-op on a session entry (no session rename)", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("j")
+			panel.handleInput("\x1b[C")
+			panel.handleInput("d")
 			panel.handleInput("r")
 			expect(done).not.toHaveBeenCalled()
 		})
 
-		it("'s' on a workspace resolves action='sync-workspace'", () => {
+		it("'s' is a no-op after sync was removed from /remote", () => {
 			const { panel, done } = makePanel()
 			panel.handleInput("s")
-			expect(done).toHaveBeenCalledWith({ action: "sync-workspace", node: treeNodes[0] })
-		})
-
-		it("'s' on a session resolves action='sync-session'", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("s")
-			expect(done).toHaveBeenCalledWith({ action: "sync-session", node: treeNodes[0]?.sessions[0] })
-		})
-
-		it("'s' is a no-op when the tree is empty", () => {
-			const { panel, done } = makePanel([])
+			panel.handleInput("\x1b[C")
 			panel.handleInput("s")
 			expect(done).not.toHaveBeenCalled()
 		})
 
-		it("'s' is inert while details are open", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("i")
-			panel.handleInput("s")
-			expect(done).not.toHaveBeenCalled()
-		})
-
-		it("Esc / q / x resolve done with undefined", () => {
+		it("Esc / q / x resolve done with undefined at the workspace level", () => {
 			for (const key of ["\x1b", "q", "x"]) {
 				const { panel, done } = makePanel()
 				panel.handleInput(key)
@@ -252,9 +283,8 @@ describe("RemoteSessionsPanel", () => {
 			}
 		})
 
-		it("Enter and 'd' are no-ops when the tree is empty", () => {
+		it("'d' is a no-op when the tree is empty", () => {
 			const { panel, done } = makePanel([])
-			panel.handleInput("\r")
 			panel.handleInput("d")
 			expect(done).not.toHaveBeenCalled()
 		})
@@ -271,10 +301,10 @@ describe("RemoteSessionsPanel", () => {
 			expect(text).toContain("host.example")
 			expect(text).toContain("ws-aaaaaaaa-1")
 			expect(text).toContain("active")
-			expect(text).not.toContain("NAME / SESSION")
+			expect(text).not.toMatch(/\bWORKSPACE\b/)
 		})
 
-		it("'i' shows the workspace's resource requests in details", () => {
+		it("'i' still shows the workspace's resource requests in details", () => {
 			const { panel } = makePanel()
 			panel.handleInput("i")
 			const text = panel.render(120).map(stripAnsi).join("\n")
@@ -282,7 +312,7 @@ describe("RemoteSessionsPanel", () => {
 			expect(text).toContain("1500m")
 			expect(text).toContain("RAM")
 			expect(text).toContain("6Gi")
-			expect(text).toContain("PVC")
+			expect(text).toContain("Storage")
 			expect(text).toContain("20Gi")
 		})
 
@@ -304,12 +334,12 @@ describe("RemoteSessionsPanel", () => {
 			const text = panel.render(120).map(stripAnsi).join("\n")
 			expect(text).toMatch(/CPU\s+-/)
 			expect(text).toMatch(/RAM\s+-/)
-			expect(text).toMatch(/PVC\s+-/)
+			expect(text).toMatch(/Storage\s+-/)
 		})
 
 		it("'i' on a session shows session details including workspace host", () => {
 			const { panel } = makePanel()
-			panel.handleInput("j")
+			panel.handleInput("\x1b[C")
 			panel.handleInput("i")
 			const text = panel.render(120).map(stripAnsi).join("\n")
 			expect(text).toContain("session")
@@ -325,7 +355,7 @@ describe("RemoteSessionsPanel", () => {
 			panel.handleInput("i")
 			panel.handleInput("i")
 			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("NAME / SESSION")
+			expect(text).toContain("WORKSPACE")
 			expect(text).not.toContain("Workspace Host")
 		})
 
@@ -335,7 +365,7 @@ describe("RemoteSessionsPanel", () => {
 			panel.handleInput("\x1b")
 			expect(done).not.toHaveBeenCalled()
 			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("NAME / SESSION")
+			expect(text).toContain("WORKSPACE")
 		})
 
 		it("navigation and action keys are inert while details are open", () => {
@@ -348,12 +378,21 @@ describe("RemoteSessionsPanel", () => {
 			expect(done).not.toHaveBeenCalled()
 		})
 
-		it("'i' is a no-op when the tree is empty", () => {
+		it("'i' is a no-op on + Create new workspace", () => {
 			const { panel, done } = makePanel([])
 			panel.handleInput("i")
 			expect(done).not.toHaveBeenCalled()
 			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("(no workspaces)")
+			expect(text).toContain("+ Create new workspace")
+			expect(text).not.toContain("Create a new remote workspace")
+		})
+
+		it("enter or c starts create-workspace when the list is empty", () => {
+			for (const key of ["\r", "c"]) {
+				const { panel, done } = makePanel([])
+				panel.handleInput(key)
+				expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+			}
 		})
 
 		it("emits the same line count with details open as with the table", () => {
@@ -441,7 +480,7 @@ describe("RemoteSessionsPanel", () => {
 			expect(line).toContain("you: 1/5 workspaces")
 			expect(line).not.toContain("CPU")
 			expect(line).not.toContain("RAM")
-			expect(line).not.toContain("PVC")
+			expect(line).not.toContain("Storage")
 		})
 
 		it("renders a PVC segment when only PVC fields are present", () => {
@@ -526,21 +565,16 @@ describe("RemoteSessionsPanel", () => {
 	})
 
 	describe("narrow terminals", () => {
-		it("keeps the NAME flex column at MIN_COL_WIDTH when the fixed resource columns crowd the row", () => {
+		it("keeps the WORKSPACE flex column at MIN_COL_WIDTH on narrow widths", () => {
 			const { panel } = makePanel([
 				node({ row: { id: "ws-long-1", name: "abcdefghijklmnop", status: "active", sessionCount: 0 } }),
 			])
-			const lines = panel.render(60).map(stripAnsi)
+			const lines = panel.render(40).map(stripAnsi)
 			const line = lines.find((l) => l.includes("> "))
-			// The name truncates but never below MIN_COL_WIDTH: a width-8 cell
-			// still shows 7 name characters plus the ellipsis.
 			expect(line).toContain("abcdefg")
-			// The fixed resource columns are never squeezed: their headers
-			// survive intact on the header row.
-			const header = lines.find((l) => l.includes("NAME / SESSION"))
-			expect(header).toContain("CPU")
-			expect(header).toContain("RAM")
-			expect(header).toContain("PVC")
+			const header = lines.find((l) => l.includes("WORKSPACE"))
+			expect(header).toContain("STATUS")
+			expect(header).not.toContain("CPU")
 		})
 
 		// Regression: border title math produced a negative "─".repeat count
