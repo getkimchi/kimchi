@@ -2045,15 +2045,19 @@ export class KimchiAcpAgent {
 				// running the chained continues. session.prompt() resolves only after
 				// ALL chained calls complete.
 				if (!entry.turn) return
-				// Held plan-review turn: the turn ended in submit_plan and its
-				// follow-up execution hasn't started — keep the prompt OPEN so the
-				// review's outcome lands inside this PromptRequest. Finalization is
-				// driven by agent_settled (execution drained), the plan-review-closed
+				// Held plan-review turn: the turn ended in submit_plan — keep the
+				// prompt OPEN so the review's outcome lands inside this PromptRequest,
+				// whether or not the follow-up execution already started. Finalization
+				// is driven by agent_settled (execution drained), the plan-review-closed
 				// notification (rework / dismissal), or cancel during the review
-				// pause — never here. If a decision raced in BEFORE prompt
-				// resolution, the follow-up chained into this same prompt run
-				// (planReviewExecuting already true) and finalization proceeds below.
-				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				// pause — never here. planReviewExecuting does NOT mean the execution
+				// drained: executePlan's pi.sendMessage(triggerTurn) can start an
+				// INDEPENDENT run whose agent_start races this resolution (LLM-4957).
+				// Finalizing here would send end_turn mid-execution and orphan the
+				// run with no background_run_end. A follow-up that DID chain into
+				// this prompt run is already finalized by its agent_settled (which
+				// fires before prompt() resolves), so entry.turn is gone by then.
+				if (entry.turn.planReviewHeld) return
 				// Resolved with terminal "error" (retries exhausted): do not report
 
 				// end_turn — the client would show a silent empty reply.
