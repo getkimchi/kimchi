@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Publish finished work as a ready-for-review PR or MR, or update the branch's open one. Use at the end of a /ferment run or when asked to open a PR.
+description: Open or update the current task's PR or MR.
 ---
 
 # Open a pull request
