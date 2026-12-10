@@ -8,7 +8,7 @@ import { CAPABILITIES_KEY, type KimchiDevMeta, kimchiDevMetaOf } from "./capabil
  * neither standardizes per-message or per-tool-result source timestamps.
  */
 export type SourceTimestampField = "sourceTimestamp" | "resultCreatedAt"
-export type SourceTimestampMeta = Partial<Record<SourceTimestampField, string>>
+export type SourceTimestampMeta<F extends SourceTimestampField = SourceTimestampField> = Partial<Record<F, string>>
 
 /** Convert a recorded epoch-millisecond value without substituting a receipt time. */
 export function sourceTimestampIso(value: unknown): string | undefined {
@@ -17,28 +17,26 @@ export function sourceTimestampIso(value: unknown): string | undefined {
 	return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
-type SourceTimestampParams<T extends object> = {
+type SourceTimestampParams<T extends object, F extends SourceTimestampField> = {
 	meta?: KimchiDevMeta<T>
-	field: SourceTimestampField
+	field: F
 	value: unknown
 }
 
-/** Add one sourced time to an update's vendor metadata, retaining model attribution. */
-export function sourceTimestampMeta<T extends object>(
-	params: SourceTimestampParams<T> & { meta: KimchiDevMeta<T> },
-): { _meta: KimchiDevMeta<T & SourceTimestampMeta> }
-export function sourceTimestampMeta(params: SourceTimestampParams<never> & { meta?: undefined }): {
-	_meta?: KimchiDevMeta<SourceTimestampMeta>
-}
-export function sourceTimestampMeta<T extends object>(
-	params: SourceTimestampParams<T>,
-): { _meta?: KimchiDevMeta<Partial<T> & SourceTimestampMeta> }
-export function sourceTimestampMeta<T extends object>(
-	params: SourceTimestampParams<T>,
-): { _meta?: KimchiDevMeta<Partial<T> & SourceTimestampMeta> } {
+/** Compose one sourced time with existing namespace metadata, or return undefined if neither exists. */
+export function sourceTimestampMeta<T extends object, F extends SourceTimestampField>(
+	params: SourceTimestampParams<T, F> & { meta: KimchiDevMeta<T> },
+): KimchiDevMeta<T & SourceTimestampMeta<F>>
+export function sourceTimestampMeta<F extends SourceTimestampField>(
+	params: SourceTimestampParams<never, F> & { meta?: undefined },
+): KimchiDevMeta<SourceTimestampMeta<F>> | undefined
+export function sourceTimestampMeta<T extends object, F extends SourceTimestampField>(
+	params: SourceTimestampParams<T, F>,
+): KimchiDevMeta<Partial<T> & SourceTimestampMeta<F>> | undefined
+export function sourceTimestampMeta<T extends object, F extends SourceTimestampField>(
+	params: SourceTimestampParams<T, F>,
+): KimchiDevMeta<Partial<T> & SourceTimestampMeta<F>> | undefined {
 	const iso = sourceTimestampIso(params.value)
-	if (iso === undefined) return params.meta === undefined ? {} : { _meta: params.meta }
-	return {
-		_meta: kimchiDevMetaOf({ ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso }),
-	}
+	if (iso === undefined) return params.meta
+	return kimchiDevMetaOf({ ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso })
 }

@@ -31,7 +31,7 @@ export function publishMatchingUserSourceEcho(
 			...notification,
 			update: {
 				...notification.update,
-				...sourceTimestampMeta({
+				_meta: sourceTimestampMeta({
 					meta: (notification.update._meta ?? undefined) as KimchiDevMeta<Record<string, unknown>> | undefined,
 					field: "sourceTimestamp",
 					value: message.timestamp,
@@ -113,7 +113,7 @@ export function publishMatchingTerminalToolUpdate(
 			toolCallId: pending.update.toolCallId,
 			// Omission preserves the terminal content/status/rawInput/rawOutput and
 			// ordinary fields. Compose flat and namespaced metadata without loss.
-			_meta: { piToolCallId: pending.piToolCallId, ...pending.update._meta, ...resultMeta._meta },
+			_meta: { piToolCallId: pending.piToolCallId, ...pending.update._meta, ...resultMeta },
 		},
 	})
 }

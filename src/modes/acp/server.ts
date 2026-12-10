@@ -2611,13 +2611,14 @@ export class KimchiAcpAgent {
 					text: this.pushText(sessionId, entry, ame.contentIndex, ame.delta),
 				},
 				messageId,
-				...(ame.type === "text_delta"
-					? sourceTimestampMeta({
-							meta: modelMeta,
-							field: "sourceTimestamp",
-							value: event.message.timestamp,
-						})
-					: spreadModelMeta(modelMeta)),
+				_meta:
+					ame.type === "text_delta"
+						? sourceTimestampMeta({
+								meta: modelMeta,
+								field: "sourceTimestamp",
+								value: event.message.timestamp,
+							})
+						: modelMeta,
 			},
 		})
 		// Track streamed text length only — thinking is not restored at
@@ -2816,7 +2817,7 @@ export class KimchiAcpAgent {
 					sessionUpdate: "agent_message_chunk",
 					content: { type: "text", text: emitted },
 					messageId,
-					...sourceTimestampMeta({
+					_meta: sourceTimestampMeta({
 						meta: modelMeta,
 						field: "sourceTimestamp",
 						value: msg.timestamp,
@@ -2859,13 +2860,14 @@ export class KimchiAcpAgent {
 					sessionUpdate: blockKind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk",
 					content: { type: "text", text: "" },
 					messageId: blockId,
-					...(blockKind === "thinking"
-						? spreadModelMeta(modelMeta)
-						: sourceTimestampMeta({
-								meta: modelMeta,
-								field: "sourceTimestamp",
-								value: msg.timestamp,
-							})),
+					_meta:
+						blockKind === "thinking"
+							? modelMeta
+							: sourceTimestampMeta({
+									meta: modelMeta,
+									field: "sourceTimestamp",
+									value: msg.timestamp,
+								}),
 				},
 			})
 		}
@@ -3413,7 +3415,7 @@ export class KimchiAcpAgent {
 							sessionUpdate: "agent_message_chunk",
 							messageId: `km.${randomUUID()}`,
 							content: { type: "text", text: notice },
-							...sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
+							_meta: sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 						},
 					})
 				} else if (msg.stopReason === "error") {

@@ -92,7 +92,7 @@ export function buildArtifactLinkChunks(opts: {
 			...(artifact.mimeType !== undefined ? { mimeType: artifact.mimeType } : {}),
 		},
 		messageId: opts.messageId,
-		...sourceTimestampMeta({ meta, field: "sourceTimestamp", value: opts.sourceTimestamp }),
+		_meta: sourceTimestampMeta({ meta, field: "sourceTimestamp", value: opts.sourceTimestamp }),
 	}))
 }
 

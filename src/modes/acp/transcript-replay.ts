@@ -317,7 +317,7 @@ export function replayTranscript(
 				update: {
 					sessionUpdate: "user_message_chunk",
 					content: { type: "text", text: host.displayText(sessionId, text) },
-					...sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
+					_meta: sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 				},
 			})
 		} else if (msg.role === "assistant") {
@@ -437,7 +437,7 @@ function replayAssistantBlocks(
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
 				...(messageId !== undefined ? { messageId } : {}),
-				...sourceTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
+				_meta: sourceTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
 			},
 		})
 		textBuffer = ""
@@ -586,7 +586,7 @@ function replayAssistantBlocks(
 						toolCallId: acpToolCallId,
 						piToolCallId: tc.id,
 						status,
-						...resultMeta,
+						_meta: resultMeta,
 						content: host.agentContent(
 							sessionId,
 							name,
