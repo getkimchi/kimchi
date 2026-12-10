@@ -34,6 +34,10 @@ const callResolution = vi.hoisted(() => ({
 const metadataCache = vi.hoisted(() => ({
 	loadMetadataCache: vi.fn<() => MetadataCache | null>(),
 }))
+function admitOptionalGateway(gateway: { name: string; entry: ServerEntry }): void {
+	upstream.options?.createOptionalRuntimeObserver?.()({ [gateway.name]: gateway.entry })
+}
+
 const configState = vi.hoisted(() => ({
 	config: { mcpServers: {} } as McpConfig,
 	userConfig: { mcpServers: {} } as McpConfig,
@@ -319,6 +323,26 @@ describe("upstream MCP adapter facade", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining(".mcp.json"), "info")
 	})
 
+	it("keeps the provider-backed connector panel available before optional gateway admission", async () => {
+		gatewayState.server = { name: "kimchi-mcp-gateway", entry: { url: "https://api.cast.ai/mcp" } }
+		const harness = createExtensionApi()
+		mcpAdapterExtension(harness.api)
+		await start(harness)
+		const handler = vi.fn()
+		upstream.api?.registerCommand("mcp", { handler })
+		const command = vi.mocked(harness.api.registerCommand).mock.calls[0][1]
+		const ctx = createCommandContext()
+
+		await command.handler("", ctx)
+		expect(handler).toHaveBeenCalledOnce()
+		expect(handler).toHaveBeenCalledWith("", ctx)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("No MCP servers configured"), "info")
+
+		await command.handler("setup", ctx)
+		expect(handler).toHaveBeenCalledOnce()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("does not include MCP server presets"), "info")
+	})
+
 	it("disables preset setup while preserving the configured-server panel and command completions", async () => {
 		configState.config = { mcpServers: { github: { url: "https://example.test/mcp" } } }
 		const harness = createExtensionApi()
@@ -440,7 +464,7 @@ describe("upstream MCP adapter facade", () => {
 			return requests
 		}
 
-		it("registers the enabled gateway as a runtime server, keeping file-backed mode", async () => {
+		it("passes only the injected gateway as an optional candidate with post-admission priority", async () => {
 			configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"
 			gatewayState.server = gatewayServer
@@ -452,11 +476,57 @@ describe("upstream MCP adapter facade", () => {
 
 			expect(upstream.options).toMatchObject({ configPath: "/tmp/mcp.json", defaultProtocolVersion: "auto" })
 			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.optionalRuntimeServers).toEqual({ [gatewayServer.name]: gatewayServer.entry })
+			expect(upstream.options?.initialRuntimeServers).toBeUndefined()
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
+			admitOptionalGateway(gatewayServer)
 			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
 			expect(upstream.options?.serverPriority?.("docs")).toBe(0)
-			expect(registrations).toHaveLength(1)
-			expect(registrations[0]?.name).toBe("kimchi-mcp-gateway")
-			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
+			expect(registrations).toEqual([])
+		})
+
+		it("ignores stale availability callbacks after a session replacement", async () => {
+			gatewayState.server = gatewayServer
+			const harness = createExtensionApi()
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+			upstream.api?.registerTool(tool("mcp", "MCP"))
+			const staleObserver = upstream.options?.createOptionalRuntimeObserver?.()
+
+			await restart(harness)
+			staleObserver?.({ [gatewayServer.name]: gatewayServer.entry })
+			expect(lookupMcpCall(harness.api, "mcp", {})).toEqual({ kind: "not_mcp" })
+			expect(upstream.options?.serverPriority?.(gatewayServer.name)).toBe(0)
+
+			admitOptionalGateway(gatewayServer)
+			upstream.api?.registerTool(tool("mcp", "MCP"))
+			lookupMcpCall(harness.api, "mcp", {})
+			expect(upstream.options?.serverPriority?.(gatewayServer.name)).toBe(1)
+			expect(lastLookupCatalog().config.mcpServers[gatewayServer.name]).toMatchObject({
+				url: gatewayServer.entry.url,
+			})
+		})
+
+		it("does not re-enable a deliberately removed proxy after gateway recovery", async () => {
+			gatewayState.server = gatewayServer
+			const harness = createExtensionApi()
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+			admitOptionalGateway(gatewayServer)
+			upstream.api?.registerTool(tool("mcp", "MCP"))
+			expect(harness.getActiveToolNames()).toContain("mcp")
+
+			upstream.api?.setActiveTools(harness.api.getActiveTools().filter((name) => name !== "mcp"))
+			const updateAvailability = upstream.options?.createOptionalRuntimeObserver?.()
+			updateAvailability?.({})
+			expect(harness.getActiveToolNames()).not.toContain("mcp")
+
+			updateAvailability?.({ [gatewayServer.name]: gatewayServer.entry })
+			upstream.api?.registerTool(tool("mcp", "Updated MCP description"))
+			expect(harness.getActiveToolNames()).not.toContain("mcp")
+
+			upstream.api?.setActiveTools([...harness.getActiveToolNames(), "mcp"])
+			expect(harness.getActiveToolNames()).toContain("mcp")
 		})
 
 		it("recomputes gateway server priority on later session starts", async () => {
@@ -560,7 +630,7 @@ describe("upstream MCP adapter facade", () => {
 			expect(registrations).toEqual([])
 		})
 
-		it("keeps the proxy tool reachable when the gateway is the only configured server", async () => {
+		it("restores the proxy when the gateway becomes available after an initially empty startup", async () => {
 			configState.config = { mcpServers: {} }
 			configState.configPath = "/tmp/mcp.json"
 			gatewayState.server = gatewayServer
@@ -570,15 +640,14 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(registrations).toHaveLength(1)
-			// The gateway registers after adapter install; the policy must count it,
-			// or an otherwise-empty config drops the proxy tool and strands the
-			// gateway's tools (regression: https://github.com/getkimchi/kimchi/pull/1436).
+			expect(harness.api.getActiveTools()).not.toContain("mcp")
+			admitOptionalGateway(gatewayServer)
 			upstream.api?.registerTool(tool("mcp", "MCP"))
-			expect(harness.getRegisteredTools().map(({ name }) => name)).toEqual(["mcp"])
+			expect(harness.api.getActiveTools()).toContain("mcp")
+			expect(registrations).toEqual([])
 		})
 
-		it("registers the gateway in untrusted projects as a user-level server", async () => {
+		it("keeps the gateway optional in untrusted projects as a user-level server", async () => {
 			projectTrust.trusted = false
 			gatewayState.server = gatewayServer
 			const harness = createExtensionApi()
@@ -588,12 +657,14 @@ describe("upstream MCP adapter facade", () => {
 			await start(harness)
 
 			// Untrusted projects load user config programmatically (pre-existing
-			// behavior); the gateway still registers through the runtime API.
+			// behavior); optional discovery still admits only usable tools.
 			expect(upstream.options).toMatchObject({ config: { mcpServers: {} }, defaultProtocolVersion: "auto" })
 			expect(upstream.options?.externalCatalogs).toHaveLength(1)
+			expect(upstream.options?.optionalRuntimeServers).toEqual({ [gatewayServer.name]: gatewayServer.entry })
+			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
+			admitOptionalGateway(gatewayServer)
 			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
-			expect(registrations).toHaveLength(1)
-			expect(registrations[0]?.definition).toEqual(gatewayServer.entry)
+			expect(registrations).toEqual([])
 		})
 
 		it("skips runtime registration when a caller server holds the gateway name", async () => {
@@ -1104,7 +1175,7 @@ describe("upstream MCP adapter facade", () => {
 			}
 		}
 
-		it("registers a lookup with the effective config including the Studio gateway", async () => {
+		it("adds the Studio gateway to lookup config only after admission", async () => {
 			const docs = { command: "docs" }
 			const gateway = {
 				name: "kimchi-mcp-gateway",
@@ -1127,6 +1198,8 @@ describe("upstream MCP adapter facade", () => {
 
 			upstream.api?.registerTool(tool("docs_get_issue", "MCP: get_issue"))
 			expect(lookupMcpCall(harness.api, "docs_get_issue", {})).toEqual({ kind: "metadata", op: "status" })
+			admitOptionalGateway(gateway)
+			lookupMcpCall(harness.api, "mcp", {})
 			const catalog = lastLookupCatalog()
 			expect(catalog.config).toEqual({ mcpServers: { docs, [gateway.name]: gateway.entry } })
 			expect([...catalog.registeredToolNames].sort()).toEqual(["docs_get_issue", "mcp"])
@@ -1553,7 +1626,7 @@ describe("upstream MCP adapter facade", () => {
 				expect(failClosedReasons()[0]).toContain("unreadable config")
 			})
 
-			it("keeps the Studio gateway in a refreshed config", async () => {
+			it("restores an admitted Studio gateway after a config refresh", async () => {
 				const gateway = {
 					name: "kimchi-mcp-gateway",
 					entry: { url: "https://api.cast.ai/mcp", lifecycle: "keep-alive" as const },
@@ -1570,6 +1643,7 @@ describe("upstream MCP adapter facade", () => {
 
 				configState.config = { mcpServers: { docs, jira } }
 				await restart(harness)
+				admitOptionalGateway(gateway)
 				lookupMcpCall(harness.api, "mcp", {})
 
 				expect(lastLookupCatalog().config).toEqual({ mcpServers: { docs, jira, [gateway.name]: gateway.entry } })
@@ -1598,7 +1672,7 @@ describe("upstream MCP adapter facade", () => {
 				expect(lastLookupCatalog().config.mcpServers).toEqual({ docs, [gateway.name]: own })
 			})
 
-			it("keeps the lazy gateway entry in a refreshed config", async () => {
+			it("keeps an admitted lazy gateway entry in a refreshed config", async () => {
 				const gateway = {
 					name: "kimchi-mcp-gateway",
 					entry: { url: "https://api.cast.ai/mcp", lifecycle: "keep-alive" as const },
@@ -1613,6 +1687,10 @@ describe("upstream MCP adapter facade", () => {
 				upstream.api?.registerTool(tool("mcp", "MCP"))
 
 				await restart(harness)
+				admitOptionalGateway({
+					name: gateway.name,
+					entry: { ...gateway.entry, lifecycle: undefined, directTools: false },
+				})
 				lookupMcpCall(harness.api, "mcp", {})
 
 				const refreshed = lastLookupCatalog().config.mcpServers[gateway.name]
@@ -2007,7 +2085,7 @@ describe("upstream MCP adapter facade", () => {
 		expect(description).toContain("`/mcp` lists the user's organization connectors and provides authentication")
 	})
 
-	it("keeps connector guidance stable across proxy registration and session changes", async () => {
+	it("keeps gateway guidance absent while dormant and stable after admission", async () => {
 		configState.config = { mcpServers: { docs: { url: "https://example.test/mcp" } } }
 		gatewayState.server = { name: "kimchi-mcp-gateway", entry: { url: "https://api.cast.ai/mcp" } }
 		const harness = createExtensionApi()
@@ -2015,12 +2093,17 @@ describe("upstream MCP adapter facade", () => {
 		mcpAdapterExtension(harness.api)
 		await start(harness)
 		upstream.api?.registerTool(tool("mcp", "MCP"))
+		expect(harness.getRegisteredTool("mcp").description).not.toContain("organization connectors")
+		admitOptionalGateway(gatewayState.server)
+		upstream.api?.registerTool(tool("mcp", "MCP"))
 		const registered = harness.getRegisteredTool("mcp").description
+		expect(registered).toContain("organization connectors")
 
 		upstream.api?.registerTool(tool("mcp", "MCP"))
 		expect(harness.getRegisteredTool("mcp").description).toBe(registered)
 		configState.config = { mcpServers: {} }
 		await restart(harness)
+		admitOptionalGateway(gatewayState.server)
 		upstream.api?.registerTool(tool("mcp", "MCP"))
 		const refreshed = harness.getRegisteredTool("mcp").description
 		expect(refreshed).toContain("organization connectors")

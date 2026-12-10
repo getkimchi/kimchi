@@ -204,3 +204,24 @@ test("deselecting a direct MCP tool removes it from subsequent model requests", 
 		},
 	)
 })
+
+test("shows a useful tool count and connected state for a proxy-only server", async ({ terminal }) => {
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-panel-connected-direct-count",
+			mcp: { lifecycle: "eager", directTools: false },
+			responses: [modelReply("The eager MCP fixture is ready.")],
+		},
+		async (fixture, trace) => {
+			await sessionTurn(terminal, "Check the eager MCP fixture", "The eager MCP fixture is ready.")
+			await fixture.mcp.waitForEvent("tools_listed")
+
+			terminal.write("/mcp")
+			await waitForText(terminal, "/mcp")
+			terminal.submit("")
+			await waitForText(terminal, "6 tools  connected", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("connected server and available-tool count are visible without a zero-direct counter")
+		},
+	)
+})

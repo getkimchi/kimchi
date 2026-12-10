@@ -37,13 +37,25 @@ A connection contributes:
 
 The registry lists connections even when the caller has not authorized them. Runtime availability is narrower: the gateway only routes to OAuth connections the caller has connected. A tool-list response can come from the organization's stored list, so it must not be used as proof of authentication.
 
+## Runtime availability and retry
+
+A listed connector is configuration and identity, not proof that the gateway can currently expose a tool. Only the authenticated live runtime tool list decides availability; registry entries, OAuth status and old disk metadata do not admit tools.
+
+The injected gateway is an optional runtime candidate. Startup discovery publishes it to the live server and tool state only when the list contains at least one publishable tool. A successful empty list, missing authorization, aggregation error or timeout leaves it dormant without a failed server row or startup warning. Other configured MCP servers and explicitly configured gateways retain their normal discovery behavior and diagnostics.
+
+- `/mcp status` and the `/mcp` panel keep the organization section and connector sign-in actions visible while dormant. **No organization connector tools available** is neutral availability text, not an outage.
+- With no local MCP servers, the same provider-backed panel remains available rather than opening server-setup presets.
+- Run `/mcp reconnect kimchi-mcp-gateway`, or press **Ctrl+R** on a connector row in the terminal panel, to retry live discovery. Expanding a connector only loads its metadata and does not retry the runtime.
+- A successful sign-in or disconnect refreshes the same session. Confirmed-empty results remove stale routes and metadata; a disconnect also drops the previous runtime catalog if the follow-up list fails.
+- A completed OAuth grant remains successful even when runtime discovery has not recovered. Use the retry action later, or contact an organization admin when organization-managed discovery continues to fail.
+
 ## OAuth flow
 
 1. The harness reads the caller's current `callerState`. If it is already `CONNECTED`, the harness refuses to start: polling cannot tell a new sign-in from the existing one, so the user disconnects first. Otherwise it posts the connection's OAuth app id and `{webAppUrl}/oauth/callback` to `login:start`.
 2. The response contains `authorizeUri` and a short-lived single-use `state`. The service owns PKCE and binds the state to org, app and user.
 3. The harness opens `authorizeUri` in the browser. After consent, the provider redirects to the console callback.
 4. The console callback posts the provider's `code` and the returned `state` to `login:complete`.
-5. The harness polls the OAuth app with the original credential until `callerState` becomes `CONNECTED`, then refreshes the existing gateway catalog through the adapter's supported discovery path. Only a completed sign-in sets `CONNECTED`; `ERROR` and `DISCONNECTED` come from earlier token refreshes and a failed sign-in leaves the state unchanged, so neither ends the wait. The wait lasts 10 minutes, the backend's default login-state lifetime. A timeout or cancellation leaves the connector disconnected and does not alter the catalog.
+5. The harness polls the OAuth app with the original credential until `callerState` becomes `CONNECTED`, then refreshes the optional gateway candidate through the adapter's supported admission path. Only a completed sign-in sets `CONNECTED`; `ERROR` and `DISCONNECTED` come from earlier token refreshes and a failed sign-in leaves the state unchanged, so neither ends the wait. The wait lasts 10 minutes, the backend's default login-state lifetime. A timeout or cancellation leaves the connector disconnected and does not alter the catalog.
 
 Disconnecting removes the caller's token from local storage only. It does not revoke the grant at the provider.
 
@@ -54,4 +66,4 @@ Disconnecting removes the caller's token from local storage only. It does not re
 - Tool names, argument schemas, direct-tool configuration, read-only classification, permissions and project trust keep their existing semantics.
 - The adapter gains a generic external-catalog/panel provider. Kimchi-specific API paths, auth policy, and response mapping stay in the harness.
 - `/mcp`, headless `mcp status`, and ACP consume the same connector model. Search may prefer the gateway as a server, but never renames tools or bypasses permissions.
-- The gateway is always registered when a credential exists. Hiding its `/resources` toggle does not change authorization or tool-policy enforcement.
+- The injected gateway is a runtime candidate only after credentials resolve. It becomes a live runtime server after a valid list yields usable tools; dormant candidates keep connector management available without exposing phantom tools. Hiding its `/resources` toggle does not change authorization or tool-policy enforcement.

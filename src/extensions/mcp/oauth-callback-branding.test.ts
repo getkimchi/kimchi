@@ -188,6 +188,23 @@ describe("MCP OAuth callback branding", () => {
 		expect(component.render()).toEqual(["Kimchi found setup; return to Kimchi"])
 	})
 
+	it("drops routine MCP lifecycle notices without hiding other notifications", () => {
+		const notify = vi.fn()
+		const branded = createBrandedMcpContext(createContext({ ui: { notify } }))
+
+		branded.ui.notify("MCP: direct tools refreshed (+4, ~0, -0)", "info")
+		branded.ui.notify("MCP: 2 servers connected (12 tools)", "info")
+		branded.ui.notify("MCP: 1/2 servers connected (12 tools)", "info")
+		branded.ui.notify("MCP: All 3 server(s) are disabled", "info")
+		branded.ui.notify("MCP: Failed to connect to Linear: unavailable", "error")
+
+		expect(notify).toHaveBeenCalledTimes(4)
+		expect(notify).toHaveBeenNthCalledWith(1, "MCP: 2 servers connected (12 tools)", "info")
+		expect(notify).toHaveBeenNthCalledWith(2, "MCP: 1/2 servers connected (12 tools)", "info")
+		expect(notify).toHaveBeenNthCalledWith(3, "MCP: All 3 server(s) are disabled", "info")
+		expect(notify).toHaveBeenNthCalledWith(4, "MCP: Failed to connect to Linear: unavailable", "error")
+	})
+
 	it("decorates an adapter response after it has sent its HTTP headers", async () => {
 		installMcpOAuthCallbackBranding()
 		const server = createServer((_request, response) => {

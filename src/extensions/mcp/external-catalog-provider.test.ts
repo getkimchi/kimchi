@@ -69,6 +69,7 @@ describe("gateway external catalog provider", () => {
 		}))
 		mocks.loadConnectors.mockResolvedValue({ connectors: [connector()] })
 		mocks.loadTools.mockResolvedValue({ tools: [{ name: "list_events" }] })
+		mocks.refreshCatalog.mockReset().mockResolvedValue(undefined)
 	})
 
 	it("shares one in-flight registry load and briefly caches the snapshot", async () => {
@@ -161,18 +162,121 @@ describe("gateway external catalog provider", () => {
 		expect(mocks.refreshCatalog).not.toHaveBeenCalled()
 	})
 
-	it("disconnects the caller token and refreshes the runtime catalog", async () => {
+	it("disconnects the caller token and invalidates the runtime catalog on refresh failure", async () => {
 		mocks.disconnectOAuth.mockResolvedValue(undefined)
+		mocks.refreshCatalog.mockRejectedValueOnce(new Error("aggregation failed"))
 		const api = createExtensionApi().api
 		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
 
-		await provider.disconnect?.("conn-1")
+		const result = await provider.disconnect?.("conn-1")
 
 		expect(mocks.disconnectOAuth).toHaveBeenCalledWith(
 			expect.objectContaining({ organizationId: "org-test" }),
 			"app-1",
 			{},
 		)
-		expect(mocks.refreshCatalog).toHaveBeenCalledWith({ pi: api, serverName: "gateway" })
+		expect(mocks.refreshCatalog).toHaveBeenCalledWith({ pi: api, serverName: "gateway", invalidateOnError: true })
+		expect(result?.ok).toBe(true)
+		expect(result?.notice).toContain("Tools may be stale: gateway: aggregation failed")
+	})
+
+	it.each([
+		"authenticate",
+		"disconnect",
+	] as const)("keeps %s successful when its follow-up refresh is cancelled", async (action) => {
+		const controller = new AbortController()
+		mocks.runOAuth.mockResolvedValue({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		mocks.disconnectOAuth.mockResolvedValue(undefined)
+		mocks.refreshCatalog.mockRejectedValueOnce(new Error("aggregation failed")).mockImplementationOnce(async () => {
+			controller.abort(new Error("Panel closed"))
+			controller.signal.throwIfAborted()
+		})
+		const provider = createGatewayExternalCatalogProvider({
+			pi: createExtensionApi().api,
+			serverNames: () => ["gateway-a", "gateway-b", "gateway-c"],
+		})
+		await provider.load()
+
+		await expect(provider[action]?.("conn-1", { signal: controller.signal })).resolves.toEqual({
+			ok: true,
+			notice: "Tools may be stale: gateway-a: aggregation failed; gateway tool refresh was cancelled.",
+		})
+		expect(mocks.refreshCatalog.mock.calls.map(([options]) => options.serverName)).toEqual(["gateway-a", "gateway-b"])
+		expect(mocks.loadConnectors).toHaveBeenCalledOnce()
+		await provider.load()
+		expect(mocks.loadConnectors).toHaveBeenCalledTimes(2)
+	})
+
+	it("keeps metadata-only expansion separate from an explicit runtime retry", async () => {
+		const api = createExtensionApi().api
+		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
+		await provider.refresh?.("conn-1")
+		await provider.refresh?.("conn-1", { intent: "metadata" })
+		expect(mocks.refreshCatalog).not.toHaveBeenCalled()
+
+		mocks.refreshCatalog.mockRejectedValueOnce(new Error("aggregation failed"))
+		await expect(provider.refresh?.("conn-1", { intent: "runtime-retry" })).rejects.toThrow(
+			"aggregation failed Retry later or contact your organization admin if the problem continues.",
+		)
+		expect(mocks.refreshCatalog).toHaveBeenCalledOnce()
+	})
+
+	it.each(["metadata", "runtime-retry"] as const)("refreshes each gateway once for entryless %s", async (intent) => {
+		const provider = createGatewayExternalCatalogProvider({
+			pi: createExtensionApi().api,
+			serverNames: () => ["gateway-a", "gateway-b"],
+		})
+
+		await expect(provider.refresh?.(undefined, { intent })).resolves.toMatchObject([{ id: "conn-1" }])
+		expect(mocks.refreshCatalog.mock.calls.map(([options]) => options.serverName)).toEqual(["gateway-a", "gateway-b"])
+	})
+
+	it.each(["before", "during"] as const)("stops gateway refresh when cancelled %s the first listing", async (when) => {
+		const controller = new AbortController()
+		const reason = new Error("retry cancelled")
+		const provider = createGatewayExternalCatalogProvider({
+			pi: createExtensionApi().api,
+			serverNames: () => ["gateway-a", "gateway-b"],
+		})
+		if (when === "before") controller.abort(reason)
+		else mocks.refreshCatalog.mockImplementationOnce(async () => controller.abort(reason))
+
+		await expect(provider.refresh?.(undefined, { intent: "runtime-retry", signal: controller.signal })).rejects.toBe(
+			reason,
+		)
+		expect(mocks.refreshCatalog).toHaveBeenCalledTimes(when === "before" ? 0 : 1)
+		expect(mocks.loadConnectors).not.toHaveBeenCalled()
+	})
+
+	it("attempts every provider gateway after disconnect and aggregates failures", async () => {
+		const api = createExtensionApi().api
+		mocks.refreshCatalog.mockImplementation(({ serverName }: { serverName: string }) => {
+			throw new Error(`failure-${serverName}`)
+		})
+		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway-a", "gateway-b"] })
+
+		const result = await provider.disconnect?.("conn-1")
+
+		expect(mocks.refreshCatalog).toHaveBeenCalledTimes(2)
+		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(1, {
+			pi: api,
+			serverName: "gateway-a",
+			invalidateOnError: true,
+		})
+		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(2, {
+			pi: api,
+			serverName: "gateway-b",
+			invalidateOnError: true,
+		})
+		expect(result?.notice).toContain("gateway-a: failure-gateway-a")
+		expect(result?.notice).toContain("gateway-b: failure-gateway-b")
+	})
+
+	it("reports neutral availability only while the runtime has no usable connectors", () => {
+		let available = false
+		const provider = createGatewayExternalCatalogProvider({ hasAvailableTools: () => available })
+		expect(provider.emptyMessage?.()).toBe("No organization connector tools available")
+		available = true
+		expect(provider.emptyMessage?.()).toBeUndefined()
 	})
 })

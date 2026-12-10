@@ -5,6 +5,7 @@ import {
 	CONNECTIONS,
 	createGatewayApiHandler,
 	gatewayApiHandler,
+	LEXICAL_SEARCH_GATEWAY_TOOLS,
 	seedBrowserRecorder,
 	seedConfiguredGateway,
 	seedGatewayOAuth,
@@ -51,6 +52,56 @@ test("lists gateway connectors with auth state and expands their tools", async (
 			terminal.submit("")
 			await waitForText(terminal, "list_events", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, "create_event", { timeoutMs: STREAM_TIMEOUT_MS })
+		},
+	)
+})
+
+test("ranks strong original-name hits ahead of a graph description match", async ({ terminal }) => {
+	const longSearch = searchMcpTools("calendar events schedule meetings")
+	const shortSearch = searchMcpTools("calendar events")
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-gateway-lexical-ranking",
+			responses: [
+				longSearch.response,
+				modelReply("Calendar list ranked first for the long query."),
+				shortSearch.response,
+				modelReply("The short-query control kept its ranking."),
+			],
+			account: { organizationId: "org-test" },
+			httpHandler: createGatewayApiHandler({ gatewayTools: LEXICAL_SEARCH_GATEWAY_TOOLS }),
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
+				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
+			},
+		},
+		async (fixture) => {
+			terminal.submit("Search for calendar scheduling tools")
+			await waitForText(terminal, "Calendar list ranked first for the long query.", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			const longResult = toolResultText(fixture.fake.requests, longSearch)
+			const longIndices = ["Google_Calendar_list_events", "Google_Calendar_search_events", "getGraphContext"].map(
+				(name) => longResult.indexOf(name),
+			)
+			expect(longIndices.every((index) => index >= 0)).toBe(true)
+			expect(longIndices).toEqual([...longIndices].sort((a, b) => a - b))
+			expect(longResult).not.toMatch(/Google_Calendar_(create|update|respond_to|delete)_event/)
+
+			terminal.submit("Run the shorter calendar search control")
+			await waitForText(terminal, "The short-query control kept its ranking.", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			const shortResult = toolResultText(fixture.fake.requests, shortSearch)
+			const shortIndices = [
+				"Google_Calendar_list_events",
+				"Google_Calendar_search_events",
+				"Google_Calendar_create_event",
+			].map((name) => shortResult.indexOf(name))
+			expect(shortIndices.every((index) => index >= 0)).toBe(true)
+			expect(shortIndices).toEqual([...shortIndices].sort((a, b) => a - b))
 		},
 	)
 })
@@ -198,6 +249,103 @@ test("refuses redundant sign-in with a usable disconnect action for a long conne
 			terminal.keyPress("a", { ctrl: true })
 			await waitForText(terminal, "Disconnect: ctrl+d", { timeoutMs: STREAM_TIMEOUT_MS })
 			await expect(waitForText(terminal, "Customer Production Issue Tracker")).resolves.toBeUndefined()
+		},
+	)
+})
+
+test("keeps an empty gateway quiet and recovers tools after connector sign-in", async ({ terminal }) => {
+	const call = gatewayMcpCall("gateway_echo", { message: "after-signin" }, { serverName: "kimchi-mcp-gateway" })
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-gateway-dormant-signin-recovery",
+			responses: [call.response, modelReply("Recovered connector tool completed.")],
+			account: { organizationId: "org-test" },
+			httpHandler: createGatewayApiHandler({ connections: CONNECTIONS.slice(1, 2), gatewayStartEmpty: true }),
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
+				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
+				const browser = seedBrowserRecorder(homeDir)
+				return { env: { BROWSER: browser.scriptPath } }
+			},
+		},
+		async (fixture) => {
+			terminal.write("/mcp")
+			await waitForText(terminal, "/mcp")
+			terminal.submit("")
+			await waitForText(terminal, "No organization connector tools available", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "Issue Tracker", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.write("issue")
+			await waitForText(terminal, "Issue Tracker", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit("")
+			await waitForText(terminal, "OAuth finished for Issue Tracker", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.keyPress("s", { ctrl: true })
+			await new Promise((resolve) => setTimeout(resolve, 250))
+
+			terminal.submit("Use the connector tool that just recovered")
+			await waitForText(terminal, "Recovered connector tool completed.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(toolResultText(fixture.fake.requests, call)).toContain("gateway echo")
+			const text = terminal
+				.getBuffer()
+				.map((row) => row.join(""))
+				.join("\n")
+			expect(text).not.toContain("Failed to connect to kimchi-mcp-gateway")
+		},
+	)
+})
+
+test("retries failed org-managed discovery without an anonymous probe or a failed startup row", async ({
+	terminal,
+}) => {
+	const call = gatewayMcpCall("gateway_echo", { message: "after-retry" }, { serverName: "kimchi-mcp-gateway" })
+	const requests: Array<{ method: string; authenticated: boolean }> = []
+	let recoverGateway = false
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-gateway-dormant-explicit-retry",
+			responses: [call.response, modelReply("Retried connector tool completed.")],
+			account: { organizationId: "org-test" },
+			httpHandler: createGatewayApiHandler({
+				connections: [{ ...CONNECTIONS[0], auth: { basic: { username: "org", password: "fixture" } } }],
+				gatewayInitializeError: () =>
+					recoverGateway ? undefined : "capability aggregation failed: no backends returned capabilities",
+				requireGatewayAuthorization: true,
+				onGatewayRequest: (request) => requests.push(request),
+			}),
+			builtinGateway: true,
+			seedHome: (homeDir, _workDir, fakeBaseUrl) => {
+				seedGatewayOAuth(homeDir)
+				seedSelfHostedGateway(homeDir, fakeBaseUrl)
+			},
+		},
+		async (fixture) => {
+			terminal.write("/mcp")
+			await waitForText(terminal, "/mcp")
+			terminal.submit("")
+			await waitForText(terminal, "No organization connector tools available", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "Calendar", { timeoutMs: STREAM_TIMEOUT_MS })
+			let text = terminal
+				.getBuffer()
+				.map((row) => row.join(""))
+				.join("\n")
+			expect(text).not.toMatch(/kimchi-mcp-gateway.*failed|failed.*kimchi-mcp-gateway/)
+			recoverGateway = true
+			terminal.keyPress("r", { ctrl: true })
+			await waitForText(terminal, "Calendar refreshed.", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.keyPress("s", { ctrl: true })
+			await new Promise((resolve) => setTimeout(resolve, 250))
+			terminal.submit("Use the connector tool after the explicit reconnect")
+			await waitForText(terminal, "Retried connector tool completed.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(toolResultText(fixture.fake.requests, call)).toContain("gateway echo")
+			expect(requests.length).toBeGreaterThan(0)
+			expect(requests.every((request) => request.authenticated)).toBe(true)
+			text = terminal
+				.getBuffer()
+				.map((row) => row.join(""))
+				.join("\n")
+			expect(text).not.toContain("Failed to connect to kimchi-mcp-gateway")
 		},
 	)
 })
