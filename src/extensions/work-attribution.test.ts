@@ -38,7 +38,6 @@ import { testTheme } from "./__mocks__/theme.js"
 import { createWorkScopeSnapshot } from "./__mocks__/work-scope.js"
 import { savedWorkSummary } from "./__mocks__/work-summary.js"
 import requestTimingExtension from "./request-timing.js"
-import { copySessionFileAndAddHandoffNote, removeTempDir } from "./teleport/provisioning/handoff-note.js"
 import * as billingSource from "./work-attribution/billing-source.js"
 import { createWorkCommitTrackingOperations } from "./work-attribution/commits.js"
 import * as continuation from "./work-attribution/continuation.js"
@@ -1408,37 +1407,46 @@ describe("local work attribution", () => {
 		const source = join(dir, "local-session.jsonl")
 		const text = `${[local.getHeader(), ...local.getEntries()].map((entry) => JSON.stringify(entry)).join("\n")}\n`
 		writeFileSync(source, text)
-		const copy = copySessionFileAndAddHandoffNote(source, "[Teleport] Moved to a fresh sandbox.")
-		if (!copy) throw new Error("Expected annotated session copy")
-		try {
-			const sessionManager = SessionManager.open(copy)
-			const ctx = { ...createContext({ cwd: join(dir, "sandbox") }), sessionManager }
-			const api = createExtensionApi()
-			api.appendEntry.mockImplementation((type, data) => sessionManager.appendCustomEntry(type, data))
-			createWorkAttributionExtension()(api.api)
-			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "resume" }, ctx)
-			expect(getWorkId(ctx)).toBe(original)
-			expect(scope.readWorkScope(original)).toBeUndefined()
-			await api.getHandler<InputEvent>("input")(
-				{ type: "input", source: "interactive", text: "Continue implementing the change" },
-				ctx,
-			)
-			const current = recordProviderRequest(ctx, ctx.model)
-			const request = records().find((row) => row.type === "request" && row.requestId === current.requestId)
-			// Conversation transfer does not carry the original scope or request ledger.
-			if (explicit) {
-				expect(current.workId).toBe(original)
-				expect(request.scope).toBeNull()
-			} else {
-				expect(current.workId).not.toBe(original)
-				expect(request.scope).toEqual(captured.scope)
-			}
-			expect(records().some((row) => row.type === "request" && row.requestId === oldRequest)).toBe(false)
-			expect(readFileSync(source, "utf8")).toBe(text)
-			await api.getHandler<SessionShutdownEvent>("session_shutdown")({ type: "session_shutdown", reason: "quit" }, ctx)
-		} finally {
-			removeTempDir(dirname(copy))
+		// A moved conversation is a copy of the session file with one extra user note.
+		const note = {
+			type: "message",
+			id: randomUUID(),
+			parentId: local.getEntries().at(-1)?.id ?? null,
+			timestamp: new Date(2).toISOString(),
+			message: {
+				role: "user",
+				content: [{ type: "text", text: "[Teleport] Moved to a fresh sandbox." }],
+				timestamp: 2,
+			},
 		}
+		const copy = join(dir, "copy", "local-session.jsonl")
+		mkdirSync(dirname(copy), { recursive: true })
+		writeFileSync(copy, `${text}${JSON.stringify(note)}\n`)
+		const sessionManager = SessionManager.open(copy)
+		const ctx = { ...createContext({ cwd: join(dir, "sandbox") }), sessionManager }
+		const api = createExtensionApi()
+		api.appendEntry.mockImplementation((type, data) => sessionManager.appendCustomEntry(type, data))
+		createWorkAttributionExtension()(api.api)
+		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "resume" }, ctx)
+		expect(getWorkId(ctx)).toBe(original)
+		expect(scope.readWorkScope(original)).toBeUndefined()
+		await api.getHandler<InputEvent>("input")(
+			{ type: "input", source: "interactive", text: "Continue implementing the change" },
+			ctx,
+		)
+		const current = recordProviderRequest(ctx, ctx.model)
+		const request = records().find((row) => row.type === "request" && row.requestId === current.requestId)
+		// Conversation transfer does not carry the original scope or request ledger.
+		if (explicit) {
+			expect(current.workId).toBe(original)
+			expect(request.scope).toBeNull()
+		} else {
+			expect(current.workId).not.toBe(original)
+			expect(request.scope).toEqual(captured.scope)
+		}
+		expect(records().some((row) => row.type === "request" && row.requestId === oldRequest)).toBe(false)
+		expect(readFileSync(source, "utf8")).toBe(text)
+		await api.getHandler<SessionShutdownEvent>("session_shutdown")({ type: "session_shutdown", reason: "quit" }, ctx)
 	})
 
 	it("ignores malformed copied work metadata and lets the session's ledger win", async () => {

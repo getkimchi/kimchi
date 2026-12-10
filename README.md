@@ -521,7 +521,7 @@ src/
   modes/
     interactive/        -- TUI harness
     acp/                -- JSON-RPC over stdio (IDE integration)
-    teleport/           -- Remote session multiplexing
+    teleport/           -- /terminal, /sync and /ssh-config for remote workspaces
   agent-discovery/      -- Detection & migration of other coding agents
   config/               -- Config loading & merging
   auth/                 -- API key management

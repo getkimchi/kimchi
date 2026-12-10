@@ -1,10 +1,9 @@
 // Fake control plane and workspace worker for the /remote-workspace e2e tests.
 // One HTTP server serves both: workspace uris point back at it under /w/<id>,
-// so the worker client and the readiness probe reach the same process.
+// so the readiness probe reaches the same process.
 
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { WebSocketServer } from "ws"
 
 export interface FakeWorkspace {
 	id: string
@@ -13,21 +12,12 @@ export interface FakeWorkspace {
 	createTime?: string
 }
 
-export interface FakeSession {
-	name: string
-	alive: boolean
-	clientConnected: boolean
-	lastActivityAt?: string
-}
-
 export interface FakeRemoteWorkspaceOptions {
 	/** Default "org-fake". */
 	organizationId?: string
 	/** Default "user-fake". */
 	userId?: string
 	workspaces?: FakeWorkspace[]
-	/** By workspace id. */
-	sessions?: Record<string, FakeSession[]>
 	/** The org's workspace templates, served as one page. */
 	templates?: FakeTemplate[]
 	/** The first PUT that would create a workspace answers this instead. */
@@ -83,7 +73,6 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const organizationId = options.organizationId ?? "org-fake"
 	const userId = options.userId ?? "user-fake"
 	const workspaces = (options.workspaces ?? []).map((w) => ({ ...w }))
-	const sessions = options.sessions ?? {}
 	const templates = options.templates ?? []
 	let createFailure = options.createFailure
 	const oauthApps = (options.oauthApps ?? []).map((a) => ({
@@ -211,39 +200,8 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			if (worker && find(worker[1])) {
 				const route = worker[2]
 				if (method === "GET" && route === "/api/startupcompletedz") return reply(200, {})
-				if (method === "GET" && route === "/api/session") {
-					const map = Object.fromEntries(
-						(sessions[worker[1] as string] ?? []).map((s) => [
-							s.name,
-							{
-								alive: s.alive,
-								clientConnected: s.clientConnected,
-								lastActivityAt: s.lastActivityAt ?? "2026-12-01T00:00:00Z",
-								agentMode: "PTY",
-								agentRunning: false,
-								connectedThroughBridge: false,
-							},
-						]),
-					)
-					return reply(200, map)
-				}
 			}
 			reply(404, { message: `unexpected route ${method} ${path}` })
-		})
-	})
-
-	// The PTY of a session: it prints one greeting line, so attach tests see a remote screen.
-	const sockets = new WebSocketServer({ noServer: true })
-	const ptyPath = /^\/w\/([^/]+)\/session\/([^/]+)\/connect$/
-	server.on("upgrade", (req, socket, head) => {
-		const match = ptyPath.exec(new URL(req.url ?? "/", "http://127.0.0.1").pathname)
-		if (!match || !workspaces.some((w) => w.id === match[1])) {
-			socket.destroy()
-			return
-		}
-		const sessionName = decodeURIComponent(match[2] as string)
-		sockets.handleUpgrade(req, socket, head, (ws) => {
-			ws.send(`fake remote shell for ${sessionName}\r\n$ `)
 		})
 	})
 
@@ -258,8 +216,6 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 		calls,
 		close: () =>
 			new Promise<void>((resolve, reject) => {
-				for (const client of sockets.clients) client.terminate()
-				sockets.close()
 				server.closeAllConnections()
 				server.close((err) => (err ? reject(err) : resolve()))
 			}),
