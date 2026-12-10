@@ -27,6 +27,29 @@ export interface FakeRemoteWorkspaceOptions {
 	workspaces?: FakeWorkspace[]
 	/** By workspace id. */
 	sessions?: Record<string, FakeSession[]>
+	/** The org's workspace templates, served as one page. */
+	templates?: FakeTemplate[]
+	/** The first PUT that would create a workspace answers this instead. */
+	createFailure?: { status: number; body: unknown }
+	/** The org's OAuth apps, as the oauth-apps API returns them. */
+	oauthApps?: FakeOAuthApp[]
+}
+
+export interface FakeOAuthApp {
+	id: string
+	name: string
+	hostPatterns: string[]
+	/** Default CONNECTION_STATE_UNSPECIFIED. */
+	callerState?: string
+	/** Set for MCP-only (DCR) apps. */
+	discovery?: unknown
+}
+
+export interface FakeTemplate {
+	id: string
+	name: string
+	description: string
+	spec?: { resources?: { cpu?: string; memory?: string; pvcSize?: string } }
 }
 
 export interface FakeRemoteWorkspace {
@@ -44,6 +67,14 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const userId = options.userId ?? "user-fake"
 	const workspaces = (options.workspaces ?? []).map((w) => ({ ...w }))
 	const sessions = options.sessions ?? {}
+	const templates = options.templates ?? []
+	let createFailure = options.createFailure
+	const oauthApps = (options.oauthApps ?? []).map((a) => ({
+		...a,
+		callerState: a.callerState ?? "CONNECTION_STATE_UNSPECIFIED",
+	}))
+	// GETs of an app since its last login:start; the second one reports the sign-in as done.
+	const pollsSinceStart = new Map<string, number>()
 	const calls: FakeRemoteWorkspace["calls"] = []
 	let baseUrl = ""
 
@@ -58,6 +89,8 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const orgPath = `${API}/organizations/${organizationId}`
 	const workspacePath = new RegExp(`^${orgPath}/workspaces/([^/:]+)$`)
 	const resumePath = new RegExp(`^${orgPath}/workspaces/([^/:]+):resume$`)
+	const oauthAppPath = new RegExp(`^${orgPath}/oauth-apps/([^/:]+)$`)
+	const loginStartPath = new RegExp(`^${orgPath}/oauth-apps/([^/:]+)/login:start$`)
 	const workerPath = /^\/w\/([^/]+)(\/.*)$/
 
 	const server = createServer((req, res) => {
@@ -96,6 +129,33 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			if (method === "GET" && path === `${orgPath}/quotas:usage`) {
 				return reply(200, {})
 			}
+			if (method === "GET" && path === `${orgPath}/workspace-templates`) {
+				return reply(200, { items: templates, nextPageCursor: "" })
+			}
+			if (method === "GET" && path === `${orgPath}/oauth-apps`) {
+				return reply(200, { items: oauthApps, nextPageCursor: "" })
+			}
+			const loginStart = loginStartPath.exec(path)
+			if (method === "POST" && loginStart) {
+				const app = oauthApps.find((a) => a.id === loginStart[1])
+				if (!app) return reply(404, { message: "oauth app not found" })
+				pollsSinceStart.set(app.id, 0)
+				return reply(200, { authorizeUri: `https://example.test/authorize?app=${app.id}`, state: "s" })
+			}
+			const oauthApp = oauthAppPath.exec(path)
+			if (method === "GET" && oauthApp) {
+				const app = oauthApps.find((a) => a.id === oauthApp[1])
+				if (!app) return reply(404, { message: "oauth app not found" })
+				const polls = pollsSinceStart.get(app.id)
+				if (polls !== undefined) {
+					// The first poll still shows the old state, so the UI shows "Waiting" first.
+					if (polls + 1 >= 2) {
+						app.callerState = "CONNECTION_STATE_CONNECTED"
+						pollsSinceStart.delete(app.id)
+					} else pollsSinceStart.set(app.id, polls + 1)
+				}
+				return reply(200, app)
+			}
 			const resume = resumePath.exec(path)
 			if (method === "POST" && resume) {
 				const ws = find(resume[1])
@@ -106,6 +166,18 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			const one = workspacePath.exec(path)
 			if (one) {
 				const ws = find(one[1])
+				if (!ws && method === "PUT") {
+					// There is no POST create: a PUT to an unknown id creates the workspace.
+					if (createFailure) {
+						const failure = createFailure
+						createFailure = undefined
+						return reply(failure.status, failure.body)
+					}
+					const description = (body as { description?: string } | undefined)?.description ?? ""
+					const created: FakeWorkspace = { id: one[1] as string, description, status: "ACTIVE" }
+					workspaces.push(created)
+					return reply(200, item(created))
+				}
 				if (!ws) return reply(404, { message: "workspace not found" })
 				if (method === "GET") return reply(200, item(ws))
 				if (method === "PUT") {

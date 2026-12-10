@@ -1,7 +1,29 @@
+import { basename } from "node:path"
+import { resolveEndpoints } from "../../../config.js"
+import { withRawInputCapture } from "../../shared-input.js"
 import type { TeleportContext } from "../../teleport/types.js"
-import { consoleWorkspacesUrl } from "../console-urls.js"
+import { createTeleportProgress } from "../../teleport/ui/progress.js"
+import { withTodoCrowding } from "../../todos/widget.js"
+import { withWorkingHidden } from "../../ui.js"
+import { consoleSecretsUrl, consoleTemplatesNewUrl } from "../console-urls.js"
+import { createGitClient, type GitClient } from "../git-connect/client.js"
+import { PROGRESS_TITLE } from "../new-session.js"
 import { openUrlWithFallback } from "../open-url.js"
 import type { RemoteWorkspaceService, WorkspaceTarget } from "../service.js"
+import { type CreateClient, createCreateClient } from "./create-client.js"
+import { createErrorMessage, startErrorMessage } from "./errors.js"
+import { runGitSignIn } from "./git-sign-in.js"
+import {
+	type GitAppsState,
+	goToStep,
+	initialWizardState,
+	type TemplatesState,
+	type WizardState,
+	withGitApps,
+	withTemplates,
+} from "./state.js"
+import { WIZARD_STEPS } from "./steps.js"
+import { createWizardComponent, type WizardExit } from "./wizard-component.js"
 
 export type CreateWizardOutcome =
 	| { kind: "cancelled" }
@@ -9,20 +31,189 @@ export type CreateWizardOutcome =
 	| { kind: "handed-off" }
 	| { kind: "created"; workspace: WorkspaceTarget; next: "session" | "shell" | "done" }
 
+export const WIZARD_CANCEL_MESSAGE = "No workspace was created. Run /remote-workspace when you're ready."
+export const TEMPLATE_CONSOLE_NEXT = "Create the template in the console, then run /remote-workspace again."
+export const READY_CHOICES = ["Start a new session here", "Open a shell", "Done"] as const
+
+export interface ShowWizardOptions {
+	initial: WizardState
+	templates: Promise<TemplatesState>
+	gitApps: Promise<GitAppsState>
+	onOpenSecrets: () => void
+	gitClient: GitClient
+}
+
+/** Test seams. */
+export interface CreateWizardDeps {
+	client?: CreateClient
+	gitClient?: GitClient
+	showWizard?: (ctx: TeleportContext, options: ShowWizardOptions) => Promise<WizardExit>
+}
+
+function errorText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err)
+}
+
+function stillStartingMessage(name: string): string {
+	return `Workspace "${name}" was created and is still starting. Open it later from /remote-workspace.`
+}
+
+/** Mount the wizard in the editor slot, as the questionnaire does. */
+function showWizard(ctx: TeleportContext, options: ShowWizardOptions): Promise<WizardExit> {
+	return withTodoCrowding("remote-workspace-wizard", () =>
+		withWorkingHidden(ctx, () =>
+			withRawInputCapture(() =>
+				ctx.ui.custom<WizardExit>((tui, theme, _kb, done) => {
+					const component = createWizardComponent(
+						tui,
+						theme,
+						{
+							initial: options.initial,
+							steps: WIZARD_STEPS,
+							onOpenSecrets: options.onOpenSecrets,
+							signInGit: (app, signal, update) =>
+								runGitSignIn(
+									{ client: options.gitClient, ui: ctx.ui },
+									app,
+									ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal,
+									update,
+								),
+							subscribe: (update) => {
+								void options.templates.then((templates) =>
+									update((state) => (state.templates.status === "loading" ? withTemplates(state, templates) : state)),
+								)
+								void options.gitApps.then((git) =>
+									update((state) => (state.git.status === "loading" ? withGitApps(state, git) : state)),
+								)
+							},
+						},
+						done,
+					)
+					const signal = ctx.signal
+					const cancel = () => done({ kind: "cancel" })
+					if (signal?.aborted) cancel()
+					else signal?.addEventListener("abort", cancel, { once: true })
+					return {
+						...component,
+						dispose: () => {
+							component.dispose()
+							signal?.removeEventListener("abort", cancel)
+						},
+					}
+				}),
+			),
+		),
+	)
+}
+
+type CreateResult =
+	| { kind: "ready"; workspace: WorkspaceTarget }
+	/** The create call failed: show the wizard again with this error. */
+	| { kind: "retry"; message: string }
+	/** The workspace exists but is not usable yet; the user was told. */
+	| { kind: "stopped" }
+
+async function createAndWait(ctx: TeleportContext, client: CreateClient, state: WizardState): Promise<CreateResult> {
+	const name = state.name.trim()
+	const templateName = state.template?.kind === "template" ? state.template.template.name : undefined
+	const abort = new AbortController()
+	const signal = ctx.signal ? AbortSignal.any([abort.signal, ctx.signal]) : abort.signal
+	const progress = createTeleportProgress(ctx.ui, {
+		title: PROGRESS_TITLE,
+		activityLabel: "Creating workspace",
+		onCancel: () => {
+			progress.setCancelling()
+			abort.abort()
+		},
+	})
+
+	let id: string
+	try {
+		progress.step("Creating workspace")
+		id = (await client.create({ name, templateName })).id
+		progress.complete("Workspace created")
+	} catch (err) {
+		progress.stop()
+		return { kind: "retry", message: createErrorMessage(err) }
+	}
+
+	try {
+		// Esc during the PUT cannot undo it; the workspace exists from here on.
+		signal.throwIfAborted()
+		await client.waitUntilReady(id, signal, () => progress.step("Starting workspace"))
+		progress.complete("Workspace ready")
+	} catch (err) {
+		progress.stop()
+		if (signal.aborted) ctx.ui.notify(stillStartingMessage(name), "info")
+		else ctx.ui.notify(startErrorMessage(err), "warning")
+		return { kind: "stopped" }
+	}
+	progress.stop()
+	return { kind: "ready", workspace: { id, name, status: "active" } }
+}
+
 /**
- * Seam for creating a workspace. For now it hands off to the console; the
- * in-terminal wizard replaces this body and keeps the signature.
+ * Create a workspace in the terminal: name, template, a pointer to the
+ * console for secrets, then create, wait until it is ready, and ask what to
+ * do next.
  */
 export async function openCreateWizard(
 	ctx: TeleportContext,
 	service: RemoteWorkspaceService,
 	opts: { firstWorkspace: boolean },
+	deps: CreateWizardDeps = {},
 ): Promise<CreateWizardOutcome> {
 	const { orgId } = await service.identity()
-	await openUrlWithFallback(ctx.ui, consoleWorkspacesUrl(orgId), {
-		what: "the Kimchi console",
-		lead: opts.firstWorkspace ? "You have no remote workspaces yet." : undefined,
-		next: "Create the workspace in the console, then run /remote-workspace again.",
-	})
-	return { kind: "handed-off" }
+	const client =
+		deps.client ?? createCreateClient({ credentials: () => ctx.credentials, endpoint: ctx.endpoint, orgId })
+	const gitClient =
+		deps.gitClient ??
+		createGitClient({
+			credentials: () => ctx.credentials,
+			endpoint: ctx.endpoint,
+			orgId,
+			webAppUrl: resolveEndpoints().webAppUrl,
+		})
+	const show = deps.showWizard ?? showWizard
+	// Start loading now; the template step shows "Loading templates…" until this settles.
+	const templates = client.listTemplates(ctx.signal).then(
+		(items): TemplatesState => ({ status: "loaded", items }),
+		(err): TemplatesState => ({ status: "failed", message: errorText(err) }),
+	)
+	const gitApps = gitClient.listApps(ctx.signal).then(
+		(apps): GitAppsState => ({ status: "loaded", apps }),
+		(err): GitAppsState => ({ status: "failed", message: errorText(err) }),
+	)
+	const onOpenSecrets = () => {
+		void openUrlWithFallback(ctx.ui, consoleSecretsUrl(orgId), { what: "the secrets page" })
+	}
+	const createIndex = WIZARD_STEPS.findIndex((step) => step.id === "create")
+
+	let state = initialWizardState({ firstWorkspace: opts.firstWorkspace, name: basename(ctx.cwd) })
+	while (true) {
+		const exit = await show(ctx, { initial: state, templates, gitApps, onOpenSecrets, gitClient })
+		if (exit.kind === "cancel") {
+			ctx.ui.notify(WIZARD_CANCEL_MESSAGE, "info")
+			return { kind: "cancelled" }
+		}
+		if (exit.kind === "open-templates-console") {
+			await openUrlWithFallback(ctx.ui, consoleTemplatesNewUrl(orgId), {
+				what: "the Kimchi console",
+				next: TEMPLATE_CONSOLE_NEXT,
+			})
+			return { kind: "handed-off" }
+		}
+
+		const result = await createAndWait(ctx, client, exit.state)
+		if (result.kind === "retry") {
+			// Keep every answer; only the error is new.
+			state = { ...goToStep(exit.state, createIndex, WIZARD_STEPS), createError: result.message }
+			continue
+		}
+		if (result.kind === "stopped") return { kind: "cancelled" }
+
+		const choice = await ctx.ui.select(`Workspace "${result.workspace.name}" is ready`, [...READY_CHOICES])
+		const next = choice === READY_CHOICES[0] ? "session" : choice === READY_CHOICES[1] ? "shell" : "done"
+		return { kind: "created", workspace: result.workspace, next }
+	}
 }

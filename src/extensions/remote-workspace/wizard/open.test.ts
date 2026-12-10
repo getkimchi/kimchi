@@ -1,19 +1,82 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { createContext } from "../../__mocks__/context.js"
 import { createFakeRemoteWorkspaceService } from "../../__mocks__/remote-workspace-service.js"
 import type { TeleportContext } from "../../teleport/types.js"
-import { openCreateWizard } from "./open.js"
+import type { GitApp, GitClient } from "../git-connect/client.js"
+import type { CreateClient } from "./create-client.js"
+import { type CreateWizardDeps, openCreateWizard, type ShowWizardOptions } from "./open.js"
+import type { WizardState } from "./state.js"
+import type { WizardExit } from "./wizard-component.js"
 
-function makeCtx(): TeleportContext {
+const CREATE_TAB = 4
+
+function makeCtx(signal?: AbortSignal): TeleportContext {
 	const { ui } = createContext()
-	return { credentials: { token: "tok" }, cwd: "/work/proj", mode: "tui", ui }
+	// The progress overlay mounts through ui.custom and stays open until stopped.
+	vi.mocked(ui.custom).mockReturnValue(new Promise(() => {}))
+	return { credentials: { token: "tok" }, cwd: "/work/proj", mode: "tui", ui, signal }
 }
 
-function infoTexts(ctx: TeleportContext): string[] {
+function notices(ctx: TeleportContext, severity: string): string[] {
 	return vi
 		.mocked(ctx.ui.notify)
-		.mock.calls.filter(([, s]) => s === "info")
+		.mock.calls.filter(([, s]) => s === severity)
 		.map(([t]) => t)
+}
+
+function fakeClient(overrides: Partial<CreateClient> = {}): CreateClient {
+	return {
+		listTemplates: vi.fn(async () => [{ id: "t-1", name: "python", description: "Python" }]),
+		create: vi.fn(async () => ({ id: "ws-new" })),
+		waitUntilReady: vi.fn(async (_id: string, _signal: AbortSignal, onStep: (step: "starting") => void) => {
+			onStep("starting")
+		}),
+		...overrides,
+	}
+}
+
+/** Answers each wizard showing in turn and records what it was shown. */
+function scriptedWizard(...answers: Array<(options: ShowWizardOptions) => WizardExit>) {
+	const shown: ShowWizardOptions[] = []
+	const showWizard = vi.fn(async (_ctx: TeleportContext, options: ShowWizardOptions) => {
+		shown.push(options)
+		const answer = answers[shown.length - 1]
+		if (!answer) throw new Error("wizard shown more often than scripted")
+		return answer(options)
+	})
+	return { showWizard, shown }
+}
+
+const submitWith =
+	(patch: Partial<WizardState> = {}) =>
+	(options: ShowWizardOptions): WizardExit => ({
+		kind: "submit",
+		state: {
+			...options.initial,
+			template: { kind: "template", template: { id: "t-1", name: "python", description: "" } },
+			...patch,
+		},
+	})
+
+const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
+
+function fakeGitClient(overrides: Partial<GitClient> = {}): GitClient {
+	return {
+		listApps: vi.fn(async () => [GITHUB]),
+		startLogin: vi.fn(async () => ({ authorizeUri: "https://example.test/authorize" })),
+		waitForConnected: vi.fn(async () => "connected" as const),
+		...overrides,
+	}
+}
+
+async function run(ctx: TeleportContext, deps: CreateWizardDeps, firstWorkspace = false) {
+	return openCreateWizard(
+		ctx,
+		createFakeRemoteWorkspaceService({ orgId: "org-7" }),
+		{ firstWorkspace },
+		{ gitClient: fakeGitClient(), ...deps },
+	)
 }
 
 beforeEach(() => {
@@ -25,31 +88,241 @@ afterEach(() => {
 	vi.unstubAllEnvs()
 })
 
-describe("openCreateWizard (console hand-off)", () => {
-	it("opens the workspaces page of the user's org and explains the next step", async () => {
+describe("openCreateWizard", () => {
+	it("opens the wizard with the folder name, the title and the template list", async () => {
 		const ctx = makeCtx()
-		const service = createFakeRemoteWorkspaceService({ orgId: "org-7" })
-		await expect(openCreateWizard(ctx, service, { firstWorkspace: false })).resolves.toEqual({ kind: "handed-off" })
-		// One notice: the TUI shows only the latest, so a second one would hide the link.
-		expect(infoTexts(ctx)).toEqual([
-			"Opening the Kimchi console in your browser: https://console.example.com/workspaces?org=org-7\nCreate the workspace in the console, then run /remote-workspace again.",
-		])
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(ctx, { client: fakeClient(), showWizard }, true)
+		expect(shown[0]?.initial).toMatchObject({ title: "Create your first workspace", name: "proj", stepIndex: 0 })
+		await expect(shown[0]?.templates).resolves.toEqual({
+			status: "loaded",
+			items: [{ id: "t-1", name: "python", description: "Python" }],
+		})
 	})
 
-	it("first says there are no workspaces yet for a first workspace", async () => {
+	it("loads the git apps while the wizard is open", async () => {
+		const gitClient = fakeGitClient()
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client: fakeClient(), gitClient, showWizard })
+		await expect(shown[0]?.gitApps).resolves.toEqual({ status: "loaded", apps: [GITHUB] })
+		expect(shown[0]?.initial.git).toEqual({ status: "loading" })
+		expect(shown[0]?.gitClient).toBe(gitClient)
+	})
+
+	it("turns a git app load failure into a failed state, not an error", async () => {
+		const gitClient = fakeGitClient({ listApps: vi.fn(async () => Promise.reject(new Error("HTTP 502"))) })
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client: fakeClient(), gitClient, showWizard })
+		await expect(shown[0]?.gitApps).resolves.toEqual({ status: "failed", message: "HTTP 502" })
+	})
+
+	it("keeps the git state when the wizard opens again after a failed create", async () => {
 		const ctx = makeCtx()
-		const service = createFakeRemoteWorkspaceService()
-		await openCreateWizard(ctx, service, { firstWorkspace: true })
-		expect(infoTexts(ctx)).toHaveLength(1)
-		expect(infoTexts(ctx)[0]).toMatch(
-			/^You have no remote workspaces yet\.\nOpening the Kimchi console in your browser: \S+\nCreate the workspace/,
+		const client = fakeClient({ create: vi.fn(async () => Promise.reject(new Error("boom"))) })
+		const connected = { status: "loaded" as const, apps: [{ ...GITHUB, state: "connected" as const }] }
+		const { showWizard, shown } = scriptedWizard(submitWith({ git: connected }), () => ({ kind: "cancel" }))
+		await run(ctx, { client, showWizard })
+		expect(shown[1]?.initial.git).toEqual(connected)
+	})
+
+	it("titles a later workspace 'Create a workspace'", async () => {
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client: fakeClient(), showWizard })
+		expect(shown[0]?.initial.title).toBe("Create a workspace")
+	})
+
+	it("turns a template load failure into a failed state, not an error", async () => {
+		const client = fakeClient({ listTemplates: vi.fn(async () => Promise.reject(new Error("HTTP 500"))) })
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client, showWizard })
+		await expect(shown[0]?.templates).resolves.toEqual({ status: "failed", message: "HTTP 500" })
+	})
+
+	it("cancel: says nothing was created and returns cancelled", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient()
+		const { showWizard } = scriptedWizard(() => ({ kind: "cancel" }))
+		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
+		expect(notices(ctx, "info")).toEqual(["No workspace was created. Run /remote-workspace when you're ready."])
+		expect(client.create).not.toHaveBeenCalled()
+	})
+
+	it("the console template row opens the new-template page and hands off", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient()
+		const { showWizard } = scriptedWizard((o) => ({ kind: "open-templates-console", state: o.initial }))
+		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "handed-off" })
+		expect(notices(ctx, "info")).toEqual([
+			"Opening the Kimchi console in your browser: https://console.example.com/workspace-templates/new?org=org-7\nCreate the template in the console, then run /remote-workspace again.",
+		])
+		expect(client.create).not.toHaveBeenCalled()
+	})
+
+	it("the secrets row opens the secrets page of the org", async () => {
+		const ctx = makeCtx()
+		const { showWizard } = scriptedWizard((o) => {
+			o.onOpenSecrets()
+			return { kind: "cancel" }
+		})
+		await run(ctx, { client: fakeClient(), showWizard })
+		expect(notices(ctx, "info")[0]).toBe(
+			"Opening the secrets page in your browser: https://console.example.com/secrets?org=org-7",
 		)
 	})
 
-	it("fails without opening anything when the identity is unknown", async () => {
+	it("creates with the trimmed name and the picked template, then waits", async () => {
 		const ctx = makeCtx()
-		const service = createFakeRemoteWorkspaceService({ failures: { identity: new Error("401") } })
-		await expect(openCreateWizard(ctx, service, { firstWorkspace: true })).rejects.toThrow("401")
+		const client = fakeClient()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		const { showWizard } = scriptedWizard(submitWith({ name: "  shop  " }))
+		await run(ctx, { client, showWizard })
+		expect(client.create).toHaveBeenCalledWith({ name: "shop", templateName: "python" })
+		expect(client.waitUntilReady).toHaveBeenCalledWith("ws-new", expect.any(AbortSignal), expect.any(Function))
+	})
+
+	it("Default sends no template name", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		await run(ctx, { client, showWizard: scriptedWizard(submitWith({ template: { kind: "default" } })).showWizard })
+		expect(client.create).toHaveBeenCalledWith({ name: "proj", templateName: undefined })
+	})
+
+	it.each([
+		["Start a new session here", "session"],
+		["Open a shell", "shell"],
+		["Done", "done"],
+		[undefined, "done"],
+	])("the ready choice %j maps to next=%s", async (choice, next) => {
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue(choice)
+		const { showWizard } = scriptedWizard(submitWith())
+		await expect(run(ctx, { client: fakeClient(), showWizard })).resolves.toEqual({
+			kind: "created",
+			workspace: { id: "ws-new", name: "proj", status: "active" },
+			next,
+		})
+		expect(ctx.ui.select).toHaveBeenCalledWith('Workspace "proj" is ready', [
+			"Start a new session here",
+			"Open a shell",
+			"Done",
+		])
+	})
+
+	it("a quota error shows the wizard again on Create with every answer kept", async () => {
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		const create = vi
+			.fn()
+			.mockRejectedValueOnce(new RemoteQuotaError("Unable to provision workspace: user CPU limit exceeded", 429))
+			.mockResolvedValueOnce({ id: "ws-2" })
+		const client = fakeClient({ create })
+		const { showWizard, shown } = scriptedWizard(
+			submitWith({ name: "shop", credentialsDone: true, stepIndex: CREATE_TAB }),
+			(o) => ({ kind: "submit", state: o.initial }),
+		)
+		const outcome = await run(ctx, { client, showWizard })
+		expect(shown[1]?.initial).toMatchObject({
+			name: "shop",
+			credentialsDone: true,
+			template: { kind: "template" },
+			stepIndex: CREATE_TAB,
+			createError: "You've reached your workspace limit: user CPU limit exceeded.",
+		})
+		expect(client.waitUntilReady).toHaveBeenCalledTimes(1)
+		expect(outcome).toMatchObject({ kind: "created", workspace: { id: "ws-2" } })
+	})
+
+	it("a 403 shows the server message on the Create tab", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient({
+			create: vi.fn(async () => Promise.reject(new RemoteAuthError("Forbidden", 403, "template is required"))),
+		})
+		const { showWizard, shown } = scriptedWizard(submitWith(), () => ({ kind: "cancel" }))
+		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
+		expect(shown[1]?.initial.createError).toBe("Template is required. Ask an admin, or pick another template.")
+		expect(shown[1]?.initial.stepIndex).toBe(CREATE_TAB)
+	})
+
+	it("a readiness timeout tells the user and does not create again", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient({
+			waitUntilReady: vi.fn(async () =>
+				Promise.reject(new RemoteNetworkError("Workspace did not become ready within 600s (last probe: x)")),
+			),
+		})
+		const { showWizard } = scriptedWizard(submitWith())
+		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
+		expect(notices(ctx, "warning")).toEqual(["The workspace did not start in time. Try again from /remote-workspace."])
+		expect(client.create).toHaveBeenCalledTimes(1)
+		expect(showWizard).toHaveBeenCalledTimes(1)
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+	})
+
+	it("another start failure says the workspace exists", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient({
+			waitUntilReady: vi.fn(async () => Promise.reject(new RemoteNetworkError("Missing uri"))),
+		})
+		await run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })
+		expect(notices(ctx, "warning")).toEqual([
+			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspace.",
+		])
+	})
+
+	it("an abort while starting says the workspace is still starting", async () => {
+		const controller = new AbortController()
+		const ctx = makeCtx(controller.signal)
+		const client = fakeClient({
+			waitUntilReady: vi.fn(async () => {
+				controller.abort()
+				throw new RemoteNetworkError("Aborted while waiting for workspace to become ready")
+			}),
+		})
+		await expect(run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })).resolves.toEqual({
+			kind: "cancelled",
+		})
+		expect(notices(ctx, "info")).toEqual([
+			'Workspace "proj" was created and is still starting. Open it later from /remote-workspace.',
+		])
+		expect(notices(ctx, "warning")).toEqual([])
+	})
+
+	it("Esc on the progress overlay stops the wait", async () => {
+		const ctx = makeCtx()
+		let progressCancel: (() => void) | undefined
+		vi.mocked(ctx.ui.custom).mockImplementation((factory) => {
+			const panel = factory({ requestRender: vi.fn() } as never, ctx.ui.theme, {} as never, () => {}) as {
+				handleInput?: (data: string) => void
+			}
+			progressCancel = () => panel.handleInput?.("\x1b")
+			return new Promise(() => {})
+		})
+		const client = fakeClient({
+			waitUntilReady: vi.fn(async (_id: string, signal: AbortSignal) => {
+				progressCancel?.()
+				expect(signal.aborted).toBe(true)
+				throw new RemoteNetworkError("Aborted while waiting for workspace to become ready")
+			}),
+		})
+		await expect(run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })).resolves.toEqual({
+			kind: "cancelled",
+		})
+		expect(notices(ctx, "info")[0]).toContain("is still starting")
+	})
+
+	it("fails without showing anything when the identity is unknown", async () => {
+		const ctx = makeCtx()
+		const { showWizard } = scriptedWizard()
+		await expect(
+			openCreateWizard(
+				ctx,
+				createFakeRemoteWorkspaceService({ failures: { identity: new Error("401") } }),
+				{ firstWorkspace: true },
+				{ client: fakeClient(), showWizard },
+			),
+		).rejects.toThrow("401")
+		expect(showWizard).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 })

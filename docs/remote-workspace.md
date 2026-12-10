@@ -16,7 +16,7 @@ this command is not on it.
    workspaces for their sessions, with a read-only token. Hibernated, archived and starting
    workspaces are not contacted.
 3. It refreshes `~/.config/kimchi/ssh_config`, so `ssh <alias>` keeps working.
-4. It opens the browser panel, or the console if you have no workspaces yet.
+4. It opens the browser panel, or the create wizard if you have no workspaces yet.
 
 ## The browser panel
 
@@ -28,7 +28,7 @@ Each workspace is a row. Its sessions are nested under it (`├─` / `└─`).
 | `Enter` on a workspace | Open a shell in it (same as `/terminal`). Wakes it if needed |
 | `Enter` on a session | Reattach to the session in the PTY overlay. Wakes the workspace if needed |
 | `n` | Start a new kimchi session in the selected workspace (or in the workspace of the selected session) |
-| `c` | Create a workspace. For now this opens the Kimchi console |
+| `c` | Create a workspace in the wizard (see below) |
 | `d` | Delete the selected workspace (with all its sessions) or session, after a confirmation |
 | `r` | Rename the selected workspace |
 | `i` | Show details of the selected row |
@@ -63,17 +63,104 @@ The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?`
 | No credentials | `Sign in first: run /login.` |
 | Credentials rejected | `Could not verify your credentials: <reason>` |
 | Listing fails | `Could not list workspaces: <reason>`. The panel does not open |
-| No workspaces | `You have no remote workspaces yet.`, then the console opens (see below) |
+| No workspaces | The create wizard opens, titled `Create your first workspace` |
 | Last workspace deleted | The panel stays open and empty. Press `c` to create one |
 | Workspace does not start in time (new session) | `The workspace did not start in time. Try again from /remote-workspace.` |
 
-## Creating a workspace
+## Create a workspace
 
-For now, `c` and the "no workspaces" case open the Kimchi console at
-`<console>/workspaces?org=<your org>`. The URL is always shown as text first, so you can open
-it yourself when no browser starts (for example over SSH). Create the workspace there, then
-run `/remote-workspace` again. The link and the next step come in one notice, because the TUI
-shows only the latest notice.
+`c` in the panel opens the wizard titled "Create a workspace". When you have no workspaces,
+`/remote-workspace` opens it straight away, titled "Create your first workspace". The wizard
+sits in place of the editor.
+
+| Key | Action |
+|---|---|
+| `←` / `→`, `Tab` / `Shift+Tab` | Move between the tabs (they wrap around) |
+| `↑` / `↓` | Move in a list |
+| `Enter` | Go to the next tab, or pick the row |
+| `Esc` | Cancel. On the Template tab, Esc first clears the filter |
+
+The tabs show `■` when done and `□` when not.
+
+1. **Name.** The current folder name is filled in. The name is trimmed and must not be empty
+   (`Enter a name for the workspace.`).
+2. **Template.** Type to filter by name or description. Each row shows the description and the
+   size the template sets (for example `4 vCPU · 8Gi`). The last row, `+ Create new template…`,
+   opens `<console>/workspace-templates/new?org=<your org>` and ends the wizard: create the
+   template in the console, then run `/remote-workspace` again. An organization without templates
+   gets one row, **Default**: the workspace is created without a template, and the server picks
+   its own size. If the templates do not load, the wizard says `Could not load templates: <reason>`
+   and still offers Default.
+3. **Git.** Optional. Connect GitHub or GitLab so the workspace can clone and push your
+   repositories. See [Connect GitHub or GitLab](#connect-github-or-gitlab) below.
+4. **Credentials.** Optional. `Open secrets in the console…` opens `<console>/secrets?org=<your org>`
+   and keeps the wizard open, so you can add API keys before you create the workspace. `Skip`
+   goes on.
+5. **Create workspace.** Shows the name, the template and the git state (for example
+   `Git: GitHub connected, GitLab not connected`, or `Git: none` when the organization has no
+   git app). `Enter` creates the workspace. If the
+   name or the template is missing, `Enter` takes you to that tab.
+
+Every link is shown as text first, so you can open it yourself when no browser starts (for
+example over SSH).
+
+After `Enter`, the "Remote workspace" progress overlay shows "Creating workspace", then
+"Starting workspace". When the workspace is ready, kimchi asks what to do next:
+`Start a new session here`, `Open a shell` or `Done`.
+
+| State | What you see |
+|---|---|
+| You press `Esc` in the wizard | `No workspace was created. Run /remote-workspace when you're ready.` |
+| Quota reached (HTTP 429) | `You've reached your workspace limit: <reason>.` on the Create tab. Your answers stay |
+| Not allowed, or the org requires a template (HTTP 403/409) | `<server reason> Ask an admin, or pick another template.` on the Create tab. Your answers stay |
+| Any other create error | `Could not create the workspace: <reason>` on the Create tab. Your answers stay |
+| The workspace does not start within 10 minutes | `The workspace did not start in time. Try again from /remote-workspace.` |
+| The workspace was created, but kimchi cannot reach it | `The workspace was created, but kimchi could not reach it: <reason>. Try again from /remote-workspace.` |
+| You press `Esc` on the progress overlay while it starts | `Workspace "<name>" was created and is still starting. Open it later from /remote-workspace.` |
+
+### Connect GitHub or GitLab
+
+The Git tab lists your organization's GitHub and GitLab apps, one row per app, as
+`<app name> · <host>`, with your own connection state. Kimchi treats an app as GitHub when one of
+its host patterns is `github.com` or `*.github.com`, and as GitLab the same way with `gitlab.com`.
+Apps for MCP servers (apps that the console found by discovery) are not listed. The last row is
+`Continue`, which always moves on: git is optional.
+
+| Row status | Meaning | `Enter` |
+|---|---|---|
+| `✓ connected` | You are signed in with this app | Nothing. A connected host is never asked again |
+| `not needed` | Another app for the same host is connected | Nothing |
+| `reconnect` | The connection broke (the provider refused a token refresh) | Starts the sign-in |
+| `not connected` | You never signed in with this app | Starts the sign-in |
+
+**Why connect now.** The backend gives a connected app's token to a workspace (as `GH_TOKEN` or
+`GITLAB_TOKEN`) only when the workspace is created. A connection made later reaches only
+workspaces created after it. So the Git tab comes before Create.
+
+**The sign-in.** `Enter` on a row asks the backend for a sign-in link and opens it in your
+browser. The tab shows `Opening GitHub in your browser…`, then
+`Waiting for GitHub in the browser. Come back here when you're done. (Esc to cancel)` with the
+link under it, so you can open it yourself when no browser starts (for example over SSH). The
+browser finishes the sign-in on the Kimchi console's `/oauth/callback` page, so the browser
+needs a console session. Kimchi checks the app every 1.5 seconds. While it waits, only `Esc`
+works: it stops the wait and keeps you on the Git tab.
+
+| State | What you see |
+|---|---|
+| The sign-in finishes | The row turns `✓ connected` and kimchi says `GitHub connected.` |
+| It does not finish within 10 minutes (the backend's sign-in lifetime) | `GitHub sign-in did not finish in time. Try again.` |
+| You deny access in the browser | Kimchi cannot see this. Press `Esc`, or wait for the timeout |
+| The sign-in cannot start | `Could not start the GitHub sign-in: <reason>` |
+| The apps do not load | `Could not load GitHub and GitLab apps: <reason>` and `Continue` |
+| The organization has no git app | `Your organization has no GitHub or GitLab app yet. Ask an admin to add one in Kimchi Console → Connectors.` and `Continue` |
+
+Closing the wizard also stops any wait. Disconnecting an app is done in the console.
+
+Once the workspace exists, the wizard does not open again. Creating again would make a second
+workspace. Find the new one in `/remote-workspace`.
+
+Kimchi reads your credentials again before every request, so a long stay in the wizard does not
+use an expired token.
 
 ## Starting a new session (`n`)
 

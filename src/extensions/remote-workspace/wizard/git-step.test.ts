@@ -1,0 +1,190 @@
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
+import { describe, expect, it } from "vitest"
+import { testTheme } from "../../__mocks__/theme.js"
+import type { GitApp } from "../git-connect/client.js"
+import { GIT_LOADING, GIT_NO_APPS, GIT_PROMPT, gitStep } from "./git-step.js"
+import {
+	initialWizardState,
+	reduceWizard,
+	type WizardKey,
+	type WizardResult,
+	type WizardState,
+	withGitApps,
+} from "./state.js"
+import { WIZARD_STEPS } from "./steps.js"
+
+const GIT = 2
+const CREDENTIALS = 3
+
+const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
+const GITLAB: GitApp = { id: "gl", name: "Gitlab", provider: "gitlab", host: "gitlab.com", state: "disconnected" }
+const CONNECTED: GitApp = {
+	id: "gh2",
+	name: "Github-kimchi",
+	provider: "github",
+	host: "github.com",
+	state: "connected",
+}
+
+function onGit(apps: GitApp[] | undefined, overrides: Partial<WizardState> = {}): WizardState {
+	const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
+	const loaded = apps ? withGitApps(base, { status: "loaded", apps }) : base
+	return { ...loaded, ...overrides }
+}
+
+function press(state: WizardState, ...keys: WizardKey[]): WizardResult {
+	let result: WizardResult = { state, effects: [] }
+	for (const key of keys) result = reduceWizard(result.state, key, WIZARD_STEPS)
+	return result
+}
+
+function text(state: WizardState, width = 120): string {
+	return gitStep.render(state, testTheme, width).map(stripTerminalSequences).join("\n")
+}
+
+const up: WizardKey = { kind: "up" }
+const down: WizardKey = { kind: "down" }
+const enter: WizardKey = { kind: "enter" }
+const esc: WizardKey = { kind: "escape" }
+const next: WizardKey = { kind: "next" }
+const prev: WizardKey = { kind: "prev" }
+
+describe("git step render", () => {
+	it("shows the prompt and Loading while the apps load, with Continue", () => {
+		const out = text(onGit(undefined))
+		expect(out.replace(/\n/g, " ")).toContain(GIT_PROMPT)
+		expect(out).toContain(GIT_LOADING)
+		expect(out).toContain("> Continue")
+	})
+
+	it("shows a load error and Continue", () => {
+		const out = text(withGitApps(onGit(undefined), { status: "failed", message: "HTTP 500" }))
+		expect(out).toContain("Could not load GitHub and GitLab apps: HTTP 500")
+		expect(out).toContain("> Continue")
+	})
+
+	it("tells the user to ask an admin when the org has no git app", () => {
+		const out = text(onGit([]))
+		expect(out).toContain(GIT_NO_APPS)
+		expect(out).toContain("> Continue")
+	})
+
+	it("lists the apps with their status, the cursor on the first that needs a sign-in", () => {
+		const out = text(onGit([CONNECTED, GITHUB, GITLAB]))
+		expect(out).toMatch(/^ {2}Github-kimchi · github\.com {2}✓ connected$/m)
+		expect(out).toMatch(/^ {2}Github · github\.com {2}not needed$/m)
+		expect(out).toMatch(/^> Gitlab · gitlab\.com {2}reconnect$/m)
+		expect(out).toMatch(/^ {2}Continue$/m)
+	})
+
+	it("shows Opening while the sign-in starts", () => {
+		const out = text(onGit([GITHUB], { gitSignIn: { app: GITHUB, phase: "opening" } }))
+		expect(out).toContain("Opening GitHub in your browser…")
+	})
+
+	it("shows Waiting with Esc and the whole link while waiting", () => {
+		const url = `https://example.test/authorize?app=gh&${"x".repeat(150)}`
+		const out = text(onGit([GITHUB], { gitSignIn: { app: GITHUB, phase: "waiting", url } }), 60)
+		expect(out.replace(/\n/g, " ")).toContain(
+			"Waiting for GitHub in the browser. Come back here when you're done. (Esc to cancel)",
+		)
+		expect(out.replace(/\n/g, "")).toContain(url)
+	})
+
+	it("uses GitLab in the texts for a GitLab app", () => {
+		expect(text(onGit([GITLAB], { gitSignIn: { app: GITLAB, phase: "opening" } }))).toContain(
+			"Opening GitLab in your browser…",
+		)
+	})
+
+	it("shows the last sign-in message", () => {
+		const out = text(
+			onGit([GITHUB], {
+				gitMessage: { text: "GitHub sign-in did not finish in time. Try again.", severity: "warning" },
+			}),
+		)
+		expect(out).toContain("GitHub sign-in did not finish in time. Try again.")
+	})
+
+	it.each([1, 10, 30])("never exceeds width %i", (width) => {
+		const long: GitApp = { ...GITHUB, name: "n".repeat(100) }
+		const state = onGit([long, GITLAB], {
+			gitSignIn: { app: long, phase: "waiting", url: `https://example.test/${"u".repeat(100)}` },
+		})
+		for (const line of gitStep.render(state, testTheme, width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+	})
+
+	it("keeps the status visible when the name is long", () => {
+		const long: GitApp = { ...GITHUB, name: "n".repeat(100) }
+		expect(text(onGit([long]), 40)).toMatch(/not connected$/m)
+	})
+})
+
+describe("git step keys", () => {
+	it("is optional and complete once any host is connected", () => {
+		expect(gitStep.required).toBe(false)
+		expect(gitStep.isComplete(onGit(undefined))).toBe(false)
+		expect(gitStep.isComplete(onGit([GITHUB]))).toBe(false)
+		expect(gitStep.isComplete(onGit([GITHUB, CONNECTED]))).toBe(true)
+	})
+
+	it("moves the cursor within the rows", () => {
+		const state = onGit([GITHUB, GITLAB])
+		expect(press(state, down, down, down).state.gitCursor).toBe(2)
+		expect(press(state, down, up, up).state.gitCursor).toBe(0)
+	})
+
+	it("Enter on a not connected row starts the sign-in", () => {
+		const result = press(onGit([GITHUB]), enter)
+		expect(result.effects).toEqual([{ kind: "git-sign-in", app: GITHUB }])
+		expect(result.state.gitSignIn).toEqual({ app: GITHUB, phase: "opening" })
+		expect(result.state.stepIndex).toBe(GIT)
+	})
+
+	it("Enter on a reconnect row starts the sign-in and clears an old message", () => {
+		const state = onGit([GITLAB], { gitMessage: { text: "old", severity: "warning" } })
+		const result = press(state, enter)
+		expect(result.effects).toEqual([{ kind: "git-sign-in", app: GITLAB }])
+		expect(result.state.gitMessage).toBeUndefined()
+	})
+
+	it("Enter on a connected or not needed row does nothing", () => {
+		const state = onGit([CONNECTED, GITHUB], { gitCursor: 0 })
+		expect(press(state, enter)).toEqual({ state, effects: [] })
+		const notNeeded = { ...state, gitCursor: 1 }
+		expect(press(notNeeded, enter)).toEqual({ state: notNeeded, effects: [] })
+	})
+
+	it("Enter on Continue goes to Credentials", () => {
+		expect(press(onGit([GITHUB], { gitCursor: 1 }), enter).state.stepIndex).toBe(CREDENTIALS)
+		expect(press(onGit([]), enter).state.stepIndex).toBe(CREDENTIALS)
+		expect(press(onGit(undefined), enter).state.stepIndex).toBe(CREDENTIALS)
+	})
+
+	it("Esc without a sign-in cancels the wizard", () => {
+		expect(press(onGit([GITHUB]), esc).effects).toEqual([{ kind: "cancel" }])
+	})
+
+	describe("while signing in", () => {
+		const signingIn = () => press(onGit([GITHUB, GITLAB]), enter).state
+
+		it("Esc cancels the wait only and stays in the step", () => {
+			const result = press(signingIn(), esc)
+			expect(result.effects).toEqual([{ kind: "git-cancel-sign-in" }])
+			expect(result.state.gitSignIn).toBeUndefined()
+			expect(result.state.stepIndex).toBe(GIT)
+		})
+
+		it("ignores every other key", () => {
+			const state = signingIn()
+			for (const key of [up, down, enter, next, prev, { kind: "text", text: "x" } as const]) {
+				expect(press(state, key)).toEqual({ state, effects: [] })
+			}
+		})
+
+		it("ignores keys while waiting too", () => {
+			const state = { ...signingIn(), gitSignIn: { app: GITHUB, phase: "waiting" as const, url: "https://x.test" } }
+			expect(press(state, next, enter, down)).toEqual({ state, effects: [] })
+		})
+	})
+})

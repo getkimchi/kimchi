@@ -207,6 +207,8 @@ export class RemoteAuthError extends Error {
 	constructor(
 		message: string,
 		public readonly statusCode: number,
+		/** The server's own `message` from a JSON error body, when it sent one. */
+		public readonly serverMessage?: string,
 	) {
 		super(message)
 		this.name = "RemoteAuthError"

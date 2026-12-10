@@ -1,0 +1,351 @@
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
+import { describe, expect, it, vi } from "vitest"
+import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
+import { testTheme } from "../../__mocks__/theme.js"
+import type { GitApp } from "../git-connect/client.js"
+import { initialWizardState, type WizardState, withTemplates } from "./state.js"
+import { templateSizeText, WIZARD_STEPS } from "./steps.js"
+import {
+	createWizardComponent,
+	decodeWizardKey,
+	renderWizard,
+	WIZARD_HELP,
+	type WizardComponentOptions,
+} from "./wizard-component.js"
+
+const BIG: WorkspaceTemplateSummary = {
+	id: "t-1",
+	name: "python-large",
+	description: "Python with a lot of memory for data work",
+	spec: { resources: { cpu: "4", memory: "8Gi", pvcSize: "50Gi" } },
+}
+const PLAIN: WorkspaceTemplateSummary = { id: "t-2", name: "plain", description: "" }
+const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
+const GITLAB: GitApp = { id: "gl", name: "Gitlab", provider: "gitlab", host: "gitlab.com", state: "never" }
+
+function state(overrides: Partial<WizardState> = {}): WizardState {
+	const base = initialWizardState({ firstWorkspace: false, name: "proj" })
+	return { ...withTemplates(base, { status: "loaded", items: [BIG, PLAIN] }), ...overrides }
+}
+
+function text(s: WizardState, width = 100): string {
+	return renderWizard(s, WIZARD_STEPS, testTheme, width).map(stripTerminalSequences).join("\n")
+}
+
+describe("renderWizard", () => {
+	it("titles the wizard by firstWorkspace", () => {
+		expect(text(state({ title: initialWizardState({ firstWorkspace: true, name: "" }).title }))).toContain(
+			"Create your first workspace",
+		)
+		expect(text(state())).toContain("Create a workspace")
+	})
+
+	it("shows done and open boxes on the tabs and the Create tab label", () => {
+		const out = text(state({ template: { kind: "default" } }))
+		expect(out).toContain("← ")
+		expect(out).toContain("■ Name")
+		expect(out).toContain("■ Template")
+		expect(out).toContain("□ Git")
+		expect(out).toContain("□ Credentials")
+		expect(out).toContain("✓ Create workspace")
+		expect(out).toContain(" →")
+		expect(text(state({ name: "" }))).toContain("□ Name")
+	})
+
+	it("shows the help line", () => {
+		expect(text(state())).toContain(WIZARD_HELP)
+	})
+
+	it("renders the name input and its error", () => {
+		const out = text(state({ nameError: "Enter a name for the workspace." }))
+		expect(out).toContain("Workspace name")
+		expect(out).toContain("> proj█")
+		expect(out).toContain("Enter a name for the workspace.")
+	})
+
+	it("renders template rows with description and size, then the console row", () => {
+		const out = text(state({ stepIndex: 1 }))
+		expect(out).toContain("Which template should this workspace use?")
+		expect(out).toContain("Filter: █")
+		expect(out).toMatch(/> python-large {2}Python with a lot of memory for data work {2}4 vCPU · 8Gi/)
+		expect(out).toMatch(/^ {3}plain$/m)
+		expect(out).toContain("+ Create new template…")
+	})
+
+	it("shortens a long description so the size stays visible", () => {
+		const out = text(state({ stepIndex: 1 }), 50)
+		expect(out).toMatch(/> python-large {2}Python with a lo.*\.\.\. {2}4 vCPU · 8Gi/)
+	})
+
+	it("drops the description when there is no room for it", () => {
+		const out = text(state({ stepIndex: 1 }), 34)
+		expect(out).toMatch(/> python-large {2}4 vCPU · 8Gi/)
+	})
+
+	it("shows Loading templates… while loading", () => {
+		const out = text(state({ stepIndex: 1, templates: { status: "loading" } }))
+		expect(out).toContain("Loading templates…")
+		expect(out).not.toContain("+ Create new template…")
+	})
+
+	it("shows the load error with Default and the console row", () => {
+		const out = text(state({ stepIndex: 1, templates: { status: "failed", message: "HTTP 500" } }))
+		expect(out).toContain("Could not load templates: HTTP 500")
+		expect(out).toContain("Default")
+		expect(out).toContain("+ Create new template…")
+	})
+
+	it("shows Default for an org without templates", () => {
+		const out = text(state({ stepIndex: 1, templates: { status: "loaded", items: [] } }))
+		expect(out).toContain("Default")
+		expect(out).not.toContain("No templates match.")
+	})
+
+	it("says when the filter matches nothing", () => {
+		expect(text(state({ stepIndex: 1, filter: "zzz" }))).toContain("No templates match.")
+	})
+
+	it("shows at most 8 template rows and where the window is", () => {
+		const items = Array.from({ length: 20 }, (_, i) => ({ id: `t-${i}`, name: `tpl-${i}`, description: "" }))
+		const out = text(state({ stepIndex: 1, templates: { status: "loaded", items }, templateCursor: 15 }))
+		expect(out.match(/tpl-\d+/g)).toHaveLength(8)
+		expect(out).toContain("> tpl-15")
+		expect(out).toMatch(/\d+-\d+ of 21/)
+	})
+
+	it("renders the credentials options", () => {
+		const out = text(state({ stepIndex: 3 }))
+		expect(out).toContain("Need API keys or other secrets in the workspace?")
+		expect(out).toContain("> Open secrets in the console…")
+		expect(out).toContain("Skip")
+	})
+
+	it("renders the create summary and the error", () => {
+		const out = text(
+			state({ stepIndex: 4, template: { kind: "template", template: BIG }, createError: "You've reached it." }),
+		)
+		expect(out).toContain("Name: proj")
+		expect(out).toContain("Template: python-large")
+		expect(out).toContain("Press Enter to create workspace")
+		expect(out).toContain("You've reached it.")
+		expect(text(state({ stepIndex: 4, template: { kind: "default" } }))).toContain("Template: Default")
+	})
+
+	it("shows the git state in the create summary", () => {
+		const loaded = (apps: GitApp[]) => text(state({ stepIndex: 4, git: { status: "loaded", apps } }))
+		expect(loaded([GITHUB, { ...GITLAB, state: "connected" }])).toContain("Git: GitHub not connected, GitLab connected")
+		expect(loaded([{ ...GITHUB, state: "connected" }])).toContain("Git: GitHub connected")
+		expect(loaded([])).toContain("Git: none")
+		expect(text(state({ stepIndex: 4 }))).toContain("Git: Loading…")
+		expect(text(state({ stepIndex: 4, git: { status: "failed", message: "x" } }))).toContain("Git: Could not load")
+	})
+
+	it("marks the Git tab done once a host is connected", () => {
+		expect(text(state({ git: { status: "loaded", apps: [{ ...GITHUB, state: "connected" }] } }))).toContain("■ Git")
+	})
+
+	it.each([1, 20, 40, 80])("never exceeds width %i on any tab", (width) => {
+		const long = "x".repeat(200)
+		const longApp: GitApp = { ...GITHUB, name: long }
+		for (const stepIndex of [0, 1, 2, 3, 4]) {
+			const s = state({
+				stepIndex,
+				name: long,
+				nameError: long,
+				createError: long,
+				filter: "",
+				git: { status: "loaded", apps: [longApp, GITLAB] },
+				gitSignIn: { app: longApp, phase: "waiting", url: `https://example.test/${long}` },
+			})
+			for (const line of renderWizard(s, WIZARD_STEPS, testTheme, width)) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			}
+		}
+	})
+
+	it("survives a zero or negative width", () => {
+		for (const line of renderWizard(state(), WIZARD_STEPS, testTheme, 0)) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(1)
+		}
+	})
+})
+
+describe("templateSizeText", () => {
+	it("shows cpu and memory when both exist", () => {
+		expect(templateSizeText(BIG)).toBe("4 vCPU · 8Gi")
+	})
+
+	it("shows only what exists", () => {
+		expect(templateSizeText({ ...PLAIN, spec: { resources: { cpu: "2" } } })).toBe("2 vCPU")
+		expect(templateSizeText({ ...PLAIN, spec: { resources: { memory: "4Gi" } } })).toBe("4Gi")
+	})
+
+	it("is undefined without resources", () => {
+		expect(templateSizeText(PLAIN)).toBeUndefined()
+		expect(templateSizeText({ ...PLAIN, spec: { dependencies: ["git"] } })).toBeUndefined()
+	})
+})
+
+describe("decodeWizardKey", () => {
+	it.each([
+		["\x1b", "escape"],
+		["\x03", "escape"],
+		["\r", "enter"],
+		["\t", "next"],
+		["\x1b[C", "next"],
+		["\x1b[Z", "prev"],
+		["\x1b[D", "prev"],
+		["\x1b[A", "up"],
+		["\x1b[B", "down"],
+		["\x7f", "backspace"],
+	])("decodes %j as %s", (data, kind) => {
+		expect(decodeWizardKey(data)?.kind).toBe(kind)
+	})
+
+	it("decodes printable text and a bracketed paste", () => {
+		expect(decodeWizardKey("a")).toEqual({ kind: "text", text: "a" })
+		expect(decodeWizardKey("\x1b[200~my\nname\x1b[201~")).toEqual({ kind: "text", text: "my name" })
+	})
+
+	it("ignores other control input", () => {
+		expect(decodeWizardKey("\x01")).toBeUndefined()
+		expect(decodeWizardKey("\x1b[200~\x1b[201~")).toBeUndefined()
+	})
+})
+
+describe("createWizardComponent", () => {
+	function mount(initial = state(), signIn: WizardComponentOptions["signInGit"] = () => new Promise<void>(() => {})) {
+		const tui = { requestRender: vi.fn() }
+		const done = vi.fn()
+		const onOpenSecrets = vi.fn()
+		const signInGit = vi.fn(signIn)
+		let push: ((fn: (s: WizardState) => WizardState) => void) | undefined
+		const component = createWizardComponent(
+			tui,
+			testTheme,
+			{
+				initial,
+				steps: WIZARD_STEPS,
+				onOpenSecrets,
+				signInGit,
+				subscribe: (update) => {
+					push = update
+				},
+			},
+			done,
+		)
+		const render = () => component.render(100).map(stripTerminalSequences).join("\n")
+		return {
+			component,
+			tui,
+			done,
+			onOpenSecrets,
+			signInGit,
+			render,
+			push: (fn: (s: WizardState) => WizardState) => push?.(fn),
+		}
+	}
+
+	it("re-renders after input", () => {
+		const { component, tui, render } = mount()
+		component.handleInput?.("x")
+		expect(tui.requestRender).toHaveBeenCalled()
+		expect(render()).toContain("> projx█")
+	})
+
+	it("Esc ends with cancel, once", () => {
+		const { component, done } = mount()
+		component.handleInput?.("\x1b")
+		component.handleInput?.("\x1b")
+		expect(done).toHaveBeenCalledTimes(1)
+		expect(done).toHaveBeenCalledWith({ kind: "cancel" })
+	})
+
+	it("submit ends with the answers", () => {
+		const { component, done } = mount(state({ stepIndex: 4, template: { kind: "default" } }))
+		component.handleInput?.("\r")
+		expect(done).toHaveBeenCalledWith({ kind: "submit", state: expect.objectContaining({ name: "proj" }) })
+	})
+
+	it("the console row ends the wizard with the answers", () => {
+		const { component, done } = mount(state({ stepIndex: 1, templateCursor: 2 }))
+		component.handleInput?.("\r")
+		expect(done).toHaveBeenCalledWith({ kind: "open-templates-console", state: expect.any(Object) })
+	})
+
+	it("opening secrets keeps the wizard open", () => {
+		const { component, done, onOpenSecrets, render } = mount(state({ stepIndex: 3 }))
+		component.handleInput?.("\r")
+		expect(onOpenSecrets).toHaveBeenCalledTimes(1)
+		expect(done).not.toHaveBeenCalled()
+		expect(render()).toContain("■ Credentials")
+	})
+
+	it("applies outside updates, such as templates that finished loading", () => {
+		const { push, render } = mount(state({ stepIndex: 1, templates: { status: "loading" } }))
+		expect(render()).toContain("Loading templates…")
+		push((s) => withTemplates(s, { status: "loaded", items: [PLAIN] }))
+		expect(render()).toContain("> plain")
+	})
+
+	describe("git sign-in", () => {
+		const onGit = () => state({ stepIndex: 2, git: { status: "loaded", apps: [GITHUB] }, gitCursor: 0 })
+
+		it("Enter on a row that needs a sign-in runs it with a live signal and the updater", () => {
+			const { component, signInGit, render } = mount(onGit())
+			component.handleInput?.("\r")
+			expect(signInGit).toHaveBeenCalledWith(GITHUB, expect.any(AbortSignal), expect.any(Function))
+			expect(signInGit.mock.calls[0]?.[1].aborted).toBe(false)
+			expect(render()).toContain("Opening GitHub in your browser…")
+		})
+
+		it("the updater changes what the wizard shows", () => {
+			const { component, signInGit, render } = mount(onGit())
+			component.handleInput?.("\r")
+			const update = signInGit.mock.calls[0]?.[2]
+			update?.((s) => ({ ...s, gitSignIn: { app: GITHUB, phase: "waiting", url: "https://example.test/a" } }))
+			expect(render()).toContain("https://example.test/a")
+		})
+
+		it("Esc while signing in aborts the sign-in and keeps the wizard open", () => {
+			const { component, signInGit, done, render } = mount(onGit())
+			component.handleInput?.("\r")
+			component.handleInput?.("\x1b")
+			expect(signInGit.mock.calls[0]?.[1].aborted).toBe(true)
+			expect(done).not.toHaveBeenCalled()
+			expect(render()).not.toContain("Opening GitHub")
+			expect(render()).toContain("Connect GitHub or GitLab")
+		})
+
+		it("closing the wizard aborts a running sign-in", () => {
+			const { component, signInGit, done } = mount(onGit())
+			component.handleInput?.("\r")
+			const signal = signInGit.mock.calls[0]?.[1]
+			// Esc clears the wait first, so close with a second Esc.
+			component.handleInput?.("\x1b")
+			component.handleInput?.("\x1b")
+			expect(signal?.aborted).toBe(true)
+			expect(done).toHaveBeenCalledWith({ kind: "cancel" })
+		})
+
+		it("dispose aborts a running sign-in and ignores later updates", () => {
+			const { component, signInGit, tui } = mount(onGit())
+			component.handleInput?.("\r")
+			const [, signal, update] = signInGit.mock.calls[0] ?? []
+			component.dispose()
+			expect(signal?.aborted).toBe(true)
+			tui.requestRender.mockClear()
+			update?.((s) => ({ ...s, name: "changed" }))
+			expect(tui.requestRender).not.toHaveBeenCalled()
+		})
+
+		it("a sign-in that throws shows its message in the step", async () => {
+			const { component, render } = mount(onGit(), async () => {
+				throw new Error("boom")
+			})
+			component.handleInput?.("\r")
+			await vi.waitFor(() => expect(render()).toContain("boom"))
+			expect(render()).not.toContain("Opening GitHub")
+		})
+	})
+})

@@ -69,7 +69,7 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 	}
 })
 
-test("create hands off to the console", async ({ terminal }) => {
+test("c in the browser opens the create wizard", async ({ terminal }) => {
 	const fake = await startFakeRemoteWorkspace({
 		workspaces: [{ id: "ws-awake", description: "awake-box", status: "ACTIVE" }],
 	})
@@ -77,7 +77,7 @@ test("create hands off to the console", async ({ terminal }) => {
 		await runKimchiSession(
 			terminal,
 			{
-				artifactName: "remote-workspace-create-console",
+				artifactName: "remote-workspace-create-from-browser",
 				responses: [],
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
@@ -85,34 +85,14 @@ test("create hands off to the console", async ({ terminal }) => {
 				terminal.submit("/remote-workspace")
 				await waitForText(terminal, PANEL_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.keyPress("c")
-				await waitForText(terminal, "workspaces?org=org-fake", { timeoutMs: INPUT_TIMEOUT_MS })
-				await waitForText(terminal, "Create the workspace in the console, then run /remote-workspace again.", {
-					timeoutMs: INPUT_TIMEOUT_MS,
-				})
-				trace.step("the console URL is shown as text")
-			},
-		)
-	} finally {
-		await fake.close()
-	}
-})
+				await waitForText(terminal, "Create a workspace", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).not.toContain("Create your first workspace")
+				trace.step("c opens the create wizard")
 
-test("a user without workspaces is sent to the console", async ({ terminal }) => {
-	const fake = await startFakeRemoteWorkspace({ workspaces: [] })
-	try {
-		await runKimchiSession(
-			terminal,
-			{
-				artifactName: "remote-workspace-empty",
-				responses: [],
-				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
-			},
-			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
-				await waitForText(terminal, "You have no remote workspaces yet.", { timeoutMs: STARTUP_TIMEOUT_MS })
-				await waitForText(terminal, "workspaces?org=org-fake", { timeoutMs: INPUT_TIMEOUT_MS })
-				expect(viewText(terminal)).not.toContain(PANEL_HINT)
-				trace.step("no empty browser; the console link is shown")
+				terminal.keyEscape()
+				await waitForText(terminal, "No workspace was created.", { timeoutMs: INPUT_TIMEOUT_MS })
+				expect(fake.calls.filter((c) => c.method === "PUT")).toEqual([])
+				trace.step("Esc cancels without creating a workspace")
 			},
 		)
 	} finally {
