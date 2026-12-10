@@ -58,6 +58,7 @@ import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
 import { startFermentRun } from "../ferment-v3/command.js"
+import { isFermentRunPublish } from "../ferment-v3/publish-permission.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { isPathWithin } from "../lsp/utils.js"
@@ -2382,6 +2383,29 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							(mode === "default" && isReadOnlyDocCliCommand(command)))
 					) {
 						emitToolDecision(pi, event, mode, "accept", "bundled_skill_cli")
+						return undefined
+					}
+				}
+				// A /ferment run authorizes pushing its feature branch and opening that branch's PR (ferment-v3/
+				// publish-permission.ts lists the exact command shapes). Auto mode accepts those without the classifier;
+				// any other shape, including a push to another branch, still goes through it. Deny rules and a mode
+				// change during the branch lookup still win.
+				if (!isWorker && toolName === "bash" && mode === "auto" && typeof input.command === "string") {
+					const cwd = typeof input.cwd === "string" ? resolve(ctx.cwd, input.cwd) : ctx.cwd
+					if (await isFermentRunPublish(ctx.sessionManager.getSessionId(), input.command, cwd, ctx.signal)) {
+						if (getRuntimePermissionMode().mode !== mode) continue
+						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							emitToolDecision(
+								pi,
+								event,
+								mode,
+								decision.kind === "block" ? "reject" : "accept",
+								sharedBashPolicySourceDetail(decision),
+							)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+						}
+						emitToolDecision(pi, event, mode, "accept", "ferment_internal")
 						return undefined
 					}
 				}

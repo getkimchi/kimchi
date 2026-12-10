@@ -35,7 +35,9 @@ An unanswered question waits for the user just as it does in any other session. 
 
 Starting from `default` switches the session to `auto` with a runtime-owned mode change; it does not rewrite the user's saved default. Auto and yolo modes are left unchanged. The switch is never reversed when the run ends.
 
-If organization policy disallows auto, the session stays in default mode and the model's push and PR commands still use ordinary approval prompts. Auto mode does not bypass operations that require confirmation.
+In auto mode, while a run is active, the permission gate accepts the run's own publish commands without asking the classifier: `[cd <dir> &&] git [-C <dir>] push [-u] <remote> <branch|HEAD>` when `<branch>` is the checkout's current branch and not the remote's default branch, and `[cd <dir> &&] gh pr create …` / `glab mr create …` on such a branch (`--head`/`--source-branch`, when given, must name it). The decision is recorded as `ferment_internal`. Any other shape goes to the classifier as before: force-push, delete, a refspec, another branch, the default branch, `--all`/`--tags`, expansions, redirects, env prefixes, or more chained commands. Deny rules still win. The shapes live in `src/extensions/ferment-v3/publish-permission.ts`.
+
+If organization policy disallows auto, the session stays in default mode and the model's push and PR commands still use ordinary approval prompts.
 
 ## Branches and worktrees
 

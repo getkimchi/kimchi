@@ -180,6 +180,10 @@ const isResourceEnabledMock = vi.mocked(isResourceEnabled)
 // write/edit deny over the doc-cli load path anchors on this dir. Tests set it
 // to a temp tree per case.
 const bundledSkillsDirState = vi.hoisted(() => ({ dir: "" as string }))
+const fermentPublish = vi.hoisted(() => ({ allowed: false }))
+vi.mock("../ferment-v3/publish-permission.js", () => ({
+	isFermentRunPublish: vi.fn(async () => fermentPublish.allowed),
+}))
 
 vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
 	resolveBundledSkillsDir: vi.fn(() => bundledSkillsDirState.dir || null),
@@ -10473,5 +10477,51 @@ describe("checkCompoundCommand kubectl expansion", () => {
 
 	it("still auto-allows a safe kubectl compound", () => {
 		expect(checkCompoundCommand("ls && kubectl get pods -A", []).decision).toBe("allow")
+	})
+})
+
+describe("a /ferment run's own push and PR in auto mode", () => {
+	const push = {
+		type: "tool_call",
+		toolCallId: "tc-push",
+		toolName: "bash",
+		input: { command: "git push -u origin feat/x" },
+	}
+
+	beforeEach(() => {
+		fermentPublish.allowed = false
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	it("accepts the run's feature-branch publish without the classifier", async () => {
+		fermentPublish.allowed = true
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		expect(await harness.fire("tool_call", push, ctx)).toBeUndefined()
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "ferment_internal" })])
+	})
+
+	it("leaves any other push to the classifier", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await harness.fire("tool_call", push, ctx)
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+	})
+
+	it("lets a deny rule block the run's publish", async () => {
+		fermentPublish.allowed = true
+		const harness = createPermissionsHarness(["bash"], { auto: true, "deny-tool": "bash(git push:*)" })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		expect(await harness.fire("tool_call", push, ctx)).toMatchObject({ block: true })
+		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 })
