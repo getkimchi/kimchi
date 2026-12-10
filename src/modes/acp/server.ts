@@ -169,6 +169,7 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
+import { onSideChatBridgeRegistered } from "../../extensions/side-chat/registry.js"
 import { getPerfLane, type LoadEndSource } from "../../extensions/telemetry/perf/lane.js"
 import type { StartMark } from "../../extensions/telemetry/perf/marks.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
@@ -211,6 +212,7 @@ import { TurnArtifactBuffer } from "./artifact-links.js"
 import {
 	ADVERTISED_CAPABILITIES,
 	AVAILABLE_EXT_METHODS,
+	AVAILABLE_EXT_NOTIFICATIONS,
 	BACKGROUND_RUNS_CAPABILITY,
 	getClientOptedIntoArtifacts,
 	getClientOptedIntoBackgroundRuns,
@@ -254,9 +256,19 @@ import {
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
+import {
+	handleSideChatClose,
+	handleSideChatHistory,
+	handleSideChatOpen,
+	handleSideChatPrompt,
+	handleSideChatResume,
+	handleSideChatSendToMain,
+	handleSideChatWrap,
+} from "./ext-methods/side-chat.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
+import { emitExtNotification } from "./ext-notifications.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import {
 	buildModelThinkingMeta,
@@ -671,6 +683,20 @@ export class KimchiAcpAgent {
 			}),
 			requestRefresh: () => this.commandsRefresher.request(),
 		})
+
+		// Side-chat bridges register during session creation (the extension's
+		// session_start), before this.sessions.set() — attach immediately and
+		// gate each update on the session still being known.
+		onSideChatBridgeRegistered((sessionId, bridge) => {
+			bridge.subscribe((update) => {
+				if (!this.sessions.has(sessionId)) return
+				emitExtNotification(this.conn, AVAILABLE_EXT_NOTIFICATIONS.side_chat_update, {
+					sessionId,
+					sideChatId: bridge.lastSideChatId ?? "",
+					update,
+				})
+			})
+		})
 	}
 
 	async initialize(request: InitializeRequest): Promise<InitializeResponse> {
@@ -1048,6 +1074,7 @@ export class KimchiAcpAgent {
 				session,
 				thinkingLevelByModel: readSessionThinkingSelections(session.sessionManager.getEntries()),
 				unsubscribe: () => {},
+				consumedQueueEchoes: [],
 				cwd: session.sessionManager.getCwd(),
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
@@ -1699,6 +1726,7 @@ export class KimchiAcpAgent {
 				unsubscribe: () => {},
 				// The session header cwd was validated against params.cwd above, so
 				// the session manager's cwd is the session's true cwd.
+				consumedQueueEchoes: [],
 				cwd: session.sessionManager.getCwd(),
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
@@ -2366,6 +2394,20 @@ export class KimchiAcpAgent {
 					throw RequestError.methodNotFound(AVAILABLE_EXT_METHODS.live_sessions)
 				}
 				return handleLiveSessions((sessionId) => this.sessions.get(sessionId)?.session, params)
+			case AVAILABLE_EXT_METHODS.side_chat_open:
+				return handleSideChatOpen(params)
+			case AVAILABLE_EXT_METHODS.side_chat_prompt:
+				return handleSideChatPrompt(params)
+			case AVAILABLE_EXT_METHODS.side_chat_wrap:
+				return handleSideChatWrap(params)
+			case AVAILABLE_EXT_METHODS.side_chat_send_to_main:
+				return handleSideChatSendToMain(params)
+			case AVAILABLE_EXT_METHODS.side_chat_close:
+				return handleSideChatClose(params)
+			case AVAILABLE_EXT_METHODS.side_chat_history:
+				return handleSideChatHistory(params)
+			case AVAILABLE_EXT_METHODS.side_chat_resume:
+				return handleSideChatResume(params)
 			case AVAILABLE_EXT_METHODS.memory_get:
 				return handleMemoryGet({}, params)
 			case AVAILABLE_EXT_METHODS.memory_update:
@@ -2986,6 +3028,26 @@ export class KimchiAcpAgent {
 		this.subagentRegistry.cleanup(parentSessionId)
 	}
 
+	/** Echo extension-injected user text once; queue reconciliation owns steer echoes. */
+	private echoInjectedUserMessage(sessionId: string, entry: SessionRecord, content: unknown): void {
+		const text = userMessageText(content)
+		if (!text) return
+		const consumed = entry.consumedQueueEchoes.indexOf(text)
+		if (consumed >= 0) {
+			entry.consumedQueueEchoes.splice(consumed, 1)
+			return
+		}
+		if (entry.turn) return
+		this.send({
+			sessionId,
+			update: {
+				sessionUpdate: "user_message_chunk",
+				messageId: crypto.randomUUID(),
+				content: { type: "text", text },
+			},
+		})
+	}
+
 	private onSessionEvent(sessionId: string, event: AgentSessionEvent): void {
 		const route = this.subagentRegistry.getLive(sessionId)
 		const entry = this.sessions.get(sessionId) ?? route?.record
@@ -3024,6 +3086,7 @@ export class KimchiAcpAgent {
 					steering: steering.previousQueue,
 					followUp: followUp.previousQueue,
 				}
+				entry.consumedQueueEchoes.push(...steering.consumedFromFront, ...followUp.consumedFromFront)
 				// Echo the client's original text for rewritten steers:
 				// pending-steer acknowledgements match the submitted text exactly.
 				for (const update of steering.sessionUpdates) {
@@ -3041,6 +3104,9 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_start": {
+				// A consumed queue text that never reached message_start must not
+				// suppress an identical injection in a later run.
+				entry.consumedQueueEchoes.length = 0
 				// New turn → contentIndex restarts from 0 and any in-flight tool
 				// id mappings from the previous turn are stale (the calls either
 				// ended or were orphaned). Wipe both maps so fresh allocations
@@ -3102,6 +3168,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_settled": {
+				entry.consumedQueueEchoes.length = 0
 				// Held plan-review execution drained: pi-mono emits agent_settled
 				// exactly once, after the FULL run chain (chained continues, retries,
 				// compaction) completes — the deterministic end point for an internal
@@ -3155,6 +3222,8 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "message_start": {
+				if (event.message.role === "user" && !route)
+					this.echoInjectedUserMessage(sessionId, entry, event.message.content)
 				// New assistant message → contentIndex restarts from 0. Wipe the
 				// per-message maps so a fresh block at index 0 gets a fresh id
 				// (and no streamed prefix) instead of inheriting the previous

@@ -199,6 +199,8 @@ export type SessionRecord = {
 	 * be translated back to their originals on those surfaces.
 	 */
 	steerEchoRewrites: SteerEchoRewrite[]
+	/** Delivered queue texts whose subsequent message_start must not be echoed twice. */
+	consumedQueueEchoes: string[]
 	/**
 	 * Per-session skill commands advertised to the ACP client. Populated from
 	 * the session cwd during newSession/loadSession so command names can be
@@ -239,6 +241,7 @@ export function createProjectionSessionRecord(
 		heldBackgroundToolCalls: new Map(),
 		skillCommands: new Map(),
 		steerEchoRewrites: [],
+		consumedQueueEchoes: [],
 		subagentParentSessionId: parentSessionId,
 	}
 	record.nextToolCallId = childToolIdHistory.nextSequenceFloor()

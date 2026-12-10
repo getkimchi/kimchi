@@ -50,6 +50,15 @@ export const AVAILABLE_EXT_METHODS = {
 	// into SESSION_MESSAGES_CAPABILITY. No RFD covers it: Session List (session/list) lists one agent's saved
 	// sessions and Prompt Suggestions offers whole prompts, so this is an own design.
 	live_sessions: `_${CAPABILITIES_KEY}/live_sessions`,
+	// Side chat (the /btw extension). The client renders the split view from
+	// side_chat_update; these methods open/prompt/wrap/close/resume the chat.
+	side_chat_open: `_${CAPABILITIES_KEY}/side_chat_open`,
+	side_chat_prompt: `_${CAPABILITIES_KEY}/side_chat_prompt`,
+	side_chat_wrap: `_${CAPABILITIES_KEY}/side_chat_wrap`,
+	side_chat_send_to_main: `_${CAPABILITIES_KEY}/side_chat_send_to_main`,
+	side_chat_close: `_${CAPABILITIES_KEY}/side_chat_close`,
+	side_chat_history: `_${CAPABILITIES_KEY}/side_chat_history`,
+	side_chat_resume: `_${CAPABILITIES_KEY}/side_chat_resume`,
 
 	// Sessionless inbound — no session involved.
 	auth_status: `_${CAPABILITIES_KEY}/auth_status`,
@@ -108,6 +117,9 @@ export const AVAILABLE_EXT_NOTIFICATIONS = {
 	skill_autoload: `_${CAPABILITIES_KEY}/skill_autoload`,
 	background_run_start: `_${CAPABILITIES_KEY}/background_run_start`,
 	background_run_end: `_${CAPABILITIES_KEY}/background_run_end`,
+	// Side-chat stream; sessionId + sideChatId in the payload (queue_dropped
+	// precedent), so it is not advertised in _meta.
+	side_chat_update: `_${CAPABILITIES_KEY}/side_chat_update`,
 } as const
 
 export type AcpExtMethod = keyof typeof AVAILABLE_EXT_METHODS

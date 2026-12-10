@@ -5,6 +5,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createSideChatHost } from "../__mocks__/side-chat-host.js"
 import type * as Harness from "./harness.js"
 import sideChatExtension from "./index.js"
+import { getSideChatBridge, resetSideChatBridges } from "./registry.js"
 
 const live = vi.hoisted(() => ({ compositors: 0, mouseInterceptors: 0, harnessInstalls: 0 }))
 /** Set to make getSideChatHost return a fake host (e.g. a non-fullscreen one). */
@@ -117,16 +118,28 @@ describe("side chat extension", () => {
 })
 
 describe("side chat in ACP mode", () => {
-	it("registers no /btw command or shortcuts, so ACP never advertises a TUI-only command", () => {
+	it("registers /btw and an ACP bridge without installing the TUI patch", async () => {
 		acpMode.current = true
 		try {
 			const installsBefore = live.harnessInstalls
 			const pi = setup()
-			expect(pi.registerCommand).not.toHaveBeenCalled()
-			expect(pi.registerShortcut).not.toHaveBeenCalled()
+			expect(pi.getRegisteredShortcutKeys()).toEqual(["ctrl+alt+left", "ctrl+alt+right"])
+			expect(pi.registerCommand.mock.calls.map(([name]) => name)).toEqual(["btw"])
 			expect(live.harnessInstalls).toBe(installsBefore)
+
+			const ctx = createCommandContext()
+			await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
+			const sessionId = ctx.sessionManager.getSessionId()
+			expect(getSideChatBridge(sessionId)).toBeDefined()
+
+			await pi.getRegisteredCommand("btw").handler("history", ctx)
+			expect(ctx.ui.notify).toHaveBeenCalledWith("No side chats in this session yet. Start one with /btw.", "info")
+
+			await pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
+			expect(getSideChatBridge(sessionId)).toBeUndefined()
 		} finally {
 			acpMode.current = false
+			resetSideChatBridges()
 		}
 	})
 })
