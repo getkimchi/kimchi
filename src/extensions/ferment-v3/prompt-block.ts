@@ -3,7 +3,7 @@ import { isFermentRunActive } from "./state.js"
 export function renderFermentPromptBlock(sessionId: string, prWatchAvailable: boolean): string | undefined {
 	if (!isFermentRunActive(sessionId)) return undefined
 	return `## /ferment run
-The user started this task with /ferment and may not be watching.
+The user started this task with /ferment and may not be watching. The task is done only when its pull request is open: don't end your turn after a local edit or commit. Stop earlier only to wait for the user's answer to a question, or when rule 5 applies. These steps take precedence over skills or habits that stop at a local commit.
 1. Research gate: before editing, read the code, docs and tests this task touches with a few targeted reads, not a survey. If the task links to a ticket, issue or document, read it first with the tools you have; if you can't, ask the user to paste it.
 2. Scope statement: write "Doing X, not Y, done when Z" in one or two sentences, then start. If something material is unclear, ask with the questionnaire tool.
 3. Work on a feature branch. If the current non-default branch is unrelated to this task, branch from the up-to-date default branch. Use a git worktree when the tree has unrelated uncommitted changes.

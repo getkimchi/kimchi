@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
 	findPullRequest: vi.fn(),
 	watch: vi.fn(),
 	watcher: vi.fn(),
-	anchor: vi.fn(),
 }))
 vi.mock("./pull-request.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./pull-request.js")>()),
@@ -27,10 +26,6 @@ vi.mock("./pull-request.js", async (importOriginal) => ({
 	watchFermentPR: mocks.watch,
 }))
 vi.mock("../pr-watch/index.js", () => ({ getPRWatcher: mocks.watcher }))
-vi.mock("../pull-request-status/command-anchor.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../pull-request-status/command-anchor.js")>()),
-	anchorDirectory: mocks.anchor,
-}))
 vi.mock("../agent-worker-context.js", () => ({ isAgentWorker: () => false }))
 vi.mock("../pr-watch/settings.js", () => ({
 	readPRWatchPreference: () => undefined,
@@ -78,7 +73,6 @@ describe("Ferment V3 lifecycle wiring", () => {
 		mocks.findPullRequest.mockResolvedValue(undefined)
 		mocks.watch.mockResolvedValue({ ok: true })
 		mocks.watcher.mockReturnValue({ add: vi.fn() })
-		mocks.anchor.mockImplementation((cwd: string) => Promise.resolve(cwd))
 		setCurrentFermentRun("test-session", undefined)
 		cancelPendingFermentRun("test-session")
 	})
@@ -192,21 +186,15 @@ describe("Ferment V3 lifecycle wiring", () => {
 		})
 	})
 
-	it("uses the anchored worktree for the run's PR lookup", async () => {
-		const ctx = createContext({ cwd: "/work/widgets" })
+	it("looks for the run's PR in the checkout the model cd'd into, then in the session directory", async () => {
+		const ctx = createContext({ cwd: "/work" })
 		const harness = await setup(ctx)
 		setCurrentFermentRun("test-session", run())
-		mocks.anchor.mockResolvedValue("/work/widgets-linked")
-		await publish(harness, ctx, "cd /work/widgets-linked && git push origin feat/v3")
+		await publish(harness, ctx, "cd /work/widgets && git push origin feat/v3")
 
 		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(mocks.anchor).toHaveBeenCalledWith(
-			"/work/widgets",
-			"/work/widgets-linked",
-			expect.any(AbortSignal),
-			expect.any(Number),
-		)
-		expect(mocks.findPullRequest).toHaveBeenCalledWith(run(), "/work/widgets-linked", expect.any(AbortSignal))
+		expect(mocks.findPullRequest.mock.calls.map((call) => call[1])).toEqual(["/work/widgets", "/work"])
+		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
 	it("warns once with the exact retry text when an available watcher rejects the grant", async () => {
@@ -309,7 +297,6 @@ describe("Ferment V3 ordinary-flow regressions", () => {
 		mocks.findPullRequest.mockResolvedValue(undefined)
 		mocks.watch.mockResolvedValue({ ok: true })
 		mocks.watcher.mockReturnValue({ add: vi.fn() })
-		mocks.anchor.mockImplementation((cwd: string) => Promise.resolve(cwd))
 		setCurrentFermentRun("test-session", undefined)
 		cancelPendingFermentRun("test-session")
 	})
@@ -363,22 +350,6 @@ describe("Ferment V3 ordinary-flow regressions", () => {
 		await harness.emit("agent_settled", { aborted: false }, ctx)
 		expect(harness.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pending objective")
 		expect(currentFermentRun("test-session")).toMatchObject({ objective: "pending objective" })
-	})
-
-	it("logs an anchor failure only at debug level and retains the active run", async () => {
-		const debug = vi.spyOn(console, "debug").mockImplementation(() => {})
-		const ctx = createContext({ cwd: "/work/widgets" })
-		const harness = await setup(ctx)
-		setCurrentFermentRun("test-session", run())
-		mocks.anchor.mockRejectedValue(new Error("worktree listing failed"))
-		await publish(harness, ctx)
-
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(debug).toHaveBeenCalledWith("ferment-v3: checkout anchor failed", expect.any(Error))
-		expect(ctx.ui.notify).not.toHaveBeenCalled()
-		expect(isFermentRunActive("test-session")).toBe(true)
-		expect(mocks.anchor).toHaveBeenCalledTimes(2)
 	})
 
 	it("aborts an awaited lookup when the run is replaced", async () => {

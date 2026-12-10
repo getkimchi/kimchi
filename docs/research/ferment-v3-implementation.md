@@ -267,7 +267,7 @@ export function startFermentRun(
 // pull-request.ts
 export function findRunPullRequest(
 	run: FermentRun,
-	cwd: string, // the anchor directory pull-request-status tracks (follows `cd <worktree>`)
+	cwd: string, // the checkout the PR was found in (the last `cd` target, or the session directory)
 	signal: AbortSignal,
 ): Promise<{ url: string; cwd: string; provider: "github" | "gitlab" } | undefined> // undefined on any failure
 export function watchFermentPR(
@@ -307,7 +307,7 @@ The text after `/ferment` is the objective verbatim. V1 words have no special me
 A block with owner `ferment-v3`, id `ferment-run`, rendered only while the session's run is active, and registered as `dynamic` in `KNOWN_REGISTRARS`. Draft text:
 
 > ## /ferment run
-> The user started this task with /ferment and may not be watching.
+> The user started this task with /ferment and may not be watching. The task is done only when its pull request is open: don't end your turn after a local edit or commit. Stop earlier only to wait for the user's answer to a question, or when rule 5 applies. These steps take precedence over skills or habits that stop at a local commit.
 > 1. Research gate: before editing, read the code, docs and tests this task touches with a few targeted reads, not a survey. If the task links to a ticket, issue or document, read it first with the tools you have; if you can't, ask the user to paste it.
 > 2. Scope statement: write "Doing X, not Y, done when Z" in one or two sentences, then start. If something material is unclear, ask with the questionnaire tool.
 > 3. Work on a feature branch. If the current non-default branch is unrelated to this task, branch from the up-to-date default branch. Use a git worktree when the tree has unrelated uncommitted changes.
@@ -320,12 +320,12 @@ The block is the same for every run, apart from the optional rule 6. It says not
 ### 5.5 Finding the run's PR and starting PR Watch
 
 **When Kimchi looks.**
-- `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. A `cd <worktree>` updates the current anchor directory, as `pull-request-status` does today (`observedCommandDirectory`). The shared publish detector keeps its original simple behavior: no new `git -C`, global-flag, wrapper, heredoc, or continuation parsing.
-- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` once using `ctx.cwd` / the current anchor branch. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
+- `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. A `cd <dir>` updates the observed directory (`observedCommandDirectory`, shared with `pull-request-status`). The shared publish detector keeps its original simple behavior: no new `git -C`, global-flag, wrapper, heredoc, or continuation parsing.
+- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` in the observed directory, then in `ctx.cwd` if different. The observed directory may be any checkout, including a clone made when the session started outside a repository. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
 
 **What counts as the run's PR** (`findRunPullRequest`):
-1. `lookupBranchPullRequest(anchor, signal)` returns an open PR/MR for the anchor's current branch.
-2. Its head commit equals `git rev-parse HEAD` in the anchor.
+1. `lookupBranchPullRequest(directory, signal)` returns an open PR/MR for that checkout's current branch.
+2. Its head commit equals `git rev-parse HEAD` in that directory.
 3. Its head commit differs from `run.startHead` when `startHead` is not null. A PR whose head is still the commit from the start of the run predates the run's work.
 
 Any failure returns `undefined` and Kimchi stays silent: an unsupported remote, a lookup error or timeout, no PR, a closed PR, or a head mismatch. Each later settle tries again while the pending flag remains set. Failures are logged at debug level only.
@@ -502,8 +502,8 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | The model pushed but didn't open a PR | Lookup finds nothing; silent. The model's message says what it did. |
 | Push or PR creation fails (rejected, `gh` error, no auth) | The model sees the error in its tool result and retries, fixes it, or asks. Kimchi shows nothing. |
 | Unsupported remote (Bitbucket, unknown host) | The model can open the PR itself, but Kimchi can't verify it, so PR Watch doesn't start. Documented gap. |
-| The model opens the PR from a worktree | The anchor follows `cd <worktree>`; the lookup runs there. |
-| The model `cd`s with an absolute path the anchor logic misses | Lookup runs in the old directory, finds nothing, stays silent. The user can run `/pr-watch`. |
+| The model opens the PR from a worktree or a fresh clone | The observed directory follows `cd <dir>`; the lookup runs there first. |
+| The model `cd`s with a form the parser misses | Lookup runs in the old directory, finds nothing, stays silent. The user can run `/pr-watch`. |
 | Permission prompts | Default mode was switched to auto, so the classifier decides. Anything it doesn't rate `safe` prompts as usual. |
 | Org policy disallows auto | Stays in default. Push and `gh pr create` prompt as usual. |
 | PR Watch disabled, or ACP without opt-in | PR found, `pr_watch_started ok:false`, the model already told the user (rule 6). |
@@ -523,7 +523,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | `command.test.ts` | Idle → `sendUserMessage(objective)`. Busy → store pending without sending or starting telemetry. Stop and confirmed replacement handle pending without telemetry. Print refused. Plan mode and policy refused. A failing or slow `rev-parse` → run starts with `startHead: null` and no notice. `stop` with and without a run, in Plan mode too, any case and spacing. Bare with an active run → status, no prompt. `stop now` and `Stop the flaky test` → objectives. Bare with UI → prompt, typed text is the objective. Bare with UI + cancel/blank → no run, no notice. Bare without UI → usage. Replace confirm yes/no. Default→auto switch and its policy fallback. Auto/yolo untouched. |
 | `prompt-block.test.ts` | Renders only while a run is active. Rule 6 only without a watcher. Stability contract entry. |
 | `pull-request.test.ts` | `findRunPullRequest`: open PR at local HEAD and past `startHead` → found. Head equals `startHead` → undefined. Head differs from local HEAD → undefined. Closed PR, lookup error, unsupported remote → undefined, no throw. `startHead: null` → any open PR at local HEAD. `watchFermentPR`: exact URL and grant; target flags checked; watcher missing; grant error; preference not written. |
-| `index.test.ts` | No publish → no lookup. Empty lookup keeps `publishSeen`; the next settle retries without another publish. Found → ordered watch/end events and flag cleanup. Natural settle activates pending once; aborted settle discards it; transformed or identical `message_start` text is irrelevant. Stop and replacement cover pending. Replacement and shutdown cancel awaited lookups. Anchor failure → debug only, run active and pending. Normal shutdown finalizes the run; ordinary resume leaves none; reload restores it. V3's watched URL is not offered again by the later PR Watch handler. |
+| `index.test.ts` | No publish → no lookup. Empty lookup keeps `publishSeen`; the next settle retries without another publish. Found → ordered watch/end events and flag cleanup. Natural settle activates pending once; aborted settle discards it; transformed or identical `message_start` text is irrelevant. Stop and replacement cover pending. Replacement and shutdown cancel awaited lookups. The lookup runs in the cd'd checkout, then the session directory. Normal shutdown finalizes the run; ordinary resume leaves none; reload restores it. V3's watched URL is not offered again by the later PR Watch handler. |
 | `state.test.ts` | Append, replace, end, replay. |
 
 ### 9.2 End-to-end with the real binary
@@ -608,7 +608,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 12. Known gaps to document
 
 - **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends. Ordinary resume has no active run; `/reload` preserves continuity.
-- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The current anchor at settle is used rather than a publish-time directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
+- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The last observed directory at settle is used rather than a publish-time directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
 - **No nudge to finish.** If the model stops before opening the PR, nothing reminds it; the user asks it to. Revisit only if live runs show this happens.
 - **Questions wait.** A question the user doesn't answer waits, as in any session.
 - **Unsupported remotes:** the model may open the PR, but Kimchi can't verify it or start PR Watch.
@@ -622,7 +622,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 13. To verify during implementation
 
 - **V1. Pre-authorization wording.** Nudge rule 4 tells the model not to ask for approval before pushing and opening the PR. Check, in the green-theme live run, that it overrides a user skill that asks first. If it doesn't, report it; don't add harness logic.
-- **V2. Anchor directory.** Reuse `observedCommandDirectory` / `anchorDirectory` from `pull-request-status` as PR 2019 does today.
+- **V2. Observed directory.** Reuse `observedCommandDirectory` from `pull-request-status`; any checkout the model `cd`'d into is accepted, not only linked worktrees of the session's repository.
 - **V3. Mode switch in the TUI.** Keep PR 2019's `initiatedBy` choice that doesn't persist the user's default.
 - **V4. Handler order.** Confirm V3's `agent_settled` handler still runs before `pr-watch`'s offer.
 - **V5. Telemetry.** Confirm the attribute names against the ingestion allowlist conventions when writing PR 2.

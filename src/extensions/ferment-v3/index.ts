@@ -4,9 +4,8 @@ import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { getPRWatcher } from "../pr-watch/index.js"
 import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
-import { anchorDirectory, observedCommandDirectory } from "../pull-request-status/command-anchor.js"
+import { observedCommandDirectory } from "../pull-request-status/command-anchor.js"
 import { activateFermentObjective, cancelPendingFermentRun, startFermentRun, takePendingFermentRun } from "./command.js"
-import { lookupDeadline } from "./git.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import { findRunPullRequest, watchFermentPR } from "./pull-request.js"
 import { clearFermentRun, currentFermentRun, endFermentRun, type FermentRun, restoreFermentRun } from "./state.js"
@@ -131,14 +130,12 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const controller = new AbortController()
 		data.lookup = controller
 		try {
-			let anchor: string
-			try {
-				anchor = await anchorDirectory(ctx.cwd, data.observed, controller.signal, lookupDeadline())
-			} catch (error) {
-				console.debug("ferment-v3: checkout anchor failed", error)
-				return
+			// The model may work in a checkout it cd'd into (a clone or worktree), so look there first.
+			let pr: Awaited<ReturnType<typeof findRunPullRequest>>
+			for (const directory of new Set([data.observed ?? ctx.cwd, ctx.cwd])) {
+				pr = await findRunPullRequest(run, directory, controller.signal)
+				if (pr || controller.signal.aborted) break
 			}
-			const pr = await findRunPullRequest(run, anchor, controller.signal)
 			if (!pr || currentFermentRun(sessionId)?.id !== run.id) return
 
 			data.publishSeen = false

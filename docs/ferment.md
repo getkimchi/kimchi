@@ -59,7 +59,7 @@ After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi pe
 - have a head commit equal to that checkout's `HEAD`; and
 - differ from the run's starting `HEAD` when it was readable. This prevents a PR that predates the run from being adopted. If no starting `HEAD` was readable, any open PR at the current local head can qualify.
 
-A missing PR, unsupported remote, closed PR, timeout, or head mismatch leaves the run active and produces no harness notice. The plain `publishSeen` flag remains pending, so the next settle performs one more current-anchor lookup without requiring another publish command. The flag clears when the run's PR is found or the run ends. The model's own response remains the explanation of what happened. A model that stops without a PR likewise leaves the run active; Kimchi does not schedule a reminder or hidden PR turn.
+A missing PR, unsupported remote, closed PR, timeout, or head mismatch leaves the run active and produces no harness notice. The plain `publishSeen` flag remains pending, so the next settle performs one more lookup without requiring another publish command. The flag clears when the run's PR is found or the run ends. The model's own response remains the explanation of what happened. A model that stops without a PR likewise leaves the run active; Kimchi does not schedule a reminder or hidden PR turn.
 
 When the exact PR is verified, the run ends as `pr_opened`. Kimchi records the URL and starts PR Watch for that URL with:
 
@@ -83,7 +83,7 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 - Kimchi does not remind a model that stopped before opening a PR; ask it to continue.
 - Questions wait for the user. No recommended answers are auto-selected.
 - Unsupported remotes may allow the model to open a PR but prevent Kimchi from verifying it or starting PR Watch. Use `/pr-watch` manually when appropriate.
-- Command-directory tracking can miss an absolute-path `cd` form it does not understand; PR verification then silently tries the old checkout. The lookup uses the current anchor at settle, not the directory captured when the publish started.
+- The lookup runs in the last directory a command `cd`'d into (a clone or worktree, even when the session started outside any repository), then in the session directory. A `cd` form the parser does not understand leaves the previous directory; the lookup then finds nothing and stays silent.
 - Publish detection is deliberately limited to the plain `git push`, `gh pr create`, and `glab mr create` text forms. Wrappers and global-flag forms such as `git -C <worktree> push` do not trigger verification; use `/pr-watch` manually if needed.
 - PR Watch does not repair merge conflicts; resolve them in the checkout.
 - Review fixes do not reply on threads, and bot nitpicks count toward the three-repair limit.

@@ -19,6 +19,7 @@ describe("Ferment V3 prompt block", () => {
 		const block = renderFermentPromptBlock("test-session", true)
 
 		expect(block).toContain("## /ferment run")
+		expect(block).toContain("The task is done only when its pull request is open")
 		expect(block).toContain("Research gate")
 		expect(block).toContain("ticket, issue or document")
 		expect(block).toContain("Doing X, not Y, done when Z")

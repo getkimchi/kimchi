@@ -2,11 +2,6 @@ import { execFile } from "node:child_process"
 
 export const GIT_TIMEOUT_MS = 2000
 
-/** The deadline for resolving a run's checkout or branch, counted from now. */
-export function lookupDeadline(): number {
-	return Date.now() + GIT_TIMEOUT_MS
-}
-
 export function git(
 	cwd: string,
 	args: string[],
