@@ -1,5 +1,10 @@
-import { log } from "@clack/prompts"
+import { log, note } from "@clack/prompts"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.mock("@clack/prompts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@clack/prompts")>()
+	return { ...actual, note: vi.fn() }
+})
 
 vi.mock("./_helpers.js", () => ({
 	resolveApiKey: vi.fn(),
@@ -254,6 +259,21 @@ describe("runSetupTools", () => {
 			mode: "override",
 			failures: 0,
 		})
+	})
+
+	it("recommends the auth-safe runtime wrapper after override setup for Claude Code", async () => {
+		vi.mocked(resolveApiKey).mockReturnValue("test-key")
+		vi.mocked(promptToolSelection).mockResolvedValue({ kind: "next", value: ["claudecode"] })
+		vi.mocked(updateModelsConfig).mockResolvedValue({
+			models: [{ id: "kimi-k2.5" }],
+			// biome-ignore lint/suspicious/noExplicitAny: test data
+		} as any)
+		vi.mocked(applyToolConfigs).mockResolvedValue({ successes: ["Claude Code"], failures: [] })
+
+		expect(await runSetupTools([])).toBe(0)
+
+		const nextSteps = vi.mocked(note).mock.calls.find(([, title]) => title === "Next steps")
+		expect(nextSteps?.[0]).toBe("• kimchi claude (uses your selected Kimchi-key or Claude-subscription mode)")
 	})
 
 	it("FORCE_OFF: skips the consent prompt, resolves tools telemetry off, sends nothing", async () => {

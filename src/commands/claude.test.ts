@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("./_helpers.js", () => ({
@@ -25,7 +26,12 @@ vi.mock("../telemetry-policy.js", () => ({
 }))
 
 import { readJson } from "../config/json.js"
-import { resolveClaudeCodeAuthMode } from "../integrations/claude-code.js"
+import { resolveScopePath } from "../config/scope.js"
+import {
+	CLAUDE_CONFIG_PATH,
+	claudeCodeAuthModeFromEnv,
+	resolveClaudeCodeAuthMode,
+} from "../integrations/claude-code.js"
 import { runForeground } from "../integrations/spawn.js"
 import { prepareTool } from "./_helpers.js"
 import { runClaude } from "./claude.js"
@@ -143,6 +149,50 @@ describe("runClaude", () => {
 		expect(launchedOverrides?.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS")
 	})
 
+	it("uses project-scoped subscription settings when resolving authentication", async () => {
+		const globalSettings = resolveScopePath("global", CLAUDE_CONFIG_PATH)
+		const projectSettings = resolveScopePath("project", CLAUDE_CONFIG_PATH)
+		const projectLocalSettings = join(process.cwd(), ".claude", "settings.local.json")
+		const projectEnv = { ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: project-key" }
+		vi.mocked(readJson).mockImplementation((path) => {
+			if (path === projectSettings) return { env: projectEnv }
+			return {}
+		})
+		vi.mocked(resolveClaudeCodeAuthMode).mockImplementation(async (env) => ({
+			kind: "next",
+			value: claudeCodeAuthModeFromEnv(env),
+		}))
+
+		expect(await runClaude([])).toBe(0)
+
+		expect(readJson).toHaveBeenCalledWith(globalSettings)
+		expect(readJson).toHaveBeenCalledWith(projectSettings)
+		expect(readJson).toHaveBeenCalledWith(projectLocalSettings)
+		expect(resolveClaudeCodeAuthMode).toHaveBeenCalledWith(projectEnv)
+		expect(launchedEnv().ANTHROPIC_CUSTOM_HEADERS).toBe("X-API-Key: test-key")
+		expect(launchedEnv().ANTHROPIC_AUTH_TOKEN).toBe("")
+	})
+
+	it("lets project auth settings override user settings and clears a lower-scope subscription header", async () => {
+		const globalSettings = resolveScopePath("global", CLAUDE_CONFIG_PATH)
+		const projectSettings = resolveScopePath("project", CLAUDE_CONFIG_PATH)
+		vi.mocked(readJson).mockImplementation((path) => {
+			if (path === globalSettings) return { env: { ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: old-key" } }
+			if (path === projectSettings) return { env: { ANTHROPIC_AUTH_TOKEN: "project-key" } }
+			return {}
+		})
+		vi.mocked(resolveClaudeCodeAuthMode).mockImplementation(async (env) => ({
+			kind: "next",
+			value: claudeCodeAuthModeFromEnv(env),
+		}))
+
+		expect(await runClaude([])).toBe(0)
+
+		expect(resolveClaudeCodeAuthMode).toHaveBeenCalledWith({ ANTHROPIC_AUTH_TOKEN: "project-key" })
+		expect(launchedOverrides?.env.ANTHROPIC_AUTH_TOKEN).toBe("test-key")
+		expect(launchedOverrides?.env.ANTHROPIC_CUSTOM_HEADERS).toBe("")
+	})
+
 	it("does not launch when authentication mode selection is cancelled", async () => {
 		vi.mocked(resolveClaudeCodeAuthMode).mockResolvedValue({ kind: "cancel" })
 		expect(await runClaude([])).toBe(1)
@@ -160,6 +210,7 @@ describe("runClaude", () => {
 			"claude",
 			["--settings", expect.any(String), "-p", "hi"],
 			expect.any(Object),
+			expect.any(Function),
 		)
 		expect(launchedOverrides).toEqual({ env: { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "0" } })
 	})

@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import "../integrations/claude-code.js" // side-effect: register integration
 import { readJson } from "../config/json.js"
 import { resolveScopePath } from "../config/scope.js"
@@ -13,6 +13,39 @@ import {
 import { runForeground } from "../integrations/spawn.js"
 import { isTelemetryEnabled } from "../telemetry-policy.js"
 import { prepareTool } from "./_helpers.js"
+
+function readClaudeCodeSettings(): {
+	env: Record<string, unknown> | undefined
+	hasSubscriptionSettings: boolean
+} {
+	const projectSettingsPath = resolveScopePath("project", CLAUDE_CONFIG_PATH)
+	const userSettingsPath = process.env.CLAUDE_CONFIG_DIR
+		? join(process.env.CLAUDE_CONFIG_DIR, "settings.json")
+		: resolveScopePath("global", CLAUDE_CONFIG_PATH)
+	const settingsPaths = [
+		userSettingsPath,
+		projectSettingsPath,
+		join(dirname(projectSettingsPath), "settings.local.json"),
+	]
+	let selectedEnv: Record<string, unknown> | undefined
+	let hasSubscriptionSettings = false
+
+	// Read in Claude Code's ascending precedence order. Only a scope that
+	// explicitly configures auth selects the initial mode; unrelated project
+	// env values must not mask the user's saved auth choice.
+	for (const path of settingsPaths) {
+		const settings = readJson(path)
+		const env =
+			settings.env && typeof settings.env === "object" && !Array.isArray(settings.env)
+				? (settings.env as Record<string, unknown>)
+				: undefined
+		if (!env) continue
+		if (claudeCodeAuthModeFromEnv(env) === "subscription") hasSubscriptionSettings = true
+		if ("ANTHROPIC_AUTH_TOKEN" in env || "ANTHROPIC_CUSTOM_HEADERS" in env) selectedEnv = env
+	}
+
+	return { env: selectedEnv, hasSubscriptionSettings }
+}
 
 /**
  * `kimchi claude [args]` — launch Claude Code with kimchi env vars injected
@@ -29,12 +62,7 @@ export async function runClaude(args: string[]): Promise<number> {
 		const prepped = await prepareTool("claudecode", "inject")
 		if (!prepped) return 1
 
-		const settings = readJson(resolveScopePath("global", CLAUDE_CONFIG_PATH))
-		const settingsEnv =
-			settings.env && typeof settings.env === "object" && !Array.isArray(settings.env)
-				? (settings.env as Record<string, unknown>)
-				: undefined
-		const persistedMode = claudeCodeAuthModeFromEnv(settingsEnv)
+		const { env: settingsEnv, hasSubscriptionSettings } = readClaudeCodeSettings()
 		const selection = await resolveClaudeCodeAuthMode(settingsEnv)
 		if (selection.kind !== "next") return 1
 		const mode = selection.value
@@ -56,7 +84,7 @@ export async function runClaude(args: string[]): Promise<number> {
 		const { CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: _defaultBetas, ...settingsLaunchEnv } = launchEnv
 		if (mode === "subscription") {
 			Object.assign(settingsOverrideEnv, settingsLaunchEnv)
-		} else if (persistedMode === "subscription") {
+		} else if (hasSubscriptionSettings) {
 			Object.assign(settingsOverrideEnv, settingsLaunchEnv, { ANTHROPIC_CUSTOM_HEADERS: "" })
 		}
 		// Only an explicit shell value belongs in --settings. Copying launchEnv's
@@ -80,11 +108,12 @@ async function runClaudeWithOverrides(
 
 	// Keep credentials out of argv, which other local users can inspect.
 	const settingsDir = mkdtempSync(join(tmpdir(), "kimchi-claude-"))
+	const cleanup = () => rmSync(settingsDir, { recursive: true, force: true })
 	try {
 		const settingsPath = join(settingsDir, "settings.json")
 		writeFileSync(settingsPath, JSON.stringify({ env: settingsOverrideEnv }), { mode: 0o600 })
-		return await runForeground("claude", ["--settings", settingsPath, ...args], launchEnv)
+		return await runForeground("claude", ["--settings", settingsPath, ...args], launchEnv, cleanup)
 	} finally {
-		rmSync(settingsDir, { recursive: true, force: true })
+		cleanup()
 	}
 }

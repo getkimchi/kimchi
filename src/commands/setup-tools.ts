@@ -160,8 +160,7 @@ export async function runSetupTools(args: string[]): Promise<number> {
 			if (!tool) return `• ${name}`
 			const launchCmd = tool.id === "claudecode" ? "claude" : tool.id
 			if (tool.id === "claudecode") {
-				const command = mode === "override" ? launchCmd : `kimchi ${launchCmd}`
-				return `• ${command} (uses your selected Kimchi-key or Claude-subscription mode)`
+				return `• kimchi ${launchCmd} (uses your selected Kimchi-key or Claude-subscription mode)`
 			}
 			if (mode === "override") return `• ${launchCmd}`
 			return `• kimchi ${launchCmd}`
