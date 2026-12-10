@@ -199,6 +199,9 @@ async function driveBrowserCallback(redirectUri: string, params: Record<string, 
 
 let mock: MockTokenServer
 beforeEach(async () => {
+	const actualCrypto = await vi.importActual<typeof import("node:crypto")>("node:crypto")
+	vi.mocked(randomBytes).mockReset().mockImplementation(actualCrypto.randomBytes)
+	vi.mocked(createHash).mockReset().mockImplementation(actualCrypto.createHash)
 	mock = await startMockTokenServer()
 })
 afterEach(async () => {
@@ -324,6 +327,7 @@ describe("loginWithKimchiOauth", () => {
 
 		await expect(login(configFor(mock.url), callbacks)).rejects.toThrow("synthetic state RNG failure")
 
+		expect(randomBytes).toHaveBeenCalledTimes(2)
 		expect(authUrls).toEqual([])
 		expect(mock.requests).toEqual([])
 	})
@@ -838,16 +842,57 @@ describe("refreshKimchiOauth", () => {
 		expect(next.refresh).toBe("rt-1")
 	})
 
-	it("throws OAuthTokenError with code invalid_grant for a dead refresh token", async () => {
+	it("normalizes a safe invalid_grant code for a dead refresh token without reflecting its description", async () => {
 		mock.setResponder(() => ({
 			status: 400,
-			body: { error: "invalid_grant", error_description: "refresh token revoked" },
+			body: { error: " Invalid_Grant ", error_description: "refresh token revoked" },
 		}))
 		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
 		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
 		expect(isInvalidGrantError(error)).toBe(true)
 		expect(error).toMatchObject({ message: "Token request failed (400): invalid_grant", status: 400 })
 		expect((error as OAuthTokenError).message).not.toContain("refresh token revoked")
+	})
+
+	it("classifies an OAuth error envelope returned with HTTP 200", async () => {
+		mock.setResponder(() => ({
+			status: 200,
+			body: { error: "invalid_grant", error_description: "revoked rt-1" },
+		}))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(isInvalidGrantError(error)).toBe(true)
+		expect(error).toMatchObject({ message: "Token request failed (200): invalid_grant", status: 200 })
+		expect((error as OAuthTokenError).message).not.toContain("rt-1")
+	})
+
+	it("redacts endpoint credentials, query data, and transport details from network errors", async () => {
+		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network failed with rt-1 and transport-secret"))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = {
+			...storedCredential,
+			tokenUrl: "https://oauth-user:oauth-password@example.test/token?client_secret=url-secret#fragment-secret",
+		}
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe("Token request to https://example.test/token failed")
+		const outward = JSON.stringify({ message: (error as OAuthTokenError).message, stack: (error as Error).stack })
+		for (const secret of [
+			"oauth-user",
+			"oauth-password",
+			"client_secret",
+			"url-secret",
+			"fragment-secret",
+			"transport-secret",
+			"rt-1",
+		]) {
+			expect(outward).not.toContain(secret)
+		}
 	})
 
 	it("does not reflect a non-JSON proxy body into errors or refresh logs", async () => {

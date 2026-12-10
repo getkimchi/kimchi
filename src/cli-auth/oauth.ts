@@ -164,8 +164,6 @@ interface TokenResponseBody {
 	expires_in?: number
 	token_type?: string
 	scope?: string
-	error?: string
-	error_description?: string
 }
 
 /** Fixed OAuth/OIDC codes are safe to expose and preserve exact, typed
@@ -182,6 +180,22 @@ const SAFE_TOKEN_ERROR_CODES = new Set([
 	"server_error",
 	"temporarily_unavailable",
 ])
+
+function safeTokenErrorCode(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined
+	const normalized = value.trim().toLowerCase()
+	return SAFE_TOKEN_ERROR_CODES.has(normalized) ? normalized : undefined
+}
+
+/** Keep a useful endpoint label without persisting URL credentials or query */
+function safeTokenEndpointLabel(tokenUrl: string): string {
+	try {
+		const url = new URL(tokenUrl)
+		return `${url.origin}${url.pathname}`
+	} catch {
+		return "configured endpoint"
+	}
+}
 
 async function postTokenRequest(
 	tokenUrl: string,
@@ -201,11 +215,11 @@ async function postTokenRequest(
 		})
 	} catch (err) {
 		if (signal.aborted) throw new Error(LOGIN_CANCELLED_MESSAGE)
+		const endpoint = safeTokenEndpointLabel(tokenUrl)
 		if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-			throw new OAuthTokenError(`Token request to ${tokenUrl} timed out after ${TOKEN_REQUEST_TIMEOUT_MS / 1000}s`)
+			throw new OAuthTokenError(`Token request to ${endpoint} timed out after ${TOKEN_REQUEST_TIMEOUT_MS / 1000}s`)
 		}
-		const detail = err instanceof Error ? err.message : String(err)
-		throw new OAuthTokenError(`Token request to ${tokenUrl} failed: ${detail}`)
+		throw new OAuthTokenError(`Token request to ${endpoint} failed`)
 	}
 
 	// Parse from text so native JSON parser messages (which can include a body
@@ -222,9 +236,10 @@ async function postTokenRequest(
 			? (parsed as Record<string, unknown>)
 			: undefined
 
-	if (!response.ok) {
-		const providerCode = parsedObject?.error
-		const code = typeof providerCode === "string" && SAFE_TOKEN_ERROR_CODES.has(providerCode) ? providerCode : undefined
+	// Some providers and proxies return an OAuth error envelope with HTTP 200.
+	// Classify it as an error regardless of status, but expose only known codes.
+	if (!response.ok || parsedObject?.error !== undefined) {
+		const code = safeTokenErrorCode(parsedObject?.error)
 		throw new OAuthTokenError(`Token request failed (${response.status})${code ? `: ${code}` : ""}`, {
 			code,
 			status: response.status,
