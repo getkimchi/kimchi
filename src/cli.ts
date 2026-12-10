@@ -143,8 +143,8 @@ import loopGuardExtension from "./extensions/loop-guard.js"
 import lspExtension from "./extensions/lsp.js"
 import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./extensions/mcp/index.js"
 import { UpstreamMcpProbe } from "./extensions/mcp/probe.js"
-import { MEMORY_RESOURCE_ID } from "./extensions/memory/config.js"
-import memoryExtension from "./extensions/memory/index.js"
+import { MEMORY_REMOTE_RESOURCE_ID, MEMORY_RESOURCE_ID } from "./extensions/memory/config.js"
+import { createManagedMemoryExtension } from "./extensions/memory/managed-extension.js"
 import modelGuardExtension from "./extensions/model-guard.js"
 import modelListExtension from "./extensions/model-list.js"
 import modelSwitchExtension from "./extensions/model-switch.js"
@@ -1185,7 +1185,10 @@ async function cliMain(): Promise<void> {
 				transcriptTimestampsExtension,
 				...enabledExtensionFactories(WEB_TOOL_MANAGED_FACTORIES),
 				...enabledExtensionFactories([
-					{ id: MEMORY_RESOURCE_ID, factory: memoryExtension },
+					// Either resource can load the selection-aware runtime; the
+					// factory installs exactly one backend (or only the inert flag).
+					{ id: MEMORY_RESOURCE_ID, factory: createManagedMemoryExtension() },
+					{ id: MEMORY_REMOTE_RESOURCE_ID, factory: createManagedMemoryExtension() },
 				] satisfies ManagedExtensionFactory[]),
 				// Always on: /btw and the side-chat pane are core UI. The resource
 				// `extensions.side-chat-pill` gates only the "Add to side chat" pill

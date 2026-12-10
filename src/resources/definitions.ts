@@ -3,7 +3,7 @@ import { CLAUDE_CODE_SKILLS_RESOURCE_ID } from "../extensions/claude-code-skills
 import { FACTORIES_RESOURCE_ID } from "../extensions/factories/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "../extensions/ferment-v2/constants.js"
 import { KIMCHI_MCP_GATEWAY_RESOURCE_ID } from "../extensions/mcp/gateway.js"
-import { MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
+import { MEMORY_REMOTE_RESOURCE_ID, MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
 import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/index.js"
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
 import { CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID } from "../extensions/prompt-construction/claude-code-instructions-resource.js"
@@ -316,6 +316,16 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		experimental: true,
 		label: "Factory runs",
 		description: "Enable the /factories terminal panel to inspect runs and answer waiting approvals.",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
+		id: MEMORY_REMOTE_RESOURCE_ID,
+		kind: "extensions",
+		experimental: true,
+		label: "Remote memory",
+		description:
+			"Store and recall memory through the hosted memory service instead of locally. Requires signing in through the Kimchi gateway; starts empty and never imports local memory. Enabling it alongside Local memory leaves no active backend until one is disabled.",
 		defaultEnabled: false,
 		restartRequired: true,
 	},

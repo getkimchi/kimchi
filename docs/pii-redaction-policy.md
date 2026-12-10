@@ -144,3 +144,9 @@ marker has no catalog attribution), so dashboards can group redactions by
 the same unit admins toggle. The five-label relabel starts a new series at
 the release boundary; existing `secrets`, `emails` and other previous
 attributes are not renamed retroactively. See `docs/event-bus.md` §9.
+
+## Remote memory uploads
+
+Remote memory capture must use the strict entry point (`redactObjectStringsStrict`), not the lenient `redactText` path. The lenient path deliberately degrades to the original text when a scan fails; that is acceptable for local-only surfaces but would upload unredacted content. The Remote lane therefore fails closed: a broken redaction settings block or a scanner error throws, the span is not enqueued, no request is sent, and nothing original is persisted in a Remote retry store (there is no durable client outbox).
+
+Redaction happens before the span enters the bounded in-memory ingest queue and before the content hash is computed, so retries replay exactly the redacted bytes. Redacted turn text is then bounded to the server's 32 KiB per-turn limit with a deterministic head/tail elision before hashing.

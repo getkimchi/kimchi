@@ -217,6 +217,7 @@ import {
 	getClientOptedIntoMcpOAuthTurn,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
+	getClientOptedIntoRemoteMemory,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsMethod,
 	kimchiDevMetaOf,
@@ -2346,7 +2347,7 @@ export class KimchiAcpAgent {
 			case AVAILABLE_EXT_METHODS.list_resources:
 				// Sessionless read: every known resource with its effective state
 				// — the /resources machinery for client-built settings UIs.
-				return handleListResources()
+				return handleListResources({}, { remoteCapable: getClientOptedIntoRemoteMemory(this.clientCapabilities) })
 			case AVAILABLE_EXT_METHODS.set_resource_enabled:
 				// Sessionless write: the persistent resource override; the response
 				// carries restartRequired so the client can surface the hint.

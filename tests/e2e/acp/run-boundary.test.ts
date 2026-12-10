@@ -231,13 +231,17 @@ it("a background exit during an in-flight prompt is steered into that turn, not 
 				toolCalls: [
 					{
 						id: "spawn",
-						function: { name: "bash", arguments: JSON.stringify({ command: 'sleep 2 && echo "RB-MIDPROMPT-5d1b"' }) },
+						function: { name: "bash", arguments: JSON.stringify({ command: 'sleep 4 && echo "RB-MIDPROMPT-5d1b"' }) },
 					},
 				],
 			},
 			{ stream: ["Background watcher started. "] },
-			// Second prompt: 20 chunks x 200 ms ≈ 4 s — the exit at ~2 s lands
-			// inside this turn and is steered INTO it (deliverAs: "steer"), so
+			// Second prompt: 20 chunks x 200 ms ≈ 4 s. The bash tool hands the
+			// command off at ~2 s, so turn 1 ends around then and turn 2 starts
+			// immediately. A 2 s sleep would land exactly on that turn boundary —
+			// a loaded runner can then settle the exit in the idle gap, where it
+			// becomes a wake instead of a steer. 4 s keeps the exit well inside
+			// turn 2 (or turn 1 on a very slow runner); both are steer cases, so
 			// no run boundary may appear.
 			{ stream: Array.from({ length: 20 }, (_, i) => `prompt-chunk-${i} `), delayMs: 200 },
 		],

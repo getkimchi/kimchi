@@ -125,6 +125,24 @@ export const ADVERTISED_CAPABILITIES: Record<AdvertisedExtMethod, boolean> = (
 		{} as Record<AdvertisedExtMethod, boolean>,
 	)
 
+/**
+ * Client opt-in for hosted (Remote) memory, declared as
+ * `clientCapabilities._meta["kimchi.dev"].remoteMemory = true` at initialize.
+ *
+ * A client that does not declare it never sees the Remote resource, never
+ * loads the Remote runtime, and never receives Remote recall or capture —
+ * it keeps the legacy Local/all-off behavior. No memory-specific ACP RFD
+ * exists (checked: session-status and v2 idempotency-keys RFDs are unrelated),
+ * so this is an own-design, no-spec-track capability following the agent's
+ * existing capability-gate pattern.
+ */
+export const REMOTE_MEMORY_CAPABILITY = "remoteMemory"
+
+export function getClientOptedIntoRemoteMemory(capabilities: ClientCapabilities | undefined): boolean {
+	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
+	return flags?.[REMOTE_MEMORY_CAPABILITY] === true
+}
+
 export function getClientSupportsMethod(capabilities: ClientCapabilities | undefined, method: AcpExtMethod): boolean {
 	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
 	return flags?.[method] === true

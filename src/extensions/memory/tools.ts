@@ -28,6 +28,12 @@ export interface MemorySearchDeps {
 	/** Session-toggle gate — when false, the tool reports the disabled state instead of searching. */
 	isEnabled: () => boolean
 	reportTelemetry?: MemoryTelemetryReporter
+	/**
+	 * Server-final result composition (Remote). When present it replaces the
+	 * client-side diversity pass and line rendering wholesale — the backend has
+	 * already selected and ranked. Omitted keeps the Local behavior untouched.
+	 */
+	composeResult?: (hits: Awaited<ReturnType<MemorySearchDeps["search"]>>) => string
 }
 
 const MemorySearchSchema = Type.Object({
@@ -190,7 +196,7 @@ export function createMemorySearchTool(deps: MemorySearchDeps): ToolDefinition<t
 					`Memory search failed while reaching the memory store: ${err instanceof Error ? err.message : String(err)}. Treat the store as UNREACHABLE, not empty — retry later instead of assuming there is nothing stored.`,
 				)
 			}
-			const selected = selectDiverseFacts(hits)
+			const selected = deps.composeResult ? hits : selectDiverseFacts(hits)
 			// Recall trace: include both retrieval and representative selection.
 			const recorder = createRecallRecorder()
 			recorder?.emit({
@@ -212,6 +218,10 @@ export function createMemorySearchTool(deps: MemorySearchDeps): ToolDefinition<t
 			if (selected.length === 0) {
 				report("no_hits", hits.length, 0)
 				return textResult("No memories matched that query.")
+			}
+			if (deps.composeResult) {
+				report("hits", hits.length, selected.length)
+				return textResult(deps.composeResult(hits))
 			}
 			report("hits", hits.length, selected.length)
 			const lines = selected.map((hit) => {
