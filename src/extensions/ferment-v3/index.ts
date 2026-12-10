@@ -17,6 +17,7 @@ const PR_CREATE_COMMAND = /\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b/
 interface SessionRuntime {
 	runId?: string
 	observed?: string
+	publishDirectory?: string
 	publishSeen: boolean
 	prCreateSeen: boolean
 	lookup?: AbortController
@@ -99,7 +100,10 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const observed = observedCommandDirectory(command, ctx.cwd)
 		if (observed !== undefined) data.observed = observed
 		if (!run) return
-		if (PUBLISH_COMMAND.test(command)) data.publishSeen = true
+		if (PUBLISH_COMMAND.test(command)) {
+			data.publishSeen = true
+			data.publishDirectory = data.observed ?? ctx.cwd
+		}
 		if (PR_CREATE_COMMAND.test(command)) data.prCreateSeen = true
 	})
 
@@ -130,9 +134,11 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const controller = new AbortController()
 		data.lookup = controller
 		try {
-			// The model may work in a checkout it cd'd into (a clone or worktree), so look there first.
+			// The model may publish from a checkout it cd'd into (a clone or worktree), then cd elsewhere.
 			let pr: Awaited<ReturnType<typeof findRunPullRequest>>
-			for (const directory of new Set([data.observed ?? ctx.cwd, ctx.cwd])) {
+			for (const directory of new Set(
+				[data.publishDirectory, data.observed, ctx.cwd].filter((dir) => dir !== undefined),
+			)) {
 				pr = await findRunPullRequest(run, directory, controller.signal)
 				if (pr || controller.signal.aborted) break
 			}

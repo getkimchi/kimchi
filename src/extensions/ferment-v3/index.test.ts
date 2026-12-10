@@ -197,6 +197,17 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
+	it("looks first in the directory of the last publish, even after the model cd's elsewhere", async () => {
+		const ctx = createContext({ cwd: "/work/widgets" })
+		const harness = await setup(ctx)
+		setCurrentFermentRun("test-session", run())
+		await publish(harness, ctx, "cd /work/widgets-feature && git push -u origin feature")
+		await publish(harness, ctx, "git -C /work/widgets status --short")
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.findPullRequest.mock.calls.map((call) => call[1])).toEqual(["/work/widgets-feature", "/work/widgets"])
+	})
+
 	it("warns once with the exact retry text when an available watcher rejects the grant", async () => {
 		const ctx = createContext({ cwd: "/work/widgets" })
 		const harness = await setup(ctx)

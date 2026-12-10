@@ -83,7 +83,7 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 - Kimchi does not remind a model that stopped before opening a PR; ask it to continue.
 - Questions wait for the user. No recommended answers are auto-selected.
 - Unsupported remotes may allow the model to open a PR but prevent Kimchi from verifying it or starting PR Watch. Use `/pr-watch` manually when appropriate.
-- The lookup runs in the last directory a command `cd`'d into (a clone or worktree, even when the session started outside any repository), then in the session directory. A `cd` form the parser does not understand leaves the previous directory; the lookup then finds nothing and stays silent.
+- The lookup runs in the directory the last publish command ran in, then the last directory a command `cd`'d into (a clone or worktree, even when the session started outside any repository), then the session directory. A `cd` form the parser does not understand leaves the previous directory; the lookup then finds nothing and stays silent.
 - Publish detection is deliberately limited to the plain `git push`, `gh pr create`, and `glab mr create` text forms. Wrappers and global-flag forms such as `git -C <worktree> push` do not trigger verification; use `/pr-watch` manually if needed.
 - PR Watch does not repair merge conflicts; resolve them in the checkout.
 - Review fixes do not reply on threads, and bot nitpicks count toward the three-repair limit.

@@ -321,7 +321,7 @@ The block is the same for every run, apart from the optional rule 6. It says not
 
 **When Kimchi looks.**
 - `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. A `cd <dir>` updates the observed directory (`observedCommandDirectory`, shared with `pull-request-status`). The shared publish detector keeps its original simple behavior: no new `git -C`, global-flag, wrapper, heredoc, or continuation parsing.
-- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` in the observed directory, then in `ctx.cwd` if different. The observed directory may be any checkout, including a clone made when the session started outside a repository. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
+- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` in the directory of the last publish command, then the last observed directory, then `ctx.cwd` (each once). The observed directory may be any checkout, including a clone made when the session started outside a repository. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
 
 **What counts as the run's PR** (`findRunPullRequest`):
 1. `lookupBranchPullRequest(directory, signal)` returns an open PR/MR for that checkout's current branch.
@@ -502,7 +502,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | The model pushed but didn't open a PR | Lookup finds nothing; silent. The model's message says what it did. |
 | Push or PR creation fails (rejected, `gh` error, no auth) | The model sees the error in its tool result and retries, fixes it, or asks. Kimchi shows nothing. |
 | Unsupported remote (Bitbucket, unknown host) | The model can open the PR itself, but Kimchi can't verify it, so PR Watch doesn't start. Documented gap. |
-| The model opens the PR from a worktree or a fresh clone | The observed directory follows `cd <dir>`; the lookup runs there first. |
+| The model opens the PR from a worktree or a fresh clone, then `cd`s back | The lookup runs first in the directory the publish command ran in. |
 | The model `cd`s with a form the parser misses | Lookup runs in the old directory, finds nothing, stays silent. The user can run `/pr-watch`. |
 | Permission prompts | Default mode was switched to auto, so the classifier decides. Anything it doesn't rate `safe` prompts as usual. |
 | Org policy disallows auto | Stays in default. Push and `gh pr create` prompt as usual. |
@@ -608,7 +608,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 12. Known gaps to document
 
 - **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends. Ordinary resume has no active run; `/reload` preserves continuity.
-- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The last observed directory at settle is used rather than a publish-time directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
+- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The lookup tries the directory of the last publish command, then the last observed directory, then the session directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
 - **No nudge to finish.** If the model stops before opening the PR, nothing reminds it; the user asks it to. Revisit only if live runs show this happens.
 - **Questions wait.** A question the user doesn't answer waits, as in any session.
 - **Unsupported remotes:** the model may open the PR, but Kimchi can't verify it or start PR Watch.
