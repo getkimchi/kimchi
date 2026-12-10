@@ -109,6 +109,7 @@ describe("buildBuiltinGatewayServer", () => {
 				url: "https://api.eu.cast.ai/mcp",
 				headers: { Authorization: "Bearer castai_v1_saved" },
 				lifecycle: "keep-alive",
+				exposeResources: false,
 			},
 		})
 	})
@@ -118,6 +119,7 @@ describe("buildBuiltinGatewayServer", () => {
 		configState.savedKey = "castai_v1_saved"
 		const built = buildBuiltinGatewayServer()
 		expect(built?.entry.headers?.Authorization).toBe("Bearer castai_v1_env")
+		expect(built?.entry.exposeResources).toBe(false)
 	})
 
 	it("normalizes trailing slashes on the Cast AI API base", () => {
@@ -138,6 +140,7 @@ describe("buildBuiltinGatewayServer", () => {
 				auth: { provider: "kimchi-dev" },
 				headers: { "X-CastAi-Organization-Id": "org-3" },
 				lifecycle: "keep-alive",
+				exposeResources: false,
 			},
 		})
 	})
