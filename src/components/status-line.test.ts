@@ -3,6 +3,7 @@ import type { ExtensionContext, ReadonlyFooterDataProvider, Theme } from "@earen
 import { hyperlink, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { StatusLineElementId } from "../config/status-line-config.js"
+import { testTheme } from "../extensions/__mocks__/theme.js"
 import * as AGENTS from "../extensions/agents/index.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../extensions/auto-model/state.js"
 import { setBillingStatusForTest } from "../extensions/billing/status.js"
@@ -12,6 +13,7 @@ import type { Ferment } from "../ferment/types.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels } from "../models.js"
 import { setActiveAnchor } from "../shared/active-anchor.js"
 import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
+import { remoteColors } from "./remote-badge.js"
 import {
 	branchAssistantUsageTotals,
 	buildContextCompact,
@@ -1861,6 +1863,117 @@ describe("StatusLine narrow-terminal width invariant", () => {
 					expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 				}
 			}
+		})
+	})
+})
+
+describe("remote workspace badge", () => {
+	const permissionsMode = "● default \x1b[2m→ shift+tab\x1b[0m"
+
+	beforeEach(() => {
+		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
+		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
+		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
+		__clearModelThinkingLevelsForTest()
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
+		pinnedElements = []
+	})
+
+	function render(width: number): string {
+		const sl = new StatusLine(
+			createMockContext({ percent: 12 }),
+			testTheme,
+			createMockStatusLineData({ permissionsMode }),
+		)
+		const lines = sl.render(width)
+		return lines[lines.length - 1]
+	}
+
+	function segmentIds(): SegmentId[] {
+		return buildStatusLineSegments(
+			{
+				ctx: createMockContext({ percent: 12 }),
+				theme: testTheme,
+				statusLineData: createMockStatusLineData({ permissionsMode }),
+			},
+			new Set<SegmentId>(["context"]),
+		).map((s) => s.id)
+	}
+
+	describe("not in a sandbox", () => {
+		beforeEach(() => {
+			vi.stubEnv("KIMCHI_SANDBOX", "")
+		})
+
+		it("adds no segment", () => {
+			expect(segmentIds()).not.toContain("remote")
+		})
+
+		it("keeps the status line as it was at 120, 80 and 40 columns", () => {
+			expect(stripAnsi(render(120))).toMatchInlineSnapshot(
+				`"● default → shift+tab · claude-opus-4-6 → ctrl+p · ██░░░░░░░░░░░░░░ 12% ctx                               / for commands"`,
+			)
+			expect(stripAnsi(render(80))).toMatchInlineSnapshot(
+				`"● default → shift+tab · claude-opus-4-6 → ctrl+p · 12% ctx        / for commands"`,
+			)
+			expect(stripAnsi(render(40))).toMatchInlineSnapshot(`"● default · claude-opus-4-6 · 12% ctx"`)
+		})
+	})
+
+	describe("in a sandbox", () => {
+		beforeEach(() => {
+			vi.stubEnv("KIMCHI_SANDBOX", "1")
+		})
+
+		const separators = (line: string) => stripAnsi(line).split(" · ").length
+
+		it("leads with REMOTE WORKSPACE on the remote colors at 120 columns", () => {
+			const line = render(120)
+			expect(stripAnsi(line).startsWith(" REMOTE WORKSPACE  · ● default → shift+tab · claude-opus-4-6")).toBe(true)
+			expect(line.startsWith(`${remoteColors(testTheme).bg}${remoteColors(testTheme).fg}`)).toBe(true)
+			expect(visibleWidth(line)).toBe(120)
+			expect(segmentIds()[0]).toBe("remote")
+		})
+
+		it("shortens to REMOTE before any other segment sheds", () => {
+			const full = separators(render(200))
+			let width = 200
+			while (width > 1 && stripAnsi(render(width)).includes("WORKSPACE")) width--
+			const line = stripAnsi(render(width))
+			expect(line.startsWith(" REMOTE  · ")).toBe(true)
+			expect(separators(render(width))).toBe(full)
+		})
+
+		it.each([40, 20, 10])("keeps REMOTE first at %i columns", (width) => {
+			const line = render(width)
+			// At 10 columns the core segments overflow and the existing tail cut ends the line in "...".
+			expect(stripAnsi(line).startsWith(" REMOTE")).toBe(true)
+			expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		})
+
+		it("sheds other segments, not REMOTE, at 40 columns", () => {
+			// The core segments still overflow, so the line is cut at the right edge.
+			expect(stripAnsi(render(40))).toBe(" REMOTE  · ● default · claude-opus-4-...")
+		})
+
+		it("stays first when the user pinned segments", () => {
+			pinnedElements = ["context", "tags"]
+			vi.spyOn(TAGS, "peekActiveTags").mockReturnValue(["env:dev"])
+			expect(stripAnsi(render(160)).startsWith(" REMOTE WORKSPACE  · ")).toBe(true)
+		})
+
+		it("leads the script controls line too", () => {
+			const segs = buildControlsLineSegments({
+				ctx: createMockContext(),
+				theme: testTheme,
+				statusLineData: createMockStatusLineData({ permissionsMode }),
+			})
+			expect(segs[0].id).toBe("remote")
 		})
 	})
 })

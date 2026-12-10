@@ -25,10 +25,13 @@ import { peekActiveTags } from "../extensions/tags.js"
 import { getActiveAnchor } from "../shared/active-anchor.js"
 import { thinkingSelection } from "../thinking-selection.js"
 import { truncateLinesToWidth, truncateLineToWidth } from "../truncate-lines.js"
+import { isInSandboxCluster } from "../utils/sandbox.js"
 import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
+import { REMOTE_LABEL, REMOTE_LABEL_SHORT, remoteBadge } from "./remote-badge.js"
 
 /** Stable identifier used by compaction steps to find segments. */
 export type SegmentId =
+	| "remote"
 	| "permissions"
 	| "model"
 	| "thinking"
@@ -60,6 +63,7 @@ type SegmentRaw =
 	| { kind: "ferment"; prefix: string; prefixWidth: number }
 	| { kind: "ferment-v2"; state: string }
 	| { kind: "work-pr"; compact: string }
+	| { kind: "remote"; compact: string }
 
 /** A single piece of the status line. */
 export interface Segment {
@@ -391,6 +395,17 @@ const STEPS: CompactionStep[] = [
 				return { id: "ferment", text, width: visibleWidth(text) }
 			}),
 	},
+	{
+		// Last of the steps, so the WORKSPACE word stays while other compactions
+		// still help, but before any segment sheds.
+		name: "shorten-remote-badge",
+		apply: (segs) =>
+			recompactSegment(segs, "remote", "remote", (raw) => ({
+				id: "remote",
+				text: raw.compact,
+				width: visibleWidth(raw.compact),
+			})),
+	},
 ]
 
 /** Visible width of the line a segment array would render to. */
@@ -512,6 +527,19 @@ export function renderFittedLine(segments: Segment[], width: number, theme: Them
 function fitWithBudgetStep(segments: Segment[], width: number, theme: Theme): Segment[] {
 	const sep = ` ${dimText(theme, "·")} `
 	return fitSegments(segments, width, buildCompactionContext(theme), visibleWidth(sep), [buildAbbrevBudgetStep(theme)])
+}
+
+// Core like permissions/model/context: it shortens to REMOTE but never sheds,
+// so a session in a remote workspace always says so.
+function buildRemoteSegment(theme: Theme): Segment | null {
+	if (!isInSandboxCluster()) return null
+	const text = remoteBadge(theme, REMOTE_LABEL)
+	return {
+		id: "remote",
+		text,
+		width: visibleWidth(text),
+		raw: { kind: "remote", compact: remoteBadge(theme, REMOTE_LABEL_SHORT) },
+	}
 }
 
 function buildModelSegment(ctx: ExtensionContext, theme: Theme): Segment {
@@ -825,6 +853,7 @@ export function buildStatusLineSegments(
 		.filter((t): t is ParsedTag => t !== null)
 
 	return [
+		buildRemoteSegment(theme),
 		buildPermissionsSegment(theme, statusLineData, pinned.has("permissions")),
 		buildModelSegment(ctx, theme),
 		buildThinkingSegment(ctx, theme, pinned.has("thinking")),
@@ -851,6 +880,7 @@ export function buildStatusLineSegments(
  *  permissions, model, ferment, and billing — in pool order so permissions
  *  and model lead — fitted through the same compaction/shed pipeline. */
 const CONTROLS_LINE_IDS: ReadonlySet<SegmentId> = new Set([
+	"remote",
 	"permissions",
 	"model",
 	"ferment",
@@ -945,7 +975,7 @@ export class StatusLine implements Component {
 		// Core segments (permissions/model) must always lead the line, even if a
 		// persisted config marks them as pinned. Pinning only affects display order
 		// for non-core segments.
-		const CORE_LEAD_IDS: Set<SegmentId> = new Set(["permissions", "model"])
+		const CORE_LEAD_IDS: Set<SegmentId> = new Set(["remote", "permissions", "model"])
 
 		// Display order: unpinned group left, pinned group right, then the
 		// activity segments (agents, shells) last — they come and go, so keeping

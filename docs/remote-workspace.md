@@ -318,6 +318,20 @@ While you are attached to a session (`Enter` on a session, a new session with `n
 [teleport.md](teleport.md#remote-bar-and-tabs) for how the bar fits narrow terminals. Opening a
 shell gives the terminal to `ssh`, so a shell has no bar.
 
+Kimchi running inside a workspace shows a badge as the first part of its status line, in the
+same color:
+
+```
+ REMOTE WORKSPACE  · ● default → shift+tab · kimi-k2 → ctrl+p · 12% ctx      / for commands
+```
+
+This also covers plain `ssh` and tmux in the workspace, where there is no overlay. Inside the
+overlay you see both the bar and the badge. On a narrow terminal the badge shortens to `REMOTE`
+before any other status part is dropped, and `REMOTE` itself is never dropped. When even the
+main parts do not fit, the line is cut at the right edge, so the context percentage goes first.
+The badge has no workspace name, because kimchi inside the workspace does not know it.
+It needs a kimchi release with this change in the workspace.
+
 Local kimchi shows nothing new. No label means local.
 
 ## Header and yolo warning
