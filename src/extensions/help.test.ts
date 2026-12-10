@@ -229,6 +229,18 @@ describe("help — slash command list", () => {
 		}
 	})
 
+	it("removes only teleport while preserving the remote workspace commands", () => {
+		const registered = registeredCommandNames()
+		expect(registered.has("teleport")).toBe(false)
+		expect(SLASH_COMMANDS).not.toHaveProperty("teleport")
+		for (const name of ["terminal", "sync", "remote-sessions", "ssh-config", "remote-run"]) {
+			expect(registered.has(name), `/${name} must remain registered`).toBe(true)
+		}
+		for (const name of ["terminal", "sync", "remote-sessions"]) {
+			expect(SLASH_COMMANDS, `/${name} must remain advertised`).toHaveProperty(name)
+		}
+	})
+
 	it("no longer lists the deprecated /multi-model and describes /resources as the resources manager", () => {
 		// Multi-model is deprecated since the Auto default (#1357); the command
 		// still exists for role configuration but is not advertised.
@@ -254,7 +266,6 @@ describe("help — slash command list", () => {
 			"budget",
 			"memory-residency",
 			"update",
-			"teleport",
 			"status",
 			"hooks",
 		]) {

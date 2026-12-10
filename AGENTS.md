@@ -70,7 +70,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/research/](docs/research/) — research notes (e.g. bash visibility)
 - [docs/subagent-permissions.md](docs/subagent-permissions.md) — how a subagent's tool calls are permission-checked: main-session policy, classifier, approval in the main session, host pre-approvals
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)
-- [docs/teleport.md](docs/teleport.md) — teleporting sessions to remote sandboxes
+- [docs/teleport.md](docs/teleport.md) — remote workspace commands and PTY sessions
 - [docs/tui-wheel-scroll.md](docs/tui-wheel-scroll.md) — TUI wheel-scroll speed tuning
 - [docs/web-fetch-egress.md](docs/web-fetch-egress.md) — web_fetch network policy: blocked address classes, `webFetch.allowPrivateNetworks` opt-in, DNS pinning, browser proxy, upstream proxy and `NO_PROXY`
 - [docs/windows/](docs/windows/) — Windows platform notes
