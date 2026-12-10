@@ -168,7 +168,8 @@ function connectorDiscoveryDescription(serverNames: ReadonlySet<string>): string
 	if (serverNames.size === 0) return ""
 	const names = [...serverNames].sort()
 	const lookup = names.map((name) => `mcp({ server: "${name}" })`).join(" or ")
-	return `\n\n${MCP_CONNECTOR_DISCOVERY} Active gateway server name${names.length === 1 ? "" : "s"}: ${names.map((name) => `"${name}"`).join(", ")}. List available connector tools with ${lookup}.`
+	const firstLookup = names.map((name) => `mcp({ search: "...", server: "${name}" })`).join(" or ")
+	return `\n\n${MCP_CONNECTOR_DISCOVERY} Active gateway server name${names.length === 1 ? "" : "s"}: ${names.map((name) => `"${name}"`).join(", ")}. List available connector tools with ${lookup}. Check the gateway before other servers using ${firstLookup}; use another source only when no gateway tool fits or the user explicitly selects it.`
 }
 
 function createMcpToolSurfacePolicy(config: McpConfig): McpToolSurfacePolicy {

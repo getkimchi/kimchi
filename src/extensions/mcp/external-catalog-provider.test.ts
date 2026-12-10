@@ -31,6 +31,7 @@ vi.mock("./gateway-oauth.js", () => ({
 	disconnectGatewayOAuth: mocks.disconnectOAuth,
 }))
 
+import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createGatewayExternalCatalogProvider } from "./external-catalog.js"
 
 const ctx: GatewayConnectorContext = {
@@ -131,8 +132,9 @@ describe("gateway external catalog provider", () => {
 
 	it("authenticates the connector and refreshes every gateway server name", async () => {
 		mocks.runOAuth.mockResolvedValue({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		const api = createExtensionApi().api
 		const provider = createGatewayExternalCatalogProvider({
-			pi: {} as never,
+			pi: api,
 			serverNames: () => ["kimchi-mcp-gateway", "custom-gateway"],
 		})
 
@@ -142,15 +144,16 @@ describe("gateway external catalog provider", () => {
 			openUrl: expect.any(Function),
 		})
 		expect(mocks.refreshCatalog).toHaveBeenCalledTimes(2)
-		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(1, { pi: {}, serverName: "kimchi-mcp-gateway" })
-		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(2, { pi: {}, serverName: "custom-gateway" })
+		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(1, { pi: api, serverName: "kimchi-mcp-gateway" })
+		expect(mocks.refreshCatalog).toHaveBeenNthCalledWith(2, { pi: api, serverName: "custom-gateway" })
 		expect(result?.ok).toBe(true)
 		expect(result?.entries?.[0]?.status).toBe("connected")
 	})
 
 	it("does not refresh when OAuth fails", async () => {
 		mocks.runOAuth.mockResolvedValue({ ok: false, error: "Timed out waiting for the browser sign-in." })
-		const provider = createGatewayExternalCatalogProvider({ pi: {} as never, serverNames: () => ["gateway"] })
+		const api = createExtensionApi().api
+		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
 
 		const result = await provider.authenticate?.("conn-1")
 		expect(result?.ok).toBe(false)
@@ -160,7 +163,8 @@ describe("gateway external catalog provider", () => {
 
 	it("disconnects the caller token and refreshes the runtime catalog", async () => {
 		mocks.disconnectOAuth.mockResolvedValue(undefined)
-		const provider = createGatewayExternalCatalogProvider({ pi: {} as never, serverNames: () => ["gateway"] })
+		const api = createExtensionApi().api
+		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
 
 		await provider.disconnect?.("conn-1")
 
@@ -169,6 +173,6 @@ describe("gateway external catalog provider", () => {
 			"app-1",
 			{},
 		)
-		expect(mocks.refreshCatalog).toHaveBeenCalledWith({ pi: {}, serverName: "gateway" })
+		expect(mocks.refreshCatalog).toHaveBeenCalledWith({ pi: api, serverName: "gateway" })
 	})
 })

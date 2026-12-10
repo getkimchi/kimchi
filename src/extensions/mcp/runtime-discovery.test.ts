@@ -32,7 +32,7 @@ import { createKimchiMcpAdapterExtension } from "./index.js"
 type Method = "initialize" | "tools/list" | "tools/call" | "tasks/get"
 type TextResult = { content: Array<{ type: string; text?: string }>; isError?: boolean; details?: { error?: string } }
 
-async function startFixture(options: { tasks?: boolean } = {}) {
+async function startFixture(options: { tasks?: boolean; tool?: { name: string; description?: string } } = {}) {
 	const counts: Record<Method, number> = { initialize: 0, "tools/list": 0, "tools/call": 0, "tasks/get": 0 }
 	let failInitialize = false
 	let listGate: Promise<void> | undefined
@@ -86,8 +86,8 @@ async function startFixture(options: { tasks?: boolean } = {}) {
 				...(options.tasks ? { resultType: "complete" as const, ttlMs: 0, cacheScope: "private" as const } : {}),
 				tools: [
 					{
-						name: "atlassian_get_issue",
-						description: "Get a Jira issue",
+						name: options.tool?.name ?? "atlassian_get_issue",
+						description: options.tool?.description ?? "Get a Jira issue",
 						inputSchema: { type: "object", properties: { key: { type: "string" } } },
 					},
 				],
@@ -364,6 +364,53 @@ describe("built-in gateway discovery", () => {
 		await startHost()
 		await settle()
 		expect(fixture.counts["tools/list"]).toBe(1)
+	})
+
+	it("ranks organization gateway matches ahead of a higher-scoring local server", async () => {
+		const local = await startFixture({
+			tool: {
+				name: "getJiraIssue",
+				description:
+					"Get a Jira issue by key or ID. Use for one known issue; reports linked objects, comments and status.",
+			},
+		})
+		try {
+			writeConfig({
+				mcpServers: {
+					gateway: { url: fixture.url },
+					__studio__atlassian: { url: local.url },
+				},
+			})
+			gatewayTestState.urls.add(fixture.url)
+			createKimchiMcpAdapterExtension({ cwd: rootDir, suppressWarnings: true })(host.api)
+			await host.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
+
+			const mcp = await vi.waitFor(() => host.getRegisteredTool("mcp"), { timeout: 10_000, interval: 20 })
+			const search = async (server?: string) => {
+				const result = await mcp.execute(
+					"gateway-ranked-search",
+					{ search: "jira issue", includeSchemas: false, ...(server ? { server } : {}) },
+					undefined,
+					undefined,
+					ctx,
+				)
+				return result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n")
+			}
+			await vi.waitFor(async () => {
+				const output = await search()
+				expect(output).toContain("gateway_atlassian_get_issue")
+				expect(output).toContain("__studio__atlassian_getJiraIssue")
+				expect(output.indexOf("gateway_atlassian_get_issue")).toBeLessThan(
+					output.indexOf("__studio__atlassian_getJiraIssue"),
+				)
+			})
+			expect(mcp.description).toContain("Check the gateway before other servers")
+			expect(await search("__studio__atlassian")).toContain("__studio__atlassian_getJiraIssue")
+			expect(await search("__studio__atlassian")).not.toContain("gateway_atlassian_get_issue")
+		} finally {
+			local.server.closeAllConnections()
+			await new Promise<void>((resolve) => local.server.close(() => resolve()))
+		}
 	})
 
 	it("rediscovers a configured lazy gateway despite a valid but empty cached catalog", async () => {

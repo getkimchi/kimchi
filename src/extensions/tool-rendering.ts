@@ -5227,8 +5227,6 @@ export default function (pi: ExtensionAPI) {
 		for (const tool of allTools) {
 			const record = tool as Record<string, unknown>
 			const name = typeof record.name === "string" ? record.name : ""
-			if (name === "mcp" || name.startsWith("mcp__")) {
-			}
 			if (!isMcpToolCandidate(tool)) continue
 			if (!name || wrappedMcpTools.has(name)) continue
 			const execute = typeof record.execute === "function" ? record.execute : null

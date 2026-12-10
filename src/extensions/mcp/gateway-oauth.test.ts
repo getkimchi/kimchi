@@ -108,6 +108,30 @@ describe("gateway OAuth", () => {
 		expect(cancelled).toEqual({ ok: false, error: "cancelled" })
 	})
 
+	it("removes each poll's abort listener after normal timer completion", async () => {
+		vi.useFakeTimers()
+		try {
+			const controller = new AbortController()
+			const addListener = vi.spyOn(controller.signal, "addEventListener")
+			const removeListener = vi.spyOn(controller.signal, "removeEventListener")
+			const pending = waitForGatewayOAuth(ctx, "app-1", {
+				fetchImpl: async () => json({ callerState: "CONNECTION_STATE_DISCONNECTED" }),
+				signal: controller.signal,
+				pollIntervalMs: 1,
+				timeoutMs: 60,
+			})
+			await vi.advanceTimersByTimeAsync(70)
+
+			expect((await pending).ok).toBe(false)
+			const added = new Set(addListener.mock.calls.filter(([type]) => type === "abort").map(([, listener]) => listener))
+			const removed = removeListener.mock.calls.filter(([type]) => type === "abort").map(([, listener]) => listener)
+			expect(added.size).toBeGreaterThan(1)
+			expect(new Set(removed)).toEqual(added)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	// The backend sets ERROR only when a token refresh fails; a sign-in never sets it, so it must not end the wait.
 	it("keeps polling through a pre-existing refresh error state", async () => {
 		let calls = 0
