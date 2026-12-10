@@ -281,7 +281,7 @@ What the session clones depends on your current folder. Nothing is uploaded with
 
 | Your folder | The session |
 |---|---|
-| A git repo with an https or ssh `origin` | Clones that repo (shallow) into `/home/sandbox/<repo>` and starts there |
+| A git repo with an https or ssh `origin` | Clones that repo (shallow) into `/home/sandbox/<repo>/<repo>` and starts there. The worker clones into `<cwd>/<targetDirectory>`, and kimchi sends `/home/sandbox/<repo>` for both parts |
 | Your branch exists on `origin` | Checks out your branch |
 | Your branch is not on `origin` (checked offline) | Checks out the default branch (`origin/HEAD`) and tells you. If no default is known, the worker picks one |
 | Detached HEAD | Checks out the default branch |
