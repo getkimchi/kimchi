@@ -11,6 +11,6 @@ describe("openShell", () => {
 	it("opens the shell by workspace id, so a renamed or unnamed workspace still resolves", async () => {
 		const ctx: TeleportContext = { credentials: { token: "t" }, cwd: "/w", mode: "tui", ui: createContext().ui }
 		await openShell(ctx, { id: "w-1", name: "alpha", status: "hibernated" })
-		expect(runTerminalMock).toHaveBeenCalledWith("w-1", ctx)
+		expect(runTerminalMock).toHaveBeenCalledWith("w-1", ctx, { progressTitle: "Remote workspace" })
 	})
 })

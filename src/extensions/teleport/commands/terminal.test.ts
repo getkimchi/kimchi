@@ -244,6 +244,22 @@ describe("runTerminal", () => {
 		expect(progressController.stop).toHaveBeenCalledOnce()
 	})
 
+	it("uses the progress title the caller gives", async () => {
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: runChild,
+			progressTitle: "Remote workspace",
+		})
+
+		expect(progressMock).toHaveBeenCalledWith(ctx.ui, {
+			title: "Remote workspace",
+			activityLabel: "Resuming remote workspace",
+		})
+		expect(runChild).toHaveBeenCalledOnce()
+	})
+
 	it("does not provision credentials or start SSH when workspace readiness fails", async () => {
 		waitReadyMock.mockRejectedValue(new Error("cold"))
 		const { ctx, ui } = makeCtx()

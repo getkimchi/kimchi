@@ -56,7 +56,7 @@ its ID. Search matches both the name and the SSH alias.
 | Key | Action |
 |---|---|
 | `↑` / `↓` (or `k` / `j`) | Move between rows |
-| `Enter` on a workspace | Open a shell in it (same as `/terminal`). Wakes it if needed |
+| `Enter` on a workspace | Open a shell in it (same as `/terminal`). Wakes it if needed. The progress overlay is titled "Remote workspace" |
 | `Enter` on the create row, or `c` | Create a workspace in the wizard (see below) |
 | `→` | Show the sessions of the selected workspace. Never wakes it |
 | `n` | Start a new kimchi session in the selected workspace |

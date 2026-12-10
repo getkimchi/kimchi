@@ -22,15 +22,20 @@ export interface RunTerminalInternals {
 	_runChildWithTTYHandoff?: RunChildFn
 }
 
+export interface RunTerminalOptions extends RunTerminalInternals {
+	/** Lets another command keep its own name on the progress overlay. */
+	progressTitle?: string
+}
+
 const USAGE_HINT = "Usage: /terminal <workspace>"
 const INTERACTIVE_ONLY = "/terminal needs the interactive terminal."
 
 export async function runTerminal(
 	rawArgs: string,
 	ctx: TeleportContext,
-	internals: RunTerminalInternals = {},
+	options: RunTerminalOptions = {},
 ): Promise<void> {
-	const runChild = internals._runChildWithTTYHandoff ?? runChildWithTTYHandoffImpl
+	const runChild = options._runChildWithTTYHandoff ?? runChildWithTTYHandoffImpl
 
 	const tokens = rawArgs.trim().split(/\s+/).filter(Boolean)
 	if (tokens.length > 1) {
@@ -67,7 +72,7 @@ export async function runTerminal(
 	const description = workspace.name ?? (basename(ctx.cwd) || "kimchi")
 
 	const progress = createTeleportProgress(ctx.ui, {
-		title: "Remote Session",
+		title: options.progressTitle ?? "Remote Session",
 		activityLabel: "Resuming remote workspace",
 	})
 	let creds: WorkspaceCredentials
