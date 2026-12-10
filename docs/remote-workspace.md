@@ -17,7 +17,8 @@ this command is not on it.
    30 days. **Listing never wakes a workspace.** It asks only running workspaces for their
    sessions, with a read-only token. Starting, hibernated, deleting, failed and terminated
    workspaces are not contacted.
-3. It refreshes `~/.config/kimchi/ssh_config`, so `ssh <alias>` keeps working.
+3. It refreshes `~/.config/kimchi/ssh_config`, so `ssh <alias>` keeps working. The details
+   view (`i`) shows each workspace's alias.
 4. It opens the browser panel, or the create wizard if you have no workspaces yet.
 
 ## The browser panel
@@ -44,6 +45,10 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 The `+ Create new workspace` row is always first. The selection starts on the first workspace.
 `›` after a name means the workspace has sessions to show with `→`.
 
+Rows show the workspace name as you typed it, the same as the console (for example
+`QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
+its ID. Search matches both the name and the SSH alias.
+
 | Key | Action |
 |---|---|
 | `↑` / `↓` (or `k` / `j`) | Move between rows |
@@ -53,7 +58,7 @@ The `+ Create new workspace` row is always first. The selection starts on the fi
 | `n` | Start a new kimchi session in the selected workspace |
 | `d` | Delete the selected workspace (with all its sessions), after a confirmation |
 | `r` | Rename the selected workspace |
-| `i` | Show details of the selected workspace: CPU, RAM and disk, and at the bottom your quota and your organization's quota |
+| `i` | Show details of the selected workspace: host, SSH alias (`kimchi-<alias>`, the `Host` that `/ssh-config` writes; `-` when the workspace has no host yet), CPU, RAM and disk, and at the bottom your quota and your organization's quota |
 | `/` | Search (see below) |
 | `Esc` / `q` / `x` | Close details, then the panel |
 

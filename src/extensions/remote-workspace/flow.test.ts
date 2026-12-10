@@ -8,7 +8,10 @@ const { pickMock, startNewSessionMock, openShellMock, openCreateWizardMock, runA
 	runAttachSessionMock: vi.fn(),
 }))
 
-vi.mock("./browser/panel.js", () => ({ pickRemoteWorkspace: pickMock }))
+vi.mock("./browser/panel.js", async (importOriginal) => ({
+	...(await importOriginal<typeof PanelModule>()),
+	pickRemoteWorkspace: pickMock,
+}))
 vi.mock("./new-session.js", async (importOriginal) => ({
 	...(await importOriginal<typeof NewSessionModule>()),
 	startNewSession: startNewSessionMock,
@@ -23,6 +26,7 @@ import { createContext } from "../__mocks__/context.js"
 import { createFakeRemoteWorkspaceService } from "../__mocks__/remote-workspace-service.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
+import type * as PanelModule from "./browser/panel.js"
 import { runRemoteWorkspace } from "./flow.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "./service.js"
@@ -43,11 +47,20 @@ function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 	}
 }
 
-function workspace(over: { id?: string; name?: string; status?: WorkspaceStatus; sessionCount?: number | "?" } = {}) {
+function workspace(
+	over: {
+		id?: string
+		name?: string
+		displayName?: string
+		status?: WorkspaceStatus
+		sessionCount?: number | "?"
+	} = {},
+) {
 	const node: RemoteWorkspaceNode = {
 		row: {
 			id: over.id ?? "w-1",
 			name: over.name ?? "alpha",
+			displayName: over.displayName,
 			status: over.status ?? "active",
 			sessionCount: over.sessionCount ?? 0,
 		},
@@ -240,6 +253,15 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
 		expect(ui.notify).toHaveBeenCalledWith("Deleted alpha", "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("names an unnamed workspace by its alias in the delete messages", async () => {
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: workspace({ name: "", displayName: "w-1abc" }) })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.confirm).mockResolvedValue(true)
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.notify).toHaveBeenCalledWith("Deleted w-1abc", "info")
 	})
 
 	it("does not delete a workspace when the user declines", async () => {

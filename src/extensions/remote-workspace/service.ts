@@ -8,6 +8,7 @@ import { WorkerClient } from "../../sandbox/worker/client.js"
 import { deleteSession, listSessions } from "../../sandbox/worker/sessions.js"
 import type { Session } from "../../sandbox/worker/types.js"
 import { isVisibleSession } from "../teleport/session-filter.js"
+import { sshHostAliases } from "../teleport/ssh-config/render.js"
 import type { CombinedStatus, SessionRow } from "../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../teleport/ui/workspaces-table.js"
 import { assignWorkspaceSlugs } from "../teleport/workspace-slugs.js"
@@ -138,6 +139,8 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 	)
 
 	const slugMap = assignWorkspaceSlugs(workspaces)
+	// The same list goes to the ssh_config sync, so these match the written Host lines.
+	const aliases = sshHostAliases(workspaces)
 
 	const nodes = workspaces.map((ws, idx): RemoteWorkspaceNode => {
 		const res = results[idx]
@@ -153,6 +156,7 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 				id: ws.id,
 				name: ws.name,
 				displayName: slugMap.get(ws.id) ?? ws.name,
+				sshAlias: aliases.get(ws.id),
 				status: ws.status,
 				createdAt: ws.createdAt,
 				lastActivityAt: ws.lastActivityAt,

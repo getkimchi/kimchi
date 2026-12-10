@@ -226,6 +226,12 @@ describe("buildTree", () => {
 		expect(nodes[1]?.row.displayName).toBe("gemini-check-ac0ca279")
 	})
 
+	it("sets the SSH alias that /ssh-config writes, and none without a host", async () => {
+		const nodes = await buildTree([{ ...ws("w-1", "QA Test_1"), host: "h1.example" }, ws("w-2", "beta")], probeCtx)
+		expect(nodes.find((n) => n.row.id === "w-1")?.row.sshAlias).toBe("kimchi-qa-test-1")
+		expect(nodes.find((n) => n.row.id === "w-2")?.row.sshAlias).toBeUndefined()
+	})
+
 	it("keeps the raw name when workspace names are unique", async () => {
 		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], probeCtx)
 		expect(nodes[0]?.row.displayName).toBe("alpha")

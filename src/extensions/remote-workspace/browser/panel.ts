@@ -8,6 +8,7 @@ import type { TeleportContext } from "../../teleport/types.js"
 import { formatK8sBytes, formatMillicores } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
 import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
+import type { WorkspaceRow } from "../../teleport/ui/workspaces-table.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "../service.js"
 import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
 import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
@@ -99,8 +100,13 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 	return { start, end: start + maxVisible }
 }
 
+/** The name the user typed; the SSH alias, then the ID prefix, only when it is empty. */
+export function workspaceLabel(row: WorkspaceRow): string {
+	return row.name.trim() || row.displayName || row.id.slice(0, 8)
+}
+
 function workspaceName(node: RemoteWorkspaceNode): string {
-	return node.row.displayName || node.row.name || "-"
+	return workspaceLabel(node.row)
 }
 
 /** `›` tells the user that `→` has sessions to show. */
@@ -385,6 +391,7 @@ export class RemoteWorkspacePanel implements Component {
 				["Name", row.name || "-"],
 				["ID", row.id],
 				["Host", row.host || "-"],
+				["SSH alias", row.sshAlias ?? "-"],
 				["CPU", row.cpuMillicores !== undefined ? formatMillicores(row.cpuMillicores) : "-"],
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],

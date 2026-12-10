@@ -554,7 +554,72 @@ describe("RemoteWorkspacePanel", () => {
 		})
 	})
 
+	describe("workspace name", () => {
+		const named = (name: string, displayName?: string) =>
+			node({
+				row: { id: "8c2f9a1e-77aa-4bbb-9ccc-000000000001", name, displayName, status: "active", sessionCount: 2 },
+			})
+
+		it("lists the name as the user typed it, not the SSH alias", () => {
+			const { panel } = makePanel([named("QA Test_1", "qa-test-1")])
+			expect(selectedLine(panel)).toContain("QA Test_1 ›")
+			expect(textOf(panel)).not.toContain("qa-test-1")
+		})
+
+		it("falls back to the alias when the name is empty", () => {
+			const { panel } = makePanel([named("  ", "qa-test-1")])
+			expect(selectedLine(panel)).toContain("qa-test-1")
+		})
+
+		it("falls back to the ID prefix when the name and the alias are empty", () => {
+			const { panel } = makePanel([named("")])
+			expect(selectedLine(panel)).toContain("8c2f9a1e")
+		})
+
+		it("uses the name in the session-level title and the details heading", () => {
+			const { panel } = makePanel([named("QA Test_1", "qa-test-1")])
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: QA Test_1")
+			press(panel, LEFT, "i")
+			expect(textOf(panel)).toContain("workspace: QA Test_1")
+		})
+
+		for (const width of [40, 24]) {
+			it(`cuts a long name with spaces at width ${width}, keeps '›' and the frame`, () => {
+				const { panel } = makePanel([named("My very long workspace name with spaces", "my-very-long")])
+				const lines = panel.render(width)
+				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+				const row = selectedLine(panel, width) ?? ""
+				expect(row).toContain("My")
+				expect(row).toContain("…")
+				expect(row).toContain("›")
+				expect(row.trimEnd().endsWith("│")).toBe(true)
+			})
+		}
+	})
+
 	describe("details view", () => {
+		it("shows the SSH alias that /ssh-config writes, right after Host", () => {
+			const { panel } = makePanel([
+				node({
+					row: { id: "ws-1", name: "QA Test_1", sshAlias: "kimchi-qa-test-1", status: "active", sessionCount: 0 },
+				}),
+			])
+			press(panel, "i")
+			const lines = textOf(panel).split("\n")
+			const host = lines.findIndex((l) => /Host\s+host\.example/.test(l))
+			expect(host).toBeGreaterThan(-1)
+			expect(lines[host + 1]).toMatch(/SSH alias\s+kimchi-qa-test-1/)
+		})
+
+		it("shows '-' as the SSH alias when the workspace has no host", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-1", name: "alpha", host: undefined, status: "starting", sessionCount: "?" } }),
+			])
+			press(panel, "i")
+			expect(textOf(panel)).toMatch(/SSH alias\s+-/)
+		})
+
 		it("'i' shows workspace details including host, id and status", () => {
 			const { panel } = makePanel()
 			press(panel, "i")
@@ -671,9 +736,22 @@ describe("RemoteWorkspacePanel", () => {
 				node({ row: { id: "ws-2", name: "dup", displayName: "dup-ws2", status: "active", sessionCount: 0 } }),
 			])
 			press(panel, "/", "w", "s", "2")
-			const text = textOf(panel)
-			expect(text).toContain("dup-ws2")
-			expect(text).not.toContain("dup-ws1")
+			const rows = textOf(panel)
+				.split("\n")
+				.filter((l) => l.includes("dup"))
+			expect(rows).toHaveLength(1)
+		})
+
+		it("finds a workspace by its SSH alias and shows its name", () => {
+			const { panel, done } = makePanel([
+				node({ row: { id: "ws-1", name: "dup", displayName: "dup-ws1", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-2", name: "dup", displayName: "dup-ws2", status: "active", sessionCount: 0 } }),
+			])
+			press(panel, "/", "w", "s", "2", ENTER)
+			expect(done).toHaveBeenCalledWith({
+				action: "open-terminal",
+				node: expect.objectContaining({ row: expect.objectContaining({ id: "ws-2" }) }),
+			})
 		})
 
 		it("says when nothing matches and selects the create row", () => {

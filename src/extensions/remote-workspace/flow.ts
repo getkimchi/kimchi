@@ -2,7 +2,7 @@ import { basename } from "node:path"
 import { runAttachSession } from "../teleport/commands/attach.js"
 import { info, refuse, status, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
-import { pickRemoteWorkspace, type RemoteWorkspaceResult } from "./browser/panel.js"
+import { pickRemoteWorkspace, type RemoteWorkspaceResult, workspaceLabel } from "./browser/panel.js"
 import { PROGRESS_TITLE, startNewSession, wakeActivityLabel } from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceTarget } from "./service.js"
 import { openShell } from "./shell.js"
@@ -126,7 +126,7 @@ async function handleAction(
 
 	if (result.action === "delete-workspace") {
 		const row = result.node.row
-		const label = row.name || row.id
+		const label = workspaceLabel(row)
 		const countSuffix =
 			row.sessionCount === "?"
 				? " (session count unknown; existing sessions will be destroyed too)"
