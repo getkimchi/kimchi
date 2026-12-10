@@ -1,4 +1,4 @@
-export type WorkspaceStatus = "active" | "idle" | "hibernated" | "archived" | "completed"
+export type WorkspaceStatus = "active" | "starting" | "idle" | "hibernated" | "archived" | "completed"
 
 export interface Workspace {
 	id: string

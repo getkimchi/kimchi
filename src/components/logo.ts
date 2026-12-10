@@ -18,6 +18,23 @@ const GUTTER_MAX = 10
 // switches to the pepper-only mark.
 const FULL_LOGO_RIGHT_MIN = 9
 
+/**
+ * Replacement for the header's default right column. The text comes from the
+ * caller, so this component never imports feature code.
+ */
+export interface HeaderPromo {
+	label?: string
+	lines: string[]
+	/** Shown under the rule. A right-column notice takes its place. */
+	secondary?: string
+}
+
+export interface LogoHeaderOptions {
+	getBranch?(): string | undefined
+	getRightColumnNotice?(): string | undefined
+	getPromo?(theme: Theme): HeaderPromo | undefined
+}
+
 export interface HeaderLayout {
 	span: number
 	rightColWidth: number
@@ -50,13 +67,15 @@ export class LogoHeader implements Component {
 	private readonly theme: Theme
 	private readonly getBranch?: () => string | undefined
 	private readonly getRightColumnNotice?: () => string | undefined
+	private readonly getPromo?: (theme: Theme) => HeaderPromo | undefined
 	private logoLines!: string[]
 	private compactLogoLines!: string[]
 
-	constructor(theme: Theme, opts?: { getBranch?(): string | undefined; getRightColumnNotice?(): string | undefined }) {
+	constructor(theme: Theme, opts?: LogoHeaderOptions) {
 		this.theme = theme
 		this.getBranch = opts?.getBranch
 		this.getRightColumnNotice = opts?.getRightColumnNotice
+		this.getPromo = opts?.getPromo
 		this.rebuildArt()
 	}
 
@@ -110,20 +129,7 @@ export class LogoHeader implements Component {
 			return w > span ? truncateToWidth(line, span) : line
 		})
 
-		// Right column content (static text — no dynamic tip mechanism exists yet)
-		const accentText = (text: string) => theme.fg("accent", text)
-		const labelLine = "Kimchi's special:"
-		const tip1Text = `Use ${accentText("/ferment")} to hand off a large task with minimal interruption.`
-		const tip2Text =
-			this.getRightColumnNotice?.() ??
-			`To leave the Ferment mode and return to a regular coding session, use ${accentText("/ferment exit")}.`
-
-		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
-		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)
-		const wrap2 = wrapTextWithAnsi(tip2Text, rightColWidth)
-		const hrLine = accentOpen + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
-
-		const rightLines: string[] = [...labelWrap, ...wrap1, hrLine, ...wrap2]
+		const rightLines = this.rightColumnLines(rightColWidth)
 
 		// Left column: generous vertical padding plus centered logo + info lines
 		const infoLineCount = infoLinesFitted.length
@@ -179,5 +185,29 @@ export class LogoHeader implements Component {
 		// pi-tui treats an over-wide line as a fatal crash, so hard-truncate
 		// every row here.
 		return result.map((line) => (visibleWidth(line) > width ? truncateToWidth(line, width) : line))
+	}
+
+	private rightColumnLines(rightColWidth: number): string[] {
+		const { theme } = this
+		const wrap = (text: string) => wrapTextWithAnsi(text, rightColWidth)
+		const hrLine = theme.getFgAnsi("accent") + "─".repeat(Math.max(0, rightColWidth)) + RST_FG
+		const notice = this.getRightColumnNotice?.()
+
+		const promo = this.getPromo?.(theme)
+		if (promo) {
+			const under = notice ?? promo.secondary
+			return [
+				...(promo.label ? wrap(promo.label) : []),
+				...promo.lines.flatMap(wrap),
+				...(under ? [hrLine, ...wrap(under)] : []),
+			]
+		}
+
+		const accentText = (text: string) => theme.fg("accent", text)
+		const labelLine = "Kimchi's special:"
+		const tip1Text = `Use ${accentText("/ferment")} to hand off a large task with minimal interruption.`
+		const tip2Text =
+			notice ?? `To leave the Ferment mode and return to a regular coding session, use ${accentText("/ferment exit")}.`
+		return [...wrap(labelLine), ...wrap(tip1Text), hrLine, ...wrap(tip2Text)]
 	}
 }

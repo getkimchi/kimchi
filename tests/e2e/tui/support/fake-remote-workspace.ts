@@ -1,0 +1,158 @@
+// Fake control plane and workspace worker for the /remote-workspace e2e tests.
+// One HTTP server serves both: workspace uris point back at it under /w/<id>,
+// so the worker client and the readiness probe reach the same process.
+
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
+
+export interface FakeWorkspace {
+	id: string
+	description: string
+	status: "ACTIVE" | "INITIALIZING" | "SUSPENDED" | "ARCHIVED"
+	createTime?: string
+}
+
+export interface FakeSession {
+	name: string
+	alive: boolean
+	clientConnected: boolean
+	lastActivityAt?: string
+}
+
+export interface FakeRemoteWorkspaceOptions {
+	/** Default "org-fake". */
+	organizationId?: string
+	/** Default "user-fake". */
+	userId?: string
+	workspaces?: FakeWorkspace[]
+	/** By workspace id. */
+	sessions?: Record<string, FakeSession[]>
+}
+
+export interface FakeRemoteWorkspace {
+	/** http://127.0.0.1:<port>; set it as KIMCHI_REMOTE_ENDPOINT through seedHome. */
+	baseUrl: string
+	/** Every request, including unknown routes (they answer 404). */
+	calls: Array<{ method: string; path: string; body: unknown }>
+	close(): Promise<void>
+}
+
+const API = "/ai-optimizer/v1beta"
+
+export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptions = {}): Promise<FakeRemoteWorkspace> {
+	const organizationId = options.organizationId ?? "org-fake"
+	const userId = options.userId ?? "user-fake"
+	const workspaces = (options.workspaces ?? []).map((w) => ({ ...w }))
+	const sessions = options.sessions ?? {}
+	const calls: FakeRemoteWorkspace["calls"] = []
+	let baseUrl = ""
+
+	const item = (w: FakeWorkspace) => ({
+		id: w.id,
+		description: w.description,
+		status: w.status,
+		uri: `${baseUrl.replace(/^http:/, "ws:")}/w/${w.id}`,
+		createTime: w.createTime ?? "2026-12-01T00:00:00Z",
+	})
+
+	const orgPath = `${API}/organizations/${organizationId}`
+	const workspacePath = new RegExp(`^${orgPath}/workspaces/([^/:]+)$`)
+	const resumePath = new RegExp(`^${orgPath}/workspaces/([^/:]+):resume$`)
+	const workerPath = /^\/w\/([^/]+)(\/.*)$/
+
+	const server = createServer((req, res) => {
+		const chunks: Buffer[] = []
+		req.on("data", (chunk: Buffer) => chunks.push(chunk))
+		req.on("end", () => {
+			const url = new URL(req.url ?? "/", "http://127.0.0.1")
+			const method = req.method ?? "GET"
+			const raw = Buffer.concat(chunks).toString("utf-8")
+			let body: unknown
+			try {
+				body = raw ? JSON.parse(raw) : undefined
+			} catch {
+				// Multipart session creates are not JSON; keep the raw text.
+				body = raw
+			}
+			calls.push({ method, path: `${url.pathname}${url.search}`, body })
+
+			const reply = (status: number, payload: unknown) => {
+				res.writeHead(status, { "Content-Type": "application/json" })
+				res.end(JSON.stringify(payload))
+			}
+			const find = (id: string | undefined) => workspaces.find((w) => w.id === id)
+			const path = url.pathname
+
+			if (method === "POST" && path === `${API}/workspace-tokens:verifyKey`) {
+				return reply(200, { organizationId, userId })
+			}
+			if (method === "POST" && path === `${API}/workspace-tokens:exchange`) {
+				const id = (body as { workspaceId?: string } | undefined)?.workspaceId
+				return reply(200, { token: `tok-${id}`, expireTime: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+			}
+			if (method === "GET" && path === `${orgPath}/workspaces`) {
+				return reply(200, { items: workspaces.map(item) })
+			}
+			if (method === "GET" && path === `${orgPath}/quotas:usage`) {
+				return reply(200, {})
+			}
+			const resume = resumePath.exec(path)
+			if (method === "POST" && resume) {
+				const ws = find(resume[1])
+				if (!ws) return reply(404, { message: "workspace not found" })
+				ws.status = "ACTIVE"
+				return reply(200, {})
+			}
+			const one = workspacePath.exec(path)
+			if (one) {
+				const ws = find(one[1])
+				if (!ws) return reply(404, { message: "workspace not found" })
+				if (method === "GET") return reply(200, item(ws))
+				if (method === "PUT") {
+					ws.status = "ACTIVE"
+					const description = (body as { description?: string } | undefined)?.description
+					if (description) ws.description = description
+					return reply(200, item(ws))
+				}
+			}
+			const worker = workerPath.exec(path)
+			if (worker && find(worker[1])) {
+				const route = worker[2]
+				if (method === "GET" && route === "/api/startupcompletedz") return reply(200, {})
+				if (method === "GET" && route === "/api/session") {
+					const map = Object.fromEntries(
+						(sessions[worker[1] as string] ?? []).map((s) => [
+							s.name,
+							{
+								alive: s.alive,
+								clientConnected: s.clientConnected,
+								lastActivityAt: s.lastActivityAt ?? "2026-12-01T00:00:00Z",
+								agentMode: "PTY",
+								agentRunning: false,
+								connectedThroughBridge: false,
+							},
+						]),
+					)
+					return reply(200, map)
+				}
+			}
+			reply(404, { message: `unexpected route ${method} ${path}` })
+		})
+	})
+
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject)
+		server.listen(0, "127.0.0.1", resolve)
+	})
+	const { port } = server.address() as AddressInfo
+	baseUrl = `http://127.0.0.1:${port}`
+	return {
+		baseUrl,
+		calls,
+		close: () =>
+			new Promise<void>((resolve, reject) => {
+				server.closeAllConnections()
+				server.close((err) => (err ? reject(err) : resolve()))
+			}),
+	}
+}

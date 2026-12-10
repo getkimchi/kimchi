@@ -246,7 +246,7 @@ describe("listWorkspaces", () => {
 	})
 
 	it.each([
-		["INITIALIZING", "active"],
+		["INITIALIZING", "starting"],
 		["ACTIVE", "active"],
 		["SUSPENDED", "hibernated"],
 		["ARCHIVED", "archived"],

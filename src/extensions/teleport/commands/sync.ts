@@ -25,9 +25,8 @@ export async function runSync(rawArgs: string, ctx: TeleportContext): Promise<vo
 }
 
 /**
- * `/sync` with pre-parsed arguments. Lets interactive callers (e.g. the
- * remote-sessions `s` hotkey) pass paths containing spaces without going
- * through the whitespace tokenizing parser.
+ * `/sync` with pre-parsed arguments. Lets interactive callers pass paths
+ * containing spaces without going through the whitespace tokenizing parser.
  */
 export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise<void> {
 	if (!ctx.credentials.token) {
@@ -44,7 +43,7 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 		const workspace = await resolveWorkspaceRef(ctx, args.workspace, {
 			onEmpty: {
 				kind: "refuse",
-				message: `No workspace matching "${args.workspace}". Try /remote-sessions to see the available ones.`,
+				message: `No workspace matching "${args.workspace}". Try /remote-workspace to see the available ones.`,
 			},
 		})
 

@@ -53,7 +53,7 @@ export function settleQuota(
  * yields undefined, which callers replace with an empty row so the panel
  * always emits the same line count.
  *
- * Shared by the workspace picker (WorkspacesPanel) and the remote-sessions
+ * Shared by the workspace picker (WorkspacesPanel) and the /remote-workspace
  * panel so the two footers cannot drift apart.
  */
 export function quotaLines(quota: QuotaUsage | undefined): [string | undefined, string | undefined] {

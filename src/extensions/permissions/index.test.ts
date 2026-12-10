@@ -7396,10 +7396,16 @@ describe("permissions:tool_decision emissions", () => {
 				.mock.calls.filter(([id]) => id === "permissions-warning")
 				.map(([, text]) => text)
 
-		// Plain yolo: the warning must say deny rules still apply.
+		// Plain yolo: the warning must say deny rules still apply. Linux and macOS
+		// also point to /remote-workspace; Windows has no such command.
 		const yoloCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, yoloCtx)
-		expect(warningCalls(yoloCtx)[0]).toContain("Your deny rules still apply")
+		expect(warningCalls(yoloCtx)[0]).toMatch(/deny rules still apply/i)
+		if (process.platform !== "win32") {
+			expect(warningCalls(yoloCtx)[0]).toBe(
+				"WARNING: prompts and classifier disabled in yolo mode. Deny rules still apply. Type /remote-workspace for sandbox use.",
+			)
+		}
 
 		// DANGER flag: the warning must not claim deny rules apply — they don't.
 		const dangerCtx = createMockContext([])
@@ -7409,6 +7415,29 @@ describe("permissions:tool_decision emissions", () => {
 			dangerCtx,
 		)
 		expect(warningCalls(dangerCtx)[0]).toContain("including your deny rules")
+	})
+
+	it("yolo status keeps the classic text for ACP (rpc mode), which cannot run /remote-workspace", async () => {
+		const ctx = { ...createMockContext([]), mode: "rpc" as const }
+		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
+		const warnings = vi
+			.mocked(ctx.ui.setStatus)
+			.mock.calls.filter(([id]) => id === "permissions-warning")
+			.map(([, text]) => text)
+		expect(warnings[0]).toBe(
+			"WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
+		)
+	})
+
+	it("yolo status inside a remote workspace reassures instead of warning", async () => {
+		vi.stubEnv("KIMCHI_SANDBOX", "1")
+		const ctx = createMockContext([])
+		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
+		const warnings = vi
+			.mocked(ctx.ui.setStatus)
+			.mock.calls.filter(([id]) => id === "permissions-warning")
+			.map(([, text]) => text)
+		expect(warnings[0]).toBe("All permission checks disabled, good thing you're in an isolated remote workspace.")
 	})
 
 	it("sandbox-context yolo keeps the full bypass (sandbox sessions have no flag of their own)", async () => {

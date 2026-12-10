@@ -1,0 +1,57 @@
+import type { QuotaUsage } from "../../sandbox/cloud/types.js"
+import type { RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceTarget } from "../remote-workspace/service.js"
+
+export interface FakeRemoteWorkspaceServiceCall {
+	method: keyof RemoteWorkspaceService
+	args: unknown[]
+}
+
+export interface FakeRemoteWorkspaceServiceSeed {
+	orgId?: string
+	userId?: string
+	/** One tree per listing; the last one repeats. Defaults to one empty tree. */
+	trees?: RemoteWorkspaceNode[][]
+	quota?: QuotaUsage
+	/** Makes the named method reject with this error. */
+	failures?: Partial<Record<keyof RemoteWorkspaceService, Error>>
+}
+
+export interface FakeRemoteWorkspaceService extends RemoteWorkspaceService {
+	calls: FakeRemoteWorkspaceServiceCall[]
+	/** Calls to one method, in order. */
+	callsTo(method: keyof RemoteWorkspaceService): unknown[][]
+}
+
+/** In-memory RemoteWorkspaceService that records every call. */
+export function createFakeRemoteWorkspaceService(
+	seed: FakeRemoteWorkspaceServiceSeed = {},
+): FakeRemoteWorkspaceService {
+	const calls: FakeRemoteWorkspaceServiceCall[] = []
+	const trees = seed.trees ?? [[]]
+	let listed = 0
+
+	const record = async <T>(method: keyof RemoteWorkspaceService, args: unknown[], value: () => T): Promise<T> => {
+		calls.push({ method, args })
+		const failure = seed.failures?.[method]
+		if (failure) throw failure
+		return value()
+	}
+
+	return {
+		calls,
+		callsTo: (method) => calls.filter((c) => c.method === method).map((c) => c.args),
+		identity: () =>
+			record("identity", [], () => ({ orgId: seed.orgId ?? "org-fake", userId: seed.userId ?? "user-fake" })),
+		listWorkspaceTree: (signal?: AbortSignal) =>
+			record("listWorkspaceTree", [signal], () => {
+				const tree = trees[Math.min(listed, trees.length - 1)] ?? []
+				listed++
+				return tree
+			}),
+		quota: (signal?: AbortSignal) => record("quota", [signal], () => seed.quota),
+		renameWorkspace: (id: string, name: string) => record("renameWorkspace", [id, name], () => undefined),
+		deleteWorkspace: (id: string) => record("deleteWorkspace", [id], () => undefined),
+		deleteSession: (target: WorkspaceTarget, sessionName: string, signal?: AbortSignal) =>
+			record("deleteSession", [target, sessionName, signal], () => undefined),
+	}
+}

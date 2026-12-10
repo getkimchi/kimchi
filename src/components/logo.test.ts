@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { HeaderPromo } from "./logo.js"
 
 const getVersionMock = vi.fn(() => "1.0.0-test")
 const getFolderMock = vi.fn(() => "/project")
@@ -324,5 +325,103 @@ describe("LogoHeader", () => {
 		expect(versionIdx).toBeGreaterThan(0)
 		expect(branchIdx).toBeGreaterThan(0)
 		expect(branchIdx).toBeGreaterThan(versionIdx)
+	})
+})
+
+describe("LogoHeader with a promo", () => {
+	const LOCAL_PROMO = (theme: Theme): HeaderPromo => ({
+		label: "Remote workspaces:",
+		lines: [
+			`Use ${theme.fg("accent", "/remote-workspace")} and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop.`,
+		],
+	})
+	const SANDBOX_PROMO: HeaderPromo = {
+		lines: ["You're in a remote workspace. The agent keeps working even if you close your laptop."],
+		secondary: "If you're missing any dependencies, ask Kimchi to install them.",
+	}
+
+	/** Right-cell text of each body row, trimmed; empty rows dropped. */
+	function rightCells(lines: string[]): string[] {
+		return lines
+			.slice(1, -1)
+			.map((l) => stripAnsi(l).split("│")[2]?.trim() ?? "")
+			.filter((c) => c.length > 0)
+	}
+
+	it("replaces the Ferment tips with the local promo and no rule when nothing goes under it", () => {
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme, { getPromo: LOCAL_PROMO })
+		const lines = header.render(120)
+		const cells = rightCells(lines)
+		const text = cells.join(" ")
+
+		expect(cells[0]).toBe("Remote workspaces:")
+		expect(text).toContain("/remote-workspace")
+		expect(text).toContain("close your laptop.")
+		expect(text).not.toContain("ferment")
+		expect(text).not.toContain("Kimchi's special")
+		expect(cells.some((c) => /^─+$/.test(c))).toBe(false)
+		expect(lines.slice(1, -1).join("\n")).toContain("\x1b[36m/remote-workspace\x1b[0m")
+	})
+
+	it("shows the sandbox promo without a label and its secondary line under the rule", () => {
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme, { getPromo: () => SANDBOX_PROMO })
+		const cells = rightCells(header.render(120))
+
+		expect(cells[0]).toMatch(/^You're in a remote workspace\./)
+		const rule = cells.findIndex((c) => /^─+$/.test(c))
+		expect(rule).toBeGreaterThan(0)
+		expect(cells.slice(rule + 1).join(" ")).toBe("If you're missing any dependencies, ask Kimchi to install them.")
+	})
+
+	it("lets the community notice replace the promo's secondary line", () => {
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme, {
+			getPromo: () => SANDBOX_PROMO,
+			getRightColumnNotice: () => "You are using the Community tier.",
+		})
+		const text = rightCells(header.render(120)).join(" ")
+		expect(text).toContain("You are using the Community tier.")
+		expect(text).not.toContain("missing any dependencies")
+	})
+
+	it("adds the rule and the community notice under a promo without a secondary line", () => {
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme, {
+			getPromo: LOCAL_PROMO,
+			getRightColumnNotice: () => "You are using the Community tier.",
+		})
+		const cells = rightCells(header.render(120))
+		const rule = cells.findIndex((c) => /^─+$/.test(c))
+		expect(rule).toBeGreaterThan(0)
+		expect(cells.slice(rule + 1).join(" ")).toBe("You are using the Community tier.")
+	})
+
+	it("keeps the Ferment tips when the promo getter returns undefined", () => {
+		const theme = createMockTheme()
+		const header = new LogoHeader(theme, { getPromo: () => undefined })
+		const text = rightCells(header.render(120)).join(" ")
+		expect(text).toContain("Kimchi's special:")
+		expect(text).toContain("/ferment exit")
+	})
+
+	it("passes the theme to the promo getter", () => {
+		const theme = createMockTheme()
+		const getPromo = vi.fn(() => SANDBOX_PROMO)
+		new LogoHeader(theme, { getPromo }).render(120)
+		expect(getPromo).toHaveBeenCalledWith(theme)
+	})
+
+	it.each([45, 60, 120])("wraps the promo inside the box at width %i", (width) => {
+		const theme = createMockTheme()
+		for (const getPromo of [LOCAL_PROMO, () => SANDBOX_PROMO]) {
+			const lines = new LogoHeader(theme, { getPromo }).render(width)
+			expect(stripAnsi(lines[0])).toMatch(/^┌─+┐$/)
+			expect(stripAnsi(lines[lines.length - 1])).toMatch(/^└─+┘$/)
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			const text = rightCells(lines).join(" ")
+			expect(text.replace(/\s+/g, "")).toContain("closeyourlaptop.")
+		}
 	})
 })

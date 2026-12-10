@@ -4,11 +4,11 @@ import { fg } from "../../../ansi.js"
 import { formatRelativeTime } from "../../../components/relative-time.js"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
-import type { TeleportContext } from "../types.js"
-import { formatK8sBytes, formatMillicores } from "./format-bytes.js"
-import { type QuotaInput, quotaLines, settleQuota } from "./quota-footer.js"
-import type { CombinedStatus, SessionRow } from "./sessions-table.js"
-import type { WorkspaceRow } from "./workspaces-table.js"
+import type { TeleportContext } from "../../teleport/types.js"
+import { formatK8sBytes, formatMillicores } from "../../teleport/ui/format-bytes.js"
+import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
+import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
+import type { RemoteSessionNode, RemoteWorkspaceNode } from "../service.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
 // scrollable viewport so that the bordered chrome fits inside maxHeight, and
@@ -22,25 +22,14 @@ const MAX_HEIGHT_PCT = 0.8
 //   + quota summary or empty rows (2) + hint (1) + bottom border (1)
 const CHROME_LINES = 9
 
-/** A session nested under a workspace. Structurally identical to SessionRow. */
-export type RemoteSessionNode = SessionRow
-
-export interface RemoteWorkspaceNode {
-	row: WorkspaceRow
-	/** Visible sessions, already sorted by lastActivityAt desc. */
-	sessions: RemoteSessionNode[]
-	/** True when the worker could not be reached (auth/listSessions failed). */
-	unreachable: boolean
-}
-
-export type RemoteSessionsResult =
+export type RemoteWorkspaceResult =
 	| { action: "open-terminal"; node: RemoteWorkspaceNode }
 	| { action: "delete-workspace"; node: RemoteWorkspaceNode }
 	| { action: "rename-workspace"; node: RemoteWorkspaceNode }
+	| { action: "new-session"; node: RemoteWorkspaceNode }
 	| { action: "open-session"; node: RemoteSessionNode }
 	| { action: "delete-session"; node: RemoteSessionNode }
-	| { action: "sync-workspace"; node: RemoteWorkspaceNode }
-	| { action: "sync-session"; node: RemoteSessionNode }
+	| { action: "create-workspace" }
 
 interface PickerTui {
 	requestRender(force?: boolean): void
@@ -79,15 +68,19 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 	return { start, end: start + maxVisible }
 }
 
+// Workspace words match the web console. Session rows have no console
+// equivalent, so they keep kimchi's words, capitalized the same way.
 const STATUS_LABEL: Record<CombinedStatus, string> = {
-	active: "active",
-	disconnected: "disconnected",
-	idle: "idle",
-	hibernated: "hibernated",
-	archived: "archived",
-	completed: "completed",
-	unreachable: "unreachable",
+	active: "Active",
+	starting: "Starting",
+	disconnected: "Disconnected",
+	idle: "Idle",
+	hibernated: "Hibernated",
+	archived: "Archived",
+	completed: "Completed",
 }
+
+export const UNREACHABLE_HINT = "Could not reach this workspace."
 
 function statusLabel(s: CombinedStatus): string {
 	const text = STATUS_LABEL[s]
@@ -96,8 +89,7 @@ function statusLabel(s: CombinedStatus): string {
 			return fg("36", text)
 		case "disconnected":
 			return fg("33", text)
-		case "unreachable":
-			return fg("31", text)
+		case "starting":
 		case "idle":
 		case "hibernated":
 		case "archived":
@@ -109,6 +101,7 @@ function statusLabel(s: CombinedStatus): string {
 const HEADERS = {
 	name: "NAME / SESSION",
 	status: "STATUS",
+	sessions: "SESSIONS",
 	lastActivity: "LAST ACTIVITY",
 	cpu: "CPU",
 	ram: "RAM",
@@ -123,8 +116,19 @@ type Entry =
 
 function entryStatus(entry: Entry): CombinedStatus {
 	if (entry.kind === "session") return entry.node.status
-	// WorkspaceStatus is a subset of CombinedStatus.
-	return entry.node.unreachable ? "unreachable" : entry.node.row.status
+	// A failed probe is not a workspace status: the row keeps the console's
+	// status and the SESSIONS cell shows the failure.
+	return entry.node.row.status
+}
+
+/** Session count on workspace rows; blank on session rows. */
+function sessionsText(entry: Entry): string {
+	return entry.kind === "workspace" ? String(entry.node.row.sessionCount) : ""
+}
+
+function sessionsCell(entry: Entry): string {
+	const text = sessionsText(entry)
+	return entry.kind === "workspace" && entry.node.unreachable ? fg("31", text) : text
 }
 
 function entryLastActivity(entry: Entry): Date | undefined {
@@ -137,7 +141,7 @@ function entryNameText(entry: Entry): string {
 	return `${connector}${entry.node.sessionName || "-"}`
 }
 
-export class RemoteSessionsPanel implements Component {
+export class RemoteWorkspacePanel implements Component {
 	private selectedIndex = 0
 	private readonly now = new Date()
 	private readonly entries: Entry[]
@@ -149,7 +153,7 @@ export class RemoteSessionsPanel implements Component {
 	constructor(
 		readonly nodes: RemoteWorkspaceNode[],
 		private readonly tui: PickerTui,
-		private readonly done: (result: RemoteSessionsResult | undefined) => void,
+		private readonly done: (result: RemoteWorkspaceResult | undefined) => void,
 		/** Org/user quota for the footer summary — a settled value or an
 		 *  in-flight (pre-caught) fetch that fills the footer when it settles.
 		 *  Undefined omits it. */
@@ -219,15 +223,14 @@ export class RemoteSessionsPanel implements Component {
 			}
 			return
 		}
-		if (matchesKey(data, "s")) {
-			const entry = this.entries[this.selectedIndex]
-			if (!entry) return
-			if (entry.kind === "workspace") {
-				this.done({ action: "sync-workspace", node: entry.node })
-			} else {
-				if (entry.node.sessionName === "") return
-				this.done({ action: "sync-session", node: entry.node })
-			}
+		if (matchesKey(data, "n")) {
+			const node = this.workspaceOf(this.entries[this.selectedIndex])
+			if (!node) return
+			this.done({ action: "new-session", node })
+			return
+		}
+		if (matchesKey(data, "c")) {
+			this.done({ action: "create-workspace" })
 			return
 		}
 		if (matchesKey(data, "r")) {
@@ -239,6 +242,13 @@ export class RemoteSessionsPanel implements Component {
 		if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "x")) {
 			this.done(undefined)
 		}
+	}
+
+	/** The workspace an entry belongs to: itself, or a session's parent. */
+	private workspaceOf(entry: Entry | undefined): RemoteWorkspaceNode | undefined {
+		if (!entry) return undefined
+		if (entry.kind === "workspace") return entry.node
+		return this.nodes.find((n) => n.sessions.includes(entry.node))
 	}
 
 	private detailsFields(entry: Entry): [string, string][] {
@@ -254,8 +264,8 @@ export class RemoteSessionsPanel implements Component {
 				["CPU", row.cpuMillicores !== undefined ? formatMillicores(row.cpuMillicores) : "-"],
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
-				["Status", entry.node.unreachable ? "unreachable" : row.status],
-				["Sessions", String(row.sessionCount)],
+				["Status", STATUS_LABEL[row.status]],
+				["Sessions", entry.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
 				["Created", abs(row.createdAt)],
 				["Last activity", `${rel(row.lastActivityAt)} (${abs(row.lastActivityAt)})`],
 			]
@@ -267,7 +277,7 @@ export class RemoteSessionsPanel implements Component {
 			["Workspace", entry.node.workspaceName || "-"],
 			["Workspace ID", entry.node.workspaceId],
 			["Workspace Host", parent?.row.host || "-"],
-			["Status", entry.node.status],
+			["Status", STATUS_LABEL[entry.node.status]],
 			["Client connected", entry.node.clientConnected ? "yes" : "no"],
 			["Last activity", `${rel(entry.node.lastActivityAt)} (${abs(entry.node.lastActivityAt)})`],
 		]
@@ -302,18 +312,22 @@ export class RemoteSessionsPanel implements Component {
 		}
 
 		const statusWidth = Math.max(HEADERS.status.length, ...entries.map((e) => STATUS_LABEL[entryStatus(e)].length))
+		const sessionsWidth = Math.max(HEADERS.sessions.length, ...entries.map((e) => sessionsText(e).length))
 		const lastWidth = Math.max(HEADERS.lastActivity.length, ...entries.map((e) => lastLabel(e).length))
 		const cpuWidth = Math.max(HEADERS.cpu.length, ...entries.map((e) => cpuLabel(e).length))
 		const ramWidth = Math.max(HEADERS.ram.length, ...entries.map((e) => ramLabel(e).length))
 		const pvcWidth = Math.max(HEADERS.pvc.length, ...entries.map((e) => pvcLabel(e).length))
 
 		// Name is the only flex column; it absorbs the tree-connector indent.
-		const fixedNoFlex = 2 /* prefix */ + 1 + statusWidth + 1 + lastWidth + 1 + cpuWidth + 1 + ramWidth + 1 + pvcWidth
+		const fixedNoFlex =
+			2 /* prefix */ + 1 + statusWidth + 1 + sessionsWidth + 1 + lastWidth + 1 + cpuWidth + 1 + ramWidth + 1 + pvcWidth
 		const nameW = Math.max(MIN_COL_WIDTH, contentW - fixedNoFlex)
 
 		const headerCells = [
-			pad(HEADERS.name, nameW),
+			// Truncate like the rows do, so narrow panels keep the fixed headers.
+			pad(truncate(HEADERS.name, nameW), nameW),
 			pad(HEADERS.status, statusWidth),
+			pad(HEADERS.sessions, sessionsWidth),
 			pad(HEADERS.lastActivity, lastWidth),
 			pad(HEADERS.cpu, cpuWidth),
 			pad(HEADERS.ram, ramWidth),
@@ -328,10 +342,11 @@ export class RemoteSessionsPanel implements Component {
 		const formatPlain = (entry: Entry): string => {
 			const name = pad(truncate(entryNameText(entry), nameW), nameW)
 			const status = pad(STATUS_LABEL[entryStatus(entry)], statusWidth)
+			const sessions = pad(sessionsText(entry), sessionsWidth)
 			const last = pad(lastLabel(entry), lastWidth)
 			const cpu = pad(cpuLabel(entry), cpuWidth)
 			const ram = pad(ramLabel(entry), ramWidth)
-			return [name, status, last, cpu, ram, pvcLabel(entry)].join(" ")
+			return [name, status, sessions, last, cpu, ram, pvcLabel(entry)].join(" ")
 		}
 
 		const formatStyled = (entry: Entry): { styled: string; plainLen: number } => {
@@ -339,18 +354,29 @@ export class RemoteSessionsPanel implements Component {
 			const statusPlain = STATUS_LABEL[entryStatus(entry)]
 			const statusPadding = " ".repeat(Math.max(0, statusWidth - statusPlain.length))
 			const statusCell = `${statusLabel(entryStatus(entry))}${statusPadding}`
+			const sessionsPlain = sessionsText(entry)
+			const sessionsPadding = " ".repeat(Math.max(0, sessionsWidth - sessionsPlain.length))
+			const sessions = `${sessionsCell(entry)}${sessionsPadding}`
 			const last = pad(lastLabel(entry), lastWidth)
 			const cpu = pad(cpuLabel(entry), cpuWidth)
 			const ram = pad(ramLabel(entry), ramWidth)
 			const pvc = pvcLabel(entry)
-			const styled = [name, statusCell, last, cpu, ram, pvc].join(" ")
-			const plainCombined = [name, pad(statusPlain, statusWidth), last, cpu, ram, pvc].join(" ")
+			const styled = [name, statusCell, sessions, last, cpu, ram, pvc].join(" ")
+			const plainCombined = [
+				name,
+				pad(statusPlain, statusWidth),
+				pad(sessionsPlain, sessionsWidth),
+				last,
+				cpu,
+				ram,
+				pvc,
+			].join(" ")
 			return { styled, plainLen: plainCombined.length }
 		}
 
 		const lines: string[] = []
 
-		const titleText = " Remote Sessions "
+		const titleText = " Remote workspaces "
 		const borderLen = Math.max(0, innerW - titleText.length)
 		const leftB = Math.floor(borderLen / 2)
 		const rightB = borderLen - leftB
@@ -438,7 +464,7 @@ export class RemoteSessionsPanel implements Component {
 		}
 		const hint = this.showDetails
 			? "i: back  esc/q/x: close details"
-			: "↑/↓ j/k: navigate  enter: open  d: delete  r: rename  s: sync  i: details  esc: close"
+			: "↑/↓: navigate  enter: open  n: new session  c: create  d: delete  r: rename  i: details  esc: close"
 		lines.push(ansiRow(dim(`  ${hint}`), hint.length + 2))
 		lines.push(b(`╰${"─".repeat(innerW)}╯`))
 
@@ -451,22 +477,22 @@ export class RemoteSessionsPanel implements Component {
 	}
 }
 
-export function createRemoteSessionsPanel(
+export function createRemoteWorkspacePanel(
 	nodes: RemoteWorkspaceNode[],
 	tui: PickerTui,
-	done: (result: RemoteSessionsResult | undefined) => void,
+	done: (result: RemoteWorkspaceResult | undefined) => void,
 	quota?: QuotaInput,
-): RemoteSessionsPanel & { dispose(): void } {
-	return new RemoteSessionsPanel(nodes, tui, done, quota)
+): RemoteWorkspacePanel & { dispose(): void } {
+	return new RemoteWorkspacePanel(nodes, tui, done, quota)
 }
 
-export function pickRemoteSessions(
+export function pickRemoteWorkspace(
 	ctx: TeleportContext,
 	nodes: RemoteWorkspaceNode[],
 	quota?: QuotaInput,
-): Promise<RemoteSessionsResult | undefined> {
-	return ctx.ui.custom<RemoteSessionsResult | undefined>(
-		(tui, _theme, _kb, done) => new RemoteSessionsPanel(nodes, tui, done, quota),
+): Promise<RemoteWorkspaceResult | undefined> {
+	return ctx.ui.custom<RemoteWorkspaceResult | undefined>(
+		(tui, _theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, done, quota),
 		{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
 	)
 }

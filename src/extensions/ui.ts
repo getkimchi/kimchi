@@ -26,6 +26,7 @@ import { isBareExitAlias } from "./exit-utils.js"
 import { formatDuration } from "./format.js"
 import { isUserBashRunning } from "./interactive-user-bash.js"
 import { sessionHasImages } from "./model-guard.js"
+import { getHeaderPromo } from "./remote-workspace/promo.js"
 import { isReviewTerminalInputActive } from "./review-command/active-runs.js"
 import { isRawInputCaptureActive } from "./shared-input.js"
 import {
@@ -450,6 +451,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 			const logo = new LogoHeader(theme, {
 				getBranch: () => branchPoller.getBranch(),
 				getRightColumnNotice: getCommunityTierHeaderNotice,
+				getPromo: (theme) => getHeaderPromo((s) => theme.fg("accent", s)),
 			})
 			const header: DisposableComponent = {
 				render: (w) => logo.render(w),

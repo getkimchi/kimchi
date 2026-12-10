@@ -70,12 +70,14 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 	return { start, end: start + maxVisible }
 }
 
+// Same words as the web console.
 const STATUS_LABEL: Record<WorkspaceStatus, string> = {
-	active: "active",
-	idle: "idle",
-	hibernated: "hibernated",
-	archived: "archived",
-	completed: "completed",
+	active: "Active",
+	starting: "Starting",
+	idle: "Idle",
+	hibernated: "Hibernated",
+	archived: "Archived",
+	completed: "Completed",
 }
 
 function statusLabel(s: WorkspaceStatus): string {
@@ -83,6 +85,7 @@ function statusLabel(s: WorkspaceStatus): string {
 	switch (s) {
 		case "active":
 			return fg("36", text)
+		case "starting":
 		case "idle":
 		case "hibernated":
 		case "archived":
