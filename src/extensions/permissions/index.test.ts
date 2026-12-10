@@ -7396,25 +7396,25 @@ describe("permissions:tool_decision emissions", () => {
 				.mock.calls.filter(([id]) => id === "permissions-warning")
 				.map(([, text]) => text)
 
-		// Plain yolo: the warning must say deny rules still apply. Linux and macOS
-		// also point to /remote-workspace; Windows has no such command.
+		// Plain yolo: deny rules still apply, so the warning must not say they are off.
+		// Linux and macOS also point to /remote-workspace; Windows has no such command.
 		const yoloCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, yoloCtx)
-		expect(warningCalls(yoloCtx)[0]).toMatch(/deny rules still apply/i)
-		if (process.platform !== "win32") {
-			expect(warningCalls(yoloCtx)[0]).toBe(
-				"WARNING: prompts and classifier disabled in yolo mode. Deny rules still apply. Type /remote-workspace for sandbox use.",
-			)
-		}
+		expect(warningCalls(yoloCtx)[0]).not.toMatch(/deny rules/i)
+		expect(warningCalls(yoloCtx)[0]).toBe(
+			process.platform === "win32"
+				? "Warning: In YOLO Kimchi never asks for permissions."
+				: "Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspace",
+		)
 
-		// DANGER flag: the warning must not claim deny rules apply — they don't.
+		// DANGER flag: the warning must say deny rules are off too.
 		const dangerCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { "dangerously-skip-permissions": true }).fire(
 			"session_start",
 			{},
 			dangerCtx,
 		)
-		expect(warningCalls(dangerCtx)[0]).toContain("including your deny rules")
+		expect(warningCalls(dangerCtx)[0]).toContain("ignores your deny rules")
 	})
 
 	it("yolo status keeps the classic text for ACP (rpc mode), which cannot run /remote-workspace", async () => {
@@ -7429,7 +7429,7 @@ describe("permissions:tool_decision emissions", () => {
 		)
 	})
 
-	it("yolo status inside a remote workspace reassures instead of warning", async () => {
+	it("yolo status inside a remote workspace uses the short text without the hint", async () => {
 		vi.stubEnv("KIMCHI_SANDBOX", "1")
 		const ctx = createMockContext([])
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
@@ -7437,7 +7437,7 @@ describe("permissions:tool_decision emissions", () => {
 			.mocked(ctx.ui.setStatus)
 			.mock.calls.filter(([id]) => id === "permissions-warning")
 			.map(([, text]) => text)
-		expect(warnings[0]).toBe("All permission checks disabled, good thing you're in an isolated remote workspace.")
+		expect(warnings[0]).toBe("Warning: In YOLO Kimchi never asks for permissions.")
 	})
 
 	it("sandbox-context yolo keeps the full bypass (sandbox sessions have no flag of their own)", async () => {

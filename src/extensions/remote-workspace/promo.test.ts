@@ -12,8 +12,8 @@ import {
 	DANGER_YOLO_WARNING,
 	getHeaderPromo,
 	getYoloWarning,
-	LOCAL_YOLO_WARNING,
-	SANDBOX_YOLO_WARNING,
+	NO_DENY_RULES_WARNING,
+	YOLO_WARNING,
 } from "./promo.js"
 
 const accent = (s: string) => `<${s}>`
@@ -53,32 +53,30 @@ describe("getHeaderPromo", () => {
 })
 
 describe("getYoloWarning", () => {
-	it("reassures inside a workspace, even with the danger flag", () => {
+	it("uses the PM's short text inside a workspace, with or without the danger flag", () => {
 		setEnv("sandbox")
-		expect(getYoloWarning(true, "tui")).toBe(SANDBOX_YOLO_WARNING)
-		expect(getYoloWarning(false, "tui")).toBe(SANDBOX_YOLO_WARNING)
-		expect(SANDBOX_YOLO_WARNING).toBe(
-			"All permission checks disabled, good thing you're in an isolated remote workspace.",
-		)
-	})
-
-	it("keeps the full-bypass warning for the danger flag on a local machine", () => {
-		setEnv("local")
-		expect(getYoloWarning(true, "tui")).toBe(DANGER_YOLO_WARNING)
-		expect(DANGER_YOLO_WARNING).toContain("including your deny rules")
-	})
-
-	it("keeps the old yolo warning on Windows, without a command it cannot run", () => {
-		setEnv("windows")
-		expect(getYoloWarning(false, "tui")).toBe(CLASSIC_YOLO_WARNING)
-		expect(CLASSIC_YOLO_WARNING).not.toContain("/remote-workspace")
+		expect(getYoloWarning(true, "tui")).toBe("Warning: In YOLO Kimchi never asks for permissions.")
+		expect(getYoloWarning(false, "tui")).toBe("Warning: In YOLO Kimchi never asks for permissions.")
 	})
 
 	it("points a local yolo user to /remote-workspace", () => {
 		setEnv("local")
 		expect(getYoloWarning(false, "tui")).toBe(
-			"WARNING: prompts and classifier disabled in yolo mode. Deny rules still apply. Type /remote-workspace for sandbox use.",
+			"Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspace",
 		)
+	})
+
+	it("says deny rules are off for the danger flag on a local machine, with the hint", () => {
+		setEnv("local")
+		expect(getYoloWarning(true, "tui")).toBe(
+			"Warning: Kimchi never asks for permissions and ignores your deny rules. Use in /remote-workspace",
+		)
+	})
+
+	it("leaves the hint out on Windows, where the command does not exist", () => {
+		setEnv("windows")
+		expect(getYoloWarning(false, "tui")).toBe("Warning: In YOLO Kimchi never asks for permissions.")
+		expect(getYoloWarning(true, "tui")).toBe("Warning: Kimchi never asks for permissions and ignores your deny rules.")
 	})
 
 	it.each([
@@ -92,10 +90,17 @@ describe("getYoloWarning", () => {
 		expect(CLASSIC_YOLO_WARNING).toBe(
 			"WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
 		)
+		expect(DANGER_YOLO_WARNING).toBe(
+			"WARNING: ALL permission checks disabled, including your deny rules. Use only in throwaway/sandbox environments.",
+		)
 	})
 
 	it("keeps every yolo string within the 122 columns the update notice leaves free", () => {
-		for (const text of [LOCAL_YOLO_WARNING, CLASSIC_YOLO_WARNING, SANDBOX_YOLO_WARNING, DANGER_YOLO_WARNING]) {
+		const texts = (["local", "sandbox", "windows"] as const).flatMap((env) => {
+			setEnv(env)
+			return [getYoloWarning(false, "tui"), getYoloWarning(true, "tui")]
+		})
+		for (const text of [...texts, CLASSIC_YOLO_WARNING, DANGER_YOLO_WARNING, YOLO_WARNING, NO_DENY_RULES_WARNING]) {
 			expect(text.length).toBeLessThanOrEqual(122)
 		}
 	})

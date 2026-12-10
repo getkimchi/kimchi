@@ -34,8 +34,6 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 │ > storefront-redesign ›   3         Active      15m ago                      │
 │   payments-api            ?         Hibernated  2d ago                       │
 │                                                                              │
-│   you: 1500m/16000m CPU · 2/10 workspaces                                    │
-│   org: 9000m/16000m CPU · 7/10 workspaces                                    │
 │   enter: open shell  →: sessions  n: new session  c: create                  │
 │   /: search  i: details  d: delete  r: rename  esc: close                    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -53,7 +51,7 @@ The `+ Create new workspace` row is always first. The selection starts on the fi
 | `n` | Start a new kimchi session in the selected workspace |
 | `d` | Delete the selected workspace (with all its sessions), after a confirmation |
 | `r` | Rename the selected workspace |
-| `i` | Show details of the selected workspace |
+| `i` | Show details of the selected workspace: CPU, RAM and disk, and at the bottom your quota and your organization's quota |
 | `/` | Search (see below) |
 | `Esc` / `q` / `x` | Close details, then the panel |
 
@@ -280,10 +278,16 @@ The session name is `<folder>-<6 random characters>`, at most 40 characters.
 On macOS and Linux the startup header promotes `/remote-workspace`. Inside a workspace it says
 that you are in one. On Windows the header keeps the Ferment tips.
 
-The yolo status line says `Type /remote-workspace for sandbox use.` on macOS and Linux. Inside
-a workspace it says `All permission checks disabled, good thing you're in an isolated remote
-workspace.` ACP clients keep the old yolo text and the old permission mode description,
-because they cannot run this command.
+The yolo status line is short, so it fits small terminals:
+
+| Where | Plain yolo | `--dangerously-skip-permissions` |
+|---|---|---|
+| macOS, Linux | `Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspace` | `Warning: Kimchi never asks for permissions and ignores your deny rules. Use in /remote-workspace` |
+| Inside a workspace | `Warning: In YOLO Kimchi never asks for permissions.` | the same |
+| Windows | `Warning: In YOLO Kimchi never asks for permissions.` | `Warning: Kimchi never asks for permissions and ignores your deny rules.` |
+
+ACP clients keep the old yolo texts and the old permission mode description, because they
+cannot run this command.
 
 ## Related
 

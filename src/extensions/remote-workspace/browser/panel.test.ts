@@ -810,7 +810,7 @@ describe("RemoteWorkspacePanel", () => {
 		})
 	})
 
-	describe("quota summary", () => {
+	describe("quota in the workspace details", () => {
 		const quota: QuotaUsage = {
 			userUsage: {
 				currentSandboxes: 3,
@@ -846,18 +846,67 @@ describe("RemoteWorkspacePanel", () => {
 				.map(stripTerminalSequences)
 				.find((l) => l.includes("org:"))
 
+		// The selection starts on the first workspace, so `i` opens its details.
+		const details = (panel: RemoteWorkspacePanel): RemoteWorkspacePanel => {
+			press(panel, "i")
+			return panel
+		}
+
+		it("does not show the quota in the workspace list", () => {
+			const { panel } = makePanel(treeNodes, { quota })
+			expect(summaryLine(panel)).toBeUndefined()
+			expect(orgLine(panel)).toBeUndefined()
+		})
+
 		it("renders the usage-vs-quota summary as two lines: user first, org below", () => {
 			const { panel } = makePanel(treeNodes, { quota })
+			details(panel)
 			const line = summaryLine(panel)
 			expect(line).toContain("you: 4500m/16000m CPU · 6Gi/16Gi RAM · 20Gi/120Gi PVC · 3/10 workspaces")
 			expect(line).not.toContain("org:")
 			expect(orgLine(panel)).toContain("org: 9000m/16000m CPU · 6Gi/16Gi RAM · 30Gi/400Gi PVC · 7/10 workspaces")
 		})
 
-		it("keeps the summary on the session level", () => {
+		it("shows the quota below the workspace fields, and hides it again when the details close", () => {
+			const { panel } = makePanel(treeNodes, { quota })
+			details(panel)
+			const lines = panel.render(120).map(stripTerminalSequences)
+			const lastActivity = lines.findIndex((l) => l.includes("Last activity"))
+			const you = lines.findIndex((l) => l.includes("you:"))
+			expect(lastActivity).toBeGreaterThan(-1)
+			expect(you).toBeGreaterThan(lastActivity)
+			press(panel, ESC)
+			expect(summaryLine(panel)).toBeUndefined()
+		})
+
+		it("does not show the quota on the session level or in session details", () => {
 			const { panel } = makePanel(treeNodes, { quota })
 			press(panel, RIGHT)
-			expect(summaryLine(panel)).toContain("you: 4500m/16000m CPU")
+			expect(summaryLine(panel)).toBeUndefined()
+			press(panel, "i")
+			expect(textOf(panel)).toContain("Type")
+			expect(summaryLine(panel)).toBeUndefined()
+			expect(orgLine(panel)).toBeUndefined()
+		})
+
+		it("keeps the details height the same with and without quota", () => {
+			const withQuota = details(makePanel(treeNodes, { quota, termRows: 20 }).panel)
+			const without = details(makePanel(treeNodes, { termRows: 20 }).panel)
+			expect(withQuota.render(120).length).toBe(without.render(120).length)
+		})
+
+		it.each([1, 10, 30])("never exceeds width %i with the quota in the details", (width) => {
+			const { panel } = makePanel(treeNodes, { quota })
+			details(panel)
+			for (const line of panel.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		})
+
+		it("cuts the quota lines first when the terminal is short", () => {
+			const { panel } = makePanel(treeNodes, { quota, termRows: 12 })
+			details(panel)
+			const short = panel.render(120)
+			expect(summaryLine(panel)).toBeUndefined()
+			expect(short.length).toBe(makePanel(treeNodes, { termRows: 12 }).panel.render(120).length)
 		})
 
 		it("renders current and max RAM in one shared unit, decimals on the current side when needed", () => {
@@ -873,12 +922,14 @@ describe("RemoteWorkspacePanel", () => {
 					},
 				},
 			})
+			details(panel)
 			const line = summaryLine(panel)
 			expect(line).toContain("you: 1700m/3000m CPU · 1.5Gi/120Gi RAM · 2/10 workspaces")
 		})
 
 		it("renders only the user scope when org usage is missing", () => {
 			const { panel } = makePanel(treeNodes, { quota: { userUsage: quota.userUsage } })
+			details(panel)
 			const line = summaryLine(panel)
 			expect(line).toContain("you: 4500m/16000m CPU")
 			expect(line).not.toContain("org:")
@@ -889,6 +940,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel(treeNodes, {
 				quota: { userUsage: { currentSandboxes: 1, maxSandboxes: 5 } },
 			})
+			details(panel)
 			const line = summaryLine(panel)
 			expect(line).toContain("you: 1/5 workspaces")
 			expect(line).not.toContain("CPU")
@@ -900,6 +952,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel(treeNodes, {
 				quota: { userUsage: { currentPvcSizeBytes: 5368709120, maxPvcSizeBytes: 107374182400 } },
 			})
+			details(panel)
 			const line = summaryLine(panel)
 			expect(line).toContain("you: 5Gi/100Gi PVC")
 			expect(line).not.toContain("CPU")
@@ -910,18 +963,22 @@ describe("RemoteWorkspacePanel", () => {
 		it("omits the summary line entirely when no quota was fetched, keeping the line count constant", () => {
 			const withQuota = makePanel(treeNodes, { quota, termRows: 20 })
 			const without = makePanel(treeNodes, { termRows: 20 })
+			details(withQuota.panel)
+			details(without.panel)
 			expect(without.panel.render(120).length).toBe(withQuota.panel.render(120).length)
 			expect(summaryLine(without.panel)).toBeUndefined()
 		})
 
 		it("omits the summary when the quota carries no usable fields", () => {
 			const { panel } = makePanel(treeNodes, { quota: {} })
+			details(panel)
 			expect(summaryLine(panel)).toBeUndefined()
 		})
 
 		it("fills the summary in when an in-flight quota fetch settles, keeping the height", async () => {
 			const quotaPromise = Promise.resolve(quota)
 			const { panel, tui } = makePanel(treeNodes, { quota: quotaPromise })
+			details(panel)
 			expect(summaryLine(panel)).toBeUndefined()
 			const before = panel.render(120).length
 			await quotaPromise
@@ -933,6 +990,7 @@ describe("RemoteWorkspacePanel", () => {
 		it("keeps the summary empty when the quota promise rejects", async () => {
 			const failing = Promise.reject(new Error("boom"))
 			const { panel } = makePanel(treeNodes, { quota: failing })
+			details(panel)
 			await failing.catch(() => undefined)
 			expect(summaryLine(panel)).toBeUndefined()
 		})
@@ -940,6 +998,8 @@ describe("RemoteWorkspacePanel", () => {
 		it("ignores a quota fetch that settles after the panel was disposed", async () => {
 			const quotaPromise = Promise.resolve(quota)
 			const { panel, tui } = makePanel(treeNodes, { quota: quotaPromise })
+			details(panel)
+			vi.mocked(tui.requestRender).mockClear()
 			panel.dispose()
 			await quotaPromise
 			expect(tui.requestRender).not.toHaveBeenCalled()

@@ -18,9 +18,8 @@ import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
 const MAX_HEIGHT_PCT = 0.8
 
 // Lines outside the scrollable body and the hint: top border, search line,
-// header, divider, two scroll indicators, message line, two quota lines and
-// the bottom border.
-const FIXED_CHROME_LINES = 10
+// header, divider, two scroll indicators, message line and the bottom border.
+const FIXED_CHROME_LINES = 8
 
 export type RemoteWorkspaceResult =
 	| { action: "open-terminal"; node: RemoteWorkspaceNode }
@@ -145,8 +144,8 @@ export class RemoteWorkspacePanel implements Component {
 		private readonly tui: PickerTui,
 		private readonly theme: Theme,
 		private readonly done: (result: RemoteWorkspaceResult | undefined) => void,
-		/** Org/user quota for the footer summary: a settled value or an
-		 *  in-flight (pre-caught) fetch that fills the footer when it settles.
+		/** Org/user quota for the workspace details view: a settled value or an
+		 *  in-flight (pre-caught) fetch that fills it when it settles.
 		 *  Undefined omits it. */
 		quota?: QuotaInput,
 	) {
@@ -438,9 +437,13 @@ export class RemoteWorkspacePanel implements Component {
 		if (details) {
 			const fields = this.detailsFields(details)
 			const labelW = Math.max(...fields.map(([k]) => k.length))
+			const body = fields.map(([k, v]) => `  ${k.padEnd(labelW)}  ${v}`)
+			// Quota belongs to the user and the org, so it shows with a workspace, never with a session.
+			const quota = details.kind === "workspace" ? quotaLines(this.quota).filter((l) => l !== undefined) : []
+			if (quota.length > 0) body.push("", ...quota.map((l) => `  ${l}`))
 			lines.push(blank())
-			const shown = fields.slice(0, viewportRows)
-			for (const [k, v] of shown) lines.push(row(dim(`  ${k.padEnd(labelW)}  ${v}`)))
+			const shown = body.slice(0, viewportRows)
+			for (const line of shown) lines.push(line ? row(dim(line)) : blank())
 			for (let i = shown.length; i < viewportRows; i++) lines.push(blank())
 			lines.push(blank())
 		} else if (table) {
@@ -452,10 +455,6 @@ export class RemoteWorkspacePanel implements Component {
 		} else {
 			lines.push(blank())
 		}
-
-		// Reserved footer lines: the quota summary (user line + org line) when
-		// available, otherwise empty rows.
-		for (const line of quotaLines(this.quota)) lines.push(line ? row(dim(`  ${line}`)) : blank())
 
 		const hint = this.showDetails
 			? DETAILS_HINT
