@@ -1,10 +1,16 @@
 import type { SessionNotification, SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import type { ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
-import type { KimchiDevMeta } from "./capabilities.js"
+import { CAPABILITIES_KEY, kimchiDevMetaOf } from "./capabilities.js"
 import type { SessionRecord } from "./session-record.js"
-import { sourceTimestampMeta } from "./source-timestamps.js"
+import { sourceTimestampMeta, sourceTimestampPayload } from "./source-timestamps.js"
 
 type SendNotification = (notification: SessionNotification) => void
+type ToolCallUpdate = Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
+
+function kimchiDevPayloadOf(meta: Record<string, unknown> | null | undefined): object {
+	const payload = meta?.[CAPABILITIES_KEY]
+	return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
+}
 
 /** Buffer one consumed queue projection until Pi emits its source user message. */
 export function bufferUserSourceEcho(
@@ -27,15 +33,19 @@ export function publishMatchingUserSourceEcho(
 	if (index < 0) return
 	const [pending] = entry.pendingUserSourceEchoes.splice(index, 1)
 	for (const notification of pending.notifications) {
+		const rootMeta = notification.update._meta
+		const timestamp = sourceTimestampPayload("sourceTimestamp", message.timestamp)
 		send({
 			...notification,
 			update: {
 				...notification.update,
-				_meta: sourceTimestampMeta({
-					meta: (notification.update._meta ?? undefined) as KimchiDevMeta<Record<string, unknown>> | undefined,
-					field: "sourceTimestamp",
-					value: message.timestamp,
-				}),
+				_meta:
+					timestamp === undefined
+						? rootMeta
+						: {
+								...rootMeta,
+								...kimchiDevMetaOf({ ...kimchiDevPayloadOf(rootMeta), ...timestamp }),
+							},
 			},
 		})
 	}
@@ -53,14 +63,20 @@ export function hasActiveToolExecution(entry: SessionRecord, piToolCallId: strin
 	return entry.activeToolExecutions.some((execution) => execution.piToolCallId === piToolCallId)
 }
 
-/** Retain the assistant-start ordinal independently of execution completion order. */
+/** Retain an ordinal only while no overlapping same-id execution makes its identity ambiguous. */
 export function trackToolExecutionStart(entry: SessionRecord, piToolCallId: string, acpToolCallId: string): void {
 	const ordinal = entry.nextToolExecutionOrdinals.get(piToolCallId) ?? 0
 	entry.nextToolExecutionOrdinals.set(piToolCallId, ordinal + 1)
-	entry.activeToolExecutions.push({ piToolCallId, acpToolCallId, ordinal })
+	const overlapping = entry.activeToolExecutions.filter((execution) => execution.piToolCallId === piToolCallId)
+	for (const execution of overlapping) execution.ordinal = undefined
+	entry.activeToolExecutions.push({
+		piToolCallId,
+		acpToolCallId,
+		ordinal: overlapping.length === 0 ? ordinal : undefined,
+	})
 }
 
-/** Resolve the latest concurrent invocation, preserving earlier starts for later same-id ends. */
+/** Preserve terminal ID/content mapping; an overlapping ordinal never claims execution identity. */
 export function finishToolExecution(
 	entry: SessionRecord,
 	piToolCallId: string,
@@ -81,11 +97,11 @@ export function publishTerminalToolUpdate(
 	entry: SessionRecord,
 	piToolCallId: string,
 	executionOrdinal: number | undefined,
-	update: SessionUpdate,
+	update: ToolCallUpdate,
 	send: SendNotification,
 ): void {
 	send({ sessionId: entry.session.sessionId, update })
-	if (executionOrdinal === undefined || update.sessionUpdate !== "tool_call_update") return
+	if (executionOrdinal === undefined) return
 	entry.pendingTerminalToolUpdates.push({ piToolCallId, executionOrdinal, update })
 }
 
@@ -104,8 +120,8 @@ export function publishMatchingTerminalToolUpdate(
 	)
 	if (index < 0) return
 	const [pending] = entry.pendingTerminalToolUpdates.splice(index, 1)
-	if (pending.update.sessionUpdate !== "tool_call_update") return
 	const resultMeta = sourceTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
+	if (resultMeta === undefined) return
 	send({
 		sessionId: entry.session.sessionId,
 		update: {

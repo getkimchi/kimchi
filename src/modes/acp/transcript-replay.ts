@@ -42,7 +42,7 @@ export interface TranscriptReplayHost {
 	): Record<string, unknown> | undefined
 	clientOptedIntoMcpOAuthTurn(): boolean
 	/** Same capability-gated Agent presentation (`name`/`kind`) the live path applies. */
-	presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate
+	presentToolCall<T extends SessionUpdate>(toolName: string, update: T): T
 	/** Same native child-session link the live path appends to Agent content. */
 	agentContent(
 		sessionId: string,
@@ -555,7 +555,7 @@ function replayAssistantBlocks(
 							: "completed"
 						: "failed"
 			const resultMeta =
-				status === "completed" || status === "failed"
+				(status === "completed" || status === "failed") && (handoffHandle === undefined || settleResult !== undefined)
 					? sourceTimestampMeta({ field: "resultCreatedAt", value: finalResult?.resultCreatedAtMs })
 					: undefined
 			// Replay = fresh wire history: Agent rows get the same presentation and

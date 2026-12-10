@@ -271,7 +271,13 @@ import {
 	trackToolExecutionStart,
 	userMessageText,
 } from "./live-source-buffers.js"
-import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
+import {
+	emittedModelMetaFor,
+	type ModelAttribution,
+	modelAttributionFrom,
+	modelMetaFor,
+	spreadModelMeta,
+} from "./model-attribution.js"
 import {
 	buildModelThinkingMeta,
 	configuredModelDescription,
@@ -2614,7 +2620,7 @@ export class KimchiAcpAgent {
 				_meta:
 					ame.type === "text_delta"
 						? sourceTimestampMeta({
-								meta: modelMeta,
+								meta: modelMeta ?? emittedModelMetaFor(entry.emittedModelMeta, messageId),
 								field: "sourceTimestamp",
 								value: event.message.timestamp,
 							})
@@ -2818,7 +2824,7 @@ export class KimchiAcpAgent {
 					content: { type: "text", text: emitted },
 					messageId,
 					_meta: sourceTimestampMeta({
-						meta: modelMeta,
+						meta: modelMeta ?? emittedModelMetaFor(entry.emittedModelMeta, messageId),
 						field: "sourceTimestamp",
 						value: msg.timestamp,
 					}),
@@ -3728,7 +3734,7 @@ export class KimchiAcpAgent {
 					event.toolCallId,
 					this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
 				)
-				const update: SessionUpdate = this.presentToolCall(
+				const update = this.presentToolCall(
 					event.toolName,
 					buildToolCallUpdate({
 						toolCallId: acpToolCallId,
@@ -3846,7 +3852,7 @@ export class KimchiAcpAgent {
 		return withSubagentSessionLink(content, this.subagentSessionForTool(sessionId, toolCallId))
 	}
 
-	private presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate {
+	private presentToolCall<T extends SessionUpdate>(toolName: string, update: T): T {
 		return presentAgentToolCall(update, toolName, clientSupportsSubagents(this.clientCapabilities))
 	}
 

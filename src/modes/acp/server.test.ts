@@ -4513,9 +4513,9 @@ describe("KimchiAcpAgent messageId on streaming chunks", () => {
 
 // Per-message model attribution (docs/acp-model-attribution.md): the first
 // chunk emitted for a messageId carries `_meta["kimchi.dev"]` naming the
-// served and requested models as provider refs; later chunks of the same id
-// carry none unless the value changed (a mid-stream responseModel
-// correction). Replay after loadSession re-emits it from the persisted
+// served and requested models as provider refs. Later timestamped text chunks
+// preserve that attribution; thought chunks stay deduplicated unless the value
+// changed (a mid-stream responseModel correction). Replay after loadSession re-emits it from the persisted
 // message tuple, so attribution survives reload.
 describe("KimchiAcpAgent per-message model attribution", () => {
 	let fake: FakeAgentSession
@@ -4597,8 +4597,42 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+			{
+				"kimchi.dev": {
+					modelId: "kimchi-dev/glm-5.3",
+					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
+				},
+			},
 		])
+	})
+
+	it("preserves emitted attribution on a message_end text remainder", async () => {
+		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			emitDelta("text_delta", 0, "hel", routed)
+			fake.emit({
+				type: "message_end",
+				message: partialMessage({
+					model: "auto",
+					responseModel: "glm-5.3",
+					content: [{ type: "text", text: "hello" }],
+				}),
+			})
+			fake.emit(agentEnd())
+		}
+
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] })
+
+		const expectedMeta = {
+			"kimchi.dev": {
+				modelId: "kimchi-dev/glm-5.3",
+				requestedModelId: "kimchi-dev/auto",
+				sourceTimestamp: "1970-01-01T00:00:00.000Z",
+			},
+		}
+		expect(metasFor("agent_message_chunk")).toEqual([expectedMeta, expectedMeta])
 	})
 
 	it("attaches the same _meta on the first agent_thought_chunk", async () => {
@@ -4648,7 +4682,13 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+			{
+				"kimchi.dev": {
+					modelId: "kimchi-dev/glm-5.3",
+					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
+				},
+			},
 		])
 	})
 
@@ -6375,7 +6415,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 	it.each([
 		{ label: "distinct", firstId: "provider-a", secondId: "provider-b" },
 		{ label: "repeated", firstId: "dup", secondId: "dup" },
-	])("emits immediate terminals and ordinal-matches $label provider id source timestamps", async (fixture) => {
+	])("emits immediate terminals and only unambiguous $label provider id source timestamps", async (fixture) => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			for (const [toolCallId, text] of [
@@ -6437,18 +6477,29 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				(notification.update._meta?.["kimchi.dev"] as { resultCreatedAt?: string } | undefined)?.resultCreatedAt !==
 				undefined,
 		)
-		expect(timestampPatches.map((notification) => notification.update)).toEqual([
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.0",
-				_meta: { piToolCallId: fixture.firstId, "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" } },
-			},
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.1",
-				_meta: { piToolCallId: fixture.secondId, "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" } },
-			},
-		])
+		const overlappingRepeatedId = fixture.firstId === fixture.secondId
+		expect(timestampPatches.map((notification) => notification.update)).toEqual(
+			overlappingRepeatedId
+				? []
+				: [
+						{
+							sessionUpdate: "tool_call_update",
+							toolCallId: "kt.bash.0",
+							_meta: {
+								piToolCallId: fixture.firstId,
+								"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" },
+							},
+						},
+						{
+							sessionUpdate: "tool_call_update",
+							toolCallId: "kt.bash.1",
+							_meta: {
+								piToolCallId: fixture.secondId,
+								"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" },
+							},
+						},
+					],
+		)
 		for (const notification of timestampPatches) {
 			if (notification.update.sessionUpdate !== "tool_call_update") throw new Error("Expected tool update")
 			expect(notification.update).not.toHaveProperty("status")
@@ -6458,7 +6509,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		}
 	})
 
-	it("pairs repeated provider ids by start ordinal while retaining execution-order terminal content", async () => {
+	it("omits ambiguous repeated-id result times while retaining execution-order terminal content", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			const calls = [
@@ -6505,18 +6556,8 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		expect(patches.map((u) => u.update)).toEqual([
 			{
 				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.0",
-				_meta: { piToolCallId: "repeat", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.010Z" } },
-			},
-			{
-				sessionUpdate: "tool_call_update",
 				toolCallId: "kt.bash.1",
 				_meta: { piToolCallId: "other", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.030Z" } },
-			},
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.2",
-				_meta: { piToolCallId: "repeat", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.020Z" } },
 			},
 		])
 	})

@@ -68,6 +68,15 @@ export function modelMetaFor(
 	return kimchiDevMetaOf(attribution)
 }
 
+/** Return only attribution already emitted for this block, without creating or deduplicating it. */
+export function emittedModelMetaFor(
+	seen: Map<string, ModelAttribution> | undefined,
+	messageId: string | undefined,
+): ModelMeta | undefined {
+	const attribution = messageId === undefined ? undefined : seen?.get(messageId)
+	return attribution === undefined ? undefined : kimchiDevMetaOf(attribution)
+}
+
 /**
  * Spread helper for the chunk emitters: `{ _meta }` when modelMetaFor produced
  * a value, `{}` when the chunk should carry none — emit sites read

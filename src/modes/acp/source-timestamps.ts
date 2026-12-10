@@ -23,6 +23,18 @@ type SourceTimestampParams<T extends object, F extends SourceTimestampField> = {
 	value: unknown
 }
 
+/** Compose the value placed inside kimchi.dev, never an outer `_meta` object. */
+export function sourceTimestampPayload<F extends SourceTimestampField>(
+	field: F,
+	value: unknown,
+): SourceTimestampMeta<F> | undefined {
+	const iso = sourceTimestampIso(value)
+	if (iso === undefined) return undefined
+	const payload: SourceTimestampMeta<F> = {}
+	payload[field] = iso
+	return payload
+}
+
 /** Compose one sourced time with existing namespace metadata, or return undefined if neither exists. */
 export function sourceTimestampMeta<T extends object, F extends SourceTimestampField>(
 	params: SourceTimestampParams<T, F> & { meta: KimchiDevMeta<T> },
@@ -36,7 +48,8 @@ export function sourceTimestampMeta<T extends object, F extends SourceTimestampF
 export function sourceTimestampMeta<T extends object, F extends SourceTimestampField>(
 	params: SourceTimestampParams<T, F>,
 ): KimchiDevMeta<Partial<T> & SourceTimestampMeta<F>> | undefined {
-	const iso = sourceTimestampIso(params.value)
-	if (iso === undefined) return params.meta
-	return kimchiDevMetaOf({ ...params.meta?.[CAPABILITIES_KEY], [params.field]: iso })
+	const payload = sourceTimestampPayload(params.field, params.value)
+	if (payload === undefined) return params.meta
+	const existing: Partial<T> = params.meta?.[CAPABILITIES_KEY] ?? {}
+	return kimchiDevMetaOf({ ...existing, ...payload })
 }

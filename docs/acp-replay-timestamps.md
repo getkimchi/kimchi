@@ -67,9 +67,11 @@ time. Source times are composed by `kimchiDevMetaOf`, so model attribution,
   The matching source `ToolResultMessage` at `message_end` then emits one
   metadata-only patch carrying **`resultCreatedAt`**, its source
   `ToolResultMessage.timestamp`. Omission preserves the terminal content,
-  status, raw input/output and ordinary fields. Per-provider-id assistant-start
-  ordinals pair source results even when same-id calls finish out of order;
-  unmatched or ambiguous results get no timestamp. Nested `ctx.executeTool()`
+  status, raw input/output and ordinary fields. Only valid, unambiguously matched
+  timestamps are emitted: distinct and sequential same-id calls retain source
+  times, while overlapping repeated provider ids make terminal identity
+  ambiguous, so their result times are omitted. Terminal content/ID mapping is
+  unchanged. Nested `ctx.executeTool()`
   calls have no standalone source result timestamp and remain immediate. A late
   native-child session link uses a separate content patch, never another status.
 - A running call never gets a fabricated result time. A source-missing,
@@ -77,8 +79,10 @@ time. Source times are composed by `kimchiDevMetaOf`, so model attribution,
   run, finalization, or failure boundary without another terminal status; closing clears
   pending associations. An unmatched result cannot satisfy a later call.
   Background handoffs and timeless custom settles do not supply or inherit a
-  terminal result timestamp. Replay uses the selected stored result's timestamp
-  and removes its internal result-time bookkeeping before `rawOutput`.
+  terminal result timestamp. Replay uses the selected stored result's timestamp,
+  may coalesce it into the terminal update just as it already coalesces historical
+  text rather than reproducing live updates byte-for-byte, and removes internal
+  result-time bookkeeping before `rawOutput`.
 
 Initial prompts have no synthetic live echo because the client already renders
 them. Queued steering and follow-up projections wait for their corresponding
@@ -117,7 +121,9 @@ sees the same typed updates, statuses, content, `rawInput` and `rawOutput`,
 identifiers, ordering, and turn behavior as before. A willing client may read
 these Kimchi-specific fields without an initialize capability. Ordinary live
 updates receive optional source metadata in separate metadata-only patches,
-not additional terminal statuses; there is no synthetic echo for an initial prompt.
+not additional terminal statuses; missing or invalid source times skip those
+patches. Metadata-only patches add vendor fields without changing ordinary
+terminal fields. There is no synthetic echo for an initial prompt.
 
 These are historical source-event times, not notification emission times and
 not session activity times. There is no generic timestamp for each

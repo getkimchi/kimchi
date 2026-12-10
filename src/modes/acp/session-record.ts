@@ -168,8 +168,8 @@ export type SessionRecord = {
 	 * patch is sent; foreground and failed results are never retained.
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
-	/** Active starts in completion order; concurrent repeated ids resolve latest-first. */
-	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number }[]
+	/** Active starts; overlapping repeated ids have no execution-specific ordinal. */
+	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number | undefined }[]
 	/** Assistant-start and source-result ordinal cursors, isolated per provider id and run. */
 	nextToolExecutionOrdinals: Map<string, number>
 	nextToolResultOrdinals: Map<string, number>
@@ -178,7 +178,11 @@ export type SessionRecord = {
 	 * ToolResultMessage ordinal. Each record owns its state so parent and
 	 * native-child streams cannot cross-pair.
 	 */
-	pendingTerminalToolUpdates: { piToolCallId: string; executionOrdinal: number; update: SessionUpdate }[]
+	pendingTerminalToolUpdates: {
+		piToolCallId: string
+		executionOrdinal: number
+		update: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
+	}[]
 	/**
 	 * Consumed queue echoes waiting for the actual source UserMessage. Raw
 	 * queue text performs the match; notifications retain original/display

@@ -146,7 +146,9 @@ when v2 stabilizes.)
    - **Identity is session-scoped, not turn-scoped.** Clearing an upstream→ACP id map at
      `agent_start` makes replay of the interrupted turn's tail re-announce already-seen
      calls under fresh ACP ids, and id-keyed clients render duplicate rows. Reuse the id
-     the session already allocated, or explain in the diff why not.
+     the session already allocated, or explain in the diff why not. Concurrent
+     invocations sharing one provider id can receive distinct per-invocation ACP ids,
+     because ACP requires ids to be unique within a session.
    - **Persist before emit.** Any wire-visible terminal fact (outcome, settle, boundary)
      must land in the transcript BEFORE the wire emission; a crash between the two leaves
      replay contradicting what a live client saw. (`src/modes/acp/tool-calls/background.ts`
