@@ -473,9 +473,9 @@ function resolveSessionInList<
 	T extends { id: string; ref: string; name: string; slug?: string; baseSlug?: string; tag?: string },
 >(
 	sessions: T[],
-	rawInput: string,
+	sessionQuery: string,
 ): { kind: "match"; session: T } | { kind: "ambiguous"; candidates: T[] } | { kind: "none" } {
-	const { wanted, bracketRef, bracketName } = unwrapSessionQuery(rawInput)
+	const { wanted, bracketRef, bracketName } = unwrapSessionQuery(sessionQuery)
 	const wantedLower = wanted.toLowerCase()
 	if (!wantedLower) return { kind: "none" }
 
