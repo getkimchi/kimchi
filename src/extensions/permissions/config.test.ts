@@ -121,8 +121,26 @@ describe("loadConfig merging", () => {
 
 		const { loaded } = loadConfig({ cwd: tmpCwd })
 
-		expect(loaded.config.defaultMode).toBe("auto")
-		expect(loaded.defaultModeConfigured).toBe(false)
+		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+
+	it("preserves an explicit user mode through rule-only project and local files", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "default" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ allow: ["read"] }))
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), JSON.stringify({ deny: ["write(.env)"] }))
+		setProjectScopeTrusted(tmpCwd, true)
+
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(true)
+		expect(loaded.config.allow).toEqual(["read"])
+		expect(loaded.config.deny).toEqual(["write(.env)"])
 	})
 
 	it("cli override replaces merged config entirely", () => {
@@ -217,12 +235,36 @@ describe("loadConfig merging", () => {
 		})
 	})
 
-	it("creates the user config when saving a default mode for the first time", () => {
+	it("creates a sparse user config when saving a default mode for the first time", () => {
 		const path = join(tmpCwd, "new-agent", "permissions.json")
 
 		saveDefaultMode(path, "plan")
 
-		expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({ defaultMode: "plan", allow: [], deny: [] })
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ defaultMode: "plan" })
+	})
+
+	it("preserves omitted settings when saving a default mode", () => {
+		const path = join(tmpCwd, "agent", "permissions.json")
+		mkdirSync(dirname(path), { recursive: true })
+		writeFileSync(path, JSON.stringify({ allow: ["read"], deny: ["write(.env)"] }))
+
+		saveDefaultMode(path, "auto")
+
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			allow: ["read"],
+			deny: ["write(.env)"],
+			defaultMode: "auto",
+		})
+	})
+
+	it("leaves an invalid existing config untouched", () => {
+		const path = join(tmpCwd, "agent", "permissions.json")
+		mkdirSync(dirname(path), { recursive: true })
+		const original = '{"deny":["write(.env)"],"futureSetting":true}\n'
+		writeFileSync(path, original)
+
+		expect(() => saveDefaultMode(path, "auto")).toThrow(/Cannot update/)
+		expect(readFileSync(path, "utf-8")).toBe(original)
 	})
 
 	it("ignores an untrusted repo's project and local permission files (fail closed)", () => {

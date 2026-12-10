@@ -24,11 +24,11 @@ test("Auto is the initial mode and Ctrl+S saves the default for a new session", 
 		await waitForText(terminal, "auto →", { full: false })
 
 		terminal.submit("/permissions mode")
-		await waitForText(terminal, "Ctrl+S save as default", { full: false })
+		await waitForText(terminal, "Ctrl+S apply now + save user default", { full: false })
 		// Auto starts selected. Move up to Plan, then save and apply it.
 		terminal.write("\x1b[A")
 		terminal.write("\x13")
-		await waitForText(terminal, "permissions: saved plan as default", { full: false })
+		await waitForText(terminal, "permissions: applied plan and saved user default", { full: false })
 		expect(JSON.parse(readFileSync(join(fixture.agentDir, "permissions.json"), "utf-8"))).toMatchObject({
 			defaultMode: "plan",
 		})

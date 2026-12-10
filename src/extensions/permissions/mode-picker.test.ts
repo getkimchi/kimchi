@@ -1,11 +1,19 @@
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent"
-import { type Component, stripTerminalSequences, type TUI } from "@earendil-works/pi-tui"
+import {
+	type Component,
+	getKeybindings,
+	KeybindingsManager,
+	setKeybindings,
+	stripTerminalSequences,
+	type TUI,
+	TUI_KEYBINDINGS,
+} from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { createPermissionModePicker, type PermissionModePickerOptions } from "./mode-picker.js"
 import type { PermissionMode } from "./types.js"
 
-function text(component: Component): string {
-	return stripTerminalSequences(component.render(140).join("\n"))
+function text(component: Component, width = 80): string {
+	return stripTerminalSequences(component.render(width).join("\n"))
 }
 
 function picker(overrides: Partial<PermissionModePickerOptions> = {}) {
@@ -18,9 +26,9 @@ function picker(overrides: Partial<PermissionModePickerOptions> = {}) {
 			bold: (value: string) => value,
 			fg: (_color: string, value: string) => value,
 		} as unknown as Theme,
+		getKeybindings(),
 		{
-			currentMode: "auto",
-			defaultMode: "auto",
+			getCurrentMode: () => "auto",
 			allowedModes: new Set<PermissionMode>(["default", "plan", "auto", "yolo"]),
 			onSelect,
 			onSaveDefault,
@@ -36,20 +44,19 @@ beforeAll(() => {
 })
 
 describe("permission mode picker", () => {
-	it("labels the current default and explains how to save a different default", () => {
+	it("shows the current mode and distinguishes session and persistent actions", () => {
 		const { component } = picker()
 		const rendered = text(component)
 
-		expect(rendered).toContain("Select permission mode")
-		expect(rendered).toContain("auto — Runs freely, asks only for high-risk actions (current, default)")
-		expect(rendered).toContain("Ctrl+S save as default")
-		expect(rendered).toContain("Enter select for this session")
+		expect(rendered).toContain("Select permission mode — current: auto")
+		expect(rendered).toContain("auto — Runs safe actions; asks about others")
+		expect(rendered).toContain("Ctrl+S apply now + save user default")
+		expect(rendered).toContain("enter select for this session")
 	})
 
 	it("offers only modes allowed by governance", () => {
 		const { component } = picker({
-			currentMode: "default",
-			defaultMode: "default",
+			getCurrentMode: () => "default",
 			allowedModes: new Set<PermissionMode>(["default", "plan"]),
 		})
 		const rendered = text(component)
@@ -58,6 +65,43 @@ describe("permission mode picker", () => {
 		expect(rendered).toContain("plan —")
 		expect(rendered).not.toContain("auto —")
 		expect(rendered).not.toContain("yolo —")
+	})
+
+	it("keeps the current-mode title live without moving the selection", () => {
+		let currentMode: PermissionMode = "auto"
+		const { component } = picker({ getCurrentMode: () => currentMode })
+		expect(text(component)).toContain("current: auto")
+
+		currentMode = "yolo"
+		component.invalidate?.()
+
+		expect(text(component)).toContain("current: yolo")
+	})
+
+	it("keeps concise mode descriptions and the YOLO warning visible at 60 columns", () => {
+		const { component } = picker()
+		expect(text(component, 60)).toContain("yolo — No prompts or classifier; sandbox only")
+	})
+
+	it("uses the configured selection and cancellation keys in its hints", () => {
+		const previous = getKeybindings()
+		setKeybindings(
+			new KeybindingsManager(TUI_KEYBINDINGS, {
+				"tui.select.confirm": "ctrl+enter",
+				"tui.select.cancel": "ctrl+x",
+			}),
+		)
+		try {
+			const { component, onCancel } = picker()
+			const rendered = text(component)
+			expect(rendered).toContain("ctrl+enter select for this session")
+			expect(rendered).toContain("ctrl+x cancel")
+
+			component.handleInput?.("\x18")
+			expect(onCancel).toHaveBeenCalledOnce()
+		} finally {
+			setKeybindings(previous)
+		}
 	})
 
 	it("uses Enter to change only the current session mode", () => {

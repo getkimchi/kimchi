@@ -116,30 +116,77 @@ async function openSelector(ctx: ExtensionCommandContext, deps: CommandDeps): Pr
 	}
 }
 
+type PermissionModePickerResult = { action: "select" | "save"; mode: PermissionMode } | { action: "cancel" }
+
 async function openModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise<void> {
 	if (!ctx.hasUI) {
 		ctx.ui.notify(`current mode: ${deps.getPermissionMode(ctx)}`, "info")
 		return
 	}
-	await ctx.ui.custom((tui, theme, _keybindings, done) =>
-		createPermissionModePicker(tui, theme, {
-			currentMode: deps.getPermissionMode(ctx),
-			defaultMode: clampMode(deps.getLoaded().config.defaultMode),
+	if (ctx.mode !== "tui") return openSelectModePicker(ctx, deps)
+
+	const result = (await ctx.ui.custom((tui, theme, keybindings, done) =>
+		createPermissionModePicker(tui, theme, keybindings, {
+			getCurrentMode: () => deps.getPermissionMode(ctx),
 			allowedModes: getAllowedModes(),
-			onSelect: (mode) => {
-				handleMode(ctx, deps, mode)
-				done(undefined)
-			},
-			onSaveDefault: (mode) => {
-				const path = saveDefaultMode(userConfigPath(), mode)
-				deps.reloadConfig(ctx)
-				handleMode(ctx, deps, mode)
-				ctx.ui.notify(`permissions: saved ${mode} as default in ${path}`, "info")
-				done(undefined)
-			},
-			onCancel: () => done(undefined),
+			onSelect: (mode) => done({ action: "select", mode }),
+			onSaveDefault: (mode) => done({ action: "save", mode }),
+			onCancel: () => done({ action: "cancel" }),
 		}),
+	)) as PermissionModePickerResult | undefined
+	if (!result || result.action === "cancel") return
+	if (result.action === "select") {
+		handleMode(ctx, deps, result.mode)
+		return
+	}
+
+	const path = userConfigPath()
+	try {
+		saveDefaultMode(path, result.mode)
+	} catch (error) {
+		ctx.ui.notify(
+			`permissions: couldn't save user default to ${path}: ${(error as Error).message}. ` +
+				"Fix the file or its permissions and retry; the current mode is unchanged.",
+			"error",
+		)
+		return
+	}
+
+	deps.reloadConfig(ctx)
+	handleMode(ctx, deps, result.mode)
+	const loaded = deps.getLoaded()
+	const workspaceDefault = clampMode(loaded.config.defaultMode)
+	const hasWorkspaceOverride = loaded.paths.project || loaded.paths.local || loaded.paths.cliOverride
+	const overrideNote =
+		hasWorkspaceOverride && workspaceDefault !== result.mode
+			? `; workspace config sets its default to ${workspaceDefault}`
+			: ""
+	ctx.ui.notify(`permissions: applied ${result.mode} and saved user default in ${path}${overrideNote}`, "info")
+}
+
+async function openSelectModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise<void> {
+	const current = deps.getPermissionMode(ctx)
+	const marker = (mode: PermissionMode) => (mode === current ? "●" : "○")
+	const cancel = "Cancel"
+	const modeOptions = [
+		{ mode: "default" as const, label: "default — ask before each tool call" },
+		{ mode: "plan" as const, label: "plan — read-only exploration" },
+		{ mode: "auto" as const, label: "auto — run freely, classifier guards the rest" },
+		{
+			mode: "yolo" as const,
+			label: "yolo — run freely, no classifier; deny rules enforced unless --dangerously-skip-permissions (DANGER)",
+		},
+	].filter((option) => isModeAllowed(option.mode))
+
+	const choice = await ctx.ui.select(
+		"Select permission mode",
+		numberedChoices([...modeOptions.map((option) => `${marker(option.mode)}  ${option.label}`), cancel]),
 	)
+	if (!choice) return
+	const selected = stripChoiceNumber(choice)
+	if (selected === cancel) return
+	const picked = modeOptions.find((option) => selected.includes(option.label))?.mode
+	if (picked) handleMode(ctx, deps, picked)
 }
 
 async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior: "allow" | "deny"): Promise<void> {
@@ -151,7 +198,7 @@ async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior:
 
 const HELP_TEXT = `/permissions — show current mode and rules
 /permissions mode <default|plan|auto|yolo> — switch mode
-/permissions mode — open picker (Ctrl+S saves the selection as the user default)
+/permissions mode — open picker (Ctrl+S applies the selection and saves the user default)
 /permissions allow <rule> — add a session allow rule
 /permissions deny <rule> — add a session deny rule
 /permissions save user|project — persist session rules to config

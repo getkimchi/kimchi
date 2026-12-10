@@ -12770,7 +12770,7 @@ describe("setSessionConfigOption", () => {
 		const controller = getSessionPermissionFlagController(sessionId)
 		expect(controller).toBeDefined()
 		expect(controller?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13352,7 +13352,7 @@ describe("session mode controller lifecycle", () => {
 		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
-	it("defaults to 'default' mode when KIMCHI_PERMISSIONS env is unset", async () => {
+	it("defaults to 'auto' mode when KIMCHI_PERMISSIONS env is unset", async () => {
 		vi.stubEnv(PERMISSIONS_ENV_KEY, "")
 		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
 		const agent = new KimchiAcpAgent(makeConn(), {
@@ -13362,7 +13362,7 @@ describe("session mode controller lifecycle", () => {
 		})
 
 		const res = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
-		expect(res.configOptions?.[0].currentValue).toBe("default")
+		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
 	it("uses defaultMode from permissions config file when env is not set", async () => {
@@ -13432,14 +13432,14 @@ describe("session mode controller lifecycle", () => {
 		const r1 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 		const r2 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 
-		// Both sessions start at "default"
+		// Both sessions start at "auto"
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13451,14 +13451,14 @@ describe("session mode controller lifecycle", () => {
 			value: "yolo",
 		})
 
-		// Session 1 is yolo, session 2 is still default
+		// Session 1 is yolo, session 2 is still auto
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
 			mode: "yolo",
 			source: "runtime",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -15599,8 +15599,8 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 		})
 
 		expect(res1.configOptions?.[0].currentValue).toBe("plan")
-		expect(session2InitialValue).toBe("default")
-		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("default")
+		expect(session2InitialValue).toBe("auto")
+		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("auto")
 	})
 
 	it("close and reload a session restores the last persisted mode", async () => {

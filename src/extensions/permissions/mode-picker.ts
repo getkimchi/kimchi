@@ -4,6 +4,7 @@ import {
 	Container,
 	isKeyRelease,
 	Key,
+	type KeybindingsManager,
 	matchesKey,
 	type SelectItem,
 	SelectList,
@@ -14,30 +15,35 @@ import {
 import { PERMISSION_MODES_WITH_META } from "./constants.js"
 import type { PermissionMode } from "./types.js"
 
+const PICKER_DESCRIPTIONS: Record<PermissionMode, string> = {
+	default: "Ask before actions that aren't already allowed",
+	plan: "Read-only exploration",
+	auto: "Runs safe actions; asks about others",
+	yolo: "No prompts or classifier; sandbox only",
+}
+
 export interface PermissionModePickerOptions {
-	currentMode: PermissionMode
-	defaultMode: PermissionMode
+	getCurrentMode: () => PermissionMode
 	allowedModes: ReadonlySet<PermissionMode>
 	onSelect: (mode: PermissionMode) => void
 	onSaveDefault: (mode: PermissionMode) => void
 	onCancel: () => void
 }
 
-export function createPermissionModePicker(tui: TUI, theme: Theme, options: PermissionModePickerOptions): Component {
+export function createPermissionModePicker(
+	tui: TUI,
+	theme: Theme,
+	keybindings: KeybindingsManager,
+	options: PermissionModePickerOptions,
+): Component {
 	const modes = PERMISSION_MODES_WITH_META.filter(({ mode }) => options.allowedModes.has(mode))
-	const items: SelectItem[] = modes.map(({ mode, tuiLabel, description }) => {
-		const annotations = [
-			mode === options.currentMode ? "current" : undefined,
-			mode === options.defaultMode ? "default" : undefined,
-		].filter(Boolean)
-		return {
-			value: mode,
-			label: `${tuiLabel} — ${description}${annotations.length ? ` (${annotations.join(", ")})` : ""}`,
-		}
-	})
+	const items: SelectItem[] = modes.map(({ mode, tuiLabel }) => ({
+		value: mode,
+		label: `${tuiLabel} — ${PICKER_DESCRIPTIONS[mode]}`,
+	}))
 	const currentIndex = Math.max(
 		0,
-		modes.findIndex(({ mode }) => mode === options.currentMode),
+		modes.findIndex(({ mode }) => mode === options.getCurrentMode()),
 	)
 	let selectedMode = modes[currentIndex]?.mode
 
@@ -49,17 +55,20 @@ export function createPermissionModePicker(tui: TUI, theme: Theme, options: Perm
 	selectList.onSelect = (item) => options.onSelect(item.value as PermissionMode)
 	selectList.onCancel = options.onCancel
 
+	const title = new Text("", 0, 0)
+	const confirm = keybindings.getKeys("tui.select.confirm").join("/") || "enter"
+	const cancel = keybindings.getKeys("tui.select.cancel").join("/") || "escape"
 	const container = new Container()
-	container.addChild(new Text(theme.bold(theme.fg("accent", "Select permission mode")), 0, 0))
+	container.addChild(title)
 	container.addChild(new Spacer(1))
 	container.addChild(selectList)
 	container.addChild(new Spacer(1))
-	container.addChild(
-		new Text(theme.fg("dim", "  Ctrl+S save as default · Enter select for this session · Esc cancel"), 0, 0),
-	)
+	container.addChild(new Text(theme.fg("dim", "  Ctrl+S apply now + save user default"), 0, 0))
+	container.addChild(new Text(theme.fg("dim", `  ${confirm} select for this session · ${cancel} cancel`), 0, 0))
 
 	return {
 		render(width: number) {
+			title.setText(theme.bold(theme.fg("accent", `Select permission mode — current: ${options.getCurrentMode()}`)))
 			return container.render(Math.max(1, width))
 		},
 		invalidate() {
