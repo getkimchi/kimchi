@@ -4,6 +4,7 @@
 
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
+import { WebSocketServer } from "ws"
 
 export interface FakeWorkspace {
 	id: string
@@ -231,6 +232,21 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 		})
 	})
 
+	// The PTY of a session: it prints one greeting line, so attach tests see a remote screen.
+	const sockets = new WebSocketServer({ noServer: true })
+	const ptyPath = /^\/w\/([^/]+)\/session\/([^/]+)\/connect$/
+	server.on("upgrade", (req, socket, head) => {
+		const match = ptyPath.exec(new URL(req.url ?? "/", "http://127.0.0.1").pathname)
+		if (!match || !workspaces.some((w) => w.id === match[1])) {
+			socket.destroy()
+			return
+		}
+		const sessionName = decodeURIComponent(match[2] as string)
+		sockets.handleUpgrade(req, socket, head, (ws) => {
+			ws.send(`fake remote shell for ${sessionName}\r\n$ `)
+		})
+	})
+
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject)
 		server.listen(0, "127.0.0.1", resolve)
@@ -242,6 +258,8 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 		calls,
 		close: () =>
 			new Promise<void>((resolve, reject) => {
+				for (const client of sockets.clients) client.terminate()
+				sockets.close()
 				server.closeAllConnections()
 				server.close((err) => (err ? reject(err) : resolve()))
 			}),
