@@ -45,6 +45,22 @@ export interface FakeOAuthApp {
 	discovery?: unknown
 }
 
+/**
+ * An org with GitHub and GitLab apps, one non-git app and one MCP-only (DCR)
+ * app. Listed out of order, so a test can check the wizard sorts them.
+ */
+export const MIXED_OAUTH_APPS: FakeOAuthApp[] = [
+	{ id: "sentry", name: "Sentry", hostPatterns: ["sentry.io", "*.sentry.io"] },
+	{ id: "gl", name: "Gitlab", hostPatterns: ["gitlab.com"] },
+	{
+		id: "sentry-mcp",
+		name: "Sentry MCP server",
+		hostPatterns: ["mcp.sentry.dev"],
+		discovery: { mode: "MODE_MCP_DCR" },
+	},
+	{ id: "gh", name: "Github", hostPatterns: ["github.com"] },
+]
+
 export interface FakeTemplate {
 	id: string
 	name: string

@@ -1,4 +1,4 @@
-import type { GitApp, GitHost, GitProvider } from "./client.js"
+import type { GitApp, GitProvider } from "./client.js"
 
 export type GitRowStatus = "connected" | "not-needed" | "reconnect" | "not-connected"
 
@@ -11,16 +11,16 @@ export const GIT_STATUS_TEXT: Record<GitRowStatus, string> = {
 	"not-connected": "not connected",
 }
 
-export function providerName(provider: GitProvider): string {
+export function providerName(provider: Exclude<GitProvider, "other">): string {
 	return provider === "github" ? "GitHub" : "GitLab"
 }
 
 /** A host is done when any app for it is connected: its token reaches new workspaces. */
-export function doneHosts(apps: readonly GitApp[]): Set<GitHost> {
+export function doneHosts(apps: readonly GitApp[]): Set<string> {
 	return new Set(apps.filter((app) => app.state === "connected").map((app) => app.host))
 }
 
-function rowStatus(app: GitApp, done: Set<GitHost>): GitRowStatus {
+function rowStatus(app: GitApp, done: Set<string>): GitRowStatus {
 	if (app.state === "connected") return "connected"
 	if (done.has(app.host)) return "not-needed"
 	if (app.state === "disconnected" || app.state === "error") return "reconnect"
@@ -46,15 +46,20 @@ export function canSignIn(row: GitRow | undefined): row is Extract<GitRow, { kin
 	return row?.kind === "app" && (row.status === "not-connected" || row.status === "reconnect")
 }
 
-/** "GitHub connected, GitLab not connected", only for hosts the org has apps for; "none" without apps. */
+/**
+ * One line: "GitHub connected, GitLab not connected, +2 more connected".
+ * GitHub and GitLab show only when the org has apps for them; other apps count only when connected.
+ */
 export function gitSummary(apps: readonly GitApp[]): string {
+	if (apps.length === 0) return "none"
 	const done = doneHosts(apps)
-	const providers = (["github", "gitlab"] as const).filter((p) => apps.some((app) => app.provider === p))
-	if (providers.length === 0) return "none"
-	return providers
+	const parts = (["github", "gitlab"] as const)
+		.filter((p) => apps.some((app) => app.provider === p))
 		.map((p) => {
-			const host: GitHost = p === "github" ? "github.com" : "gitlab.com"
+			const host = p === "github" ? "github.com" : "gitlab.com"
 			return `${providerName(p)} ${done.has(host) ? "connected" : "not connected"}`
 		})
-		.join(", ")
+	const others = apps.filter((app) => app.provider === "other" && app.state === "connected").length
+	if (others > 0) parts.push(parts.length > 0 ? `+${others} more connected` : `${others} connected`)
+	return parts.length > 0 ? parts.join(", ") : "none connected"
 }

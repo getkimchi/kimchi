@@ -6,7 +6,7 @@ import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 test.use(TUI_TEST_CONFIG)
 
 const TEMPLATES = [{ id: "t-py", name: "python", description: "Python 3.12" }]
-// An MCP-only app that also matches github.com: the Git step must not offer it.
+// An MCP-only app that also matches github.com: the Connections step must not offer it.
 const DCR_APP: FakeOAuthApp = {
 	id: "dcr",
 	name: "GitHub MCP server",
@@ -35,20 +35,20 @@ test("connecting GitHub in the wizard marks it connected", async ({ terminal }) 
 				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Github · github.com  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).toContain("Connect GitHub or GitLab")
+				expect(viewText(terminal)).toContain("Connect your accounts before you create the workspace.")
 				expect(viewText(terminal)).not.toContain("GitHub MCP server")
-				trace.step("the Git step lists the GitHub app and hides the MCP-only app")
+				trace.step("the Connections step lists the GitHub app and hides the MCP-only app")
 
 				terminal.submit("")
-				await waitForText(terminal, "Waiting for GitHub in the browser", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Waiting for Github in the browser", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).toContain("example.test/authorize?app=gh")
 				expect(viewText(terminal)).toContain("(Esc to cancel)")
 				trace.step("Enter starts the sign-in and shows the link while it waits")
 
 				await waitForText(terminal, "Github · github.com  ✓ connected", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-				await waitForText(terminal, "GitHub connected.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).not.toContain("Waiting for GitHub")
-				expect(viewText(terminal)).toContain("■ Git")
+				await waitForText(terminal, "Github connected.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).not.toContain("Waiting for Github")
+				expect(viewText(terminal)).toContain("■ Connections")
 				trace.step("the row turns connected once the backend reports it")
 
 				// The cursor moved to Continue: nothing else needs a sign-in.
@@ -56,7 +56,7 @@ test("connecting GitHub in the wizard marks it connected", async ({ terminal }) 
 				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.keyDown()
 				terminal.submit("")
-				await waitForText(terminal, "Git: GitHub connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Connections: GitHub connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("the create summary shows GitHub connected")
 
 				const starts = fake.calls.filter((c) => c.path.endsWith("/login:start"))
@@ -98,7 +98,7 @@ test("an already connected GitHub is not asked again", async ({ terminal }) => {
 				terminal.keyDown()
 				terminal.submit("")
 				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).not.toContain("Waiting for GitHub")
+				expect(viewText(terminal)).not.toContain("Waiting for Github")
 				expect(fake.calls.some((c) => c.path.endsWith("/login:start"))).toBe(false)
 				trace.step("Enter on the connected row starts no sign-in")
 			},

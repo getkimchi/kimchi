@@ -62,16 +62,53 @@ describe("toGitApp", () => {
 		expect(toGitApp({ id: "d", name: "D", hostPatterns: ["*.GITLAB.com"] })?.provider).toBe("gitlab")
 	})
 
-	it("drops apps for other hosts and look-alike hosts", () => {
-		expect(toGitApp({ id: "a", name: "A", hostPatterns: ["linear.app"] })).toBeUndefined()
-		expect(toGitApp({ id: "b", name: "B", hostPatterns: ["api.github.com"] })).toBeUndefined()
-		expect(toGitApp({ id: "c", name: "C", hostPatterns: ["github.com.evil.test", "notgitlab.com"] })).toBeUndefined()
+	it("keeps apps for other hosts as other, and never classifies look-alike hosts as GitHub or GitLab", () => {
+		expect(toGitApp({ id: "a", name: "A", hostPatterns: ["linear.app"] })).toMatchObject({
+			provider: "other",
+			host: "linear.app",
+		})
+		expect(toGitApp({ id: "b", name: "B", hostPatterns: ["api.github.com"] })).toMatchObject({
+			provider: "other",
+			host: "api.github.com",
+		})
+		expect(toGitApp({ id: "c", name: "C", hostPatterns: ["github.com.evil.test", "notgitlab.com"] })).toMatchObject({
+			provider: "other",
+			host: "github.com.evil.test",
+		})
+	})
+
+	it("uses the first host pattern for other apps, without a leading *. and in lower case", () => {
+		expect(toGitApp({ id: "s", name: "Sentry", hostPatterns: ["*.example.com"] })?.host).toBe("example.com")
+		expect(toGitApp({ id: "s", name: "Sentry", hostPatterns: ["Sentry.io", "*.sentry.io"] })).toMatchObject({
+			id: "s",
+			name: "Sentry",
+			provider: "other",
+			host: "sentry.io",
+			state: "never",
+		})
+		expect(toGitApp({ id: "s", name: "S", hostPatterns: ["", "jira.example.com"] })?.host).toBe("jira.example.com")
+	})
+
+	it("finds GitHub and GitLab in any position of the host patterns", () => {
+		expect(toGitApp({ id: "a", name: "A", hostPatterns: ["api.github.com", "github.com"] })).toMatchObject({
+			provider: "github",
+			host: "github.com",
+		})
+	})
+
+	it("drops apps without host patterns", () => {
 		expect(toGitApp({ id: "d", name: "D" })).toBeUndefined()
+		expect(toGitApp({ id: "e", name: "E", hostPatterns: [] })).toBeUndefined()
+		expect(toGitApp({ id: "f", name: "F", hostPatterns: ["", "  "] })).toBeUndefined()
+		expect(toGitApp({ id: "g", name: "G", hostPatterns: [42] })).toBeUndefined()
 	})
 
 	it("drops MCP-only DCR apps, which carry discovery", () => {
 		expect(toGitApp(github("x", { discovery: { mode: "MODE_MCP_DCR" } }))).toBeUndefined()
 		expect(toGitApp(github("y", { discovery: null }))).toBeDefined()
+		expect(
+			toGitApp({ id: "z", name: "Z", hostPatterns: ["mcp.example.com"], discovery: { mode: "MODE_MCP_DCR" } }),
+		).toBeUndefined()
 	})
 
 	it("drops entries without an id and falls back to the id for a missing name", () => {
@@ -121,17 +158,34 @@ describe("listGitApps", () => {
 		expect(fetch).toHaveBeenCalledTimes(50)
 	})
 
-	it("drops DCR and non-git apps", async () => {
+	it("drops DCR apps and apps without hosts, and keeps non-git apps", async () => {
 		const { deps: d } = deps(() =>
 			json(200, {
 				items: [
 					github("dcr", { discovery: { mode: "MODE_MCP_DCR" } }),
+					{ id: "slack-dcr", name: "Slack MCP", hostPatterns: ["slack.com"], discovery: {} },
+					{ id: "nohost", name: "No host", hostPatterns: [] },
 					{ id: "slack", name: "Slack", hostPatterns: ["slack.com"] },
 					github("real"),
 				],
 			}),
 		)
-		expect((await listGitApps(d)).map((a) => a.id)).toEqual(["real"])
+		expect((await listGitApps(d)).map((a) => a.id)).toEqual(["real", "slack"])
+	})
+
+	it("sorts GitHub, then GitLab, then all other apps by name", async () => {
+		const { deps: d } = deps(() =>
+			json(200, {
+				items: [
+					{ id: "sentry", name: "Sentry", hostPatterns: ["sentry.io"] },
+					{ id: "gl", name: "Gitlab", hostPatterns: ["gitlab.com"] },
+					{ id: "atl", name: "Atlassian", hostPatterns: ["*.atlassian.net"] },
+					github("Zeta"),
+					github("Alpha"),
+				],
+			}),
+		)
+		expect((await listGitApps(d)).map((a) => a.name)).toEqual(["Alpha", "Zeta", "Gitlab", "Atlassian", "Sentry"])
 	})
 
 	it("treats a 404 as no git apps", async () => {

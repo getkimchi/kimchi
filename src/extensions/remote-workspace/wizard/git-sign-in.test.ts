@@ -64,7 +64,7 @@ describe("runGitSignIn", () => {
 		expect(end.git).toEqual({ status: "loaded", apps: [{ ...GITHUB, state: "connected" }, GITLAB] })
 		// The cursor moves on to the next row that needs a sign-in.
 		expect(end.gitCursor).toBe(1)
-		expect(notices(h.ui, "info")).toEqual([`Opening GitHub in your browser: ${URL_TEXT}`, "GitHub connected."])
+		expect(notices(h.ui, "info")).toEqual([`Opening Github in your browser: ${URL_TEXT}`, "Github connected."])
 	})
 
 	it("shows the link as text even when the browser does not open, and keeps waiting", async () => {
@@ -81,23 +81,33 @@ describe("runGitSignIn", () => {
 		await runGitSignIn(h.deps, GITHUB, new AbortController().signal, h.update)
 		expect(h.state().gitSignIn).toBeUndefined()
 		expect(h.state().gitMessage).toEqual({
-			text: "GitHub sign-in did not finish in time. Try again.",
+			text: "Github sign-in did not finish in time. Try again.",
 			severity: "warning",
 		})
 		expect(h.state().git).toMatchObject({ apps: [GITHUB, GITLAB] })
 	})
 
-	it("uses GitLab in the timeout for a GitLab app", async () => {
+	it("uses the app's name in the timeout for a GitLab app", async () => {
 		const h = harness({ waitForConnected: vi.fn(async (): Promise<GitWaitResult> => "timeout") })
 		await runGitSignIn(h.deps, GITLAB, new AbortController().signal, h.update)
-		expect(h.state().gitMessage?.text).toBe("GitLab sign-in did not finish in time. Try again.")
+		expect(h.state().gitMessage?.text).toBe("Gitlab sign-in did not finish in time. Try again.")
+	})
+
+	it("uses the app's name for an other app, in the notices and the timeout", async () => {
+		const sentry: GitApp = { id: "se", name: "Sentry", provider: "other", host: "sentry.io", state: "never" }
+		const ok = harness()
+		await runGitSignIn(ok.deps, sentry, new AbortController().signal, ok.update)
+		expect(notices(ok.ui, "info")).toEqual([`Opening Sentry in your browser: ${URL_TEXT}`, "Sentry connected."])
+		const late = harness({ waitForConnected: vi.fn(async (): Promise<GitWaitResult> => "timeout") })
+		await runGitSignIn(late.deps, sentry, new AbortController().signal, late.update)
+		expect(late.state().gitMessage?.text).toBe("Sentry sign-in did not finish in time. Try again.")
 	})
 
 	it("a start error shows the client's message and stays in the step", async () => {
 		const h = harness({ startLogin: vi.fn(async () => Promise.reject(new Error("This app no longer exists."))) })
 		await runGitSignIn(h.deps, GITHUB, new AbortController().signal, h.update)
 		expect(h.state().gitMessage).toEqual({
-			text: "Could not start the GitHub sign-in: This app no longer exists.",
+			text: "Could not start the Github sign-in: This app no longer exists.",
 			severity: "error",
 		})
 		expect(h.state().gitSignIn).toBeUndefined()

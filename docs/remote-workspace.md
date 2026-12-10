@@ -175,14 +175,16 @@ The tabs show `■` when done and `□` when not.
    gets one row, **Default**: the workspace is created without a template, and the server picks
    its own size. If the templates do not load, the wizard says `Could not load templates: <reason>`
    and still offers Default.
-3. **Git.** Optional. Connect GitHub or GitLab so the workspace can clone and push your
-   repositories. See [Connect GitHub or GitLab](#connect-github-or-gitlab) below.
+3. **Connections.** Optional. Connect your accounts (GitHub, GitLab and any other OAuth app your
+   organization added) before the workspace is created. See [Connect accounts](#connect-accounts)
+   below.
 4. **Credentials.** Optional. `Open secrets in the console…` opens `<console>/secrets?org=<your org>`
    and keeps the wizard open, so you can add API keys before you create the workspace. `Skip`
    goes on.
-5. **Create workspace.** Shows the name, the template and the git state (for example
-   `Git: GitHub connected, GitLab not connected`, or `Git: none` when the organization has no
-   git app). `Enter` creates the workspace. If the
+5. **Create workspace.** Shows the name, the template and the connections on one line (for
+   example `Connections: GitHub connected, GitLab not connected, +2 more connected`).
+   GitHub and GitLab show when the organization has apps for them. Other apps count only when
+   connected. Without any app the line is `Connections: none`. `Enter` creates the workspace. If the
    name or the template is missing, `Enter` takes you to that tab.
 
 Every link is shown as text first, so you can open it yourself when no browser starts (for
@@ -202,13 +204,16 @@ After `Enter`, the "Remote workspace" progress overlay shows "Creating workspace
 | The workspace was created, but kimchi cannot reach it | `The workspace was created, but kimchi could not reach it: <reason>. Try again from /remote-workspace.` |
 | You press `Esc` on the progress overlay while it starts | `Workspace "<name>" was created and is still starting. Open it later from /remote-workspace.` |
 
-### Connect GitHub or GitLab
+### Connect accounts
 
-The Git tab lists your organization's GitHub and GitLab apps, one row per app, as
-`<app name> · <host>`, with your own connection state. Kimchi treats an app as GitHub when one of
-its host patterns is `github.com` or `*.github.com`, and as GitLab the same way with `gitlab.com`.
-Apps for MCP servers (apps that the console found by discovery) are not listed. The last row is
-`Continue`, which always moves on: git is optional.
+The Connections tab lists every OAuth app that someone in your organization added in the
+console, one row per app, as `<app name> · <host>`, with your own connection state. GitHub apps
+come first, then GitLab apps, then all other apps by name. Kimchi treats an app as GitHub when
+one of its host patterns is `github.com` or `*.github.com`, and as GitLab the same way with
+`gitlab.com`. For any other app the host is its first host pattern, without a leading `*.`. An
+app without host patterns is not listed. Apps created automatically for an MCP server (apps
+with `discovery` set) are not listed either. The last row is `Continue`, which always moves on:
+connections are optional.
 
 | Row status | Meaning | `Enter` |
 |---|---|---|
@@ -217,26 +222,29 @@ Apps for MCP servers (apps that the console found by discovery) are not listed. 
 | `reconnect` | The connection broke (the provider refused a token refresh) | Starts the sign-in |
 | `not connected` | You never signed in with this app | Starts the sign-in |
 
-**Why connect now.** The backend gives a connected app's token to a workspace (as `GH_TOKEN` or
-`GITLAB_TOKEN`) only when the workspace is created. A connection made later reaches only
-workspaces created after it. So the Git tab comes before Create.
+**Why connect now.** The backend gives every connected OAuth token to a new workspace, not only
+git ones, and only when the workspace is created. Known hosts get a fixed environment variable,
+for example `GH_TOKEN` (github.com), `GITLAB_TOKEN` (gitlab.com), `BOT_API_TOKEN`
+(atlassian.net) and `SENTRY_AUTH_TOKEN` (sentry.io). Other hosts get a variable named after the
+secret. A connection made later reaches only workspaces created after it. So the Connections tab
+comes before Create.
 
 **The sign-in.** `Enter` on a row asks the backend for a sign-in link and opens it in your
-browser. The tab shows `Opening GitHub in your browser…`, then
-`Waiting for GitHub in the browser. Come back here when you're done. (Esc to cancel)` with the
+browser. The tab shows `Opening <app name> in your browser…`, then
+`Waiting for <app name> in the browser. Come back here when you're done. (Esc to cancel)` with the
 link under it, so you can open it yourself when no browser starts (for example over SSH). The
 browser finishes the sign-in on the Kimchi console's `/oauth/callback` page, so the browser
 needs a console session. Kimchi checks the app every 1.5 seconds. While it waits, only `Esc`
-works: it stops the wait and keeps you on the Git tab.
+works: it stops the wait and keeps you on the Connections tab.
 
 | State | What you see |
 |---|---|
-| The sign-in finishes | The row turns `✓ connected` and kimchi says `GitHub connected.` |
-| It does not finish within 10 minutes (the backend's sign-in lifetime) | `GitHub sign-in did not finish in time. Try again.` |
+| The sign-in finishes | The row turns `✓ connected` and kimchi says `<app name> connected.` |
+| It does not finish within 10 minutes (the backend's sign-in lifetime) | `<app name> sign-in did not finish in time. Try again.` |
 | You deny access in the browser | Kimchi cannot see this. Press `Esc`, or wait for the timeout |
-| The sign-in cannot start | `Could not start the GitHub sign-in: <reason>` |
-| The apps do not load | `Could not load GitHub and GitLab apps: <reason>` and `Continue` |
-| The organization has no git app | `Your organization has no GitHub or GitLab app yet. Ask an admin to add one in Kimchi Console → Connectors.` and `Continue` |
+| The sign-in cannot start | `Could not start the <app name> sign-in: <reason>` |
+| The apps do not load | `Loading OAuth apps…` while they load, then `Could not load OAuth apps: <reason>` and `Continue` |
+| The organization has no OAuth app | `Your organization has no OAuth apps yet. Ask an admin to add one in Kimchi Console → Connectors.` and `Continue` |
 
 Closing the wizard also stops any wait. Disconnecting an app is done in the console.
 

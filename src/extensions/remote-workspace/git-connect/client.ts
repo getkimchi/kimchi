@@ -3,15 +3,15 @@ import { checkResponse, fetchWithTimeout, resolveEndpoint } from "../../../sandb
 import { type GatewayConnectorContext, GatewayConnectorError } from "../../mcp/gateway-connections.js"
 import { startGatewayOAuthLogin, waitForGatewayOAuth } from "../../mcp/gateway-oauth.js"
 
-export type GitProvider = "github" | "gitlab"
-export type GitHost = "github.com" | "gitlab.com"
+export type GitProvider = "github" | "gitlab" | "other"
 export type GitAppState = "connected" | "disconnected" | "error" | "never"
 
 export interface GitApp {
 	id: string
 	name: string
 	provider: GitProvider
-	host: GitHost
+	/** Lower case, without a leading "*.". */
+	host: string
 	state: GitAppState
 }
 
@@ -79,11 +79,12 @@ async function readJson(resp: Response): Promise<unknown> {
 	}
 }
 
-function hostOf(patterns: string[]): GitHost | undefined {
-	const lower = patterns.map((p) => p.toLowerCase())
-	if (lower.some((p) => p === "github.com" || p === "*.github.com")) return "github.com"
-	if (lower.some((p) => p === "gitlab.com" || p === "*.gitlab.com")) return "gitlab.com"
-	return undefined
+function hostOf(patterns: string[]): { provider: GitProvider; host: string } | undefined {
+	const lower = patterns.map((p) => p.trim().toLowerCase())
+	if (lower.some((p) => p === "github.com" || p === "*.github.com")) return { provider: "github", host: "github.com" }
+	if (lower.some((p) => p === "gitlab.com" || p === "*.gitlab.com")) return { provider: "gitlab", host: "gitlab.com" }
+	const host = lower.find((p) => p.length > 0)?.replace(/^\*\./, "")
+	return host ? { provider: "other", host } : undefined
 }
 
 function stateOf(callerState: unknown): GitAppState {
@@ -95,7 +96,9 @@ function stateOf(callerState: unknown): GitAppState {
 
 /**
  * The backend has no provider field yet, so the host patterns decide, as the
- * console seems to do. Apps with `discovery` are MCP-only (DCR) and skipped.
+ * console seems to do. Apps with `discovery` were created for an MCP server
+ * (DCR) and are skipped. Every other app is kept: a new workspace gets every
+ * connected token, not only git ones.
  */
 export function toGitApp(raw: unknown): GitApp | undefined {
 	if (!isRecord(raw)) return undefined
@@ -104,23 +107,24 @@ export function toGitApp(raw: unknown): GitApp | undefined {
 	const patterns = Array.isArray(raw.hostPatterns)
 		? raw.hostPatterns.filter((p): p is string => typeof p === "string")
 		: []
-	const host = hostOf(patterns)
-	if (!host) return undefined
+	const target = hostOf(patterns)
+	if (!target) return undefined
 	return {
 		id: raw.id,
 		name: typeof raw.name === "string" && raw.name.length > 0 ? raw.name : raw.id,
-		provider: host === "github.com" ? "github" : "gitlab",
-		host,
+		provider: target.provider,
+		host: target.host,
 		state: stateOf(raw.callerState),
 	}
 }
 
+const PROVIDER_ORDER: Record<GitProvider, number> = { github: 0, gitlab: 1, other: 2 }
+
 function compareApps(a: GitApp, b: GitApp): number {
-	if (a.provider !== b.provider) return a.provider === "github" ? -1 : 1
-	return a.name.localeCompare(b.name)
+	return PROVIDER_ORDER[a.provider] - PROVIDER_ORDER[b.provider] || a.name.localeCompare(b.name)
 }
 
-/** The org's GitHub and GitLab apps with the caller's state. A 404 means the org has none. */
+/** The org's manually added OAuth apps with the caller's state: GitHub, GitLab, then the rest. A 404 means none. */
 export async function listGitApps(deps: GitClientDeps, signal?: AbortSignal): Promise<GitApp[]> {
 	const apps: GitApp[] = []
 	const seen = new Set<string>()

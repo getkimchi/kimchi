@@ -18,6 +18,7 @@ const CREDENTIALS = 3
 
 const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
 const GITLAB: GitApp = { id: "gl", name: "Gitlab", provider: "gitlab", host: "gitlab.com", state: "disconnected" }
+const SENTRY: GitApp = { id: "se", name: "Sentry", provider: "other", host: "sentry.io", state: "never" }
 const CONNECTED: GitApp = {
 	id: "gh2",
 	name: "Github-kimchi",
@@ -59,13 +60,16 @@ describe("git step render", () => {
 
 	it("shows a load error and Continue", () => {
 		const out = text(withGitApps(onGit(undefined), { status: "failed", message: "HTTP 500" }))
-		expect(out).toContain("Could not load GitHub and GitLab apps: HTTP 500")
+		expect(out).toContain("Could not load OAuth apps: HTTP 500")
 		expect(out).toContain("> Continue")
 	})
 
-	it("tells the user to ask an admin when the org has no git app", () => {
+	it("tells the user to ask an admin when the org has no OAuth app", () => {
 		const out = text(onGit([]))
-		expect(out).toContain(GIT_NO_APPS)
+		expect(GIT_NO_APPS).toBe(
+			"Your organization has no OAuth apps yet. Ask an admin to add one in Kimchi Console → Connectors.",
+		)
+		expect(out.replace(/\n/g, " ")).toContain(GIT_NO_APPS)
 		expect(out).toContain("> Continue")
 	})
 
@@ -77,23 +81,46 @@ describe("git step render", () => {
 		expect(out).toMatch(/^ {2}Continue$/m)
 	})
 
+	it("lists other apps below GitHub and GitLab", () => {
+		const out = text(onGit([GITHUB, GITLAB, SENTRY]))
+		expect(out).toMatch(/^ {2}Sentry · sentry\.io {2}not connected$/m)
+		expect(out.indexOf("Gitlab · gitlab.com")).toBeLessThan(out.indexOf("Sentry · sentry.io"))
+	})
+
+	it("explains why to connect before create", () => {
+		expect(GIT_PROMPT).toBe(
+			"Connect your accounts before you create the workspace. A workspace only gets the tokens that exist when it is created.",
+		)
+		expect(GIT_LOADING).toBe("Loading OAuth apps…")
+	})
+
 	it("shows Opening while the sign-in starts", () => {
 		const out = text(onGit([GITHUB], { gitSignIn: { app: GITHUB, phase: "opening" } }))
-		expect(out).toContain("Opening GitHub in your browser…")
+		expect(out).toContain("Opening Github in your browser…")
 	})
 
 	it("shows Waiting with Esc and the whole link while waiting", () => {
 		const url = `https://example.test/authorize?app=gh&${"x".repeat(150)}`
 		const out = text(onGit([GITHUB], { gitSignIn: { app: GITHUB, phase: "waiting", url } }), 60)
 		expect(out.replace(/\n/g, " ")).toContain(
-			"Waiting for GitHub in the browser. Come back here when you're done. (Esc to cancel)",
+			"Waiting for Github in the browser. Come back here when you're done. (Esc to cancel)",
 		)
 		expect(out.replace(/\n/g, "")).toContain(url)
 	})
 
-	it("uses GitLab in the texts for a GitLab app", () => {
+	it("uses the app's name in the texts for a GitLab app", () => {
 		expect(text(onGit([GITLAB], { gitSignIn: { app: GITLAB, phase: "opening" } }))).toContain(
-			"Opening GitLab in your browser…",
+			"Opening Gitlab in your browser…",
+		)
+	})
+
+	it("uses the app's name in the texts for an other app", () => {
+		expect(text(onGit([SENTRY], { gitSignIn: { app: SENTRY, phase: "opening" } }))).toContain(
+			"Opening Sentry in your browser…",
+		)
+		const url = "https://sentry.io/oauth/authorize"
+		expect(text(onGit([SENTRY], { gitSignIn: { app: SENTRY, phase: "waiting", url } }))).toContain(
+			"Waiting for Sentry in the browser.",
 		)
 	})
 

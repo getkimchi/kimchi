@@ -22,6 +22,7 @@ const BIG: WorkspaceTemplateSummary = {
 const PLAIN: WorkspaceTemplateSummary = { id: "t-2", name: "plain", description: "" }
 const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
 const GITLAB: GitApp = { id: "gl", name: "Gitlab", provider: "gitlab", host: "gitlab.com", state: "never" }
+const SENTRY: GitApp = { id: "se", name: "Sentry", provider: "other", host: "sentry.io", state: "never" }
 
 function state(overrides: Partial<WizardState> = {}): WizardState {
 	const base = initialWizardState({ firstWorkspace: false, name: "proj" })
@@ -45,7 +46,7 @@ describe("renderWizard", () => {
 		expect(out).toContain("← ")
 		expect(out).toContain("■ Name")
 		expect(out).toContain("■ Template")
-		expect(out).toContain("□ Git")
+		expect(out).toContain("□ Connections")
 		expect(out).toContain("□ Credentials")
 		expect(out).toContain("✓ Create workspace")
 		expect(out).toContain(" →")
@@ -131,17 +132,32 @@ describe("renderWizard", () => {
 		expect(text(state({ stepIndex: 4, template: { kind: "default" } }))).toContain("Template: Default")
 	})
 
-	it("shows the git state in the create summary", () => {
+	it("shows the connections state in the create summary", () => {
 		const loaded = (apps: GitApp[]) => text(state({ stepIndex: 4, git: { status: "loaded", apps } }))
-		expect(loaded([GITHUB, { ...GITLAB, state: "connected" }])).toContain("Git: GitHub not connected, GitLab connected")
-		expect(loaded([{ ...GITHUB, state: "connected" }])).toContain("Git: GitHub connected")
-		expect(loaded([])).toContain("Git: none")
-		expect(text(state({ stepIndex: 4 }))).toContain("Git: Loading…")
-		expect(text(state({ stepIndex: 4, git: { status: "failed", message: "x" } }))).toContain("Git: Could not load")
+		expect(loaded([GITHUB, { ...GITLAB, state: "connected" }])).toContain(
+			"Connections: GitHub not connected, GitLab connected",
+		)
+		expect(loaded([{ ...GITHUB, state: "connected" }])).toContain("Connections: GitHub connected")
+		expect(
+			loaded([
+				{ ...GITHUB, state: "connected" },
+				{ ...SENTRY, state: "connected" },
+			]),
+		).toContain("Connections: GitHub connected, +1 more connected")
+		expect(loaded([])).toContain("Connections: none")
+		expect(text(state({ stepIndex: 4 }))).toContain("Connections: Loading…")
+		expect(text(state({ stepIndex: 4, git: { status: "failed", message: "x" } }))).toContain(
+			"Connections: Could not load",
+		)
 	})
 
-	it("marks the Git tab done once a host is connected", () => {
-		expect(text(state({ git: { status: "loaded", apps: [{ ...GITHUB, state: "connected" }] } }))).toContain("■ Git")
+	it("marks the Connections tab done once a host is connected", () => {
+		expect(text(state({ git: { status: "loaded", apps: [{ ...GITHUB, state: "connected" }] } }))).toContain(
+			"■ Connections",
+		)
+		expect(text(state({ git: { status: "loaded", apps: [{ ...SENTRY, state: "connected" }] } }))).toContain(
+			"■ Connections",
+		)
 	})
 
 	it.each([1, 20, 40, 80])("never exceeds width %i on any tab", (width) => {
@@ -296,7 +312,7 @@ describe("createWizardComponent", () => {
 			component.handleInput?.("\r")
 			expect(signInGit).toHaveBeenCalledWith(GITHUB, expect.any(AbortSignal), expect.any(Function))
 			expect(signInGit.mock.calls[0]?.[1].aborted).toBe(false)
-			expect(render()).toContain("Opening GitHub in your browser…")
+			expect(render()).toContain("Opening Github in your browser…")
 		})
 
 		it("the updater changes what the wizard shows", () => {
@@ -313,8 +329,8 @@ describe("createWizardComponent", () => {
 			component.handleInput?.("\x1b")
 			expect(signInGit.mock.calls[0]?.[1].aborted).toBe(true)
 			expect(done).not.toHaveBeenCalled()
-			expect(render()).not.toContain("Opening GitHub")
-			expect(render()).toContain("Connect GitHub or GitLab")
+			expect(render()).not.toContain("Opening Github")
+			expect(render()).toContain("Connect your accounts before you create the workspace.")
 		})
 
 		it("closing the wizard aborts a running sign-in", () => {
@@ -345,7 +361,7 @@ describe("createWizardComponent", () => {
 			})
 			component.handleInput?.("\r")
 			await vi.waitFor(() => expect(render()).toContain("boom"))
-			expect(render()).not.toContain("Opening GitHub")
+			expect(render()).not.toContain("Opening Github")
 		})
 	})
 })

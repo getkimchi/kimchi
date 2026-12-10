@@ -66,9 +66,9 @@ describe("initialWizardState", () => {
 })
 
 describe("tab order", () => {
-	it("puts Git between Template and Credentials", () => {
+	it("puts Connections between Template and Credentials", () => {
 		expect(WIZARD_STEPS.map((step) => step.id)).toEqual(["name", "template", "git", "credentials", "create"])
-		expect(WIZARD_STEPS[GIT]?.label).toBe("Git")
+		expect(WIZARD_STEPS[GIT]?.label).toBe("Connections")
 		expect(WIZARD_STEPS[GIT]?.required).toBe(false)
 	})
 })

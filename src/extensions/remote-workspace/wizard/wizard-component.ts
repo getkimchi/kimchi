@@ -74,7 +74,7 @@ export interface WizardComponentOptions {
 	steps: readonly WizardStep[]
 	/** Opening the secrets page keeps the wizard open. */
 	onOpenSecrets: () => void
-	/** Runs a GitHub/GitLab browser sign-in. The signal aborts on Esc, on a newer sign-in, and when the wizard closes. */
+	/** Runs an OAuth app browser sign-in. The signal aborts on Esc, on a newer sign-in, and when the wizard closes. */
 	signInGit: (app: GitApp, signal: AbortSignal, update: WizardUpdate) => Promise<void>
 	/** Lets the caller update the state from outside, for example when templates load. */
 	subscribe?: (update: WizardUpdate) => void

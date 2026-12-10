@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 import type { GitApp } from "./client.js"
 import { canSignIn, doneHosts, GIT_STATUS_TEXT, gitRows, gitSummary, providerName } from "./rows.js"
 
-function app(id: string, provider: GitApp["provider"], state: GitApp["state"]): GitApp {
-	return { id, name: id, provider, host: provider === "github" ? "github.com" : "gitlab.com", state }
+const HOSTS = { github: "github.com", gitlab: "gitlab.com", other: "sentry.io" } as const
+
+function app(id: string, provider: GitApp["provider"], state: GitApp["state"], host: string = HOSTS[provider]): GitApp {
+	return { id, name: id, provider, host, state }
 }
 
 function statuses(apps: GitApp[]) {
@@ -44,6 +46,36 @@ describe("gitRows", () => {
 		])
 	})
 
+	it("lists other apps with their name and host, in the same states as git apps", () => {
+		expect(
+			statuses([
+				app("Sentry", "other", "never"),
+				app("Jira", "other", "error", "example.atlassian.net"),
+				app("Linear", "other", "connected", "linear.app"),
+			]),
+		).toEqual([
+			"Sentry · sentry.io not connected",
+			"Jira · example.atlassian.net reconnect",
+			"Linear · linear.app ✓ connected",
+			"Continue",
+		])
+	})
+
+	it("shows a second other app for a done host as not needed", () => {
+		expect(
+			statuses([
+				app("Sentry", "other", "connected"),
+				app("Sentry-old", "other", "never"),
+				app("Linear", "other", "never", "linear.app"),
+			]),
+		).toEqual([
+			"Sentry · sentry.io ✓ connected",
+			"Sentry-old · sentry.io not needed",
+			"Linear · linear.app not connected",
+			"Continue",
+		])
+	})
+
 	it("asks to reconnect DISCONNECTED and ERROR apps", () => {
 		expect(statuses([app("A", "github", "disconnected"), app("B", "gitlab", "error")])).toEqual([
 			"A · github.com reconnect",
@@ -63,6 +95,16 @@ describe("canSignIn", () => {
 		])
 		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, false, false])
 		expect(canSignIn(undefined)).toBe(false)
+	})
+
+	it("works the same for other apps", () => {
+		const rows = gitRows([
+			app("a", "other", "never"),
+			app("b", "other", "disconnected", "linear.app"),
+			app("c", "other", "connected", "jira.example.com"),
+			app("d", "other", "never", "jira.example.com"),
+		])
+		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, false, false])
 	})
 })
 
@@ -84,6 +126,27 @@ describe("gitSummary", () => {
 
 	it("is none without apps", () => {
 		expect(gitSummary([])).toBe("none")
+	})
+
+	it("adds the number of connected other apps after GitHub and GitLab", () => {
+		expect(
+			gitSummary([
+				app("a", "github", "connected"),
+				app("b", "gitlab", "never"),
+				app("s", "other", "connected"),
+				app("l", "other", "connected", "linear.app"),
+				app("j", "other", "never", "jira.example.com"),
+			]),
+		).toBe("GitHub connected, GitLab not connected, +2 more connected")
+	})
+
+	it("leaves other apps out when none of them is connected", () => {
+		expect(gitSummary([app("a", "github", "never"), app("s", "other", "never")])).toBe("GitHub not connected")
+	})
+
+	it("counts connected other apps alone when the org has no git apps", () => {
+		expect(gitSummary([app("s", "other", "connected"), app("l", "other", "never", "linear.app")])).toBe("1 connected")
+		expect(gitSummary([app("s", "other", "never")])).toBe("none connected")
 	})
 })
 

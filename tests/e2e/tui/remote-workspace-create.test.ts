@@ -1,6 +1,10 @@
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
-import { type FakeRemoteWorkspace, startFakeRemoteWorkspace } from "./support/fake-remote-workspace.js"
+import {
+	type FakeRemoteWorkspace,
+	MIXED_OAUTH_APPS,
+	startFakeRemoteWorkspace,
+} from "./support/fake-remote-workspace.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -50,13 +54,14 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 					full: false,
 				})
 				terminal.submit("")
-				await waitForText(terminal, "Your organization has no GitHub or GitLab app yet", {
+				await waitForText(terminal, "Your organization has no OAuth apps yet", {
 					timeoutMs: INPUT_TIMEOUT_MS,
 					full: false,
 				})
 				trace.step("filtering picks the node template")
 
-				// The Git step is optional: Continue goes on.
+				expect(viewText(terminal)).toContain("□ Connections")
+				// The Connections step is optional: Continue goes on.
 				terminal.submit("")
 				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
@@ -80,6 +85,41 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				expect(created[0]?.body).toEqual({ description: "shop", options: {}, templateName: "node" })
 				expect(fake.calls.some((c) => c.path.endsWith(":resume"))).toBe(false)
 				trace.step("Done stops after one PUT with the name and template")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("the Connections step lists every manually added OAuth app", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES, oauthApps: MIXED_OAUTH_APPS })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-connections",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspace")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Sentry · sentry.io  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				const view = viewText(terminal)
+				expect(view).toContain("Connect your accounts before you create the workspace.")
+				const rows = ["Github · github.com", "Gitlab · gitlab.com", "Sentry · sentry.io"].map((r) => view.indexOf(r))
+				expect(rows.every((i) => i >= 0)).toBe(true)
+				expect(rows).toEqual([...rows].sort((a, b) => a - b))
+				expect(view).not.toContain("Sentry MCP server")
+				trace.step("GitHub and GitLab come first, then Sentry; the MCP-only app is hidden")
+
+				terminal.keyEscape()
+				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
+				expect(puts(fake)).toEqual([])
 			},
 		)
 	} finally {
@@ -133,7 +173,7 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				trace.step("an org without templates offers Default")
 
 				terminal.submit("")
-				// Continue on the Git step, then Skip on Credentials.
+				// Continue on the Connections step, then Skip on Credentials.
 				terminal.submit("")
 				terminal.keyDown()
 				terminal.submit("")

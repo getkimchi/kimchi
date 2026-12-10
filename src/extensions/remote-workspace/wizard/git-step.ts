@@ -1,14 +1,14 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
-import { canSignIn, doneHosts, GIT_STATUS_TEXT, type GitRow, gitRows, providerName } from "../git-connect/rows.js"
+import { canSignIn, doneHosts, GIT_STATUS_TEXT, type GitRow, gitRows } from "../git-connect/rows.js"
 import { row, wrap } from "./render.js"
 import { goToStep, type WizardState, type WizardStep } from "./state.js"
 
 export const GIT_PROMPT =
-	"Connect GitHub or GitLab so the workspace can clone and push your repositories. Connect now: new connections reach only workspaces created after them."
-export const GIT_LOADING = "Loading GitHub and GitLab apps…"
+	"Connect your accounts before you create the workspace. A workspace only gets the tokens that exist when it is created."
+export const GIT_LOADING = "Loading OAuth apps…"
 export const GIT_NO_APPS =
-	"Your organization has no GitHub or GitLab app yet. Ask an admin to add one in Kimchi Console → Connectors."
+	"Your organization has no OAuth apps yet. Ask an admin to add one in Kimchi Console → Connectors."
 export const GIT_CONTINUE_ROW = "Continue"
 
 export function gitOpeningText(provider: string): string {
@@ -46,7 +46,7 @@ function renderGitRow(theme: Theme, gitRow: GitRow, selected: boolean, width: nu
 
 export const gitStep: WizardStep = {
 	id: "git",
-	label: "Git",
+	label: "Connections",
 	required: false,
 	isComplete: (state) => state.git.status === "loaded" && doneHosts(state.git.apps).size > 0,
 	render(state, theme, width) {
@@ -54,7 +54,7 @@ export const gitStep: WizardStep = {
 		const { git } = state
 		if (git.status === "loading") lines.push(...wrap(theme.fg("dim", GIT_LOADING), width))
 		if (git.status === "failed") {
-			lines.push(...wrap(theme.fg("error", `Could not load GitHub and GitLab apps: ${git.message}`), width))
+			lines.push(...wrap(theme.fg("error", `Could not load OAuth apps: ${git.message}`), width))
 		}
 		if (git.status === "loaded" && git.apps.length === 0) lines.push(...wrap(theme.fg("muted", GIT_NO_APPS), width))
 		if (git.status !== "loaded" || git.apps.length === 0) lines.push("")
@@ -63,7 +63,7 @@ export const gitStep: WizardStep = {
 		})
 		const { gitSignIn, gitMessage } = state
 		if (gitSignIn) {
-			const provider = providerName(gitSignIn.app.provider)
+			const provider = gitSignIn.app.name
 			lines.push("")
 			if (gitSignIn.phase === "opening") lines.push(...wrap(theme.fg("text", gitOpeningText(provider)), width))
 			else {

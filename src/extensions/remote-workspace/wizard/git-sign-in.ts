@@ -1,6 +1,5 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import type { GitApp, GitClient } from "../git-connect/client.js"
-import { providerName } from "../git-connect/rows.js"
 import { openUrlWithFallback } from "../open-url.js"
 import { gitTimeoutText } from "./git-step.js"
 import { type WizardState, withGitApps } from "./state.js"
@@ -37,7 +36,7 @@ export async function runGitSignIn(
 	signal: AbortSignal,
 	update: WizardUpdate,
 ): Promise<void> {
-	const provider = providerName(app.provider)
+	const provider = app.name
 	// An aborted run was cancelled or replaced by a newer sign-in; it must not touch the state.
 	const apply = (fn: (state: WizardState) => WizardState) => {
 		if (!signal.aborted) update(fn)

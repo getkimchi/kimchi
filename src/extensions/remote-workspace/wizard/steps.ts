@@ -178,7 +178,7 @@ const createStep: WizardStep = {
 		const lines = [
 			...wrap(`${theme.fg("muted", "Name:")} ${state.name.trim() || theme.fg("dim", "Not set")}`, width),
 			...wrap(`${theme.fg("muted", "Template:")} ${templateLabel(state.template)}`, width),
-			...wrap(`${theme.fg("muted", "Git:")} ${gitLabel(state.git)}`, width),
+			...wrap(`${theme.fg("muted", "Connections:")} ${gitLabel(state.git)}`, width),
 			"",
 			...wrap(theme.fg("text", "Press Enter to create workspace"), width),
 		]
