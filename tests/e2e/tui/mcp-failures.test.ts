@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { directMcpCall, gatewayMcpCall, modelReply, toolResultText } from "./support/mcp-model-script.js"
 
@@ -257,6 +258,50 @@ test("names only genuinely conflicting MCP tools in the startup warning", async 
 				true,
 			)
 			trace.step("the duplicate stayed silent; two conflicting original names kept the bounded warning")
+		},
+	)
+})
+
+test("keeps long gateway resource names distinct and callable", async ({ terminal }) => {
+	const resources = Array.from({ length: 141 }, (_, index) => ({
+		name: `skill_${"a".repeat(120)}_${String(index).padStart(50, "0")}`,
+		uri: `skill://example/${String(index).padStart(3, "0")}`,
+	}))
+	const resourceCalls = resources.slice(0, 2).map((resource) => {
+		const originalName = `read_${resource.name}`
+		const fullName = `gateway_${originalName}`
+		const hash = createHash("sha256").update(fullName, "utf8").digest("hex").slice(0, 8)
+		return gatewayMcpCall(
+			`${originalName.slice(0, 119)}_${hash}`,
+			{},
+			{
+				serverName: "gateway",
+				toolPrefix: "none",
+				id: resource.uri,
+			},
+		)
+	})
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-long-resource-names",
+			mcp: {
+				transport: "http",
+				serverName: "gateway",
+				lifecycle: "eager",
+				exposeResources: true,
+				behavior: { catalogResources: resources },
+			},
+			responses: [...resourceCalls.map((call) => call.response), modelReply("Both long resources stayed available.")],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Read the first two long resources")
+			await waitForText(terminal, "Both long resources stayed available.", { timeoutMs: STREAM_TIMEOUT_MS })
+			for (const resource of resources.slice(0, 2)) {
+				expect(fixture.mcp.hasEvent("resource_read", { uri: resource.uri })).toBe(true)
+			}
+			expect(fullText(terminal)).not.toContain("tools skipped")
+			trace.step("all 141 long names survived without a truncation warning; two distinct resources were read")
 		},
 	)
 })

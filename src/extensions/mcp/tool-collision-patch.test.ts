@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto"
 import { reconstructToolMetadata } from "pi-mcp-adapter/metadata-cache"
 import { buildToolMetadata, formatSkippedToolsNotice } from "pi-mcp-adapter/tool-metadata"
 import type { McpResource, McpTool, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
-import { resolveToolNameOwnership } from "pi-mcp-adapter/types"
+import { formatToolName, getToolNameCandidates, resolveToolNameOwnership } from "pi-mcp-adapter/types"
 import { describe, expect, it } from "vitest"
+import { resolveDirectTools } from "../../../node_modules/pi-mcp-adapter/direct-tool-surface.ts"
+import { computeServerHash } from "../../../node_modules/pi-mcp-adapter/metadata-cache.ts"
 
 /**
  * Regression guard for patches/pi-mcp-adapter@5.3.2.patch: a server that
@@ -96,6 +99,55 @@ describe("buildToolMetadata duplicate ownership", () => {
 		expect(build([], different).metadata).toEqual([])
 		expect(build([], different).failedTools).toEqual(["read_docs", "read_docs"])
 		expect(reconstruct([], different)).toEqual([])
+	})
+})
+
+describe("long tool names", () => {
+	const longResources = Array.from({ length: 141 }, (_, index) =>
+		resource(
+			`skill_${"a".repeat(120)}_${String(index).padStart(50, "0")}`,
+			`skill://example/${String(index).padStart(3, "0")}`,
+		),
+	)
+
+	it("keeps distinct resources routable across live and cached metadata", () => {
+		const live = build([], longResources)
+		const cached = reconstruct([], longResources)
+
+		expect(live.failedTools).toEqual([])
+		expect(live.metadata).toHaveLength(141)
+		expect(new Set(live.metadata.map((entry) => entry.name))).toHaveLength(141)
+		expect(live.metadata.every((entry) => entry.name.length <= 128)).toBe(true)
+		expect(cached.map((entry) => entry.name)).toEqual(live.metadata.map((entry) => entry.name))
+	})
+
+	it("deterministically hashes the complete name and leaves short names untouched", () => {
+		const originalName = `read_skill_${"a".repeat(120)}_${"0".repeat(50)}`
+		const fullName = `${serverName}_${originalName}`
+		const expectedHash = createHash("sha256").update(fullName, "utf8").digest("hex").slice(0, 8)
+		const expectedHead = `read_skill_${"a".repeat(108)}`
+
+		expect(formatToolName(originalName, serverName, "server")).toBe(`${expectedHead}_${expectedHash}`)
+		expect(getToolNameCandidates(originalName, serverName, "server", false)).toContain(
+			formatToolName(originalName, serverName, "server"),
+		)
+		expect(formatToolName("short", serverName, "server")).toBe("gateway_short")
+		expect(formatToolName("s".repeat(128), serverName, "server").length).toBe(128)
+		expect(formatToolName("s".repeat(128), serverName, "server")).not.toContain("gateway")
+	})
+
+	it("resolves both hashed resources on the direct-tool path", () => {
+		const directServer = { ...definition, directTools: true, exposeResources: true }
+		const serverCache = { ...cacheEntry([], longResources), configHash: computeServerHash(directServer) }
+		const specs = resolveDirectTools(
+			{ mcpServers: { [serverName]: directServer } },
+			{ version: 1, servers: { [serverName]: serverCache } },
+			"server",
+		)
+
+		expect(specs).toHaveLength(141)
+		expect(specs.every((spec) => spec.prefixedName.length <= 128)).toBe(true)
+		expect(specs.map((spec) => spec.prefixedName)).toEqual(build([], longResources).metadata.map((entry) => entry.name))
 	})
 })
 
