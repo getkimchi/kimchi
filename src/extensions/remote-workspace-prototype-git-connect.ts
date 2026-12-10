@@ -4,13 +4,13 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import open from "open"
-import { readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 import {
 	GIT_AUTH_URL,
 	markGitHubConnected,
 	markGitLabConnected,
 	PROTOTYPE_OAUTH_APPS,
 } from "./remote-workspace-prototype-connections.js"
+import { readRemoteWorkspacePresentation } from "./remote-workspace-prototype-context.js"
 import {
 	markSessionGitConnected,
 	needsInContextGitConnect,
@@ -57,9 +57,7 @@ export async function promptConnectInContext(
 	else markGitLabConnected(workspaceName)
 	markSessionGitConnected(workspaceName)
 	ctx.ui.notify(
-		choice === CONNECT_GITHUB
-			? `GitHub connected for ${workspaceName}.`
-			: `GitLab connected for ${workspaceName}.`,
+		choice === CONNECT_GITHUB ? `GitHub connected for ${workspaceName}.` : `GitLab connected for ${workspaceName}.`,
 		"info",
 	)
 	return true
@@ -80,9 +78,6 @@ export default function remoteWorkspacePrototypeGitConnectExtension(pi: Extensio
 		if (prototypeGitAuth() !== "disconnected") return
 		const workspaceName = workspaceNameForPrompt()
 		if (!needsInContextGitConnect(workspaceName)) return
-		ctx.ui.notify(
-			`Git not connected (prototype). Type /${DEMO_COMMAND} to try the connect prompt.`,
-			"info",
-		)
+		ctx.ui.notify(`Git not connected (prototype). Type /${DEMO_COMMAND} to try the connect prompt.`, "info")
 	})
 }

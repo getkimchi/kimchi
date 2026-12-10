@@ -177,11 +177,11 @@ import remoteRunExtension from "./extensions/remote-run/index.js"
 import { applyRemoteSettingsPatch } from "./extensions/remote-settings.js"
 import { applyRemoteWindowTitlePatch } from "./extensions/remote-window-title.js"
 import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
-import remoteWorkspacePrototypeGitConnectExtension from "./extensions/remote-workspace-prototype-git-connect.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	readRemoteWorkspaceBrowserRequested,
 } from "./extensions/remote-workspace-prototype-context.js"
+import remoteWorkspacePrototypeGitConnectExtension from "./extensions/remote-workspace-prototype-git-connect.js"
 import {
 	applyPrototypeQuietStartup,
 	isRemoteWorkspacePrototype,

@@ -17,13 +17,8 @@ vi.mock("../utils.js", () => ({
 	getGitBranch: () => getGitBranchMock(),
 }))
 
-const {
-	LogoHeader,
-	LOCAL_REMOTE_BENEFIT,
-	REMOTE_EXIT_HINT,
-	REMOTE_INSTALL_HINT,
-	REMOTE_SESSION_BENEFIT,
-} = await import("./logo.js")
+const { LogoHeader, LOCAL_REMOTE_BENEFIT, REMOTE_EXIT_HINT, REMOTE_INSTALL_HINT, REMOTE_SESSION_BENEFIT } =
+	await import("./logo.js")
 const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
