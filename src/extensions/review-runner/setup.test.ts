@@ -95,6 +95,184 @@ describe("review setup replay", () => {
 		expect(readFileSync(result.logPath, "utf8")).toContain("output:build-needed")
 	})
 
+	it("allows exact device sink redirects during replay", async () => {
+		const commands = [
+			"pnpm install --frozen-lockfile >/dev/null 2>&1",
+			"npm ci &>/dev/null",
+			"cmd 2>/dev/null",
+			"cmd >/dev/stdout",
+			"cmd 2>/dev/stderr",
+			"cmd >/dev/fd/1",
+		]
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			commands.map((command) => ({ command, cwd: "." })),
+			{ headroomMs: 0, operations: { exec } },
+		)
+
+		expect(result.status).toBe("prepared")
+		expect(exec).toHaveBeenCalledTimes(commands.length)
+	})
+
+	it.each([
+		"pnpm install >/tmp/x",
+		"pnpm install >/dev/sda",
+	])("rejects the non-sink absolute redirect in %s", async (command) => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(result).toMatchObject({
+			status: "failed",
+			reason: expect.stringMatching(/output redirect.*assigned worktree/i),
+		})
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	it("rejects an absolute redirect before replay into either worker's roots", async () => {
+		const orchestratorScratch = join(sandbox, "orchestrator-scratch")
+		mkdirSync(orchestratorScratch)
+		const destination = join(orchestratorScratch, "install.log")
+		const command = `pnpm install --frozen-lockfile > ${destination} 2>&1`
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		for (const id of ["spec", "standards"]) {
+			const worker = {
+				...worktree,
+				id,
+				path: join(sandbox, id, "checkout"),
+				scratchDir: join(sandbox, id, "scratch"),
+			}
+			mkdirSync(worker.path, { recursive: true })
+			const result = await replayReviewSetupRecipe(worker, [{ command, cwd: "." }], {
+				headroomMs: 0,
+				operations: { exec },
+			})
+
+			expect(result).toMatchObject({
+				status: "failed",
+				reason: expect.stringMatching(/output redirect.*assigned worktree/i),
+			})
+		}
+		expect(exec).not.toHaveBeenCalled()
+		expect(existsSync(destination)).toBe(false)
+	})
+
+	it.each([
+		'pnpm install > "$HOME/escaped.txt"',
+		"pnpm install > ~/escaped.txt",
+		"pnpm install > ../escaped.txt",
+		"pnpm install >> ../escaped.txt",
+		"pnpm install >| ../escaped.txt",
+		"pnpm install >& ../escaped.txt",
+		"pnpm install &> ../escaped.txt",
+		"pnpm install &>> ../escaped.txt",
+		'pnpm install > "$(pwd)/escaped.txt"',
+		"pnpm install > ${TMPDIR}/escaped.txt",
+		"pnpm install > *.log",
+		"sh -c 'printf nested > /tmp/review-setup-nested-escape.txt'",
+		"sh.exe -c 'printf nested > ../escaped.txt'",
+		"bash.exe -c 'printf nested > ../escaped.txt'",
+		"bash5.2 -c 'printf nested > ../escaped.txt'",
+		"eval 'printf nested > ~/escaped.txt'",
+		"command eval 'printf nested > ../escaped.txt'",
+		"/usr/bin/env -S 'sh -c \"printf nested > ../escaped.txt\"'",
+		"/usr/bin/env --split-string='sh -c \"printf nested > ../escaped.txt\"'",
+	])("rejects the out-of-worktree or dynamic setup redirect spelling %s", async (command) => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(result).toMatchObject({
+			status: "failed",
+			reason: expect.stringMatching(/output redirect.*assigned worktree/i),
+		})
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	it("rejects symlinked redirect files and missing suffixes below an escaping parent", async () => {
+		const outside = join(sandbox, "outside")
+		mkdirSync(outside)
+		const outsideFile = join(outside, "existing.log")
+		writeFileSync(outsideFile, "outside")
+		symlinkSync(outsideFile, join(worktree.path, "linked.log"))
+		symlinkSync(outside, join(worktree.path, "linked-parent"))
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		for (const target of [join(worktree.path, "linked.log"), join(worktree.path, "linked-parent/new.log")]) {
+			const result = await replayReviewSetupRecipe(worktree, [{ command: `pnpm install > ${target}`, cwd: "." }], {
+				headroomMs: 0,
+				operations: { exec },
+			})
+			expect(result.status).toBe("failed")
+			expect(result.reason).toMatch(/output redirect.*assigned worktree/i)
+		}
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	it("revalidates redirect ancestors before every replay attempt", async () => {
+		const outside = join(sandbox, "outside")
+		mkdirSync(outside)
+		const linkedParent = join(worktree.path, "linked-parent")
+		const exec = vi.fn(async (command: string) => {
+			if (command === "stage-symlink" && !existsSync(linkedParent)) symlinkSync(outside, linkedParent, "dir")
+			return { exitCode: 0 }
+		})
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			[
+				{ command: "stage-symlink", cwd: "." },
+				{ command: "printf escaped > linked-parent/escaped.txt", cwd: "." },
+			],
+			{ headroomMs: 0, operations: { exec } },
+		)
+
+		expect(result.status).toBe("failed")
+		expect(exec.mock.calls.map(([command]) => command)).toEqual(["stage-symlink", "stage-symlink"])
+		expect(existsSync(join(outside, "escaped.txt"))).toBe(false)
+	})
+
+	it("rejects an absolute destination even when it resolves inside this worktree", async () => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+		const command = `cmd >> ${join(worktree.path, "absolute-inside.log")}`
+
+		const result = await replayReviewSetupRecipe(worktree, [{ command, cwd: "." }], {
+			headroomMs: 0,
+			operations: { exec },
+		})
+
+		expect(result).toMatchObject({
+			status: "failed",
+			reason: expect.stringMatching(/output redirect.*assigned worktree/i),
+		})
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	it("allows normalized relative destinations that remain inside the worktree", async () => {
+		const commands = [
+			"cmd > nested/../inside.log",
+			"cmd >& descriptor-file.log",
+			"sh -c 'printf nested > nested-inside.log'",
+		]
+		const exec = vi.fn(async () => ({ exitCode: 0 }))
+
+		const result = await replayReviewSetupRecipe(
+			worktree,
+			commands.map((command) => ({ command, cwd: "." })),
+			{ headroomMs: 0, operations: { exec } },
+		)
+
+		expect(result.status).toBe("prepared")
+		expect(exec).toHaveBeenCalledTimes(commands.length)
+	})
+
 	it("retries the whole recipe once and reports success on the second attempt", async () => {
 		let calls = 0
 		const operations: BashOperations = {

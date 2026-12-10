@@ -109,6 +109,14 @@ describe("RemoteSessionsPanel", () => {
 			expect(text).toContain("unreachable")
 		})
 
+		it.each(["hibernated", "archived"] as const)("renders %s workspaces without marking them unreachable", (status) => {
+			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
+			const text = panel.render(120).map(stripAnsi).join("\n")
+			expect(text).toContain("gamma")
+			expect(text).toContain(status)
+			expect(text).not.toContain("unreachable")
+		})
+
 		it("renders '(no workspaces)' when empty", () => {
 			const { panel } = makePanel([])
 			const text = panel.render(120).map(stripAnsi).join("\n")

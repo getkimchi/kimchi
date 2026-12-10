@@ -83,6 +83,8 @@ const STATUS_LABEL: Record<CombinedStatus, string> = {
 	active: "active",
 	disconnected: "disconnected",
 	idle: "idle",
+	hibernated: "hibernated",
+	archived: "archived",
 	completed: "completed",
 	unreachable: "unreachable",
 }
@@ -97,6 +99,8 @@ function statusLabel(s: CombinedStatus): string {
 		case "unreachable":
 			return fg("31", text)
 		case "idle":
+		case "hibernated":
+		case "archived":
 		case "completed":
 			return dim(text)
 	}
@@ -119,7 +123,7 @@ type Entry =
 
 function entryStatus(entry: Entry): CombinedStatus {
 	if (entry.kind === "session") return entry.node.status
-	// WorkspaceStatus ("active" | "idle" | "completed") is a subset of CombinedStatus.
+	// WorkspaceStatus is a subset of CombinedStatus.
 	return entry.node.unreachable ? "unreachable" : entry.node.row.status
 }
 

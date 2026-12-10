@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionCommandContext, SessionManager } from "@ear
 import { truncateToWidth } from "@earendil-works/pi-tui"
 import { parse as parseShell } from "shell-quote"
 import { getParsedCliArgs } from "../../cli-args.js"
+import { withCleanupError } from "../../shared/cleanup-error.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import {
 	type ResolvedReviewPanel,
@@ -66,6 +67,7 @@ import {
 	emitReviewChildUsage,
 	emitReviewSystemMessage,
 	flushReviewPrintEvents,
+	type ReviewPrintTermination,
 	startReviewPrintTermination,
 	updateReviewPrintProgress,
 } from "./stream.js"
@@ -123,7 +125,12 @@ function tokenize(args: string): string[] {
 }
 
 function printReviewError(error: unknown): void {
-	const code = error instanceof ReviewTargetError ? error.code : "review_error"
+	const code =
+		error instanceof ReviewTargetError
+			? error.code
+			: typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+				? error.code
+				: "review_error"
 	const message = (error instanceof Error ? error.message : String(error)).replace(/\r?\n/g, " ")
 	console.error(`Review error [${code}]: ${message}`)
 }
@@ -913,6 +920,8 @@ async function runLocal(
 		showReviewStartupIndicator(ctx, "Preparing review…")
 		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
+		let hasFailure = false
+		let failure: unknown
 		try {
 			pending.signal.throwIfAborted()
 			const run = await createLocalReviewRunDirectory(directories.outputDir)
@@ -962,14 +971,21 @@ async function runLocal(
 				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}
 		} catch (error) {
-			if (isPrintModeEnabled()) throw error
-			report.error(error)
-		} finally {
-			try {
-				await target.cleanup().catch(() => {})
-			} finally {
-				await operation?.finish()
-			}
+			hasFailure = true
+			failure = error
+		}
+		await target.cleanup().catch((cleanupError) => {
+			if (hasFailure) failure = withCleanupError(failure, cleanupError)
+		})
+		try {
+			await operation?.finish()
+		} catch (error) {
+			if (!hasFailure) throw error
+			failure = withCleanupError(failure, error)
+		}
+		if (hasFailure) {
+			if (isPrintModeEnabled()) throw failure
+			report.error(failure)
 		}
 	} finally {
 		pending.finish()
@@ -985,6 +1001,7 @@ export async function runReviewCommand(
 	// Stream setup and TUI startup must remain synchronous with command dispatch.
 	configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	const deps = { ...dependencies, ...options.dependencies }
+	let localPrintTermination: ReviewPrintTermination | undefined
 	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
 		showReviewStartupIndicator(ctx, "Starting review…")
 	}
@@ -996,7 +1013,20 @@ export async function runReviewCommand(
 			throw invalid(
 				"Local /review targets require experimental mode or --review print mode; use --manifest or wrap-up.",
 			)
-		} else await runLocal(args, ctx, pi, deps)
+		} else {
+			if (isPrintModeEnabled()) {
+				localPrintTermination = startReviewPrintTermination({
+					deadlineMs: Number.POSITIVE_INFINITY,
+					abort: (reason) => {
+						void cancelActiveReview(
+							ctx.sessionManager.getSessionId(),
+							reason instanceof Error ? reason.message : String(reason),
+						)
+					},
+				})
+			}
+			await runLocal(args, ctx, pi, deps)
+		}
 	} catch (error) {
 		if (isPrintModeEnabled() || !ctx.hasUI || ctx.mode === "print" || ctx.mode === "json") {
 			printReviewError(error)
@@ -1010,6 +1040,7 @@ export async function runReviewCommand(
 		}
 	} finally {
 		clearReviewWidget(ctx)
+		await localPrintTermination?.finish()
 		await flushReviewPrintEvents()
 	}
 }

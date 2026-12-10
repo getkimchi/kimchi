@@ -1,4 +1,11 @@
-export type CombinedStatus = "active" | "idle" | "disconnected" | "completed" | "unreachable"
+export type CombinedStatus =
+	| "active"
+	| "idle"
+	| "hibernated"
+	| "archived"
+	| "disconnected"
+	| "completed"
+	| "unreachable"
 
 export interface SessionRow {
 	workspaceId: string

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -20,6 +21,23 @@ import { commandNames, newSession, prompt, waitFor } from "./support/scenarios.j
 const ENABLED_REVIEW_ARGS = ["--yolo", "--no-approve", "--enable-experimental-features"]
 const PROVIDER_URL = "https://github.com/owner/repository/pull/42"
 const PROVIDER_REMOTE = "https://github.com/owner/repository.git"
+
+function installReviewGitWrapper(homeDir: string, name: string, behavior: string): void {
+	const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+	const bin = join(homeDir, name)
+	mkdirSync(bin, { recursive: true })
+	const wrapper = join(bin, "git")
+	writeFileSync(wrapper, `#!/bin/sh\n${behavior}\nexec "${realGit}" "$@"\n`)
+	chmodSync(wrapper, 0o755)
+	process.env.PATH = `${bin}:${process.env.PATH ?? ""}`
+}
+
+function isolateReviewTemporaryDirectory(homeDir: string): string {
+	const temporary = join(homeDir, "tmp")
+	mkdirSync(temporary, { recursive: true })
+	process.env.TMPDIR = temporary
+	return join(temporary, "kimchi-review-worktrees")
+}
 
 function seedProviderCli(homeDir: string, workDir: string, crossRepository: boolean): void {
 	const bin = join(homeDir, "provider-bin")
@@ -520,6 +538,136 @@ describe("ACP review command", () => {
 					}
 				}
 			}
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"settles ACP cancellation during initial worktree setup without launching a replacement model",
+		async () => {
+			const previousPath = process.env.PATH
+			const previousTemp = process.env.TMPDIR
+			const previousStarted = process.env.REVIEW_TEST_ACP_WORKTREE_ADD_STARTED
+			let started = ""
+			let poolParent = ""
+			try {
+				fixture = await startAcpFixture({
+					artifactName: "acp-review-command-setup-cancel",
+					responses: [],
+					seedHome: (homeDir, workDir) => {
+						seedReviewRepository(workDir)
+						started = join(homeDir, "acp-worktree-add-started")
+						process.env.REVIEW_TEST_ACP_WORKTREE_ADD_STARTED = started
+						poolParent = isolateReviewTemporaryDirectory(homeDir)
+						installReviewGitWrapper(
+							homeDir,
+							"blocked-add-git",
+							`case " $* " in\n *" worktree add "*) printf started > "$REVIEW_TEST_ACP_WORKTREE_ADD_STARTED"; exec sleep 30;;\nesac`,
+						)
+					},
+					extraArgs: ENABLED_REVIEW_ARGS,
+				})
+			} finally {
+				process.env.PATH = previousPath
+				if (previousTemp === undefined) delete process.env.TMPDIR
+				else process.env.TMPDIR = previousTemp
+				if (previousStarted === undefined) delete process.env.REVIEW_TEST_ACP_WORKTREE_ADD_STARTED
+				else process.env.REVIEW_TEST_ACP_WORKTREE_ADD_STARTED = previousStarted
+			}
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const pending = fixture.conn.request("session/prompt", {
+				sessionId,
+				prompt: [{ type: "text", text: "/review working-tree --lens spec --concurrency 1" }],
+			})
+			await waitFor(
+				() => existsSync(started),
+				(exists) => exists,
+			)
+			const [runName] = readdirSync(poolParent)
+			expect(runName).toBeDefined()
+			const worktreeRunDir = join(poolParent, runName)
+			const manifest = JSON.parse(readFileSync(join(worktreeRunDir, "review-worktrees.json"), "utf8")) as {
+				worktrees: Array<{ path: string }>
+			}
+			const checkoutPaths = manifest.worktrees.map((entry) => entry.path)
+			expect(checkoutPaths.length).toBeGreaterThan(0)
+			await fixture.conn.notify("session/cancel", { sessionId })
+
+			expect((await pending).stopReason).toBe("cancelled")
+			expect(fixture.fake.requests.filter((request) => request.url.endsWith("/chat/completions"))).toHaveLength(0)
+			for (const checkout of checkoutPaths) expect(existsSync(checkout)).toBe(false)
+			expect(existsSync(worktreeRunDir)).toBe(false)
+			expect(git(fixture.workDir, "worktree", "list", "--porcelain")).not.toContain(worktreeRunDir)
+			expect(git(fixture.workDir, "for-each-ref", "--format=%(refname)", "refs/kimchi/review/snapshots/")).toBe("")
+			const runsRoot = join(fixture.workDir, ".kimchi", "review-output", "runs")
+			const [outputRun] = readdirSync(runsRoot)
+			const state = JSON.parse(readFileSync(join(runsRoot, outputRun, "state", "panel.json"), "utf8"))
+			expect(state.lenses).toEqual([
+				expect.objectContaining({
+					id: "spec",
+					status: "cancelled",
+					error: "Review was cancelled before initial worktree preparation completed.",
+				}),
+			])
+			const summaryPath = join(runsRoot, outputRun, "summary", "final.json")
+			expect(JSON.parse(readFileSync(summaryPath, "utf8"))).toMatchObject({ schema_version: "review-summary/v1" })
+			await waitFor(
+				() => JSON.stringify(fixture?.client.extNotifications ?? []),
+				(notifications) => notifications.includes("Review partial: 0 final findings."),
+			)
+		},
+		STARTUP_TIMEOUT_MS + 60_000,
+	)
+
+	it(
+		"keeps the setup failure primary and sends bounded nested cleanup diagnostics to ACP",
+		async () => {
+			const previousPath = process.env.PATH
+			const previousTemp = process.env.TMPDIR
+			let poolParent = ""
+			try {
+				fixture = await startAcpFixture({
+					artifactName: "acp-review-command-setup-cleanup-failure",
+					responses: [],
+					seedHome: (homeDir, workDir) => {
+						seedReviewRepository(workDir)
+						poolParent = isolateReviewTemporaryDirectory(homeDir)
+						installReviewGitWrapper(
+							homeDir,
+							"failing-setup-git",
+							`case " $* " in\n *" worktree add "*) printf '%s\\n' 'fatal: ACP primary checkout failure' >&2; exit 86;;\n *" worktree prune "*) printf '%s\\n' 'fatal: ACP nested prune failure' >&2; exit 87;;\nesac`,
+						)
+					},
+					extraArgs: ENABLED_REVIEW_ARGS,
+				})
+			} finally {
+				process.env.PATH = previousPath
+				if (previousTemp === undefined) delete process.env.TMPDIR
+				else process.env.TMPDIR = previousTemp
+			}
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const response = await prompt(fixture, sessionId, "/review working-tree --lens spec --concurrency 1")
+			expect(response.stopReason).not.toBe("ERROR")
+			expect(response.stopReason).not.toBe("TIMEOUT")
+			expect(fixture.fake.requests.filter((request) => request.url.endsWith("/chat/completions"))).toHaveLength(0)
+			const failureNotification = () => {
+				const messages = (fixture?.client.extNotifications ?? [])
+					.map(({ params }) => (params as { message?: unknown }).message)
+					.filter((message): message is string => typeof message === "string")
+				return messages.find((message) => message.startsWith("Review failed: "))
+			}
+			await waitFor(failureNotification, (message) => message !== undefined)
+			const message = failureNotification()
+			expect(message).toBeDefined()
+			expect(message).toContain("fatal: ACP primary checkout failure")
+			expect(message).toContain("Cleanup also failed:")
+			expect(message).toContain("fatal: ACP nested prune failure")
+			expect(message).toContain("exit code: 87")
+			expect(message?.indexOf("fatal: ACP primary checkout failure")).toBeLessThan(
+				message?.indexOf("Cleanup also failed:") ?? -1,
+			)
+			expect(message?.length).toBeLessThan(9_000)
+			expect(readdirSync(poolParent).length).toBeGreaterThan(0)
 		},
 		STARTUP_TIMEOUT_MS + 60_000,
 	)
