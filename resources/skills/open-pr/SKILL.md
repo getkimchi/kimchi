@@ -31,7 +31,7 @@ Stage only the task's changes. Commit with a concise message in the style of the
 git push -u origin <branch>
 ```
 
-Run the push and the PR/MR command each as its own command (`cd <checkout> && …` is fine), with literal arguments: a `--body-file` rather than `$(…)`. Add ordinary commits on top of the existing history.
+Run the push and the PR/MR command each as its own command (`cd <checkout> && …` is fine), with literal arguments: write the body to a file under the checkout's `.kimchi/docs/` and pass it with `--body-file` (GitHub) or `--description-file` (GitLab) rather than `$(…)`. Add ordinary commits on top of the existing history.
 
 Done when the branch's tip commit is on the remote.
 

@@ -35,7 +35,12 @@ An unanswered question waits for the user just as it does in any other session. 
 
 Starting from `default` switches the session to `auto` with a runtime-owned mode change; it does not rewrite the user's saved default. Auto and yolo modes are left unchanged. The switch is never reversed when the run ends.
 
-In auto mode, while a run is active, the permission gate accepts the run's own publish commands without asking the classifier: `[cd <dir> &&] git [-C <dir>] push [-u] <remote> <branch|HEAD>` when `<branch>` is the checkout's current branch and not the remote's default branch, and `[cd <dir> &&] gh pr create …` / `glab mr create …` on such a branch (`--head`/`--source-branch`, when given, must name it). The decision is recorded as `ferment_internal`. Any other shape goes to the classifier as before: force-push, delete, a refspec, another branch, the default branch, `--all`/`--tags`, expansions, redirects, env prefixes, or more chained commands. Deny rules still win. The shapes live in `src/extensions/ferment-v3/publish-permission.ts`.
+In auto mode, while a run is active, the permission gate accepts the run's own publish commands without asking the classifier: `[cd <dir> &&] git [-C <dir>] push [-u] <remote> <branch|HEAD>` when `<branch>` is the checkout's current branch and not the remote's default branch, and `[cd <dir> &&] gh pr create …` / `glab mr create …` on such a branch with only these flags:
+
+- `gh pr create`: `--title`, `--body`, `--body-file`/`-F`, `--base`, `--head`/`-H`, `--label`/`-l`, `--draft`, `--fill`
+- `glab mr create`: `--title`/`-t`, `--description`/`-d`, `--description-file`, `--target-branch`/`-b`, `--source-branch`/`-s`, `--label`/`-l`, `--draft`, `--fill`/`-f`, `--yes`/`-y`
+
+`--head`/`--source-branch`, when given, must be exactly the checkout's branch (no `owner:` fork prefix). A body or description file must resolve, symlinks included, to a regular file under that checkout's `.kimchi/docs/`; `-` (stdin) and paths with `~` are refused. The decision is recorded as `ferment_internal`. Any other shape goes to the classifier as before: force-push, delete, a refspec, another branch, the default branch, `--all`/`--tags`, any other PR/MR flag (such as `--repo`/`-R`, `--target-project`, `--web`, `--attach`, `--template`), expansions, redirects, env prefixes, or more chained commands. Deny rules still win. The shapes live in `src/extensions/ferment-v3/publish-permission.ts`.
 
 If organization policy disallows auto, the session stays in default mode and the model's push and PR commands still use ordinary approval prompts.
 

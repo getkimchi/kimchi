@@ -1,29 +1,49 @@
-import { resolve } from "node:path"
+import { realpath, stat } from "node:fs/promises"
+import { join, resolve, sep } from "node:path"
 import { parseCommandSegments, type Segment } from "../permissions/taxonomy.js"
 import { git } from "./git.js"
 import { isFermentRunActive } from "./state.js"
 
-/** The flags a run's own PR/MR may carry; anything else (repo overrides, file-reading flags) goes to the classifier. */
+/**
+ * The flags a run's own PR/MR may carry. Anything else (repository overrides, other file-reading flags, the web
+ * flow) goes to the classifier.
+ */
 interface PullRequestFlags {
 	/** Flags taking a value, as `--flag value` or `--flag=value`. */
 	value: ReadonlySet<string>
 	/** Flags taking no value. */
 	boolean: ReadonlySet<string>
-	/** Value flags naming the source branch, which must be the run's feature branch. */
+	/** Value flags naming the source branch, which must be exactly the run's feature branch. */
 	head: readonly string[]
+	/** Value flags reading a local file, which must resolve (symlinks included) under the checkout's `.kimchi/docs/`. */
+	file: readonly string[]
 }
 
 const githubPrCreateFlags: PullRequestFlags = {
-	value: new Set(["--title", "--body", "--base", "--head", "-H"]),
+	value: new Set(["--title", "--body", "--body-file", "-F", "--base", "--head", "-H", "--label", "-l"]),
 	boolean: new Set(["--draft", "--fill"]),
 	head: ["--head", "-H"],
+	file: ["--body-file", "-F"],
 }
 
 // glab's `-H/--head` selects a head *repository*, so it is not allowed; `-s/--source-branch` names the branch.
 const gitlabMrCreateFlags: PullRequestFlags = {
-	value: new Set(["--title", "-t", "--description", "-d", "--target-branch", "-b", "--source-branch", "-s"]),
+	value: new Set([
+		"--title",
+		"-t",
+		"--description",
+		"-d",
+		"--description-file",
+		"--target-branch",
+		"-b",
+		"--source-branch",
+		"-s",
+		"--label",
+		"-l",
+	]),
 	boolean: new Set(["--draft", "--fill", "-f", "--yes", "-y"]),
 	head: ["--source-branch", "-s"],
+	file: ["--description-file"],
 }
 
 /**
@@ -34,9 +54,15 @@ const gitlabMrCreateFlags: PullRequestFlags = {
  *   [cd <dir> &&] gh pr create …   /   glab mr create …
  *
  * where the checkout is on a branch that is not the remote's default branch, and a pushed `<branch>` is that
- * branch. A PR/MR may carry only the flags in its CLI's {@link PullRequestFlags} table, and a named source
- * branch must be that branch. Every other shape (force, delete, another branch, expansions, redirects, more commands) is left to
- * the classifier.
+ * branch. A PR/MR may carry only these flags (`-F`/`--body-file` and `--description-file` only for a file under
+ * the checkout's `.kimchi/docs/`; a named source branch must be that branch, with no `owner:` prefix):
+ *
+ *   gh pr create:   --title --body --body-file/-F --base --head/-H --label/-l --draft --fill
+ *   glab mr create: --title/-t --description/-d --description-file --target-branch/-b --source-branch/-s
+ *                   --label/-l --draft --fill/-f --yes/-y
+ *
+ * Every other shape (force, delete, another branch, other flags, expansions, redirects, more commands) is left
+ * to the classifier.
  */
 export async function isFermentRunPublish(
 	sessionId: string,
@@ -103,16 +129,23 @@ async function isFeatureBranchPush(args: string[], cwd: string, signal?: AbortSi
 	return branch !== undefined && (ref === branch || ref === "HEAD")
 }
 
-function hasOnlyAllowedFlags(args: string[], flags: PullRequestFlags): boolean {
+/** The PR/MR arguments as `[flag, value]` pairs, or `undefined` when one is not in the table or lacks its value. */
+function parseFlags(args: string[], flags: PullRequestFlags): [string, string | undefined][] | undefined {
+	const parsed: [string, string | undefined][] = []
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index]
-		if (flags.boolean.has(arg)) continue
+		if (flags.boolean.has(arg)) {
+			parsed.push([arg, undefined])
+			continue
+		}
 		const separator = arg.indexOf("=")
 		const flag = separator === -1 ? arg : arg.slice(0, separator)
-		if (!flags.value.has(flag)) return false
-		if (separator === -1 && ++index === args.length) return false
+		if (!flags.value.has(flag)) return undefined
+		if (separator !== -1) parsed.push([flag, arg.slice(separator + 1)])
+		else if (++index < args.length) parsed.push([flag, args[index]])
+		else return undefined
 	}
-	return true
+	return parsed
 }
 
 async function isFeatureBranchPullRequest(
@@ -121,17 +154,27 @@ async function isFeatureBranchPullRequest(
 	cwd: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	if (!hasOnlyAllowedFlags(args, flags)) return false
+	const parsed = parseFlags(args, flags)
+	if (parsed === undefined) return false
 	const branch = await featureBranch(cwd, "origin", signal)
 	if (branch === undefined) return false
-	for (const [index, arg] of args.entries()) {
-		const separator = arg.indexOf("=")
-		const flag = separator === -1 ? arg : arg.slice(0, separator)
-		if (!flags.head.includes(flag)) continue
-		const head = separator === -1 ? args[index + 1] : arg.slice(separator + 1)
-		if (head?.split(":").pop() !== branch) return false
+	for (const [flag, value] of parsed) {
+		if (flags.head.includes(flag) && value !== branch) return false
+		if (flags.file.includes(flag) && !(await isRunDocsFile(cwd, value, signal))) return false
 	}
 	return true
+}
+
+/**
+ * A regular file whose real path lies under the checkout's `.kimchi/docs/`. Stdin (`-`) and `~` are refused:
+ * the shell expands `~`, which the parsed token does not show.
+ */
+async function isRunDocsFile(cwd: string, path: string | undefined, signal?: AbortSignal): Promise<boolean> {
+	if (!path || path === "-" || path.includes("~")) return false
+	const root = (await git(cwd, ["rev-parse", "--show-toplevel"], signal)).trim()
+	const docs = await realpath(join(root, ".kimchi", "docs"))
+	const file = await realpath(resolve(cwd, path))
+	return file.startsWith(docs + sep) && (await stat(file)).isFile()
 }
 
 /** The checkout's current branch, when it is a branch other than the remote's default branch. */
