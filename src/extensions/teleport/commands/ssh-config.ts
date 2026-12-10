@@ -1,4 +1,4 @@
-import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
+import { LIVE_WORKSPACE_STATUSES, listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
 import { resolveSshConfigPaths } from "../ssh-config/paths.js"
 import { ensureIncludeDirective, syncSshConfig } from "../ssh-config/sync.js"
 import type { TeleportContext } from "../types.js"
@@ -11,7 +11,12 @@ export async function runSshConfig(_args: string, ctx: TeleportContext): Promise
 
 	status(ctx, "Refreshing ssh_config…")
 	try {
-		const workspaces = await listWorkspaces(ctx.credentials, { endpoint: ctx.endpoint, signal: ctx.signal })
+		// A deleted workspace cannot be reached, so an alias for it would only fail.
+		const workspaces = await listWorkspaces(ctx.credentials, {
+			endpoint: ctx.endpoint,
+			signal: ctx.signal,
+			statuses: LIVE_WORKSPACE_STATUSES,
+		})
 		await ensureIncludeDirective(ctx)
 		await syncSshConfig(workspaces, ctx)
 		const paths = resolveSshConfigPaths()

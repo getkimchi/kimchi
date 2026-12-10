@@ -41,8 +41,9 @@ export const UNREACHABLE_HINT = "Could not reach this workspace."
 /** Shown in the modal when `→` cannot open a workspace's sessions. */
 export const ARROW_MESSAGE = {
 	hibernated: "This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.",
-	archived: "This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.",
 	starting: "This workspace is still starting. Try again in a moment.",
+	failed: "This workspace failed. Delete it, or open the console for details.",
+	deleting: "This workspace is being deleted.",
 	unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
 } as const
 
@@ -67,8 +68,12 @@ const STATUS_LABEL: Record<CombinedStatus, string> = {
 	disconnected: "Disconnected",
 	idle: "Idle",
 	hibernated: "Hibernated",
-	archived: "Archived",
+	// Listings filter deleted workspaces out; this label only covers a server that ignores the filter.
+	archived: "Deleted",
 	completed: "Completed",
+	deleting: "Deleting",
+	failed: "Failed",
+	terminated: "Terminated",
 }
 
 function statusStyle(theme: Theme, status: CombinedStatus): (s: string) => string {
@@ -103,10 +108,20 @@ function sessionsMarker(node: RemoteWorkspaceNode): string {
 	return typeof node.row.sessionCount === "number" && node.row.sessionCount > 0 ? " ›" : ""
 }
 
+/** Why nothing can run in this workspace: Enter and `n` would only fail, so they explain instead. */
+function blockedMessage(node: RemoteWorkspaceNode): string | undefined {
+	const { status } = node.row
+	if (status === "failed" || status === "terminated") return ARROW_MESSAGE.failed
+	if (status === "deleting") return ARROW_MESSAGE.deleting
+	return undefined
+}
+
 /** Why `→` cannot open this workspace's sessions, or undefined when it can. */
 function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
 	const { status } = node.row
-	if (status === "starting" || status === "hibernated" || status === "archived") return ARROW_MESSAGE[status]
+	if (status === "starting" || status === "hibernated") return ARROW_MESSAGE[status]
+	const blocked = blockedMessage(node)
+	if (blocked) return blocked
 	if (node.unreachable) return ARROW_MESSAGE.unreachable
 	return undefined
 }
@@ -250,7 +265,7 @@ export class RemoteWorkspacePanel implements Component {
 		}
 		const node = this.selectedWorkspace()
 		if (!node) return
-		if (matchesKey(data, "n")) this.finish({ action: "new-session", node })
+		if (matchesKey(data, "n")) this.startSession(node)
 		else if (matchesKey(data, "d")) this.finish({ action: "delete-workspace", node })
 		else if (matchesKey(data, "r")) this.finish({ action: "rename-workspace", node })
 	}
@@ -324,7 +339,17 @@ export class RemoteWorkspacePanel implements Component {
 		}
 		const item = this.workspaceItems()[this.workspaceIndex]
 		if (item?.kind === "create") this.finish({ action: "create-workspace" })
-		else if (item) this.finish({ action: "open-terminal", node: item.node })
+		else if (item) {
+			const blocked = blockedMessage(item.node)
+			if (blocked) this.message = blocked
+			else this.finish({ action: "open-terminal", node: item.node })
+		}
+	}
+
+	private startSession(node: RemoteWorkspaceNode): void {
+		const blocked = blockedMessage(node)
+		if (blocked) this.message = blocked
+		else this.finish({ action: "new-session", node })
 	}
 
 	/** `→`: open the sessions of the selected workspace. Never wakes it and never fetches. */

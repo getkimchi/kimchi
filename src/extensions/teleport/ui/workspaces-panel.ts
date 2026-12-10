@@ -78,6 +78,9 @@ const STATUS_LABEL: Record<WorkspaceStatus, string> = {
 	hibernated: "Hibernated",
 	archived: "Archived",
 	completed: "Completed",
+	deleting: "Deleting",
+	failed: "Failed",
+	terminated: "Terminated",
 }
 
 function statusLabel(s: WorkspaceStatus): string {
@@ -90,6 +93,9 @@ function statusLabel(s: WorkspaceStatus): string {
 		case "hibernated":
 		case "archived":
 		case "completed":
+		case "deleting":
+		case "failed":
+		case "terminated":
 			return dim(text)
 	}
 }

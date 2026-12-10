@@ -10,6 +10,20 @@ import { normalizeWsUri } from "./uri.js"
 const LIST_WORKSPACES_PAGE_LIMIT = 200
 const LIST_WORKSPACES_PAGE_HARD_CAP = 10
 
+/**
+ * The statuses of the console's main workspace list. ARCHIVED is left out: it
+ * means deleted, and the console shows it only under "Recently deleted".
+ */
+export const LIVE_WORKSPACE_STATUSES: readonly string[] = [
+	"INITIALIZING",
+	"ACTIVE",
+	"SUSPENDED",
+	"DELETING",
+	"UNKNOWN",
+	"TERMINATED",
+	"FAILED",
+]
+
 export async function listWorkspaces(
 	credentials: BearerCredentials,
 	options?: ListWorkspacesOptions,
@@ -47,6 +61,7 @@ export async function listWorkspaces(
 			params.set("clientType", HARNESS_CLIENT_TYPE)
 			// Own workspaces only: filter server-side by the key owner's id.
 			params.set("creatorId", userId)
+			for (const status of options?.statuses ?? []) params.append("statuses", status)
 			if (cursor) params.set("page.cursor", cursor)
 
 			const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/workspaces?${params.toString()}`
@@ -201,7 +216,11 @@ function mapWorkspaceStatus(raw: unknown): WorkspaceStatus {
 		case "ARCHIVED":
 			return "archived"
 		case "DELETING":
-			return "completed"
+			return "deleting"
+		case "TERMINATED":
+			return "terminated"
+		case "FAILED":
+			return "failed"
 		default:
 			return "idle"
 	}

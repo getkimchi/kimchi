@@ -3,7 +3,7 @@ import { authenticateWorkspace, authenticateWorkspaceProbe, createOrUpdateWorksp
 import { verifyApiKey } from "../../sandbox/cloud/keys.js"
 import { getQuotaUsage } from "../../sandbox/cloud/quota.js"
 import type { QuotaUsage, Workspace, WorkspaceStatus } from "../../sandbox/cloud/types.js"
-import { deleteWorkspace, listWorkspaces } from "../../sandbox/cloud/workspaces.js"
+import { deleteWorkspace, LIVE_WORKSPACE_STATUSES, listWorkspaces } from "../../sandbox/cloud/workspaces.js"
 import { WorkerClient } from "../../sandbox/worker/client.js"
 import { deleteSession, listSessions } from "../../sandbox/worker/sessions.js"
 import type { Session } from "../../sandbox/worker/types.js"
@@ -70,7 +70,14 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 		identity: getIdentity,
 		async listWorkspaceTree(signal) {
 			const { orgId, userId } = await getIdentity()
-			const workspaces = await listWorkspaces(deps.credentials(), { endpoint, signal, orgId, userId })
+			// Deleted workspaces are left out, the same as the console's main list.
+			const workspaces = await listWorkspaces(deps.credentials(), {
+				endpoint,
+				signal,
+				orgId,
+				userId,
+				statuses: LIVE_WORKSPACE_STATUSES,
+			})
 			await deps.onListed?.(workspaces)
 			return buildTree(workspaces, { credentials: deps.credentials(), endpoint, signal })
 		},
@@ -94,6 +101,15 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 	}
 }
 
+const NOT_PROBED: ReadonlySet<WorkspaceStatus> = new Set([
+	"starting",
+	"hibernated",
+	"archived",
+	"deleting",
+	"failed",
+	"terminated",
+])
+
 export interface ProbeContext {
 	credentials: BearerCredentials
 	endpoint?: string
@@ -102,16 +118,15 @@ export interface ProbeContext {
 
 /**
  * Fetch every running workspace's sessions in a single pass and assemble the tree.
- * Listing must never resume a workspace: starting, hibernated and archived
- * workers are skipped, and other workers use read-only authentication without
- * an upsert or resume.
+ * Listing must never resume a workspace: workers that are not running are
+ * skipped, and other workers use read-only authentication without an upsert
+ * or resume.
  */
 export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Promise<RemoteWorkspaceNode[]> {
 	const results = await Promise.allSettled(
 		workspaces.map(async (ws): Promise<SessionRow[] | undefined> => {
-			// A starting worker is not routable yet; probing it would only
-			// report a false "unreachable".
-			if (ws.status === "starting" || ws.status === "hibernated" || ws.status === "archived") return undefined
+			// These workers are not routable; probing them would only report a false "unreachable".
+			if (NOT_PROBED.has(ws.status)) return undefined
 
 			const creds = await authenticateWorkspaceProbe(ws.id, ctx.credentials, {
 				endpoint: ctx.endpoint,

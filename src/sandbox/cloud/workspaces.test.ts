@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { HARNESS_CLIENT_TYPE } from "../constants.js"
 import { RemoteAuthError, RemoteNetworkError } from "./types.js"
-import { deleteWorkspace, listWorkspaces } from "./workspaces.js"
+import { deleteWorkspace, LIVE_WORKSPACE_STATUSES, listWorkspaces } from "./workspaces.js"
 
 const BASE = "https://api.example.com"
 const KEY = { token: "key1" }
@@ -96,6 +96,62 @@ describe("listWorkspaces", () => {
 		expect(mockFetch.mock.calls[0][0]).toBe(listUrl())
 		expect(result).toHaveLength(1)
 		expect(result[0]).toMatchObject({ id: "ws-1", name: "feature-x" })
+	})
+
+	describe("statuses filter", () => {
+		const page = (items: unknown[], nextPageCursor = "") =>
+			new Response(JSON.stringify({ items, nextPageCursor }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			})
+		const statusesOf = (url: unknown) => new URL(String(url)).searchParams.getAll("statuses")
+		const preResolved = { endpoint: BASE, orgId: ORG_ID, userId: USER_ID }
+
+		it("matches the console's main list", () => {
+			expect(LIVE_WORKSPACE_STATUSES).toEqual([
+				"INITIALIZING",
+				"ACTIVE",
+				"SUSPENDED",
+				"DELETING",
+				"UNKNOWN",
+				"TERMINATED",
+				"FAILED",
+			])
+		})
+
+		it("sends one statuses param per value, in order", async () => {
+			const mockFetch = vi.fn().mockResolvedValueOnce(page([workspaceFixture()]))
+			await listWorkspaces(KEY, { ...preResolved, fetch: mockFetch, statuses: ["SUSPENDED", "ACTIVE", "FAILED"] })
+			expect(statusesOf(mockFetch.mock.calls[0][0])).toEqual(["SUSPENDED", "ACTIVE", "FAILED"])
+		})
+
+		it("sends no statuses param when none are given, so callers that do not opt in keep the same URL", async () => {
+			const mockFetch = vi.fn().mockResolvedValueOnce(page([workspaceFixture()]))
+			await listWorkspaces(KEY, { ...preResolved, fetch: mockFetch })
+			expect(mockFetch.mock.calls[0][0]).toBe(listUrl())
+		})
+
+		it("sends no statuses param for an empty list", async () => {
+			const mockFetch = vi.fn().mockResolvedValueOnce(page([workspaceFixture()]))
+			await listWorkspaces(KEY, { ...preResolved, fetch: mockFetch, statuses: [] })
+			expect(mockFetch.mock.calls[0][0]).toBe(listUrl())
+		})
+
+		it("keeps the statuses params on every page", async () => {
+			const mockFetch = vi
+				.fn()
+				.mockResolvedValueOnce(page([workspaceFixture({ id: "ws-1" })], "c2"))
+				.mockResolvedValueOnce(page([workspaceFixture({ id: "ws-2" })]))
+			const result = await listWorkspaces(KEY, {
+				...preResolved,
+				fetch: mockFetch,
+				statuses: LIVE_WORKSPACE_STATUSES,
+			})
+			expect(result.map((w) => w.id)).toEqual(["ws-1", "ws-2"])
+			expect(statusesOf(mockFetch.mock.calls[0][0])).toEqual([...LIVE_WORKSPACE_STATUSES])
+			expect(statusesOf(mockFetch.mock.calls[1][0])).toEqual([...LIVE_WORKSPACE_STATUSES])
+			expect(new URL(String(mockFetch.mock.calls[1][0])).searchParams.get("page.cursor")).toBe("c2")
+		})
 	})
 
 	it("sends the org header on verify and on every list page", async () => {
@@ -250,7 +306,10 @@ describe("listWorkspaces", () => {
 		["ACTIVE", "active"],
 		["SUSPENDED", "hibernated"],
 		["ARCHIVED", "archived"],
-		["DELETING", "completed"],
+		["DELETING", "deleting"],
+		["TERMINATED", "terminated"],
+		["FAILED", "failed"],
+		["UNKNOWN", "idle"],
 		["STATUS_UNSPECIFIED", "idle"],
 		["WHO_KNOWS", "idle"],
 	])("maps server status %s to %s", async (serverStatus, expected) => {

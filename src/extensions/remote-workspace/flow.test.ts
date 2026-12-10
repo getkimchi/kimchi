@@ -150,7 +150,6 @@ describe("runRemoteWorkspace: actions", () => {
 	it.each([
 		["active", "Resuming remote workspace"],
 		["hibernated", "Resuming remote workspace"],
-		["archived", "Restoring workspace"],
 	] as const)("Enter on a session in a %s workspace attaches with the remote workspace progress copy", async (status, label) => {
 		const parent = workspace({ status })
 		pickMock.mockResolvedValueOnce({ action: "open-session", node: session() })
@@ -170,11 +169,11 @@ describe("runRemoteWorkspace: actions", () => {
 	})
 
 	it("'n' starts a new session in the workspace and ends the command", async () => {
-		pickMock.mockResolvedValueOnce({ action: "new-session", node: workspace({ status: "archived" }) })
+		pickMock.mockResolvedValueOnce({ action: "new-session", node: workspace({ status: "hibernated" }) })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(startNewSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status: "archived" })
+		expect(startNewSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status: "hibernated" })
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -263,6 +262,18 @@ describe("runRemoteWorkspace: actions", () => {
 		vi.mocked(ui.confirm).mockResolvedValue(true)
 		await runRemoteWorkspace(ctx, service)
 		expect(ui.notify).toHaveBeenCalledWith("Could not delete workspace: boom", "warning")
+	})
+
+	it("shows the refreshed list without the deleted workspace", async () => {
+		const beta = workspace({ id: "w-2", name: "beta" })
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA, beta], [beta]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.confirm).mockResolvedValue(true)
+		await runRemoteWorkspace(ctx, service)
+		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
+		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([beta])
 	})
 
 	it("keeps the empty browser after the last workspace is deleted, instead of the first-workspace hand-off", async () => {

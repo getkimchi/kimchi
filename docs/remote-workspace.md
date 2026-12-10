@@ -12,8 +12,10 @@ this command is not on it.
 ## What happens when you run it
 
 1. Kimchi checks your credentials (`verifyKey`).
-2. It lists your own workspaces. **Listing never wakes a workspace.** It asks only running
-   workspaces for their sessions, with a read-only token. Hibernated, archived and starting
+2. It lists your own workspaces, with the same statuses as the console's main list. Deleted
+   workspaces are not listed. You restore them in the console, under "Recently deleted", for
+   30 days. **Listing never wakes a workspace.** It asks only running workspaces for their
+   sessions, with a read-only token. Starting, hibernated, deleting, failed and terminated
    workspaces are not contacted.
 3. It refreshes `~/.config/kimchi/ssh_config`, so `ssh <alias>` keeps working.
 4. It opens the browser panel, or the create wizard if you have no workspaces yet.
@@ -56,13 +58,15 @@ The `+ Create new workspace` row is always first. The selection starts on the fi
 | `Esc` / `q` / `x` | Close details, then the panel |
 
 `→` does not open a workspace whose sessions kimchi did not list. It shows a message instead,
-and the next key clears it:
+and the next key clears it. On a failed, terminated or deleting workspace, `Enter` and `n` show
+the same message and wake nothing. `d` still deletes it.
 
 | Workspace | Message |
 |---|---|
 | Hibernated | `This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.` |
-| Archived | `This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.` |
 | Starting | `This workspace is still starting. Try again in a moment.` |
+| Failed, Terminated | `This workspace failed. Delete it, or open the console for details.` |
+| Deleting | `This workspace is being deleted.` |
 | Could not be reached | `Could not reach this workspace. Press Enter to wake it and open a shell.` |
 
 ### Session level
@@ -128,14 +132,18 @@ Workspace rows use the same words as the web console. Session rows are not a con
 | **Active** | workspace | The workspace is running |
 | **Starting** | workspace | The workspace is still starting. It is not contacted, and its session count is `?` |
 | **Hibernated** | workspace | The workspace is suspended. Its session count is `?` until you wake it |
-| **Archived** | workspace | The workspace is archived. Opening it restores it, which takes longer |
-| **Idle**, **Completed** | workspace | Shown when the backend reports them for a workspace |
+| **Deleting** | workspace | The workspace is being deleted. Nothing can run in it |
+| **Failed**, **Terminated** | workspace | The workspace stopped with an error. Delete it, or open the console for details |
+| **Idle** | workspace | Shown when the backend reports an unknown status |
 | **Active** | session | The session is alive and a client is connected |
 | **Disconnected** | session | The session is alive, but no client is connected |
 | **Idle** | session | The session exists but its process is not alive |
-| **Completed** | session | The session finished, or the workspace is being deleted |
+| **Completed** | session | The session finished |
 
-The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?` when kimchi did not ask (Starting, Hibernated, Archived). When kimchi asked and could not reach a running workspace, the row keeps its console status and the `?` is red. The details view (`i`) then says `Could not reach this workspace.`
+Deleted workspaces are not in the list. The console shows them under "Recently deleted", and
+restores them for 30 days.
+
+The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?` when kimchi did not ask (Starting, Hibernated, Deleting, Failed, Terminated). When kimchi asked and could not reach a running workspace, the row keeps its console status and the `?` is red. The details view (`i`) then says `Could not reach this workspace.`
 
 ## States you can reach
 
@@ -254,8 +262,8 @@ use an expired token.
 
 ## Starting a new session (`n`)
 
-The progress overlay is titled "Remote workspace". It says "Resuming remote workspace" for a
-hibernated workspace and "Restoring workspace" for an archived one.
+The progress overlay is titled "Remote workspace". It says "Resuming remote workspace" while
+the workspace wakes.
 
 What the session clones depends on your current folder. Nothing is uploaded with rsync.
 

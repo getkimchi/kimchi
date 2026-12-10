@@ -140,7 +140,10 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 				return reply(200, { token: `tok-${id}`, expireTime: new Date(Date.now() + 2 * 3_600_000).toISOString() })
 			}
 			if (method === "GET" && path === `${orgPath}/workspaces`) {
-				return reply(200, { items: workspaces.map(item) })
+				// Same as the real API: `statuses` filters, no `statuses` lists every status.
+				const statuses = url.searchParams.getAll("statuses")
+				const listed = statuses.length > 0 ? workspaces.filter((w) => statuses.includes(w.status)) : workspaces
+				return reply(200, { items: listed.map(item) })
 			}
 			if (method === "GET" && path === `${orgPath}/quotas:usage`) {
 				return reply(200, {})

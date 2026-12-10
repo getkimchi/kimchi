@@ -18,6 +18,7 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 			{ id: "ws-store", description: "storefront-redesign", status: "ACTIVE", createTime: "2026-12-03T00:00:00Z" },
 			{ id: "ws-pay", description: "payments-api", status: "ACTIVE", createTime: "2026-12-02T00:00:00Z" },
 			{ id: "ws-docs", description: "docs-site", status: "ACTIVE", createTime: "2026-12-01T00:00:00Z" },
+			{ id: "ws-gone", description: "deleted-prototype", status: "ARCHIVED", createTime: "2026-12-04T00:00:00Z" },
 		],
 		sessions: {
 			"ws-pay": [
@@ -44,7 +45,8 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 				expect(list).toMatch(/payments-api ›\s+2\s+Active/)
 				expect(list).toContain("docs-site")
 				expect(list).not.toContain("fix-flaky-checkout")
-				trace.step("the workspace table lists the create row and all three workspaces")
+				expect(list).not.toContain("deleted-prototype")
+				trace.step("the workspace table lists the create row and the three live workspaces, not the deleted one")
 
 				terminal.keyPress("/")
 				terminal.write("pay")

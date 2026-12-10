@@ -30,6 +30,7 @@ vi.mock("../../sandbox/cloud/auth.js", () => ({
 vi.mock("../../sandbox/cloud/keys.js", () => ({ verifyApiKey: verifyApiKeyMock }))
 vi.mock("../../sandbox/cloud/quota.js", () => ({ getQuotaUsage: getQuotaUsageMock }))
 vi.mock("../../sandbox/cloud/workspaces.js", () => ({
+	LIVE_WORKSPACE_STATUSES: ["ACTIVE", "SUSPENDED"],
 	listWorkspaces: listWorkspacesMock,
 	deleteWorkspace: deleteWorkspaceMock,
 }))
@@ -155,13 +156,16 @@ describe("buildTree", () => {
 		expect(nodes[0]?.sessions.map((s) => s.sessionName)).toEqual(["v-1"])
 	})
 
-	it("uses read-only authentication and skips starting, hibernated and archived workspaces", async () => {
+	it("uses read-only authentication and skips workspaces that cannot run sessions", async () => {
 		const nodes = await buildTree(
 			[
 				ws("w-1", "alpha"),
 				ws("w-2", "beta", "hibernated"),
 				ws("w-3", "gamma", "archived"),
 				ws("w-4", "delta", "starting"),
+				ws("w-5", "eps", "failed"),
+				ws("w-6", "zeta", "terminated"),
+				ws("w-7", "eta", "deleting"),
 			],
 			probeCtx,
 		)
@@ -176,6 +180,9 @@ describe("buildTree", () => {
 			["w-2", "hibernated"],
 			["w-3", "archived"],
 			["w-4", "starting"],
+			["w-5", "failed"],
+			["w-6", "terminated"],
+			["w-7", "deleting"],
 		]) {
 			const inactive = nodes.find((n) => n.row.id === id)
 			expect(inactive?.row.status).toBe(status)
@@ -279,7 +286,13 @@ describe("createRemoteWorkspaceService", () => {
 
 		expect(listWorkspacesMock).toHaveBeenCalledWith(
 			{ token: "tok-2" },
-			{ endpoint: "https://api.example.com", signal, orgId: "org-1", userId: "user-1" },
+			{
+				endpoint: "https://api.example.com",
+				signal,
+				orgId: "org-1",
+				userId: "user-1",
+				statuses: ["ACTIVE", "SUSPENDED"],
+			},
 		)
 		expect(nodes.map((n) => n.row.id).sort()).toEqual(["w-1", "w-2"])
 		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()

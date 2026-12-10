@@ -1,4 +1,5 @@
-export type CombinedStatus = "active" | "starting" | "idle" | "hibernated" | "archived" | "disconnected" | "completed"
+import type { WorkspaceStatus } from "../../../sandbox/cloud/types.js"
+export type CombinedStatus = WorkspaceStatus | "disconnected"
 
 export interface SessionRow {
 	workspaceId: string

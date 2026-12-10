@@ -29,9 +29,9 @@ const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 export const PROGRESS_TITLE = "Remote workspace"
 export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
 
-/** Wait copy for the progress overlay; an archived workspace is restored, not resumed. */
-export function wakeActivityLabel(status: WorkspaceStatus): string {
-	return status === "archived" ? "Restoring workspace" : "Resuming remote workspace"
+/** Wait copy for the progress overlay. */
+export function wakeActivityLabel(_status: WorkspaceStatus): string {
+	return "Resuming remote workspace"
 }
 
 function randomSuffix(): string {

@@ -130,7 +130,6 @@ describe("newSessionName", () => {
 
 describe("wakeActivityLabel", () => {
 	it.each([
-		["archived", "Restoring workspace"],
 		["hibernated", "Resuming remote workspace"],
 		["active", "Resuming remote workspace"],
 		["starting", "Resuming remote workspace"],
@@ -184,7 +183,6 @@ describe("startNewSession", () => {
 	})
 
 	it.each([
-		["archived", "Restoring workspace"],
 		["hibernated", "Resuming remote workspace"],
 	] as const)("shows the %s wake copy in the progress overlay", async (status, label) => {
 		const { ctx, ui } = makeCtx()

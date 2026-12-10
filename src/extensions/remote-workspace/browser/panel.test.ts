@@ -188,10 +188,12 @@ describe("RemoteWorkspacePanel", () => {
 
 		it.each([
 			["hibernated", "Hibernated"],
-			["archived", "Archived"],
 			["starting", "Starting"],
 			["idle", "Idle"],
 			["completed", "Completed"],
+			["deleting", "Deleting"],
+			["failed", "Failed"],
+			["terminated", "Terminated"],
 		] as const)("renders %s workspaces with the console word %s, dimmed and with no probe hint", (status, label) => {
 			const { panel } = makePanel([node(), node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
 			const row = lineWith(panel, "gamma")
@@ -404,8 +406,10 @@ describe("RemoteWorkspacePanel", () => {
 
 		it.each([
 			["hibernated", ARROW_MESSAGE.hibernated],
-			["archived", ARROW_MESSAGE.archived],
 			["starting", ARROW_MESSAGE.starting],
+			["failed", ARROW_MESSAGE.failed],
+			["terminated", ARROW_MESSAGE.failed],
+			["deleting", ARROW_MESSAGE.deleting],
 		] as const)("explains how to open a %s workspace and stays on the list", (status, message) => {
 			const { panel, done } = makePanel([node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
 			press(panel, RIGHT)
@@ -427,8 +431,9 @@ describe("RemoteWorkspacePanel", () => {
 		it("uses the exact copy for each message", () => {
 			expect(ARROW_MESSAGE).toEqual({
 				hibernated: "This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.",
-				archived: "This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.",
 				starting: "This workspace is still starting. Try again in a moment.",
+				failed: "This workspace failed. Delete it, or open the console for details.",
+				deleting: "This workspace is being deleted.",
 				unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
 			})
 		})
@@ -454,18 +459,44 @@ describe("RemoteWorkspacePanel", () => {
 			expect(second.done).toHaveBeenCalledWith({ action: "new-session", node: hibernated })
 		})
 
+		it.each([
+			["failed", ARROW_MESSAGE.failed],
+			["terminated", ARROW_MESSAGE.failed],
+			["deleting", ARROW_MESSAGE.deleting],
+		] as const)("Enter and n on a %s workspace explain why and wake nothing", (status, message) => {
+			for (const key of [ENTER, "n"]) {
+				const { panel, done } = makePanel([node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
+				press(panel, key)
+				expect(textOf(panel).replace(/\s*│\s*│?\s*/g, " ")).toContain(message)
+				expect(done).not.toHaveBeenCalled()
+			}
+		})
+
+		it("still deletes a failed workspace with d", () => {
+			const failed = node({ row: { id: "ws-x", name: "gamma", status: "failed", sessionCount: "?" } })
+			const { panel, done } = makePanel([failed])
+			press(panel, "d")
+			expect(done).toHaveBeenCalledWith({ action: "delete-workspace", node: failed })
+		})
+
+		it("never shows the word archived or offers a restore", () => {
+			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status: "failed", sessionCount: "?" } })])
+			press(panel, RIGHT)
+			const text = textOf(panel).toLowerCase()
+			expect(text).not.toContain("archived")
+			expect(text).not.toContain("restore")
+			expect(Object.keys(ARROW_MESSAGE)).not.toContain("archived")
+		})
+
 		it("wraps a long message at a narrow width and keeps the height", () => {
-			const { panel } = makePanel(
-				[node({ row: { id: "ws-x", name: "gamma", status: "archived", sessionCount: "?" } })],
-				{
-					termRows: 30,
-				},
-			)
+			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status: "failed", sessionCount: "?" } })], {
+				termRows: 30,
+			})
 			const before = panel.render(40)
 			press(panel, RIGHT)
 			const after = panel.render(40)
 			expect(after.length).toBe(before.length)
-			expect(after.map(stripTerminalSequences).join(" ")).toContain("This workspace is archived.")
+			expect(after.map(stripTerminalSequences).join(" ")).toContain("This workspace failed.")
 			for (const line of after) expect(visibleWidth(line)).toBeLessThanOrEqual(40)
 		})
 	})
@@ -1041,7 +1072,7 @@ describe("RemoteWorkspacePanel", () => {
 		for (const width of [20, 40, 60, 80, 120]) {
 			it(`emits the same line count in every state at width ${width}`, () => {
 				const { panel } = makePanel(
-					[...treeNodes, node({ row: { id: "ws-x", name: "gamma", status: "archived", sessionCount: "?" } })],
+					[...treeNodes, node({ row: { id: "ws-x", name: "gamma", status: "failed", sessionCount: "?" } })],
 					{ termRows: 30 },
 				)
 				const baseline = panel.render(width).length
@@ -1051,7 +1082,7 @@ describe("RemoteWorkspacePanel", () => {
 					expect(panel.render(width).length).toBe(baseline)
 				}
 				press(panel, "j", "j", RIGHT)
-				expect(textOf(panel, width).replace(/[│\s]+/g, " ")).toContain("This workspace is")
+				expect(textOf(panel, width).replace(/[│\s]+/g, " ")).toContain("This workspace")
 				expect(panel.render(width).length).toBe(baseline)
 			})
 		}

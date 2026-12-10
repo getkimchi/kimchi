@@ -113,6 +113,9 @@ describe("WorkspacesPanel", () => {
 			["hibernated", "Hibernated"],
 			["archived", "Archived"],
 			["completed", "Completed"],
+			["deleting", "Deleting"],
+			["failed", "Failed"],
+			["terminated", "Terminated"],
 		] as const)("renders %s with the console word %s", (status, label) => {
 			const { panel } = makePanel([makeRow({ name: "alpha" }), makeRow({ id: "ws-e", name: "echo", status })])
 			const row =
