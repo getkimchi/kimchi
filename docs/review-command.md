@@ -156,25 +156,58 @@ execution is implied without a prompt, so it grants installation consent only
 when `--allow-install` was supplied; the command deliberately adds no second
 prompt for this implied-trust case.
 
-With consent, the review worker supplies a scoped approval fact to the ordinary
-classifier: dependency installation from that reviewer's assigned worktree and
-its ordinary cache/toolchain effects are already user-approved. The classifier
-must identify the semantic operation and its scope; there is no command-name or
-package-manager matching. Whenever a classifier verdict relies on consent,
-including in auto mode, a deterministic backstop also requires a single shell
-command without directory changes, substitutions, redirections, leading
-environment assignments, or explicit paths outside the reviewer's worktree.
-Consent-backed calls that fail this check retain the ordinary prompt or
-headless block. Safe verdicts that do not rely on consent keep the ordinary
-mode behavior. Deny rules, hard blocks, independent risks, and out-of-scope
-effects still apply. Without consent, classification, prompts, and
-fail-closed headless behavior are unchanged. Static reviews never carry consent.
+Each review worker's gate tells the ordinary classifier that exactly its
+assigned worktree and scratch directory are project-local workspace roots.
+Ordinary scoped tests and captured output can therefore be judged in scope even
+though scratch lives beside, rather than inside, the checkout. Another worker's
+or run's scratch directory, every other temporary directory, and the invoking
+session retain their existing out-of-scope behavior.
+
+With consent, the review worker also supplies a scoped approval fact to the
+ordinary classifier: dependency installation from that reviewer's assigned
+worktree and its ordinary cache/toolchain effects are already user-approved.
+The classifier must identify the semantic operation and its scope; there is no
+command-name or package-manager matching. Whenever a classifier verdict relies
+on consent, including in auto mode, a deterministic backstop also requires one
+shell command, optionally preceded by simple `export PATH=... &&` toolchain
+prefixes. Simple `eval` and shell `-c` payloads are recursively checked as
+command text to a bounded depth. Interpreter basenames include anchored numeric
+versions and `/usr/bin/env` invocation forms; an unclassified interpreter or
+recognized inline-evaluation option fails closed. Package-manager subcommand
+options retain package-manager semantics rather than becoming evaluator flags.
+The gate
+rejects directory changes, unsupported operators or substitutions, other
+exports, and explicit paths or output redirects outside the worker's workspace
+roots; the exact device sinks `/dev/null`, `/dev/stdout`, `/dev/stderr`, and
+`/dev/fd/<n>` remain allowed. The classifier still judges the original complete
+command. Consent-backed calls that fail the backstop are classified again
+without the approval fact, then retain the ordinary prompt or headless block.
+Mode and rule changes observed while asynchronous checks are pending trigger a
+fresh decision. Safe verdicts that do not rely on consent keep the ordinary mode
+behavior. Deny rules, hard blocks, independent risks, and out-of-scope effects
+still apply. Without consent, classification, prompts, and fail-closed headless
+behavior are unchanged. Static reviews never carry consent.
 Orchestrator, lens, and follow-up prompts state `dependency installation:
 allowed` or `dependency installation: not allowed`. An explicitly chosen yolo
 mode counts as installation consent for an executing review without
 `--allow-install` or the interactive install choice, because it already
 bypasses install approval. Auto/default modes still require one of those
 choices, and static reviews never carry consent.
+
+Coordinator-owned submission, reconciliation, and orchestration tools are
+internal control flow. Worker gates accept result submissions through the
+read-only provider registry, but orchestration calls require coordinator-owned
+registration provenance in a separate registry rather than a matching provider name.
+Deny rules, hard blocks, and Plan behavior still take precedence.
+
+Setup recipe acceptance and every replay attempt resolve each output redirect
+against that command's real worktree-relative cwd. Literal relative file targets
+must normalize and canonicalize inside the destination worktree. Non-device
+absolute targets are rejected at capture and replay because they cannot be
+rebased into another worker. Parent traversal, escaping symlinks,
+`$HOME`/other expansions, tilde paths, and nested-shell escapes are rejected.
+Exact `/dev/null`, `/dev/stdout`, `/dev/stderr`, and `/dev/fd/<n>` sinks are
+the only exceptions to the relative-path requirement.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.

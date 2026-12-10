@@ -24,7 +24,12 @@ import { GitCommandError } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
-import { readReviewOrchestrationState, readReviewSetupState } from "./orchestration-state.js"
+import {
+	ReviewOrchestrationStore,
+	type ReviewSetupState,
+	readReviewOrchestrationState,
+	readReviewSetupState,
+} from "./orchestration-state.js"
 import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
 import { ReviewPanelStateStore } from "./state.js"
@@ -1141,6 +1146,52 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(lensPrompt).toContain("process.exit(0)")
 	})
 
+	it("reports redirect recipe rejections with corrected-command recovery guidance", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const rejectedCommand = `node -e "process.exit(0)" > ../redirect-rejection.log`
+		const correctedCommand = `node -e "process.exit(0)" > redirect-rejection.log`
+		const start = (command: string): ScriptTurn => ({
+			toolCalls: [
+				{
+					name: "start_lenses",
+					arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+				},
+			],
+		})
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: rejectedCommand } }] }
+			if (call.turn === 2) return start(rejectedCommand)
+			if (call.turn === 3) return { toolCalls: [{ name: "bash", arguments: { command: correctedCommand } }] }
+			if (call.turn === 4) return start(correctedCommand)
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		const starts = toolJson(finalOrchestrator.context, "start_lenses") as Array<{
+			started?: boolean
+			error?: string
+			unverified_commands?: Array<{ command: string }>
+			unsupported_redirect_commands?: Array<{ command: string }>
+		}>
+		expect(starts).toHaveLength(2)
+		expect(starts[0]?.started).toBe(false)
+		expect(starts[0]?.unsupported_redirect_commands).toEqual([{ command: rejectedCommand, cwd: "." }])
+		expect(starts[0]?.unverified_commands).toBeUndefined()
+		expect(starts[0]?.error).toContain(JSON.stringify(rejectedCommand))
+		expect(starts[0]?.error).toContain("unsupported output redirect")
+		expect(starts[0]?.error).toContain("relative path that resolves inside the orchestrator worktree")
+		expect(starts[0]?.error).toContain("device sink")
+		expect(starts[0]?.error).toContain("corrected command")
+		expect(starts[0]?.error).toContain("fresh successful execution")
+		expect(starts[0]?.error).not.toContain("not observed succeeding")
+		expect(starts[0]?.error).not.toContain("Run exactly those command strings")
+		expect(starts[1]?.started, JSON.stringify(starts)).toBe(true)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+	})
+
 	it("verifies and replays commands at a nested worktree-relative cwd", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
 		const eventsPath = join(sandbox, "nested-cwd-events")
@@ -1756,6 +1807,57 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(JSON.stringify(followUp?.context.messages)).not.toContain("the orchestrator did not produce a change brief")
 		const request = JSON.parse(readFileSync(reviewPanelPaths(outputDir).reconciliationRequestPath, "utf8"))
 		expect(request.change_brief).toBe(brief)
+	})
+
+	it("keeps cutoff setup outcomes authoritative when a late start_lenses write finishes", async () => {
+		let specTools: readonly string[] | undefined
+		let interleaved = false
+		const updateSetup = ReviewOrchestrationStore.prototype.updateSetup
+		vi.spyOn(ReviewOrchestrationStore.prototype, "updateSetup").mockImplementation(function (
+			this: ReviewOrchestrationStore,
+			mutator: (state: ReviewSetupState) => void,
+		) {
+			const initialStart =
+				!interleaved &&
+				!this.orchestrationState.lensesStarted &&
+				this.setupState.setup === undefined &&
+				this.setupState.worktrees.some((worktree) => worktree.worktree === "spec")
+			if (!initialStart) return updateSetup.call(this, mutator)
+			interleaved = true
+			return (async () => {
+				// The cutoff's serialized update can win after start_lenses passes its
+				// initial lensesStarted check but before its own setup write begins.
+				await updateSetup.call(this, (state) => {
+					state.cutoffFired = true
+					state.setup = { kind: "unavailable", reason: "Setup did not finish before the cutoff." }
+					for (const worktree of state.worktrees) {
+						worktree.status = "unavailable"
+						worktree.reason = "Setup did not finish before the cutoff."
+						worktree.note = "Setup did not finish before the cutoff."
+					}
+				})
+				await updateSetup.call(this, mutator)
+			})()
+		})
+		const { ctx } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description === "Review writer spec") specTools = options.toolNames
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+
+		expect(interleaved).toBe(true)
+		expect((await readReviewSetupState(outputDir))?.worktrees).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ worktree: "spec", status: "unavailable", reason: expect.stringContaining("cutoff") }),
+			]),
+		)
+		expect(result.summary.body).toContain("Setup did not finish before the cutoff")
+		expect(specTools).toEqual(["read", "grep", "find"])
 	})
 
 	it("preserves design findings through submission, reconciliation, and final publication", async () => {

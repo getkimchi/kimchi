@@ -253,9 +253,13 @@ describe("review runner writer and worktree isolation", () => {
 			},
 		})
 
-		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
 
 		expect(received?.permissionMode).toEqual({ mode: "auto", source: "runtime", initiatedBy: "system" })
+		expect(received?.workspaceRoots).toEqual({
+			checkoutRoot: result.worktree.path,
+			outputRoots: [result.worktree.scratchDir],
+		})
 		expect(received?.userApprovals).toHaveLength(1)
 		expect(received?.userApprovals?.[0]).toContain("explicitly approved dependency installation")
 		expect(received?.userApprovals?.[0]).toContain(received?.cwd)
@@ -290,6 +294,52 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received?.toolNames).toEqual(["read", "grep", "find"])
 		expect(received?.permissionMode).toBeUndefined()
 		expect(received?.userApprovals).toBeUndefined()
+	})
+
+	it("rejects escaping and non-replayable absolute setup redirects at capture", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const escapingCommand = "printf captured > ../runner-capture-escaped.txt"
+		const confinedCommand = "printf captured > runner-capture-inside.txt"
+		const absoluteCommand = (cwd: string) => `printf captured > ${join(cwd, "runner-capture-absolute.txt")}`
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				for (const tool of options.customTools ?? []) child.api.registerTool(tool)
+				const bash = child.getRegisteredTool("bash")
+				const context = createToolContext({ cwd: options.cwd, hasUI: false })
+				if (!options.cwd) throw new Error("Orchestrator cwd is required for the absolute redirect probe.")
+				for (const command of [escapingCommand, absoluteCommand(options.cwd), confinedCommand]) {
+					const result = await bash.execute(`setup-${command}`, { command }, options.signal, undefined, context)
+					expect(result.isError).toBeUndefined()
+				}
+				return completedRun("setup captured")
+			},
+		})
+
+		const result = await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+		const absolute = absoluteCommand(result.worktree.path)
+		expect(
+			runner.orchestratorRecipeRejections([
+				{ command: escapingCommand, cwd: "." },
+				{ command: absolute, cwd: "." },
+				{ command: confinedCommand, cwd: "." },
+			]),
+		).toEqual([
+			{ command: { command: escapingCommand, cwd: "." }, reason: "unsupported_redirect" },
+			{ command: { command: absolute, cwd: "." }, reason: "unsupported_redirect" },
+		])
+		expect(readFileSync(join(result.worktree.path, "runner-capture-inside.txt"), "utf8")).toBe("captured")
+		expect(readFileSync(join(result.worktree.path, "runner-capture-absolute.txt"), "utf8")).toBe("captured")
 	})
 
 	it("gives each review role an explicit turn cap", async () => {

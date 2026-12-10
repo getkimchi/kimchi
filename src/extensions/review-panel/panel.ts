@@ -2,6 +2,7 @@ import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { isCombinedCleanupError, withCleanupError } from "../../shared/cleanup-error.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL } from "../../shared/review-orchestration-tools.js"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
@@ -49,9 +50,7 @@ import {
 	createReviewOrchestratorExtension,
 	REVIEW_COMMAND_EXIT_STATUS_PROMPT,
 	REVIEW_EXECUTION_RULES_PROMPT,
-	REVIEW_ORCHESTRATOR_TOOLS,
 	REVIEW_PROBE_SAFETY_PROMPT,
-	WAIT_FOR_LENSES_TOOL,
 } from "./orchestrator.js"
 import {
 	candidateInputDigest,
@@ -1198,16 +1197,38 @@ class OrchestrationDriver {
 			}
 		}
 		if (setup?.kind === "recipe") {
-			const unverified = this.options.runner.unverifiedOrchestratorRecipe(setup.commands)
-			if (unverified.length > 0) {
+			const rejections = this.options.runner.orchestratorRecipeRejections(setup.commands)
+			const unverified = rejections
+				.filter((rejection) => rejection.reason === "unobserved")
+				.map((rejection) => rejection.command)
+			const unsupportedRedirects = rejections
+				.filter((rejection) => rejection.reason === "unsupported_redirect")
+				.map((rejection) => rejection.command)
+			if (rejections.length > 0) {
+				const errors: string[] = []
+				if (unsupportedRedirects.length > 0) {
+					const commands = unsupportedRedirects.map((command) => JSON.stringify(command.command)).join("; ")
+					errors.push(
+						`${unsupportedRedirects.length} command(s) have unsupported output redirects: ${commands}. Use a relative path that resolves inside the orchestrator worktree or an allowed device sink; non-device absolute paths cannot be replayed. Correct each rejected command, run the corrected command with Bash at the same relative cwd and confirm a fresh successful execution with exit 0, then retry start_lenses.`,
+					)
+				}
+				if (unverified.length > 0) {
+					errors.push(
+						`${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
+					)
+				}
 				return {
 					started: false,
-					error: `Recipe rejected: ${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
-					unverified_commands: unverified,
+					error: `Recipe rejected: ${errors.join(" ")}`,
+					...(unverified.length > 0 ? { unverified_commands: unverified } : {}),
+					...(unsupportedRedirects.length > 0 ? { unsupported_redirect_commands: unsupportedRedirects } : {}),
 				}
 			}
 		}
 		await this.options.orchestration.updateSetup((state) => {
+			// The cutoff may win after the initial lensesStarted check. Its
+			// unavailable outcomes are authoritative over this late declaration.
+			if (state.cutoffFired) return
 			state.setup = setup
 			for (const worktree of state.worktrees) {
 				const note = notes.find((entry) => matchesWorktree(entry.worktree, worktree))
