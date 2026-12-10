@@ -235,23 +235,9 @@ describe("session mode startup integration", () => {
 		harness.input("\r")
 		await harness.settle()
 
-		expect(harness.ui.editor).toHaveBeenCalledWith("What should /ferment build or fix?", "")
-		expect(startFermentRun).toHaveBeenCalledWith(harness.api, harness.ctx, "Implement the V3 workflow", "onboarding")
-	})
-
-	it("surrounds onboarding notifications with the plain-client command reply scope", async () => {
-		const scoped: boolean[] = []
-		vi.mocked(startFermentRun).mockImplementationOnce(async (_api, ctx) => {
-			ctx.ui.notify("onboarding notice", "info")
-			return { started: true }
+		expect(startFermentRun).toHaveBeenCalledWith(harness.api, harness.ctx, "", "onboarding", {
+			promptForObjective: true,
 		})
-		const harness = createHarness({ configPath, now })
-		harness.ui.notify.mockImplementation(() => scoped.push(isInCommandReplyScope("test-session")))
-		await harness.start()
-
-		harness.input("\r")
-		await harness.settle()
-		expect(scoped).toEqual([true])
 	})
 
 	it("choosing Ferment supports an injected shared interactive entry", async () => {

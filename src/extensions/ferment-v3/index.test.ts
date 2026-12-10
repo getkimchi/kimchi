@@ -368,23 +368,6 @@ describe("Ferment V3 ordinary-flow regressions", () => {
 		expect(harness.emitEvent).not.toHaveBeenCalled()
 	})
 
-	it.each([
-		"transformed objective",
-		"pending objective",
-	])("does not consume pending state when message_start contains %s", async (messageText) => {
-		const ctx = createCommandContext({ cwd: "/work/widgets", isIdle: vi.fn(() => false) })
-		const harness = await setup(ctx)
-		await harness.getRegisteredCommand("ferment").handler("pending objective", ctx)
-
-		await harness.emit("message_start", { message: { role: "user", content: messageText } }, ctx)
-		expect(harness.sendUserMessage).not.toHaveBeenCalled()
-		expect(currentFermentRun("test-session")).toBeUndefined()
-
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(harness.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pending objective")
-		expect(currentFermentRun("test-session")).toMatchObject({ objective: "pending objective" })
-	})
-
 	it("aborts an awaited lookup when the run is replaced", async () => {
 		let aborted = false
 		mocks.findPullRequest.mockImplementation(

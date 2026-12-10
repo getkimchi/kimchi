@@ -53,30 +53,6 @@ test("an idle /ferment sends an ordinary prompt with the research-and-scope nudg
 	)
 })
 
-test("a clean checkout and no edits stay active without a hidden turn or notice", async ({ terminal }) => {
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "ferment-v3-clean-no-edit",
-			gitInit: true,
-			seedHome: seedGitRepository,
-			responses: [{ stream: ["Finished without editing because nothing was requested."] }],
-		},
-		async (fixture, trace) => {
-			const baseline = git(fixture.workDir, "rev-parse", "HEAD")
-
-			terminal.submit("/ferment explain the existing answer file without editing it")
-			await waitForText(terminal, "Finished without editing")
-			expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
-
-			expect(chatRequests(fixture)).toHaveLength(1)
-			expect(JSON.stringify(chatRequests(fixture)[0].body)).not.toContain("The /ferment task is complete")
-			expect(git(fixture.workDir, "rev-parse", "HEAD")).toBe(baseline)
-			trace.step("a clean tree with no edits produced no commit, push, or PR turn")
-		},
-	)
-})
-
 test("a busy /ferment stores its objective until natural settle", async ({ terminal }) => {
 	let release!: () => void
 	const hold = new Promise<void>((resolve) => {

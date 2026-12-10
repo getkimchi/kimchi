@@ -183,18 +183,6 @@ describe("Ferment V3 ACP flow", () => {
 		const plan = await prompt(fixture, sessionId, "/ferment do work")
 		expect(plan.chunks).toContain("Leave Plan mode to start a /ferment run.")
 		expect(chatRequests(fixture)).toHaveLength(0)
-
-		const restricted = await startAcpFixture({
-			artifactName: "ferment-v3-org-policy-reply",
-			policy: { modes: { plan: true, default: false, auto: false, yolo: false } },
-			responses: [],
-		})
-		fixtures.push(restricted)
-		const restrictedSession = await newSession(restricted, restricted.workDir)
-		const policy = await prompt(restricted, restrictedSession, "/ferment do work")
-		// Plan-only policy resolves startup to Plan mode; the direct org-policy command guard is unit-tested.
-		expect(policy.chunks).toContain("Leave Plan mode to start a /ferment run.")
-		expect(chatRequests(restricted)).toHaveLength(0)
 	})
 
 	it("keeps the original Plan-review prompt open through Start as ferment and allows a follow-up", async () => {

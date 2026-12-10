@@ -1,6 +1,6 @@
 # Ferment: ordinary work through PR Watch
 
-`/ferment <objective>` runs Kimchi's ordinary coding flow with three additions: a research-and-scope system-prompt block, a switch from default permission mode to auto, and PR Watch after Kimchi verifies the run's PR. The model does the whole job, including committing, pushing, and opening the PR with the built-in `open-pr` skill. Kimchi adds no hidden turns and does not infer completion from the model's message or the working tree.
+`/ferment <objective>` runs Kimchi's ordinary coding flow with four additions: a research-and-scope system-prompt block, a switch from default permission mode to auto, auto-mode approval of the run's own push and PR commands, and PR Watch after Kimchi verifies the run's PR. The model does the whole job, including committing, pushing, and opening the PR with the built-in `open-pr` skill. Kimchi adds no hidden turns and does not infer completion from the model's message or the working tree.
 
 ## Start, status, stop, and replacement
 
@@ -43,7 +43,7 @@ If organization policy disallows auto, the session stays in default mode and the
 
 The agent works on the current non-default branch when it relates to the objective. Otherwise it creates a feature branch from the up-to-date default branch. It must not commit to or push the default branch, force-push, merge, or enable auto-merge.
 
-A separate git worktree helps when unrelated uncommitted changes are present or when you want to keep working while PR Watch handles the PR. Kimchi's command-directory tracking follows a `cd <worktree>` so PR verification happens in that checkout. A newly created worktree has no installed dependencies, ignored `.env` files, or caches; set those up before expecting checks to pass.
+A separate git worktree helps when unrelated uncommitted changes are present or when you want to keep working while PR Watch handles the PR. PR verification runs in the checkout the publish command named with `cd <worktree> &&` or `git -C <worktree>`. A newly created worktree has no installed dependencies, ignored `.env` files, or caches; set those up before expecting checks to pass.
 
 ## Opening and recognizing the run's PR
 
@@ -57,7 +57,7 @@ The `open-pr` skill tells the model to:
 
 After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi performs one awaited PR lookup at settle, including after an aborted turn. The lookup runs in the directory the publish command ran in (its own `cd <dir>` or `git -C <dir>`; a publish without one keeps the previous publish's directory), then the session directory; replacement or session shutdown cancels it. No publish command means no lookup. A found PR must:
 
-- be open on the tracked checkout's current branch;
+- be open on that checkout's current branch;
 - have a head commit equal to that checkout's `HEAD`; and
 - differ from the run's starting `HEAD` when it was readable. This prevents a PR that predates the run from being adopted. If no starting `HEAD` was readable, any open PR at the current local head can qualify.
 

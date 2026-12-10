@@ -69,7 +69,7 @@ export function fermentRunPrWatchStarted(
 	})
 }
 
-export function fermentRunEnded(pi: ExtensionAPI, run: FermentRun, outcome: FermentRunOutcome): void {
+function fermentRunEnded(pi: ExtensionAPI, run: FermentRun, outcome: FermentRunOutcome): void {
 	emit(pi, {
 		name: "ferment_v3.ended",
 		attributes: {

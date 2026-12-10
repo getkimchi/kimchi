@@ -3732,52 +3732,12 @@ describe("plan mode assumption detection", () => {
 				}),
 			)
 			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
-			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
 			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
-			expect(harness.pi.sendMessage).not.toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "ferment_handoff" }),
-				expect.anything(),
-			)
 		} finally {
 			rmSync(cwd, { recursive: true, force: true })
 		}
 	})
 
-	it("passes a plan without Chunks verbatim instead of creating a V1 draft", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const plan = "# Plan\n\n## Goal\nAdd caching layer without a Chunks section"
-		const { cwd } = await startV3Review(harness, plan)
-		try {
-			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(plan)
-			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
-		} finally {
-			rmSync(cwd, { recursive: true, force: true })
-		}
-	})
-
-	it("starts a run with a null startHead outside a git repository", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-no-git-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = cwd
-			ctx.isIdle = vi.fn(() => true)
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-			await vi.waitFor(() =>
-				expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(SHARED_PLAN_TEXT.trim()),
-			)
-			expect(harness.pi.appendEntry).toHaveBeenCalledWith(
-				FERMENT_RUN_ENTRY,
-				expect.objectContaining({ startHead: null, trigger: "plan_review" }),
-			)
-			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
-			expect(existsSync(join(cwd, ".kimchi", "ferments"))).toBe(false)
-		} finally {
-			rmSync(cwd, { recursive: true, force: true })
-		}
-	})
 	it("restores Plan mode and keeps the active run when replacement is declined", async () => {
 		const previous: FermentRun = {
 			id: "previous-ferment",

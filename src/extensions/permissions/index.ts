@@ -2391,8 +2391,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// any other shape, including a push to another branch, still goes through it. Deny rules and a mode
 				// change during the branch lookup still win.
 				if (!isWorker && toolName === "bash" && mode === "auto" && typeof input.command === "string") {
-					const cwd = typeof input.cwd === "string" ? resolve(ctx.cwd, input.cwd) : ctx.cwd
-					if (await isFermentRunPublish(ctx.sessionManager.getSessionId(), input.command, cwd, ctx.signal)) {
+					if (await isFermentRunPublish(ctx.sessionManager.getSessionId(), input.command, ctx.cwd, ctx.signal)) {
 						if (getRuntimePermissionMode().mode !== mode) continue
 						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
 						if (decision.kind !== "continue") {

@@ -9,9 +9,9 @@ import { git } from "./git.js"
 import { appendFermentRun, currentFermentRun, type FermentRun } from "./state.js"
 import { fermentRunStarted, finishFermentRun } from "./telemetry.js"
 
-export type FermentStartResult = { started: true } | { started: false; reason: string }
+type FermentStartResult = { started: true } | { started: false; reason: string }
 
-export interface PendingFermentRun {
+interface PendingFermentRun {
 	id: string
 	objective: string
 	trigger: FermentRun["trigger"]

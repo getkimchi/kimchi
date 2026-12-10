@@ -1,5 +1,4 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent"
-import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { startFermentRun } from "../ferment-v3/command.js"
 import sessionModeOnboardingExtension, { buildSessionModeLaunchContext } from "./session-mode.js"
 
@@ -18,10 +17,7 @@ export function createSessionModeOnboardingForStartup(options: SessionModeStartu
 	const startFerment =
 		options.startFerment ??
 		(async ({ pi, ctx }) => {
-			await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
-				const objective = await ctx.ui.editor("What should /ferment build or fix?", "")
-				if (objective?.trim()) await startFermentRun(pi, ctx, objective, "onboarding")
-			})
+			await startFermentRun(pi, ctx, "", "onboarding", { promptForObjective: true })
 		})
 
 	return sessionModeOnboardingExtension({

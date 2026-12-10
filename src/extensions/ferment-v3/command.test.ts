@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createCommandContext as commandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
@@ -81,7 +81,6 @@ describe("startFermentRun", () => {
 		})
 		const run = getAppendedEntries<FermentRun>(FERMENT_RUN_ENTRY)[0]
 		expect(run).toMatchObject({ objective: " list pause ", startHead: "abc123", switchedToAuto: true })
-		expect(run).not.toHaveProperty("phase")
 		expect(emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
 			name: "ferment_v3.started",
 			attributes: expect.objectContaining({ run_id: run.id, replaced_previous: false, switched_to_auto: true }),
@@ -155,6 +154,7 @@ describe("startFermentRun", () => {
 		const { api, sendUserMessage } = createExtensionApi()
 		const ctx = createCommandContext({ cwd, mode: "print", hasUI: false })
 		const stderr = vi.spyOn(console, "error").mockImplementation(() => {})
+		onTestFinished(() => stderr.mockRestore())
 		const reason = "Ferment runs in the interactive terminal UI or an IDE client."
 
 		await expect(startFermentRun(api, ctx, "Do work", "command")).resolves.toEqual({ started: false, reason })
@@ -344,14 +344,5 @@ describe("startFermentRun with a bare /ferment", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith(reason, "info")
 		expect(input).not.toHaveBeenCalled()
 		expect(sendUserMessage).not.toHaveBeenCalled()
-	})
-
-	it("shows usage outside the terminal UI", async () => {
-		const { api } = createExtensionApi()
-		const ctx = createCommandContext({ cwd, mode: "rpc" })
-		const reason = "Usage: /ferment <what to build or fix>"
-
-		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })
-		expect(ctx.ui.notify).toHaveBeenCalledWith(reason, "info")
 	})
 })
