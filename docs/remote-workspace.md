@@ -56,7 +56,7 @@ its ID. Search matches both the name and the SSH alias.
 | `Enter` on the create row, or `c` | Create a workspace in the wizard (see below) |
 | `→` | Show the sessions of the selected workspace. Never wakes it |
 | `n` | Start a new kimchi session in the selected workspace |
-| `d` | Delete the selected workspace (with all its sessions), after a confirmation |
+| `d` | Delete the selected workspace (with all its sessions), after a confirmation. The confirm lists `Cancel` first, then `Delete <name>`, and starts on `Cancel`. `Esc` cancels. It says: `Its sessions stop. You can restore it in the Kimchi console for 30 days.` |
 | `r` | Rename the selected workspace |
 | `i` | Show details of the selected workspace: host, SSH alias (`kimchi-<alias>`, the `Host` that `/ssh-config` writes; `-` when the workspace has no host yet), CPU (in vCPU), RAM and disk, and at the bottom your quota and your organization's quota |
 | `/` | Search (see below) |
@@ -98,7 +98,7 @@ workspace again. A workspace without sessions shows `(no sessions in this worksp
 | `↑` / `↓` (or `k` / `j`) | Move between sessions |
 | `Enter` | Reattach to the session in the PTY overlay. Wakes the workspace if needed |
 | `n` | Start a new kimchi session in this workspace |
-| `d` | Delete the selected session, after a confirmation |
+| `d` | Delete the selected session, after a confirmation. The confirm lists `Cancel` first, then `Delete <session>`, and starts on `Cancel`. `Esc` cancels |
 | `i` | Show details of the selected session |
 | `/` | Search (see below) |
 | `←` / `Esc` / `q` / `x` | Back to the workspace level, with the same workspace selected |

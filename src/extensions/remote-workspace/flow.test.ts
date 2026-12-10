@@ -72,6 +72,11 @@ function workspace(
 
 const ALPHA = workspace()
 
+/** Picks the delete option, which must be the second one: Cancel comes first. */
+function chooseDelete(ui: ExtensionUIContext): void {
+	vi.mocked(ui.select).mockImplementation(async (_title, options) => options[1])
+}
+
 beforeEach(() => {
 	pickMock.mockReset().mockResolvedValue(undefined)
 	startNewSessionMock.mockReset().mockResolvedValue(undefined)
@@ -244,13 +249,17 @@ describe("runRemoteWorkspace: actions", () => {
 		[1, "Delete workspace alpha and its 1 session?"],
 		[3, "Delete workspace alpha and its 3 sessions?"],
 		["?", "Delete workspace alpha (session count unknown; existing sessions will be destroyed too)?"],
-	] as const)("asks before deleting a workspace with %s sessions", async (count, question) => {
+	] as const)("asks before deleting a workspace with %s sessions, Cancel first", async (count, question) => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: workspace({ sessionCount: count }) })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.confirm).toHaveBeenCalledWith("Delete workspace", question)
+		expect(ui.select).toHaveBeenCalledWith(
+			`Delete workspace\n${question} Its sessions stop. You can restore it in the Kimchi console for 30 days.`,
+			["Cancel", "Delete alpha"],
+		)
+		expect(ui.confirm).not.toHaveBeenCalled()
 		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
 		expect(ui.notify).toHaveBeenCalledWith("Deleted alpha", "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
@@ -260,19 +269,33 @@ describe("runRemoteWorkspace: actions", () => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: workspace({ name: "", displayName: "w-1abc" }) })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(ui.notify).toHaveBeenCalledWith("Deleted w-1abc", "info")
 	})
 
-	it("does not delete a workspace when the user declines", async () => {
+	it.each([
+		["Cancel", "Cancel"],
+		["Esc", undefined],
+	])("does not delete a workspace on %s, and shows the browser again", async (_label, choice) => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(false)
+		vi.mocked(ui.select).mockResolvedValue(choice)
 		await runRemoteWorkspace(ctx, service)
 		expect(service.callsTo("deleteWorkspace")).toEqual([])
+		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Deleted"), "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("deletes the workspace once and says so", async () => {
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		await runRemoteWorkspace(ctx, service)
+		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
+		expect(ui.notify).toHaveBeenCalledWith("Deleted alpha", "info")
 	})
 
 	it("warns when the workspace delete fails", async () => {
@@ -282,9 +305,10 @@ describe("runRemoteWorkspace: actions", () => {
 			failures: { deleteWorkspace: new Error("boom") },
 		})
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(ui.notify).toHaveBeenCalledWith("Could not delete workspace: boom", "warning")
+		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
 	it("shows the refreshed list without the deleted workspace", async () => {
@@ -292,7 +316,7 @@ describe("runRemoteWorkspace: actions", () => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA, beta], [beta]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
 		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
@@ -303,7 +327,7 @@ describe("runRemoteWorkspace: actions", () => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA], []] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(pickMock).toHaveBeenCalledTimes(2)
 		expect(pickMock.mock.calls[1]?.[1]).toEqual([])
@@ -314,9 +338,12 @@ describe("runRemoteWorkspace: actions", () => {
 		pickMock.mockResolvedValueOnce({ action: "delete-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({ trees: [[workspace({ status: "hibernated" })]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.confirm).toHaveBeenCalledWith("Delete session", "Delete session s-1 from workspace alpha?")
+		expect(ui.select).toHaveBeenCalledWith("Delete session\nDelete session s-1 from workspace alpha?", [
+			"Cancel",
+			"Delete s-1",
+		])
 		expect(service.callsTo("deleteSession")).toEqual([
 			[{ id: "w-1", name: "alpha", status: "hibernated" }, "s-1", undefined],
 		])
@@ -324,13 +351,17 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
-	it("does not delete a session when the user declines", async () => {
+	it.each([
+		["Cancel", "Cancel"],
+		["Esc", undefined],
+	])("does not delete a session on %s, and shows the browser again", async (_label, choice) => {
 		pickMock.mockResolvedValueOnce({ action: "delete-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(false)
+		vi.mocked(ui.select).mockResolvedValue(choice)
 		await runRemoteWorkspace(ctx, service)
 		expect(service.callsTo("deleteSession")).toEqual([])
+		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
 	it("warns when the session delete fails", async () => {
@@ -340,9 +371,10 @@ describe("runRemoteWorkspace: actions", () => {
 			failures: { deleteSession: new Error("gone") },
 		})
 		const { ctx, ui } = makeCtx()
-		vi.mocked(ui.confirm).mockResolvedValue(true)
+		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(ui.notify).toHaveBeenCalledWith("Could not delete session: gone", "warning")
+		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
 	it("throws on an unknown action instead of falling through to a delete", async () => {

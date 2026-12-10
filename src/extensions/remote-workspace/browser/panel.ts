@@ -37,6 +37,10 @@ interface PickerTui {
 }
 
 export const CREATE_ROW = "+ Create new workspace"
+
+/** Delete confirms put Cancel first, so a quick Enter never deletes. */
+export const DELETE_CANCEL = "Cancel"
+export const DELETE_WORKSPACE_NOTE = "Its sessions stop. You can restore it in the Kimchi console for 30 days."
 export const UNREACHABLE_HINT = "Could not reach this workspace."
 
 /** Shown in the modal when `→` cannot open a workspace's sessions. */

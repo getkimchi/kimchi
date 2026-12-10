@@ -2,7 +2,13 @@ import { basename } from "node:path"
 import { runAttachSession } from "../teleport/commands/attach.js"
 import { info, refuse, status, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
-import { pickRemoteWorkspace, type RemoteWorkspaceResult, workspaceLabel } from "./browser/panel.js"
+import {
+	DELETE_CANCEL,
+	DELETE_WORKSPACE_NOTE,
+	pickRemoteWorkspace,
+	type RemoteWorkspaceResult,
+	workspaceLabel,
+} from "./browser/panel.js"
 import { PROGRESS_TITLE, startNewSession, wakeActivityLabel } from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceTarget } from "./service.js"
 import { openShell } from "./shell.js"
@@ -19,6 +25,13 @@ function fallbackName(ctx: TeleportContext): string {
 
 function targetOf(ctx: TeleportContext, node: RemoteWorkspaceNode): WorkspaceTarget {
 	return { id: node.row.id, name: node.row.name || fallbackName(ctx), status: node.row.status }
+}
+
+/** Esc and Cancel both keep the item; only the delete option confirms. */
+async function confirmDelete(ctx: TeleportContext, title: string, question: string, name: string): Promise<boolean> {
+	const deleteOption = `Delete ${name}`
+	const choice = await ctx.ui.select(`${title}\n${question}`, [DELETE_CANCEL, deleteOption])
+	return choice === deleteOption
 }
 
 function parentOf(nodes: RemoteWorkspaceNode[], session: RemoteSessionNode): RemoteWorkspaceNode | undefined {
@@ -133,8 +146,8 @@ async function handleAction(
 				: row.sessionCount > 0
 					? ` and its ${row.sessionCount} session${row.sessionCount === 1 ? "" : "s"}`
 					: ""
-		const ok = await ctx.ui.confirm("Delete workspace", `Delete workspace ${label}${countSuffix}?`)
-		if (!ok) return false
+		const question = `Delete workspace ${label}${countSuffix}? ${DELETE_WORKSPACE_NOTE}`
+		if (!(await confirmDelete(ctx, "Delete workspace", question, label))) return false
 		try {
 			await service.deleteWorkspace(row.id)
 			info(ctx, `Deleted ${label}`)
@@ -146,11 +159,8 @@ async function handleAction(
 
 	if (result.action === "delete-session") {
 		const session = result.node
-		const ok = await ctx.ui.confirm(
-			"Delete session",
-			`Delete session ${session.sessionName} from workspace ${session.workspaceName}?`,
-		)
-		if (!ok) return false
+		const question = `Delete session ${session.sessionName} from workspace ${session.workspaceName}?`
+		if (!(await confirmDelete(ctx, "Delete session", question, session.sessionName))) return false
 		const parent = parentOf(nodes, session)
 		const target: WorkspaceTarget = {
 			id: session.workspaceId,
