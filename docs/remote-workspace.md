@@ -186,7 +186,7 @@ sits in place of the editor.
 | `Enter` | Go to the next tab, or pick the row |
 | `Esc` | Cancel. On the Template tab, Esc first clears the filter |
 
-The tabs show `■` when done and `□` when not.
+The tabs show `■` when done and `□` when not. The last tab, `Create`, has no box.
 
 1. **Name.** The current folder name is filled in. The name is trimmed and must not be empty
    (`Enter a name for the workspace.`).
@@ -204,7 +204,7 @@ The tabs show `■` when done and `□` when not.
 4. **Credentials.** Optional. `Open secrets in the console…` opens `<console>/secrets?org=<your org>`
    and keeps the wizard open, so you can add API keys before you create the workspace. `Skip`
    goes on.
-5. **Create workspace.** Shows the name, the template and the connections on one line (for
+5. **Create.** Shows the name, the template and the connections on one line (for
    example `Connections: GitHub connected, GitLab not connected, +2 more connected`).
    GitHub and GitLab show when the organization has apps for them. Other apps count only when
    connected. Without any app the line is `Connections: none`. `Enter` creates the workspace. If the

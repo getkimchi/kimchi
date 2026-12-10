@@ -174,7 +174,7 @@ const credentialsStep: WizardStep = {
 
 const createStep: WizardStep = {
 	id: "create",
-	label: "✓ Create workspace",
+	label: "Create",
 	required: false,
 	isComplete: () => false,
 	render(state, theme, width) {

@@ -6,14 +6,14 @@ import type { GitApp } from "../git-connect/client.js"
 import { type GitAppsState, initialWizardState, type WizardState, withTemplates } from "./state.js"
 import { templateSizeText, WIZARD_STEPS } from "./steps.js"
 import {
+	CONNECTIONS_HELP,
 	createWizardComponent,
 	decodeWizardKey,
 	renderWizard,
-	CONNECTIONS_HELP,
 	SIGN_IN_HELP,
 	WIZARD_HELP,
-	wizardHelp,
 	type WizardComponentOptions,
+	wizardHelp,
 } from "./wizard-component.js"
 
 const BIG: WorkspaceTemplateSummary = {
@@ -51,9 +51,19 @@ describe("renderWizard", () => {
 		expect(out).toContain("■ Template")
 		expect(out).toContain("□ Connections")
 		expect(out).toContain("□ Credentials")
-		expect(out).toContain("✓ Create workspace")
+		expect(out).toMatch(/□ Credentials {3}Create {2}→/)
+		expect(out).not.toContain("✓")
+		expect(out).not.toContain("Create workspace")
 		expect(out).toContain(" →")
 		expect(text(state({ name: "" }))).toContain("□ Name")
+	})
+
+	it("labels the Create tab without a marker when it is active", () => {
+		const tabs = text(state({ stepIndex: 4 }))
+			.split("\n")
+			.find((l) => l.includes("Credentials"))
+		expect(tabs).toMatch(/Credentials {3}Create {2}→/)
+		expect(tabs).not.toMatch(/[✓■□] Create/)
 	})
 
 	it("shows the help line", () => {
