@@ -8,7 +8,7 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
-import { hyperlink, visibleWidth } from "@earendil-works/pi-tui"
+import { hyperlink, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import { RST_FG, resolvedAccentFg, resolvedSemanticFg } from "../ansi.js"
 import { readJsonCached } from "../config/json.js"
 import { readStatusLineConfig } from "../config/status-line-config.js"
@@ -529,11 +529,17 @@ function fitWithBudgetStep(segments: Segment[], width: number, theme: Theme): Se
 	return fitSegments(segments, width, buildCompactionContext(theme), visibleWidth(sep), [buildAbbrevBudgetStep(theme)])
 }
 
+// Keeps the full badge short enough that one long name cannot crowd the core segments.
+const WORKSPACE_NAME_MAX_WIDTH = 24
+
 // Core like permissions/model/context: it shortens to REMOTE but never sheds,
 // so a session in a remote workspace always says so.
 function buildRemoteSegment(theme: Theme): Segment | null {
 	if (!isInSandboxCluster()) return null
-	const text = remoteBadge(theme, REMOTE_LABEL)
+	const name = process.env.KIMCHI_WORKSPACE_NAME?.trim()
+	// The name sits inside the badge colors so the whole block reads as one marker.
+	const label = name ? `${REMOTE_LABEL} · ${truncateToWidth(name, WORKSPACE_NAME_MAX_WIDTH, "…")}` : REMOTE_LABEL
+	const text = remoteBadge(theme, label)
 	return {
 		id: "remote",
 		text,

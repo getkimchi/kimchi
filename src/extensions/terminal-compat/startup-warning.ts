@@ -49,6 +49,9 @@ function shouldShowWarning(agentDir: string, terminalType: string): boolean {
 // Call this before main() so the warning appears at startup.
 export function emitTerminalCompatWarning(agentDir: string): void {
 	if (!process.stdin.isTTY) return
+	// kimchi's own tmux in a remote workspace is already configured for these keys,
+	// and the user's ~/.tmux.conf is not read there, so the advice cannot help.
+	if (process.env.KIMCHI_TMUX === "1") return
 
 	const isTmux = !!process.env.TMUX
 

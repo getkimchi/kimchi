@@ -1914,6 +1914,12 @@ describe("remote workspace badge", () => {
 			expect(segmentIds()).not.toContain("remote")
 		})
 
+		it("ignores the workspace name and adds no segment", () => {
+			vi.stubEnv("KIMCHI_WORKSPACE_NAME", "QA Fix 1")
+			expect(segmentIds()).not.toContain("remote")
+			expect(stripAnsi(render(120))).not.toContain("QA Fix 1")
+		})
+
 		it("keeps the status line as it was at 120, 80 and 40 columns", () => {
 			expect(stripAnsi(render(120))).toMatchInlineSnapshot(
 				`"● default → shift+tab · claude-opus-4-6 → ctrl+p · ██░░░░░░░░░░░░░░ 12% ctx                               / for commands"`,
@@ -1965,6 +1971,70 @@ describe("remote workspace badge", () => {
 			pinnedElements = ["context", "tags"]
 			vi.spyOn(TAGS, "peekActiveTags").mockReturnValue(["env:dev"])
 			expect(stripAnsi(render(160)).startsWith(" REMOTE WORKSPACE  · ")).toBe(true)
+		})
+
+		describe("with a workspace name", () => {
+			it("shows REMOTE WORKSPACE · <name> on the remote colors at 120 columns", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "QA Fix 1")
+				const line = render(120)
+				expect(stripAnsi(line).startsWith(" REMOTE WORKSPACE · QA Fix 1  · ● default → shift+tab")).toBe(true)
+				expect(line.startsWith(`${remoteColors(testTheme).bg}${remoteColors(testTheme).fg}`)).toBe(true)
+				expect(visibleWidth(line)).toBe(120)
+			})
+
+			it("trims spaces around the name", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "  QA Fix 1  ")
+				expect(stripAnsi(render(120)).startsWith(" REMOTE WORKSPACE · QA Fix 1  · ")).toBe(true)
+			})
+
+			it("keeps a name of exactly 24 characters whole", () => {
+				const name = "a".repeat(24)
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", name)
+				expect(stripAnsi(render(120)).startsWith(` REMOTE WORKSPACE · ${name}  · `)).toBe(true)
+			})
+
+			it("cuts a 40-character name to 24 columns with …", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "b".repeat(40))
+				const line = stripAnsi(render(120))
+				expect(line.startsWith(` REMOTE WORKSPACE · ${"b".repeat(23)}…  · `)).toBe(true)
+				expect(line).not.toContain("b".repeat(24))
+			})
+
+			it("shows today's text for a whitespace-only name", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "   ")
+				expect(stripAnsi(render(120)).startsWith(" REMOTE WORKSPACE  · ● default → shift+tab")).toBe(true)
+			})
+
+			it("shows today's text for an empty name", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "")
+				expect(stripAnsi(render(120)).startsWith(" REMOTE WORKSPACE  · ● default → shift+tab")).toBe(true)
+			})
+
+			it("keeps the compact form REMOTE at 40 columns", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "QA Fix 1")
+				expect(stripAnsi(render(40))).toBe(" REMOTE  · ● default · claude-opus-4-...")
+			})
+
+			it("does not push core segments off at 80 columns with a long name", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "c".repeat(40))
+				const line = render(80)
+				const plain = stripAnsi(line)
+				expect(visibleWidth(line)).toBeLessThanOrEqual(80)
+				expect(plain.startsWith(" REMOTE")).toBe(true)
+				expect(plain).toContain("default")
+				expect(plain).toContain("claude-opus-4-6")
+				expect(plain).toContain("12% ctx")
+			})
+
+			it("shortens to REMOTE before any other segment sheds", () => {
+				vi.stubEnv("KIMCHI_WORKSPACE_NAME", "QA Fix 1")
+				const full = separators(render(200))
+				let width = 200
+				while (width > 1 && stripAnsi(render(width)).includes("QA Fix 1")) width--
+				expect(stripAnsi(render(width)).startsWith(" REMOTE  · ")).toBe(true)
+				// The full badge has its own " · " before the name, so one fewer split is expected.
+				expect(separators(render(width))).toBe(full - 1)
+			})
 		})
 
 		it("leads the script controls line too", () => {
