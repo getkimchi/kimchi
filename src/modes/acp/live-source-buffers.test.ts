@@ -60,7 +60,7 @@ describe("publishMatchingUserSourceEcho", () => {
 		const record = liveRecord()
 		const sent: SessionNotification[] = []
 		const original = userEcho("queued", {
-			"example.com/echo": { retained: true },
+			piToolCallId: "tool-call-ref",
 			extensionKey: "root-value",
 			"kimchi.dev": { modelId: "provider/model", requestedModelId: "provider/requested", custom: 42 },
 		})
@@ -74,7 +74,7 @@ describe("publishMatchingUserSourceEcho", () => {
 				update: {
 					...original.update,
 					_meta: {
-						"example.com/echo": { retained: true },
+						piToolCallId: "tool-call-ref",
 						extensionKey: "root-value",
 						"kimchi.dev": {
 							modelId: "provider/model",
