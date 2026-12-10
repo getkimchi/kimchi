@@ -1,0 +1,315 @@
+import { describe, expect, it } from "vitest"
+import {
+	attachCommand,
+	CSI_U_CONFIG_LINE,
+	createCommand,
+	DETACH_HINT,
+	existsCommand,
+	featuresFlag,
+	isUsableTmux,
+	isValidSessionName,
+	listCommand,
+	MIN_TMUX,
+	PASSTHROUGH_CONFIG_LINE,
+	parseListOutput,
+	parseTmuxVersion,
+	plainAttachCommand,
+	type StartSpec,
+	stopCommand,
+	TMUX_CONFIG_PATH,
+	TMUX_SOCKET,
+	tmuxConfigText,
+	tmuxPrefix,
+} from "./tmux.js"
+
+const T = 'tmux -u -L kimchi -f "$HOME/.config/kimchi/tmux.conf"'
+
+const SPEC: StartSpec = { name: "fix-login-1", cwd: "/home/sandbox/repo", resume: false, workspaceName: "QA Fix 1" }
+const NO_FEATURES = { rgb: false, extkeys: false, clipboard: false }
+const ALL_FEATURES = { rgb: true, extkeys: true, clipboard: true }
+
+describe("constants", () => {
+	it("match the remote contract", () => {
+		expect(TMUX_SOCKET).toBe("kimchi")
+		expect(TMUX_CONFIG_PATH).toBe("$HOME/.config/kimchi/tmux.conf")
+		expect(MIN_TMUX).toEqual({ major: 3, minor: 2 })
+		expect(DETACH_HINT).toBe("Ctrl+\\ leaves · kimchi keeps running")
+		expect(tmuxPrefix()).toBe(T)
+	})
+})
+
+describe("parseTmuxVersion", () => {
+	it.each([
+		["tmux 3.4", 3, 4],
+		["tmux 3.3a", 3, 3],
+		["tmux next-3.8", 3, 8],
+		["3.5a", 3, 5],
+		["tmux 10.12\n", 10, 12],
+	])("parses %j", (text, major, minor) => {
+		expect(parseTmuxVersion(text)).toEqual({ major, minor, raw: text.trim() })
+	})
+
+	it.each(["garbage", "", "tmux", "tmux 3"])("returns undefined for %j", (text) => {
+		expect(parseTmuxVersion(text)).toBeUndefined()
+	})
+})
+
+describe("isUsableTmux", () => {
+	it.each([
+		[{ major: 3, minor: 1, raw: "tmux 3.1" }, false],
+		[{ major: 3, minor: 2, raw: "tmux 3.2" }, true],
+		[{ major: 3, minor: 5, raw: "tmux 3.5a" }, true],
+		[{ major: 4, minor: 0, raw: "tmux 4.0" }, true],
+		[{ major: 2, minor: 9, raw: "tmux 2.9" }, false],
+		[undefined, false],
+	])("%j -> %s", (version, usable) => {
+		expect(isUsableTmux(version)).toBe(usable)
+	})
+})
+
+describe("isValidSessionName", () => {
+	it.each(["a", "fix-login-1", "0", "a".repeat(64)])("accepts %j", (name) => {
+		expect(isValidSessionName(name)).toBe(true)
+	})
+
+	it.each(["", "Abc", "a.b", "a:b", "a b", "a_b", "a".repeat(65)])("rejects %j", (name) => {
+		expect(isValidSessionName(name)).toBe(false)
+	})
+})
+
+describe("command strings", () => {
+	it("list", () => {
+		expect(listCommand()).toBe(
+			`command -v tmux >/dev/null 2>&1 || { echo "tmux=none"; exit 0; }; echo "tmux=$(tmux -V)"; ${T} list-sessions -F '#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{pane_current_path}' 2>/dev/null || true`,
+		)
+	})
+
+	it("list uses real tab characters, which tmux passes through", () => {
+		expect(listCommand()).toContain("#{session_name}\t#{session_created}")
+		expect(listCommand()).not.toContain("\\t")
+	})
+
+	it("create", () => {
+		expect(createCommand(SPEC)).toBe(
+			`${T} new-session -d -s 'fix-login-1' -c '/home/sandbox/repo' -x 200 -y 50 -e 'KIMCHI_WORKSPACE_NAME=QA Fix 1' -- bash -lc 'exec kimchi' \\; set-option -t '=fix-login-1:' @kimchi_workspace 'QA Fix 1'`,
+		)
+	})
+
+	it("create with resume", () => {
+		expect(createCommand({ ...SPEC, resume: true })).toContain("-- bash -lc 'exec kimchi --resume' \\; set-option")
+	})
+
+	it("create keeps the tmux separator outside quotes", () => {
+		expect(createCommand(SPEC)).toMatch(/' \\; set-option /)
+	})
+
+	it("create quotes a workspace name with spaces and a single quote", () => {
+		const cmd = createCommand({ ...SPEC, workspaceName: "Bob's ws" })
+		expect(cmd).toContain(`-e 'KIMCHI_WORKSPACE_NAME=Bob'\\''s ws'`)
+		expect(cmd.endsWith(`@kimchi_workspace 'Bob'\\''s ws'`)).toBe(true)
+	})
+
+	it("create quotes a cwd with spaces", () => {
+		expect(createCommand({ ...SPEC, cwd: "/home/sandbox/my repo" })).toContain("-c '/home/sandbox/my repo'")
+	})
+
+	it("attach with every feature", () => {
+		expect(attachCommand(SPEC, ALL_FEATURES)).toBe(
+			`exec ${T} -T 'RGB,extkeys,clipboard' attach-session -t '=fix-login-1'`,
+		)
+	})
+
+	it("attach without features omits -T", () => {
+		expect(attachCommand(SPEC, NO_FEATURES)).toBe(`exec ${T} attach-session -t '=fix-login-1'`)
+	})
+
+	it("attach with some features keeps their order", () => {
+		expect(attachCommand(SPEC, { rgb: true, extkeys: false, clipboard: true })).toBe(
+			`exec ${T} -T 'RGB,clipboard' attach-session -t '=fix-login-1'`,
+		)
+	})
+
+	it("attach is the same with resume, because the session already runs", () => {
+		expect(attachCommand({ ...SPEC, resume: true }, NO_FEATURES)).toBe(attachCommand(SPEC, NO_FEATURES))
+	})
+
+	it("exists", () => {
+		expect(existsCommand("fix-login-1")).toBe(`${T} has-session -t '=fix-login-1'`)
+	})
+
+	it("stop", () => {
+		expect(stopCommand("fix-login-1")).toBe(`${T} kill-session -t '=fix-login-1'`)
+	})
+
+	it("plain attach", () => {
+		expect(plainAttachCommand(SPEC)).toBe("cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'")
+	})
+
+	it("plain attach with resume", () => {
+		expect(plainAttachCommand({ ...SPEC, resume: true })).toBe(
+			"cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --resume'",
+		)
+	})
+
+	it("plain attach quotes a cwd with a single quote", () => {
+		expect(plainAttachCommand({ ...SPEC, cwd: "/home/sandbox/it's" })).toBe(
+			"cd '/home/sandbox/it'\\''s' && exec bash -lc 'exec kimchi'",
+		)
+	})
+
+	describe.each(["Abc", "a.b", "a:b", "", "a".repeat(65), "x'; rm -rf ~; '"])("invalid name %j", (name) => {
+		it("throws before any command is built", () => {
+			const spec = { ...SPEC, name }
+			const message = `Invalid session name: ${JSON.stringify(name)}`
+			expect(() => createCommand(spec)).toThrow(message)
+			expect(() => attachCommand(spec, ALL_FEATURES)).toThrow(message)
+			expect(() => existsCommand(name)).toThrow(message)
+			expect(() => stopCommand(name)).toThrow(message)
+			expect(() => plainAttachCommand(spec)).toThrow(message)
+		})
+	})
+})
+
+describe("featuresFlag", () => {
+	it("returns undefined when no feature is on", () => {
+		expect(featuresFlag(NO_FEATURES)).toBeUndefined()
+	})
+
+	it("lists every feature in order", () => {
+		expect(featuresFlag(ALL_FEATURES)).toBe("RGB,extkeys,clipboard")
+	})
+
+	it.each([
+		[{ rgb: true, extkeys: false, clipboard: false }, "RGB"],
+		[{ rgb: false, extkeys: true, clipboard: false }, "extkeys"],
+		[{ rgb: false, extkeys: false, clipboard: true }, "clipboard"],
+		[{ rgb: false, extkeys: true, clipboard: true }, "extkeys,clipboard"],
+		[{ rgb: true, extkeys: true, clipboard: false }, "RGB,extkeys"],
+	])("keeps the order for %j", (features, flag) => {
+		expect(featuresFlag(features)).toBe(flag)
+	})
+})
+
+describe("parseListOutput", () => {
+	const row = (name: string, created: string, activity: string, attached: string, path: string) =>
+		[name, created, activity, attached, path].join("\t")
+
+	it("returns no sessions and no version for empty output", () => {
+		expect(parseListOutput("")).toEqual({ sessions: [] })
+	})
+
+	it("returns no version when tmux is missing", () => {
+		expect(parseListOutput("tmux=none\n")).toEqual({ sessions: [] })
+	})
+
+	it("returns no sessions when no server runs", () => {
+		expect(parseListOutput("tmux=tmux 3.4\nno server running on /tmp/tmux-1000/kimchi\n")).toEqual({
+			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			sessions: [],
+		})
+	})
+
+	it("parses one row", () => {
+		const out = `tmux=tmux 3.4\n${row("fix-login", "1700000000", "1700000100", "1", "/home/sandbox/repo")}\n`
+		expect(parseListOutput(out)).toEqual({
+			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			sessions: [
+				{
+					name: "fix-login",
+					cwd: "/home/sandbox/repo",
+					createdAt: new Date(1_700_000_000_000),
+					lastActivityAt: new Date(1_700_000_100_000),
+					attachedClients: 1,
+				},
+			],
+		})
+	})
+
+	it("parses three rows in order with attached counts 0 and 2", () => {
+		const out = [
+			"tmux=tmux 3.3a",
+			row("a", "1", "2", "0", "/a"),
+			row("b", "3", "4", "2", "/b"),
+			row("c", "5", "6", "0", "/c"),
+		].join("\n")
+		const { sessions } = parseListOutput(out)
+		expect(sessions.map((s) => [s.name, s.attachedClients, s.cwd])).toEqual([
+			["a", 0, "/a"],
+			["b", 2, "/b"],
+			["c", 0, "/c"],
+		])
+	})
+
+	it("skips malformed rows", () => {
+		const out = [
+			"tmux=tmux 3.4",
+			"a\t1\t2\t0", // too few fields
+			row("Bad.Name", "1", "2", "0", "/x"),
+			row("b", "nope", "2", "0", "/x"),
+			row("c", "1", "2x", "0", "/x"),
+			row("d", "1", "2", "-1", "/x"),
+			"some noise",
+			row("ok", "1", "2", "0", "/ok"),
+		].join("\n")
+		expect(parseListOutput(out).sessions.map((s) => s.name)).toEqual(["ok"])
+	})
+
+	it("keeps tabs inside the path", () => {
+		const out = row("a", "1", "2", "0", "/home/sandbox/odd\tdir\tname")
+		expect(parseListOutput(out).sessions[0]?.cwd).toBe("/home/sandbox/odd\tdir\tname")
+	})
+
+	it("handles CRLF line ends", () => {
+		const out = `tmux=tmux 3.4\r\n${row("a", "1", "2", "0", "/a")}\r\n`
+		expect(parseListOutput(out)).toMatchObject({ tmux: { minor: 4 }, sessions: [{ name: "a", cwd: "/a" }] })
+	})
+
+	it("uses the first tmux line only", () => {
+		expect(parseListOutput("tmux=tmux 3.4\ntmux=none\n").tmux?.raw).toBe("tmux 3.4")
+	})
+
+	it("returns no version for an unreadable version line", () => {
+		expect(parseListOutput("tmux=weird\n")).toEqual({ sessions: [] })
+	})
+})
+
+describe("tmuxConfigText", () => {
+	const UNCONDITIONAL = [
+		'set -s default-terminal "tmux-256color"',
+		"set -s escape-time 10",
+		"set -s set-clipboard on",
+		"set -s focus-events on",
+		"set -s extended-keys on",
+		"set -g status off",
+		"set -g mouse on",
+		"set -g history-limit 50000",
+		"set -g prefix None",
+		"set -g prefix2 None",
+		"set -g window-size latest",
+		"set -g set-titles on",
+		'set -g set-titles-string "#{session_name} · #{@kimchi_workspace} (remote)"',
+		"set-environment -g COLORTERM truecolor",
+		"set-environment -g KIMCHI_TMUX 1",
+		"bind -n 'C-\\' detach-client",
+		`set-hook -g client-attached 'display-message -d 4000 "Ctrl+\\\\ leaves · kimchi keeps running"'`,
+	]
+
+	it("contains every unconditional line, one per line", () => {
+		const lines = tmuxConfigText().split("\n")
+		for (const line of UNCONDITIONAL) expect(lines).toContain(line)
+	})
+
+	it("has no version-gated line", () => {
+		expect(tmuxConfigText()).not.toContain(PASSTHROUGH_CONFIG_LINE)
+		expect(tmuxConfigText()).not.toContain(CSI_U_CONFIG_LINE)
+	})
+
+	it("ends with a newline so appended lines start on their own line", () => {
+		expect(tmuxConfigText().endsWith("\n")).toBe(true)
+	})
+
+	it("names the gated lines from the contract", () => {
+		expect(PASSTHROUGH_CONFIG_LINE).toBe("set -g allow-passthrough on")
+		expect(CSI_U_CONFIG_LINE).toBe("set -s extended-keys-format csi-u")
+	})
+})
