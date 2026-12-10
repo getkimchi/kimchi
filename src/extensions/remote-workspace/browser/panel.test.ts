@@ -26,7 +26,9 @@ const WORKSPACE_HINT_1 = "enter: open shell  →: sessions  n: new session  c: c
 const WORKSPACE_HINT_2 = "/: search  i: details  d: delete  r: rename  esc: close"
 const SESSION_HINT_1 = "←: workspaces  enter: open  n: new session  /: search"
 const SESSION_HINT_2 = "i: details  d: delete  esc: back"
-const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  esc: clear search"
+const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  →: open  esc: clear search"
+const SESSION_SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  ←: back  esc: clear search"
+const CTRL_U = "\x15"
 
 function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 	return {
@@ -821,7 +823,7 @@ describe("RemoteWorkspacePanel", () => {
 			expect(text).toContain("/ search")
 			expect(text).toContain("alpha")
 			expect(text).toContain("beta")
-			expect(selectedLine(panel)).toContain("alpha")
+			expect(selectedLine(panel)).toContain("beta")
 			expect(done).not.toHaveBeenCalled()
 			press(panel, ESC)
 			expect(done).toHaveBeenCalledWith(undefined)
@@ -931,6 +933,99 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, RIGHT, "/", "d", LEFT)
 			expect(textOf(panel)).toContain("Remote workspaces")
 			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("the workspace search hint shows → and not ←", () => {
+			const { panel } = makePanel()
+			press(panel, "/")
+			const text = textOf(panel)
+			expect(text).toContain(SEARCH_HINT)
+			expect(text).not.toContain("←: back")
+		})
+
+		it("the session search hint shows ← and not →", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/")
+			const text = textOf(panel)
+			expect(text).toContain(SESSION_SEARCH_HINT)
+			expect(text).not.toContain("→: open")
+		})
+
+		it("Ctrl+U clears the query and keeps search focused", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "b", "e", CTRL_U)
+			const text = textOf(panel)
+			expect(text).toContain("/ █")
+			expect(text).toContain("alpha")
+			expect(text).toContain("beta")
+			expect(text).toContain(SEARCH_HINT)
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("Ctrl+U keeps the selected workspace", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "b", "e", CTRL_U)
+			expect(selectedLine(panel)).toContain("beta")
+		})
+
+		it("Ctrl+U on an empty query changes nothing", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", DOWN, CTRL_U)
+			expect(textOf(panel)).toContain("/ █")
+			expect(selectedLine(panel)).toContain("beta")
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("Ctrl+U clears the session query and keeps the selected session", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "d", "e", "f", CTRL_U)
+			const text = textOf(panel)
+			expect(text).toContain("/ █")
+			expect(text).toContain("pty-abc12")
+			expect(selectedLine(panel)).toContain("pty-def34")
+		})
+
+		it("Esc after no match selects the first workspace", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "z", "z", ESC)
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("Esc keeps the create row when the user moved onto it", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "b", "e", UP, ESC)
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+		})
+
+		it("Esc keeps a selected workspace that is not the first row", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-1", name: "api-one", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-2", name: "web", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-3", name: "api-two", status: "active", sessionCount: 0 } }),
+			])
+			press(panel, "/", "a", "p", "i", DOWN, ESC)
+			expect(textOf(panel)).toContain("web")
+			expect(selectedLine(panel)).toContain("api-two")
+		})
+
+		it("Esc on a kept query keeps the selected workspace", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-1", name: "api-one", status: "active", sessionCount: 0 } }),
+				node({
+					row: { id: "ws-2", name: "web", status: "active", sessionCount: 1 },
+					sessions: [session({ workspaceId: "ws-2", sessionName: "s1" })],
+				}),
+			])
+			press(panel, "/", "w", RIGHT, LEFT, ESC)
+			expect(textOf(panel)).toContain("api-one")
+			expect(selectedLine(panel)).toContain("web")
+		})
+
+		it("Esc on the session level keeps the selected session", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "d", "e", "f", ESC)
+			expect(textOf(panel)).toContain("pty-abc12")
+			expect(selectedLine(panel)).toContain("pty-def34")
 		})
 
 		it("starts each session level with an empty search", () => {

@@ -60,10 +60,12 @@ const SESSION_HINT = [
 	["←: workspaces", "enter: open", "n: new session", "/: search"],
 	["i: details", "d: delete", "esc: back"],
 ]
-const SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "esc: clear search"]]
+// Each level names only the arrow that works there.
+const WORKSPACE_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "→: open", "esc: clear search"]]
+const SESSION_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "←: back", "esc: clear search"]]
 const DETAILS_HINT = [["i: back", "esc/q/x: close details"]]
 // Every hint gets the same number of rows, so switching state never changes the height.
-const ALL_HINTS = [WORKSPACE_HINT, SESSION_HINT, SEARCH_HINT, DETAILS_HINT]
+const ALL_HINTS = [WORKSPACE_HINT, SESSION_HINT, WORKSPACE_SEARCH_HINT, SESSION_SEARCH_HINT, DETAILS_HINT]
 
 // Workspace words match the web console. Session rows have no console
 // equivalent, so they keep kimchi's words, capitalized the same way.
@@ -247,8 +249,7 @@ export class RemoteWorkspacePanel implements Component {
 			this.activate()
 		} else if (matchesKey(data, Key.escape) && this.search().query) {
 			// A query kept after leaving search still hides rows; clear it before Esc closes anything.
-			this.search().query = ""
-			this.resetSelection()
+			this.clearQuery()
 		} else if (this.level.kind === "workspaces") {
 			this.handleWorkspaceKey(data)
 		} else {
@@ -298,9 +299,10 @@ export class RemoteWorkspacePanel implements Component {
 	private handleSearchKey(data: string): void {
 		const search = this.search()
 		if (matchesKey(data, Key.escape)) {
-			search.query = ""
+			this.clearQuery()
 			search.focused = false
-			this.resetSelection()
+		} else if (matchesKey(data, Key.ctrl("u"))) {
+			this.clearQuery()
 		} else if (matchesKey(data, Key.enter)) {
 			search.focused = false
 			this.activate()
@@ -323,6 +325,27 @@ export class RemoteWorkspacePanel implements Component {
 			search.query += text
 			this.resetSelection()
 		}
+	}
+
+	/**
+	 * Empty the query of the current level. The selected row stays selected,
+	 * unless nothing matched: then the first row is selected.
+	 */
+	private clearQuery(): void {
+		if (this.level.kind === "sessions") {
+			const kept = this.selectedSession()
+			this.sessionSearch.query = ""
+			this.sessionIndex = kept ? Math.max(0, this.sessionItems(this.level.node).indexOf(kept)) : 0
+			return
+		}
+		const before = this.workspaceItems()
+		const kept = before.length > 1 ? before[this.workspaceIndex] : undefined
+		this.workspaceSearch.query = ""
+		const index = this.workspaceItems().findIndex((item) =>
+			kept?.kind === "workspace" ? item.kind === "workspace" && item.node === kept.node : item.kind === kept?.kind,
+		)
+		if (index >= 0) this.workspaceIndex = index
+		else this.resetSelection()
 	}
 
 	/** After the query changes, select the first match. */
@@ -497,7 +520,9 @@ export class RemoteWorkspacePanel implements Component {
 		const hint = this.showDetails
 			? DETAILS_HINT
 			: search.focused
-				? SEARCH_HINT
+				? this.level.kind === "sessions"
+					? SESSION_SEARCH_HINT
+					: WORKSPACE_SEARCH_HINT
 				: this.level.kind === "sessions"
 					? SESSION_HINT
 					: WORKSPACE_HINT

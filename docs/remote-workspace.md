@@ -117,9 +117,16 @@ not shortcuts.
 |---|---|
 | `↑` / `↓` | Move inside the results |
 | `Backspace` | Edit the query |
+| `Ctrl+U` | Clear the query and stay in search |
 | `Enter` | Act on the selected row and leave search |
 | `→` / `←` | Leave search and go into the selected workspace, or back to the workspaces |
 | `Esc` | Clear the query and leave search |
+
+The search hint names the arrow that works on the level: `→: open` on the workspace level,
+`←: back` on the session level.
+
+When the query is cleared (`Esc` or `Ctrl+U`), the selected row stays selected. When nothing
+matched, the first row is selected.
 
 The create row stays visible while you search. Without a match the panel says
 `No workspaces match.` or `No sessions match.` A query you leave with `→` stays in place when you
