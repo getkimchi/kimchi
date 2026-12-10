@@ -152,6 +152,7 @@ import modelWindowSnapshotExtension from "./extensions/model-window-snapshot.js"
 import { createSessionModeOnboardingForStartup } from "./extensions/onboarding/session-mode-startup.js"
 import orphanToolResultSanitizerExtension from "./extensions/orphan-tool-result-sanitizer.js"
 import packageInstallGuardExtension from "./extensions/package-install-guard.js"
+import pastSessionsExtension from "./extensions/past-sessions/index.js"
 import { loadConfig as loadPermissionsConfig } from "./extensions/permissions/config.js"
 import { PERMISSIONS_ENV_KEY } from "./extensions/permissions/constants.js"
 import permissionsExtension from "./extensions/permissions/index.js"
@@ -1229,6 +1230,8 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
+				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,
