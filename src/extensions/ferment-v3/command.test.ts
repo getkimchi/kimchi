@@ -131,7 +131,10 @@ describe("startFermentRun", () => {
 		await startFermentRun(api, ctx, "Replacement pending objective", "command")
 
 		expect(ctx.ui.confirm).toHaveBeenCalledWith("Replace the pending /ferment run?", expect.any(String))
-		expect(pendingFermentRun("test-session")).toMatchObject({ objective: "Replacement pending objective" })
+		expect(pendingFermentRun("test-session")).toMatchObject({
+			objective: "Replacement pending objective",
+			replacedPrevious: true,
+		})
 		expect(sendUserMessage).not.toHaveBeenCalled()
 		expect(getAppendedEntries(FERMENT_RUN_ENTRY)).toEqual([])
 		expect(emitEvent).not.toHaveBeenCalled()

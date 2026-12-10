@@ -35,7 +35,7 @@ An unanswered question waits for the user just as it does in any other session. 
 
 Starting from `default` switches the session to `auto` with a runtime-owned mode change; it does not rewrite the user's saved default. Auto and yolo modes are left unchanged. The switch is never reversed when the run ends.
 
-In auto mode, while a run is active, the permission gate accepts the run's own publish commands without asking the classifier: `[cd <dir> &&] git [-C <dir>] push [-u] <remote> <branch|HEAD>` when `<branch>` is the checkout's current branch and not the remote's default branch, and `[cd <dir> &&] gh pr create …` / `glab mr create …` on such a branch with only these flags:
+In auto mode, while a run is active, the permission gate accepts the run's own publish commands without asking the classifier: `[cd <dir> &&] git [-C <dir>] push [-u] <remote> <branch|HEAD>` when `<branch>` is the checkout's current branch and not the remote's default branch (read from `refs/remotes/<remote>/HEAD`; if that is unset, every publish goes to the classifier), and `[cd <dir> &&] gh pr create …` / `glab mr create …` on such a branch with only these flags:
 
 - `gh pr create`: `--title`, `--body`, `--body-file`/`-F`, `--base`, `--head`/`-H`, `--label`/`-l`, `--draft`, `--fill`
 - `glab mr create`: `--title`/`-t`, `--description`/`-d`, `--description-file`, `--target-branch`/`-b`, `--source-branch`/`-s`, `--label`/`-l`, `--draft`, `--fill`/`-f`, `--yes`/`-y`

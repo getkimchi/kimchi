@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,36 +19,30 @@ const PLAN_REVIEW_CAPABILITIES: ClientCapabilities = {
 	elicitation: { form: {} },
 }
 
+function bashCall(id: string, command: string): FakeResponseScript {
+	return { toolCalls: [{ id, function: { name: "bash", arguments: JSON.stringify({ command }) } }] }
+}
+
+/** Publishes as the open-pr skill says: the push and the PR each as its own command, with literal arguments. */
 function responses(watchAvailable: boolean): FakeResponseScript[] {
 	return [
-		{
-			toolCalls: [
-				{
-					id: "implement",
-					function: { name: "bash", arguments: JSON.stringify({ command: "printf 'fixed\\n' > answer.txt" }) },
-				},
-			],
-		},
-		{
-			toolCalls: [
-				{
-					id: "publish",
-					function: {
-						name: "bash",
-						arguments: JSON.stringify({
-							command:
-								"git add answer.txt && git commit -m 'feat: fix parser' && git push -u origin HEAD:feature-42 && gh pr create --title 'Fix parser' --body 'Fixes the parser'",
-						}),
-					},
-				},
-			],
-		},
+		bashCall("implement", "printf 'fixed\\n' > answer.txt"),
+		bashCall("commit", "git add answer.txt && git commit -m 'feat: fix parser'"),
+		bashCall("push", "git push -u origin feature-42"),
+		bashCall("pr", "gh pr create --title 'Fix parser' --body 'Fixes the parser'"),
 		{
 			stream: [
 				`Opened ${PR_URL}.${watchAvailable ? " PR Watch is fixing CI and review feedback." : " PR Watch isn't available in this client, so CI and review fixes won't start automatically."}`,
 			],
 		},
 	]
+}
+
+/** The permission cards the client was shown for the run's push or PR command. */
+function publishPermissionRequests(fixture: AcpFixture): string[] {
+	return fixture.client.permissionRequests
+		.map((request) => JSON.stringify(request.toolCall.rawInput ?? ""))
+		.filter((input) => input.includes("git push") || input.includes("gh pr create"))
 }
 
 function encodeCwdDir(cwd: string): string {
@@ -81,10 +76,12 @@ describe("Ferment V3 ACP flow", () => {
 		vi.unstubAllEnvs()
 	})
 
-	async function start(optedIn: boolean): Promise<{ fixture: AcpFixture; sessionId: string }> {
+	async function start(optedIn: boolean): Promise<{ fixture: AcpFixture; sessionId: string; root: string }> {
 		const root = mkdtempSync(join(tmpdir(), `ferment-v3-acp-${optedIn ? "watch" : "plain"}-`))
 		roots.push(root)
 		const [target] = createPRWatchTargets(root, [42])
+		// The remote's default branch must be known (and not the feature branch) for /ferment to approve the publish.
+		execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: target.cwd })
 		const stateFile = join(root, "state.json")
 		writeFileSync(stateFile, JSON.stringify({ targets: [{ ...target, kind: "passed" }] }))
 		vi.stubEnv("GH_TOKEN", "pr-watch-fixture-token")
@@ -109,15 +106,18 @@ describe("Ferment V3 ACP flow", () => {
 		})
 		fixtures.push(fixture)
 		const sessionId = await newSession(fixture, target.cwd)
-		return { fixture, sessionId }
+		return { fixture, sessionId, root }
 	}
 
 	it("gives a plain client one ordinary prompt and no watch", async () => {
-		const { fixture, sessionId } = await start(false)
+		const { fixture, sessionId, root } = await start(false)
 
 		const result = await prompt(fixture, sessionId, "/ferment fix the parser")
 		expect(result.stopReason).toBe("end_turn")
-		expect(chatRequests(fixture)).toHaveLength(3)
+		expect(chatRequests(fixture)).toHaveLength(5)
+		// The run's own push and PR are approved without a card (ferment_internal).
+		expect(publishPermissionRequests(fixture)).toEqual([])
+		expect(readFileSync(join(root, GH_LOG), "utf8")).toContain("pr create")
 		const requestBodies = chatRequests(fixture).map((request) => JSON.stringify(request.body))
 		expect(requestBodies[0]).toContain("## /ferment run")
 		expect(requestBodies.join("\n")).not.toContain("The /ferment task is complete")

@@ -59,7 +59,7 @@ describe("findRunPullRequest", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		mocks.lookup.mockResolvedValue({ pullRequest: pullRequest() })
-		mocks.head.mockResolvedValue("def456\n")
+		mocks.head.mockResolvedValue("/work/widgets\ndef456\n")
 	})
 
 	it("finds an open PR at local HEAD that moved past startHead", async () => {
@@ -71,7 +71,17 @@ describe("findRunPullRequest", () => {
 			provider: "github",
 		})
 		expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith("/work/widgets", signal)
-		expect(mocks.head).toHaveBeenCalledExactlyOnceWith("/work/widgets", ["rev-parse", "HEAD"], signal)
+		expect(mocks.head).toHaveBeenCalledExactlyOnceWith(
+			"/work/widgets",
+			["rev-parse", "--show-toplevel", "HEAD"],
+			signal,
+		)
+	})
+
+	it("returns the checkout's root for a publish made in a subdirectory", async () => {
+		await expect(
+			findRunPullRequest(run, "/work/widgets/packages/app", new AbortController().signal),
+		).resolves.toMatchObject({ url, cwd: "/work/widgets" })
 	})
 
 	it("does not adopt a PR still at startHead", async () => {
@@ -81,7 +91,7 @@ describe("findRunPullRequest", () => {
 	})
 
 	it("does not adopt a PR whose head differs from local HEAD", async () => {
-		mocks.head.mockResolvedValue("different\n")
+		mocks.head.mockResolvedValue("/work/widgets\ndifferent\n")
 		await expect(findRunPullRequest(run, "/work/widgets", new AbortController().signal)).resolves.toBeUndefined()
 	})
 

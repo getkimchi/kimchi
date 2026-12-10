@@ -149,6 +149,16 @@ describe("isFermentRunPublish refusals", () => {
 		}
 	})
 
+	it("refuses every publish when the remote's default branch is unknown", async () => {
+		gitIn(repo, "remote", "set-head", "origin", "--delete")
+		try {
+			await expect(allowed("git push -u origin feature/helper")).resolves.toBe(false)
+			await expect(allowed("gh pr create --fill")).resolves.toBe(false)
+		} finally {
+			gitIn(repo, "remote", "set-head", "origin", "main")
+		}
+	})
+
 	it("refuses every publish without an active run", async () => {
 		setCurrentFermentRun("s1", undefined)
 		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(false)

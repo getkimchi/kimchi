@@ -1050,7 +1050,7 @@ describe("ferment lifecycle telemetry via pi.events", () => {
 			replaced_previous: false,
 		})
 		emit("ferment_v3.pr_opened", { run_id: "run-1", provider: "github", reused_existing: true })
-		emit("ferment_v3.pr_watch_started", { run_id: "run-1", ok: false, reason: "untrusted checkout" })
+		emit("ferment_v3.pr_watch_started", { run_id: "run-1", ok: false })
 		emit("ferment_v3.ended", { run_id: "run-1", outcome: "pr_opened", duration_ms: 1234 })
 		await getHandler(handlers, "session_shutdown")({ reason: "test" })
 
@@ -1064,7 +1064,7 @@ describe("ferment lifecycle telemetry via pi.events", () => {
 		const attributes = records.map(attrsOf)
 		expect(attributes[0]).toMatchObject({ run_id: "run-1", trigger: "command", switched_to_auto: "true" })
 		expect(attributes[1]).toMatchObject({ provider: "github", reused_existing: "true" })
-		expect(attributes[2]).toMatchObject({ ok: "false", reason: "untrusted checkout" })
+		expect(attributes[2]).toMatchObject({ ok: "false" })
 		expect(attributes[3]).toMatchObject({ outcome: "pr_opened", duration_ms: "1234" })
 	})
 

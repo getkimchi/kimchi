@@ -247,6 +247,11 @@ describe("Ferment V3 lifecycle wiring", () => {
 			"PR Watch couldn't start for https://github.com/acme/widgets/pull/42: Trust the checkout first. Run /pr-watch to retry.",
 			"warning",
 		)
+		// The error text stays in the local warning; telemetry carries only the outcome.
+		expect(harness.emitEvent).toHaveBeenCalledWith("ferment-v3:telemetry", {
+			name: "ferment_v3.pr_watch_started",
+			attributes: { run_id: "run-1", ok: false },
+		})
 		expect(isFermentRunActive("test-session")).toBe(false)
 	})
 

@@ -13,11 +13,12 @@ export async function findRunPullRequest(
 		const result = await lookupBranchPullRequest(cwd, signal)
 		const pullRequest = result?.pullRequest
 		if (pullRequest?.state !== "open" || !pullRequest.headSha || pullRequest.headSha === run.startHead) return undefined
-		const localHead = await git(cwd, ["rev-parse", "HEAD"], signal)
-		if (localHead.trim() !== pullRequest.headSha) return undefined
+		// PR Watch needs the checkout's root, not the subdirectory a publish may have run in.
+		const [root, localHead] = (await git(cwd, ["rev-parse", "--show-toplevel", "HEAD"], signal)).trim().split("\n")
+		if (localHead !== pullRequest.headSha) return undefined
 		return {
 			url: pullRequest.url,
-			cwd,
+			cwd: root,
 			provider: pullRequest.provider ?? (pullRequest.url.includes("/merge_requests/") ? "gitlab" : "github"),
 		}
 	} catch (error) {

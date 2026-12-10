@@ -53,8 +53,8 @@ const gitlabMrCreateFlags: PullRequestFlags = {
  *   [cd <dir> &&] git [-C <dir>] push [-u|--set-upstream] <remote> <branch|HEAD>
  *   [cd <dir> &&] gh pr create …   /   glab mr create …
  *
- * where the checkout is on a branch that is not the remote's default branch, and a pushed `<branch>` is that
- * branch. A PR/MR may carry only these flags (`-F`/`--body-file` and `--description-file` only for a file under
+ * where the checkout is on a branch that is not the remote's default branch (read from `refs/remotes/<remote>/HEAD`;
+ * when that is unset every publish goes to the classifier), and a pushed `<branch>` is that branch. A PR/MR may carry only these flags (`-F`/`--body-file` and `--description-file` only for a file under
  * the checkout's `.kimchi/docs/`; a named source branch must be that branch, with no `owner:` prefix):
  *
  *   gh pr create:   --title --body --body-file/-F --base --head/-H --label/-l --draft --fill
@@ -184,9 +184,9 @@ async function featureBranch(cwd: string, remote: string, signal?: AbortSignal):
 	const remoteHead = await git(cwd, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`], signal)
 		.then((ref) => ref.trim())
 		.catch(() => "")
-	const defaultBranch = remoteHead.startsWith(`${remote}/`) ? remoteHead.slice(remote.length + 1) : undefined
+	// Without a known default branch (no `refs/remotes/<remote>/HEAD`), any branch could be it: refuse.
+	if (!remoteHead.startsWith(`${remote}/`)) return undefined
+	const defaultBranch = remoteHead.slice(remote.length + 1)
 	if (!branch || branch === defaultBranch) return undefined
-	// Without a known default branch, refuse the usual default names.
-	if (defaultBranch === undefined && (branch === "main" || branch === "master")) return undefined
 	return branch
 }

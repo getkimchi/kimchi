@@ -148,7 +148,7 @@ export async function startFermentRun(
 		id: randomUUID(),
 		objective,
 		trigger,
-		replacedPrevious: previous !== undefined,
+		replacedPrevious: previous !== undefined || previousPending !== undefined,
 	}
 	if (!ctx.isIdle()) {
 		const commandTurn = announceQueuedTurn(sessionId)

@@ -19,7 +19,8 @@ export type FermentRunTelemetryEvent =
 	  }
 	| {
 			name: "ferment_v3.pr_watch_started"
-			attributes: { run_id: string; ok: boolean; reason?: string }
+			// No failure reason: the error text can hold PR URLs, local paths and provider output. It stays local.
+			attributes: { run_id: string; ok: boolean }
 	  }
 	| {
 			name: "ferment_v3.ended"
@@ -58,14 +59,10 @@ export function fermentRunPrOpened(
 	})
 }
 
-export function fermentRunPrWatchStarted(
-	pi: ExtensionAPI,
-	run: FermentRun,
-	result: { ok: true } | { ok: false; reason: string },
-): void {
+export function fermentRunPrWatchStarted(pi: ExtensionAPI, run: FermentRun, result: { ok: boolean }): void {
 	emit(pi, {
 		name: "ferment_v3.pr_watch_started",
-		attributes: { run_id: run.id, ok: result.ok, ...(result.ok ? {} : { reason: result.reason }) },
+		attributes: { run_id: run.id, ok: result.ok },
 	})
 }
 
