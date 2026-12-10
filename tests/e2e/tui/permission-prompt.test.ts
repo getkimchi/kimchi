@@ -8,7 +8,7 @@
  *   2. Auto mode: classifier returns "safe" → tool auto-approves, no prompt shown.
  *   3. Auto mode without classifier model: prompt appears without a risk badge
  *      (classifier unavailable → riskScore undefined → no badge rendered).
- *   4. Auto mode with only the fallback model: safe calls auto-approve and a health warning appears.
+ *   4. Auto mode with only the fallback model: safe calls auto-approve and no warning is shown.
  *
  * Key wiring notes:
  *   - The fixture hardcodes `KIMCHI_PERMISSIONS=yolo`, which bypasses all prompts.
@@ -199,7 +199,7 @@ test("auto mode without classifier model shows prompt without risk badge", async
 	)
 })
 
-test("auto mode uses fallback when the primary model is absent and warns the user", async ({ terminal }) => {
+test("auto mode uses fallback when the primary model is absent without warning the user", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -218,13 +218,15 @@ test("auto mode uses fallback when the primary model is absent and warns the use
 			trace.step("submitted write with only fallback classifier available")
 			await waitForText(terminal, "File written with fallback approval.", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("write auto-approved by fallback")
-			await waitForText(terminal, "Permissions classifier is using a fallback model", { timeoutMs: INPUT_TIMEOUT_MS })
+			// The classifier ran before the write, so a warning about it would
+			// already be on screen by the time the follow-up text is.
 			const buffer = terminal
 				.getBuffer()
 				.map((row: string[]) => row.join(""))
 				.join("\n")
 			expect(buffer).not.toContain(ALLOW_PROMPT)
-			trace.step("fallback warning shown without an approval prompt")
+			expect(buffer).not.toContain("Permissions classifier")
+			trace.step("fallback approved the write without a prompt or a warning")
 		},
 	)
 })
