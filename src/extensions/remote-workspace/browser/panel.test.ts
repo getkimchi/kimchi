@@ -1,11 +1,32 @@
-import { visibleWidth } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it, vi } from "vitest"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
+import { testTheme } from "../../__mocks__/theme.js"
 import type { QuotaInput } from "../../teleport/ui/quota-footer.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "../service.js"
-import { createRemoteWorkspacePanel, RemoteWorkspacePanel, UNREACHABLE_HINT } from "./panel.js"
+import {
+	ARROW_MESSAGE,
+	CREATE_ROW,
+	createRemoteWorkspacePanel,
+	RemoteWorkspacePanel,
+	UNREACHABLE_HINT,
+} from "./panel.js"
 
 const NOW = new Date("2026-05-17T12:00:00Z")
+
+const ESC = "\x1b"
+const ENTER = "\r"
+const UP = "\x1b[A"
+const DOWN = "\x1b[B"
+const RIGHT = "\x1b[C"
+const LEFT = "\x1b[D"
+const BACKSPACE = "\x7f"
+
+const WORKSPACE_HINT_1 = "enter: open shell  →: sessions  n: new session  c: create"
+const WORKSPACE_HINT_2 = "/: search  i: details  d: delete  r: rename  esc: close"
+const SESSION_HINT_1 = "←: workspaces  enter: open  n: new session  /: search"
+const SESSION_HINT_2 = "i: details  d: delete  esc: back"
+const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  esc: clear search"
 
 function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 	return {
@@ -63,57 +84,87 @@ function makePanel(
 		terminal: { rows: opts?.termRows ?? 40, cols: opts?.termCols ?? 120 },
 	}
 	const done = vi.fn()
-	const panel = createRemoteWorkspacePanel(nodes, tui, done, opts?.quota)
+	const panel = createRemoteWorkspacePanel(nodes, tui, testTheme, done, opts?.quota)
 	return { panel, tui, done }
 }
 
-function stripAnsi(s: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: needed for ANSI stripping
-	return s.replace(/\x1b\[[0-9;]*m/g, "")
+function press(panel: RemoteWorkspacePanel, ...keys: string[]): void {
+	for (const key of keys) panel.handleInput(key)
 }
 
-function selectedLine(panel: RemoteWorkspacePanel): string | undefined {
+function textOf(panel: RemoteWorkspacePanel, width = 120): string {
+	return panel.render(width).map(stripTerminalSequences).join("\n")
+}
+
+function lineWith(panel: RemoteWorkspacePanel, needle: string, width = 120): string {
+	return panel.render(width).find((l) => stripTerminalSequences(l).includes(needle)) ?? ""
+}
+
+function selectedLine(panel: RemoteWorkspacePanel, width = 120): string | undefined {
 	return panel
-		.render(120)
-		.map(stripAnsi)
+		.render(width)
+		.map(stripTerminalSequences)
 		.find((l) => l.includes("> "))
 }
 
 describe("RemoteWorkspacePanel", () => {
-	describe("render", () => {
-		it("renders title, headers, hint, workspaces and nested sessions with connectors", () => {
+	describe("workspace level", () => {
+		it("renders the title, search line, headers, rows and the two hint lines", () => {
 			const { panel } = makePanel()
-			const text = panel.render(120).map(stripAnsi).join("\n")
-
+			const text = textOf(panel)
 			expect(text).toContain("Remote workspaces")
-			expect(text).toContain("NAME / SESSION")
-			expect(text).toContain("STATUS")
-			expect(text).toContain("LAST ACTIVITY")
+			expect(text).toContain("/ search")
+			expect(text).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+LAST ACTIVITY/)
 			expect(text).toContain("alpha")
 			expect(text).toContain("beta")
-			expect(text).toContain("pty-abc12")
-			expect(text).toContain("pty-def34")
-			// tree connectors: non-last session uses ├─, last uses └─
-			expect(text).toContain("├─ pty-abc12")
-			expect(text).toContain("└─ pty-def34")
-			expect(text).toContain(
-				"↑/↓: navigate  enter: open  n: new session  c: create  d: delete  r: rename  i: details  esc: close",
-			)
+			expect(text).toContain(WORKSPACE_HINT_1)
+			expect(text).toContain(WORKSPACE_HINT_2)
 			expect(text).not.toContain("s: sync")
 		})
 
+		it("does not list sessions under their workspace", () => {
+			const { panel } = makePanel()
+			const text = textOf(panel)
+			expect(text).not.toContain("pty-abc12")
+			expect(text).not.toContain("pty-def34")
+		})
+
+		it("lists the create row first and starts the selection on the first workspace", () => {
+			const { panel } = makePanel()
+			const lines = panel.render(120).map(stripTerminalSequences)
+			const createAt = lines.findIndex((l) => l.includes(CREATE_ROW))
+			const alphaAt = lines.findIndex((l) => l.includes("alpha"))
+			expect(createAt).toBeGreaterThan(-1)
+			expect(createAt).toBeLessThan(alphaAt)
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("starts on the create row when there are no workspaces, and says so", () => {
+			const { panel } = makePanel([])
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+			expect(textOf(panel)).toContain("(no workspaces)")
+		})
+
+		it("marks a workspace with sessions with '›' and no other", () => {
+			const { panel } = makePanel([
+				...treeNodes,
+				node({ row: { id: "ws-x", name: "gamma", status: "hibernated", sessionCount: "?" } }),
+			])
+			expect(stripTerminalSequences(lineWith(panel, "alpha"))).toMatch(/alpha ›\s+2\s+Active/)
+			expect(stripTerminalSequences(lineWith(panel, "beta"))).not.toContain("›")
+			expect(stripTerminalSequences(lineWith(panel, "gamma"))).not.toContain("›")
+		})
+
 		it("keeps the console status of a workspace whose probe failed and shows a red '?' for sessions", () => {
-			// A first row takes the selection, so gamma renders with its own colours.
 			const { panel } = makePanel([
 				node(),
 				node({ row: { id: "ws-x", name: "gamma", status: "active", sessionCount: "?" }, unreachable: true }),
 			])
-			const lines = panel.render(120)
-			const row = lines.find((l) => stripAnsi(l).includes("gamma")) ?? ""
-			expect(stripAnsi(row)).toMatch(/gamma\s+Active\s+\?\s/)
-			expect(row).toContain("\x1b[36mActive")
-			expect(row).toContain("\x1b[31m?")
-			const text = lines.map(stripAnsi).join("\n")
+			const row = lineWith(panel, "gamma")
+			expect(stripTerminalSequences(row)).toMatch(/gamma\s+\?\s+Active\s/)
+			expect(row).toContain(testTheme.fg("accent", "Active"))
+			expect(row).toContain(testTheme.fg("error", "?"))
+			const text = textOf(panel)
 			expect(text).not.toMatch(/unreachable/i)
 			expect(text).not.toContain(UNREACHABLE_HINT)
 		})
@@ -122,274 +173,376 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel([
 				node({ row: { id: "ws-x", name: "gamma", status: "active", sessionCount: "?" }, unreachable: true }),
 			])
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
+			press(panel, "i")
+			const text = textOf(panel)
 			expect(text).toMatch(/Status\s+Active/)
 			expect(text).toMatch(/Sessions\s+\?\s+Could not reach this workspace\./)
 		})
 
-		it("shows a plain session count column for reachable workspaces", () => {
+		it("shows a plain session count for reachable workspaces", () => {
 			const { panel } = makePanel([node()])
-			const lines = panel.render(120)
-			expect(lines.map(stripAnsi).find((l) => l.includes("NAME / SESSION"))).toMatch(
-				/STATUS\s+SESSIONS\s+LAST ACTIVITY/,
-			)
-			const row = lines.find((l) => stripAnsi(l).includes("alpha")) ?? ""
-			expect(stripAnsi(row)).toMatch(/alpha\s+Active\s+2\s/)
-			expect(row).not.toContain("\x1b[31m")
+			const row = lineWith(panel, "alpha")
+			expect(stripTerminalSequences(row)).toMatch(/alpha ›\s+2\s+Active\s/)
+			expect(row).not.toContain(testTheme.fg("error", "2"))
 		})
 
 		it.each([
 			["hibernated", "Hibernated"],
 			["archived", "Archived"],
+			["starting", "Starting"],
 			["idle", "Idle"],
 			["completed", "Completed"],
 		] as const)("renders %s workspaces with the console word %s, dimmed and with no probe hint", (status, label) => {
 			const { panel } = makePanel([node(), node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
-			const lines = panel.render(120)
-			const row = lines.find((l) => stripAnsi(l).includes("gamma")) ?? ""
-			expect(row).toContain(`\x1b[2m${label}`)
-			expect(row).not.toContain("\x1b[31m")
-			panel.handleInput("j")
-			panel.handleInput("i")
-			const details = panel.render(120).map(stripAnsi).join("\n")
+			const row = lineWith(panel, "gamma")
+			expect(stripTerminalSequences(row)).toMatch(new RegExp(`gamma\\s+\\?\\s+${label}`))
+			expect(row).toContain(testTheme.fg("dim", label))
+			expect(row).not.toContain(testTheme.fg("error", "?"))
+			press(panel, "j", "i")
+			const details = textOf(panel)
 			expect(details).toMatch(new RegExp(`Status\\s+${label}`))
 			expect(details).not.toContain(UNREACHABLE_HINT)
 		})
 
-		it("renders a starting workspace as 'Starting', dimmed", () => {
+		it("renders active workspaces in the accent colour", () => {
 			const { panel } = makePanel([
 				node(),
-				node({ row: { id: "ws-s", name: "delta", status: "starting", sessionCount: "?" } }),
+				node({ row: { id: "ws-x", name: "gamma", status: "active", sessionCount: 0 } }),
 			])
-			const lines = panel.render(120)
-			const row = lines.find((l) => stripAnsi(l).includes("delta")) ?? ""
-			expect(stripAnsi(row)).toContain("Starting")
-			expect(row).toContain("\x1b[2mStarting")
-			expect(row).not.toContain("\x1b[31m")
-		})
-
-		it("capitalizes session statuses the same way as workspace statuses", () => {
-			const { panel } = makePanel()
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toMatch(/pty-abc12\s+Active/)
-			expect(text).toMatch(/pty-def34\s+Disconnected/)
-			expect(text).not.toMatch(/\s(active|disconnected)\s/)
+			expect(lineWith(panel, "gamma")).toContain(testTheme.fg("accent", "Active"))
 		})
 
 		it("shows an unknown session count for a starting workspace in details", () => {
 			const { panel } = makePanel([node({ row: { id: "ws-s", name: "delta", status: "starting", sessionCount: "?" } })])
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
+			press(panel, "i")
+			const text = textOf(panel)
 			expect(text).toMatch(/Status\s+Starting/)
 			expect(text).toMatch(/Sessions\s+\?\s+│/)
 		})
 
-		it("renders '(no workspaces)' when empty", () => {
-			const { panel } = makePanel([])
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("(no workspaces)")
-		})
-	})
-
-	describe("resource columns", () => {
-		it("shows resource values on workspace rows only; session rows stay blank", () => {
+		it("shows resource values in the details view only, not in the table", () => {
 			const { panel } = makePanel()
-			const lines = panel.render(120).map(stripAnsi)
-			const wsLine = lines.find((l) => l.includes("alpha"))
-			const sessionLine = lines.find((l) => l.includes("pty-abc12"))
-			expect(wsLine).toContain("1500m")
-			expect(wsLine).toContain("6Gi")
-			expect(wsLine).toContain("20Gi")
-			expect(sessionLine).not.toContain("1500m")
-			expect(sessionLine).not.toContain("6Gi")
-			expect(sessionLine).not.toContain("20Gi")
-		})
-
-		it("renders '-' on workspace rows when the server omitted resource fields", () => {
-			const { panel } = makePanel([
-				node({
-					row: {
-						id: "ws-x",
-						name: "gamma",
-						status: "active",
-						sessionCount: 0,
-						cpuMillicores: undefined,
-						ramBytes: undefined,
-						pvcSizeBytes: undefined,
-					},
-				}),
-			])
-			const line = panel
-				.render(120)
-				.map(stripAnsi)
-				.find((l) => l.includes("gamma"))
-			// CPU, RAM and PVC cells are the only dash sources on this line
-			// (name/status/relative times never contain dashes).
-			expect((line?.match(/-/g) ?? []).length).toBe(3)
+			const table = textOf(panel)
+			expect(table).not.toContain("1500m")
+			expect(table).not.toMatch(/\bCPU\b|\bRAM\b|\bPVC\b/)
 		})
 	})
 
 	describe("navigation", () => {
-		it("walks across workspace and session entries with j/k", () => {
+		it("moves across the create row and the workspaces with j/k and the arrows", () => {
 			const { panel } = makePanel()
-			// entries: [alpha, pty-abc12, pty-def34, beta]
 			expect(selectedLine(panel)).toContain("alpha")
-			panel.handleInput("j")
-			expect(selectedLine(panel)).toContain("pty-abc12")
-			panel.handleInput("j")
-			expect(selectedLine(panel)).toContain("pty-def34")
-			panel.handleInput("j")
+			press(panel, "j")
 			expect(selectedLine(panel)).toContain("beta")
-			panel.handleInput("k")
-			expect(selectedLine(panel)).toContain("pty-def34")
+			press(panel, "k")
+			expect(selectedLine(panel)).toContain("alpha")
+			press(panel, UP)
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+			press(panel, DOWN)
+			expect(selectedLine(panel)).toContain("alpha")
 		})
 
 		it("clamps at top and bottom", () => {
 			const { panel } = makePanel()
-			panel.handleInput("k")
-			expect(selectedLine(panel)).toContain("alpha")
-			for (let i = 0; i < 10; i++) panel.handleInput("j")
+			for (let i = 0; i < 5; i++) press(panel, "k")
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+			for (let i = 0; i < 10; i++) press(panel, "j")
 			expect(selectedLine(panel)).toContain("beta")
+		})
+
+		it("asks for a render after every key", () => {
+			const { panel, tui } = makePanel()
+			press(panel, "j")
+			expect(tui.requestRender).toHaveBeenCalled()
 		})
 	})
 
-	describe("actions", () => {
+	describe("workspace actions", () => {
 		it("Enter on a workspace resolves action='open-terminal'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("\r")
+			press(panel, ENTER)
 			expect(done).toHaveBeenCalledWith({ action: "open-terminal", node: treeNodes[0] })
 		})
 
-		it("Enter on a session resolves action='open-session'", () => {
+		it("Enter on the create row resolves action='create-workspace'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("\r")
-			expect(done).toHaveBeenCalledWith({ action: "open-session", node: treeNodes[0]?.sessions[0] })
+			press(panel, "k", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+		})
+
+		it("Enter creates a workspace when the list is empty", () => {
+			const { panel, done } = makePanel([])
+			press(panel, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
 		})
 
 		it("'d' on a workspace resolves action='delete-workspace'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("d")
+			press(panel, "d")
 			expect(done).toHaveBeenCalledWith({ action: "delete-workspace", node: treeNodes[0] })
-		})
-
-		it("'d' on a session resolves action='delete-session'", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("d")
-			expect(done).toHaveBeenCalledWith({ action: "delete-session", node: treeNodes[0]?.sessions[0] })
 		})
 
 		it("'r' on a workspace resolves action='rename-workspace'", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("r")
+			press(panel, "r")
 			expect(done).toHaveBeenCalledWith({ action: "rename-workspace", node: treeNodes[0] })
-		})
-
-		it("'r' is a no-op on a session entry (no session rename)", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("r")
-			expect(done).not.toHaveBeenCalled()
 		})
 
 		it("'n' on a workspace resolves action='new-session' for that workspace", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("n")
-			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
-		})
-
-		it("'n' on a session resolves action='new-session' for its workspace", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("j")
-			panel.handleInput("n")
-			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
-		})
-
-		it("'n' on a workspace without sessions resolves for that workspace", () => {
-			const { panel, done } = makePanel()
-			for (let i = 0; i < 3; i++) panel.handleInput("j")
-			panel.handleInput("n")
+			press(panel, "j", "n")
 			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[1] })
 		})
 
-		it("'n' is a no-op when the tree is empty", () => {
-			const { panel, done } = makePanel([])
-			panel.handleInput("n")
+		it("'n', 'd', 'r' and 'i' are no-ops on the create row", () => {
+			const { panel, done } = makePanel()
+			press(panel, "k", "n", "d", "r", "i")
 			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("WORKSPACE")
+		})
+
+		it("'n', 'd' and 'i' are no-ops when the list is empty", () => {
+			const { panel, done } = makePanel([])
+			press(panel, "n", "d", "i")
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("(no workspaces)")
 		})
 
 		it("'c' resolves action='create-workspace' from any row", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("c")
+			press(panel, "j", "c")
 			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
 		})
 
-		it("'c' works when the tree is empty", () => {
+		it("'c' works when the list is empty", () => {
 			const { panel, done } = makePanel([])
-			panel.handleInput("c")
+			press(panel, "c")
 			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
 		})
 
-		it("'n' and 'c' are inert while details are open", () => {
+		it("'s' does nothing", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("i")
-			panel.handleInput("n")
-			panel.handleInput("c")
-			expect(done).not.toHaveBeenCalled()
-		})
-
-		it("'s' no longer does anything", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("s")
-			panel.handleInput("j")
-			panel.handleInput("s")
+			press(panel, "s", "j", "s")
 			expect(done).not.toHaveBeenCalled()
 		})
 
 		it("Esc / q / x resolve done with undefined", () => {
-			for (const key of ["\x1b", "q", "x"]) {
+			for (const key of [ESC, "q", "x"]) {
 				const { panel, done } = makePanel()
-				panel.handleInput(key)
+				press(panel, key)
 				expect(done).toHaveBeenCalledWith(undefined)
 			}
 		})
 
-		it("Enter and 'd' are no-ops when the tree is empty", () => {
-			const { panel, done } = makePanel([])
-			panel.handleInput("\r")
-			panel.handleInput("d")
-			expect(done).not.toHaveBeenCalled()
+		it("does not ask for a render after the panel is done", () => {
+			const { panel, tui } = makePanel()
+			press(panel, ENTER)
+			expect(tui.requestRender).not.toHaveBeenCalled()
 		})
 	})
 
-	describe("details overlay", () => {
+	describe("→ into a workspace's sessions", () => {
+		it("shows the session level with its title, columns, rows and hint", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(text).toContain("Remote workspace: alpha")
+			expect(text).not.toContain("Remote workspaces")
+			expect(text).toMatch(/SESSION\s+STATUS\s+LAST ACTIVITY/)
+			expect(text).toMatch(/pty-abc12\s+Active\s+\S/)
+			expect(text).toMatch(/pty-def34\s+Disconnected/)
+			expect(text).toContain(SESSION_HINT_1)
+			expect(text).toContain(SESSION_HINT_2)
+			expect(text).not.toContain(CREATE_ROW)
+			expect(selectedLine(panel)).toContain("pty-abc12")
+		})
+
+		it("colours session statuses: Active accent, Disconnected warning", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT)
+			expect(lineWith(panel, "pty-abc12")).toContain(testTheme.fg("accent", "Active"))
+			expect(lineWith(panel, "pty-def34")).toContain(testTheme.fg("warning", "Disconnected"))
+		})
+
+		it.each([
+			["idle", "Idle"],
+			["completed", "Completed"],
+		] as const)("dims the %s session status", (status, label) => {
+			const { panel } = makePanel([node({ sessions: [session({ sessionName: "s-1", status })] })])
+			press(panel, RIGHT)
+			expect(lineWith(panel, "s-1")).toContain(testTheme.fg("dim", label))
+		})
+
+		it.each([ESC, LEFT, "q", "x"])("goes back to the workspace list with %j, keeping the workspace selected", (key) => {
+			const { panel, done } = makePanel()
+			press(panel, "j", RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: beta")
+			press(panel, key)
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("Remote workspaces")
+			expect(selectedLine(panel)).toContain("beta")
+		})
+
+		it("shows an empty text for a workspace without sessions", () => {
+			const { panel } = makePanel()
+			press(panel, "j", RIGHT)
+			expect(textOf(panel)).toContain("(no sessions in this workspace)")
+		})
+
+		it("does nothing on the create row", () => {
+			const { panel } = makePanel()
+			press(panel, "k", RIGHT)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+		})
+
+		it("opens an idle workspace's sessions", () => {
+			const { panel } = makePanel()
+			press(panel, "j", RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: beta")
+		})
+
+		it.each([
+			["hibernated", ARROW_MESSAGE.hibernated],
+			["archived", ARROW_MESSAGE.archived],
+			["starting", ARROW_MESSAGE.starting],
+		] as const)("explains how to open a %s workspace and stays on the list", (status, message) => {
+			const { panel, done } = makePanel([node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
+			press(panel, RIGHT)
+			const text = textOf(panel).replace(/\s*│\s*│?\s*/g, " ")
+			expect(text).toContain(message)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("explains an unreachable workspace", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-x", name: "gamma", status: "active", sessionCount: "?" }, unreachable: true }),
+			])
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain(ARROW_MESSAGE.unreachable)
+			expect(textOf(panel)).toContain("Remote workspaces")
+		})
+
+		it("uses the exact copy for each message", () => {
+			expect(ARROW_MESSAGE).toEqual({
+				hibernated: "This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.",
+				archived: "This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.",
+				starting: "This workspace is still starting. Try again in a moment.",
+				unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
+			})
+		})
+
+		it("clears the message on the next key", () => {
+			const { panel } = makePanel([
+				node(),
+				node({ row: { id: "ws-x", name: "gamma", status: "hibernated", sessionCount: "?" } }),
+			])
+			press(panel, "j", RIGHT)
+			expect(textOf(panel)).toContain(ARROW_MESSAGE.hibernated)
+			press(panel, "k")
+			expect(textOf(panel)).not.toContain(ARROW_MESSAGE.hibernated)
+		})
+
+		it("still runs Enter and n on a hibernated workspace after the message", () => {
+			const hibernated = node({ row: { id: "ws-x", name: "gamma", status: "hibernated", sessionCount: "?" } })
+			const first = makePanel([hibernated])
+			press(first.panel, RIGHT, ENTER)
+			expect(first.done).toHaveBeenCalledWith({ action: "open-terminal", node: hibernated })
+			const second = makePanel([hibernated])
+			press(second.panel, RIGHT, "n")
+			expect(second.done).toHaveBeenCalledWith({ action: "new-session", node: hibernated })
+		})
+
+		it("wraps a long message at a narrow width and keeps the height", () => {
+			const { panel } = makePanel(
+				[node({ row: { id: "ws-x", name: "gamma", status: "archived", sessionCount: "?" } })],
+				{
+					termRows: 30,
+				},
+			)
+			const before = panel.render(40)
+			press(panel, RIGHT)
+			const after = panel.render(40)
+			expect(after.length).toBe(before.length)
+			expect(after.map(stripTerminalSequences).join(" ")).toContain("This workspace is archived.")
+			for (const line of after) expect(visibleWidth(line)).toBeLessThanOrEqual(40)
+		})
+	})
+
+	describe("session level actions", () => {
+		it("Enter resolves action='open-session' for the selected session", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "j", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "open-session", node: treeNodes[0]?.sessions[1] })
+		})
+
+		it("'n' resolves action='new-session' for the workspace", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "j", "n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
+		})
+
+		it("'n' works in a workspace without sessions", () => {
+			const { panel, done } = makePanel()
+			press(panel, "j", RIGHT, "n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[1] })
+		})
+
+		it("'d' resolves action='delete-session'", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "d")
+			expect(done).toHaveBeenCalledWith({ action: "delete-session", node: treeNodes[0]?.sessions[0] })
+		})
+
+		it("'r' and 'c' do nothing on the session level", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "r", "c")
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("Enter, 'd' and 'i' are no-ops without sessions", () => {
+			const { panel, done } = makePanel()
+			press(panel, "j", RIGHT, ENTER, "d", "i")
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("(no sessions in this workspace)")
+		})
+
+		it("Enter and 'd' are no-ops on a session without a name", () => {
+			const { panel, done } = makePanel([node({ sessions: [session({ sessionName: "" })] })])
+			press(panel, RIGHT, ENTER, "d")
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("moves and clamps between sessions", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "k")
+			expect(selectedLine(panel)).toContain("pty-abc12")
+			press(panel, "j", "j", "j")
+			expect(selectedLine(panel)).toContain("pty-def34")
+		})
+	})
+
+	describe("details view", () => {
 		it("'i' shows workspace details including host, id and status", () => {
 			const { panel } = makePanel()
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("Type")
-			expect(text).toContain("workspace")
+			press(panel, "i")
+			const text = textOf(panel)
+			expect(text).toContain("workspace: alpha")
 			expect(text).toContain("Host")
 			expect(text).toContain("host.example")
 			expect(text).toContain("ws-aaaaaaaa-1")
 			expect(text).toMatch(/Status\s+Active/)
-			expect(text).not.toContain("NAME / SESSION")
+			expect(text).not.toContain("WORKSPACE  ")
 		})
 
-		it("'i' shows the workspace's resource requests in details", () => {
+		it("'i' shows the workspace's resource requests", () => {
 			const { panel } = makePanel()
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("CPU")
-			expect(text).toContain("1500m")
-			expect(text).toContain("RAM")
-			expect(text).toContain("6Gi")
-			expect(text).toContain("PVC")
-			expect(text).toContain("20Gi")
+			press(panel, "i")
+			const text = textOf(panel)
+			expect(text).toMatch(/CPU\s+1500m/)
+			expect(text).toMatch(/RAM\s+6Gi/)
+			expect(text).toMatch(/PVC\s+20Gi/)
 		})
 
 		it("'i' shows '-' for resource fields the server omitted", () => {
@@ -406,67 +559,254 @@ describe("RemoteWorkspacePanel", () => {
 					},
 				}),
 			])
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
+			press(panel, "i")
+			const text = textOf(panel)
 			expect(text).toMatch(/CPU\s+-/)
 			expect(text).toMatch(/RAM\s+-/)
 			expect(text).toMatch(/PVC\s+-/)
 		})
 
-		it("'i' on a session shows session details including workspace host", () => {
+		it("'i' on a session shows session details including the workspace host", () => {
 			const { panel } = makePanel()
-			panel.handleInput("j")
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("session")
-			expect(text).toContain("pty-abc12")
+			press(panel, RIGHT, "i")
+			const text = textOf(panel)
+			expect(text).toContain("session: pty-abc12")
 			expect(text).toContain("Workspace Host")
 			expect(text).toContain("host.example")
-			expect(text).toContain("Client connected")
-			expect(text).toContain("yes")
+			expect(text).toMatch(/Client connected\s+yes/)
 		})
 
 		it("'i' toggles back to the table", () => {
 			const { panel } = makePanel()
-			panel.handleInput("i")
-			panel.handleInput("i")
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("NAME / SESSION")
-			expect(text).not.toContain("Workspace Host")
+			press(panel, "i", "i")
+			const text = textOf(panel)
+			expect(text).toMatch(/WORKSPACE\s+SESSIONS/)
+			expect(text).not.toContain("Host")
 		})
 
-		it("esc closes details instead of the panel", () => {
+		it("Esc, q and x close details instead of the panel or the level", () => {
+			for (const key of [ESC, "q", "x"]) {
+				const { panel, done } = makePanel()
+				press(panel, RIGHT, "i", key)
+				expect(done).not.toHaveBeenCalled()
+				const text = textOf(panel)
+				expect(text).toContain("Remote workspace: alpha")
+				expect(text).toMatch(/SESSION\s+STATUS/)
+			}
+		})
+
+		it("navigation, action and search keys are inert while details are open", () => {
 			const { panel, done } = makePanel()
-			panel.handleInput("i")
-			panel.handleInput("\x1b")
+			press(panel, "i", "j", ENTER, "d", "r", "n", "c", RIGHT, "/")
 			expect(done).not.toHaveBeenCalled()
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("NAME / SESSION")
-		})
-
-		it("navigation and action keys are inert while details are open", () => {
-			const { panel, done } = makePanel()
-			panel.handleInput("i")
-			panel.handleInput("j")
-			panel.handleInput("\r")
-			panel.handleInput("d")
-			panel.handleInput("r")
-			expect(done).not.toHaveBeenCalled()
-		})
-
-		it("'i' is a no-op when the tree is empty", () => {
-			const { panel, done } = makePanel([])
-			panel.handleInput("i")
-			expect(done).not.toHaveBeenCalled()
-			const text = panel.render(120).map(stripAnsi).join("\n")
-			expect(text).toContain("(no workspaces)")
+			expect(textOf(panel)).toContain("workspace: alpha")
+			press(panel, ESC)
+			expect(textOf(panel)).toContain("/ search")
+			expect(selectedLine(panel)).toContain("alpha")
 		})
 
 		it("emits the same line count with details open as with the table", () => {
 			const { panel } = makePanel(treeNodes, { termRows: 20 })
 			const baseline = panel.render(120).length
-			panel.handleInput("i")
+			press(panel, "i")
 			expect(panel.render(120).length).toBe(baseline)
+		})
+	})
+
+	describe("search", () => {
+		it("'/' focuses the search line", () => {
+			const { panel } = makePanel()
+			press(panel, "/")
+			const text = textOf(panel)
+			expect(text).toContain("/ █")
+			expect(text).toContain(SEARCH_HINT)
+			expect(text).not.toContain("/ search")
+		})
+
+		it("filters workspaces by name, case-insensitive, and keeps the create row", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "A", "L", "P")
+			const text = textOf(panel)
+			expect(text).toContain("/ ALP█")
+			expect(text).toContain("alpha")
+			expect(text).not.toContain("beta")
+			expect(text).toContain(CREATE_ROW)
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("matches the disambiguated display name too", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-1", name: "dup", displayName: "dup-ws1", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-2", name: "dup", displayName: "dup-ws2", status: "active", sessionCount: 0 } }),
+			])
+			press(panel, "/", "w", "s", "2")
+			const text = textOf(panel)
+			expect(text).toContain("dup-ws2")
+			expect(text).not.toContain("dup-ws1")
+		})
+
+		it("says when nothing matches and selects the create row", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "z", "z", "z")
+			const text = textOf(panel)
+			expect(text).toContain("No workspaces match.")
+			expect(text).toContain(CREATE_ROW)
+			press(panel, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+		})
+
+		it("treats letters as text while focused", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "c", "n", "d", "r", "q", "x", "i", "j", "k", "s", "/")
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("/ cndrqxijks/█")
+		})
+
+		it("moves inside the results with the arrow keys", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-1", name: "api-one", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-2", name: "web", status: "active", sessionCount: 0 } }),
+				node({ row: { id: "ws-3", name: "api-two", status: "active", sessionCount: 0 } }),
+			])
+			press(panel, "/", "a", "p", "i", DOWN)
+			expect(selectedLine(panel)).toContain("api-two")
+			press(panel, DOWN)
+			expect(selectedLine(panel)).toContain("api-two")
+			press(panel, UP, UP)
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+		})
+
+		it("Enter acts on the selected match and leaves search", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "b", "e", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "open-terminal", node: treeNodes[1] })
+		})
+
+		it("Esc clears the query and leaves search; the next Esc closes", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "b", "e", ESC)
+			const text = textOf(panel)
+			expect(text).toContain("/ search")
+			expect(text).toContain("alpha")
+			expect(text).toContain("beta")
+			expect(selectedLine(panel)).toContain("alpha")
+			expect(done).not.toHaveBeenCalled()
+			press(panel, ESC)
+			expect(done).toHaveBeenCalledWith(undefined)
+		})
+
+		it("Backspace edits the query", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "z", "a", BACKSPACE, BACKSPACE)
+			const text = textOf(panel)
+			expect(text).toContain("/ █")
+			expect(text).toContain("alpha")
+			expect(text).toContain("beta")
+			press(panel, BACKSPACE)
+			expect(textOf(panel)).toContain("/ █")
+		})
+
+		it("accepts pasted text", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "\x1b[200~bet\x1b[201~")
+			expect(textOf(panel)).toContain("/ bet█")
+			expect(textOf(panel)).not.toContain("alpha")
+		})
+
+		it("ignores other control keys while focused", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "\t", "\x01")
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("/ █")
+		})
+
+		it("→ opens the selected match's sessions and keeps the query for the way back", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "a", "l", RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: alpha")
+			expect(textOf(panel)).toContain("/ search")
+			press(panel, LEFT)
+			const text = textOf(panel)
+			expect(text).toContain("/ al")
+			expect(text).not.toContain("/ al█")
+			expect(text).not.toContain("beta")
+			expect(selectedLine(panel)).toContain("alpha")
+			expect(text).toContain(WORKSPACE_HINT_1)
+		})
+
+		it("Esc clears a kept query before it closes the panel", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "a", "l", RIGHT, LEFT, ESC)
+			expect(done).not.toHaveBeenCalled()
+			const text = textOf(panel)
+			expect(text).toContain("/ search")
+			expect(text).toContain("beta")
+			expect(selectedLine(panel)).toContain("alpha")
+			press(panel, ESC)
+			expect(done).toHaveBeenCalledWith(undefined)
+		})
+
+		it("q and x still close the panel while a query is kept", () => {
+			for (const key of ["q", "x"]) {
+				const { panel, done } = makePanel()
+				press(panel, "/", "a", "l", RIGHT, LEFT, key)
+				expect(done).toHaveBeenCalledWith(undefined)
+			}
+		})
+
+		it("→ on a hibernated match shows the message and leaves search", () => {
+			const { panel } = makePanel([
+				node({ row: { id: "ws-x", name: "gamma", status: "hibernated", sessionCount: "?" } }),
+			])
+			press(panel, "/", "g", RIGHT)
+			expect(textOf(panel)).toContain(ARROW_MESSAGE.hibernated)
+			expect(textOf(panel)).toContain(WORKSPACE_HINT_1)
+		})
+
+		it("filters sessions by name on the session level", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "D", "E", "F")
+			const text = textOf(panel)
+			expect(text).toContain("pty-def34")
+			expect(text).not.toContain("pty-abc12")
+			expect(selectedLine(panel)).toContain("pty-def34")
+		})
+
+		it("says when no session matches", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "z")
+			expect(textOf(panel)).toContain("No sessions match.")
+		})
+
+		it("Enter on a session match opens it", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "/", "d", "e", "f", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "open-session", node: treeNodes[0]?.sessions[1] })
+		})
+
+		it("Esc on the session level clears the session search, then goes back", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "/", "d", "e", "f", ESC)
+			expect(textOf(panel)).toContain("pty-abc12")
+			expect(textOf(panel)).toContain("Remote workspace: alpha")
+			press(panel, ESC)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("← in session search goes back to the workspaces", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "d", LEFT)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("starts each session level with an empty search", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "d", "e", "f", LEFT, RIGHT)
+			const text = textOf(panel)
+			expect(text).toContain("/ search")
+			expect(text).toContain("pty-abc12")
 		})
 	})
 
@@ -497,13 +837,13 @@ describe("RemoteWorkspacePanel", () => {
 		const summaryLine = (panel: RemoteWorkspacePanel): string | undefined =>
 			panel
 				.render(120)
-				.map(stripAnsi)
+				.map(stripTerminalSequences)
 				.find((l) => l.includes("you:"))
 
 		const orgLine = (panel: RemoteWorkspacePanel): string | undefined =>
 			panel
 				.render(120)
-				.map(stripAnsi)
+				.map(stripTerminalSequences)
 				.find((l) => l.includes("org:"))
 
 		it("renders the usage-vs-quota summary as two lines: user first, org below", () => {
@@ -512,6 +852,12 @@ describe("RemoteWorkspacePanel", () => {
 			expect(line).toContain("you: 4500m/16000m CPU · 6Gi/16Gi RAM · 20Gi/120Gi PVC · 3/10 workspaces")
 			expect(line).not.toContain("org:")
 			expect(orgLine(panel)).toContain("org: 9000m/16000m CPU · 6Gi/16Gi RAM · 30Gi/400Gi PVC · 7/10 workspaces")
+		})
+
+		it("keeps the summary on the session level", () => {
+			const { panel } = makePanel(treeNodes, { quota })
+			press(panel, RIGHT)
+			expect(summaryLine(panel)).toContain("you: 4500m/16000m CPU")
 		})
 
 		it("renders current and max RAM in one shared unit, decimals on the current side when needed", () => {
@@ -573,13 +919,15 @@ describe("RemoteWorkspacePanel", () => {
 			expect(summaryLine(panel)).toBeUndefined()
 		})
 
-		it("fills the summary in when an in-flight quota fetch settles", async () => {
+		it("fills the summary in when an in-flight quota fetch settles, keeping the height", async () => {
 			const quotaPromise = Promise.resolve(quota)
 			const { panel, tui } = makePanel(treeNodes, { quota: quotaPromise })
 			expect(summaryLine(panel)).toBeUndefined()
+			const before = panel.render(120).length
 			await quotaPromise
 			expect(tui.requestRender).toHaveBeenCalled()
 			expect(summaryLine(panel)).toContain("you: 4500m/16000m CPU")
+			expect(panel.render(120).length).toBe(before)
 		})
 
 		it("keeps the summary empty when the quota promise rejects", async () => {
@@ -600,69 +948,159 @@ describe("RemoteWorkspacePanel", () => {
 	})
 
 	describe("stable height", () => {
-		it("emits the same line count across navigation when entries exceed viewport", () => {
-			const manyNodes: RemoteWorkspaceNode[] = Array.from({ length: 12 }, (_, i) =>
-				node({
-					row: { id: `ws-${i}`, name: `n-${i}`, status: "active", sessionCount: 1 },
-					sessions: [session({ workspaceId: `ws-${i}`, sessionName: `s-${i}` })],
-				}),
-			)
+		const manyNodes: RemoteWorkspaceNode[] = Array.from({ length: 12 }, (_, i) =>
+			node({
+				row: { id: `ws-${i}`, name: `n-${i}`, status: "active", sessionCount: 1 },
+				sessions: [session({ workspaceId: `ws-${i}`, sessionName: `s-${i}` })],
+			}),
+		)
+
+		it("emits the same line count across navigation when rows exceed the viewport", () => {
 			const { panel } = makePanel(manyNodes, { termRows: 18 })
 			const baseline = panel.render(120).length
-			for (let i = 0; i < 23; i++) {
-				panel.handleInput("j")
+			for (let i = 0; i < 14; i++) {
+				press(panel, "j")
 				expect(panel.render(120).length).toBe(baseline)
 			}
 		})
 
-		it("emits the same line count for empty and populated trees", () => {
+		it("shows scroll indicators when rows exceed the viewport", () => {
+			const { panel } = makePanel(manyNodes, { termRows: 20 })
+			expect(textOf(panel)).toMatch(/↓ \d+ more/)
+			for (let i = 0; i < 12; i++) press(panel, "j")
+			expect(textOf(panel)).toMatch(/↑ \d+ more/)
+			expect(selectedLine(panel)).toContain("n-11")
+		})
+
+		it("emits the same line count for empty and populated lists", () => {
 			const { panel: empty } = makePanel([], { termRows: 20 })
 			const { panel: full } = makePanel(treeNodes, { termRows: 20 })
 			expect(empty.render(120).length).toBe(full.render(120).length)
 		})
+
+		for (const width of [20, 40, 60, 80, 120]) {
+			it(`emits the same line count in every state at width ${width}`, () => {
+				const { panel } = makePanel(
+					[...treeNodes, node({ row: { id: "ws-x", name: "gamma", status: "archived", sessionCount: "?" } })],
+					{ termRows: 30 },
+				)
+				const baseline = panel.render(width).length
+				const states: string[][] = [["/", "a"], [ESC], ["i"], ["i"], [RIGHT], ["/"], [ESC], ["i"], [ESC], [LEFT]]
+				for (const keys of states) {
+					press(panel, ...keys)
+					expect(panel.render(width).length).toBe(baseline)
+				}
+				press(panel, "j", "j", RIGHT)
+				expect(textOf(panel, width).replace(/[│\s]+/g, " ")).toContain("This workspace is")
+				expect(panel.render(width).length).toBe(baseline)
+			})
+		}
 	})
 
 	describe("direct instantiation", () => {
 		it("can be constructed without the helper", () => {
 			const tui = { requestRender: vi.fn(), terminal: { rows: 24, cols: 80 } }
 			const done = vi.fn()
-			const panel = new RemoteWorkspacePanel(treeNodes, tui, done)
+			const panel = new RemoteWorkspacePanel(treeNodes, tui, testTheme, done)
 			expect(panel.render(80).length).toBeGreaterThan(0)
 		})
 	})
 
 	describe("narrow terminals", () => {
-		it("keeps the NAME flex column at MIN_COL_WIDTH when the fixed resource columns crowd the row", () => {
-			const { panel } = makePanel([
-				node({ row: { id: "ws-long-1", name: "abcdefghijklmnop", status: "active", sessionCount: 0 } }),
-			])
-			const lines = panel.render(60).map(stripAnsi)
-			const line = lines.find((l) => l.includes("> "))
-			// The name truncates but never below MIN_COL_WIDTH: a width-8 cell
-			// still shows 7 name characters plus the ellipsis.
-			expect(line).toContain("abcdefg")
-			// The fixed resource columns are never squeezed: their headers
-			// survive intact on the header row.
-			const header = lines.find((l) => l.includes("STATUS"))
-			expect(header).toMatch(/NAME \/ \S*…/)
-			expect(header).toContain("SESSIONS")
-			expect(header).toContain("CPU")
-			expect(header).toContain("RAM")
-			expect(header).toContain("PVC")
+		const longNodes = [node({ row: { id: "ws-long-1", name: "abcdefghijklmnop", status: "active", sessionCount: 3 } })]
+		const header = (panel: RemoteWorkspacePanel, width: number) =>
+			panel
+				.render(width)
+				.map(stripTerminalSequences)
+				.find((l) => l.includes("WORKSPACE") || l.includes("WORKSP")) ?? ""
+
+		it("shows every column when there is room", () => {
+			const { panel } = makePanel(longNodes)
+			expect(header(panel, 60)).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+LAST ACTIVITY/)
+		})
+
+		it("drops LAST ACTIVITY first", () => {
+			const { panel } = makePanel(longNodes)
+			const h = header(panel, 45)
+			expect(h).toContain("STATUS")
+			expect(h).toContain("SESSIONS")
+			expect(h).not.toContain("LAST")
+		})
+
+		it("drops STATUS next", () => {
+			const { panel } = makePanel(longNodes)
+			const h = header(panel, 32)
+			expect(h).toContain("SESSIONS")
+			expect(h).not.toContain("STATUS")
+		})
+
+		it("drops SESSIONS last, then truncates the name and keeps the '›' marker", () => {
+			const { panel } = makePanel(longNodes)
+			const h = header(panel, 18)
+			expect(h).not.toContain("SESSIONS")
+			const row = selectedLine(panel, 18) ?? ""
+			expect(row).toContain("…")
+			expect(row).toContain("›")
+		})
+
+		it("drops session-level columns in the same order", () => {
+			const { panel } = makePanel([node({ sessions: [session({ sessionName: "a-long-session-name" })] })])
+			press(panel, RIGHT)
+			const at = (width: number) =>
+				panel
+					.render(width)
+					.map(stripTerminalSequences)
+					.find((l) => l.includes("SESSION")) ?? ""
+			expect(at(80)).toMatch(/SESSION\s+STATUS\s+LAST ACTIVITY/)
+			expect(at(40)).toContain("STATUS")
+			expect(at(40)).not.toContain("LAST")
+			expect(at(24)).not.toContain("STATUS")
+		})
+
+		it("wraps the hint onto more lines instead of cutting it", () => {
+			const { panel } = makePanel()
+			const text = textOf(panel, 40)
+			for (const segment of [
+				"enter: open shell",
+				"→: sessions",
+				"n: new session",
+				"c: create",
+				"/: search",
+				"i: details",
+				"d: delete",
+				"r: rename",
+				"esc: close",
+			]) {
+				expect(text).toContain(segment)
+			}
 		})
 
 		// Regression: border title math produced a negative "─".repeat count
 		// below the title width, crashing with RangeError.
-		for (const width of [1, 2, 3, 4, 5, 8, 10, 16, 24]) {
-			it(`renders without crashing or overflowing at width ${width}`, () => {
-				const { panel } = makePanel()
-				let lines: string[] = []
-				expect(() => {
-					lines = panel.render(width)
-				}).not.toThrow()
-				for (const line of lines) {
-					expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		for (const width of [1, 2, 3, 4, 5, 8, 10, 16, 20, 24, 40, 60, 80, 120]) {
+			it(`renders every state without crashing or overflowing at width ${width}`, () => {
+				const { panel } = makePanel([
+					...treeNodes,
+					node({ row: { id: "ws-x", name: "gamma", status: "hibernated", sessionCount: "?" } }),
+				])
+				const check = () => {
+					let lines: string[] = []
+					expect(() => {
+						lines = panel.render(width)
+					}).not.toThrow()
+					for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 				}
+				check()
+				press(panel, "/", "a")
+				check()
+				press(panel, ESC, "i")
+				check()
+				press(panel, "i", RIGHT)
+				check()
+				press(panel, "i")
+				check()
+				press(panel, ESC, LEFT, "j", "j", RIGHT)
+				check()
 			})
 		}
 	})

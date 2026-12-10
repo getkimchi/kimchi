@@ -20,22 +20,106 @@ this command is not on it.
 
 ## The browser panel
 
-Each workspace is a row. Its sessions are nested under it (`├─` / `└─`).
+The panel has two levels: the workspace table, and the sessions of one workspace.
+
+### Workspace level
+
+```
+╭───────────────────────────── Remote workspaces ──────────────────────────────╮
+│ / search                                                                     │
+│   WORKSPACE               SESSIONS  STATUS      LAST ACTIVITY                │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│   + Create new workspace                                                     │
+│ > storefront-redesign ›   3         Active      15m ago                      │
+│   payments-api            ?         Hibernated  2d ago                       │
+│                                                                              │
+│   you: 1500m/16000m CPU · 2/10 workspaces                                    │
+│   org: 9000m/16000m CPU · 7/10 workspaces                                    │
+│   enter: open shell  →: sessions  n: new session  c: create                  │
+│   /: search  i: details  d: delete  r: rename  esc: close                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+The `+ Create new workspace` row is always first. The selection starts on the first workspace.
+`›` after a name means the workspace has sessions to show with `→`.
 
 | Key | Action |
 |---|---|
-| `↑` / `↓` (or `j` / `k`) | Move between workspaces and sessions |
+| `↑` / `↓` (or `k` / `j`) | Move between rows |
 | `Enter` on a workspace | Open a shell in it (same as `/terminal`). Wakes it if needed |
-| `Enter` on a session | Reattach to the session in the PTY overlay. Wakes the workspace if needed |
-| `n` | Start a new kimchi session in the selected workspace (or in the workspace of the selected session) |
-| `c` | Create a workspace in the wizard (see below) |
-| `d` | Delete the selected workspace (with all its sessions) or session, after a confirmation |
+| `Enter` on the create row, or `c` | Create a workspace in the wizard (see below) |
+| `→` | Show the sessions of the selected workspace. Never wakes it |
+| `n` | Start a new kimchi session in the selected workspace |
+| `d` | Delete the selected workspace (with all its sessions), after a confirmation |
 | `r` | Rename the selected workspace |
-| `i` | Show details of the selected row |
+| `i` | Show details of the selected workspace |
+| `/` | Search (see below) |
 | `Esc` / `q` / `x` | Close details, then the panel |
 
-Rename and delete keep you in the panel and refresh it. Every other action closes it.
-`/sync` is no longer a key in this panel. Use the `/sync` command.
+`→` does not open a workspace whose sessions kimchi did not list. It shows a message instead,
+and the next key clears it:
+
+| Workspace | Message |
+|---|---|
+| Hibernated | `This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.` |
+| Archived | `This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.` |
+| Starting | `This workspace is still starting. Try again in a moment.` |
+| Could not be reached | `Could not reach this workspace. Press Enter to wake it and open a shell.` |
+
+### Session level
+
+```
+╭─────────────────── Remote workspace: storefront-redesign ────────────────────╮
+│ / search                                                                     │
+│   SESSION             STATUS        LAST ACTIVITY                            │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│ > fix-flaky-checkout  Active        15m ago                                  │
+│   bundle-size         Disconnected  22m ago                                  │
+│                                                                              │
+│   ←: workspaces  enter: open  n: new session  /: search                      │
+│   i: details  d: delete  esc: back                                           │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+The sessions come from the list kimchi made when the panel opened. `→` does not ask the
+workspace again. A workspace without sessions shows `(no sessions in this workspace)`.
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` (or `k` / `j`) | Move between sessions |
+| `Enter` | Reattach to the session in the PTY overlay. Wakes the workspace if needed |
+| `n` | Start a new kimchi session in this workspace |
+| `d` | Delete the selected session, after a confirmation |
+| `i` | Show details of the selected session |
+| `/` | Search (see below) |
+| `←` / `Esc` / `q` / `x` | Back to the workspace level, with the same workspace selected |
+
+### Search
+
+`/` focuses the search line on either level. Typing filters the rows by name (workspace name or
+session name, case-insensitive substring). While the search line has focus, letters are text,
+not shortcuts.
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` | Move inside the results |
+| `Backspace` | Edit the query |
+| `Enter` | Act on the selected row and leave search |
+| `→` / `←` | Leave search and go into the selected workspace, or back to the workspaces |
+| `Esc` | Clear the query and leave search |
+
+The create row stays visible while you search. Without a match the panel says
+`No workspaces match.` or `No sessions match.` A query you leave with `→` stays in place when you
+come back with `←`. Then the first `Esc` clears it, and the next one closes the panel.
+
+Rename and delete keep you in the panel and refresh it. The panel opens again at the workspace
+level. Every other action closes it. `/sync` is no longer a key in this panel. Use the `/sync`
+command.
+
+In a narrow terminal the columns go away in this order: LAST ACTIVITY, STATUS, SESSIONS. Then the
+name is cut. The hint wraps onto more lines.
 
 ## Statuses
 
@@ -64,7 +148,7 @@ The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?`
 | Credentials rejected | `Could not verify your credentials: <reason>` |
 | Listing fails | `Could not list workspaces: <reason>`. The panel does not open |
 | No workspaces | The create wizard opens, titled `Create your first workspace` |
-| Last workspace deleted | The panel stays open and empty. Press `c` to create one |
+| Last workspace deleted | The panel stays open with only the create row and `(no workspaces)`. Press `Enter` or `c` to create one |
 | Workspace does not start in time (new session) | `The workspace did not start in time. Try again from /remote-workspace.` |
 
 ## Create a workspace

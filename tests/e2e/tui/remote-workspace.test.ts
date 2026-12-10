@@ -33,15 +33,20 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				const view = viewText(terminal)
 				expect(view).toContain("Remote workspaces")
 				expect(view).toContain("awake-box")
-				expect(view).toContain("proj-abc123")
 				expect(view).toContain("sleepy-box")
 				// Workspace rows use the web console's words.
-				expect(view).toMatch(/sleepy-box\s+Hibernated\s+\?/)
-				expect(view).toMatch(/awake-box\s+Active\s+1\s/)
-				trace.step("both workspaces and the running session are listed")
+				expect(view).toMatch(/sleepy-box\s+\?\s+Hibernated/)
+				expect(view).toMatch(/awake-box ›\s+1\s+Active/)
+				trace.step("both workspaces are listed")
 
-				// Rows: awake-box, its session, sleepy-box.
-				terminal.keyPress("j")
+				// Selection starts on awake-box, the first real workspace.
+				terminal.keyRight()
+				await waitForText(terminal, "proj-abc123", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("the running session is listed inside its workspace")
+				terminal.keyLeft()
+				await waitForText(terminal, /WORKSPACE\s+SESSIONS/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+
+				// Rows: create row, awake-box, sleepy-box.
 				terminal.keyPress("j")
 				terminal.keyPress("i")
 				await waitForText(terminal, /Sessions\s+\?/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -54,7 +59,7 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				trace.step("listing made no PUT, no resume and no call to the hibernated worker")
 
 				terminal.keyEscape()
-				await waitForText(terminal, "NAME / SESSION", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, /WORKSPACE\s+SESSIONS/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.keyEscape()
 				await waitForText(terminal, (text) => !text.includes(PANEL_HINT), {
 					timeoutMs: INPUT_TIMEOUT_MS,

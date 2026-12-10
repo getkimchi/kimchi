@@ -1,6 +1,6 @@
+import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
-import { matchesKey } from "@earendil-works/pi-tui"
-import { fg } from "../../../ansi.js"
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { formatRelativeTime } from "../../../components/relative-time.js"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
@@ -9,18 +9,18 @@ import { formatK8sBytes, formatMillicores } from "../../teleport/ui/format-bytes
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
 import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "../service.js"
+import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
+import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
-// scrollable viewport so that the bordered chrome fits inside maxHeight, and
-// always emits the same line count regardless of selection, which keeps
-// the pi-tui overlay compositor from shifting the chat content underneath.
+// viewport so the frame fits inside maxHeight, and emits the same line count
+// in every state at one width, so the overlay never shifts the chat below it.
 const MAX_HEIGHT_PCT = 0.8
 
-// Lines outside the scrollable body:
-//   top border (1) + header (1) + divider (1)
-//   + top scroll indicator (1) + bottom scroll indicator (1)
-//   + quota summary or empty rows (2) + hint (1) + bottom border (1)
-const CHROME_LINES = 9
+// Lines outside the scrollable body and the hint: top border, search line,
+// header, divider, two scroll indicators, message line, two quota lines and
+// the bottom border.
+const FIXED_CHROME_LINES = 10
 
 export type RemoteWorkspaceResult =
 	| { action: "open-terminal"; node: RemoteWorkspaceNode }
@@ -36,37 +36,29 @@ interface PickerTui {
 	terminal: { rows: number; cols?: number }
 }
 
-function formatAbsoluteTime(d: Date): string {
-	// Stable, locale-independent representation for the details view.
-	return d
-		.toISOString()
-		.replace("T", " ")
-		.replace(/\.\d{3}Z$/, " UTC")
-}
+export const CREATE_ROW = "+ Create new workspace"
+export const UNREACHABLE_HINT = "Could not reach this workspace."
 
-function dim(s: string): string {
-	return `\x1b[2m${s}\x1b[22m`
-}
+/** Shown in the modal when `→` cannot open a workspace's sessions. */
+export const ARROW_MESSAGE = {
+	hibernated: "This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.",
+	archived: "This workspace is archived. Press Enter to restore it and open a shell, or n to start a session.",
+	starting: "This workspace is still starting. Try again in a moment.",
+	unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
+} as const
 
-function pad(s: string, width: number): string {
-	if (s.length >= width) return s
-	return s + " ".repeat(width - s.length)
-}
-
-function truncate(s: string, width: number): string {
-	if (s.length <= width) return s
-	if (width <= 1) return s.slice(0, width)
-	return `${s.slice(0, width - 1)}…`
-}
-
-function computeVisibleWindow(selected: number, total: number, maxVisible: number): { start: number; end: number } {
-	if (total <= maxVisible) return { start: 0, end: total }
-	const half = Math.floor(maxVisible / 2)
-	let start = selected - half
-	if (start < 0) start = 0
-	if (start + maxVisible > total) start = total - maxVisible
-	return { start, end: start + maxVisible }
-}
+const WORKSPACE_HINT = [
+	["enter: open shell", "→: sessions", "n: new session", "c: create"],
+	["/: search", "i: details", "d: delete", "r: rename", "esc: close"],
+]
+const SESSION_HINT = [
+	["←: workspaces", "enter: open", "n: new session", "/: search"],
+	["i: details", "d: delete", "esc: back"],
+]
+const SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "esc: clear search"]]
+const DETAILS_HINT = [["i: back", "esc/q/x: close details"]]
+// Every hint gets the same number of rows, so switching state never changes the height.
+const ALL_HINTS = [WORKSPACE_HINT, SESSION_HINT, SEARCH_HINT, DETAILS_HINT]
 
 // Workspace words match the web console. Session rows have no console
 // equivalent, so they keep kimchi's words, capitalized the same way.
@@ -80,81 +72,80 @@ const STATUS_LABEL: Record<CombinedStatus, string> = {
 	completed: "Completed",
 }
 
-export const UNREACHABLE_HINT = "Could not reach this workspace."
-
-function statusLabel(s: CombinedStatus): string {
-	const text = STATUS_LABEL[s]
-	switch (s) {
-		case "active":
-			return fg("36", text)
-		case "disconnected":
-			return fg("33", text)
-		case "starting":
-		case "idle":
-		case "hibernated":
-		case "archived":
-		case "completed":
-			return dim(text)
-	}
+function statusStyle(theme: Theme, status: CombinedStatus): (s: string) => string {
+	if (status === "active") return (s) => theme.fg("accent", s)
+	if (status === "disconnected") return (s) => theme.fg("warning", s)
+	return (s) => theme.fg("dim", s)
 }
 
-const HEADERS = {
-	name: "NAME / SESSION",
-	status: "STATUS",
-	sessions: "SESSIONS",
-	lastActivity: "LAST ACTIVITY",
-	cpu: "CPU",
-	ram: "RAM",
-	pvc: "PVC",
+function formatAbsoluteTime(d: Date): string {
+	// Stable, locale-independent representation for the details view.
+	return d
+		.toISOString()
+		.replace("T", " ")
+		.replace(/\.\d{3}Z$/, " UTC")
 }
 
-const MIN_COL_WIDTH = 8
-
-type Entry =
-	| { kind: "workspace"; node: RemoteWorkspaceNode }
-	| { kind: "session"; node: RemoteSessionNode; isLast: boolean }
-
-function entryStatus(entry: Entry): CombinedStatus {
-	if (entry.kind === "session") return entry.node.status
-	// A failed probe is not a workspace status: the row keeps the console's
-	// status and the SESSIONS cell shows the failure.
-	return entry.node.row.status
+function computeVisibleWindow(selected: number, total: number, maxVisible: number): { start: number; end: number } {
+	if (total <= maxVisible) return { start: 0, end: total }
+	const half = Math.floor(maxVisible / 2)
+	let start = selected - half
+	if (start < 0) start = 0
+	if (start + maxVisible > total) start = total - maxVisible
+	return { start, end: start + maxVisible }
 }
 
-/** Session count on workspace rows; blank on session rows. */
-function sessionsText(entry: Entry): string {
-	return entry.kind === "workspace" ? String(entry.node.row.sessionCount) : ""
+function workspaceName(node: RemoteWorkspaceNode): string {
+	return node.row.displayName || node.row.name || "-"
 }
 
-function sessionsCell(entry: Entry): string {
-	const text = sessionsText(entry)
-	return entry.kind === "workspace" && entry.node.unreachable ? fg("31", text) : text
+/** `›` tells the user that `→` has sessions to show. */
+function sessionsMarker(node: RemoteWorkspaceNode): string {
+	return typeof node.row.sessionCount === "number" && node.row.sessionCount > 0 ? " ›" : ""
 }
 
-function entryLastActivity(entry: Entry): Date | undefined {
-	return entry.kind === "session" ? entry.node.lastActivityAt : entry.node.row.lastActivityAt
+/** Why `→` cannot open this workspace's sessions, or undefined when it can. */
+function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
+	const { status } = node.row
+	if (status === "starting" || status === "hibernated" || status === "archived") return ARROW_MESSAGE[status]
+	if (node.unreachable) return ARROW_MESSAGE.unreachable
+	return undefined
 }
 
-function entryNameText(entry: Entry): string {
-	if (entry.kind === "workspace") return entry.node.row.displayName || entry.node.row.name || "-"
-	const connector = entry.isLast ? "└─ " : "├─ "
-	return `${connector}${entry.node.sessionName || "-"}`
+/** The name cell keeps the `›` marker visible when the name truncates. */
+function nameCell(name: string, marker: string, width: number, style: (s: string) => string): string {
+	if (!marker || width <= marker.length) return cell(name, width, style)
+	const clipped = truncateToWidth(name, width - marker.length, "…")
+	return cell(`${clipped}${marker}`, width, style)
 }
+
+type WorkspaceItem = { kind: "create" } | { kind: "workspace"; node: RemoteWorkspaceNode }
+
+type Level = { kind: "workspaces" } | { kind: "sessions"; node: RemoteWorkspaceNode }
+
+type DetailsTarget = { kind: "workspace"; node: RemoteWorkspaceNode } | { kind: "session"; node: RemoteSessionNode }
 
 export class RemoteWorkspacePanel implements Component {
-	private selectedIndex = 0
 	private readonly now = new Date()
-	private readonly entries: Entry[]
-	/** Details overlay for the selected entry, toggled with `i`. */
+	private level: Level = { kind: "workspaces" }
+	private workspaceSearch: SearchState = { query: "", focused: false }
+	private sessionSearch: SearchState = { query: "", focused: false }
+	private workspaceIndex: number
+	private sessionIndex = 0
+	/** Details view for the selected row, toggled with `i`. */
 	private showDetails = false
+	/** One-key notice from `→`; the next key clears it. */
+	private message: string | undefined
 	private quota: QuotaUsage | undefined
 	private disposed = false
+	private finished = false
 
 	constructor(
 		readonly nodes: RemoteWorkspaceNode[],
 		private readonly tui: PickerTui,
+		private readonly theme: Theme,
 		private readonly done: (result: RemoteWorkspaceResult | undefined) => void,
-		/** Org/user quota for the footer summary — a settled value or an
+		/** Org/user quota for the footer summary: a settled value or an
 		 *  in-flight (pre-caught) fetch that fills the footer when it settles.
 		 *  Undefined omits it. */
 		quota?: QuotaInput,
@@ -166,96 +157,205 @@ export class RemoteWorkspacePanel implements Component {
 			},
 			requestRender: () => this.tui.requestRender(),
 		})
-		const entries: Entry[] = []
-		for (const node of nodes) {
-			entries.push({ kind: "workspace", node })
-			node.sessions.forEach((session, i) => {
-				entries.push({ kind: "session", node: session, isLast: i === node.sessions.length - 1 })
-			})
+		// The create row comes first, but the selection starts on the first workspace.
+		this.workspaceIndex = nodes.length > 0 ? 1 : 0
+	}
+
+	private workspaceItems(): WorkspaceItem[] {
+		const { query } = this.workspaceSearch
+		const matches = this.nodes.filter((n) => matchesQuery(query, n.row.displayName, n.row.name))
+		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
+	}
+
+	private sessionItems(node: RemoteWorkspaceNode): RemoteSessionNode[] {
+		return node.sessions.filter((s) => matchesQuery(this.sessionSearch.query, s.sessionName))
+	}
+
+	private selectedWorkspace(): RemoteWorkspaceNode | undefined {
+		const item = this.workspaceItems()[this.workspaceIndex]
+		return item?.kind === "workspace" ? item.node : undefined
+	}
+
+	private selectedSession(): RemoteSessionNode | undefined {
+		if (this.level.kind !== "sessions") return undefined
+		return this.sessionItems(this.level.node)[this.sessionIndex]
+	}
+
+	private detailsTarget(): DetailsTarget | undefined {
+		if (this.level.kind === "sessions") {
+			const session = this.selectedSession()
+			return session ? { kind: "session", node: session } : undefined
 		}
-		this.entries = entries
+		const node = this.selectedWorkspace()
+		return node ? { kind: "workspace", node } : undefined
+	}
+
+	private search(): SearchState {
+		return this.level.kind === "workspaces" ? this.workspaceSearch : this.sessionSearch
+	}
+
+	private finish(result: RemoteWorkspaceResult | undefined): void {
+		this.finished = true
+		this.done(result)
 	}
 
 	handleInput(data: string): void {
-		if (matchesKey(data, "i")) {
-			if (this.entries.length === 0) return
-			this.showDetails = !this.showDetails
-			this.tui.requestRender()
-			return
-		}
+		this.message = undefined
+		this.handleKey(data)
+		if (!this.finished) this.tui.requestRender()
+	}
+
+	private handleKey(data: string): void {
 		if (this.showDetails) {
 			// While the details view is open, only close keys act.
-			if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "x")) {
-				this.showDetails = false
-				this.tui.requestRender()
-			}
-			return
+			if (matchesKey(data, "i") || this.isCloseKey(data)) this.showDetails = false
+		} else if (this.search().focused) {
+			this.handleSearchKey(data)
+		} else if (matchesKey(data, "i")) {
+			if (this.detailsTarget()) this.showDetails = true
+		} else if (matchesKey(data, Key.up) || matchesKey(data, "k")) {
+			this.move(-1)
+		} else if (matchesKey(data, Key.down) || matchesKey(data, "j")) {
+			this.move(1)
+		} else if (matchesKey(data, "/")) {
+			this.search().focused = true
+		} else if (matchesKey(data, Key.enter)) {
+			this.activate()
+		} else if (matchesKey(data, Key.escape) && this.search().query) {
+			// A query kept after leaving search still hides rows; clear it before Esc closes anything.
+			this.search().query = ""
+			this.resetSelection()
+		} else if (this.level.kind === "workspaces") {
+			this.handleWorkspaceKey(data)
+		} else {
+			this.handleSessionKey(data, this.level.node)
 		}
-		if (matchesKey(data, "up") || matchesKey(data, "k")) {
-			this.selectedIndex = Math.max(0, this.selectedIndex - 1)
-			this.tui.requestRender()
-			return
-		}
-		if (matchesKey(data, "down") || matchesKey(data, "j")) {
-			this.selectedIndex = Math.min(this.entries.length - 1, this.selectedIndex + 1)
-			this.tui.requestRender()
-			return
-		}
-		if (matchesKey(data, "return")) {
-			const entry = this.entries[this.selectedIndex]
-			if (!entry) return
-			if (entry.kind === "workspace") {
-				this.done({ action: "open-terminal", node: entry.node })
-			} else {
-				if (entry.node.sessionName === "") return
-				this.done({ action: "open-session", node: entry.node })
-			}
-			return
-		}
-		if (matchesKey(data, "d")) {
-			const entry = this.entries[this.selectedIndex]
-			if (!entry) return
-			if (entry.kind === "workspace") {
-				this.done({ action: "delete-workspace", node: entry.node })
-			} else {
-				if (entry.node.sessionName === "") return
-				this.done({ action: "delete-session", node: entry.node })
-			}
-			return
-		}
-		if (matchesKey(data, "n")) {
-			const node = this.workspaceOf(this.entries[this.selectedIndex])
-			if (!node) return
-			this.done({ action: "new-session", node })
+	}
+
+	private isCloseKey(data: string): boolean {
+		return matchesKey(data, Key.escape) || matchesKey(data, "q") || matchesKey(data, "x")
+	}
+
+	private handleWorkspaceKey(data: string): void {
+		if (matchesKey(data, Key.right)) {
+			this.drill()
 			return
 		}
 		if (matchesKey(data, "c")) {
-			this.done({ action: "create-workspace" })
+			this.finish({ action: "create-workspace" })
 			return
 		}
-		if (matchesKey(data, "r")) {
-			const entry = this.entries[this.selectedIndex]
-			if (entry?.kind !== "workspace") return
-			this.done({ action: "rename-workspace", node: entry.node })
+		if (this.isCloseKey(data)) {
+			this.finish(undefined)
 			return
 		}
-		if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "x")) {
-			this.done(undefined)
+		const node = this.selectedWorkspace()
+		if (!node) return
+		if (matchesKey(data, "n")) this.finish({ action: "new-session", node })
+		else if (matchesKey(data, "d")) this.finish({ action: "delete-workspace", node })
+		else if (matchesKey(data, "r")) this.finish({ action: "rename-workspace", node })
+	}
+
+	private handleSessionKey(data: string, node: RemoteWorkspaceNode): void {
+		if (matchesKey(data, Key.left) || this.isCloseKey(data)) {
+			this.back()
+			return
+		}
+		if (matchesKey(data, "n")) {
+			this.finish({ action: "new-session", node })
+			return
+		}
+		const session = this.selectedSession()
+		if (matchesKey(data, "d") && session && session.sessionName !== "") {
+			this.finish({ action: "delete-session", node: session })
 		}
 	}
 
-	/** The workspace an entry belongs to: itself, or a session's parent. */
-	private workspaceOf(entry: Entry | undefined): RemoteWorkspaceNode | undefined {
-		if (!entry) return undefined
-		if (entry.kind === "workspace") return entry.node
-		return this.nodes.find((n) => n.sessions.includes(entry.node))
+	private handleSearchKey(data: string): void {
+		const search = this.search()
+		if (matchesKey(data, Key.escape)) {
+			search.query = ""
+			search.focused = false
+			this.resetSelection()
+		} else if (matchesKey(data, Key.enter)) {
+			search.focused = false
+			this.activate()
+		} else if (matchesKey(data, Key.up)) {
+			this.move(-1)
+		} else if (matchesKey(data, Key.down)) {
+			this.move(1)
+		} else if (matchesKey(data, Key.right) && this.level.kind === "workspaces") {
+			search.focused = false
+			this.drill()
+		} else if (matchesKey(data, Key.left) && this.level.kind === "sessions") {
+			search.focused = false
+			this.back()
+		} else if (matchesKey(data, Key.backspace)) {
+			search.query = search.query.slice(0, -1)
+			this.resetSelection()
+		} else {
+			const text = decodeSearchText(data)
+			if (text === undefined) return
+			search.query += text
+			this.resetSelection()
+		}
 	}
 
-	private detailsFields(entry: Entry): [string, string][] {
+	/** After the query changes, select the first match. */
+	private resetSelection(): void {
+		if (this.level.kind === "sessions") this.sessionIndex = 0
+		else this.workspaceIndex = this.workspaceItems().length > 1 ? 1 : 0
+	}
+
+	private move(delta: number): void {
+		if (this.level.kind === "sessions") {
+			const last = this.sessionItems(this.level.node).length - 1
+			this.sessionIndex = Math.max(0, Math.min(last, this.sessionIndex + delta))
+		} else {
+			const last = this.workspaceItems().length - 1
+			this.workspaceIndex = Math.max(0, Math.min(last, this.workspaceIndex + delta))
+		}
+	}
+
+	private activate(): void {
+		if (this.level.kind === "sessions") {
+			const session = this.selectedSession()
+			if (session && session.sessionName !== "") this.finish({ action: "open-session", node: session })
+			return
+		}
+		const item = this.workspaceItems()[this.workspaceIndex]
+		if (item?.kind === "create") this.finish({ action: "create-workspace" })
+		else if (item) this.finish({ action: "open-terminal", node: item.node })
+	}
+
+	/** `→`: open the sessions of the selected workspace. Never wakes it and never fetches. */
+	private drill(): void {
+		const node = this.selectedWorkspace()
+		if (!node) return
+		const message = arrowMessage(node)
+		if (message) {
+			this.message = message
+			return
+		}
+		this.level = { kind: "sessions", node }
+		this.sessionSearch = { query: "", focused: false }
+		this.sessionIndex = 0
+	}
+
+	/** `←`: back to the workspace list, with the same workspace selected. */
+	private back(): void {
+		if (this.level.kind !== "sessions") return
+		const { node } = this.level
+		this.level = { kind: "workspaces" }
+		const index = this.workspaceItems().findIndex((item) => item.kind === "workspace" && item.node === node)
+		if (index >= 0) this.workspaceIndex = index
+	}
+
+	private detailsFields(target: DetailsTarget): [string, string][] {
 		const rel = (d?: Date) => (d ? formatRelativeTime(d, this.now) : "-")
 		const abs = (d?: Date) => (d ? formatAbsoluteTime(d) : "-")
-		if (entry.kind === "workspace") {
-			const { row } = entry.node
+		if (target.kind === "workspace") {
+			const { row } = target.node
 			return [
 				["Type", "workspace"],
 				["Name", row.name || "-"],
@@ -265,210 +365,219 @@ export class RemoteWorkspacePanel implements Component {
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
 				["Status", STATUS_LABEL[row.status]],
-				["Sessions", entry.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
+				["Sessions", target.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
 				["Created", abs(row.createdAt)],
 				["Last activity", `${rel(row.lastActivityAt)} (${abs(row.lastActivityAt)})`],
 			]
 		}
-		const parent = this.nodes.find((n) => n.sessions.includes(entry.node))
+		const session = target.node
+		const parent = this.nodes.find((n) => n.sessions.includes(session))
 		return [
 			["Type", "session"],
-			["Session", entry.node.sessionName || "-"],
-			["Workspace", entry.node.workspaceName || "-"],
-			["Workspace ID", entry.node.workspaceId],
+			["Session", session.sessionName || "-"],
+			["Workspace", session.workspaceName || "-"],
+			["Workspace ID", session.workspaceId],
 			["Workspace Host", parent?.row.host || "-"],
-			["Status", STATUS_LABEL[entry.node.status]],
-			["Client connected", entry.node.clientConnected ? "yes" : "no"],
-			["Last activity", `${rel(entry.node.lastActivityAt)} (${abs(entry.node.lastActivityAt)})`],
+			["Status", STATUS_LABEL[session.status]],
+			["Client connected", session.clientConnected ? "yes" : "no"],
+			["Last activity", `${rel(session.lastActivityAt)} (${abs(session.lastActivityAt)})`],
 		]
 	}
 
+	private lastLabel(d: Date | undefined): string {
+		return d ? formatRelativeTime(d, this.now) : "-"
+	}
+
 	render(width: number): string[] {
-		const { entries } = this
-		const b = (s: string) => fg("2", s)
+		const { theme } = this
+		const frame = (s: string) => theme.fg("dim", s)
+		const dim = (s: string) => theme.fg("dim", s)
 		const innerW = Math.max(1, width - 2)
-		const contentW = innerW - 2
+		const contentW = Math.max(1, innerW - 2)
+		const row = (content: string) => `${frame("│")} ${truncateToWidth(content, contentW, "…", true)} ${frame("│")}`
+		const blank = () => row("")
 
-		const lastLabel = (entry: Entry) => {
-			const d = entryLastActivity(entry)
-			return d ? formatRelativeTime(d, this.now) : "-"
-		}
-		// Resource columns: values on workspace rows, blanks on session rows,
-		// "-" on workspace rows whose server omitted the field.
-		const cpuLabel = (entry: Entry): string => {
-			if (entry.kind !== "workspace") return ""
-			const v = entry.node.row.cpuMillicores
-			return v !== undefined ? formatMillicores(v) : "-"
-		}
-		const ramLabel = (entry: Entry): string => {
-			if (entry.kind !== "workspace") return ""
-			const v = entry.node.row.ramBytes
-			return v !== undefined ? formatK8sBytes(v) : "-"
-		}
-		const pvcLabel = (entry: Entry): string => {
-			if (entry.kind !== "workspace") return ""
-			const v = entry.node.row.pvcSizeBytes
-			return v !== undefined ? formatK8sBytes(v) : "-"
-		}
-
-		const statusWidth = Math.max(HEADERS.status.length, ...entries.map((e) => STATUS_LABEL[entryStatus(e)].length))
-		const sessionsWidth = Math.max(HEADERS.sessions.length, ...entries.map((e) => sessionsText(e).length))
-		const lastWidth = Math.max(HEADERS.lastActivity.length, ...entries.map((e) => lastLabel(e).length))
-		const cpuWidth = Math.max(HEADERS.cpu.length, ...entries.map((e) => cpuLabel(e).length))
-		const ramWidth = Math.max(HEADERS.ram.length, ...entries.map((e) => ramLabel(e).length))
-		const pvcWidth = Math.max(HEADERS.pvc.length, ...entries.map((e) => pvcLabel(e).length))
-
-		// Name is the only flex column; it absorbs the tree-connector indent.
-		const fixedNoFlex =
-			2 /* prefix */ + 1 + statusWidth + 1 + sessionsWidth + 1 + lastWidth + 1 + cpuWidth + 1 + ramWidth + 1 + pvcWidth
-		const nameW = Math.max(MIN_COL_WIDTH, contentW - fixedNoFlex)
-
-		const headerCells = [
-			// Truncate like the rows do, so narrow panels keep the fixed headers.
-			pad(truncate(HEADERS.name, nameW), nameW),
-			pad(HEADERS.status, statusWidth),
-			pad(HEADERS.sessions, sessionsWidth),
-			pad(HEADERS.lastActivity, lastWidth),
-			pad(HEADERS.cpu, cpuWidth),
-			pad(HEADERS.ram, ramWidth),
-			HEADERS.pvc,
-		]
-		const headerLine = headerCells.join(" ")
-
-		const ansiRow = (content: string, rawLen: number) =>
-			`${b("│")} ${content}${" ".repeat(Math.max(0, contentW - rawLen))} ${b("│")}`
-		const emptyRow = () => `${b("│")}${" ".repeat(innerW)}${b("│")}`
-
-		const formatPlain = (entry: Entry): string => {
-			const name = pad(truncate(entryNameText(entry), nameW), nameW)
-			const status = pad(STATUS_LABEL[entryStatus(entry)], statusWidth)
-			const sessions = pad(sessionsText(entry), sessionsWidth)
-			const last = pad(lastLabel(entry), lastWidth)
-			const cpu = pad(cpuLabel(entry), cpuWidth)
-			const ram = pad(ramLabel(entry), ramWidth)
-			return [name, status, sessions, last, cpu, ram, pvcLabel(entry)].join(" ")
-		}
-
-		const formatStyled = (entry: Entry): { styled: string; plainLen: number } => {
-			const name = pad(truncate(entryNameText(entry), nameW), nameW)
-			const statusPlain = STATUS_LABEL[entryStatus(entry)]
-			const statusPadding = " ".repeat(Math.max(0, statusWidth - statusPlain.length))
-			const statusCell = `${statusLabel(entryStatus(entry))}${statusPadding}`
-			const sessionsPlain = sessionsText(entry)
-			const sessionsPadding = " ".repeat(Math.max(0, sessionsWidth - sessionsPlain.length))
-			const sessions = `${sessionsCell(entry)}${sessionsPadding}`
-			const last = pad(lastLabel(entry), lastWidth)
-			const cpu = pad(cpuLabel(entry), cpuWidth)
-			const ram = pad(ramLabel(entry), ramWidth)
-			const pvc = pvcLabel(entry)
-			const styled = [name, statusCell, sessions, last, cpu, ram, pvc].join(" ")
-			const plainCombined = [
-				name,
-				pad(statusPlain, statusWidth),
-				pad(sessionsPlain, sessionsWidth),
-				last,
-				cpu,
-				ram,
-				pvc,
-			].join(" ")
-			return { styled, plainLen: plainCombined.length }
-		}
+		const hintW = Math.max(1, contentW - 2)
+		const hintRows = Math.max(...ALL_HINTS.map((hint) => packHint(hint, hintW).length))
+		const overlayMaxRows = Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT)
+		const baseViewport = Math.max(1, overlayMaxRows - FIXED_CHROME_LINES - hintRows)
+		// A long message borrows rows from the list, so the height stays the same.
+		const messageLines = this.message ? wrapTextWithAnsi(this.message, hintW).slice(0, baseViewport) : []
+		const viewportRows = baseViewport - Math.max(0, messageLines.length - 1)
 
 		const lines: string[] = []
-
-		const titleText = " Remote workspaces "
-		const borderLen = Math.max(0, innerW - titleText.length)
+		const titleText =
+			this.level.kind === "sessions" ? ` Remote workspace: ${workspaceName(this.level.node)} ` : " Remote workspaces "
+		const title = truncateToWidth(titleText, innerW, "…")
+		const borderLen = Math.max(0, innerW - visibleWidth(title))
 		const leftB = Math.floor(borderLen / 2)
-		const rightB = borderLen - leftB
-		lines.push(`${b(`╭${"─".repeat(leftB)}`)}${dim(titleText)}${b(`${"─".repeat(rightB)}╮`)}`)
+		lines.push(
+			`${frame(`╭${"─".repeat(leftB)}`)}${theme.fg("text", theme.bold(title))}${frame(`${"─".repeat(borderLen - leftB)}╮`)}`,
+		)
 
-		if (this.showDetails) {
-			const entry = entries[this.selectedIndex]
-			const detailTitle = entry ? `  ${entry.kind}: ${entryNameText(entry).replace(/^[├└]─ /, "")}` : ""
-			const titleClipped = truncate(detailTitle, contentW)
-			lines.push(ansiRow(dim(titleClipped), titleClipped.length))
-		} else {
-			lines.push(ansiRow(dim(`  ${headerLine}`), headerLine.length + 2))
+		const search = this.search()
+		if (search.focused) lines.push(row(`${theme.fg("accent", "/ ")}${search.query}█`))
+		else if (search.query) lines.push(row(theme.fg("muted", `/ ${search.query}`)))
+		else lines.push(row(dim("/ search")))
+
+		const details = this.showDetails ? this.detailsTarget() : undefined
+		const table = details
+			? undefined
+			: this.level.kind === "sessions"
+				? this.sessionTable(this.level.node, contentW)
+				: this.workspaceTable(contentW)
+
+		if (details) {
+			const name = details.kind === "workspace" ? workspaceName(details.node) : details.node.sessionName || "-"
+			lines.push(row(dim(`  ${details.kind}: ${name}`)))
+		} else if (table) {
+			lines.push(row(dim(`  ${table.header}`)))
 		}
-		lines.push(b(`├${"─".repeat(innerW)}┤`))
+		lines.push(frame(`├${"─".repeat(innerW)}┤`))
 
-		// Viewport height derived from MAX_HEIGHT_PCT so the panel always emits
-		// exactly `viewportRows + 2 indicator rows` of body output regardless of
-		// selection or entries count — this prevents the row-shift that would
-		// otherwise jostle chat content underneath as the user navigates.
-		const overlayMaxRows = Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT)
-		const viewportRows = Math.max(1, overlayMaxRows - CHROME_LINES)
+		if (details) {
+			const fields = this.detailsFields(details)
+			const labelW = Math.max(...fields.map(([k]) => k.length))
+			lines.push(blank())
+			const shown = fields.slice(0, viewportRows)
+			for (const [k, v] of shown) lines.push(row(dim(`  ${k.padEnd(labelW)}  ${v}`)))
+			for (let i = shown.length; i < viewportRows; i++) lines.push(blank())
+			lines.push(blank())
+		} else if (table) {
+			lines.push(...this.renderList(table.rows, table.selected, table.note, viewportRows).map(row))
+		}
 
-		if (this.showDetails) {
-			const entry = entries[this.selectedIndex]
-			if (entry) {
-				const fields = this.detailsFields(entry)
-				const labelW = Math.max(...fields.map(([k]) => k.length))
-				const rowText = (k: string, v: string) => `  ${pad(k, labelW)}  ${truncate(v, contentW - labelW - 4)}`
-				lines.push(emptyRow())
-				const shown = fields.slice(0, viewportRows)
-				for (const [k, v] of shown) {
-					const text = rowText(k, v)
-					lines.push(ansiRow(dim(text), text.length))
-				}
-				for (let i = shown.length; i < viewportRows; i++) lines.push(emptyRow())
-				lines.push(emptyRow())
-			}
-		} else if (entries.length === 0) {
-			lines.push(emptyRow())
-			const text = "  (no workspaces)"
-			lines.push(ansiRow(dim(text), text.length))
-			for (let i = 1; i < viewportRows; i++) lines.push(emptyRow())
-			lines.push(emptyRow())
+		if (messageLines.length > 0) {
+			for (const line of messageLines) lines.push(row(`  ${theme.fg("warning", line)}`))
 		} else {
-			const { start, end } = computeVisibleWindow(this.selectedIndex, entries.length, viewportRows)
-
-			if (start > 0) {
-				const text = `  ↑ ${start} more`
-				lines.push(ansiRow(dim(text), text.length))
-			} else {
-				lines.push(emptyRow())
-			}
-
-			for (let i = start; i < end; i++) {
-				const entry = entries[i] as Entry
-				if (i === this.selectedIndex) {
-					const plain = formatPlain(entry)
-					const raw = `> ${plain}`
-					lines.push(ansiRow(fg("36", raw), raw.length))
-				} else {
-					const { styled, plainLen } = formatStyled(entry)
-					lines.push(ansiRow(`  ${styled}`, plainLen + 2))
-				}
-			}
-			for (let i = end - start; i < viewportRows; i++) lines.push(emptyRow())
-
-			if (end < entries.length) {
-				const text = `  ↓ ${entries.length - end} more`
-				lines.push(ansiRow(dim(text), text.length))
-			} else {
-				lines.push(emptyRow())
-			}
+			lines.push(blank())
 		}
 
 		// Reserved footer lines: the quota summary (user line + org line) when
-		// available, otherwise empty rows — the panel always emits the same
-		// line count either way.
-		for (const line of quotaLines(this.quota)) {
-			if (line) {
-				const text = truncate(`  ${line}`, contentW)
-				lines.push(ansiRow(dim(text), text.length))
-			} else {
-				lines.push(emptyRow())
-			}
-		}
+		// available, otherwise empty rows.
+		for (const line of quotaLines(this.quota)) lines.push(line ? row(dim(`  ${line}`)) : blank())
+
 		const hint = this.showDetails
-			? "i: back  esc/q/x: close details"
-			: "↑/↓: navigate  enter: open  n: new session  c: create  d: delete  r: rename  i: details  esc: close"
-		lines.push(ansiRow(dim(`  ${hint}`), hint.length + 2))
-		lines.push(b(`╰${"─".repeat(innerW)}╯`))
+			? DETAILS_HINT
+			: search.focused
+				? SEARCH_HINT
+				: this.level.kind === "sessions"
+					? SESSION_HINT
+					: WORKSPACE_HINT
+		const hintLines = packHint(hint, hintW)
+		for (let i = 0; i < hintRows; i++) {
+			const line = hintLines[i]
+			lines.push(line ? row(dim(`  ${line}`)) : blank())
+		}
+		lines.push(frame(`╰${"─".repeat(innerW)}╯`))
 
 		return truncateLinesToWidth(lines, width)
+	}
+
+	/** Scroll indicators, the visible rows, an optional note, padded to the viewport. */
+	private renderList(rows: string[], selected: number, note: string | undefined, viewportRows: number): string[] {
+		const dim = (s: string) => this.theme.fg("dim", s)
+		const listRows = note && viewportRows > 1 ? viewportRows - 1 : viewportRows
+		const { start, end } = computeVisibleWindow(selected, rows.length, listRows)
+		const out: string[] = [start > 0 ? dim(`  ↑ ${start} more`) : ""]
+		out.push(...rows.slice(start, end))
+		if (note && out.length - 1 < viewportRows) out.push(dim(`  ${note}`))
+		while (out.length - 1 < viewportRows) out.push("")
+		out.push(end < rows.length ? dim(`  ↓ ${rows.length - end} more`) : "")
+		return out
+	}
+
+	private workspaceTable(contentW: number): { header: string; rows: string[]; selected: number; note?: string } {
+		const { theme } = this
+		const accent = (s: string) => theme.fg("accent", s)
+		// Widths come from every workspace, not only the matches, so columns hold still while searching.
+		const values: Record<string, (n: RemoteWorkspaceNode) => string> = {
+			sessions: (n) => String(n.row.sessionCount),
+			status: (n) => STATUS_LABEL[n.row.status],
+			last: (n) => this.lastLabel(n.row.lastActivityAt),
+		}
+		const column = (id: string, header: string): TableColumn => ({
+			id,
+			header,
+			width: Math.max(visibleWidth(header), ...this.nodes.map((n) => visibleWidth(values[id]?.(n) ?? ""))),
+		})
+		const columns = [column("sessions", "SESSIONS"), column("status", "STATUS"), column("last", "LAST ACTIVITY")]
+		const nameNatural = Math.max(
+			visibleWidth("WORKSPACE"),
+			...this.nodes.map((n) => visibleWidth(workspaceName(n) + sessionsMarker(n))),
+		)
+		const fit = fitColumns(contentW - 2, nameNatural, columns, ["last", "status", "sessions"])
+		const gap = " ".repeat(GAP)
+		const header = [cell("WORKSPACE", fit.nameW), ...fit.columns.map((c) => cell(c.header, c.width))].join(gap)
+
+		const items = this.workspaceItems()
+		const rows = items.map((item, i) => {
+			const selected = i === this.workspaceIndex
+			const prefix = selected ? accent("> ") : "  "
+			// The create row has no other cells, so it may use the whole width.
+			if (item.kind === "create") return `${prefix}${accent(CREATE_ROW)}`
+			const { node } = item
+			const name = nameCell(workspaceName(node), sessionsMarker(node), fit.nameW, selected ? accent : (s) => s)
+			const cells = fit.columns.map((c) => {
+				const text = values[c.id]?.(node) ?? ""
+				if (c.id === "sessions") return cell(text, c.width, node.unreachable ? (s) => theme.fg("error", s) : undefined)
+				if (c.id === "status") return cell(text, c.width, statusStyle(theme, node.row.status))
+				return cell(text, c.width)
+			})
+			return [`${prefix}${name}`, ...cells].join(gap)
+		})
+		const note = this.nodes.length === 0 ? "(no workspaces)" : items.length === 1 ? "No workspaces match." : undefined
+		return { header, rows, selected: this.workspaceIndex, note }
+	}
+
+	private sessionTable(
+		node: RemoteWorkspaceNode,
+		contentW: number,
+	): { header: string; rows: string[]; selected: number; note?: string } {
+		const { theme } = this
+		const accent = (s: string) => theme.fg("accent", s)
+		const columns: TableColumn[] = [
+			{
+				id: "status",
+				header: "STATUS",
+				width: Math.max(visibleWidth("STATUS"), ...node.sessions.map((s) => visibleWidth(STATUS_LABEL[s.status]))),
+			},
+			{
+				id: "last",
+				header: "LAST ACTIVITY",
+				width: Math.max(
+					visibleWidth("LAST ACTIVITY"),
+					...node.sessions.map((s) => visibleWidth(this.lastLabel(s.lastActivityAt))),
+				),
+			},
+		]
+		const nameNatural = Math.max(
+			visibleWidth("SESSION"),
+			...node.sessions.map((s) => visibleWidth(s.sessionName || "-")),
+		)
+		const fit = fitColumns(contentW - 2, nameNatural, columns, ["last", "status"])
+		const gap = " ".repeat(GAP)
+		const header = [cell("SESSION", fit.nameW), ...fit.columns.map((c) => cell(c.header, c.width))].join(gap)
+
+		const items = this.sessionItems(node)
+		const rows = items.map((session, i) => {
+			const selected = i === this.sessionIndex
+			const prefix = selected ? accent("> ") : "  "
+			const name = cell(session.sessionName || "-", fit.nameW, selected ? accent : undefined)
+			const cells = fit.columns.map((c) =>
+				c.id === "status"
+					? cell(STATUS_LABEL[session.status], c.width, statusStyle(theme, session.status))
+					: cell(this.lastLabel(session.lastActivityAt), c.width),
+			)
+			return [`${prefix}${name}`, ...cells].join(gap)
+		})
+		const note =
+			node.sessions.length === 0
+				? "(no sessions in this workspace)"
+				: items.length === 0
+					? "No sessions match."
+					: undefined
+		return { header, rows, selected: this.sessionIndex, note }
 	}
 
 	invalidate(): void {}
@@ -480,10 +589,11 @@ export class RemoteWorkspacePanel implements Component {
 export function createRemoteWorkspacePanel(
 	nodes: RemoteWorkspaceNode[],
 	tui: PickerTui,
+	theme: Theme,
 	done: (result: RemoteWorkspaceResult | undefined) => void,
 	quota?: QuotaInput,
-): RemoteWorkspacePanel & { dispose(): void } {
-	return new RemoteWorkspacePanel(nodes, tui, done, quota)
+): RemoteWorkspacePanel {
+	return new RemoteWorkspacePanel(nodes, tui, theme, done, quota)
 }
 
 export function pickRemoteWorkspace(
@@ -492,7 +602,7 @@ export function pickRemoteWorkspace(
 	quota?: QuotaInput,
 ): Promise<RemoteWorkspaceResult | undefined> {
 	return ctx.ui.custom<RemoteWorkspaceResult | undefined>(
-		(tui, _theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, done, quota),
+		(tui, theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, theme, done, quota),
 		{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
 	)
 }
