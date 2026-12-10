@@ -104,39 +104,33 @@ Two tags are added automatically to every request and do not count toward the 10
 
 User-defined tags (added via `/tags add`) are persisted with the session: once a session has its own tag set (created by any `/tags add`, `/tags remove`, or `/tags clear`), it fully overrides the defaults above and is restored when the session resumes. `KIMCHI_TAGS` must be set per session; it is the strongest source while present.
 
-## Ferment
+## Ferment V2
 
-Ferment (formerly Ferment V2) is the branch-scoped objective controller behind `/ferment`. It keeps one objective active across turns, uses the normal Todo tools for tactical work, and does not create legacy Ferment phases, workers, or worktrees. See the [Ferment runtime guide](docs/ferment-v2.md) for the lifecycle and persistence contract.
+Ferment V2 is an experimental, branch-scoped objective controller. It keeps one objective active across turns, uses the normal Todo tools for tactical work, and does not create Ferment phases, workers, or worktrees. See the [Ferment V2 runtime guide](docs/ferment-v2.md) for the lifecycle and persistence contract.
 
-Ferment is on by default. Its resource is `extensions.ferment`; turn it off under `/resources` if you do not want it. The previous Ferment (V1) is now the legacy Ferment under `/ferment-legacy` (see below).
-
-If you turned Ferment V2 on and the old Ferment off (`extensions.ferment-v2: true` and `extensions.ferment: false`), Ferment is now off for you, because `extensions.ferment` now names the new Ferment. Turn it back on with: `kimchi resources enable extensions.ferment`.
-
-An organization policy that locks `extensions.ferment-v2` off still locks Ferment off. Only a lock (on or off) that the organization sets on `extensions.ferment` itself replaces it. A plain on or off default there does not, because before the rename that entry was about the legacy Ferment. Other old settings for `extensions.ferment-v2` no longer apply.
-
-> **Old V1 commands.** `/ferment` no longer runs V1 subcommands. A bare V1 word such as `/ferment list` or `/ferment exit` shows a hint and starts nothing. Any other text, including V1 forms with arguments such as `/ferment delete <name>`, is a new objective and starts an autonomous run. To use V1, enable `extensions.ferment-legacy`, restart, and use `/ferment-legacy`.
+Enable **Ferment V2** under `/resources` → **Experimental**, then restart Kimchi. It is disabled by default.
 
 | Command | Description |
 |---------|-------------|
-| `/ferment <objective>` | Create an objective, or confirm replacement of an unfinished Ferment run |
-| `/ferment --tokens <n\|k\|m> <objective>` | Create an objective with a token budget, such as `--tokens 50k` |
-| `/ferment` | Show the current objective, status, revision, and latest completion evaluation |
-| `/ferment edit [objective]` | Edit in place and redirect work to the new revision |
-| `/ferment pause` | Stop automatic continuation without aborting a running tool |
-| `/ferment resume` | Reactivate the current run |
-| `/ferment clear` | Clear the run from the current session branch |
+| `/ferment-v2 <objective>` | Create an objective, or confirm replacement of an unfinished Ferment V2 run |
+| `/ferment-v2 --tokens <n\|k\|m> <objective>` | Create an objective with a token budget, such as `--tokens 50k` |
+| `/ferment-v2` | Show the current objective, status, revision, and latest completion evaluation |
+| `/ferment-v2 edit [objective]` | Edit in place and redirect work to the new revision |
+| `/ferment-v2 pause` | Stop automatic continuation without aborting a running tool |
+| `/ferment-v2 resume` | Reactivate the current run |
+| `/ferment-v2 clear` | Clear the run from the current session branch |
 
-Ferment state is stored in the native session journal, so restart, resume, rewind, and fork follow the selected branch. An old turn cannot update an edited or replaced run because model updates must match both its ID and revision.
+Ferment V2 state is stored in the native session journal, so restart, resume, rewind, and fork follow the selected branch. An old turn cannot update an edited or replaced run because model updates must match both its ID and revision.
 
-At `turn_end`, Ferment checkpoints the current session's assistant usage and active time. Reaching a token budget stops continuation before evaluation and changes the run to `budget_limited`. At the later settled checkpoint, an executing verifier subagent (read/bash/grep/find/ls, unlimited turns and duration) returns `met`, `impossible`, or `continue` only while the pending-input, tool-availability, identity, and stop-condition gates permit. The `fermenting time` counter counts active agent turns; cancellation, repeated errors, unchanged continuation, or evaluator unavailability pause the run. Runtime accounting is for the current session; the Terminal-Bench adapter separately aggregates valid usage from all discovered session files, including nested or child files.
+At `turn_end`, Ferment V2 checkpoints the current session's assistant usage and active time. Reaching a token budget stops continuation before evaluation and changes the run to `budget_limited`. At the later settled checkpoint, an executing verifier subagent (read/bash/grep/find/ls, unlimited turns and duration) returns `met`, `impossible`, or `continue` only while the pending-input, tool-availability, identity, and stop-condition gates permit. The `fermenting time` counter counts active agent turns; cancellation, repeated errors, unchanged continuation, or evaluator unavailability pause the run. Runtime accounting is for the current session; the Terminal-Bench adapter separately aggregates valid usage from all discovered session files, including nested or child files.
 
-Ferment directs the agent to track tactical progress in the normal Todos widget. `update_ferment_v2 complete` records an optional runtime completion claim and ends the working turn; it never completes the run by itself. The claim response stays hidden while evaluation runs. In interactive mode, a `met` verdict still requires a visible, fully completed Todo list for the current revision; headless mode has no visible widget and may proceed directly from evidenced `met`. Both start one buffered final-answer turn. `update_ferment_v2 blocked` remains immediate. Regular work tools remain available while the list is created or reconciled.
+Ferment V2 directs the agent to track tactical progress in the normal Todos widget. `update_ferment_v2 complete` records an optional runtime completion claim and ends the working turn; it never completes the run by itself. The claim response stays hidden while evaluation runs. In interactive mode, a `met` verdict still requires a visible, fully completed Todo list for the current revision; headless mode has no visible widget and may proceed directly from evidenced `met`. Both start one buffered final-answer turn. `update_ferment_v2 blocked` remains immediate. Regular work tools remain available while the list is created or reconciled.
 
-Evaluation details stay out of the visible transcript. `/ferment` shows the evaluation count, latest verdict/reason, and the verifier usage breakdown; the executing verifier runs on the first usable model from `evaluatorModels` that is not the implementer's session model, in a hidden child session that executes checks in the working tree. Todo observations are valid only for the current session, Ferment ID, and revision. User objective and Todo mutations wait for active work to settle before changing that state.
+Evaluation details stay out of the visible transcript. `/ferment-v2` shows the evaluation count, latest verdict/reason, and the verifier usage breakdown; the executing verifier runs on the first usable model from `evaluatorModels` that is not the implementer's session model, in a hidden child session that executes checks in the working tree. Todo observations are valid only for the current session, Ferment V2 ID, and revision. User objective and Todo mutations wait for active work to settle before changing that state.
 
 ### Settings
 
-Ferment's policy numbers are adjustable. Edit `~/.config/kimchi/harness/settings.json` directly, under a single `fermentV2` key (the stored name is unchanged):
+Ferment V2's policy numbers are adjustable. Edit `~/.config/kimchi/harness/settings.json` directly, under a single `fermentV2` key:
 
 ```json
 {
@@ -152,107 +146,34 @@ Ferment's policy numbers are adjustable. Edit `~/.config/kimchi/harness/settings
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `autoResume` | `true` | Whether to automatically queue a continuation turn for a resumed active Ferment run on session start. |
-| `maxUnchangedContinuations` | `3` | Consecutive continuation turns without recorded progress before the Ferment run pauses itself. |
-| `maxConsecutiveErrors` | `3` | Consecutive agent-error turns before the Ferment run pauses itself. |
-| `defaultTokenBudget` | unset | Token budget applied to `/ferment <objective>` when `--tokens` isn't given. An explicit `--tokens` always overrides this. |
+| `autoResume` | `true` | Whether to automatically queue a continuation turn for a resumed active Ferment V2 run on session start. |
+| `maxUnchangedContinuations` | `3` | Consecutive continuation turns without recorded progress before the Ferment V2 run pauses itself. |
+| `maxConsecutiveErrors` | `3` | Consecutive agent-error turns before the Ferment V2 run pauses itself. |
+| `defaultTokenBudget` | unset | Token budget applied to `/ferment-v2 <objective>` when `--tokens` isn't given. An explicit `--tokens` always overrides this. |
 | `evaluationTimeoutMs` | unset | Optional wall-clock cap on one executing-verifier run, in milliseconds. Default: no cap. A timed-out verifier run is not retried. |
 | `evaluatorModels` | `["kimchi-dev/glm-5.3", "kimchi-dev/kimi-k3"]` | Ordered model refs for the executing verifier. The first usable entry that is not the implementer's session model wins; the session model is the fallback. |
 
 Only non-default values need to be specified; missing or invalid keys fall back to their default rather than failing the extension. The full verifier evidence, integrity-guard, and failure-handling rules are in the [runtime guide](docs/ferment-v2.md).
 
-## Legacy Ferment (V1) -- cross-session project management
+## Ferment — from objective to watched PR
 
-> **Legacy.** This section describes Ferment V1, now the legacy Ferment under `/ferment-legacy` and the experimental resource `extensions.ferment-legacy`. It is off by default and will be removed in a later release. Turn it on with `kimchi resources enable extensions.ferment-legacy` (or under `/resources` → **Experimental**), then restart Kimchi. `/ferment` runs the new Ferment described above. If your organization locks `extensions.ferment` off, the legacy Ferment is locked off too, unless the organization sets its own policy for `extensions.ferment-legacy`.
+Start an ordinary coding run with a researched scope, automatic PR creation, and follow-up repairs:
 
-Legacy Ferment is Kimchi's progressive-refinement project mode for multi-session work. Instead of starting from scratch each chat, Ferment persists a structured plan (goal, phases, steps) as a JSON state file.
-
-### Quick start
-
-With `extensions.ferment-legacy` enabled, inside an active session:
-
-```
-/ferment-legacy new "Build Tetris"    # create a ferment
-/ferment-legacy auto                   # keep going until done or blocked
+```text
+/ferment add passwordless login and cover its callback flow
 ```
 
-### Concepts
+Ferment works in the terminal UI and IDE clients. The agent performs a short research gate, states the scope, implements the objective on a feature branch, reviews its own diff once, and opens a ready-for-review GitHub PR or GitLab MR. An existing PR keeps its title and body and receives one summary comment.
 
-- **Ferment** -- the top-level project (e.g. "Build Tetris", "Auth rewrite")
-- **Phase** -- a milestone within the project (e.g. "Canvas & Grid", "Movement")
-- **Step** -- a single executable task within a phase (e.g. "Create index.html")
-- **Decision** -- an architectural choice recorded for posterity
-- **Memory** -- a gotcha, convention, or pattern encountered during work
+The verified PR is watched with `autoFix: true` and `mode: "all"`, covering CI failures and trusted review comments under the shared three-repair limit. ACP clients need the `prMonitoring` and `backgroundRuns` capabilities for the watch; the ordinary `/ferment` command and PR creation work without them.
 
-### State machine
+Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Only organization policy and Plan mode refuse a new run; the model handles non-git directories and missing provider access during the task. If the agent is already processing, `/ferment` stores its objective and starts it at the next non-aborted settle; an aborted turn cancels the pending objective. A second run starts only after replacement is confirmed.
 
-All lifecycle transitions are validated by a deterministic finite state machine that enforces valid state changes and prevents illegal operations (e.g. completing a step before it starts, skipping an already-completed phase).
+After a turn with `git push`, `gh pr create`, or `glab mr create`, Kimchi checks once for an open PR whose head is the local HEAD of the checkout the model published from (or the session directory) and is past the run's starting head. If nothing is found, the plain pending flag remains set and Kimchi tries once again at the next settle. Lookup failures and a model that stops without a PR stay silent and leave the run active until the session ends; ordinary resume requires a new `/ferment`, while `/reload` preserves continuity. Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
 
-```
-draft -> planned -> running -> [paused] -> complete
-```
+PR Watch does not repair merge conflicts and does not reply on review threads. After a restart, automatic repairs need a new grant unless automatic watching is enabled globally. Existing `.kimchi/ferments/` V1 runs cannot be resumed by this command; `--ferment-oneshot` and `--init-git` retain the legacy V1 path for Terminal-Bench.
 
-1. **draft** -- created via `/ferment-legacy new`, agent collects goal and phases conversationally
-2. **planned** -- `scope_ferment` sets goal, criteria, constraints, phase breakdown
-3. **running** -- `activate_ferment_phase` starts a phase, agent executes steps
-4. **paused** -- user intervention required, or paused with `/ferment-legacy pause`
-5. **complete** -- all phases terminal
-
-### Continuation policy
-
-Controls whether the active ferment advances across phase boundaries.
-
-| Policy | Behavior | Command |
-|--------|----------|---------|
-| **manual** | Ask before moving to the next phase | `/ferment-legacy manual` |
-| **automated** | Keep going until complete, blocked, paused, or user input is needed | `/ferment-legacy auto` |
-
-Pause/resume is separate: `/ferment-legacy pause` stops the ferment, `/ferment-legacy resume` continues it using the current policy. `/ferment-legacy exit` leaves Ferment mode without deleting or abandoning the ferment; planned/running work is paused first, active Ferment UI/tools are cleared, and you can later select it from `/ferment-legacy list` or `/ferment-legacy switch`.
-
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/ferment-legacy` | Start a new ferment via prompt |
-| `/ferment-legacy new "Name"` | Create new ferment |
-| `/ferment-legacy switch <id>` | Resume by ID prefix or name |
-| `/ferment-legacy delete <id>` | Delete permanently |
-| `/ferment-legacy export` | Export stats to JSON |
-| `/ferment-legacy progress` | Open phase/step navigator overlay |
-| `/ferment-legacy manual` | Set manual continuation policy |
-| `/ferment-legacy auto` | Set automated continuation policy |
-| `/ferment-legacy pause` | Pause the active ferment lifecycle |
-| `/ferment-legacy resume` | Resume the active ferment lifecycle |
-| `/ferment-legacy exit` | Leave Ferment mode without deleting the ferment |
-
-### Recovery
-
-Every session writes a `ferment_reference` entry in the session log. On next start, the harness reads this entry and resumes from the exact state.
-
-```
-# Day 1
-/ferment-legacy new "Build Tetris"
-# ... agent works, crashes, terminal closes ...
-
-# Day 2: start kimchi in the same project
-/ferment-legacy switch "Build Tetris"
-# -> Rehydrates state, continues Phase 2 exactly where it left off
-```
-
-### Where state lives
-
-```
-.kimchi/
-  ferments/
-    <uuid>.json          -- snapshot (machine-readable plan state)
-    <uuid>.events.jsonl  -- append-only audit log of every transition
-  sessions/
-    <timestamp>.jsonl    -- chat history + tool calls
-```
-
-Every mutation is persisted as an append-only event with pre/post state hashes, enabling full auditability. Stats (phase/step counts, timing, model usage, grade distributions) are computed on demand from the snapshot and exported via `/ferment-legacy export`.
-
-For full documentation see `docs/ferment.md` and `docs/ferment-storage-schema.md`.
+See [docs/ferment.md](docs/ferment.md) for command guards, PR verification, ACP behavior, branch guidance, and known gaps.
 
 ## LSP Integration
 
@@ -283,40 +204,22 @@ The agent is prompted to prefer LSP tools over text-based alternatives (e.g., `l
 
 When LSP servers are active, the status bar shows the server name(s) and current diagnostic error count (e.g., `LSP: typescript-language-server (3 diags)`).
 
-## Remote Sessions
+## Remote execution
 
-Hand off an in-progress session to a cloud sandbox with `/teleport` — the agent keeps running when you close your laptop, switch machines, or hand off to a teammate. Resume from the CLI, the Kimchi console, or VS Code.
+Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent works in the background and notifies you when it completes; you can then review its results or pull its changes back to your machine. You can also attach to existing remote sessions, sync files, or open a terminal from the CLI.
 
-> **Requires Kimchi CLI v0.1.52+.** Check with `kimchi --version`, update with `kimchi update`. Not available on Windows.
-
-```bash
-/teleport
-```
 ### Commands
 
 | Command | Description |
 |---------|-------------|
-| `/teleport [name] [flags]` | Rsync working tree to a cloud sandbox and foreground it |
+| `/remote-run <prompt>` | Run a prompt on a remote sandbox worker |
 | `/remote-sessions` | Browse all workspaces and sessions; reattach with Enter |
 | `/sync up\|down --workspace <name> --source <path> --target <path>` | Push or pull files without restarting the session |
 | `/terminal [name-or-id]` | Open a raw SSH shell on the sandbox |
 
-
-### `/teleport` flags
-
-| Flag | Description |
-|------|-------------|
-| `--workspace <id\|name>` | Reuse an existing workspace instead of creating a new one |
-| `--git-repo <url>` | Clone from a git URL instead of rsyncing local files |
-| `--branch <branch>` | Branch to check out after cloning (requires `--git-repo`) |
-| `--allow-dirty` | Proceed with uncommitted changes |
-| `--force` | Override the 5 GB workspace size limit |
-| `--no-git-token` | Skip git credentials prompt |
-| `--skip-session` | Start remote agent fresh (don't upload current session history) |
-
 ### Workspace templates (`kimchi_workspace.yaml`)
 
-Declare how the sandboxes your project creates should be shaped — workspaces minted by `/teleport` and headless cloud agents alike — in a `kimchi_workspace.yaml` at the **root of your project**:
+Declare how the sandboxes your project creates should be shaped in a `kimchi_workspace.yaml` at the **root of your project**:
 
 ```yaml
 # kimchi_workspace.yaml — safe to commit; no secrets belong here
@@ -342,9 +245,9 @@ egressPolicy:
 
 Unknown fields inside a section are refused rather than silently ignored, and invalid values stop the command before anything is sent, naming the offending field. When you run kimchi from a subdirectory, the file is looked up walking toward the repository root.
 
-Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and re-teleport to pick up new values.
+Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and create a new workspace to pick up new values.
 
-Once teleported, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
+When you attach to a remote session, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
 
 For full documentation see [docs.kimchi.dev/docs/coding-remote-sessions](https://docs.kimchi.dev/docs/coding-remote-sessions).
 

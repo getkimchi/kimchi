@@ -113,10 +113,10 @@ export class LogoHeader implements Component {
 		// Right column content (static text — no dynamic tip mechanism exists yet)
 		const accentText = (text: string) => theme.fg("accent", text)
 		const labelLine = "Kimchi's special:"
-		const tip1Text = `Use ${accentText("/ferment")} to work on one objective until it is verified done.`
+		const tip1Text = `Use ${accentText("/ferment <objective>")} to implement a task and open its PR.`
 		const tip2Text =
 			this.getRightColumnNotice?.() ??
-			`Use ${accentText("/ferment pause")} to stop it, and ${accentText("/ferment resume")} to go on.`
+			`Ferment opens a PR, then watches and fixes CI failures and review feedback automatically.`
 
 		const labelWrap = wrapTextWithAnsi(labelLine, rightColWidth)
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)

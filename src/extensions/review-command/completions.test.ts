@@ -155,6 +155,15 @@ describe("review completion application through Pi", () => {
 		).toBe("/review working-tree --fetch")
 	})
 
+	it("treats context values as files and resumes target option completion afterward", async () => {
+		const root = repository()
+		expect((await suggestions(root, "/review working-tree --"))?.items.map((item) => item.label)).toContain("--context")
+		await expect(suggestions(root, "/review working-tree --context ")).resolves.toBeNull()
+		await expect(suggestions(root, "/review working-tree --context=notes.md")).resolves.toBeNull()
+		const result = await suggestions(root, "/review feature --context notes.md --")
+		expect(result?.items.map((item) => item.label)).toContain("--base")
+	})
+
 	it.each(["--concurrency=2", "--lens=spec"])("completes --base with the earlier %s option intact", async (option) => {
 		const root = repository()
 		const line = `/review ${option} feature --base=ma`

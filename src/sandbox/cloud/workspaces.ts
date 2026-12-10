@@ -195,6 +195,10 @@ function mapWorkspaceStatus(raw: unknown): WorkspaceStatus {
 		case "ACTIVE":
 		case "INITIALIZING":
 			return "active"
+		case "SUSPENDED":
+			return "hibernated"
+		case "ARCHIVED":
+			return "archived"
 		case "DELETING":
 			return "completed"
 		default:

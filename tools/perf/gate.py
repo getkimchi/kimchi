@@ -61,15 +61,16 @@ NIGHTLY_REPS = 2
 # from measured run-to-run ranges.
 RATCHET_STEP = {
     "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
-    "resume": {"peak_mem_mb": 0.05},
+    # load is a small number with the widest spread (6.95-7.17G across runs and
+    # both SoCs); turn is the large, stable side (71.7-72.1G).
+    "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
     "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
 }
 # Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
-# Work moves between resume load and turn in a bimodal jump while their sum
-# stays stable, so neither half has a stable floor.
-RATCHET_EXCLUDED = {
-    "resume": {"load_instr": "boundary jump", "turn_instr": "boundary jump"},
-}
+# Empty today: no gated metric has an unstable floor. Resume's phases had one
+# only while the load window was a fixed duration; cutting them at READY
+# made both floors stable, so both ratchet.
+RATCHET_EXCLUDED = {}
 # Budget modes: ("ratio", h) → ceil(median × h); ("add", a) → max reps + a,
 # for exact discrete counters where ratio-on-small-integers is meaningless;
 # ("abs", c) → constant c regardless of calibration, for coarse detectors
@@ -121,12 +122,18 @@ EXTRACTORS = {
                                  "Enter to message-entry (blocking pre-request work)", (ABS, 1000.0)),
     },
     "resume": {
+        # load ends at READY, so it covers the work of opening the session and
+        # nothing else. A wall-clock boundary (a fixed settle window) charged
+        # 30% more work to a faster core even though the work is the same, and
+        # failed the load budget on runners no one had changed.
         "load_instr": (lambda r: _wu((r.get("load") or {}).get("instr"), (r.get("load") or {}).get("cycles"),
                                       (r.get("load") or {}).get("cpu_ms")), "work units",
-                       "resume of a large compacted session (v1.11 was 3-9x)", (RATIO, WORK)),
+                       "resume of a large compacted session, spawn to READY (v1.11 was 3-9x)", (RATIO, WORK)),
+        # Everything after READY: the settling background passes plus the first
+        # turn's render of pre-compaction history.
         "turn_instr": (lambda r: _wu((r.get("turn") or {}).get("instr"), (r.get("turn") or {}).get("cycles"),
                                       (r.get("turn") or {}).get("cpu_ms")), "work units",
-                       "first turn after resume; render of pre-compaction history", (RATIO, WORK)),
+                       "post-READY work through the first turn; render of pre-compaction history", (RATIO, WORK)),
         "peak_mem_mb": (lambda r: (r.get("peak_mem") or 0) / 1e6, "MB peak",
                         "retained-history memory (whole tree)", (RATIO, WORK)),
     },
@@ -355,7 +362,29 @@ def run_selfcheck():
             limit = (checked_in.get(sc, {}).get(m) or {}).get("limit")
             if limit != constant:
                 problems.append(f"{sc}: budgets.json {m} limit {limit} differs from ABS constant {constant}")
-    # 9. No cold records is a CLI-level failure, not an empty green report.
+    # 9. Resume gates its two phases separately: the load phase (spawn to
+    #    READY) and all work after READY. A breach is attributed to the phase
+    #    that owns it, and a phase that reported nothing fails closed rather
+    #    than hiding behind the half that did.
+    resume_budget = budgets_for({("resume", "load_instr"): 100, ("resume", "turn_instr"): 100})
+    if classify("resume", rec_tpl["resume"], resume_budget)[1]:
+        problems.append("resume: in-budget phases failed")
+    load_breach = dict(rec_tpl["resume"], load={"instr": 1000, "cycles": 0, "cpu_ms": 0})
+    _, fails = classify("resume", load_breach, resume_budget)
+    if [f[1] for f in fails] != ["load_instr"]:
+        problems.append(f"resume: load-only breach not attributed to load_instr: {fails}")
+    turn_breach = dict(rec_tpl["resume"], turn={"instr": 1000, "cycles": 0, "cpu_ms": 0})
+    _, fails = classify("resume", turn_breach, resume_budget)
+    if [f[1] for f in fails] != ["turn_instr"]:
+        problems.append(f"resume: turn-only breach not attributed to turn_instr: {fails}")
+    for missing in ("load", "turn"):
+        partial = dict(rec_tpl["resume"])
+        del partial[missing]
+        _, fails = classify("resume", partial, resume_budget)
+        metric = "load_instr" if missing == "load" else "turn_instr"
+        if not any(f[1] == metric for f in fails):
+            problems.append(f"resume: absent {missing} phase did not fail closed")
+    # 10. No cold records is a CLI-level failure, not an empty green report.
     with tempfile.TemporaryDirectory(prefix="kimchi-gate-cold-selfcheck-") as tmp:
         runs = os.path.join(tmp, "cold.jsonl")
         open(runs, "w").close()

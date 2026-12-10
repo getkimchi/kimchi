@@ -5,7 +5,7 @@
  *
  * 1. "plan-to-ferment promotion — dropdown UI":
  *    Exercises the START_AS_FERMENT dropdown path end-to-end.
- *    Choosing Start as ferment (legacy) must trigger the implementation turn without
+ *    Choosing Start as ferment must trigger the implementation turn without
  *    another user message.
  *
  * 2. "plan-to-ferment promotion — side effects via submit_plan handler"
@@ -15,21 +15,19 @@
  *    The tool-swap from questionnaire → ask_user is also confirmed via the
  *    recorded request bodies (proxied by the TUI's tool-list rendering).
  *
- * 3. Normal Execute routes an approved plan through the neutral automatic run
- *    (Ferment is on by default).
- * 4. That default route does not affect ordinary no-plan work.
- * 5. Disabled Ferment preserves the plain Execute path without Ferment context or status.
- *
- * Test 1 drives the legacy Ferment (V1), which is off by default, so it
- * enables extensions.ferment-legacy for that session only.
+ * 3. Normal Execute routes an approved plan through the neutral automatic run.
+ * 4. Enabling that route does not affect ordinary no-plan work.
+ * 5. Disabled V2 preserves legacy Execute without V2 context or status.
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
-import { fullText, INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import type { FakeResponseRequest } from "./support/fake-openai-server.js"
-import { FERMENT_LEGACY_ENV, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { git } from "./support/pr-watch-targets.js"
+import { systemPromptOf, chatRequests as wireChatRequests } from "./support/wire-requests.js"
 import { readWorkRecords } from "./support/work-summary.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -37,107 +35,63 @@ test.use(TUI_TEST_CONFIG)
 // ---------------------------------------------------------------------------
 // Test 1: Dropdown UI and automatic implementation handoff
 // ---------------------------------------------------------------------------
-test("plan-to-ferment promotion — Start as ferment (legacy) immediately continues execution", async ({ terminal }) => {
+test("plan-to-ferment promotion — Start as ferment starts the ordinary V3 flow", async ({ terminal }) => {
+	const plan =
+		"## Goal\nImplement a streaming think parser.\n\n" +
+		"## Constraints\n- Preserve the existing parser API\n\n" +
+		"## Chunks\n\n" +
+		"### Chunk 1: Implement streaming parser\n" +
+		"- **Files Changed**: src/parser.ts\n" +
+		"- **Accept When**: streaming think blocks parse correctly\n\n" +
+		"## Verification Strategy\nRun the parser tests.\n"
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "plan-to-ferment-promo",
+			artifactName: "plan-to-ferment-v3",
 			gitInit: true,
-			env: FERMENT_LEGACY_ENV,
+			seedHome: (_homeDir, workDir) => {
+				git(workDir, "config", "user.name", "Ferment V3 fixture")
+				git(workDir, "config", "user.email", "ferment-v3@example.invalid")
+				writeFileSync(join(workDir, "answer.txt"), "before\n")
+				git(workDir, "add", "answer.txt")
+				git(workDir, "commit", "-m", "Initial fixture")
+			},
 			responses: [
 				{
-					stream: [
-						"## Goal\nImplement a streaming think parser.\n\n",
-						"## Constraints\n- Preserve the existing parser API\n\n",
-						"## Chunks\n\n",
-						"### Chunk 1: Implement streaming parser\n",
-						"- **Files Changed**: src/parser.ts\n",
-						"- **Accept When**: streaming think blocks parse correctly\n\n",
-						"## Verification Strategy\nRun the parser tests.\n\n",
-					],
+					stream: [plan],
 					toolCalls: [
 						{
 							id: "call_submit_plan",
 							type: "function",
-							function: {
-								name: "submit_plan",
-								arguments: JSON.stringify({
-									plan:
-										"## Goal\nImplement a streaming think parser.\n\n" +
-										"## Constraints\n- Preserve the existing parser API\n\n" +
-										"## Chunks\n\n" +
-										"### Chunk 1: Implement streaming parser\n" +
-										"- **Files Changed**: src/parser.ts\n" +
-										"- **Accept When**: streaming think blocks parse correctly\n\n" +
-										"## Verification Strategy\nRun the parser tests.\n",
-								}),
-							},
+							function: { name: "submit_plan", arguments: JSON.stringify({ plan }) },
 						},
 					],
 				},
-				{ stream: ["I'll start implementing the streaming think parser."] },
+				{ stream: ["The approved plan started an ordinary V3 implementation turn."] },
 			],
 			extraArgs: ["--plan=true"],
 		},
 		async (fixture, trace) => {
-			// Stage 1: plan mode confirmed in status line. The shortcut hint may be
-			// stripped under the new compaction ladder, so match "plan" with or
-			// without "→ shift+tab" and anchored by the model segment.
 			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
-			trace.step("status line confirms plan mode")
-
-			// Stage 2: submit request → model streams the plan, then calls
-			// submit_plan. The dropdown appears after the tool call terminates
-			// the turn.
 			terminal.submit("Implement a streaming think parser")
-			trace.step("submitted planning request")
-
-			// Stage 3: dropdown appears — all three options must be visible in buffer.
 			await waitForText(terminal, "Execute the plan", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "Rework the plan", { timeoutMs: INPUT_TIMEOUT_MS })
-			await waitForText(terminal, "Start as ferment (legacy)", { timeoutMs: INPUT_TIMEOUT_MS })
-			trace.step("all three dropdown options visible")
-
-			// Stage 4: navigate to "Start as ferment (legacy)" (index 2) and select.
+			await waitForText(terminal, "Start as ferment")
 			terminal.keyDown()
 			terminal.keyDown()
-			trace.step("navigated to 'Start as ferment (legacy)'")
 			terminal.keyPress(Key.Enter)
-			trace.step("selected 'Start as ferment (legacy)'")
-
-			// Stage 5: dropdown closes — Ferment is running under auto permissions.
-			// Status-line order is now permissions/model first, then ferment, so
-			// look for "auto" leading and "Ferment: ... · Running" (or just
-			// "<name> · Running") somewhere after. With context hardcoded into the
-			// status line, the 120-col fixture line can overflow enough for the
-			// compaction ladder to drop the "Ferment: " prefix — accept both forms.
-			// upstream pi renders status segments with two spaces around the `·`, so
-			// match any whitespace around each separator.
-			await waitForText(terminal, /auto\s+·\s+.*\s+·\s+(?:Ferment:\s*)?.*?\s+·\s+Running/, {
-				timeoutMs: STREAM_TIMEOUT_MS,
-			})
-			trace.step("status line transitioned to auto — ferment created")
-
-			// Stage 6: verify the ferment artifact was written.
-			const fermentsDir = join(fixture.workDir, ".kimchi", "ferments")
-			const files = readdirSync(fermentsDir).filter((file) => file.endsWith(".json"))
-			expect(files.length).toBe(1)
-			const [fermentFile] = files
-			expect(fermentFile).toMatch(/\.json$/)
-
-			const fermentArtifact = JSON.parse(readFileSync(join(fermentsDir, fermentFile), "utf-8"))
-			expect(fermentArtifact).toHaveProperty("id")
-			expect(fermentArtifact).toHaveProperty("name")
-			expect(fermentArtifact.status).toBe("running")
-			expect(fermentArtifact).toHaveProperty("phases")
-			expect(Array.isArray(fermentArtifact.phases)).toBe(true)
-			expect(fermentArtifact.phases.length > 0).toBe(true)
-			trace.step("ferment artifact valid")
-
-			// Stage 7: the handoff itself triggers the implementation turn. Requiring
-			// another submitted prompt here would reproduce the original stall.
-			await waitForText(terminal, "I'll start implementing", { timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("implementation response triggered without another user message")
+			await waitForText(terminal, "ordinary V3 implementation turn", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(existsSync(join(fixture.workDir, ".kimchi", "ferments"))).toBe(false)
+			const approvedRequest = wireChatRequests(fixture).find((request) =>
+				systemPromptOf(request).includes("## /ferment run"),
+			)
+			expect(approvedRequest).toBeDefined()
+			const approvedTurn = JSON.stringify(approvedRequest?.body)
+			expect(approvedTurn).toContain("## /ferment run")
+			expect(approvedTurn).toContain("Implement a streaming think parser")
+			expect(approvedTurn).not.toContain("list_ferments")
+			expect(approvedTurn).not.toContain("propose_ferment_scoping")
+			trace.step("approved plan sent a normal user turn with the V3 nudge and no V1 state or tools")
 		},
 	)
 })
@@ -232,7 +186,7 @@ test("plan-to-ferment promotion — side effects: plan file written + tool swap 
 	)
 })
 
-test("approved plan Execute starts a neutral named plan execution run by default", async ({ terminal }) => {
+test("approved plan Execute starts a neutral named Ferment V2 run when enabled", async ({ terminal }) => {
 	const planText =
 		"# Streaming parser\n\n## Goal\nImplement a streaming think parser with incremental input and existing API compatibility.\n\n" +
 		"## Constraints\n- Preserve the existing parser API\n\n" +
@@ -243,6 +197,7 @@ test("approved plan Execute starts a neutral named plan execution run by default
 		{
 			artifactName: "approved-plan-execute-ferment-v2",
 			gitInit: true,
+			seedHome: enableFermentV2Mode,
 			responses: [
 				{
 					stream: [planText],
@@ -305,19 +260,18 @@ test("approved plan Execute starts a neutral named plan execution run by default
 			expect(new Set(requests.map((record) => record.workId))).toEqual(new Set([workId]))
 			trace.step("plan approval retained planning work identity automatically, without work commands")
 			await waitForText(terminal, "Plan execution blocked.", { timeoutMs: STREAM_TIMEOUT_MS })
-			expect(fullText(terminal)).not.toContain("Ferment created.")
+			expect(fullText(terminal)).not.toContain("Ferment V2 created.")
 			trace.step("model request carried the approved Markdown and the terminal stayed neutral")
 		},
 	)
 })
 
-test("disabled Ferment keeps approved-plan Execute on the plain path", async ({ terminal }) => {
+test("disabled Ferment V2 keeps approved-plan Execute on the legacy path", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
 			artifactName: "approved-plan-execute-v2-disabled",
 			gitInit: true,
-			seedHome: disableFerment,
 			extraArgs: ["--plan=true"],
 			responses: [
 				{
@@ -348,16 +302,17 @@ test("disabled Ferment keeps approved-plan Execute on the plain path", async ({ 
 			expect(JSON.stringify(requests)).not.toContain('"name":"update_ferment_v2"')
 			expect(fullText(terminal)).not.toContain("◈")
 			expect(fullText(terminal)).not.toContain("Plan execution started.")
-			trace.step("plain execution continued with no Ferment tools, context, or footer")
+			trace.step("legacy execution continued with no V2 tools, context, or footer")
 		},
 	)
 })
 
-test("automatic plan execution leaves ordinary no-plan work untouched", async ({ terminal }) => {
+test("enabling automatic plan execution leaves ordinary no-plan work untouched", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
 			artifactName: "ferment-v2-no-approved-plan",
+			seedHome: enableFermentV2Mode,
 			responses: [{ stream: ["This small request is complete without a plan."] }],
 		},
 		async (fixture, trace) => {
@@ -371,15 +326,15 @@ test("automatic plan execution leaves ordinary no-plan work untouched", async ({
 			expect(existsSync(join(fixture.workDir, ".kimchi", "plans"))).toBe(false)
 			expect(chatRequests(fixture.fake.requests)).toHaveLength(1)
 			expect(JSON.stringify(chatRequests(fixture.fake.requests)[0]?.body)).not.toContain("<kimchi_session_ferment_v2>")
-			trace.step("default-on Ferment did not synthesize a plan or automatic run")
+			trace.step("resource opt-in did not synthesize a plan or automatic run")
 		},
 	)
 })
 
-function disableFerment(homeDir: string): void {
+function enableFermentV2Mode(homeDir: string): void {
 	const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
 	const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
-	settings.resources = { "extensions.ferment": false }
+	settings.resources = { "extensions.ferment-v2": true }
 	writeFileSync(settingsPath, `${JSON.stringify(settings, null, "\t")}\n`, "utf-8")
 }
 
@@ -403,7 +358,7 @@ function fermentV2Snapshot(request: FakeResponseRequest): {
 } {
 	const context = collectStrings(request.body).find((value) => value.includes("<kimchi_session_ferment_v2>"))
 	const match = context?.match(/<kimchi_session_ferment_v2>\s*(\{[\s\S]*?\})\s*Persistent objective continuation/)
-	if (!match) throw new Error(`No canonical Ferment context found in request: ${JSON.stringify(request.body)}`)
+	if (!match) throw new Error(`No canonical Ferment V2 context found in request: ${JSON.stringify(request.body)}`)
 	return JSON.parse(match[1])
 }
 

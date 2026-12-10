@@ -3,8 +3,11 @@ export interface CommandDefinition {
 	summary: string
 	/** Run this command. Receives args after the subcommand name. Should not return on success unless the command is purely informational. */
 	run: (args: string[]) => Promise<number | undefined>
+	/** Intercepts an upstream Pi subcommand; dispatched but not listed in help. */
+	hidden?: boolean
 }
 
+import { runAuth } from "./auth.js"
 import { runBridge } from "./bridge.js"
 import { runClaude } from "./claude.js"
 import { runCodex } from "./codex.js"
@@ -31,7 +34,7 @@ export const COMMANDS: CommandDefinition[] = [
 		run: runLogin,
 	},
 	{ name: "setup-tools", summary: "Configure coding tools in one pass", run: runSetupTools },
-	{ name: "claude", summary: "Configure Claude Code to use Kimchi (and launch it)", run: runClaude },
+	{ name: "claude", summary: "Launch Claude Code with a Kimchi key or metered Claude subscription", run: runClaude },
 	{ name: "opencode", summary: "Configure OpenCode to use Kimchi (and launch it)", run: runOpenCode },
 	{ name: "cursor", summary: "Configure Cursor to use Kimchi", run: runCursor },
 	{ name: "openclaw", summary: "Configure OpenClaw to use Kimchi", run: runOpenClaw },
@@ -46,9 +49,10 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "config", summary: "Inspect or change kimchi config (e.g. telemetry)", run: runConfig },
 	{ name: "resources", summary: "Enable or disable Kimchi hooks, tools, extensions, and plugins", run: runResources },
 	{ name: "mcp", summary: "MCP server utilities (probe and diagnostics)", run: runMcp },
-	{ name: "memory", summary: "Manage persistent memory (list, search, delete, reset)", run: runMemory },
+	{ name: "memory", summary: "Manage persistent memory (search, delete, reset)", run: runMemory },
 	{ name: "env", summary: "List environment variables recognised by kimchi", run: runEnv },
 	{ name: "version", summary: "Print the kimchi version", run: runVersion },
+	{ name: "auth", summary: "Pi provider auth CLI (not available; use `kimchi login`)", run: runAuth, hidden: true },
 ]
 
 const COMMAND_NAMES = new Set(COMMANDS.map((c) => c.name))

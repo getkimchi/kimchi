@@ -19,7 +19,7 @@ export const GENERAL_TIPS = [
 	{
 		id: "single-model-mode",
 		scope: "general",
-		message: "Auto picks a model per request; use `/model` to pin one for the session.",
+		message: "Auto picks a model for your session; use `/model` to change it.",
 	},
 	{
 		id: "agents",

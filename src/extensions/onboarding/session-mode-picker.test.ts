@@ -5,7 +5,6 @@ import {
 	keyToSessionModePickerEvent,
 	reduceSessionModePicker,
 	renderSessionModePickerLines,
-	SESSION_MODE_PICKER_OPTIONS,
 	SessionModePickerComponent,
 } from "./session-mode-picker.js"
 
@@ -87,16 +86,14 @@ describe("session mode picker rendering", () => {
 		expect(lines).toEqual([
 			"",
 			"  > Try a /ferment workflow",
-			"    Give the agent one objective. It plans its own steps, works until a verifier confirms the result, and asks you only when it is",
-			"    blocked.",
+			"    The agent researches and implements your objective, then opens a PR and watches CI and review feedback.",
 			"",
 			"    Skip",
 			"",
 		])
 		expect(text).toContain("Try a /ferment workflow")
-		expect(text).toContain("Give the agent one objective.")
-		expect(SESSION_MODE_PICKER_OPTIONS[0].description).toBe(
-			"Give the agent one objective. It plans its own steps, works until a verifier confirms the result, and asks you only when it is blocked.",
+		expect(text).toContain(
+			"The agent researches and implements your objective, then opens a PR and watches CI and review feedback.",
 		)
 		expect(text).toContain("Skip")
 		expect(text).not.toContain("Tip:")

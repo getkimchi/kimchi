@@ -2,8 +2,6 @@ import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
 
 import { isExperimentalFeaturesEnabled } from "../../extensions/experimental.js"
-import { isFermentV2Loaded } from "../../extensions/ferment-v2/availability.js"
-import { FERMENT_V2_COMMAND_NAME } from "../../extensions/ferment-v2/constants.js"
 import { SLASH_COMMANDS } from "../../extensions/slash-commands.js"
 import {
 	type AcpSkillInfo,
@@ -43,7 +41,7 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "review",
 		description: SLASH_COMMANDS.review.hint,
-		input: { hint: "Target, base, lenses, and concurrency; bare input returns explicit target syntax." },
+		input: { hint: "Target, base, lenses, and concurrency; omit the target to review current work." },
 	},
 	{
 		name: "pr-watch",
@@ -53,15 +51,11 @@ export const AVAILABLE_COMMANDS: AcpAvailableCommand[] = [
 	{
 		name: "session-messages",
 		description: SLASH_COMMANDS["session-messages"].hint,
-		input: { hint: "enable, disable or limit <number>; nothing shows the current choice." },
+		input: {
+			hint: "enable, disable, limit <number>|off, questions agent|requester|me, approvals me|agent|requester or wait 1|2|5|never; with no argument it shows the current settings.",
+		},
 	},
 ]
-
-export const FERMENT_AVAILABLE_COMMAND: AvailableCommand = {
-	name: FERMENT_V2_COMMAND_NAME,
-	description: SLASH_COMMANDS.ferment.hint,
-	input: { hint: "The objective, or edit, pause, resume, or clear." },
-}
 
 /**
  * Custom session-log entry recording a /compact command invocation.
@@ -123,10 +117,6 @@ export function composeAvailableCommands(
 				(name !== "session-messages" || sessionMessages) &&
 				(name !== "review" || review),
 		),
-		// The palette is not built from registered commands. Ferment loads only
-		// when it was on at startup and the client opted in, so this covers both
-		// gates. A later setting change applies after restart.
-		...(isFermentV2Loaded() ? [FERMENT_AVAILABLE_COMMAND] : []),
 		...buildSkillAvailableCommands(Array.from(skillCommands.values())),
 	]
 }

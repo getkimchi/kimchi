@@ -9,6 +9,7 @@ import type {
 	BashToolDetails,
 	ExtensionAPI,
 	GrepToolDetails,
+	KeybindingHints,
 	ReadToolDetails,
 	Theme,
 	ToolDefinition,
@@ -45,8 +46,9 @@ import * as Diff from "diff"
 import type { BundledLanguage, BundledTheme } from "shiki"
 import type { TSchema } from "typebox"
 import { liveTheme } from "../components/live-theme.js"
-import { formatDuration } from "../extensions/format.js"
+import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
+import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
 	codemodeActionSummary,
@@ -74,6 +76,7 @@ import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js
  */
 const REDACTED_SPAN_RE = /\[REDACTED-[A-Z0-9_]+\]|\[[A-Z][A-Z0-9_]{0,40}_\d+\]/
 
+import { heldLine } from "./questionnaire/constants.js"
 import { isGateBlockedToolCall } from "./todos/checkin-gate.js"
 import { TODO_WRITE_TOOL_NAMES } from "./todos/session.js"
 import { createTrackedEditTool, createTrackedWriteTool } from "./work-attribution/file-transitions.js"
@@ -99,11 +102,18 @@ const MESSAGE_RENDER_CACHE = Symbol.for("pi-claude-style-tools:message-render-ca
 let renderStyleGeneration = 0
 let themeChangeListenerRegistered = false
 const HIDDEN_TOOL_BLOCK_NAMES = new Set<string>([...TODO_WRITE_TOOL_NAMES, ...FERMENT_V2_TOOL_NAMES])
+
+/** Tools that render no block at all (todos, ferment v2 state). */
+export function isHiddenToolBlockName(name: string): boolean {
+	return HIDDEN_TOOL_BLOCK_NAMES.has(name.toLowerCase())
+}
 const WRAP_MARK = "\uE000"
 const KITTY_IMAGE_PREFIX = "\x1b_G"
 const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
 
-let toolBackgroundMode: "default" | "transparent" | "outlines" = "outlines"
+export type ToolBackgroundMode = "default" | "transparent" | "outlines"
+
+let toolBackgroundMode: ToolBackgroundMode = "outlines"
 
 // upstream pi stores per-token ANSI values on private `bgAnsi`/`fgAnsi` Maps
 // (previously `bgColors`/`fgColors`).
@@ -112,8 +122,11 @@ interface ThemeWithPrivate {
 	fgAnsi?: Map<string, string> | Record<string, string>
 }
 
-/** Context passed to tool renderers. This type is not exported from Pi. */
-export interface ToolRenderContext<TState = any, TArgs = any> {
+/**
+ * Context passed to tool renderers. Pi does not export this type (only its
+ * `KeybindingHints` base, added in 1.6), so the fields below mirror upstream.
+ */
+export interface ToolRenderContext<TState = any, TArgs = any> extends KeybindingHints {
 	/** Current tool call arguments. Shared across call/result renders for the same tool call. */
 	args: TArgs
 	/** Unique id for this tool execution. Stable across call/result renders for the same tool call. */
@@ -170,7 +183,7 @@ interface AgentMultiEditToolResult extends AgentToolResult<unknown> {
 }
 
 interface SettingsFile {
-	toolBackground?: "default" | "transparent" | "outlines" | "border"
+	toolBackground?: ToolBackgroundMode | "border"
 	readOutputMode?: "hidden" | "summary" | "preview"
 	searchOutputMode?: "hidden" | "count" | "preview"
 	mcpOutputMode?: "hidden" | "summary" | "preview"
@@ -266,7 +279,7 @@ function writeSettingsKey(key: string, value: unknown): void {
 	}
 }
 
-let toolBackgroundOverride: "default" | "transparent" | "outlines" | null = null
+let toolBackgroundOverride: ToolBackgroundMode | null = null
 
 function syncToolBackgroundMode(): void {
 	if (toolBackgroundOverride) {
@@ -301,7 +314,7 @@ function stripAnsi(text: string): string {
 	return text.replace(ANSI_RE, "")
 }
 
-function isBlankLine(text: string): boolean {
+export function isBlankLine(text: string): boolean {
 	// Strip ANSI escapes and the ▍ stroke prefix (with its trailing space) before checking.
 	return stripAnsi(text).replace(/▍ ?/g, "").trim().length === 0
 }
@@ -315,7 +328,10 @@ function clampLineWidth(line: string, width: number): string {
 	return visibleWidth(line) > width ? truncateToWidth(line, width) : line
 }
 
-function isToolExecutionLike(value: unknown): value is { toolName: string; toolCallId: string } {
+/** Duck-typed tool component check. Callers name the extra fields they read in `Extra`. */
+export function isToolExecutionLike<Extra extends object = object>(
+	value: unknown,
+): value is { toolName: string; toolCallId: string } & Extra {
 	if (!value || typeof value !== "object") return false
 	const candidate = value as Record<string, unknown>
 	return typeof candidate.toolName === "string" && typeof candidate.toolCallId === "string"
@@ -345,13 +361,43 @@ function splitRenderedImageBlock(lines: string[]): { textLines: string[]; imageL
 	return { textLines, imageLines: lines.slice(imageStart) }
 }
 
+/**
+ * Frame a rendered tool block for the current background mode. Shared with
+ * work rows, so a row looks exactly like a normal tool block.
+ */
+export function frameToolBlockLines(
+	rendered: string[],
+	width: number,
+	mode: ToolBackgroundMode = toolBackgroundMode,
+): string[] {
+	if (mode === "default") return rendered
+
+	let start = 0
+	while (start < rendered.length && isBlankLine(rendered[start])) start++
+	let end = rendered.length - 1
+	while (end >= start && isBlankLine(rendered[end])) end--
+	if (start > end) return rendered
+
+	const { textLines, imageLines } = splitRenderedImageBlock(rendered.slice(start, end + 1))
+	if (imageLines.length > 0) return rendered
+	const core = textLines.map((line) => clampLineWidth(normalizeLeadingCheckGlyph(line), width))
+	const spacerLine = " ".repeat(Math.max(0, width))
+
+	if (mode === "outlines") {
+		const ruleWidth = Math.max(1, width)
+		const framed = core.length > 0 ? [borderLine(ruleWidth), ...core, borderLine(ruleWidth)] : []
+		return [spacerLine, ...framed]
+	}
+	return [spacerLine, ...core]
+}
+
 function patchGlobalToolBorders(): void {
 	const proto = Container.prototype as any
 	if (proto[PATCH_FLAG]) return
 
 	const originalRender = proto.render
 	proto.render = function patchedContainerRender(width: number): string[] {
-		if (isToolExecutionLike(this) && HIDDEN_TOOL_BLOCK_NAMES.has(this.toolName.toLowerCase())) return []
+		if (isToolExecutionLike(this) && isHiddenToolBlockName(this.toolName)) return []
 		if (isToolExecutionLike(this)) {
 			const cached = (this as any)[TOOL_RENDER_CACHE]
 			if (cached?.width === width && cached?.mode === toolBackgroundMode) {
@@ -362,34 +408,12 @@ function patchGlobalToolBorders(): void {
 		const rendered = originalRender.call(this, width)
 		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
 		if (!isToolExecutionLike(this)) return rendered
-		if (toolBackgroundMode === "default") {
-			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: rendered }
-			return rendered
+		const result = frameToolBlockLines(rendered, width)
+		// A framed mode does not keep a blank render: the block may fill in later
+		// without a call that clears the cache.
+		if (toolBackgroundMode === "default" || !rendered.every(isBlankLine)) {
+			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: result }
 		}
-
-		let start = 0
-		while (start < rendered.length && isBlankLine(rendered[start])) start++
-		let end = rendered.length - 1
-		while (end >= start && isBlankLine(rendered[end])) end--
-		if (start > end) return rendered
-
-		const { textLines, imageLines } = splitRenderedImageBlock(rendered.slice(start, end + 1))
-		if (imageLines.length > 0) {
-			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: rendered }
-			return rendered
-		}
-		const core = textLines.map((line) => clampLineWidth(normalizeLeadingCheckGlyph(line), width))
-		const spacerLine = " ".repeat(width)
-		let result: string[]
-
-		if (toolBackgroundMode === "outlines") {
-			const ruleWidth = Math.max(1, width)
-			const framed = core.length > 0 ? [borderLine(ruleWidth), ...core, borderLine(ruleWidth)] : []
-			result = [spacerLine, ...framed, ...imageLines]
-		} else {
-			result = [spacerLine, ...core, ...imageLines]
-		}
-		;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: result }
 		return result
 	}
 
@@ -422,6 +446,15 @@ function unrefTimer(timer: ReturnType<typeof setTimeout> | null | undefined): vo
 
 const WORKED_DURATION_KEY = "_piClaudeStyleWorkedDurationMs"
 const WORKED_START_KEY = "_piClaudeStyleWorkedStartMs"
+
+/** Set on the last message of a turn, which draws the "✻ Worked for" line. */
+export function hasWorkedDuration(message: unknown): boolean {
+	return (
+		typeof message === "object" &&
+		message !== null &&
+		(message as PatchedAssistantMessage)[WORKED_DURATION_KEY] !== undefined
+	)
+}
 
 interface PatchedAssistantMessage extends AssistantMessage {
 	[WORKED_DURATION_KEY]: number | undefined
@@ -457,32 +490,6 @@ function resetWorkedDuration(): void {
 	workedDurationHolds.clear()
 	currentAgentWorkStartMs = undefined
 	currentAssistantMessageStartMs = undefined
-}
-
-function formatWorkedDuration(ms: number): string {
-	const safeMs = Math.max(0, Number.isFinite(ms) ? ms : 0)
-	if (safeMs < 60_000) {
-		return `${Math.max(0, Math.floor(safeMs / 1000))}s`
-	}
-	let days = Math.floor(safeMs / 86_400_000)
-	let hours = Math.floor((safeMs % 86_400_000) / 3_600_000)
-	let minutes = Math.floor((safeMs % 3_600_000) / 60_000)
-	let seconds = Math.round((safeMs % 60_000) / 1000)
-	if (seconds === 60) {
-		seconds = 0
-		minutes++
-	}
-	if (minutes === 60) {
-		minutes = 0
-		hours++
-	}
-	if (hours === 24) {
-		hours = 0
-		days++
-	}
-	if (days > 0) return `${days}d ${hours}h ${minutes}m`
-	if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`
-	return `${minutes}m ${seconds}s`
 }
 
 /**
@@ -588,9 +595,10 @@ export function patchAssistantMessageRender(): void {
 			) {
 				return cached.lines
 			}
-			const lines: string[] = originalRender.call(this, width)
-			if (!Array.isArray(lines) || lines.length === 0) return lines
-			appendWorkedDurationWidget(lines, durationMs)
+			const rendered: readonly string[] = originalRender.call(this, width)
+			if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+			// Copy: pi-tui ≥1.6 returns the Container's cached array (see patchUserMessageRender).
+			const lines = appendWorkedDurationWidget([...rendered], durationMs)
 			component[MESSAGE_RENDER_CACHE] = {
 				width,
 				style: renderStyleGeneration,
@@ -607,10 +615,9 @@ export function patchAssistantMessageRender(): void {
 			return lines
 		}
 		// Streaming (or pre-message): uncached, but still widget-decorated.
-		const lines: string[] = originalRender.call(this, width)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
-		appendWorkedDurationWidget(lines, message?.[WORKED_DURATION_KEY])
-		return lines
+		const rendered: readonly string[] = originalRender.call(this, width)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		return appendWorkedDurationWidget([...rendered], message?.[WORKED_DURATION_KEY])
 	}
 	proto[ASSISTANT_MESSAGE_PATCH_FLAG] = true
 }
@@ -671,8 +678,11 @@ export function patchUserMessageRender(): void {
 		const prefixW = visibleWidth(prefix)
 		// Render content narrower so all lines fit when we prepend the indent.
 		const innerWidth = Math.max(1, width - prefixW)
-		const lines: string[] = originalRender.call(this, innerWidth)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
+		const rendered: readonly string[] = originalRender.call(this, innerWidth)
+		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
+		// pi-tui ≥1.6: Container.render() returns its cached array — prefixing it in
+		// place made the next uncached render prefix it again ("❯  ❯ …", over width).
+		const lines = [...rendered]
 		const indent = " ".repeat(prefixW)
 		const hasBg = typeof theme?.bg === "function"
 		for (let i = 0; i < lines.length; i++) {
@@ -788,6 +798,21 @@ function patchReadImageExpansion(): void {
 	proto[TOOL_IMAGE_EXPAND_PATCH_FLAG] = true
 }
 
+let renderSessionPi: ExtensionAPI | undefined
+
+/** The prototype renderer serves the UI-owning session only; headless sessions never render these components. */
+export function claimRenderSession(pi: ExtensionAPI, hasUI: boolean): void {
+	if (hasUI) renderSessionPi = pi
+}
+
+export function releaseRenderSession(pi: ExtensionAPI): void {
+	if (renderSessionPi === pi) renderSessionPi = undefined
+}
+
+export function getRenderSession(): ExtensionAPI | undefined {
+	return renderSessionPi
+}
+
 function patchToolExecutionRenderers(): void {
 	const proto = ToolExecutionComponent.prototype as any
 	if (proto[TOOL_EXECUTION_PATCH_FLAG]) return
@@ -817,7 +842,8 @@ function patchToolExecutionRenderers(): void {
 			if (renderer) return renderer
 		}
 		if (shouldUseGenericToolRenderer(toolName)) {
-			return (args: unknown, theme: Theme, ctx: ToolRenderContext) => renderGenericToolCall(toolName, args, theme, ctx)
+			return (args: unknown, theme: Theme, ctx: ToolRenderContext) =>
+				renderGenericToolCall(toolName, args, theme, ctx, renderSessionPi)
 		}
 		return typeof originalGetCallRenderer === "function" ? originalGetCallRenderer.call(this) : undefined
 	}
@@ -3146,7 +3172,13 @@ function genericToolLabel(name: string): string {
 	return isMcpToolName(name) ? "MCP" : humanizeToolName(name)
 }
 
-function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: ToolRenderContext): Component {
+function renderGenericToolCall(
+	name: string,
+	args: unknown,
+	theme: Theme,
+	ctx: ToolRenderContext,
+	pi?: ExtensionAPI,
+): Component {
 	ctx.state._openAiPatchFiles = []
 	if (name === "submit_plan") {
 		// The tool call is persisted and replayed; its plan must remain readable even when tools are collapsed.
@@ -3156,15 +3188,17 @@ function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: T
 		return transcript
 	}
 	const sp = (path: string) => shortPath(ctx.cwd ?? process.cwd(), path)
-	if (isMcpToolName(name)) {
+	const connectorCall = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+	const connectorLabel = connectorCall?.text
+	if (isMcpToolName(name) || connectorLabel !== undefined) {
 		// For MCP calls the summary may already contain ANSI color codes (muted
 		// for the args suffix) so we build the header line directly instead of
 		// passing it through toolHeader() which would re-wrap everything in accent.
 		// The cache key includes expanded state so ctrl+o triggers a full re-render.
 		const expanded = !!ctx.expanded
-		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}`
+		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorCall?.direct ? 1 : 0}:${connectorLabel ?? ""}`
 		const packed = stableCallSummary(ctx, cacheKey, () => {
-			const ls = mcpCallLabelAndSummary(args, theme, expanded)
+			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel, connectorCall?.direct)
 			return `${ls.label}\x00${ls.summary}`
 		})
 		const sepIdx = packed.indexOf("\x00")
@@ -3203,12 +3237,25 @@ function renderGenericToolResult(
 	)
 }
 
-function getTextContent(result: AgentToolResult<unknown>): string {
+function getTextContent(result: { content?: unknown } | undefined): string {
 	if (!Array.isArray(result?.content)) return ""
 	return result.content
 		.filter((block): block is TextContent => block?.type === "text" && typeof block.text === "string")
 		.map((block) => block.text)
 		.join("\n")
+}
+
+/** web_fetch reports failures as normal text so the model reads them, not as tool errors. */
+function webFetchErrorLine(name: string, result: { content?: unknown } | undefined): string | undefined {
+	return name === "web_fetch" ? fetchErrorLine(getTextContent(result).trim()) : undefined
+}
+
+/** A failed tool result, including a web_fetch failure that carries no isError flag. */
+export function isFailedToolResult(
+	name: string,
+	result: { isError?: unknown; content?: unknown } | undefined,
+): boolean {
+	return result?.isError === true || webFetchErrorLine(name, result) !== undefined
 }
 
 function getStringArg(args: unknown, ...keys: string[]): string {
@@ -3793,19 +3840,33 @@ function summarizeMcpToolCall(args: unknown, theme: Theme, expanded = false): st
  * - Discovery (`args.search` / `args.describe` / …): label = "Tool search" / "Tool describe" / …
  * - Connect: label = "Tool connect"
  */
+function sanitizeTerminalText(text: string): string {
+	return stripAnsi(text)
+		.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+}
+
 export function mcpCallLabelAndSummary(
 	args: unknown,
 	theme: Theme,
 	expanded = false,
+	connectorLabel?: string,
+	directInput = false,
 ): { label: string; summary: string } {
 	const tool = getStringArg(args, "tool")
+	if (connectorLabel !== undefined) {
+		// Direct tools carry the upstream arguments themselves; the meta-tool carries them as `args`.
+		const invocation = directInput ? { args: JSON.stringify(args ?? {}) } : args
+		const rawSuffix = sanitizeTerminalText(summarizeMcpToolInvocationArgs(invocation, expanded))
+		return { label: sanitizeTerminalText(connectorLabel), summary: rawSuffix ? theme.fg("muted", rawSuffix) : "" }
+	}
 	if (tool) {
-		const server = getStringArg(args, "server")
-		const toolDisplay = tool.replace(/_/g, " ")
-		const label = server ? `${server} - ${toolDisplay}` : toolDisplay
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)
 		const summary = rawSuffix ? theme.fg("muted", rawSuffix) : ""
-		return { label, summary }
+		const server = getStringArg(args, "server")
+		const toolDisplay = tool.replace(/_/g, " ")
+		return { label: server ? `${server} - ${toolDisplay}` : toolDisplay, summary }
 	}
 	if (getStringArg(args, "connect")) {
 		return { label: "Tool connect", summary: theme.fg("muted", `(server=${getStringArg(args, "connect")})`) }
@@ -4210,6 +4271,12 @@ function renderOpenAiToolResult(
 	}
 	clearBlinkTimer(ctx)
 
+	// A questionnaire another session answers needs nobody here: one quiet line, the full text stays for the model
+	// and for ctrl+o.
+	const heldFor = name === "questionnaire" ? (result.details as { heldFor?: unknown } | undefined)?.heldFor : undefined
+	if (typeof heldFor === "string" && !expanded)
+		return makeText(ctx.lastComponent, withBranch(theme.fg("muted", heldLine(heldFor)), theme))
+
 	const raw = getTextContent(result).trim()
 	const lines = raw ? raw.split("\n") : []
 	const patchFiles = Array.isArray(ctx.state?._openAiPatchFiles) ? ctx.state._openAiPatchFiles : []
@@ -4235,8 +4302,7 @@ function renderOpenAiToolResult(
 		return renderTaskListResult(lines, expanded, theme, ctx)
 	}
 
-	// web_fetch reports failures as normal text so the model reads them, not as tool errors.
-	const fetchError = name === "web_fetch" ? fetchErrorLine(raw) : undefined
+	const fetchError = webFetchErrorLine(name, result)
 	const failed = ctx.isError || fetchError !== undefined
 	const statusText = failed
 		? theme.fg("error", fetchError ?? lines[0])
@@ -4294,7 +4360,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// /cc-tools command — toggle tool border style at runtime
-	const TOOL_MODES = ["outlines", "transparent", "default"] as const
+	const TOOL_MODES = ["outlines", "transparent", "default"] as const satisfies readonly ToolBackgroundMode[]
 	pi.registerCommand("cc-tools", {
 		description:
 			"Switch tool display style: outlines (lines around tools), transparent (no chrome), default (pi built-in backgrounds)",
@@ -4320,7 +4386,7 @@ export default function (pi: ExtensionAPI) {
 				if (ctx.hasUI) ctx.ui.notify(`Unknown mode "${mode}". Options: ${TOOL_MODES.join(", ")}`, "error")
 				return
 			}
-			toolBackgroundOverride = mode as typeof toolBackgroundMode
+			toolBackgroundOverride = mode as ToolBackgroundMode
 			toolBackgroundMode = toolBackgroundOverride
 			writeSettingsKey("toolBackground", mode)
 			if (ctx.hasUI) {
@@ -5172,9 +5238,9 @@ export default function (pi: ExtensionAPI) {
 			allTools = []
 		}
 		for (const tool of allTools) {
-			if (!isMcpToolCandidate(tool)) continue
 			const record = tool as Record<string, unknown>
 			const name = typeof record.name === "string" ? record.name : ""
+			if (!isMcpToolCandidate(tool)) continue
 			if (!name || wrappedMcpTools.has(name)) continue
 			const execute = typeof record.execute === "function" ? record.execute : null
 			if (!execute) continue
@@ -5193,7 +5259,7 @@ export default function (pi: ExtensionAPI) {
 					return await Promise.resolve(execute(toolCallId, params, signal, onUpdate, ctx))
 				},
 				renderCall(args, theme, ctx) {
-					return renderGenericToolCall(name, args, theme, ctx)
+					return renderGenericToolCall(name, args, theme, ctx, pi)
 				},
 				renderResult(result, { expanded, isPartial }, theme, ctx) {
 					return renderMcpToolResult(result, expanded, isPartial, theme, ctx)
@@ -5203,10 +5269,12 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		claimRenderSession(pi, ctx.hasUI)
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
+	pi.on("session_shutdown", async () => releaseRenderSession(pi))
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()

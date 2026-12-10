@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import type { FakeResponseScript } from "./support/fake-openai-server.js"
@@ -202,6 +204,42 @@ test("check-in gate: unchanged plan confirms without a write, then work proceeds
 	)
 })
 
+test("check-in gate: expensive write executes before reconciliation without being re-issued", async ({ terminal }) => {
+	const content = "expensive write payload\n".repeat(50)
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "todo-checkin-expensive-write",
+			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 1_000_000, maxTokens: 4096 }],
+			responses: [
+				tool("create_todos", { todos: [{ content: "Write the payload", status: "pending" }] }),
+				{ stream: ["Pending work is recorded."] },
+				tool("write", { path: "expensive.txt", content }),
+				tool("confirm_todos", { inputRevision: 2, expected: [{ id: 1, status: "pending" }] }),
+				{ stream: ["Write completed once."] },
+			],
+		},
+		async (fixture, trace) => {
+			const chat = () => fixture.fake.requests.filter((request) => request.url === "/openai/v1/chat/completions")
+			terminal.submit("Create the pending work list")
+			await waitForText(terminal, "Pending work is recorded.")
+			await waitForTurnToSettle(fixture.fake.requests)
+
+			terminal.submit("Write the long payload and then reconcile the list")
+			await waitForText(terminal, "Write completed once.", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForTurnToSettle(fixture.fake.requests)
+
+			expect(readFileSync(join(fixture.workDir, "expensive.txt"), "utf8")).toBe(content)
+			expect(chat()).toHaveLength(5)
+			const requestBeforeReconciliation = chat()[2].body as { messages: unknown[] }
+			expect(JSON.stringify(requestBeforeReconciliation.messages)).toContain("Write the long payload")
+			const requestAfterWrite = chat()[3].body as { messages: unknown[] }
+			expect(JSON.stringify(requestAfterWrite.messages)).toContain("This expensive tool call was admitted")
+			trace.step("one executed long write → deferred reminder → confirmation → final response")
+		},
+	)
+})
+
 test("check-in gate: ignoring staleness reminders escalates, a wrong confirm is rejected, the right one resumes work", async ({
 	terminal,
 }) => {
@@ -279,12 +317,7 @@ test("plan submission: stale final list arms the check-in gate for the approval 
 				tool("mark_todo", { id: 1, status: "completed" }),
 				// …and execution work proceeds.
 				tool("bash", { command: "printf 'executed\n'" }),
-				// Ferment is on by default, so approval starts a plan execution run;
-				// blocking it ends the run here instead of continuing automatically.
-				{
-					...tool("update_ferment_v2", { status: "blocked", reason: "Waiting for the next task." }),
-					stream: ["Plan executed. Ready for the next task."],
-				},
+				{ stream: ["Plan executed. Ready for the next task."] },
 			],
 		},
 		async (fixture, trace) => {
@@ -314,7 +347,7 @@ test("plan submission: stale final list arms the check-in gate for the approval 
 			// The first new request must be the approval turn, carrying both the
 			// approval and the deferred submission check-in. This proves execution
 			// did not consume queued fake responses before the user approved.
-			expect(bodies[requestsAtReview]).toContain("Implement the approved plan below")
+			expect(bodies[requestsAtReview]).toContain("The user approved the plan")
 			expect(bodies[requestsAtReview]).toContain("The plan was submitted for review")
 			expect(bodies[requestsAtReview]).toContain("Plan submitted")
 			expect(bodies.findIndex((body) => body.includes("check-in pending (input revision 1)"))).toBeGreaterThan(

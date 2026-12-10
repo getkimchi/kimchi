@@ -1,6 +1,7 @@
 import { basename } from "node:path"
 import { readGitToken } from "../../../config.js"
 import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
+import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
@@ -10,8 +11,9 @@ import { provisionGitCredential } from "../provisioning/git-provision.js"
 import { buildProxyCommand } from "../provisioning/proxy-command.js"
 import { buildSshProxyEnv } from "../provisioning/sandbox-ssh.js"
 import type { TeleportContext } from "../types.js"
+import { createTeleportProgress } from "../ui/progress.js"
 import { runChildWithTTYHandoff as runChildWithTTYHandoffImpl } from "../ui/tty-handoff.js"
-import { authFailureMessage, info, refuse, status, warn } from "./errors.js"
+import { authFailureMessage, info, refuse, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
 type RunChildFn = typeof runChildWithTTYHandoffImpl
@@ -64,17 +66,41 @@ export async function runTerminal(
 
 	const description = workspace.name ?? (basename(ctx.cwd) || "kimchi")
 
-	status(ctx, "Authenticating SSH…")
+	const progress = createTeleportProgress(ctx.ui, {
+		title: "Remote Session",
+		activityLabel: "Resuming remote workspace",
+	})
 	let creds: WorkspaceCredentials
 	try {
-		creds = await authenticateWorkspace(workspaceId, ctx.credentials, description, { endpoint: ctx.endpoint })
-	} catch (err) {
-		if (err instanceof RemoteAuthError) {
-			refuse(ctx, `Authentication failed for ${workspaceId}: ${err.message}`)
+		progress.step("Authenticating")
+		try {
+			creds = await authenticateWorkspace(workspaceId, ctx.credentials, description, { endpoint: ctx.endpoint })
+		} catch (err) {
+			if (err instanceof RemoteAuthError) {
+				refuse(ctx, `Authentication failed for ${workspaceId}: ${err.message}`)
+			}
+			refuse(ctx, authFailureMessage(err))
 		}
-		refuse(ctx, authFailureMessage(err))
+		progress.complete("Authenticated")
+
+		// Resume/restore only starts initialization. Wait until the worker is
+		// routable before provisioning credentials or starting SSH (which exits
+		// with a bare 255 while the pod is still asleep).
+		progress.step("Preparing sandbox")
+		try {
+			await waitForWorkspaceReady({
+				wsUrl: creds.wsUrl,
+				connectToken: creds.connectToken,
+				signal: ctx.signal,
+			})
+		} catch (err) {
+			refuse(ctx, `Sandbox never became ready: ${err instanceof Error ? err.message : String(err)}`)
+		}
+		progress.complete("Sandbox ready")
+	} finally {
+		// Close the overlay before handing the TTY to SSH, and on every refusal.
+		progress.stop()
 	}
-	status(ctx, undefined)
 
 	const gitHost = await getGitRemoteHost(ctx.cwd)
 	if (gitHost) {

@@ -1,16 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, Key, matchesKey, visibleWidth } from "@earendil-works/pi-tui"
+import { isResourceEnabled } from "../resources/store.js"
 import { truncateLinesToWidth } from "../truncate-lines.js"
 import { isExperimentalFeaturesEnabled } from "./experimental.js"
+import { FACTORIES_RESOURCE_ID } from "./factories/index.js"
 import { getRatingHelpEntries } from "./feedback/rating-keys.js"
-import { isFermentLegacyLoadedAndEnabled } from "./ferment/resource.js"
-import { FERMENT_LEGACY_COMMAND_NAME } from "./ferment/resource-id.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
 type HelpRow = { kind: "heading"; text: string } | { kind: "entry"; key: string; desc: string } | { kind: "spacer" }
 
 // Built per invocation: the rating keys depend on the terminal keyboard probe.
-function buildHelpRows(): HelpRow[] {
+function buildHelpRows(terminal: boolean): HelpRow[] {
 	const ratingEntries = getRatingHelpEntries()
 	return [
 		{ kind: "heading", text: "Keyboard Shortcuts" },
@@ -27,8 +27,7 @@ function buildHelpRows(): HelpRow[] {
 		{ kind: "heading", text: "Slash Commands" },
 		...Object.entries(SLASH_COMMANDS)
 			.filter(([key]) => key !== "review" || isExperimentalFeaturesEnabled())
-			// Legacy is off by default; list it only for users who turned it on.
-			.filter(([key]) => key !== FERMENT_LEGACY_COMMAND_NAME || isFermentLegacyLoadedAndEnabled())
+			.filter(([key]) => key !== "factories" || (terminal && isResourceEnabled(FACTORIES_RESOURCE_ID)))
 			.map(([key, { hint }]) => ({
 				kind: "entry" as const,
 				key: `/${key}`,
@@ -48,7 +47,7 @@ export default function helpExtension(pi: ExtensionAPI) {
 	pi.registerCommand("help", {
 		description: "Show keyboard shortcuts and slash commands",
 		handler: async (_args, ctx) => {
-			const helpRows = buildHelpRows()
+			const helpRows = buildHelpRows(ctx.mode === "tui")
 			if (ctx.mode !== "tui") {
 				const lines: string[] = []
 				for (const row of helpRows) {

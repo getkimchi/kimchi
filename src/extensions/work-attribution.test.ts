@@ -27,6 +27,8 @@ import {
 	sessionEntryToContextMessages,
 } from "@earendil-works/pi-coding-agent"
 import { type Component, stripTerminalSequences, type TUI } from "@earendil-works/pi-tui"
+import * as ledgerRecords from "@getkimchi/kimchi-bridge/ledger"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { installGlobalFetchInstrumentation } from "../http/instrument-fetch.js"
 import { readPlanWorkId, savePlanMarkdown } from "../shared/planning/plan-markdown.js"
@@ -35,13 +37,12 @@ import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { testTheme } from "./__mocks__/theme.js"
 import { createWorkScopeSnapshot } from "./__mocks__/work-scope.js"
 import { savedWorkSummary } from "./__mocks__/work-summary.js"
-import * as ledgerRecords from "./pr-cost-reporting/ledger/records.js"
-import { backendFor } from "./pr-cost-reporting/ledger/records.js"
 import requestTimingExtension from "./request-timing.js"
 import { copySessionFileAndAddHandoffNote, removeTempDir } from "./teleport/provisioning/handoff-note.js"
 import * as billingSource from "./work-attribution/billing-source.js"
 import { createWorkCommitTrackingOperations } from "./work-attribution/commits.js"
 import * as continuation from "./work-attribution/continuation.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 import { changeWorkIssue } from "./work-attribution/issues.js"
 import * as supervisor from "./work-attribution/reconcile-supervisor.js"
 import * as scope from "./work-attribution/scope.js"
@@ -74,6 +75,9 @@ beforeEach(() => {
 	vi.spyOn(scope, "readWorkScope").mockReturnValue(captured.scope)
 	vi.spyOn(supervisor, "subscribeFileReconciliation").mockReturnValue(async () => {})
 	vi.spyOn(supervisor, "subscribeCostReconciliation").mockReturnValue(async () => {})
+
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()

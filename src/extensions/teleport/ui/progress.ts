@@ -61,6 +61,8 @@ class TeleportProgressPanel implements Component {
 		private readonly tui: PanelTui,
 		private readonly theme: Theme,
 		private readonly onCancel: (() => void) | undefined,
+		private readonly title: string,
+		private readonly activityLabel: string,
 	) {}
 
 	start(): void {
@@ -189,7 +191,7 @@ class TeleportProgressPanel implements Component {
 
 		const lines: string[] = []
 
-		const titleText = " Teleport "
+		const titleText = ` ${this.title} `
 		const borderLen = Math.max(0, innerW - titleText.length)
 		const leftB = Math.floor(borderLen / 2)
 		const rightB = borderLen - leftB
@@ -221,7 +223,7 @@ class TeleportProgressPanel implements Component {
 			for (const line of promptLines) pushBody(line)
 		} else if (!this.finished) {
 			lines.push(emptyRow())
-			const hint = "Teleporting in progress — input disabled"
+			const hint = `${this.activityLabel} — input disabled`
 			pushBody(dim(hint))
 		}
 
@@ -280,6 +282,10 @@ export interface TeleportProgress {
 
 export interface CreateTeleportProgressOptions {
 	onCancel?: () => void
+	/** Overlay title. Defaults to "Teleport". */
+	title?: string
+	/** Persistent explanation shown below the steps while waiting. */
+	activityLabel?: string
 }
 
 export function createTeleportProgress(
@@ -299,7 +305,13 @@ export function createTeleportProgress(
 	ui.custom<void>(
 		(tui, theme, _kb, done) => {
 			resolveDone = () => done(undefined)
-			panel = new TeleportProgressPanel(tui, theme, options.onCancel)
+			panel = new TeleportProgressPanel(
+				tui,
+				theme,
+				options.onCancel,
+				options.title ?? "Teleport",
+				options.activityLabel ?? "Teleporting in progress",
+			)
 			panel.start()
 			for (const fn of pending) fn(panel)
 			pending.length = 0

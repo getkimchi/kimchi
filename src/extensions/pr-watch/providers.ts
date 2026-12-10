@@ -6,9 +6,12 @@ import {
 	githubAPI,
 	githubGraphQL,
 	pages,
+	pullRequest,
+	type Repository,
+	repositoryPath,
 	requestJSON,
-} from "../pull-request-status/provider-api.js"
-import { pullRequest, type Repository, repositoryPath, SHA } from "../pull-request-status/provider-records.js"
+	SHA,
+} from "@getkimchi/kimchi-bridge/reconcile"
 import { object } from "../work-attribution/summary.js"
 import type { PRCheck, PRFeedback, PRSnapshot } from "./types.js"
 
@@ -201,18 +204,16 @@ const reviewQuery = `query($owner:String!,$name:String!,$number:Int!,$after:Stri
 	}}}
 }`
 
-/** Comments posted by verified GitHub Apps, such as review bots. */
+/**
+ * Review comments posted by GitHub bot accounts: any GitHub App that can comment on the
+ * repository, GitHub Actions and Dependabot included. GitHub leaves
+ * performed_via_github_app null on review comments, so the account type is the only signal.
+ */
 async function githubAppComments(remote: Repository, number: number, signal: AbortSignal, deadline: number) {
 	const comments = rows(await pages(remote, api(remote, `pulls/${number}/comments?per_page=100`), signal, deadline))
 	return new Set(
 		comments.flatMap((comment) =>
-			object(comment.performed_via_github_app) &&
-			typeof comment.performed_via_github_app.id === "number" &&
-			object(comment.user) &&
-			comment.user.type === "Bot" &&
-			typeof comment.id === "number"
-				? [comment.id]
-				: [],
+			object(comment.user) && comment.user.type === "Bot" && typeof comment.id === "number" ? [comment.id] : [],
 		),
 	)
 }

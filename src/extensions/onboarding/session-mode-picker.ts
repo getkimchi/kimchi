@@ -25,7 +25,7 @@ export const SESSION_MODE_PICKER_OPTIONS: SessionModePickerOption[] = [
 		value: "ferment",
 		label: "Try a /ferment workflow",
 		description:
-			"Give the agent one objective. It plans its own steps, works until a verifier confirms the result, and asks you only when it is blocked.",
+			"The agent researches and implements your objective, then opens a PR and watches CI and review feedback.",
 	},
 	{
 		value: "default",

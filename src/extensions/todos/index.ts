@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, SessionManager, ToolCallEvent } from "@earendil-works/pi-coding-agent"
+import { isAcpSessionHost } from "../../modes/acp/state.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { REVIEW_HANDOFF_TOOL_NAMES, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import { isAgentWorker } from "../agent-worker-context.js"
@@ -15,7 +16,10 @@ import {
 	CHECKIN_HARD_THRESHOLD,
 	type CheckinPending,
 	canOpenStalenessGate,
+	clearCheckinDeferrals,
 	clearGateBlockedWork,
+	consumeCheckinDeferral,
+	deferCheckinForToolCall,
 	disposeCheckinGateSession,
 	dropIrrelevantPending,
 	getPendingCheckins,
@@ -48,7 +52,7 @@ import {
 	recordAdmittedInputRevision,
 	recordScopeReconciliation,
 } from "./reconciliation.js"
-import { getTodoScopeKey, parseTodoScopeKey } from "./scope.js"
+import { getTodoScopeKey, parseTodoScopeKey, validateExplicitTodoScope } from "./scope.js"
 import { getWriteTodosDetails, isTodoWriteToolName } from "./session.js"
 import {
 	createIntervalSteerTracker,
@@ -148,6 +152,10 @@ function restoreTodoStoreFromSessionEntries(sessionManager: Pick<SessionManager,
 	)
 }
 
+/** Serialized argument size at which discarding and regenerating a gated
+ *  tool call costs more than deferring reconciliation until its result. */
+const CHECKIN_EXPENSIVE_ARGUMENT_CHARS = 1000
+
 export const TODO_EARLY_NUDGE_THRESHOLD = 5
 
 /** Compliance window (non-todo tool calls) after the early todo nudge
@@ -239,18 +247,56 @@ function describeWorkToolCall(event: ToolCallEvent): string {
 	return event.toolName
 }
 
+function reconciliationInstruction(revision: number): string {
+	return `Reconcile the todo list with the user's latest direction and the work already done before further work tools: add newly requested work, remove obsolete items, revise statuses — or, if a list is still accurate, confirm it with confirm_todos, passing its complete current id+status set and inputRevision ${revision}.`
+}
+
+// ACP clients keep the legacy block copy: deferral is a non-ACP exemption, so
+// their failed-call text must stay byte-identical (docs/acp-compat.md rule 1).
+const LEGACY_CHECKIN_BLOCK_GATE =
+	"Every non-todo tool is gated — submitting a plan included: reconcile or confirm the list first, then proceed."
+
 /** Block reason for work tools admitted while a check is pending. Carries
  *  the current instructions on every blocked call — without queuing
  *  repeated steer messages. */
-function checkinBlockReason(pending: readonly CheckinPending[], sessionId: string, revision: number): string {
+function checkinBlockReason(
+	pending: readonly CheckinPending[],
+	sessionId: string,
+	revision: number,
+	legacyAcpCopy: boolean,
+): string {
+	const gateSentence = legacyAcpCopy
+		? LEGACY_CHECKIN_BLOCK_GATE
+		: "Further work calls may be gated — submitting a plan included: reconcile or confirm the list first, then proceed."
 	return [
-		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). Reconcile the todo list with the user's latest direction and the work already done before starting further work tools: add newly requested work, remove obsolete items, revise statuses — or, if a list is still accurate, confirm it with confirm_todos, passing its complete current id+status set and inputRevision ${revision}. Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. Every non-todo tool is gated — submitting a plan included: reconcile or confirm the list first, then proceed. Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
+		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). ${reconciliationInstruction(revision)} Finish the reconciliation tool round first; do not batch reconciliation in parallel with work tools. ${gateSentence} Blocked work calls are NOT executed and are never replayed — after reconciling or confirming, re-issue them (or their updated equivalents) yourself.`,
 		...checkinListBlocks(
 			pending.map((check) => check.scope),
 			sessionId,
 			revision,
 		),
 	].join("\n")
+}
+
+function deferredCheckinReminder(pending: readonly CheckinPending[], sessionId: string, revision: number): string {
+	return [
+		`${TODO_CHECKIN_BLOCK_PREFIX}${revision}). This expensive tool call was admitted so its generated arguments would not be discarded. ${reconciliationInstruction(revision)} The check remains pending; review handoffs and smaller work calls are still gated.`,
+		...checkinListBlocks(
+			pending.map((check) => check.scope),
+			sessionId,
+			revision,
+		),
+	].join("\n")
+}
+
+function isExpensiveDeferrableCall(event: ToolCallEvent): boolean {
+	if (REVIEW_HANDOFF_TOOL_NAMES.has(event.toolName)) return false
+	try {
+		return JSON.stringify(event.input ?? {}).length >= CHECKIN_EXPENSIVE_ARGUMENT_CHARS
+	} catch (error) {
+		console.error("[todos] Failed to measure tool-call arguments:", error)
+		return false
+	}
 }
 
 /** Hidden-steer instruction sent when a plan submission leaves the global
@@ -341,7 +387,13 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// bail-out paths (abort demotion, terminal-turn closure steer) are
 	// deliberately inactive.
 	pi.on("agent_start", (_event, ctx) => setTodoAgentActive(ctx, true))
-	pi.on("agent_end", (_event, ctx) => setTodoAgentActive(ctx, false))
+	pi.on("agent_end", (_event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId()
+		setTodoAgentActive(ctx, false)
+		// An aborted/reset run may discard Pi's queue without message_start.
+		// Re-arm only delivery bookkeeping; the work counter and schedule stay.
+		pendingStaleness.delete(sessionId)
+	})
 
 	const _activeSessionContexts = new Map<string, ExtensionContext>()
 	let unsubscribeTodoStore: (() => void) | undefined
@@ -352,6 +404,12 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// resets (via the subscribeTodoStore listener below) only on a write to
 	// the same scope — writes to one list never silence pressure on another.
 	const stalenessTracker = createIntervalSteerTracker()
+
+	// Pi's steering queue has no selective invalidation API. Allow one queued
+	// reminder per session+scope, so a work burst cannot build an unbounded
+	// backlog of harness turns. This marker is independent of todo-write epoch
+	// resets: a write cannot remove the already queued upstream message.
+	const pendingStaleness = new Map<string, Set<string>>()
 
 	// Expected user-message deliveries, recorded from the input event and
 	// consumed by the message_start handler: a queued follow-up
@@ -405,6 +463,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		// for this session and invalidate unproven acknowledgments.
 		clearToolCallsSinceTodoWriteForSession(sessionId)
 		stalenessTracker.clearSession(sessionId)
+		pendingStaleness.delete(sessionId)
 		clearScopeReconciliations(sessionId)
 		deferredCheckinInputs.delete(sessionId)
 		recentImmediateInputs.delete(sessionId)
@@ -505,14 +564,28 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	// ferment plan-confirmation reply, ferment/events.ts) is not advanced or
 	// armed: its direction is not the user's. Harness custom messages
 	// (steers, reminders, the todo state block) have role "custom" and are
-	// excluded by the role check above.
+	// consumed by the custom-message branch below.
 	pi.on("message_start", (event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId()
+		if (event.message.role === "custom") {
+			if (event.message.customType === TODO_STALENESS_CUSTOM_TYPE) {
+				const details = event.message.details
+				if (typeof details === "object" && details !== null && "scope" in details) {
+					const validated = validateExplicitTodoScope(details.scope)
+					if (validated.scope) {
+						const scopes = pendingStaleness.get(sessionId)
+						scopes?.delete(getTodoScopeKey(validated.scope))
+						if (scopes?.size === 0) pendingStaleness.delete(sessionId)
+					}
+				}
+			}
+			return
+		}
 		if (event.message.role !== "user") return
 		// Defense in depth: harness custom payloads (hidden steers, reminders)
 		// always carry role "custom" today — but if an upstream path ever emits
 		// a custom-typed user message, it must never advance the clock.
 		if ("customType" in event.message) return
-		const sessionId = ctx.sessionManager.getSessionId()
 		const content = event.message.content
 		const text =
 			typeof content === "string" ? content : content.map((part) => (part.type === "text" ? part.text : "")).join("")
@@ -637,12 +710,40 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0) return { block: false }
+		const acpHost = isAcpSessionHost()
+		if (
+			!acpHost &&
+			!event.parentToolCallId &&
+			isExpensiveDeferrableCall(event) &&
+			deferCheckinForToolCall(sessionId, event.toolCallId)
+		) {
+			return { block: false }
+		}
 		// Record the blocked call so transcript renderers can anchor the
 		// collapsed gate display on provenance tool output cannot forge, and
 		// its one-line summary so the closing surface can remind the model to
 		// re-issue it — the gate never replays blocked calls itself.
 		recordGateBlockedToolCall(sessionId, event.toolCallId, describeWorkToolCall(event))
-		return { block: true, reason: checkinBlockReason(pending, sessionId, revision) }
+		return { block: true, reason: checkinBlockReason(pending, sessionId, revision, acpHost) }
+	})
+
+	pi.on("tool_result", (event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId()
+		if (!consumeCheckinDeferral(sessionId, event.toolCallId)) return
+		const pending = getPendingCheckins(sessionId)
+		if (pending.length === 0 || !isCheckinEnforcementAvailable(pi)) return
+		return {
+			// Prepend the reminder so a bash result's terminal status line stays
+			// last; telemetry classifies the final non-empty line.
+			content: [
+				{
+					type: "text" as const,
+					text: `${deferredCheckinReminder(pending, sessionId, getInputRevision(sessionId))}\n\n`,
+				},
+				...event.content,
+			],
+			structuredContent: event.structuredContent,
+		}
 	})
 
 	pi.on("session_start", (_event, ctx) => {
@@ -840,18 +941,25 @@ export default function todosExtension(pi: ExtensionAPI): void {
 				count,
 				interval: TODO_STALENESS_INTERVAL,
 				send: (boundary) => {
+					if (pendingStaleness.get(sessionId)?.has(scopeKey)) return false
 					const text = stalenessIndicator(count, scope)
 					if (!text) return false
 					// Delivery, not intent: a kill-switch-suppressed reminder must
 					// not count as delivered — otherwise escalation could open with
 					// no warning ever reaching the model.
-					return sendHiddenSteer(
+					const sent = sendHiddenSteer(
 						pi,
 						TODO_STALENESS_CUSTOM_TYPE,
 						text,
 						{ reason: "staleness", threshold: boundary, scope },
 						{ steerKind: "todo_staleness", interactive: ctx.hasUI, sessionId },
 					)
+					if (sent) {
+						const scopes = pendingStaleness.get(sessionId) ?? new Set<string>()
+						scopes.add(scopeKey)
+						pendingStaleness.set(sessionId, scopes)
+					}
+					return sent
 				},
 			})
 
@@ -883,6 +991,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	})
 
 	pi.on("turn_end", (event, ctx) => {
+		clearCheckinDeferrals(ctx.sessionManager.getSessionId())
 		const message = event.message
 		// Role check first: isRecord narrows to the only Record-assignable
 		// union member (toolResult) under upstream pi's message types.
@@ -948,6 +1057,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		// same host are unaffected.
 		clearToolCallsSinceTodoWriteForSession(sessionId)
 		stalenessTracker.clearSession(sessionId)
+		pendingStaleness.delete(sessionId)
 		deferredCheckinInputs.delete(sessionId)
 		recentImmediateInputs.delete(sessionId)
 		checkinSteerIds.delete(sessionId)

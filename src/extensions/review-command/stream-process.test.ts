@@ -14,13 +14,20 @@ interface ChildResult {
 	stderr: string
 }
 
-async function runChild(mode: "ordered" | "watchdog"): Promise<ChildResult> {
+async function runChild(mode: "ordered" | "watchdog" | "sigint"): Promise<ChildResult> {
 	const child = spawn(process.execPath, [TSX_CLI, FIXTURE, mode], {
 		stdio: ["ignore", "pipe", "pipe"],
 	})
 	let stdout = ""
 	let stderr = ""
-	child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk))
+	let interrupted = false
+	child.stdout.setEncoding("utf8").on("data", (chunk) => {
+		stdout += chunk
+		if (mode === "sigint" && !interrupted && stdout.includes('"writer":"sigint-ready"')) {
+			interrupted = true
+			child.kill("SIGINT")
+		}
+	})
 	child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk))
 	return new Promise((resolve, reject) => {
 		const timeout = setTimeout(() => {
@@ -56,6 +63,13 @@ describe("review print host queue integration", () => {
 		const result = await runChild("watchdog")
 		const diagnostic = `code=${result.code}; signal=${result.signal}; stderr=${result.stderr}; bytes=${result.stdout.length}`
 		expect(result.code, diagnostic).toBe(143)
+		expect(eventTypes(result), diagnostic).toEqual(["session", "child_usage", "agent_settled"])
+	})
+
+	it("finalizes before exiting 130 on SIGINT", { timeout: 30_000 }, async () => {
+		const result = await runChild("sigint")
+		const diagnostic = `code=${result.code}; signal=${result.signal}; stderr=${result.stderr}; bytes=${result.stdout.length}`
+		expect(result.code, diagnostic).toBe(130)
 		expect(eventTypes(result), diagnostic).toEqual(["session", "child_usage", "agent_settled"])
 	})
 })

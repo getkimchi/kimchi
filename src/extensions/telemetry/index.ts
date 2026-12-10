@@ -33,6 +33,7 @@ import {
 	type FermentV2EventName,
 	type FermentV2LifecyclePayload,
 } from "../ferment-v2/domain-events.js"
+import { FERMENT_V3_TELEMETRY_CHANNEL, type FermentRunTelemetryEvent } from "../ferment-v3/telemetry.js"
 import {
 	LOOP_GUARD_EVENTS,
 	type LoopGuardSubagentAbortPayload,
@@ -43,7 +44,9 @@ import { PERMISSION_EVENTS, type PermissionToolDecisionPayload } from "../permis
 import { PII_REDACTION_EVENTS } from "../pii-redaction/redaction-events.js"
 import { SIDE_CHAT_EVENTS } from "../side-chat/side-chat-events.js"
 import { STEER_EVENTS } from "../steer-events.js"
+import { WORK_COLLAPSE_EVENTS } from "../work-collapse/events.js"
 import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
+import { handleCollapseWorkSettingChanged } from "./handlers/collapse-work.js"
 import { handleMemoryTelemetry } from "./handlers/memory.js"
 import { handleAgentEnd, handleBeforeAgentStart, handleMessageEnd, handleMessageStart } from "./handlers/messages.js"
 import { handleToolDecision } from "./handlers/permissions.js"
@@ -65,6 +68,7 @@ import { handleSteerAborted, handleSteerFired, handleSteerOutcome } from "./hand
 import { handleToolExecutionEnd, handleToolExecutionStart } from "./handlers/tools.js"
 import { getAcpAttributes } from "./handlers/utils.js"
 import { handleWorkflowEvent } from "./handlers/workflows.js"
+import { getPerfLane, ownsCliMainSession } from "./perf/lane.js"
 import { TELEMETRY_PROVIDER_HEADER_NAMES } from "./provider-headers.js"
 import { type TelemetryAttributes, TelemetryContext } from "./session-context.js"
 import { startSettingsChangeWatcher } from "./settings-change-emitter.js"
@@ -338,6 +342,19 @@ export function trackRemoteExecution(
 // ---------------------------------------------------------------------------
 // Ferment domain event handlers (subscribed via pi.events)
 // ---------------------------------------------------------------------------
+
+function onFermentRunTelemetry(ctx: TelemetryContext, raw: unknown): void {
+	if (!isCtxEnabled(ctx) || !raw || typeof raw !== "object") return
+	const event = raw as FermentRunTelemetryEvent
+	if (
+		event.name !== "ferment_v3.started" &&
+		event.name !== "ferment_v3.pr_opened" &&
+		event.name !== "ferment_v3.pr_watch_started" &&
+		event.name !== "ferment_v3.ended"
+	)
+		return
+	ctx.emit(event.name, event.attributes)
+}
 
 function onFermentStarted(ctx: TelemetryContext, raw: unknown): void {
 	if (!isCtxEnabled(ctx)) return
@@ -912,6 +929,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		pi.events.on(FERMENT_EVENTS.STEP_COMPLETED, (raw) => onStepCompleted(telemetryCtx, raw))
 		pi.events.on(FERMENT_EVENTS.STEP_FAILED, (raw) => onStepFailed(telemetryCtx, raw))
 		pi.events.on(FERMENT_EVENTS.STEERING, (raw) => onFermentSteering(telemetryCtx, raw))
+		pi.events.on(FERMENT_V3_TELEMETRY_CHANNEL, (raw) => onFermentRunTelemetry(telemetryCtx, raw))
 		pi.events.on(FERMENT_V2_EVENTS.STARTED, (raw) =>
 			fermentV2LifecycleTelemetryHandler(telemetryCtx, FERMENT_V2_EVENTS.STARTED, raw),
 		)
@@ -1014,6 +1032,12 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		)
 		pi.events.on(SIDE_CHAT_EVENTS.WRAPPED, (raw) => onSideChatThreadCounts(telemetryCtx, raw, SIDE_CHAT_WRAPPED_EVENT))
 
+		// "Collapse work" setting changes from /settings (usage analytics).
+		pi.events.on(WORK_COLLAPSE_EVENTS.SETTING_CHANGED, (raw) => {
+			if (!isCtxEnabled(telemetryCtx)) return
+			handleCollapseWorkSettingChanged(telemetryCtx, raw)
+		})
+
 		// Persistent-memory usage and lifecycle facts. One envelope channel keeps
 		// the producer decoupled; the translator enforces the content allowlist
 		// and this closure keeps concurrent ACP sessions isolated.
@@ -1041,6 +1065,8 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			stopSettingsWatcher?.()
 			stopSettingsWatcher = undefined
 			unregisterSessionContext(telemetryCtx.piSessionId)
+			// Starts the perf exit send now so it shares the 5 s drain deadline.
+			if (event.reason === "quit" && ownsCliMainSession(getPerfLane())) getPerfLane().beginExit()
 			await handleSessionShutdown(telemetryCtx, ctx, event)
 		})
 		pi.on("message_start", async (event, ctx) => {

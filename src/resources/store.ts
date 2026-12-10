@@ -39,39 +39,10 @@ export function getResourceOverride(id: string, path = getResourceSettingsPath()
  * free-form resource ids, so the map may hold ids this harness does not
  * know; those are inert — they only matter when something asks about that
  * id by name, and then only if a definition or gate consults it.
- *
- * A resource with no entry of its own is still locked off when the id named in
- * `inheritsOrgForceOffFrom` has a FORCE_OFF entry. With
- * `inheritedForceOffYieldsOnlyToForce`, that lock also holds over the
- * resource's own ON or OFF entry. Only its own FORCE_ON or FORCE_OFF replaces it.
- *
- * Every lock check reads this function, so the inherited lock reaches the
- * store guard, /resources, the CLI and ACP alike.
  */
 export function getResourcePolicy(id: string): ResourcePolicy | undefined {
 	assertResourceId(id)
-	const source = getResourcePolicySource(id)
-	return source === undefined ? undefined : getOrgPolicy()?.resources?.[source]
-}
-
-/**
- * The id whose org-policy entry decides this resource's policy: the id
- * itself, the id it inherits a FORCE_OFF from, or undefined when no entry
- * applies. Messages use it to name the entry an admin must change.
- */
-export function getResourcePolicySource(id: string): ResourceId | undefined {
-	assertResourceId(id)
-	const policies = getOrgPolicy()?.resources
-	if (!policies) return undefined
-	const definition = getResourceDefinition(id)
-	const parent = definition?.inheritsOrgForceOffFrom
-	const inheritedForceOff = parent !== undefined && policies[parent] === "FORCE_OFF"
-	const own = policies[id]
-	const ownIsSoft = own === "ON" || own === "OFF"
-	if (own !== undefined && !(inheritedForceOff && ownIsSoft && definition?.inheritedForceOffYieldsOnlyToForce)) {
-		return id
-	}
-	return inheritedForceOff ? parent : undefined
+	return getOrgPolicy()?.resources?.[id]
 }
 
 /** Whether the org policy locks the resource (FORCE_ON / FORCE_OFF). */
@@ -98,18 +69,9 @@ export function orgLockMessage(id: string): string {
 		return `${id} is ${describeOrgLock(policy)} by your organization; it cannot be disabled locally.`
 	}
 	if (policy === "FORCE_OFF") {
-		return `${id} is ${describeOrgLock(policy)} by your organization${inheritedLockNote(id)}; it cannot be enabled locally.`
+		return `${id} is ${describeOrgLock(policy)} by your organization; it cannot be enabled locally.`
 	}
 	return `${id} is managed by your organization; it cannot be changed locally.`
-}
-
-/**
- * " through <parent id>" when the lock comes from another resource's entry.
- * Without it, an admin would search the policy for an id it does not contain.
- */
-export function inheritedLockNote(id: string): string {
-	const source = getResourcePolicySource(id)
-	return source !== undefined && source !== id ? ` through ${source}` : ""
 }
 
 /**
@@ -166,6 +128,22 @@ export function listResourceSettings(path = getResourceSettingsPath()): ListedRe
 		.sort((a, b) => a.id.localeCompare(b.id))
 }
 
+type ResourceOverrideListener = (id: ResourceId) => void
+
+const overrideListeners = new Set<ResourceOverrideListener>()
+
+/**
+ * Called after an override write. Code that caches a resource answer uses it
+ * so a resource with `restartRequired: false` applies at once, as /resources
+ * says. Returns the unsubscribe function.
+ */
+export function onResourceOverrideChange(listener: ResourceOverrideListener): () => void {
+	overrideListeners.add(listener)
+	return () => {
+		overrideListeners.delete(listener)
+	}
+}
+
 export function setResourceOverride(id: string, enabled: boolean | undefined, path = getResourceSettingsPath()): void {
 	assertResourceId(id)
 	// Fail closed on org-locked resources: while a lock is in force, no new
@@ -187,6 +165,7 @@ export function setResourceOverride(id: string, enabled: boolean | undefined, pa
 		delete settings[SETTINGS_KEY]
 	}
 	writeJson(path, settings)
+	for (const listener of overrideListeners) listener(id)
 }
 
 export function resetResourceOverride(id: string, path = getResourceSettingsPath()): void {

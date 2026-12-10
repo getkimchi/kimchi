@@ -33,13 +33,23 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           bun: "true"
-          playwright: "true"
 
       - name: Build
         run: pnpm run build
 
       - name: Check (lint + type check)
         run: pnpm run check
+
+      # One schema implementation: the kimchi-bridge library pin in package.json
+      # must name the same commit as the bridge release the build jobs bundle
+      # via scripts/bundle-bridge.sh. Self-test first so a broken checker fails
+      # as a checker bug, not as a pin finding.
+      - name: Bridge library pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          pnpm run check:bridge-pin:self-test
+          pnpm run check:bridge-pin
 
       # The codesign step parses entitlements with AMFI's strict XML
       # deserializer; plutil is lenient (accepts "--" inside comments) and
@@ -48,11 +58,17 @@ jobs:
       - name: Validate entitlements plist (strict XML)
         run: python3 -c "import plistlib; plistlib.load(open('build/entitlements.mac.plist', 'rb'))"
 
-      - name: Test
-        run: pnpm run test
+  unit:
+    uses: ./.github/workflows/_test-suite.yml
+    with:
+      name: unit
+      shards: "[1, 2, 3, 4]"
+      search-tools: true
+      playwright: true
+      command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
 
   build:
-    needs: [checks]
+    needs: [checks, unit]
     strategy:
       matrix:
         include:
@@ -83,7 +99,7 @@ jobs:
       # tsc needs ~2.7 GB of heap on this codebase, which exceeds the ~2 GB
       # V8 old-space Node derives on memory-constrained runners (macos-15
       # arm64 OOM'd the v1.21.3 release). The `checks` job already typechecks
-      # the exact same commit before any build job runs (needs: [checks]),
+      # the exact same commit before any build job runs (needs: [checks, unit]),
       # so re-running it in five build jobs only adds OOM risk.
       KIMCHI_SKIP_TYPECHECK: "1"
 

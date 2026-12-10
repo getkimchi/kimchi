@@ -37,6 +37,11 @@ export function _resetUserCache(): void {
 	userFetchPromise = undefined
 }
 
+/** Cached `/v1/me` id. Makes no network call. */
+export function getCachedUserAccountUuid(): string | undefined {
+	return cachedUserId
+}
+
 function ensureUserIdentity(apiKey: string): Promise<void> {
 	if (userFetched) return Promise.resolve()
 	if (userFetchPromise) return userFetchPromise
@@ -85,6 +90,11 @@ export async function drain(): Promise<void> {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Shared send gate: pre-session events and the perf lane send only when an `Authorization` header is set. */
+export function hasTelemetryAuth(config: TelemetryConfig): boolean {
+	return Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
+}
+
 /**
  * Send a pre-session telemetry event through the standard OTEL transport.
  *
@@ -97,8 +107,7 @@ export function sendPreSessionEvent(
 	event: string,
 	properties?: Record<string, string | number | boolean>,
 ): void {
-	const hasAuth = Object.keys(config.headers).some((k) => k.toLowerCase() === "authorization")
-	if (!config.enabled || !hasAuth) return
+	if (!config.enabled || !hasTelemetryAuth(config)) return
 
 	const p = doSend(config, event, properties)
 	track(p)

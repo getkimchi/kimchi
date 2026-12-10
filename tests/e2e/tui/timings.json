@@ -48,6 +48,8 @@
 		"ferment-stage-compaction-wire-shrink": 5.8,
 		"ferment-status-line-updates-on-mutation": 5.9,
 		"ferment-v2-mode": 57.2,
+		"ferment-v3-opens-pr": 4.5,
+		"ferment-v3-regular-flow": 5.6,
 		"gated-default-model": 17.9,
 		"gh-glab-behaviours": 6.9,
 		"hidden-tool-guidance": 4.3,

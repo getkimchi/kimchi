@@ -47,7 +47,8 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/event-bus.md](docs/event-bus.md) — global UI event bus channels
 - [docs/pii-redaction-policy.md](docs/pii-redaction-policy.md) — redaction categories/entities, local and org-managed policy, custom regex entities
 - [docs/extensions/dap.md](docs/extensions/dap.md) — DAP debugger integration
-- [docs/ferment.md](docs/ferment.md) — legacy Ferment V1 (`/ferment-legacy`, off by default, to be removed): concept, runtime · [docs/ferment-v2.md](docs/ferment-v2.md) — current `/ferment` (Ferment V2) runtime · [docs/ferment-storage-schema.md](docs/ferment-storage-schema.md) — V1 storage schema
+- [docs/extensions/factories.md](docs/extensions/factories.md) — factory run panel
+- [docs/ferment.md](docs/ferment.md) · [docs/ferment-v2.md](docs/ferment-v2.md) — Ferment V3 objective-to-PR flow, PR Watch handoff, and the separate experimental V2 runtime
 - [docs/hooks.md](docs/hooks.md) — lifecycle hooks (lint:fix, session-end, compaction timeout guard, work tracking)
 - [docs/mcp-e2e-testing.md](docs/mcp-e2e-testing.md) — MCP end-to-end testing approach (live creds, real preconditions)
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget
@@ -69,7 +70,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/research/](docs/research/) — research notes (e.g. bash visibility)
 - [docs/subagent-permissions.md](docs/subagent-permissions.md) — how a subagent's tool calls are permission-checked: main-session policy, classifier, approval in the main session, host pre-approvals
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)
-- [docs/teleport.md](docs/teleport.md) — teleporting sessions to remote sandboxes
+- [docs/teleport.md](docs/teleport.md) — remote workspace commands and PTY sessions
 - [docs/tui-wheel-scroll.md](docs/tui-wheel-scroll.md) — TUI wheel-scroll speed tuning
 - [docs/web-fetch-egress.md](docs/web-fetch-egress.md) — web_fetch network policy: blocked address classes, `webFetch.allowPrivateNetworks` opt-in, DNS pinning, browser proxy, upstream proxy and `NO_PROXY`
 - [docs/windows/](docs/windows/) — Windows platform notes

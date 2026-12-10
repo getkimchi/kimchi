@@ -81,7 +81,47 @@ export interface WorkingAnimator {
 	resume(): void
 }
 
-export function createWorkingAnimator(onUpdate: (char: string, message: string) => void): WorkingAnimator {
+// Slower than most cooking frames, so the quiet line never paints more often
+// than the cooking animation did.
+const QUIET_FRAME_MS = 120
+
+/**
+ * The quiet-work line: braille glyph frames, text from `messageSource` on each
+ * frame. No dots and no phrase rotation, so only the glyph and the timer move.
+ */
+function createSourcedAnimator(
+	onUpdate: (char: string, message: string) => void,
+	messageSource: () => string,
+): WorkingAnimator {
+	let spinIdx = 0
+	let frameId: ReturnType<typeof setInterval> | undefined
+	let initId: ReturnType<typeof setTimeout> | undefined
+	const frame = () => {
+		onUpdate(BRAILLE_FRAMES[spinIdx] ?? "", messageSource())
+		spinIdx = (spinIdx + 1) % BRAILLE_FRAMES.length
+	}
+	const start = () => {
+		if (frameId !== undefined) return
+		// Paint at once, like the cooking animator, so no older message lingers.
+		initId = setTimeout(frame, 0)
+		frameId = setInterval(frame, QUIET_FRAME_MS)
+	}
+	const clear = () => {
+		clearTimeout(initId)
+		clearInterval(frameId)
+		initId = undefined
+		frameId = undefined
+	}
+	start()
+	return { stop: clear, pause: clear, resume: start }
+}
+
+/** With `messageSource`, the quiet-work line; without it, the cooking phrases. */
+export function createWorkingAnimator(
+	onUpdate: (char: string, message: string) => void,
+	messageSource?: () => string,
+): WorkingAnimator {
+	if (messageSource) return createSourcedAnimator(onUpdate, messageSource)
 	let frameIdx = _resumeFrameIdx
 	let spinIdx = 0
 	let dotIdx = 0

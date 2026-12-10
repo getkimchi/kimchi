@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
@@ -62,6 +62,83 @@ for (const scenario of [
 	})
 }
 
+for (const dirty of [false, true] as const) {
+	test(`bare review automatically selects an ahead ${dirty ? "dirty" : "clean"} branch without a picker`, async ({
+		terminal,
+	}) => {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: `review-command-bare-ahead-${dirty ? "dirty" : "clean"}`,
+				gitInit: false,
+				extraArgs: ["--yolo", "--no-approve", "--plan=false", "--enable-experimental-features"],
+				seedHome: (_homeDir, workDir) => {
+					seedReviewRepository(workDir)
+					git(workDir, "checkout", "-b", "feature")
+					git(workDir, "update-ref", "refs/heads/main", "HEAD^")
+					if (dirty) {
+						writeFileSync(
+							join(workDir, REVIEW_VALUE_FILE),
+							"export const value = 1\nexport const changed = true\nexport const uncommitted = true\n",
+						)
+					}
+				},
+				responses: reviewResponseScripts(),
+			},
+			async (fixture, trace) => {
+				terminal.submit("/review --lens spec --concurrency 1")
+				await waitForText(
+					terminal,
+					`Reviewing branch feature against main${dirty ? " (including uncommitted changes)" : ""}.`,
+					{ full: true },
+				)
+				expect(viewText(terminal)).not.toContain("Review target")
+				trace.step("automatic branch notice shown without a target picker")
+				await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+					full: true,
+				})
+				terminal.keyPress(Key.Enter)
+				await waitForText(terminal, "No issues found", { full: true })
+				const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+				const state = JSON.parse(
+					readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "state", "panel.json"), "utf8"),
+				)
+				expect(state.scope.refs.head).toBe("refs/heads/feature")
+				expect(state.scope.refs.resolvedBase).toBe("refs/heads/main")
+				expect(state.scope.dirty).toBe(dirty)
+				expect(state.scope.includeWorkingTree).toBe(dirty)
+				trace.step("pinned branch and base persisted")
+			},
+		)
+	})
+}
+
+test("bare review keeps the picker when only generated review output exists", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "review-command-bare-generated-output-picker",
+			gitInit: false,
+			trustWorkDir: true,
+			extraArgs: ["--enable-experimental-features"],
+			seedHome: (_homeDir, workDir) => {
+				seedReviewRepository(workDir)
+				const output = join(workDir, ".kimchi", "review-output", "runs", "old", "state")
+				mkdirSync(output, { recursive: true })
+				writeFileSync(join(output, "panel.json"), "{}\n")
+			},
+			responses: [],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("/review")
+			await waitForText(terminal, "Review target", { full: true })
+			expect(viewText(terminal)).toContain("Branch (default)")
+			expect(viewText(terminal)).toContain("Working tree")
+			trace.step("generated output alone leaves the target picker open")
+		},
+	)
+})
+
 test("review command publishes final findings to the transcript", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
@@ -107,6 +184,45 @@ test("review command publishes final findings to the transcript", async ({ termi
 			if (!summary.body.includes("Coverage: complete. All 1 selected reviewers submitted")) {
 				throw new Error(`Missing complete reviewer coverage in the persisted summary body: ${summary.body}`)
 			}
+		},
+	)
+})
+
+test("review context publishes a stated safety non-goal as a deferred finding", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "review-command-outside-stated-scope",
+			gitInit: true,
+			extraArgs: ["--yolo", "--no-approve", "--plan=false", "--enable-experimental-features"],
+			seedHome: (_homeDir, workDir) => {
+				seedReviewRepository(workDir)
+				writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = false\n")
+				writeFileSync(join(workDir, "intent.md"), "# Intent\n\nThe new export guard is deferred to the follow-up.\n")
+			},
+			responses: reviewResponseScripts({ finding: true, outsideScope: true }),
+		},
+		async (fixture) => {
+			terminal.submit("/review working-tree --context intent.md --lens spec --concurrency 1")
+			await waitForText(terminal, "This project is not trusted. Run repository code in this exact change?", {
+				full: true,
+			})
+			terminal.keyPress(Key.Enter)
+			await waitForText(terminal, "✔ Review done · 1 finding", { full: true })
+			await waitForText(terminal, "Only deferred issues found (1 deferred)", { full: true })
+			await waitForText(terminal, "P1 · Blocking · 1", { full: true })
+			await waitForText(terminal, "New export changes behavior without a guard", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Deferred by the PR:", { full: true })
+			expect(viewText(terminal)).not.toContain("Outside stated scope")
+			const [run] = readdirSync(join(fixture.workDir, ".kimchi", "review-output", "runs"))
+			const summary = JSON.parse(
+				readFileSync(join(fixture.workDir, ".kimchi", "review-output", "runs", run, "summary", "final.json"), "utf8"),
+			)
+			expect(summary.coverage.final_finding_count).toBe(1)
+			expect(summary.body).not.toContain("Outside stated scope:")
+			expect(summary.body).toContain("Verdict: Only deferred issues found (1 deferred)")
 		},
 	)
 })

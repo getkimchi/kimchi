@@ -4,6 +4,25 @@ Opt-in persistent memory for kimchi sessions (the `extensions.memory` resource, 
 
 Facts are stored locally; extraction and embedding run through the kimchi gateway — the same endpoint as the chat model (`llm.kimchi.dev/openai/v1`).
 
+### Session- and process-level opt-outs
+
+The persistent `extensions.memory` resource is only the first eligibility check. A user's /memory disable or ACP
+`set_memory_enabled` remains authoritative for that owning session until an explicit re-enable, including every
+eligible in-process Agent worker. Workers share the parent's live override but each captures its own transcript
+under its own capture-id and session attribution; they never share an in-memory capture mark with the parent.
+
+Programmatic user sessions are real sessions: TUI, direct headless CLI/print/RPC, ACP, and user-owned remote sessions
+are not excluded by transport, TTY, or `--no-session`. Autonomous turns inside those sessions, including `pr_watch`,
+keep the parent session's rules. Side chat and intentionally hermetic workers remain unchanged.
+
+A standalone internal harness subprocess (curator review, workflow background/isolated step, or another trusted
+internal launcher) sets `KIMCHI_MEMORY=off`. This is a process-level kill switch for recall, capture, and tools, not a
+per-session preference. It wins over resource settings, transient env enables, org FORCE_ON, /memory enable, and ACP
+`set_memory_enabled`; `memory_status` therefore reports `sessionActive: false`, and `set_memory_enabled(true)` rejects.
+`KIMCHI_MEMORY_CAPTURE=off` is the narrower user-session capture-only flag and still works independently. Worker
+identity alone does not opt out in-process subagents. Bridge gateway children carry the same opt-out as containment,
+but correctly execute the bridge runtime rather than starting an agent harness.
+
 ## Storage layout
 
 ```
@@ -131,7 +150,12 @@ All in `src/extensions/memory/config.ts`.
 | `DIGEST_SCORE_THRESHOLD` | 0.2 | a needle retrieved at 0.197 was dropped by the earlier 0.3 bar, while unrelated-query top scores measured 0.142–0.231 — 0.2 is the tightest cut that admits the confirmed miss. Re-measure with `pnpm run memory:measure` when retuning |
 | `DIGEST_MAX_FACTS` / `DIGEST_MAX_TOKENS` | 5 / 2,000 | digest cost bound |
 | `MEMORY_CAPTURE_WINDOW_CHARS` | 8,000 | extraction window budget — 2,000 measured too tight for reasoning-lane windows (1–2k aborted slices extracted zero); 8k carries full arcs |
-| `MEMORY_DRAIN_CONCURRENCY` / `MEMORY_SUPERSEDE_BATCH_FACTS` | 6 / 40 | drain-wide extraction parallelism; facts per batched supersede judge call (one chronological view per store across the drain) |
+| `MEMORY_DRAIN_CONCURRENCY` / `MEMORY_SUPERSEDE_BATCH_FACTS` | 2 / 40 | drain-wide extraction parallelism (`KIMCHI_MEMORY_DRAIN_CONCURRENCY`; 1 is the strictest); facts per batched supersede judge call (one chronological view per store across the drain) |
+| `MEMORY_MAX_INFLIGHT` | 2 (`KIMCHI_MEMORY_MAX_INFLIGHT`) | cap on model requests in flight per drain worker process (extraction, triage, valuation). Session-process gates (recall/triage in the main session) are NOT bounded by this limiter |
+| `MEMORY_RATE_LIMIT_JITTER_MS` | 10,000 | random extra delay added on top of a 429 `Retry-After` floor (uniform in [0, min(Retry-After, this))), so clients given the same header do not wake together |
+| `MEMORY_DRAIN_COOLDOWN_CAP_MS` | 120,000 | total cooldown a drain may apply after 429s (each 429 pauses new model requests for its delay). Clipped per drain so the 480s inactivity watchdog is never stalled by waiting alone |
+| `MEMORY_RETRY_ROUND_DELAY_MS` | 10,000 (`KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS`; 0 disables) | uniform random wait before the window retry round |
+| `MEMORY_DRAIN_START_JITTER_MS` | 5,000 (`KIMCHI_MEMORY_DRAIN_START_JITTER_MS`; 0 disables) | uniform random wait before a drain acquires the capture lock, so session ends do not start drains in lockstep |
 | `SUPERSEDE_SEARCH_TOPK` | 8 | candidate search width per new fact for the supersede judge |
 | `MEMORY_CAPTURE_INCREMENTAL_MESSAGES` / `MEMORY_CAPTURE_JOB_MAX_MESSAGES` | 30 / 30 | mid-session increments spawn past the wiring-owned mark; every job — increments and shutdown tails alike — is bounded at 30 messages (10 measured under-threshold: mid-deliberation slices with no completed arc extract zero) |
 | `MEMORY_CAPTURE_ASSISTANT_MAX_CHARS` | 1,000 | an answer's key statement sits at its start — truncate, don't exclude |
@@ -173,8 +197,6 @@ Dependency footprint: mem0ai's peer `natural` is stubbed out (`shims/natural`, v
 
 ```
 kimchi memory                       overview: storage path, per-store stats, pending jobs
-kimchi memory list [--scope local|personal|project|all] [--project <owner/name>]
-                    [--limit N|all] [--offset N] [--json]
 kimchi memory search <query>        [--scope ...] [--json]
 kimchi memory delete <id> [...]
 kimchi memory reset --scope all|personal|project [--project <owner/name>] [--yes]
@@ -189,8 +211,7 @@ kimchi memory dashboard [--port N] [--no-open]   web dashboard over the capture 
 kimchi memory enable | disable      (in-session /memory only — see the session toggle)
 ```
 
-- `list` and `search` default to the local scope — the personal store plus the current project's (personal only outside a repository), the same scoping retrieval uses; `--scope all` sees every store, `--scope local` spells the default out, and `--project` pairs with `--scope project` only (every other scope rejects it).
-- `list` shows the newest 50 facts, scope-labeled, with the ids that `delete` takes; `--limit all` lists everything.
+- `search` defaults to the local scope — the personal store plus the current project's (personal only outside a repository), the same scoping retrieval uses; `--scope all` searches every store, `--scope local` spells the default out, and `--project` pairs with `--scope project` only (every other scope rejects it).
 - `delete` resolves ids across all stores, so no `--scope` is needed.
 - `reset --scope personal` or `--scope project` wipes that store via mem0 `deleteAll` (the hash ledger is kept — already-captured sessions never re-capture). `--scope all` wipes the whole memory root — stores, history, ledger, pending — under the capture lock, keeping only the lock artifacts. Interactive confirmation unless `--yes`.
 - `consolidate` runs the manual redundancy sweep from the decision-gates section: classification under the same criteria set, report-first, deletion only on `--yes`/confirmation, under the capture lock.
@@ -199,7 +220,7 @@ kimchi memory enable | disable      (in-session /memory only — see the session
 - `maintain audit` is report-only and creates a snapshot, counting exact/normalized duplicates, near clusters, lifecycle coverage, queue duplicates, invalid jobs, bytes, and oldest pending file age. `maintain dedupe --yes` collapses exact normalized duplicates only, retains canonical/support links, and preserves near-duplicate evidence. `maintain rollback --yes` restores vectors and mem0 history tables after validating every artifact. Both lock against capture; a resumable checkpoint is allowed only if the store matches expected or snapshot state; corrupt artifacts abort before mutation.
 - Personal-store maintenance defaults to audits and snapshot-backed repairs, not resets. Disposable benchmark homes may be reset only by their owning harness — never by inferring a repository or benchmark path.
 - Destructive changes are user-controlled, not model tools. With the authored lane off, there is no advertised or registered `save_memory`. The pull-based `memory_search` tool remains read-only.
-- In-session, `list` and `search` open an interactive browser: page through facts with ↑↓/j/k (PgUp/PgDn, g/G), inspect the selection's evidence with `i` (PgUp/PgDn scrolls long evidence), delete it with `d`, quit with q/Esc/Ctrl+C — no need to copy ids for a separate delete. Other output renders as a read-only widget capped at the TUI's widget height; single-line results appear as notifications, and the view clears when you resume chatting. ACP clients use the custom `memory_get` and `memory_update` methods for equivalent inspection and exact-ID editing instead of driving the TUI browser.
+- In-session, `search` opens an interactive browser: page through facts with ↑↓/j/k (PgUp/PgDn, g/G), inspect the selection's evidence with `i` (PgUp/PgDn scrolls long evidence), delete it with `d`, quit with q/Esc/Ctrl+C — no need to copy ids for a separate delete. Other output renders as a read-only widget capped at the TUI's widget height; single-line results appear as notifications, and the view clears when you resume chatting. ACP clients use the custom `memory_get` and `memory_update` methods for equivalent inspection and exact-ID editing instead of driving the TUI browser.
 
 ## Session toggle and ACP control
 
@@ -218,7 +239,6 @@ Over ACP the surface is custom ext-methods (`_kimchi.dev/…`, advertised in `_m
 | `set_memory_enabled` | `{ sessionId, enabled }` | flips the session toggle; rejected when the feature is off |
 | `memory_get` | `{ id, scope?, project?, cwd? }` | `{ id, fact }` with the exact fact's lifecycle, support and recall evidence; unknown/ambiguous ids return `fact: null` |
 | `memory_update` | `{ id, scope?, project?, cwd?, text?, kind?, confidence?, note?, canonical?, confirm: true }` | `{ corrected, deleted: [] }` for a partial exact-ID edit; client confirms, never infers scope from the server cwd |
-| `memory_list` | `{ scope?, project?, limit?, offset?, cwd? }` | paginated facts, newest first (default limit 50) |
 | `memory_search` | `{ query, scope?, project?, cwd? }` | ranked hits with scores |
 | `memory_delete` | `{ ids: string[] }` | across all stores; unknown ids come back in `notFound` |
 | `memory_reset` | `{ scope, project?, confirm: true }` | destructive — `confirm: true` required (the client owns its confirmation UI); `local` is not a valid reset scope |

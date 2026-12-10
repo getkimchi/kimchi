@@ -389,7 +389,7 @@ export class TelemetryContext {
 	): TelemetryAttributes & { session_type: "ferment" | "coding"; source: "cli" | "acp"; model: string } {
 		return {
 			source: isAcpSessionHost() ? "acp" : "cli",
-			session_type: getSessionType(this.fermentV2Context),
+			session_type: getSessionType(this.fermentV2Context, this.piSessionId),
 			model: this.currentModel,
 			"telemetry.cli_version": getDetectedVersion(),
 			...getAcpAttributes(),

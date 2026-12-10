@@ -1,8 +1,14 @@
 import { rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
-import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
 import { localAnchors, selectAnchors } from "./anchors.js"
+import {
+	clearLocalChangeContext,
+	discoverBranchReview,
+	emptyChangeContext,
+	writeLocalPullRequestContext,
+} from "./change-context.js"
 import { writeReviewContextFile } from "./context-files.js"
 import { reviewDiffLimitations, writeReviewDiff } from "./diff.js"
 import {
@@ -18,6 +24,7 @@ import {
 } from "./git.js"
 import { assertNoConversionDrivers } from "./preflight.js"
 import { prepareProviderReview } from "./provider.js"
+import { writeLocalProviderHistory } from "./provider-history.js"
 import { sanitizeReviewDisplayText } from "./provider-url.js"
 import { resolveBranchTargetRevision, resolveTargetRevision } from "./refs.js"
 import { deleteSnapshotRef, freezeWorkingTree, inspectWorkingTree, removeStaleSnapshots } from "./snapshot.js"
@@ -31,6 +38,7 @@ import type {
 	ResolveReviewTargetOptions,
 	ReviewBaseSuggestion,
 	ReviewInvocationOptions,
+	ReviewTargetChoice,
 	ReviewTargetChoices,
 } from "./types.js"
 import { REVIEW_TARGET_SYNTAX, ReviewTargetError } from "./types.js"
@@ -188,6 +196,33 @@ async function suggestBase(
 	return fallbacks.length === 1 ? fallbacks[0] : undefined
 }
 
+async function currentBranchForBase(
+	root: string,
+	baseSuggestion: ReviewBaseSuggestion | undefined,
+	signal?: AbortSignal,
+): Promise<ReviewTargetChoice["currentBranch"]> {
+	if (!baseSuggestion) return undefined
+	const ref = await symbolicRef(root, "HEAD", signal)
+	if (!ref?.startsWith("refs/heads/")) return undefined
+	const head = await optionalCommit(root, "HEAD", signal)
+	if (!head) return undefined
+	try {
+		await mergeBase(root, baseSuggestion.ref, head, signal)
+	} catch (error) {
+		if (error instanceof ReviewTargetError && error.code === "no_merge_base") return undefined
+		throw error
+	}
+	const ahead = await gitText(root, ["rev-list", "--count", "--max-count=1", `${baseSuggestion.ref}..${head}`], {
+		signal,
+	})
+	return { ref, hasCommitsAheadOfBase: ahead === "1" }
+}
+
+function workingTreeExclusions(options: ReviewInvocationOptions, contextDir?: string): readonly string[] {
+	if (options.excludedDirectories !== undefined) return options.excludedDirectories
+	return reviewOwnedDirectories(resolveReviewDirectories(options.root, { contextDir }))
+}
+
 /** Return picker data only; selecting and rendering a choice belongs to the surface adapter. */
 export async function getReviewTargetChoices(
 	request: { kind: "bare"; fetch: boolean },
@@ -195,9 +230,10 @@ export async function getReviewTargetChoices(
 ): Promise<ReviewTargetChoices> {
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options)
 		let unavailableReason: string | undefined
 		try {
-			await assertNoConversionDrivers(root, options.signal, options.excludedDirectories)
+			await assertNoConversionDrivers(root, options.signal, excludedDirectories)
 		} catch (error) {
 			if (!(error instanceof ReviewTargetError) || error.code !== "unsupported_content_filter") throw error
 			unavailableReason = error.message
@@ -206,10 +242,17 @@ export async function getReviewTargetChoices(
 		if (request.fetch) await fetchRemote(root, remote.name, options.signal)
 		const [inspection, baseSuggestion] = await Promise.all([
 			unavailableReason === undefined
-				? inspectWorkingTree(root, options.signal, options.excludedDirectories)
+				? inspectWorkingTree(root, options.signal, excludedDirectories)
 				: Promise.resolve(undefined),
 			suggestBase(root, options, remote.name, remote.configured),
 		])
+		const currentBranch = await currentBranchForBase(root, baseSuggestion, options.signal)
+		unavailableReason ??=
+			inspection?.hasUnmergedPaths === true
+				? "Working-tree targets do not support unmerged paths. Resolve the conflicts or choose Branch to review committed changes."
+				: inspection?.hasUnsupportedSubmoduleChanges === true
+					? "Working-tree targets do not support added, removed, or changed submodule revisions. Choose Branch to review committed changes, or restore the submodule revision before selecting Working tree."
+					: undefined
 		const available = unavailableReason === undefined
 		const dirty = inspection ? inspection.status !== "clean" : false
 		return {
@@ -226,6 +269,7 @@ export async function getReviewTargetChoices(
 					preselected: !available || !dirty,
 					baseSuggestion,
 					requiresExplicitBase: baseSuggestion === undefined,
+					...(currentBranch ? { currentBranch } : {}),
 				},
 			],
 			syntax: REVIEW_TARGET_SYNTAX,
@@ -305,10 +349,12 @@ async function comparison(
 	baseDisplayRef?: string
 	baseSha: string
 	tipSha: string
+	tipRef: string
+	configuredRemotes: string[]
 	source: ResolvedReviewScope["baseSource"]
 }> {
 	const remote = await selectedRemote(root, options, [request.branch, request.base])
-	if (request.fetch) await fetchRemote(root, remote.name, options.signal)
+	if (request.fetch && !options.remoteAlreadyFetched) await fetchRemote(root, remote.name, options.signal)
 	const tip = await resolveBranchTargetRevision(root, request.branch, {
 		remote: remote.name,
 		configuredRemotes: remote.configured,
@@ -379,6 +425,8 @@ async function comparison(
 		baseDisplayRef,
 		baseSha: await mergeBase(root, refreshedBaseRevision.commitSha, tipSha, options.signal),
 		tipSha,
+		tipRef: tip.ref,
+		configuredRemotes: remote.configured,
 		source: request.base !== undefined ? "explicit" : (baseSuggestion?.source ?? "explicit"),
 	}
 }
@@ -425,6 +473,24 @@ export async function resolveReviewTarget(
 				reportedHeadSha: prepared.metadata.headRefOid,
 				headMoved: prepared.headSha !== prepared.metadata.headRefOid,
 			}
+			const changeContext = emptyChangeContext("local")
+			try {
+				const truncated = await writeLocalPullRequestContext(target.scope.contextDir, prepared.metadata)
+				changeContext.sources = ["provider"]
+				changeContext.pullRequestUrl = prepared.metadata.url
+				changeContext.files.pr = "written"
+				if (truncated) changeContext.note = "Provider PR/MR context was truncated."
+			} catch (error) {
+				await target.cleanup().catch(() => {})
+				throw error
+			}
+			target.scope.changeContext = changeContext
+			try {
+				await writeLocalProviderHistory(target.scope, request, options.signal)
+			} catch (error) {
+				await target.cleanup().catch(() => {})
+				throw error
+			}
 			if (target.scope.pullRequest.headMoved) {
 				options.onWarning?.(
 					`The ${request.provider === "github" ? "PR" : "MR"} moved while it was fetched; reviewing ${prepared.headSha.slice(0, 7)} instead of reported head ${prepared.metadata.headRefOid.slice(0, 7)}.`,
@@ -450,11 +516,13 @@ export async function resolveReviewTarget(
 	}
 	return withReviewTargetFetchAuthorization(request.fetch, async () => {
 		const root = await repositoryRoot(options.root, options.signal)
+		const excludedDirectories = workingTreeExclusions(options, options.contextDir)
 		let baseRef = "HEAD"
 		let baseDisplayRef: string | undefined
 		let baseSha: string
 		let tipSha: string
 		let baseSource: ResolvedReviewScope["baseSource"] = "head"
+		let branchDiscovery: { ref: string; remotes: readonly string[]; tipSha: string } | undefined
 		if (request.kind === "branch") {
 			const selected = await comparison(root, request, options)
 			baseRef = selected.baseRef
@@ -462,9 +530,10 @@ export async function resolveReviewTarget(
 			baseSha = selected.baseSha
 			tipSha = selected.tipSha
 			baseSource = selected.source
+			branchDiscovery = { ref: selected.tipRef, remotes: selected.configuredRemotes, tipSha }
 		} else {
 			const remote = await selectedRemote(root, options)
-			if (request.fetch) await fetchRemote(root, remote.name, options.signal)
+			if (request.fetch && !options.remoteAlreadyFetched) await fetchRemote(root, remote.name, options.signal)
 			await options.beforeHeadResolution?.()
 			try {
 				tipSha = await resolveCommit(root, "HEAD", options.signal)
@@ -485,7 +554,7 @@ export async function resolveReviewTarget(
 			request.kind === "working-tree" || request.includeWorkingTree
 				? await freezeWorkingTree(root, tipSha, {
 						signal: options.signal,
-						excludedDirectories: options.excludedDirectories,
+						excludedDirectories,
 						beforeSnapshotCommit: options.beforeSnapshotCommit,
 					})
 				: { tipSha, headSha: tipSha, dirty: false, ref: undefined, cleanup: async () => {} }
@@ -503,6 +572,7 @@ export async function resolveReviewTarget(
 					`Review context directory ${directories.contextDir} is ${checked.kind}${checked.kind === "unsafe" ? `: ${checked.reason}` : "."}`,
 				)
 			}
+			await clearLocalChangeContext(checked.path)
 			const [local, diff] = await Promise.all([
 				localAnchors(root, baseSha, snapshot.headSha, options.signal),
 				writeReviewDiff(root, checked.path, baseSha, snapshot.headSha, options.signal),
@@ -545,6 +615,28 @@ export async function resolveReviewTarget(
 				diff,
 				limitations: [...selection.limitations, ...reviewDiffLimitations(diff)],
 			}
+			const changeContext = emptyChangeContext("local")
+			scope.changeContext = changeContext
+			if (branchDiscovery) {
+				const discovered = await discoverBranchReview(
+					root,
+					branchDiscovery.ref,
+					branchDiscovery.remotes,
+					branchDiscovery.tipSha,
+					options.signal,
+				)
+				if (discovered.match) {
+					const truncated = await writeLocalPullRequestContext(checked.path, discovered.match.metadata)
+					changeContext.sources = ["branch-provider"]
+					changeContext.pullRequestUrl = discovered.match.request.url
+					changeContext.files.pr = "written"
+					if (truncated) changeContext.note = "Provider PR/MR context was truncated."
+					await writeLocalProviderHistory(scope, discovered.match.request, options.signal)
+				} else {
+					changeContext.sources = ["none"]
+					changeContext.note = discovered.note
+				}
+			} else changeContext.sources = ["none"]
 			return { scope, ...(baseDisplayRef ? { baseDisplayRef } : {}), cleanup }
 		} catch (error) {
 			await snapshot.cleanup().catch(() => {})
@@ -557,7 +649,7 @@ export async function resolveReviewTarget(
 /** Recovery entry point for callers that persisted the scope instead of retaining its cleanup closure. */
 export async function cleanupReviewSnapshot(options: CleanupReviewSnapshotOptions): Promise<void> {
 	const root = await repositoryRoot(options.root, options.signal)
-	await deleteSnapshotRef(root, options.ref, options.expectedHeadSha, options.signal)
+	await deleteSnapshotRef(root, options.ref, options.expectedHeadSha, { signal: options.signal })
 }
 
 /** Reclaim private refs left when a resolver was interrupted before returning its scope. */

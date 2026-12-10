@@ -5,12 +5,13 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
 import { writeSessionModeWizardSeenAt } from "../../config.js"
-import { isResourceEnabled } from "../../resources/store.js"
-import { FERMENT_V2_RESOURCE_ID } from "../ferment-v2/constants.js"
+import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { globalTipRegistry } from "../tips/registry.js"
 import { createSessionModeOnboardingForStartup } from "./session-mode-startup.js"
 
-vi.mock("../../resources/store.js", () => ({ isResourceEnabled: vi.fn(() => true) }))
+vi.mock("../ferment-v3/command.js", () => ({ startFermentRun: vi.fn() }))
+
+import { startFermentRun } from "../ferment-v3/command.js"
 
 type SessionStartHandler = (event: unknown, ctx: unknown) => unknown
 type TerminalInputHandler = (data: string) => { consume?: boolean } | undefined
@@ -40,7 +41,6 @@ function createHarness(options: {
 	configPath: string
 	now: () => Date
 	startFerment?: Mock
-	shouldSkip?: () => boolean
 }) {
 	const handlers = new Map<string, SessionStartHandler>()
 	const api = {
@@ -93,9 +93,9 @@ function createHarness(options: {
 			})
 		}),
 		notify: vi.fn(),
-		setEditorText: vi.fn(),
+		editor: vi.fn(async () => "Implement the V3 workflow"),
 	}
-	const ctx = { hasUI: true, ui }
+	const ctx = { hasUI: true, ui, sessionManager: { getSessionId: () => "test-session" } }
 	const extension = createSessionModeOnboardingForStartup({
 		rawArgs: options.rawArgs ?? [],
 		nonInteractiveMode: options.nonInteractiveMode ?? false,
@@ -104,7 +104,6 @@ function createHarness(options: {
 		configPath: options.configPath,
 		now: options.now,
 		startFerment: options.startFerment,
-		shouldSkip: options.shouldSkip,
 	})
 
 	extension(api)
@@ -229,7 +228,19 @@ describe("session mode startup integration", () => {
 		expect(harness.activeComponent()).toBeUndefined()
 	})
 
-	it("choosing Ferment starts the shared interactive Ferment entry", async () => {
+	it("choosing Ferment asks for an objective and starts V3", async () => {
+		const harness = createHarness({ configPath, now })
+		await harness.start()
+
+		harness.input("\r")
+		await harness.settle()
+
+		expect(startFermentRun).toHaveBeenCalledWith(harness.api, harness.ctx, "", "onboarding", {
+			promptForObjective: true,
+		})
+	})
+
+	it("choosing Ferment supports an injected shared interactive entry", async () => {
 		const startFerment = vi.fn()
 		const harness = createHarness({ configPath, now, startFerment })
 		await harness.start()
@@ -240,38 +251,5 @@ describe("session mode startup integration", () => {
 		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
 		expect(raw.onboarding.sessionModeWizardSeenAt).toBe("2026-05-19T09:30:00.000Z")
 		expect(startFerment).toHaveBeenCalledWith({ pi: harness.api, ctx: harness.ctx })
-	})
-
-	it("default Ferment choice prefills the V2 command in the editor", async () => {
-		const harness = createHarness({ configPath, now })
-		await harness.start()
-
-		harness.input("\r")
-		await harness.settle()
-
-		expect(harness.ui.setEditorText).toHaveBeenCalledWith("/ferment ")
-	})
-
-	it("skips the wizard and records nothing when Ferment V2 is disabled", async () => {
-		vi.mocked(isResourceEnabled).mockImplementation((id) => id !== FERMENT_V2_RESOURCE_ID)
-		try {
-			const harness = createHarness({ configPath, now })
-			await harness.start()
-
-			expect(isResourceEnabled).toHaveBeenCalledWith(FERMENT_V2_RESOURCE_ID)
-			expect(harness.ui.setWidget).not.toHaveBeenCalled()
-			expect(harness.ui.onTerminalInput).not.toHaveBeenCalled()
-			expect(existsSync(configPath)).toBe(false)
-		} finally {
-			vi.mocked(isResourceEnabled).mockImplementation(() => true)
-		}
-	})
-
-	it("still honors a caller shouldSkip when Ferment V2 is enabled", async () => {
-		const harness = createHarness({ configPath, now, shouldSkip: () => true })
-		await harness.start()
-
-		expect(harness.ui.setWidget).not.toHaveBeenCalled()
-		expect(existsSync(configPath)).toBe(false)
 	})
 })

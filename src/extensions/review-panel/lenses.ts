@@ -40,7 +40,7 @@ export const REVIEW_LENSES: readonly ReviewLensDefinition[] = [
 	{
 		id: "spec",
 		focus:
-			"Spec and correctness. Check intended behavior, invariants, missing requirements, and scope. Record missing spec context and continue with correctness review.",
+			"Spec and correctness. Assess stated intent when pr.md or intent.md supplies it; otherwise use tests, docs, comments, and code, state no stated intent, and continue with correctness review. Missing spec context is not an environment gap.",
 	},
 	{
 		id: "standards",

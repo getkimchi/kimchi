@@ -42,6 +42,10 @@ export const ENV_VARS: EnvVarDef[] = [
 			"Override telemetry (1/true to enable, 0/false to disable). On by default; an organization policy can enforce the effective state",
 	},
 	{
+		name: "KIMCHI_PERF_TELEMETRY",
+		description: "Set to 0/false to disable runtime performance telemetry only",
+	},
+	{
 		name: "KIMCHI_TAGS",
 		description: "Comma-separated `key:value` tags applied to every LLM request",
 	},
@@ -143,6 +147,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_OAUTH_TEMPLATE_DIR",
 	"KIMCHI_PARENT_SESSION_ID",
 	"KIMCHI_SUBAGENT",
+	"KIMCHI_PARENT_SOURCE",
 	"KIMCHI_AGENT_PERSONA",
 	"KIMCHI_HOOK_EVENT",
 	"KIMCHI_TOOL_NAME",
@@ -196,9 +201,14 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_DISABLE_GUARD_LOOP",
 	"KIMCHI_DISABLE_GUARD_BASH_TOOL",
 	"KIMCHI_DISABLE_GUARD_EXPLORATION",
+	// internal harness-child process opt-out (no memory read/capture/tools in that process)
+	"KIMCHI_MEMORY",
 	// memory pipeline tuning (src/extensions/memory)
 	"KIMCHI_MEMORY_DRAIN_CONCURRENCY",
 	"KIMCHI_MEMORY_DRAIN_COMMIT_CONCURRENCY",
+	"KIMCHI_MEMORY_MAX_INFLIGHT",
+	"KIMCHI_MEMORY_DRAIN_START_JITTER_MS",
+	"KIMCHI_MEMORY_RETRY_ROUND_DELAY_MS",
 	"KIMCHI_MEMORY_DRAIN_JOB_BATCH",
 	"KIMCHI_MEMORY_DRAIN_ONE_WAVE",
 	"KIMCHI_MEMORY_CAPTURE_INCREMENT",
@@ -266,9 +276,13 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_E2E_COMPLETION_REMINDER_MS",
 	"KIMCHI_E2E_BASH_HANDOFF_SECONDS",
 	"KIMCHI_E2E_STATIC_TODO_SPINNER",
-	"KIMCHI_E2E_COST_REPORT_REFRESH_MS",
 	"KIMCHI_E2E_RECONCILIATION_INTERVAL_MS",
 	"KIMCHI_E2E_FIRST_TICK_DELAY_MS",
+	// Read by the kimchi-bridge library through the HostPorts e2eSeam port
+	// (see BRIDGE_E2E_SEAMS in src/extensions/work-attribution/host-ports.ts).
+	"KIMCHI_E2E_COST_REPORT_REFRESH_MS",
+
+	"KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY",
 	// TUI-E2E seams read via readE2eSeam (src/extensions/remote-run, permissions)
 	"KIMCHI_E2E_FAKE_SANDBOX_GIT",
 	"KIMCHI_E2E_FAKE_REMOTE_COMPLETION",
@@ -308,6 +322,7 @@ export const TEST_SUITE_ENV_VARS: string[] = [
 	// fixture name used by the e2e-seam helper's own unit test
 	"KIMCHI_E2E_TEST_SEAM",
 	// consumed by dependencies, referenced only from our tests
+	"PI_CODEMODE_MAX_WORKERS",
 	"PI_MCP_ADAPTER_TEST_AUTH_STORE",
 	"PI_OFFLINE",
 	// oauth-rotation e2e unit-suite debug toggles (tests keep the events log /

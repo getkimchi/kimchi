@@ -3,7 +3,7 @@
 // `_kimchi.dev/set_memory_enabled` flips the session-scoped memory runtime
 // toggle — observable on the wire as the presence/absence of the memory
 // enabled-notice in the model-facing system prompt of the chat requests the
-// built binary sends. The store/resource methods (list, status,
+// built binary sends. The store/resource methods (status, search,
 // set_resource_enabled round-trip, the reset confirm gate) run against the
 // fixture's isolated home.
 
@@ -15,7 +15,8 @@ const LIST_RESOURCES = "_kimchi.dev/list_resources"
 const SET_RESOURCE_ENABLED = "_kimchi.dev/set_resource_enabled"
 const MEMORY_STATUS = "_kimchi.dev/memory_status"
 const SET_MEMORY_ENABLED = "_kimchi.dev/set_memory_enabled"
-const MEMORY_LIST = "_kimchi.dev/memory_list"
+const MEMORY_SEARCH = "_kimchi.dev/memory_search"
+const REMOVED_MEMORY_LIST = "_kimchi.dev/memory_list"
 const MEMORY_RESET = "_kimchi.dev/memory_reset"
 
 /** The stable marker from the memory enabled-notice (inject.ts). */
@@ -25,8 +26,10 @@ describe("ACP integration — memory control ext-methods", () => {
 	let fixture: AcpFixture
 	const realEnableEnv = process.env.KIMCHI_ENABLE_RESOURCES
 	const realCaptureEnv = process.env.KIMCHI_MEMORY_CAPTURE
+	const realProcessEnv = process.env.KIMCHI_MEMORY
 
 	beforeEach(() => {
+		delete process.env.KIMCHI_MEMORY
 		// Transient resource enablement (the documented KIMCHI_ENABLE_RESOURCES
 		// layer) so the memory extension loads in the spawned binary; capture
 		// stays off so no detached workers are spawned at session shutdown.
@@ -39,6 +42,8 @@ describe("ACP integration — memory control ext-methods", () => {
 		else process.env.KIMCHI_ENABLE_RESOURCES = realEnableEnv
 		if (realCaptureEnv === undefined) delete process.env.KIMCHI_MEMORY_CAPTURE
 		else process.env.KIMCHI_MEMORY_CAPTURE = realCaptureEnv
+		if (realProcessEnv === undefined) delete process.env.KIMCHI_MEMORY
+		else process.env.KIMCHI_MEMORY = realProcessEnv
 		await fixture.stop()
 	})
 
@@ -94,6 +99,30 @@ describe("ACP integration — memory control ext-methods", () => {
 	)
 
 	it(
+		"an internal ACP subprocess cannot activate memory through a resource or session enable",
+		async () => {
+			process.env.KIMCHI_MEMORY = "off"
+			fixture = await startAcpFixture({ artifactName: "memory-process-opt-out", responses: [{ stream: ["ok"] }] })
+			const sessionId = await newSession(fixture, fixture.workDir)
+			const status = (await fixture.conn.request(MEMORY_STATUS, { sessionId })) as {
+				featureEnabled: boolean
+				sessionActive: boolean
+			}
+			expect(status).toMatchObject({ featureEnabled: true, sessionActive: false })
+			await expect(fixture.conn.request(SET_MEMORY_ENABLED, { sessionId, enabled: true })).rejects.toMatchObject({
+				code: -32602,
+			})
+			await expect(prompt(fixture, sessionId, "memory must remain off")).resolves.toMatchObject({
+				stopReason: "end_turn",
+			})
+			for (const request of fixture.fake.requests.filter((entry) => entry.url.includes("chat/completions"))) {
+				expect(JSON.stringify(request.body)).not.toContain(NOTICE_MARKER)
+			}
+		},
+		PROMPT_TIMEOUT_MS * 2,
+	)
+
+	it(
 		"resource overrides round-trip and the memory store methods behave",
 		async () => {
 			fixture = await startAcpFixture({ artifactName: "memory-control-methods", responses: [] })
@@ -132,12 +161,14 @@ describe("ACP integration — memory control ext-methods", () => {
 			expect(status).toMatchObject({ featureEnabled: true, sessionOverride: null, sessionActive: true })
 			expect(status.stores).toEqual([])
 
-			// memory_list over the empty stores.
-			const list = (await fixture.conn.request(MEMORY_LIST, {})) as {
-				total: number
-				facts: unknown[]
-			}
-			expect(list).toMatchObject({ total: 0, facts: [] })
+			// The removed list method is neither advertised nor callable.
+			expect(fixture.initializeResponse.agentCapabilities?._meta?.["kimchi.dev"]).not.toHaveProperty("memory_list")
+			await expect(fixture.conn.request(REMOVED_MEMORY_LIST, { limit: "all" })).rejects.toMatchObject({
+				code: -32601,
+			})
+			// Targeted search remains available over the empty stores.
+			const search = (await fixture.conn.request(MEMORY_SEARCH, { query: "dog" })) as { results: unknown[] }
+			expect(search.results).toEqual([])
 
 			// memory_reset without the explicit confirm is rejected.
 			await expect(fixture.conn.request(MEMORY_RESET, { scope: "personal" })).rejects.toMatchObject({

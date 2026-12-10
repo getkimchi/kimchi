@@ -91,7 +91,6 @@ export const AVAILABLE_EXT_METHODS = {
 	set_resource_enabled: `_${CAPABILITIES_KEY}/set_resource_enabled`,
 	memory_get: `_${CAPABILITIES_KEY}/memory_get`,
 	memory_update: `_${CAPABILITIES_KEY}/memory_update`,
-	memory_list: `_${CAPABILITIES_KEY}/memory_list`,
 	memory_search: `_${CAPABILITIES_KEY}/memory_search`,
 	memory_delete: `_${CAPABILITIES_KEY}/memory_delete`,
 	memory_reset: `_${CAPABILITIES_KEY}/memory_reset`,
@@ -188,21 +187,6 @@ export const PR_MONITORING_CAPABILITY = "prMonitoring"
 export function getClientOptedIntoPRMonitoring(capabilities: ClientCapabilities | undefined): boolean {
 	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
 	return flags?.[PR_MONITORING_CAPABILITY] === true && getClientOptedIntoBackgroundRuns(capabilities)
-}
-
-/**
- * Client opt-in for `/ferment` (Ferment V2). Without it, Ferment does not load:
- * no command, no tools, and an approved plan runs as a plain turn. Legacy
- * Ferment (V1) never loads over ACP. Kimchi-specific, no ACP RFD.
- *
- * Ferment continues work in turns that no prompt starts, so, like
- * `prMonitoring`, it needs `backgroundRuns` for the run start and end signals.
- */
-export const FERMENT_CAPABILITY = "ferment"
-
-export function getClientOptedIntoFerment(capabilities: ClientCapabilities | undefined): boolean {
-	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, boolean> | undefined
-	return flags?.[FERMENT_CAPABILITY] === true && getClientOptedIntoBackgroundRuns(capabilities)
 }
 
 /**

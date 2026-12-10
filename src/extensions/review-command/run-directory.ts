@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { realpathSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
-import { dirname, join, relative, resolve } from "node:path"
+import { join } from "node:path"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
-import type { resolveReviewDirectories } from "../review-submit/paths.js"
 
 export interface LocalReviewRunDirectory {
 	runDir: string
@@ -26,23 +24,4 @@ export async function createLocalReviewRunDirectory(outputRoot: string): Promise
 	const runDir = join(runsRoot, generatedId)
 	await mkdir(runDir)
 	return { runDir, lockPath: join(ownedRoot, "active-review.json") }
-}
-
-function canonicalPath(path: string): string {
-	let ancestor = resolve(path)
-	while (true) {
-		try {
-			return resolve(realpathSync(ancestor), relative(ancestor, path))
-		} catch {
-			const parent = dirname(ancestor)
-			if (parent === ancestor) return path
-			ancestor = parent
-		}
-	}
-}
-
-/** Canonicalize the effective owned paths, including before a new output root
- * exists. Outside-checkout paths are harmless to filtering and returned as-is. */
-export function reviewOwnedDirectories(directories: ReturnType<typeof resolveReviewDirectories>): string[] {
-	return [canonicalPath(directories.contextDir), canonicalPath(directories.outputDir)]
 }

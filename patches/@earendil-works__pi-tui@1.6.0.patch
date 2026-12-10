@@ -1,0 +1,487 @@
+# Patch: Kimchi stroke rendering, narrow-terminal hardening, and selection
+# soft-wrap glue tracking for pi-tui 1.6.0
+#
+# Tracking: https://github.com/getkimchi/kimchi/issues/863
+# Upstream: none yet. No matching upstream issue exists for the selection
+#   soft-wrap copy behavior; report it to https://github.com/earendil-works/pi
+#   before the next pi-tui upgrade.
+# Changes:
+#   - Account for stroke width in Box/Text/Markdown rendering (applyStrokeToLine),
+#     including Box.handleMouse() so mouse hit-testing matches render().
+#   - Hard-truncate all emitted lines to `width` in Text/Box/Markdown no-bg paths
+#     so that no component can emit a line wider than the terminal (prevents
+#     crashes at widths 1-2 where paddingX margins alone exceed width).
+#   - Soft-wrap glue tracking for selection copy (2026-10-22):
+#     wrapTextWithAnsi records, per wrapped continuation line, the whitespace
+#     the wrap consumed ("" for mid-word breaks, clamped to 16 chars);
+#     Text/Markdown (and quote/list prefixes) publish every padded line with
+#     the carried glue (null for hard starts) plus the component's structural
+#     left margin; containers and scroll views pass those lines through
+#     verbatim; TuiAltScreen.getActiveSelectionText joins a marked row with
+#     the recorded glue (dropping only the recorded margin, so genuine code
+#     indentation survives) instead of a hard "\n", and a fullscreen selection
+#     across a soft wrap pastes as one logical line again.
+#   - (2026-10-23) review fixes on the glue seams: the long-token branch
+#     records the consumed trailing whitespace and marks the first broken
+#     piece with it (the space before an over-wide URL/path survives copy);
+#     no-space scripts (CJK) rejoin with "" glue — never an invented space;
+#     each wrap segment's first line registers null glue (skipped when a
+#     same-segment piece shares the value) so a hard start never inherits a
+#     stale continuation mark and paragraphs stay separate. The ambiguity
+#     rule is a one-way ratchet in the safe direction: a value that turns
+#     ambiguous stays degraded ("\n" fallback) until the 50k wipe.
+#   - (Removed 2026-10-15: the KIMCHI_WHEEL_SCROLL_LINES env fallback matched
+#     upstream pi-tui's native WheelScrollAccelerator/"auto" mode plus the
+#     fullscreenWheelScrollLines setting, making the branch unreachable.)
+#   - (Removed 2026-10-15: the PI_TUI_NO_CLEAR_SCROLLBACK opt-in; ESC[3J
+#     scrollback clearing is back to upstream's unconditional behavior on full
+#     renders.)
+# Careful: text.js layers on upstream's own paddingX clamp - keep the clamp and
+#   thread the clamped local paddingX through the stroke sites when rebasing.
+#   The glue marks must stay in a value-keyed Map: string primitives cannot be
+#   WeakMap keys (a WeakMap variant crashed the TUI at startup — WeakMap keys
+#   must be objects). Value collisions are expected; they MUST downgrade via
+#   the ambiguity rule (conflicting marks fall back to the "\n" join) — never
+#   simplify back to last-writer-wins, which can delete a real newline.
+# Removal: delete when the pinned Pi TUI release provides these behaviors.
+# History: see patches/CHANGELOG.md.
+#
+diff --git a/dist/components/box.js b/dist/components/box.js
+index 34a6411..251aaf2 100644
+--- a/dist/components/box.js
++++ b/dist/components/box.js
+@@ -1,5 +1,5 @@
+ import { dispatchMouseToChildLines, renderChildLines, } from "../tui.js";
+-import { flattenLines, visibleWidth } from "../utils.js";
++import { STROKE_WIDTH, applyStrokeToLine, flattenLines, truncateToWidth, visibleWidth } from "../utils.js";
+ /**
+  * Box component - a container that applies padding and background to all children
+  */
+@@ -50,7 +50,10 @@ export class Box {
+         }
+     }
+     handleMouse(event) {
+-        const contentWidth = Math.max(1, event.width - this.paddingX * 2);
++        // Kimchi: match render()'s stroke-width accounting so hit-testing and
++        // child-height measurement use the same content width (stroke eats 2 cells).
++        const strokeWidth = this.bgFn ? STROKE_WIDTH : 0;
++        const contentWidth = Math.max(1, event.width - this.paddingX * 2 - strokeWidth);
+         const contentY = event.y - this.paddingY;
+         const contentX = event.x - this.paddingX;
+         if (contentY < 0 || contentX < 0 || contentX >= contentWidth)
+@@ -64,7 +67,8 @@ export class Box {
+         if (this.children.length === 0) {
+             return [];
+         }
+-        const contentWidth = Math.max(1, width - this.paddingX * 2);
++        const strokeWidth = this.bgFn ? STROKE_WIDTH : 0;
++        const contentWidth = Math.max(1, width - this.paddingX * 2 - strokeWidth);
+         const leftPad = " ".repeat(this.paddingX);
+         // Keep the child lines unpadded: unchanged children keep their line array, so the cache check
+         // below is one identity comparison. Padding here would create new strings every frame.
+@@ -100,11 +104,15 @@ export class Box {
+         return result;
+     }
+     applyBg(line, width) {
++        // Kimchi: stroke accounting and hard truncation (see patches/CHANGELOG.md)
++        const strokeWidth = this.bgFn ? STROKE_WIDTH : 0;
+         const visLen = visibleWidth(line);
+-        const padNeeded = Math.max(0, width - visLen);
++        const padNeeded = Math.max(0, width - visLen - strokeWidth);
+         const padded = line + " ".repeat(padNeeded);
+-        // Already padded to width, so apply the background directly instead of measuring the line again.
+-        return this.bgFn ? this.bgFn(padded) : padded;
++        if (this.bgFn) {
++            return applyStrokeToLine(padded, width, this.paddingX, this.bgFn);
++        }
++        return truncateToWidth(padded, width);
+     }
+ }
+ //# sourceMappingURL=box.js.map
+diff --git a/dist/components/markdown.js b/dist/components/markdown.js
+index 8e3a306..74b2b77 100644
+--- a/dist/components/markdown.js
++++ b/dist/components/markdown.js
+@@ -2,7 +2,7 @@ import { Marked, Tokenizer } from "marked";
+ import markedCjkFriendly from "marked-cjk-friendly";
+ import { renderLatex } from "../latex.js";
+ import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.js";
+-import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.js";
++import { STROKE_WIDTH, applyStrokeToLine, carrySoftWrapMark, cjkPunctuationRegex, flattenLines, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.js";
+ const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
+ class MarkdownTokenizer extends Tokenizer {
+     url(src) {
+@@ -259,7 +259,8 @@ export class Markdown {
+             return this.cachedLines;
+         }
+         // Calculate available width for content (subtract horizontal padding)
+-        const contentWidth = Math.max(1, width - this.paddingX * 2);
++        const strokeWidth = this.defaultTextStyle?.bgColor ? STROKE_WIDTH : 0;
++        const contentWidth = Math.max(1, width - this.paddingX * 2 - strokeWidth);
+         const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
+         // Don't render anything if there's no actual text
+         if (!text || text.trim() === "") {
+@@ -305,10 +306,12 @@ export class Markdown {
+         }
+         // Add top/bottom padding (empty lines)
+         const bgFn = this.defaultTextStyle?.bgColor;
++        const leftMargin = " ".repeat(this.paddingX);
+         const emptyLine = " ".repeat(width);
+         const emptyLines = [];
+         for (let i = 0; i < this.paddingY; i++) {
+-            const line = bgFn ? applyBackgroundToLine(emptyLine, width, bgFn) : emptyLine;
++            const emptyPadded = leftMargin + " ".repeat(Math.max(0, width - this.paddingX - STROKE_WIDTH));
++            const line = bgFn ? applyStrokeToLine(emptyPadded, width, this.paddingX, bgFn) : emptyLine;
+             emptyLines.push(line);
+         }
+         flattenLines(emptyLines);
+@@ -326,6 +329,7 @@ export class Markdown {
+         const leftMargin = " ".repeat(this.paddingX);
+         const rightMargin = " ".repeat(this.paddingX);
+         const bgFn = this.defaultTextStyle?.bgColor;
++        const strokeWidth = bgFn ? STROKE_WIDTH : 0;
+         const lines = [];
+         // Image lines skip wrapping, so split them here: hard breaks after an image must stay separate rows.
+         const tokenLines = this.renderToken(token, contentWidth, nextTokenType).flatMap((line) => isImageLine(line) ? line.split("\n") : [line]);
+@@ -336,14 +340,17 @@ export class Markdown {
+             }
+             for (const wrappedLine of wrapTextWithAnsi(line, contentWidth)) {
+                 const lineWithMargins = leftMargin + wrappedLine + rightMargin;
+-                if (bgFn) {
+-                    lines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
+-                }
+-                else {
+-                    // No background - just pad to width
+-                    const paddingNeeded = Math.max(0, width - visibleWidth(lineWithMargins));
+-                    lines.push(lineWithMargins + " ".repeat(paddingNeeded));
+-                }
++                const visibleLen = visibleWidth(lineWithMargins);
++                const paddingNeeded = Math.max(0, width - visibleLen - strokeWidth);
++                const padded = lineWithMargins + " ".repeat(paddingNeeded);
++                // Kimchi: padding rebuilds the string — publish the final line,
++                // carrying any soft-wrap glue from the wrapped piece (hard-start
++                // lines register with null glue so value collisions turn ambiguous).
++                const final = bgFn
++                    ? applyStrokeToLine(padded, width, this.paddingX, bgFn)
++                    : truncateToWidth(padded, width);
++                lines.push(final);
++                carrySoftWrapMark(wrappedLine, final, leftMargin);
+             }
+         }
+         this.blockHighlightedCode = undefined;
+@@ -566,7 +573,10 @@ export class Markdown {
+                     const styledLine = applyQuoteStyle(quoteLine);
+                     const wrappedLines = wrapTextWithAnsi(styledLine, quoteContentWidth);
+                     for (const wrappedLine of wrappedLines) {
+-                        lines.push(this.theme.quoteBorder("│ ") + wrappedLine);
++                        // Kimchi: the border prefix rebuilds the string — carry the soft-wrap mark.
++                        const out = this.theme.quoteBorder("│ ") + wrappedLine;
++                        lines.push(out);
++                        carrySoftWrapMark(wrappedLine, out);
+                     }
+                 }
+                 if (nextTokenType && nextTokenType !== "space") {
+@@ -747,7 +757,10 @@ export class Markdown {
+                 for (const line of itemLines) {
+                     for (const wrappedLine of wrapTextWithAnsi(line, itemWidth)) {
+                         const linePrefix = renderedAnyLine ? continuationPrefix : firstPrefix;
+-                        lines.push(linePrefix + wrappedLine);
++                        // Kimchi: the list prefix rebuilds the string — carry the soft-wrap mark.
++                        const out = linePrefix + wrappedLine;
++                        lines.push(out);
++                        carrySoftWrapMark(wrappedLine, out);
+                         renderedAnyLine = true;
+                     }
+                 }
+diff --git a/dist/components/text.js b/dist/components/text.js
+index b326b1c..9667899 100644
+--- a/dist/components/text.js
++++ b/dist/components/text.js
+@@ -1,4 +1,4 @@
+-import { applyBackgroundToLine, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.js";
++import { STROKE_WIDTH, applyStrokeToLine, carrySoftWrapMark, flattenLines, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.js";
+ /**
+  * Text component - displays multi-line text with word wrapping
+  */
+@@ -58,7 +58,8 @@ export class Text {
+         const normalizedText = this.text.replace(/\t/g, "   ");
+         // Reduce margins when necessary so content and padding fit within the available width.
+         const paddingX = Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+-        const contentWidth = Math.max(1, width - paddingX * 2);
++        const strokeWidth = this.customBgFn ? STROKE_WIDTH : 0;
++        const contentWidth = Math.max(1, width - paddingX * 2 - strokeWidth);
+         // Wrap text (this preserves ANSI codes but does NOT pad)
+         const wrappedLines = wrapTextWithAnsi(normalizedText, contentWidth);
+         // Add margins and background to each line
+@@ -68,22 +69,24 @@ export class Text {
+         for (const line of wrappedLines) {
+             // Add margins
+             const lineWithMargins = leftMargin + line + rightMargin;
+-            // Apply background if specified (this also pads to full width)
+-            if (this.customBgFn) {
+-                contentLines.push(applyBackgroundToLine(lineWithMargins, width, this.customBgFn));
+-            }
+-            else {
+-                // No background - just pad to width with spaces
+-                const visibleLen = visibleWidth(lineWithMargins);
+-                const paddingNeeded = Math.max(0, width - visibleLen);
+-                contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
+-            }
++            const visibleLen = visibleWidth(lineWithMargins);
++            const paddingNeeded = Math.max(0, width - visibleLen - strokeWidth);
++            const padded = lineWithMargins + " ".repeat(paddingNeeded);
++            // Kimchi: padding rebuilds the string — publish the final line,
++            // carrying any soft-wrap glue from the wrapped piece (hard-start
++            // lines register with null glue so value collisions turn ambiguous).
++            const final = this.customBgFn
++                ? applyStrokeToLine(padded, width, paddingX, this.customBgFn)
++                : truncateToWidth(padded, width);
++            contentLines.push(final);
++            carrySoftWrapMark(line, final, leftMargin);
+         }
+         // Add top/bottom padding (empty lines)
+         const emptyLine = " ".repeat(width);
+         const emptyLines = [];
+         for (let i = 0; i < this.paddingY; i++) {
+-            const line = this.customBgFn ? applyBackgroundToLine(emptyLine, width, this.customBgFn) : emptyLine;
++            const emptyPadded = leftMargin + " ".repeat(Math.max(0, width - paddingX - STROKE_WIDTH));
++            const line = this.customBgFn ? applyStrokeToLine(emptyPadded, width, paddingX, this.customBgFn) : emptyLine;
+             emptyLines.push(line);
+         }
+         const result = [...emptyLines, ...contentLines, ...emptyLines];
+diff --git a/dist/tui-alt-screen.js b/dist/tui-alt-screen.js
+index f95e4e9..6a3df6a 100644
+--- a/dist/tui-alt-screen.js
++++ b/dist/tui-alt-screen.js
+@@ -7,7 +7,7 @@ import { getLayoutBoxesAt, getScrollbarGeometry, getScrollViewBox, getScrollView
+ import { getLayoutNode } from "./layout-node.js";
+ import { deleteAllKittyImages, deleteAllKittyPlacements, deleteKittyImage, getCapabilities, getKittyImagePlacement, getKittyImagePlacementRows, isImageLine, setCapabilities, } from "./terminal-image.js";
+ import { Container, CURSOR_MARKER, compositeTuiLine, dispatchMouseEvent, retargetMouseEvent, TuiBase, VIEWPORT_TUI, } from "./tui.js";
+-import { extractAnsiCode, getGraphemeCellRange, getOsc8LinkAtColumn, getWordSegmenter, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, } from "./utils.js";
++import { extractAnsiCode, getGraphemeCellRange, getOsc8LinkAtColumn, getWordSegmenter, sliceByColumn, softWrapJoin, stripTerminalSequences, truncateToWidth, visibleWidth, } from "./utils.js";
+ import { WheelScrollAccelerator } from "./wheel-scroll.js";
+ const ENTER_ALT_SCREEN = "\x1b[?1049h";
+ const EXIT_ALT_SCREEN = "\x1b[?1049l";
+@@ -1225,13 +1225,27 @@ export class TuiAltScreen extends TuiBase {
+                 return undefined;
+             sourceLines = box.scrollContentLines;
+         }
+-        const lines = [];
++        let text = "";
+         for (let row = selection.start.row; row <= selection.end.row; row++) {
+             const line = sourceLines[row] ?? "";
+             const columns = this.getSelectionColumns(line, row, selection);
+-            lines.push(stripTerminalSequences(sliceByColumn(line, columns.start, Math.max(0, columns.end - columns.start), true)).trimEnd());
++            const piece = stripTerminalSequences(sliceByColumn(line, columns.start, Math.max(0, columns.end - columns.start), true)).trimEnd();
++            if (row === selection.start.row) {
++                text = piece;
++                continue;
++            }
++            // Kimchi: a row born of a soft wrap carries the glue the wrap
++            // consumed — rejoin it with that glue instead of a hard newline,
++            // and drop only the component's recorded structural left margin
++            // (genuine indentation, e.g. inside wrapped code, survives).
++            const join = softWrapJoin(line);
++            if (join === undefined) {
++                text += "\n" + piece;
++                continue;
++            }
++            const unpadded = join.strip !== "" && piece.startsWith(join.strip) ? piece.slice(join.strip.length) : piece;
++            text += (join.glue && !text.endsWith(" ") ? join.glue : "") + unpadded;
+         }
+-        const text = lines.join("\n");
+         return text.length === 0 ? undefined : text;
+     }
+     async copySelectionToClipboard() {
+diff --git a/dist/utils.js b/dist/utils.js
+index 2f85790..253176c 100644
+--- a/dist/utils.js
++++ b/dist/utils.js
+@@ -955,6 +955,58 @@ export function flattenLines(lines) {
+     for (const line of lines)
+         Number(line);
+ }
++// Kimchi soft-wrap tracking for copy-without-line-breaks (see
++// patches/@earendil-works__pi-tui@1.3.0.patch). Every line produced by a soft
++// wrap keeps the glue that rejoins it with the previous line: the whitespace
++// the wrap consumed, or "" for mid-word breaks. Components publish their final
++// padded lines with the carried glue (null for hard-start lines); the
++// alt-screen reads the mark off its stored rows and rejoins selections without
++// inventing hard "\n"s at wrap points.
++//
++// Keyed by string VALUE because primitives cannot be WeakMap keys, so values
++// can alias: a wrapped continuation fragment can equal an unrelated hard-start
++// line elsewhere. Rather than letting the last writer win (which could delete
++// a real newline), a value seen with conflicting marks — glue vs hard-start,
++// or two different glues — turns "ambiguous" and the reader falls back to the
++// upstream "\n" join: collisions degrade to the pre-fix paste, never to wrong
++// content. Bounded with a crude wipe; a wiped or ambiguous mark degrades the
++// same way.
++const SOFT_WRAP_GLUE_LIMIT = 50000;
++// Glue runs longer than this are pathological; clamp so a mega whitespace run
++// can't amplify retained memory. Real wrap breaks are single spaces.
++const SOFT_WRAP_GLUE_MAX_CHARS = 16;
++const SOFT_WRAP_GLUE = new Map();
++// glue: the whitespace that rejoins this line with the previous one ("" for
++// mid-word breaks); null for hard-start lines. strip: the component's
++// structural left margin — the only prefix the joiner may drop, so genuine
++// code indentation survives the rejoin.
++function markRenderedLine(line, glue, strip = "") {
++    if (SOFT_WRAP_GLUE.size >= SOFT_WRAP_GLUE_LIMIT)
++        SOFT_WRAP_GLUE.clear();
++    const clampedGlue = glue !== null && glue.length > SOFT_WRAP_GLUE_MAX_CHARS ? glue.slice(0, SOFT_WRAP_GLUE_MAX_CHARS) : glue;
++    const existing = SOFT_WRAP_GLUE.get(line);
++    if (existing === undefined) {
++        SOFT_WRAP_GLUE.set(line, { glue: clampedGlue, strip, ambiguous: false });
++        return;
++    }
++    if (existing.glue !== clampedGlue || existing.strip !== strip)
++        existing.ambiguous = true;
++}
++function lookupWrapGlue(line) {
++    const entry = SOFT_WRAP_GLUE.get(line);
++    return entry !== undefined && !entry.ambiguous ? entry.glue : undefined;
++}
++/** Join info for rejoining `line` to the previous row; undefined when unmarked, hard-start, or ambiguous. */
++export function softWrapJoin(line) {
++    const entry = SOFT_WRAP_GLUE.get(line);
++    return entry !== undefined && !entry.ambiguous && entry.glue !== null
++        ? { glue: entry.glue, strip: entry.strip }
++        : undefined;
++}
++/** Publish a component's final (padded/stroked) line, carrying the wrap-time mark forward. */
++export function carrySoftWrapMark(from, to, strip = "") {
++    markRenderedLine(to, lookupWrapGlue(from) ?? null, strip);
++}
+ export function wrapTextWithAnsi(text, width) {
+     if (!text) {
+         return [""];
+@@ -982,9 +1034,20 @@ function wrapSingleLine(line, width) {
+     }
+     const visibleLength = visibleWidth(line);
+     if (visibleLength <= width) {
++        // Kimchi: an unwrapped line is a hard start — register null glue so a
++        // stale continuation mark on the same value degrades into "ambiguous"
++        // instead of being inherited (same rule as the wrap path below).
++        markRenderedLine(line, null);
+         return [line];
+     }
+     const wrapped = [];
++    const gluesPerLine = [];
++    // Kimchi: record the rejoin glue for the line about to be appended (its
++    // future index is wrapped.length at set time); a segment's first line
++    // never carries one, so hard boundaries stay distinguishable.
++    const markNext = (glue) => {
++        if (wrapped.length > 0) gluesPerLine[wrapped.length] = glue;
++    };
+     const tracker = new AnsiCodeTracker();
+     const tokens = splitIntoTokensWithAnsi(line);
+     let currentLine = "";
+@@ -994,7 +1057,17 @@ function wrapSingleLine(line, width) {
+         const isWhitespace = isWhitespaceToken(token);
+         // Token itself is too long - break it character by character
+         if (tokenVisibleLength > width && !isWhitespace) {
++            let firstPieceGlue;
+             if (currentLine) {
++                // Kimchi: this wrap consumes currentLine, and its trailing
++                // whitespace (stripped by the final trimEnd) is the glue that
++                // rejoins the first broken piece. Capture it before appending
++                // the underline reset, which would mask the \s+$ match. A
++                // codes-only currentLine contributes no glue — the whitespace
++                // branch's recorded glue must survive.
++                if (visibleWidth(currentLine) > 0) {
++                    firstPieceGlue = currentLine.match(/\s+$/)?.[0] ?? "";
++                }
+                 // Trim before adding the reset, which would otherwise block the final trimEnd()
+                 currentLine = currentLine.trimEnd();
+                 // Add specific reset for underline only (preserves background)
+@@ -1009,8 +1082,13 @@ function wrapSingleLine(line, width) {
+             // Break long token - breakLongWord handles its own resets
+             const broken = breakLongWord(token, width, tracker);
+             for (let i = 0; i < broken.length - 1; i++) {
++                // First piece: rejoin with the consumed currentLine's glue, or
++                // leave untouched when none was captured (the whitespace-skip
++                // branch already recorded the real whitespace there).
++                if (i > 0 || firstPieceGlue !== undefined) markNext(i === 0 ? firstPieceGlue : "");
+                 wrapped.push(broken[i]);
+             }
++            markNext("");
+             currentLine = broken[broken.length - 1];
+             currentVisibleLength = visibleWidth(currentLine);
+             continue;
+@@ -1031,6 +1109,11 @@ function wrapSingleLine(line, width) {
+                 lineToWrap += lineEndReset;
+             }
+             wrapped.push(lineToWrap);
++            // Kimchi: glue = the whitespace the wrap consumed (exact token for
++            // whitespace breaks, the trimmed trailing run otherwise). No-space
++            // scripts (CJK) wrap with no trailing whitespace: the glue is the
++            // empty string — never an invented space.
++            markNext(isWhitespace ? token : (currentLine.match(/\s+$/)?.[0] ?? ""));
+             if (isWhitespace) {
+                 // Don't start new line with whitespace
+                 currentLine = tracker.getActiveCodes();
+@@ -1056,8 +1139,27 @@ function wrapSingleLine(line, width) {
+         // No reset at end of final line - let caller handle it
+         wrapped.push(currentLine);
+     }
++    if (wrapped.length === 0) {
++        return [""];
++    }
+     // Trailing whitespace can cause lines to exceed the requested width
+-    return wrapped.length > 0 ? wrapped.map((line) => line.trimEnd()) : [""];
++    const trimmed = wrapped.map((line) => line.trimEnd());
++    // Kimchi: attach rejoin glues AFTER the trim rebuild so the marks key on
++    // the strings callers actually receive. Every line past the first is a
++    // soft continuation of its predecessor within this one segment.
++    for (let i = 1; i < trimmed.length; i++) {
++        markRenderedLine(trimmed[i], gluesPerLine[i] ?? "");
++    }
++    // The segment's first line is a hard start: register null glue so a stale
++    // continuation mark on the same value (left by an earlier wrap elsewhere)
++    // degrades into "ambiguous" instead of being inherited. Skip when a later
++    // piece of this same segment shares the value — mid-word breaks can emit
++    // identical chunks (e.g. "a".repeat(90) at 45 cols) whose continuation
++    // mark must win so the rejoin stays unambiguous.
++    if (!trimmed.slice(1).includes(trimmed[0])) {
++        markRenderedLine(trimmed[0], null);
++    }
++    return trimmed;
+ }
+ export const PUNCTUATION_REGEX = /[(){}[\]<>.,;:'"!?+\-=*/\\|&%^$#@~`]/;
+ /**
+@@ -1151,6 +1253,34 @@ export function applyBackgroundToLine(line, width, bgFn) {
+     const withPadding = line + padding;
+     return bgFn(withPadding);
+ }
++/** Stroke character used for edge indicator */
++export const STROKE_PREFIX = "▍ ";
++/** Width of the stroke in character cells */
++export const STROKE_WIDTH = 2;
++/**
++ * Apply a left-edge stroke to a pre-padded line.
++ * If the line is too narrow for the stroke to fit without overflow,
++ * returns spaces of the full width instead.
++ *
++ * @param padded - Line already padded to full visible width (may contain ANSI codes)
++ * @param width - Total target width
++ * @param paddingX - Left padding to preserve before the stroke
++ * @param colorFn - Color function to apply to the stroke
++ * @returns Line with left-edge stroke applied
++ */
++export function applyStrokeToLine(padded, width, paddingX, colorFn) {
++    // Guard: if too narrow, skip coloring to avoid overflow
++    if (width <= paddingX + STROKE_WIDTH) {
++        return " ".repeat(width);
++    }
++    const prefix = padded.slice(0, paddingX);
++    const rest = padded.slice(paddingX);
++    const out = prefix + colorFn(STROKE_PREFIX) + rest;
++    // Narrow-width safety: content lines with paddingX*2+1 already exceed the
++    // budget (width - STROKE_WIDTH) markdown pads to, so inserting the stroke
++    // overflows. Hard-truncate to the target width.
++    return visibleWidth(out) > width ? truncateToWidth(out, width, "", true) : out;
++}
+ /**
+  * Truncate text to fit within a maximum visible width, adding ellipsis if needed.
+  * Optionally pad with spaces to reach exactly maxWidth.

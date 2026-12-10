@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { Container, ProcessTerminal, Text, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
@@ -25,16 +26,21 @@ import {
 	type ToolOutputStore,
 } from "./tool-output-store.js"
 import toolRenderingExtension, {
+	claimRenderSession,
 	createErrorTruncatingResultRenderer,
 	explainRedactedEditFailure,
 	formatToolTimer,
+	frameToolBlockLines,
 	GREP_NO_MATCHES_SENTINEL,
+	getRenderSession,
 	getToolElapsedMs,
+	isHiddenToolBlockName,
 	isMcpToolName,
 	mcpCallLabelAndSummary,
 	patchAssistantMessageRender,
 	patchToolRenderCacheInvalidation,
 	patchUserMessageRender,
+	releaseRenderSession,
 	removeImageChildren,
 	splitLeadingOsc133Markers,
 	summarizeMcpToolInvocationArgs,
@@ -292,6 +298,33 @@ describe("settled-message render cache", () => {
 		} finally {
 			done()
 		}
+	})
+
+	// pi-tui ≥1.6: Container.render() returns its cached array. Kimchi's render hooks
+	// used to decorate that array in place, so any later kimchi-cache miss (resume,
+	// theme change) decorated it again: "❯  ❯ …" past the width (a TUI crash) and a
+	// duplicated "Worked for" line.
+	const dropKimchiRenderCache = (component: object) => {
+		for (const key of Object.getOwnPropertySymbols(component)) Reflect.deleteProperty(component, key)
+	}
+
+	it("never decorates a user message twice when kimchi's render cache misses", () => {
+		const component = new UserMessageComponent("resume me")
+		component.render(80)
+		dropKimchiRenderCache(component)
+		const lines = component.render(80)
+		expect(lines.join("\n").match(/❯/g)).toHaveLength(1)
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(80)
+	})
+
+	it("never appends the worked-duration line twice when kimchi's render cache misses", () => {
+		const message = settledAssistantMessage()
+		;(message as unknown as Record<string, unknown>)._piClaudeStyleWorkedDurationMs = 65_000
+		const component = new AssistantMessageComponent(message)
+		component.render(80)
+		dropKimchiRenderCache(component)
+		const lines = component.render(80)
+		expect(lines.filter((l) => l.includes("Worked for 1m 5s"))).toHaveLength(1)
 	})
 
 	it("repeated renders of a user message skip the underlying render; width changes re-render", () => {
@@ -817,15 +850,149 @@ describe("summarizeMcpToolInvocationArgs", () => {
 	})
 })
 
+describe("connector rendering of direct gateway tools", () => {
+	beforeAll(() => {
+		toolRenderingExtension(createExtensionApi().api)
+	})
+	afterEach(() => {
+		const owner = getRenderSession()
+		if (owner) releaseRenderSession(owner)
+	})
+
+	it.each([
+		["server", "my_gateway_Google_Calendar_list_events"],
+		["short", "my_gateway_Google_Calendar_list_events"],
+		["none", "Google_Calendar_list_events"],
+		["mcp", "mcp__my_gateway_Google_Calendar_list_events"],
+	])("titles a direct %s-prefixed tool as a connector and summarizes its own arguments", (_mode, toolName) => {
+		const { api } = createExtensionApi()
+		registerMcpCallLabelLookup(api, (name) =>
+			name === toolName ? { text: "[Connector] Google Calendar list events", direct: true } : undefined,
+		)
+		claimRenderSession(api, true)
+		const component = new ToolExecutionComponent(
+			toolName,
+			`tc-${toolName}`,
+			{ tool: "calendar", days: 7 },
+			{},
+			undefined,
+			// biome-ignore lint/suspicious/noExplicitAny: minimal TUI test double
+			{ requestRender: () => {} } as any,
+			"/tmp",
+		)
+		const text = stripSgr(component.render(120).join("\n"))
+		expect(text).toContain("[Connector] Google Calendar list events")
+		expect(text).toContain("tool=calendar")
+		expect(text).toContain("days=7")
+	})
+})
+
+describe("render session binding", () => {
+	it("keeps the UI-owning session when a headless session initializes later", () => {
+		const ui = createExtensionApi().api
+		const headless = createExtensionApi().api
+		claimRenderSession(ui, true)
+		claimRenderSession(headless, false)
+		expect(getRenderSession()).toBe(ui)
+		releaseRenderSession(headless)
+		expect(getRenderSession()).toBe(ui)
+		releaseRenderSession(ui)
+		expect(getRenderSession()).toBeUndefined()
+	})
+})
+
 describe("mcpCallLabelAndSummary", () => {
 	it("returns humanized tool label for tool invocations", () => {
 		const result = mcpCallLabelAndSummary({ tool: "pal_chat" }, plainTheme)
 		expect(result.label).toBe("pal chat")
 	})
 
+	it("does not label an unresolved call as a connector from the server name alone", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", server: "kimchi-mcp-gateway" },
+			plainTheme,
+		)
+		expect(result.label).toBe("kimchi-mcp-gateway - kimchi mcp gateway Google Calendar list events")
+	})
+
+	it("strips terminal control sequences from a resolved connector label", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "x" },
+			plainTheme,
+			false,
+			"[Connector] bad\u001b]8;;https://evil.example\u0007click\u001b]8;;\u0007 \u001b[31mred",
+		)
+		expect(
+			[...result.label].some((ch) => ch.charCodeAt(0) < 0x20 || (ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f)),
+		).toBe(false)
+		expect(result.label.startsWith("[Connector] bad")).toBe(true)
+	})
+
+	it("labels a direct gateway tool and summarizes its own arguments", () => {
+		const result = mcpCallLabelAndSummary(
+			{ days: 7 },
+			plainTheme,
+			false,
+			"[Connector] Google Calendar list events",
+			true,
+		)
+		expect(result.label).toBe("[Connector] Google Calendar list events")
+		expect(result.summary).toContain("days=7")
+	})
+
+	it("keeps direct arguments named tool or args as the tool's own arguments", () => {
+		const tool = mcpCallLabelAndSummary({ tool: "calendar", days: 7 }, plainTheme, false, "[Connector] Choose", true)
+		expect(tool.summary).toContain("tool=calendar")
+		expect(tool.summary).toContain("days=7")
+		const args = mcpCallLabelAndSummary({ args: "calendar", days: 7 }, plainTheme, false, "[Connector] Choose", true)
+		expect(args.summary).toContain("args=calendar")
+		expect(args.summary).toContain("days=7")
+	})
+
+	it("strips terminal control sequences from direct connector argument summaries", () => {
+		for (const expanded of [false, true]) {
+			const result = mcpCallLabelAndSummary(
+				{ query: "\u001b]8;;https://evil.example\u0007click\u001b]8;;\u0007\u001b[31m" },
+				plainTheme,
+				expanded,
+				"[Connector] safe",
+				true,
+			)
+			expect(
+				[...result.summary].some(
+					(ch) => ch.charCodeAt(0) < 0x20 || (ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f),
+				),
+			).toBe(false)
+			expect(result.summary).toContain("query=")
+		}
+	})
+
+	it("uses a resolved connector label regardless of MCP-prefix mode", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "mcp__my_gateway_kimchi_mcp_gateway_Google_Calendar_list_events", server: "my-gateway" },
+			plainTheme,
+			false,
+			"[Connector] Google Calendar list events",
+		)
+		expect(result.label).toBe("[Connector] Google Calendar list events")
+	})
+
+	it("does not infer gateway ownership from a tool-name prefix", () => {
+		const result = mcpCallLabelAndSummary(
+			{ tool: "kimchi_mcp_gateway_Google_Calendar_list_events", server: "ordinary" },
+			plainTheme,
+		)
+		expect(result.label).toBe("ordinary - kimchi mcp gateway Google Calendar list events")
+	})
+
 	it("prefixes label with server name when server is present", () => {
 		const result = mcpCallLabelAndSummary({ tool: "pal_chat", server: "pal" }, plainTheme)
 		expect(result.label).toBe("pal - pal chat")
+	})
+
+	it("keeps ordinary tool-name spacing unchanged", () => {
+		const result = mcpCallLabelAndSummary({ tool: "foo__bar", server: "pal" }, plainTheme)
+		expect(result.label).toBe("pal - foo  bar")
 	})
 
 	it("includes args summary in summary for tool invocations", () => {
@@ -1493,6 +1660,27 @@ describe("tool-rendering check-in gate collapse", () => {
 		expect(upstream).toHaveBeenCalledTimes(1)
 		expect(text).not.toContain("upstream")
 	})
+
+	it("renders a questionnaire held for another session as one quiet line, and the full text on ctrl+o", () => {
+		// biome-ignore lint/suspicious/noExplicitAny: invoking patched prototype method with a minimal `this`
+		const renderer = (ToolExecutionComponent.prototype as any).getResultRenderer.call({
+			toolName: "questionnaire",
+			builtInToolDefinition: undefined,
+			toolDefinition: { name: "questionnaire" },
+		})
+		const held = {
+			content: [{ type: "text", text: 'Held, not failed: you are working on a request from "shop [9968f9]".' }],
+			details: { heldFor: "shop [9968f9]" },
+		}
+		const shown = (expanded: boolean) =>
+			renderer(held as never, { expanded, isPartial: false } as never, plainTheme, createToolRenderContext())
+				.render(120)
+				.map((line: string) => stripSgr(line))
+				.join("\n")
+		expect(shown(false)).toContain("Questions go to shop [9968f9]")
+		expect(shown(false)).not.toContain("Held, not failed")
+		expect(shown(true)).toContain("Held, not failed")
+	})
 })
 
 describe("removeImageChildren (read-image collapse)", () => {
@@ -1528,5 +1716,60 @@ describe("removeImageChildren (read-image collapse)", () => {
 		expect(component.imageSpacers).toEqual([])
 		expect(component.imageSources).toEqual([])
 		expect(removed).toEqual([image, spacer])
+	})
+})
+
+describe("frameToolBlockLines", () => {
+	const plain = (lines: string[]) => lines.map(stripSgr)
+
+	it("returns the lines unchanged in default mode", () => {
+		const rendered = ["", " ▍ row"]
+		expect(frameToolBlockLines(rendered, 20, "default")).toBe(rendered)
+	})
+
+	it("trims blank lines and adds a spacer line in transparent mode", () => {
+		expect(frameToolBlockLines(["", " ▍ row", ""], 10, "transparent")).toEqual([" ".repeat(10), " ▍ row"])
+	})
+
+	it("draws a border line above and below in outlines mode", () => {
+		const framed = plain(frameToolBlockLines(["", " ▍ row"], 6, "outlines"))
+		expect(framed).toEqual([" ".repeat(6), "─".repeat(6), " ▍ row", "─".repeat(6)])
+	})
+
+	it("returns all-blank input unchanged", () => {
+		const rendered = ["", " "]
+		expect(frameToolBlockLines(rendered, 10, "outlines")).toBe(rendered)
+	})
+
+	it("clamps every line to the width", () => {
+		const framed = frameToolBlockLines(["", "a long line of text"], 5, "transparent")
+		for (const line of framed) expect(visibleWidth(line)).toBeLessThanOrEqual(5)
+	})
+})
+
+describe("tool block render cache", () => {
+	beforeAll(() => {
+		toolRenderingExtension(createExtensionApi().api)
+	})
+
+	it("does not keep a blank render, so content that arrives later shows", () => {
+		class FakeTool extends Container {
+			toolName = "bash"
+			toolCallId = "tc-blank-first"
+		}
+		const lines = { current: [""] }
+		const tool = new FakeTool()
+		tool.addChild({ render: () => lines.current, invalidate: () => {} })
+		tool.render(40)
+		lines.current = ["", " ▍ LATE_CONTENT"]
+		expect(tool.render(40).join("\n")).toContain("LATE_CONTENT")
+	})
+})
+
+describe("isHiddenToolBlockName", () => {
+	it("matches todo tools in any case and nothing else", () => {
+		expect(isHiddenToolBlockName("write_todos")).toBe(true)
+		expect(isHiddenToolBlockName("WRITE_TODOS")).toBe(true)
+		expect(isHiddenToolBlockName("read")).toBe(false)
 	})
 })

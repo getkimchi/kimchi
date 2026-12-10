@@ -1,18 +1,17 @@
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { CLAUDE_CODE_SKILLS_RESOURCE_ID } from "../extensions/claude-code-skills/definition.js"
-import { FERMENT_LEGACY_RESOURCE_ID } from "../extensions/ferment/resource-id.js"
+import { FACTORIES_RESOURCE_ID } from "../extensions/factories/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "../extensions/ferment-v2/constants.js"
-import { KIMCHI_MCP_GATEWAY_RESOURCE_ID } from "../extensions/mcp/gateway.js"
 import { MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
 import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/index.js"
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
 import { CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID } from "../extensions/prompt-construction/claude-code-instructions-resource.js"
 import { SIDE_CHAT_PILL_RESOURCE_ID } from "../extensions/side-chat/resource.js"
-import { COST_PER_PR_RESOURCE_ID } from "../extensions/work-attribution/resource.js"
+import { QUIET_WORK_RESOURCE_ID } from "../extensions/work-collapse/quiet-work-resource.js"
 import { discoverBashHookResources } from "./bash-hook-discovery.js"
 import { discoverClaudeCodeHookResourceDefinitions } from "./claude-code-hook-resources.js"
 import { discoverKimchiHookResourceDefinitions } from "./kimchi-hook-resources.js"
 import { discoverPackageResources } from "./package-resources.js"
-import { RETIRED_FERMENT_V2_RESOURCE_ID } from "./retired.js"
 import type { ResourceDefinition, ResourceId, ResourceKind } from "./types.js"
 
 export const PPTX_SKILL_RESOURCE_ID: ResourceId = "skills.pptx"
@@ -93,6 +92,14 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		kind: "extensions",
 		label: "Agent rules",
 		description: "Load project rules from .agents/rules (.mdc files with globs and alwaysApply).",
+		defaultEnabled: true,
+		restartRequired: true,
+	},
+	{
+		id: "extensions.ferment",
+		kind: "extensions",
+		label: "Ferment",
+		description: "Enable guided project workflow tools.",
 		defaultEnabled: true,
 		restartRequired: true,
 	},
@@ -276,42 +283,13 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		restartRequired: true,
 	},
 	{
-		id: KIMCHI_MCP_GATEWAY_RESOURCE_ID,
-		kind: "plugins",
-		label: "Kimchi MCP gateway",
-		description:
-			"Connect the built-in Cast AI MCP gateway (Jira, Confluence, and more) using the same API key as model access. " +
-			"Once enabled it is available in every project, including untrusted ones, like any user-level MCP server.",
-		defaultEnabled: false,
-		restartRequired: true,
-	},
-	{
 		id: FERMENT_V2_RESOURCE_ID,
 		kind: "extensions",
-		label: "Ferment",
-		description: "Persistent objectives with guarded automatic continuation.",
-		defaultEnabled: true,
-		restartRequired: true,
-		// An org that locked extensions.ferment-v2 off meant to block autonomous Ferment,
-		// so a FORCE_OFF on the old id still locks this resource off.
-		inheritsOrgForceOffFrom: RETIRED_FERMENT_V2_RESOURCE_ID,
-		// A soft ON/OFF on extensions.ferment written before the rename was about
-		// V1, so only a FORCE_* entry on the new id overrides the old lock.
-		inheritedForceOffYieldsOnlyToForce: true,
-	},
-	// Old local extensions.ferment-v2 overrides stay inert on purpose, but an org
-	// FORCE_OFF on it still locks Ferment off (see inheritsOrgForceOffFrom above).
-	{
-		id: FERMENT_LEGACY_RESOURCE_ID,
-		kind: "extensions",
 		experimental: true,
-		label: "Ferment (legacy)",
-		description: "Legacy Ferment (V1) with phases and workers. Will be removed.",
+		label: "Ferment V2",
+		description: "Enable persistent objectives with guarded automatic continuation.",
 		defaultEnabled: false,
 		restartRequired: true,
-		// V1 used extensions.ferment before V2 took the id. An org that blocked
-		// it there meant to block autonomous Ferment, so the block still holds.
-		inheritsOrgForceOffFrom: FERMENT_V2_RESOURCE_ID,
 	},
 	{
 		id: MEMORY_RESOURCE_ID,
@@ -319,6 +297,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		experimental: true,
 		label: "Memory",
 		description: "Enable persistent personal memory (capture + recall across sessions; facts stored locally).",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
+		id: FACTORIES_RESOURCE_ID,
+		kind: "extensions",
+		experimental: true,
+		label: "Factory runs",
+		description: "Enable the /factories terminal panel to inspect runs and answer waiting approvals.",
 		defaultEnabled: false,
 		restartRequired: true,
 	},
@@ -339,6 +326,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 			"Redact PII and secrets from prompts, tool results, and stored sessions. Tier policy: checksum-validated and prefixed detectors on; bare-shape detectors (dates, national IDs, unsigned secrets) off unless context-anchored. Tune via settings.json redaction.categories / redaction.entities (docs/pii-redaction-policy.md).",
 		defaultEnabled: false,
 		restartRequired: true,
+	},
+	{
+		id: QUIET_WORK_RESOURCE_ID,
+		kind: "extensions",
+		label: "Quiet work view",
+		description:
+			"With collapse work on, hide thinking text, fold thinking and single tools into rows, and show what the agent is doing in the status line. No effect when collapse work is off.",
+		defaultEnabled: true,
+		restartRequired: false,
 	},
 ]
 

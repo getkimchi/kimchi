@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +7,10 @@ import { ReviewTargetError } from "./types.js"
 
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
 const GIT_TIMEOUT_MS = 120_000
+/** Disable the numeric subprocess timeout without disabling cancellation by signal. */
+export const GIT_NO_TIMEOUT = 0
+/** Fresh bound for cleanup that must outlive an aborted review, not for live Git work. */
+export const REVIEW_CLEANUP_GIT_TIMEOUT_MS = 10 * 60_000
 export const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 interface ReviewFetchAuthorization {
 	authorized: boolean
@@ -45,12 +49,22 @@ export interface GitRunOptions {
 	env?: NodeJS.ProcessEnv
 	signal?: AbortSignal
 	allowFailure?: boolean
-	/** Per-command timeout override in milliseconds. */
+	/** Per-command timeout in milliseconds; 0 disables the numeric timeout, but not signal cancellation. */
 	timeout?: number
 	/** Additional `git -c` key/value pairs; values are never written to repository config. */
 	config?: readonly string[]
 	/** Per-command override; resolution-scoped authorization normally supplies this. */
 	lazyFetch?: boolean
+	/** On POSIX, own a process group and stop all checkout writers when the signal aborts. */
+	processGroup?: "owned"
+}
+
+/** Fresh, consistently paired signal and numeric timeout for post-cancellation cleanup Git commands. */
+export function reviewCleanupGitOptions(): Pick<GitRunOptions, "signal" | "timeout"> {
+	return {
+		signal: AbortSignal.timeout(REVIEW_CLEANUP_GIT_TIMEOUT_MS),
+		timeout: REVIEW_CLEANUP_GIT_TIMEOUT_MS,
+	}
 }
 
 export interface GitResult {
@@ -79,6 +93,12 @@ export class GitCommandError extends Error {
 	) {
 		const detail = sanitizeGitStderr(options?.detail ?? stderr)
 		super(`git ${args.join(" ")} failed${detail ? `: ${detail}` : ""}`, { cause: options?.cause })
+	}
+}
+
+export class GitProcessGroupCleanupError extends Error {
+	constructor(readonly processGroupId: number) {
+		super(`Git checkout process group ${processGroupId} did not exit within the post-cancellation cleanup bound.`)
 	}
 }
 
@@ -116,6 +136,104 @@ function finished(raw: RawGitResult): GitResult {
 	}
 }
 
+async function awaitOwnedProcessGroupExit(processGroupId: number): Promise<void> {
+	const deadline = Date.now() + REVIEW_CLEANUP_GIT_TIMEOUT_MS
+	for (;;) {
+		try {
+			process.kill(-processGroupId, 0)
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") return
+		}
+		if (Date.now() >= deadline) throw new GitProcessGroupCleanupError(processGroupId)
+		await new Promise((resolve) => setTimeout(resolve, 10))
+	}
+}
+
+function runOwnedRaw(
+	commandArgs: readonly string[],
+	env: NodeJS.ProcessEnv,
+	options: GitRunOptions,
+): Promise<RawGitResult> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("git", commandArgs, {
+			env,
+			signal: options.signal,
+			detached: true,
+			stdio: ["pipe", "pipe", "pipe"],
+		})
+		const processGroupId = child.pid
+		const stdout: Buffer[] = []
+		const stderr: Buffer[] = []
+		let failure: GitProcessError | undefined
+		let timedOut = false
+		let outputBytes = 0
+		let timer: NodeJS.Timeout | undefined
+		const stop = () => {
+			if (processGroupId === undefined) return
+			try {
+				process.kill(-processGroupId, "SIGTERM")
+			} catch {
+				// A concurrently exiting group is drained by the close handler below.
+			}
+		}
+		options.signal?.addEventListener("abort", stop, { once: true })
+		const timeoutMs = options.timeout ?? GIT_TIMEOUT_MS
+		if (timeoutMs > 0) {
+			timer = setTimeout(() => {
+				timedOut = true
+				failure = Object.assign(new Error(`Git command timed out after ${timeoutMs}ms`), {
+					killed: true,
+				})
+				stop()
+			}, timeoutMs)
+		}
+		const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+			chunks.push(chunk)
+			outputBytes += chunk.byteLength
+			if (outputBytes > MAX_GIT_OUTPUT_BYTES && !failure) {
+				failure = Object.assign(new Error("Git command output exceeded the maximum buffer size."), {
+					code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+				})
+				stop()
+			}
+		}
+		child.stdout.on("data", collect(stdout))
+		child.stderr.on("data", collect(stderr))
+		child.once("error", (error) => {
+			failure ??= error as GitProcessError
+		})
+		child.once("close", (code, signal) => {
+			if (timer) clearTimeout(timer)
+			options.signal?.removeEventListener("abort", stop)
+			if (!failure && (code !== 0 || signal !== null)) {
+				failure = Object.assign(
+					new Error(signal ? `Git process received ${signal}.` : `Git process exited with ${code}.`),
+					{
+						code: code ?? signal ?? 1,
+						killed: signal !== null,
+					},
+				)
+			}
+			const result = {
+				stdout: Buffer.concat(stdout),
+				stderr: Buffer.concat(stderr),
+				...(failure ? { failure } : {}),
+				...(timedOut && !options.signal?.aborted ? { timedOut: true } : {}),
+			}
+			if (processGroupId === undefined) {
+				resolve(result)
+				return
+			}
+			void awaitOwnedProcessGroupExit(processGroupId).then(
+				() => resolve(result),
+				(error) => reject(error),
+			)
+		})
+		child.stdin.on("error", () => {})
+		child.stdin.end(options.input)
+	})
+}
+
 function runRaw(
 	cwd: string,
 	args: readonly string[],
@@ -124,10 +242,23 @@ function runRaw(
 	extraConfig: readonly string[],
 	options: GitRunOptions,
 ): Promise<RawGitResult> {
+	const commandArgs = [
+		"-c",
+		"core.fsmonitor=false",
+		"-c",
+		`core.hooksPath=${hooksDir}`,
+		...extraConfig,
+		"-C",
+		cwd,
+		...args,
+	]
+	if (options.processGroup === "owned" && process.platform !== "win32") {
+		return runOwnedRaw(commandArgs, env, options)
+	}
 	return new Promise((resolve) => {
 		const child = execFile(
 			"git",
-			["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${hooksDir}`, ...extraConfig, "-C", cwd, ...args],
+			commandArgs,
 			{
 				encoding: "buffer",
 				timeout: options.timeout ?? GIT_TIMEOUT_MS,
@@ -278,6 +409,7 @@ export async function repositoryRoot(cwd: string, signal?: AbortSignal): Promise
 		if (!root) throw new Error("no worktree root")
 		return await realpath(root)
 	} catch (error) {
+		signal?.throwIfAborted()
 		if (error instanceof ReviewTargetError && error.code === "missing_object") throw error
 		throw new ReviewTargetError("not_a_worktree", `${cwd} is not inside a Git working tree: ${errorMessage(error)}`)
 	}

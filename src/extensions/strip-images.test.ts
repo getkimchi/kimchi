@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "./__mocks__/context.js"
-import { backendFor } from "./pr-cost-reporting/ledger/records.js"
 import { flushWorkSummaries } from "./work-attribution/summary.js"
 
 // All mock functions must be vi.hoisted
@@ -49,16 +49,28 @@ vi.mock("./model-guard.js", async () => {
 		...(actual as Record<string, unknown>),
 		hasImages: vi.fn().mockReturnValue(true),
 		sessionHasImages: vi.fn().mockReturnValue(true),
+		refreshedSessionIsCurrent: vi.fn().mockReturnValue(true),
+		refreshLatestMessagesFromSession: vi.fn(),
 		markImagesAsStripped: vi.fn(),
 		getLatestMessages: vi.fn().mockReturnValue([]),
 		storeImageDescription: vi.fn(),
 		getImageDataHash: vi.fn().mockReturnValue("test-hash"),
+		getImageDataHashForImage: vi.fn().mockReturnValue("test-hash"),
 	}
 })
 
-import { getLatestMessages, markImagesAsStripped, sessionHasImages, storeImageDescription } from "./model-guard.js"
+import {
+	getImageDataHashForImage,
+	getLatestMessages,
+	markImagesAsStripped,
+	refreshedSessionIsCurrent,
+	refreshLatestMessagesFromSession,
+	sessionHasImages,
+	storeImageDescription,
+} from "./model-guard.js"
 // Import the extension after mocks are set up
-import stripImagesExtension from "./strip-images.js"
+import stripImagesExtension, { formatStrippedImagesOutcome, stripSessionImages } from "./strip-images.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 
 describe("strip-images extension", () => {
 	let attributionDir: string
@@ -72,6 +84,8 @@ describe("strip-images extension", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "strip-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		vi.clearAllMocks()
 		completeMock.mockReset()
 		mockNotify.mockClear()
@@ -79,6 +93,13 @@ describe("strip-images extension", () => {
 		markImagesAsStripped()
 		mockPi = createMockPi()
 		vi.mocked(sessionHasImages).mockReturnValue(true)
+		vi.mocked(refreshedSessionIsCurrent).mockReturnValue(true)
+		vi.mocked(refreshLatestMessagesFromSession).mockImplementation(async () => ({
+			status: "ok",
+			messages: getLatestMessages(),
+			generation: 1,
+			revision: 1,
+		}))
 	})
 
 	describe("command registration", () => {
@@ -105,6 +126,161 @@ describe("strip-images extension", () => {
 	})
 
 	describe("strip-images command handler", () => {
+		it("processes images returned by the lazy session refresh", async () => {
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{ role: "user", content: [{ type: "image", data: "restored-image", mimeType: "image/png" }] },
+			] as never)
+			completeMock.mockResolvedValue({ content: [{ type: "text", text: "restored description" }] })
+			stripImagesExtension(mockPi as never)
+			const handler = mockPi.getHandler("strip-images") as (args: string[], ctx: unknown) => Promise<void>
+
+			await handler([], createMockCtx())
+
+			expect(refreshLatestMessagesFromSession).toHaveBeenCalledOnce()
+			expect(refreshLatestMessagesFromSession).toHaveBeenCalledWith(expect.anything())
+			expect(completeMock).toHaveBeenCalledOnce()
+			expect(storeImageDescription).toHaveBeenCalledWith("test-hash", "restored description")
+		})
+
+		it("does not invoke a model when lazy refresh fails", async () => {
+			vi.mocked(refreshLatestMessagesFromSession).mockResolvedValue({ status: "superseded" })
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(result).toEqual({ status: "refresh-failed", reason: "superseded" })
+			expect(completeMock).not.toHaveBeenCalled()
+			expect(markImagesAsStripped).toHaveBeenCalledTimes(1) // beforeEach only
+		})
+
+		it("does not commit stripped state after the session changes during analysis", async () => {
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{ role: "user", content: [{ type: "image", data: "stale-image", mimeType: "image/png" }] },
+			] as never)
+			completeMock.mockResolvedValue({ content: [{ type: "text", text: "stale description" }] })
+			vi.mocked(refreshedSessionIsCurrent).mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false)
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(result).toEqual({ status: "refresh-failed", reason: "superseded" })
+			expect(storeImageDescription).not.toHaveBeenCalled()
+			expect(markImagesAsStripped).toHaveBeenCalledTimes(1)
+		})
+
+		it("deduplicates identical restored image blocks", async () => {
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{
+					role: "user",
+					content: [
+						{ type: "image", data: "same-image", mimeType: "image/png" },
+						{ type: "image", data: "same-image", mimeType: "image/png" },
+					],
+				},
+			] as never)
+			completeMock.mockResolvedValue({ content: [{ type: "text", text: "one description" }] })
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(result).toMatchObject({ status: "stripped", processedCount: 1 })
+			expect(completeMock).toHaveBeenCalledOnce()
+		})
+
+		it("returns description failures after stripping with placeholders", async () => {
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{ role: "user", content: [{ type: "image", data: "broken-image", mimeType: "image/png" }] },
+			] as never)
+			completeMock.mockRejectedValue(new Error("caption failed"))
+			const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {})
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(result).toMatchObject({ status: "stripped", processedCount: 0, errors: ["caption failed"] })
+			expect(markImagesAsStripped).toHaveBeenCalledTimes(2) // beforeEach and completion
+			diagnostic.mockRestore()
+		})
+
+		it("stops captioning after the first timeout", async () => {
+			vi.mocked(getImageDataHashForImage)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{
+					role: "user",
+					content: [
+						{ type: "image", data: "first-image", mimeType: "image/png" },
+						{ type: "image", data: "second-image", mimeType: "image/png" },
+					],
+				},
+			] as never)
+			completeMock.mockRejectedValue(new DOMException("timed out", "TimeoutError"))
+			const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {})
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(completeMock).toHaveBeenCalledOnce()
+			expect(result).toMatchObject({ status: "stripped", processedCount: 0 })
+			diagnostic.mockRestore()
+		})
+
+		it("stops starting captions once the overall budget is exhausted", async () => {
+			const now = vi.spyOn(Date, "now").mockReturnValue(0)
+			vi.mocked(getImageDataHashForImage)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{
+					role: "user",
+					content: [
+						{ type: "image", data: "first-image", mimeType: "image/png" },
+						{ type: "image", data: "second-image", mimeType: "image/png" },
+					],
+				},
+			] as never)
+			completeMock.mockImplementation(() => {
+				now.mockReturnValue(100_000)
+				return Promise.resolve({ content: [{ type: "text", text: "described" }], stopReason: "stop" })
+			})
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(completeMock).toHaveBeenCalledOnce()
+			expect(result).toMatchObject({ status: "stripped", processedCount: 1, skippedCount: 1 })
+			now.mockRestore()
+		})
+
+		it("stops captioning when the provider aborts the response", async () => {
+			vi.mocked(getImageDataHashForImage)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+				.mockImplementationOnce((image) => `hash-${image.data}`)
+			vi.mocked(getLatestMessages).mockReturnValue([
+				{
+					role: "user",
+					content: [
+						{ type: "image", data: "first-image", mimeType: "image/png" },
+						{ type: "image", data: "second-image", mimeType: "image/png" },
+					],
+				},
+			] as never)
+			completeMock.mockResolvedValue({ content: [], stopReason: "aborted" })
+			const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {})
+
+			const result = await stripSessionImages(createMockCtx() as never)
+
+			expect(completeMock).toHaveBeenCalledOnce()
+			expect(result).toMatchObject({ status: "stripped", processedCount: 0, skippedCount: 2 })
+			diagnostic.mockRestore()
+		})
+
+		it("reports images left without descriptions", () => {
+			expect(
+				formatStrippedImagesOutcome({
+					status: "stripped",
+					modelId: "vision-model",
+					processedCount: 1,
+					skippedCount: 2,
+					errors: [],
+				}),
+			).toContain("2 images were kept as placeholders without descriptions")
+		})
+
 		it("requires a vision-capable model to process images", async () => {
 			const ctx = createMockCtx({
 				model: { id: "non-vision-model", input: ["text"] },

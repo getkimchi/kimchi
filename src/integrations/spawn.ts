@@ -14,6 +14,7 @@ export async function runForeground(
 	binaryName: string,
 	args: string[],
 	env: Record<string, string> = {},
+	onSignalExit?: () => void,
 ): Promise<number> {
 	const path = findBinary(binaryName)
 	if (!path) {
@@ -48,6 +49,14 @@ export async function runForeground(
 			if (code !== null) {
 				resolve(code)
 			} else if (signal) {
+				// Unlike the caller's finally block, synchronous cleanup here runs
+				// before a fatal signal can terminate this process.
+				try {
+					onSignalExit?.()
+				} catch (err) {
+					reject(err)
+					return
+				}
 				// Process killed by a signal — re-raise it on ourselves so the
 				// caller's parent shell sees the same exit semantics it would
 				// have seen running the binary directly. Fallback to 130 (SIGINT)

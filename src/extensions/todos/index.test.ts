@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { isResourceEnabled } from "../../resources/store.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { STEER_EVENTS } from "../steer-events.js"
+import { classifyToolError } from "../telemetry/handlers/tool-error-classification.js"
+import { extractToolResultText } from "../telemetry/handlers/tools.js"
 import {
 	__resetCheckinGate,
 	claimGateBlockedWork,
@@ -54,6 +56,7 @@ function createTodosHarness(activeTools: string[] = [...TODO_TOOL_NAMES, "confir
 	const mock = createExtensionApi()
 	mock.setActiveTools(activeTools)
 	todosExtension(mock.api)
+	let deliveredStaleness = 0
 
 	return {
 		/** Invoke every handler registered for `event`, returning the last
@@ -61,6 +64,14 @@ function createTodosHarness(activeTools: string[] = [...TODO_TOOL_NAMES, "confir
 		async fire(event: string, payload: unknown, ctx: ExtensionContext) {
 			const results = await mock.emit(event, payload, ctx)
 			return results.at(-1)
+		},
+		async deliverStaleness(ctx: ExtensionContext) {
+			const calls = steerCallsByReason(mock.sendMessage, "staleness")
+			for (const call of calls.slice(deliveredStaleness)) {
+				const [message] = call as [Parameters<ExtensionAPI["sendMessage"]>[0]]
+				await mock.emit("message_start", { message: { role: "custom", timestamp: 1, ...message } }, ctx)
+			}
+			deliveredStaleness = calls.length
 		},
 		appendEntry: mock.appendEntry,
 		sendMessage: mock.sendMessage,
@@ -625,6 +636,7 @@ describe("early todo nudge", () => {
 			const stalenessCalls = () => steerCallsByReason(harness.sendMessage, "staleness")
 			for (let count = 1; count <= 30; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 				expect(stalenessCalls()).toHaveLength(Math.floor(count / 10))
 			}
 			for (const [index, boundary] of [10, 20, 30].entries()) {
@@ -644,9 +656,11 @@ describe("early todo nudge", () => {
 			)
 			for (let count = 1; count <= 9; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 				expect(stalenessCalls()).toHaveLength(3)
 			}
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 			expect(stalenessCalls()).toHaveLength(4)
 		})
 
@@ -658,12 +672,14 @@ describe("early todo nudge", () => {
 
 			for (let count = 1; count <= 83; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 			}
 			let stalenessCalls = steerCallsByReason(harness.sendMessage, "staleness")
 			expect(stalenessCalls).toHaveLength(8)
 
 			for (let count = 84; count <= 90; count++) {
 				await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+				await harness.deliverStaleness(ctx)
 			}
 			stalenessCalls = steerCallsByReason(harness.sendMessage, "staleness")
 			expect(stalenessCalls).toHaveLength(9)
@@ -693,6 +709,7 @@ describe("early todo nudge", () => {
 					)
 					expect(admitted).toEqual({ block: false })
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 					expect(stalenessCalls()).toHaveLength(Math.floor(count / 10))
 				}
 				const last = stalenessCalls()[2]?.[0] as { content: string }
@@ -728,6 +745,7 @@ describe("early todo nudge", () => {
 				// scope-labelled reminder each at boundary 10.
 				for (let i = 0; i < 10; i++) {
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 				}
 				let steers = steerCallsByReason(harness.sendMessage, "staleness") as Array<
 					[{ details?: { scope?: TodoScope } }]
@@ -741,6 +759,7 @@ describe("early todo nudge", () => {
 				applyWriteTodos({ scope: STEP_SCOPE, todos: [{ content: "step task", status: "completed" }] }, "session")
 				for (let i = 0; i < 10; i++) {
 					await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+					await harness.deliverStaleness(ctx)
 				}
 				steers = steerCallsByReason(harness.sendMessage, "staleness") as Array<[{ details?: { scope?: TodoScope } }]>
 				expect(steers).toHaveLength(3)
@@ -1731,7 +1750,16 @@ describe("todo check-in gate", () => {
 		// carry reconciled todos like any work tool.
 		for (const toolName of ["submit_plan", "workflow_submit_result", "workflow_submit_questions"]) {
 			expect(
-				await harness.fire("tool_call", { type: "tool_call", toolCallId: `h-${toolName}`, toolName, input: {} }, ctx),
+				await harness.fire(
+					"tool_call",
+					{
+						type: "tool_call",
+						toolCallId: `h-${toolName}`,
+						toolName,
+						input: { plan: "x".repeat(1000) },
+					},
+					ctx,
+				),
 			).toMatchObject({ block: true })
 		}
 	})
@@ -1790,6 +1818,7 @@ describe("todo check-in gate", () => {
 		const workAndExecute = async (id: string) => {
 			expect(await fireWork(harness, ctx, id)).toEqual({ block: false })
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 		}
 
 		// First epoch: the gate opens at call 50 (staleness ≥ 50 with a
@@ -1961,6 +1990,7 @@ describe("todo check-in gate", () => {
 		const workOnce = async (id: string) => {
 			expect(await fireWork(harness, ctx, id)).toEqual({ block: false })
 			await harness.fire("tool_execution_end", { toolName: "bash", isError: false }, ctx)
+			await harness.deliverStaleness(ctx)
 		}
 
 		// 23 calls age the list: reminders at boundaries 10 and 20.
@@ -2018,6 +2048,221 @@ describe("todo check-in gate", () => {
 		applyWriteTodos({ todos: [{ id: 1, content: "task", status: "completed" }] }, "session")
 		expect(getPendingCheckins("session")).toHaveLength(0)
 		expect(await fireWork(harness, ctx, "w2")).toEqual({ block: false })
+	})
+})
+
+describe("check-in gate expensive tool calls", () => {
+	const inputAtSize = (size: number) => ({
+		command: "x".repeat(size - JSON.stringify({ command: "" }).length),
+	})
+
+	async function pendingGate(sessionId: string) {
+		const harness = createTodosHarness()
+		const ctx = createToolContext(sessionId, [])
+		await harness.fire("session_start", { reason: "new" }, ctx)
+		applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, sessionId)
+		await fireInput(harness, ctx)
+		return { harness, ctx }
+	}
+
+	function expensiveCall(toolCallId: string) {
+		return { type: "tool_call", toolCallId, toolName: "bash", input: inputAtSize(1000) }
+	}
+
+	function resultFor(call: ReturnType<typeof expensiveCall>, isError = false) {
+		return {
+			type: "tool_result",
+			toolCallId: call.toolCallId,
+			toolName: call.toolName,
+			input: call.input,
+			content: [{ type: "text", text: "original result" }],
+			details: { exitCode: isError ? 1 : 0 },
+			structuredContent: { original: true },
+			isError,
+		}
+	}
+
+	beforeEach(() => {
+		__resetTodoStore()
+		__resetCheckinGate()
+		__resetReconciliationBookkeeping()
+		isResourceEnabledMock.mockReturnValue(true)
+	})
+
+	it("admits calls at the expensive-argument threshold while smaller calls stay gated", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		expect(
+			await harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "small", toolName: "bash", input: inputAtSize(999) },
+				ctx,
+			),
+		).toMatchObject({ block: true })
+		expect(await harness.fire("tool_call", expensiveCall("large"), ctx)).toEqual({ block: false })
+		expect(isGateBlockedToolCall("large")).toBe(false)
+		expect(getPendingCheckins("session")).toHaveLength(1)
+	})
+
+	it("prepends the reminder once while preserving the result and the pending check", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = expensiveCall("large")
+		expect(await harness.fire("tool_call", call, ctx)).toEqual({ block: false })
+
+		const result = await harness.fire("tool_result", resultFor(call), ctx)
+		expect(result).toMatchObject({ structuredContent: { original: true } })
+		const content = (result as { content: Array<{ text: string }> }).content
+		expect(content[0]?.text).toContain("This expensive tool call was admitted")
+		expect(content[0]?.text).toContain("input revision 1")
+		expect(content[1]?.text).toBe("original result")
+		expect(getPendingCheckins("session")).toHaveLength(1)
+
+		// Duplicate delivery cannot add the same reminder again.
+		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
+		expect(
+			await harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "small", toolName: "bash", input: { command: "printf next" } },
+				ctx,
+			),
+		).toMatchObject({ block: true })
+
+		await harness
+			.registeredTool("confirm_todos")
+			.execute("confirm", { inputRevision: 1, expected: [{ id: 1, status: "in_progress" }] }, undefined, undefined, ctx)
+		expect(claimGateBlockedWork("session")).toEqual([])
+		expect(
+			await harness.fire(
+				"tool_call",
+				{ type: "tool_call", toolCallId: "small-2", toolName: "bash", input: { command: "printf next" } },
+				ctx,
+			),
+		).toEqual({ block: false })
+	})
+
+	it("does not attach an obsolete reminder when reconciliation finished in the same tool batch", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = expensiveCall("large")
+		await harness.fire("tool_call", call, ctx)
+		await harness
+			.registeredTool("confirm_todos")
+			.execute("confirm", { inputRevision: 1, expected: [{ id: 1, status: "in_progress" }] }, undefined, undefined, ctx)
+
+		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
+	})
+
+	it("preserves failure results and prepends the still-pending check", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = expensiveCall("large")
+		await harness.fire("tool_call", call, ctx)
+
+		const result = await harness.fire("tool_result", resultFor(call, true), ctx)
+		expect(result).not.toHaveProperty("isError")
+		expect(JSON.stringify(result)).toContain("This expensive tool call was admitted")
+		expect(getPendingCheckins("session")).toHaveLength(1)
+	})
+
+	it("keeps deferred failures classifiable by telemetry", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const writeCall = { type: "tool_call", toolCallId: "write-1", toolName: "write", input: inputAtSize(1000) }
+		expect(await harness.fire("tool_call", writeCall, ctx)).toEqual({ block: false })
+		const writeResult = await harness.fire(
+			"tool_result",
+			{
+				type: "tool_result",
+				toolCallId: "write-1",
+				toolName: "write",
+				input: writeCall.input,
+				content: [{ type: "text", text: "ENOENT: no such file or directory, open '/tmp/missing.txt'" }],
+				isError: true,
+			},
+			ctx,
+		)
+		const writeText = extractToolResultText(writeResult)
+		expect(writeText).toBe("ENOENT: no such file or directory, open '/tmp/missing.txt'")
+		expect(classifyToolError("write", writeText).kind).not.toBe("blocked")
+
+		const bash = await pendingGate("bash-session")
+		const bashCall = expensiveCall("bash-1")
+		expect(await bash.harness.fire("tool_call", bashCall, bash.ctx)).toEqual({ block: false })
+		const bashResult = await bash.harness.fire(
+			"tool_result",
+			{ ...resultFor(bashCall, true), content: [{ type: "text", text: "Command exited with code 1" }] },
+			bash.ctx,
+		)
+		const bashText = extractToolResultText(bashResult)
+		expect(bashText).toBe("Command exited with code 1")
+		expect(classifyToolError("bash", bashText)).toMatchObject({
+			kind: "command_outcome",
+			commandOutcome: "nonzero_exit",
+			exitCode: 1,
+		})
+	})
+
+	it("clears unused deferrals at turn end when no tool result arrives", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = expensiveCall("large")
+		await harness.fire("tool_call", call, ctx)
+
+		await harness.fire(
+			"turn_end",
+			{ message: { role: "assistant", content: [], stopReason: "aborted" }, toolResults: [] },
+			ctx,
+		)
+		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
+	})
+
+	it("falls back to the normal gate when nested arguments cannot be serialized", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		try {
+			expect(
+				await harness.fire(
+					"tool_call",
+					{ type: "tool_call", toolCallId: "bigint", toolName: "custom", input: { value: BigInt(1) } },
+					ctx,
+				),
+			).toMatchObject({ block: true })
+			const circular: Record<string, unknown> = {}
+			circular.self = circular
+			expect(
+				await harness.fire(
+					"tool_call",
+					{ type: "tool_call", toolCallId: "circular", toolName: "custom", input: circular },
+					ctx,
+				),
+			).toMatchObject({ block: true })
+			expect(error).toHaveBeenCalledTimes(2)
+		} finally {
+			error.mockRestore()
+		}
+	})
+
+	it("allows one deferral per session and keeps sibling sessions independent", async () => {
+		const a = await pendingGate("a")
+		const b = await pendingGate("b")
+		const calls = [expensiveCall("a-1"), expensiveCall("a-2"), expensiveCall("b-1")]
+		expect(await a.harness.fire("tool_call", calls[0], a.ctx)).toEqual({ block: false })
+		// One deferral per pending check: the second large call stays gated.
+		expect(await a.harness.fire("tool_call", calls[1], a.ctx)).toMatchObject({ block: true })
+		expect(await b.harness.fire("tool_call", calls[2], b.ctx)).toEqual({ block: false })
+
+		expect(JSON.stringify(await b.harness.fire("tool_result", resultFor(calls[2]), b.ctx))).toContain(
+			"This expensive tool call was admitted",
+		)
+		expect(await b.harness.fire("tool_result", resultFor(calls[2]), b.ctx)).toBeUndefined()
+		expect(JSON.stringify(await a.harness.fire("tool_result", resultFor(calls[0]), a.ctx))).toContain(
+			"This expensive tool call was admitted",
+		)
+		expect(await a.harness.fire("tool_result", resultFor(calls[1]), a.ctx)).toBeUndefined()
+		expect(getPendingCheckins("a")).toHaveLength(1)
+		expect(getPendingCheckins("b")).toHaveLength(1)
+	})
+
+	it("does not defer nested tool calls", async () => {
+		const { harness, ctx } = await pendingGate("session")
+		const call = { ...expensiveCall("nested"), parentToolCallId: "parent" }
+		expect(await harness.fire("tool_call", call, ctx)).toMatchObject({ block: true })
+		expect(await harness.fire("tool_result", resultFor(call), ctx)).toBeUndefined()
 	})
 })
 

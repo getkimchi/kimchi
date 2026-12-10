@@ -55,6 +55,8 @@ export interface ReviewSuiteOutcome {
 	note: string
 	/** Structured change/scoped-area test failure; absent in older submissions. */
 	relevant_failures?: boolean
+	/** Existing or change-added committed tests/commands that failed because of the change. */
+	failing_commands?: string[]
 }
 
 export interface ReviewEncounteredEnvironmentGap extends EnvironmentGap {
@@ -96,6 +98,8 @@ export interface ReviewOrchestrationState {
 	followUps: ReviewFollowUpState[]
 	/** Optional for compatibility with state written before shared setup. */
 	shared?: ReviewSharedSetup
+	/** Optional for compatibility with state written before change briefs. */
+	changeBrief?: string
 	suiteOutcome: ReviewSuiteOutcome
 	/** True when a deadline reserve/cutoff cancelled unfinished lenses. */
 	timeLimitReached?: boolean
@@ -217,14 +221,20 @@ function assertOrchestrationState(value: unknown, path: string): asserts value i
 		!validAgentSession(value.orchestrator) ||
 		!Array.isArray(value.followUps) ||
 		!value.followUps.every(validFollowUp) ||
-		(value.shared !== undefined && !validSharedSetup(value.shared))
+		(value.shared !== undefined && !validSharedSetup(value.shared)) ||
+		(value.changeBrief !== undefined &&
+			(typeof value.changeBrief !== "string" ||
+				!value.changeBrief.trim() ||
+				Buffer.byteLength(value.changeBrief, "utf8") > 8192))
 	) {
 		throw new Error(`Review orchestration state ${path} has invalid phase, execution, or agent metadata.`)
 	}
 	if (
 		!object(value.suiteOutcome) ||
 		!isOneOf(REVIEW_SUITE_OUTCOME_STATUSES, value.suiteOutcome.status) ||
-		typeof value.suiteOutcome.note !== "string"
+		typeof value.suiteOutcome.note !== "string" ||
+		(value.suiteOutcome.relevant_failures !== undefined && typeof value.suiteOutcome.relevant_failures !== "boolean") ||
+		(value.suiteOutcome.failing_commands !== undefined && !stringArray(value.suiteOutcome.failing_commands))
 	) {
 		throw new Error(`Review orchestration state ${path} has an invalid suite outcome.`)
 	}

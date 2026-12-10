@@ -13,14 +13,12 @@
  *    message appears in the terminal scrollback (fullText).
  * 4. Non-retryable error — a 400 bad_request surfaces a sanitized message
  *    instead of the raw error.
- * 5. Ferment pause — a running ferment that hits an error surfaces the
- *    sanitized message with "Run /ferment-legacy resume to continue."
- * 6. Audit retention — the raw provider error is retained in the session log
+ * 5. Audit retention — the raw provider error is retained in the session log
  *    even when the user-facing message is sanitized.
- * 7. Cancellation is not an error — pressing Esc mid-stream writes NO
+ * 6. Cancellation is not an error — pressing Esc mid-stream writes NO
  *    kimchi_error_classification audit entry: an intentional stop must never
  *    be recorded (or restored) as a provider failure.
- * 8. Rate-limit notice under the default config — a gateway 429 naming a
+ * 7. Rate-limit notice under the default config — a gateway 429 naming a
  *    deadline past the wait bound is restated in local time, and the message
  *    replacement pi applies in place afterwards must not throw.
  *
@@ -32,15 +30,8 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import {
-	findFermentArtifact,
-	fullText,
-	STARTUP_TIMEOUT_MS,
-	STREAM_TIMEOUT_MS,
-	viewText,
-	waitForText,
-} from "./support/assertions.js"
-import { FERMENT_LEGACY_ENV, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { fullText, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -250,111 +241,6 @@ test("non-retryable bad_request error surfaces sanitized message", async ({ term
 			expect(viewText(terminal)).not.toContain("BadRequestError")
 			expect(viewText(terminal)).not.toContain("Hosted_vllmException")
 			trace.step("raw error text not present")
-		},
-	)
-})
-
-// ---------------------------------------------------------------------------
-// Test 5: Ferment pause path — error during a running ferment
-// ---------------------------------------------------------------------------
-
-const SCOPE_PAYLOAD = JSON.stringify({
-	ferment_id: "__FERMENT_ID__",
-	title: "Test Ferment",
-	goal: "Test goal for error suppression.",
-	success_criteria: ["Test criterion"],
-	constraints: [],
-	assumptions: "Safe defaults assumed.",
-	phases: [
-		{
-			name: "Build",
-			goal: "Build it",
-			steps: [{ description: "step 1", verify: "pnpm test" }],
-		},
-	],
-	questions: [],
-	gates: [
-		{ id: "P1", verdict: "pass", rationale: "Step has verify", evidence: "tests pass" },
-		{ id: "P2", verdict: "omitted", rationale: "single phase", evidence: "n/a" },
-		{ id: "P3", verdict: "pass", rationale: "tests", evidence: "n/a" },
-	],
-})
-
-test("ferment pause on error surfaces sanitized message with /ferment-legacy resume hint", async ({ terminal }) => {
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "suppress-retried-errors-ferment-pause",
-			env: FERMENT_LEGACY_ENV,
-			gitInit: true,
-			models: [NO_COMPACTION_MODEL],
-			seedHome: seedFastRetries,
-			responses: [
-				// Turn 1: model scopes the ferment.
-				{
-					toolCalls: [
-						{
-							function: {
-								name: "propose_ferment_scoping",
-								arguments: SCOPE_PAYLOAD,
-							},
-						},
-					],
-				},
-				// Turn 2: post-confirmation, model starts working but hits an error.
-				{ status: 500, body: VLLM_ERROR_BODY },
-				{ status: 500, body: VLLM_ERROR_BODY },
-				{ status: 500, body: VLLM_ERROR_BODY },
-				{ status: 500, body: VLLM_ERROR_BODY },
-				{ status: 500, body: VLLM_ERROR_BODY },
-				{ status: 500, body: VLLM_ERROR_BODY },
-			],
-		},
-		async (fixture, trace) => {
-			await waitForText(terminal, "ask anything or type / for commands", { timeoutMs: STARTUP_TIMEOUT_MS })
-			trace.step("ready prompt visible")
-
-			// Enter ferment.
-			terminal.write("/ferment-legacy")
-			await waitForText(terminal, "/ferment-legacy")
-			terminal.submit("")
-			trace.step("ran /ferment-legacy")
-
-			await waitForText(terminal, "would you like to ferment", { timeoutMs: STARTUP_TIMEOUT_MS })
-			trace.step("intent prompt visible")
-
-			terminal.submit("Test feature")
-			trace.step("submitted intent")
-
-			// Wait for plan review dialog and confirm.
-			await waitForText(terminal, "Proceed with this plan?", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "Start execution")
-			trace.step("plan-review dialog visible")
-
-			terminal.submit("")
-			trace.step("confirmed 'Start execution'")
-
-			// Wait for the sanitized error message with ferment resume hint.
-			// The ferment events.ts turn_end handler pauses the ferment and
-			// notifies with formatSanitizedErrorMessage('ferment', ...).
-			await waitForText(terminal, "The model provider is temporarily unavailable", {
-				timeoutMs: 30_000,
-				full: true,
-			})
-			trace.step("sanitized error message visible")
-
-			// Verify the ferment resume hint is present (may wrap across lines).
-			expect(fullText(terminal)).toMatch(/Run\s*\/ferment-legacy\s*resume\s*to\s*continue/)
-			trace.step("ferment resume hint present")
-
-			// Verify no vLLM internals leaked.
-			assertNoForbiddenLeaks(fullText(terminal))
-			trace.step("no forbidden vLLM internals in terminal")
-
-			// Verify the ferment was actually paused.
-			const artifact = await findFermentArtifact(fixture.workDir, "paused")
-			expect(artifact).toBeDefined()
-			trace.step("ferment artifact found with status 'paused'")
 		},
 	)
 })

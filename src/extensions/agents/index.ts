@@ -35,6 +35,7 @@ import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { notifyUser } from "../../utils/notify-user.js"
+import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
 import { createDeferredReveal } from "../deferred-reveal.js"
 import { getRawErrorMessage } from "../error-preservation.js"
 import { filterThinkingForDisplay } from "../hide-thinking.js"
@@ -52,6 +53,7 @@ import {
 	trackSubagentSpawned,
 	trySessionId,
 } from "../telemetry/index.js"
+import { canWakeForegroundCompletionAfterTurn, registerForegroundJoinGate } from "./foreground-continuation.js"
 import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
@@ -148,22 +150,35 @@ const SUBAGENT_SHUTDOWN_WAIT_MS = 5_000
 // dependencies (e.g. ferment worker handoff).
 const GET_SUBAGENT_RESULT_WAIT_CAP_MS = 60_000
 
-type AgentWaitOutcome = "completed" | "timed_out" | "aborted"
+type AgentWaitOutcome = "completed" | "timed_out" | "aborted" | "user_input"
+
+interface AgentWaitOptions {
+	signal?: AbortSignal
+	/** Zero means no timeout (used by foreground Agent calls). */
+	timeoutMs?: number
+	hasPendingUserInput?: () => boolean
+}
 
 /**
- * Bounded, interruptible wait on an agent's run promise.
+ * Interruptible wait on an agent's run promise.
  * Resolves "completed" when the agent settles (success or failure), or early
- * on cap timeout / abort signal. Never rejects.
+ * on cap timeout / abort signal / queued user input. Never rejects.
  */
-function waitForAgentCompletion(agentPromise: Promise<unknown>, signal?: AbortSignal): Promise<AgentWaitOutcome> {
+function waitForAgentCompletion(
+	agentPromise: Promise<unknown>,
+	options: AgentWaitOptions = {},
+): Promise<AgentWaitOutcome> {
+	const { signal, timeoutMs = GET_SUBAGENT_RESULT_WAIT_CAP_MS, hasPendingUserInput } = options
 	return new Promise((resolve) => {
 		let done = false
+		let timer: ReturnType<typeof setTimeout> | undefined
+		let stopInputWatch: (() => void) | undefined
 		const onAbort = () => finish("aborted")
-		const timer = setTimeout(() => finish("timed_out"), GET_SUBAGENT_RESULT_WAIT_CAP_MS)
 		function finish(outcome: AgentWaitOutcome) {
 			if (done) return
 			done = true
-			clearTimeout(timer)
+			if (timer) clearTimeout(timer)
+			stopInputWatch?.()
 			signal?.removeEventListener("abort", onAbort)
 			resolve(outcome)
 		}
@@ -171,11 +186,25 @@ function waitForAgentCompletion(agentPromise: Promise<unknown>, signal?: AbortSi
 			finish("aborted")
 			return
 		}
-		signal?.addEventListener("abort", onAbort)
+		signal?.addEventListener("abort", onAbort, { once: true })
 		agentPromise.then(
 			() => finish("completed"),
 			() => finish("completed"),
 		)
+		if (hasPendingUserInput) {
+			// Queue inspection is advisory: stale sessions and other probe
+			// failures mean no observed input, never a rejected wait or an
+			// exception escaping this polling interval.
+			stopInputWatch = watchQueuedUserInput(hasPendingUserInput, () => finish("user_input"), {
+				pollIntervalMs: USER_INPUT_POLL_MS,
+				suppressProbeErrors: true,
+			})
+			if (done) return
+		}
+		if (timeoutMs > 0) {
+			timer = setTimeout(() => finish("timed_out"), timeoutMs)
+			timer.unref?.()
+		}
 	})
 }
 
@@ -209,6 +238,8 @@ Use steer_subagent to send it messages. Do not duplicate this agent's work.`,
 			`Waited ${capSeconds}s (cap) and the agent is still running. The result was NOT consumed — you will be notified when it completes. If this agent's output is a hard dependency (e.g. joining a ferment worker), call get_subagent_result with wait: true again to re-join; otherwise end your turn and continue when the notification arrives.`,
 		abortedBody:
 			"Wait cancelled before the agent completed. The result was NOT consumed — you will be notified when it completes. Re-call with wait: true to re-join, or continue other work and wait for the notification.",
+		userInputBody:
+			"Wait released for queued user input. The agent is still running and its result was NOT consumed. Answer the queued message first; re-join with wait: true if its result is still needed.",
 		runningBody:
 			"Agent is still running. Do not poll or wait for it — end your turn; you will be notified when it completes and the notification will contain the results.",
 	},
@@ -230,6 +261,8 @@ Use steer_subagent to send it messages. Do not duplicate this agent's work.`,
 			`Waited ${capSeconds}s (cap) and the agent is still running. The result was NOT consumed. Call get_subagent_result with wait: true again to keep waiting; do not finish your turn while it runs — notifications are not delivered after the turn ends in this session.`,
 		abortedBody:
 			"Wait cancelled before the agent completed. The result was NOT consumed. Re-call with wait: true to re-join before ending your turn.",
+		userInputBody:
+			"Wait released for queued user input. The agent is still running and its result was NOT consumed. Answer the queued message first, then re-join with wait: true before ending your turn.",
 		runningBody:
 			"Agent is still running. Join it with get_subagent_result wait: true before ending your turn — notifications are not delivered after the turn ends in this session.",
 	},
@@ -708,6 +741,10 @@ let activeWidget: { ensureTimer: () => void; update: () => void; markFinished: (
 let budgetRetryBlock: BudgetRetryBlock | undefined
 const budgetRetryCandidates = new Map<string, BudgetRetryCandidate>()
 
+export function hasBudgetRetryCandidateForTest(id: string): boolean {
+	return budgetRetryCandidates.has(id)
+}
+
 function blockBudgetRetryIfNeeded(record: AgentRecord, candidate: BudgetRetryCandidate | undefined): void {
 	const block = createBudgetRetryBlockFromCompletion(candidate, record)
 	if (block) budgetRetryBlock = block
@@ -941,7 +978,7 @@ export async function spawnFermentV2VerifierAgent(
 	}
 
 	const record = await activeManager.spawnAndWait(pi, ctx, AGENT_FERMENT_VERIFIER, prompt, {
-		description: "Ferment verifier",
+		description: "Ferment V2 verifier",
 		visibility: "system",
 		model: opts.model,
 		cwd: opts.cwd,
@@ -1144,10 +1181,14 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		}
 	}
 
-	function sendIndividualNudge(record: AgentRecord) {
+	function sendIndividualNudge(record: AgentRecord, immediate = false) {
 		agentActivity.delete(record.id)
 		widget.markFinished(record.id)
-		scheduleNudge(record.id, () => emitIndividualNudge(record))
+		// A held non-opted ACP prompt needs the result queued before there are
+		// no other continuations keeping that prompt alive. Post-turn paths keep
+		// their usual 200 ms coalescing and cancellation hold.
+		if (immediate) emitIndividualNudge(record)
+		else scheduleNudge(record.id, () => emitIndividualNudge(record))
 		widget.update()
 	}
 
@@ -1339,10 +1380,143 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	// completion: a run the user aborted out of still finishes on its own, but
 	// its completion must not surface the dropdown.
 	let lastUserAbortAt: number | undefined
+
+	// A non-opted ACP client cannot represent a post-prompt continuation.
+	// Keep yielded foreground children in the SAME prompt by queuing an
+	// in-prompt join reminder, then delivering their completion through that
+	// held prompt. Revalidation and the delivery ledger prevent stale guards
+	// and duplicate result notifications from keeping this open indefinitely.
+	const FOREGROUND_JOIN_GUARD_TYPE = "subagent-foreground-join-guard"
+	// Once delivered, a reminder stays outstanding until its work resolves or
+	// a fresh queued-input yield deliberately re-arms it. The engine, not a
+	// separate stop-reason flag, owns prompt retention. Its registered gate
+	// permits delivery after any stop.
+	let foregroundJoinGuardOutstanding = false
+	let foregroundJoinDeliveryArmed = false
+	const foregroundResultDelivered = new Set<string>()
+	// Cancellation retires automatic continuation for the current prompt only.
+	// A fresh queued-input yield removes the record from this weak retiree set.
+	const retiredYieldedForeground = new WeakSet<AgentRecord>()
+	// An explicit blocking join owns the tool result while it waits. Suppress
+	// only its automatic completion notification, not its prompt ownership.
+	const foregroundManualJoins = new WeakSet<AgentRecord>()
+
+	function unresolvedYieldedForeground(): AgentRecord[] {
+		return manager
+			.listAgents()
+			.filter(
+				(record) =>
+					record.isBackground === false &&
+					record.foregroundCompletionCanWake === false &&
+					record.visibility !== "system" &&
+					!record.resultConsumed &&
+					!retiredYieldedForeground.has(record),
+			)
+	}
+
+	function retireForegroundContinuation(): void {
+		for (const record of unresolvedYieldedForeground()) retiredYieldedForeground.add(record)
+		foregroundJoinDeliveryArmed = false
+		foregroundJoinGuardOutstanding = false
+		foregroundResultDelivered.clear()
+	}
+
+	// AcpServer consults this existing state when its initial model chain
+	// drains. The session-manager key keeps concurrent sessions independent.
+	let foregroundJoinGateEnabled = false
+	const foregroundJoinGate = {
+		hasPending: () => unresolvedYieldedForeground().some((record) => isActiveStatus(record.status)),
+		shouldDeliver: (record: AgentRecord) =>
+			(foregroundJoinGateEnabled || foregroundJoinDeliveryArmed) &&
+			!foregroundManualJoins.has(record) &&
+			unresolvedYieldedForeground().includes(record),
+		cancel: retireForegroundContinuation,
+	}
+
+	function deliverForegroundResultInHeldPrompt(record: AgentRecord): boolean {
+		if (foregroundResultDelivered.has(record.id) || record.resultConsumed || record.visibility === "system") {
+			return false
+		}
+		foregroundResultDelivered.add(record.id)
+		sendIndividualNudge(record, true)
+		return true
+	}
+
+	function foregroundJoinGuardContent(running: AgentRecord[]): string {
+		const ids = running.map((record) => record.id).join(", ")
+		if (!pi.getActiveTools().includes("get_subagent_result")) {
+			return `Foreground subagent(s) ${ids} are still running in this prompt. Do not repeat or replace their work. Their results will be delivered through this same prompt when they finish; report those results before ending the prompt.`
+		}
+		return `Foreground subagent(s) ${ids} are still unresolved. Before ending this prompt, call get_subagent_result for each listed agent with { agent_id: "<id>", wait: true }. If queued user input releases that wait, answer the message and rejoin. Report every result; do not start replacement agents or leave this prompt while they run.`
+	}
+
 	pi.on("turn_end", (event) => {
 		const message = event.message
-		if (message.role !== "assistant" || message.stopReason !== "aborted") return
-		lastUserAbortAt = Date.now()
+		if (message.role !== "assistant") return
+		if (message.stopReason === "aborted") lastUserAbortAt = Date.now()
+
+		if (message.stopReason === "aborted" || (message.stopReason === "error" && !foregroundJoinGateEnabled)) {
+			// Cancellation is authoritative. Retire every unresolved record
+			// belonging to this prompt before releasing its guard and ledger.
+			// A provider error can be retried inside this same agent run; the ACP
+			// server retires the gate only when the whole prompt actually fails.
+			retireForegroundContinuation()
+			return
+		}
+		if (message.stopReason !== "stop") return
+
+		const pending = unresolvedYieldedForeground()
+		const running = pending.filter((record) => isActiveStatus(record.status))
+		let queuedTerminalResults = false
+		for (const record of pending) {
+			if (!isActiveStatus(record.status)) {
+				queuedTerminalResults = deliverForegroundResultInHeldPrompt(record) || queuedTerminalResults
+			}
+		}
+
+		if (running.length === 0) {
+			foregroundJoinDeliveryArmed = queuedTerminalResults
+			foregroundJoinGuardOutstanding = false
+			return
+		}
+		foregroundJoinDeliveryArmed = true
+		if (foregroundJoinGuardOutstanding) return
+		foregroundJoinGuardOutstanding = true
+		try {
+			pi.sendMessage(
+				{
+					customType: FOREGROUND_JOIN_GUARD_TYPE,
+					content: [{ type: "text", text: foregroundJoinGuardContent(running) }],
+					display: false,
+					details: { ids: running.map((record) => record.id) },
+				},
+				{ deliverAs: "followUp" },
+			)
+		} catch {
+			foregroundJoinGuardOutstanding = false
+		}
+	})
+
+	pi.on("message_end", (event) => {
+		const message = event.message
+		if (message?.role !== "custom" || message.customType !== FOREGROUND_JOIN_GUARD_TYPE) return
+		const running = unresolvedYieldedForeground().filter((record) => isActiveStatus(record.status))
+		return {
+			message: {
+				...message,
+				content: [
+					{
+						type: "text",
+						text:
+							running.length > 0
+								? foregroundJoinGuardContent(running)
+								: "[Foreground join reminder resolved: every running child has finished or its result was consumed. Deliver or report its already-queued result, then continue. Do not start replacement agents.]",
+					},
+				],
+				details: { ids: running.map((record) => record.id) },
+				timestamp: message.timestamp,
+			},
+		}
 	})
 
 	async function retirePlainRemote(record: AgentRecord): Promise<void> {
@@ -1400,6 +1574,25 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 				}
 				persistRemoteRunStateSafe(completionState)
 				if (!isError && !completionState.completionPending) void retirePlainRemote(record)
+			}
+
+			// A yielded foreground child stays foreground. Opted-in ACP and TUI
+			// parents may receive its usual post-turn nudge; a non-opted ACP parent
+			// receives eligible results while the engine retains its original prompt,
+			// independently of whether the latest model turn stopped or hit a limit.
+			if (record.isBackground === false) {
+				if (
+					record.visibility !== "system" &&
+					!record.resultConsumed &&
+					(record.foregroundCompletionCanWake === true || foregroundJoinGate.shouldDeliver(record))
+				) {
+					if (record.foregroundCompletionCanWake) sendIndividualNudge(record)
+					else if (deliverForegroundResultInHeldPrompt(record)) return
+				}
+				agentActivity.delete(record.id)
+				widget.markFinished(record.id)
+				widget.update()
+				return
 			}
 
 			// A consumed result normally suppresses the completion surface — but
@@ -1503,10 +1696,7 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 					} catch (err) {
 						if (!isStaleCtxError(err)) throw err
 					}
-					ui?.notify(
-						"Cloud agent finished after abort; ferment stays paused — /ferment-legacy resume to continue.",
-						"info",
-					)
+					ui?.notify("Cloud agent finished after abort; ferment stays paused — /ferment resume to continue.", "info")
 				}
 				agentActivity.delete(record.id)
 				widget.markFinished(record.id)
@@ -1666,6 +1856,11 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 
 	pi.on("session_start", async (_event, ctx) => {
 		messengers.set(manager, messageOwnSubagent)
+		// Only ACP's retained prompt can receive this automatic continuation.
+		// Rebind on fork/clone so adopted foreground work belongs to the new
+		// session manager, not the tool context that originally released it.
+		foregroundJoinGateEnabled = ctx.mode === "rpc" && !canWakeForegroundCompletionAfterTurn(ctx)
+		if (foregroundJoinGateEnabled) registerForegroundJoinGate(ctx.sessionManager, foregroundJoinGate)
 		manager.clearCompleted()
 		unregisterBackgroundWork?.()
 		unregisterBackgroundWork = registerBackgroundWorkProvider(ctx.sessionManager.getSessionId(), "agent", {
@@ -1902,6 +2097,10 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	const listUserVisibleAgents = () => manager.listAgents().filter((a) => a.visibility !== "system")
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		foregroundJoinGateEnabled = false
+		foregroundJoinDeliveryArmed = false
+		foregroundJoinGuardOutstanding = false
+		foregroundResultDelivered.clear()
 		// fork (/branch, /clone) replaces the session but CONTINUES the
 		// conversation — its history contains the Agent tool calls, so the
 		// branch hands running local agents to the replacement instead of
@@ -2551,10 +2750,10 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				let spinnerFrame = 0
 				const startedAt = Date.now()
 				let fgId: string | undefined
-				let fgDetached = false
+				let fgResultReturned = false
 
 				const streamUpdate = () => {
-					if (fgDetached) return
+					if (fgResultReturned) return
 					const activity = describeActivity(fgState.activeTools, fgState.responseText)
 					const details: AgentDetails = {
 						...detailBase,
@@ -2668,12 +2867,59 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					record.outputFile = fgOutputFile.replace("placeholder", spawnedId)
 					writeInitialEntry(record.outputFile, spawnedId, params.prompt as string, ctx.cwd)
 				}
+				// Either early return can leave the child completing in the
+				// background, where only this candidate preserves the retry guard.
+				if (explicitTokenBudget != null) {
+					budgetRetryCandidates.set(spawnedId, {
+						budget: explicitTokenBudget,
+						subagentType,
+						description: params.description as string,
+						prompt: params.prompt as string,
+					})
+				}
 
-				// biome-ignore lint/style/noNonNullAssertion: promise is always set after spawn() calls startAgent()
-				const raceResult = await Promise.race([record.promise!.then(() => "completed" as const), detachPromise])
+				// Capture both policies before waiting: the session may be replaced
+				// while the queued-input waiter owns the tool call.
+				const notificationsReachUser = backgroundNotificationsReachUser(ctx.mode)
+				const canWakeAfterTurn = canWakeForegroundCompletionAfterTurn(ctx)
+				// Cancels only this observer if Ctrl+B wins, never the child run.
+				const waitAbort = new AbortController()
+				// A queued user message releases only the tool wait. The foreground
+				// child keeps running and stays joinable while pi injects the steer.
+				const raceResult = await Promise.race([
+					// biome-ignore lint/style/noNonNullAssertion: promise is always set after spawn() calls startAgent()
+					waitForAgentCompletion(record.promise!, {
+						timeoutMs: 0,
+						signal: waitAbort.signal,
+						hasPendingUserInput: () => ctx.hasPendingMessages(),
+					}),
+					detachPromise,
+				])
+
+				if (raceResult === "user_input") {
+					fgResultReturned = true
+					record.detachResolver = undefined
+					record.foregroundCompletionPending = true
+					// Keep the decision with the record so branch/clone adoption does
+					// not need a stale ctx to determine the completion surface.
+					record.foregroundCompletionCanWake = canWakeAfterTurn
+					retiredYieldedForeground.delete(record)
+					if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
+					clearInterval(spinnerInterval)
+					const texts = backgroundText(notificationsReachUser)
+					const yieldBody =
+						canWakeAfterTurn && !notificationsReachUser
+							? "Wait released for queued user input. The agent is still running and its result was NOT consumed. Answer the queued message first. Continue with independent work or end your turn: the completion notification will wake you to retrieve the result. You may also call get_subagent_result with wait: true while still working."
+							: texts.userInputBody
+					return textResult(
+						`Agent ${spawnedId} is still running.\n\n${yieldBody}`,
+						buildDetails(detailBase, record, fgState),
+					)
+				}
 
 				if (raceResult === "detached") {
-					fgDetached = true
+					fgResultReturned = true
+					waitAbort.abort()
 					clearInterval(spinnerInterval)
 
 					const outputFile = createOutputFilePath(agentCwd, spawnedId, parentSessionId, parentSessionDir)
@@ -2694,14 +2940,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					const joinMode = resolveJoinMode(getDefaultJoinMode(), true)
 					if (record && joinMode) {
 						record.joinMode = joinMode
-					}
-					if (explicitTokenBudget != null) {
-						budgetRetryCandidates.set(spawnedId, {
-							budget: explicitTokenBudget,
-							subagentType,
-							description: params.description as string,
-							prompt: params.prompt as string,
-						})
 					}
 					if (joinMode != null && joinMode !== "async") {
 						currentBatchAgents.push({ id: spawnedId, joinMode })
@@ -2734,6 +2972,9 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					)
 				}
 
+				// The ordinary foreground path owns its own cleanup; yielded and
+				// detached records retain the candidate until the manager callback.
+				budgetRetryCandidates.delete(spawnedId)
 				// Normal completion path
 				record.detachResolver = undefined
 				clearInterval(spinnerInterval)
@@ -2906,17 +3147,34 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				// A session keeps one surface for its lifetime, so the entry-time
 				// capture is equivalent to reading it when building the response.
 				const surfaceMode = ctx.mode
+				const canWakeAfterTurn = canWakeForegroundCompletionAfterTurn(ctx)
 
 				let waitOutcome: AgentWaitOutcome | undefined
 				if (params.wait && record.status === "running" && record.promise) {
-					// Bounded, interruptible join: honor the tool's abort signal and
-					// the wait cap instead of blocking the caller's run indefinitely.
-					// On timeout/abort the result stays unconsumed and the completion
-					// nudge stays armed, so the notification still delivers the result.
-					waitOutcome = await waitForAgentCompletion(record.promise, signal)
-					if (waitOutcome === "completed") {
-						record.resultConsumed = true
-						cancelNudge(params.agent_id as string)
+					const manualBlockingJoin = unresolvedYieldedForeground().includes(record)
+					if (manualBlockingJoin) foregroundManualJoins.add(record)
+					try {
+						// Bounded, interruptible join: honor the tool's abort signal and
+						// the wait cap instead of blocking the caller's run indefinitely.
+						// On timeout/abort the result stays unconsumed and the completion
+						// nudge stays armed, so the notification still delivers the result.
+						waitOutcome = await waitForAgentCompletion(record.promise, {
+							signal,
+							hasPendingUserInput: () => ctx.hasPendingMessages(),
+						})
+						// Rejoining and yielding after cancellation makes this record
+						// eligible for the newer prompt, not the cancelled one.
+						if (waitOutcome === "user_input") {
+							retiredYieldedForeground.delete(record)
+							record.foregroundCompletionCanWake = canWakeAfterTurn
+							if (!canWakeAfterTurn) foregroundJoinGuardOutstanding = false
+						}
+						if (waitOutcome === "completed") {
+							record.resultConsumed = true
+							cancelNudge(params.agent_id as string)
+						}
+					} finally {
+						foregroundManualJoins.delete(record)
 					}
 				}
 
@@ -2945,6 +3203,8 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 						bodyForDisplay = texts.timedOutBody(GET_SUBAGENT_RESULT_WAIT_CAP_MS / 1000)
 					} else if (waitOutcome === "aborted") {
 						bodyForDisplay = texts.abortedBody
+					} else if (waitOutcome === "user_input") {
+						bodyForDisplay = texts.userInputBody
 					} else {
 						bodyForDisplay = texts.runningBody
 					}

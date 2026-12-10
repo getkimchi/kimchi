@@ -40,6 +40,7 @@ import {
 } from "./agent-metrics.js"
 import {
 	createReviewCommandOperations,
+	hasUnsupportedReviewSetupRedirect,
 	normalizeReviewSetupCwd,
 	type ReviewExecutedCommand,
 	type ReviewSetupCommand,
@@ -184,10 +185,16 @@ function lifecycleOperations(
 	return createReviewCommandOperations(onExecuted)
 }
 
+export interface ReviewOrchestratorRecipeRejection {
+	command: ReviewSetupCommand
+	reason: "unobserved" | "unsupported_redirect"
+}
+
 export class ReviewRunner {
 	private readonly runId = randomUUID()
 	private metricSequence = 0
 	private readonly orchestratorCommands: ReviewExecutedCommand[] = []
+	private orchestratorWorktree?: ReviewWorktree
 	private readonly active = new Map<string, AbortController>()
 	private readonly activeRuns = new Map<string, Promise<ReviewAgentResult>>()
 	private cleanupPromise?: Promise<void>
@@ -226,16 +233,24 @@ export class ReviewRunner {
 		return [...this.active.keys()]
 	}
 
-	unverifiedOrchestratorRecipe(commands: readonly ReviewSetupCommand[]): ReviewSetupCommand[] {
-		return commands.filter(
-			(command) =>
-				!this.orchestratorCommands.some(
-					(executed) =>
-						executed.command === command.command &&
-						executed.cwd === normalizeReviewSetupCwd(command.cwd) &&
-						executed.exitCode === 0,
-				),
-		)
+	orchestratorRecipeRejections(commands: readonly ReviewSetupCommand[]): ReviewOrchestratorRecipeRejection[] {
+		const worktree = this.orchestratorWorktree
+		if (!worktree) return commands.map((command) => ({ command, reason: "unobserved" }))
+		const rejections: ReviewOrchestratorRecipeRejection[] = []
+		for (const command of commands) {
+			if (hasUnsupportedReviewSetupRedirect(command.command, worktree, command.cwd)) {
+				rejections.push({ command, reason: "unsupported_redirect" })
+				continue
+			}
+			const observed = this.orchestratorCommands.some(
+				(executed) =>
+					executed.command === command.command &&
+					executed.cwd === normalizeReviewSetupCwd(command.cwd) &&
+					executed.exitCode === 0,
+			)
+			if (!observed) rejections.push({ command, reason: "unobserved" })
+		}
+		return rejections
 	}
 
 	cancelReviewer(id: string, reason?: unknown): boolean {
@@ -402,6 +417,7 @@ export class ReviewRunner {
 			outputDir: resolve(this.options.outputDir),
 		}
 		const orchestrator = role === "orchestrator"
+		if (orchestrator) this.orchestratorWorktree = worktree
 		const commandOperations = lifecycleOperations(
 			orchestrator
 				? (execution) => {
@@ -430,6 +446,7 @@ export class ReviewRunner {
 			...(sessionFile ? { sessionFile, sessionDir } : {}),
 			pi: this.options.pi,
 			cwd: worktree.path,
+			workspaceRoots: { checkoutRoot: worktree.path, outputRoots: [worktree.scratchDir] },
 			...(permissionMode ? { permissionMode } : {}),
 			...(userApprovals ? { userApprovals } : {}),
 			signal,
