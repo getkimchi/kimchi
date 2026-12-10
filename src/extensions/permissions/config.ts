@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
+import { lockSync } from "proper-lockfile"
 import { z } from "zod"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { DEFAULT_CONFIG, PERMISSION_MODES } from "./constants.js"
@@ -152,28 +153,52 @@ export function projectConfigPath(cwd: string): string {
 
 type StoredConfig = z.infer<typeof configSchema>
 
-function updateConfig(path: string, update: (existing: StoredConfig) => StoredConfig): string {
-	let existing: StoredConfig = {}
-	if (existsSync(path)) {
+const lockWaitArray = new Int32Array(new SharedArrayBuffer(4))
+
+function acquireConfigLock(path: string): () => void {
+	const deadline = Date.now() + 2000
+	for (;;) {
 		try {
-			const parsed = JSON.parse(readFileSync(path, "utf-8"))
-			const validated = configSchema.safeParse(parsed)
-			if (!validated.success) throw new Error(validated.error.message)
-			existing = validated.data
+			return lockSync(path, { realpath: false })
 		} catch (error) {
-			throw new Error(`Cannot update ${path}: ${(error as Error).message}`)
+			if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() >= deadline) throw error
+			// lockSync has no retry support. Preserve the synchronous config API
+			// while waiting briefly for another process's small update to finish.
+			Atomics.wait(lockWaitArray, 0, 10)
 		}
 	}
+}
 
+function updateConfig(path: string, update: (existing: StoredConfig) => StoredConfig): string {
 	mkdirSync(dirname(path), { recursive: true })
-	const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+	const release = acquireConfigLock(path)
 	try {
-		writeFileSync(temporaryPath, `${JSON.stringify(update(existing), null, 2)}\n`, { encoding: "utf-8", mode: 0o600 })
-		renameSync(temporaryPath, path)
+		let existing: StoredConfig = {}
+		if (existsSync(path)) {
+			try {
+				const parsed = JSON.parse(readFileSync(path, "utf-8"))
+				const validated = configSchema.safeParse(parsed)
+				if (!validated.success) throw new Error(validated.error.message)
+				existing = validated.data
+			} catch (error) {
+				throw new Error(`Cannot update ${path}: ${(error as Error).message}`)
+			}
+		}
+
+		const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+		try {
+			writeFileSync(temporaryPath, `${JSON.stringify(update(existing), null, 2)}\n`, {
+				encoding: "utf-8",
+				mode: 0o600,
+			})
+			renameSync(temporaryPath, path)
+		} finally {
+			if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
+		}
+		return path
 	} finally {
-		if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
+		release()
 	}
-	return path
 }
 
 export function saveDefaultMode(path: string, mode: PermissionMode): string {

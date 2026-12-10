@@ -128,6 +128,7 @@ async function openModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise
 	const result = (await ctx.ui.custom((tui, theme, keybindings, done) =>
 		createPermissionModePicker(tui, theme, keybindings, {
 			getCurrentMode: () => deps.getPermissionMode(ctx),
+			getDefaultMode: () => clampMode(deps.getLoaded().config.defaultMode),
 			allowedModes: getAllowedModes(),
 			onSelect: (mode) => done({ action: "select", mode }),
 			onSaveDefault: (mode) => done({ action: "save", mode }),

@@ -29,6 +29,7 @@ function picker(overrides: Partial<PermissionModePickerOptions> = {}) {
 		getKeybindings(),
 		{
 			getCurrentMode: () => "auto",
+			getDefaultMode: () => "auto",
 			allowedModes: new Set<PermissionMode>(["default", "plan", "auto", "yolo"]),
 			onSelect,
 			onSaveDefault,
@@ -49,6 +50,7 @@ describe("permission mode picker", () => {
 		const rendered = text(component)
 
 		expect(rendered).toContain("Select permission mode — current: auto")
+		expect(rendered).toContain("workspace default: auto")
 		expect(rendered).toContain("auto — Runs safe actions; asks about others")
 		expect(rendered).toContain("Ctrl+S apply now + save user default")
 		expect(rendered).toContain("enter select for this session")
@@ -67,20 +69,26 @@ describe("permission mode picker", () => {
 		expect(rendered).not.toContain("yolo —")
 	})
 
-	it("keeps the current-mode title live without moving the selection", () => {
+	it("keeps the current and workspace-default labels live without moving the selection", () => {
 		let currentMode: PermissionMode = "auto"
-		const { component } = picker({ getCurrentMode: () => currentMode })
+		let defaultMode: PermissionMode = "auto"
+		const { component } = picker({ getCurrentMode: () => currentMode, getDefaultMode: () => defaultMode })
 		expect(text(component)).toContain("current: auto")
+		expect(text(component)).toContain("workspace default: auto")
 
 		currentMode = "yolo"
+		defaultMode = "plan"
 		component.invalidate?.()
 
 		expect(text(component)).toContain("current: yolo")
+		expect(text(component)).toContain("workspace default: plan")
 	})
 
 	it("keeps concise mode descriptions and the YOLO warning visible at 60 columns", () => {
 		const { component } = picker()
-		expect(text(component, 60)).toContain("yolo — No prompts or classifier; sandbox only")
+		const rendered = text(component, 60)
+		expect(rendered).toContain("workspace default: auto")
+		expect(rendered).toContain("yolo — No prompts or classifier; sandbox only")
 	})
 
 	it("uses the configured selection and cancellation keys in its hints", () => {

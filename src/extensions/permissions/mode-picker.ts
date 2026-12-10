@@ -24,6 +24,7 @@ const PICKER_DESCRIPTIONS: Record<PermissionMode, string> = {
 
 export interface PermissionModePickerOptions {
 	getCurrentMode: () => PermissionMode
+	getDefaultMode: () => PermissionMode
 	allowedModes: ReadonlySet<PermissionMode>
 	onSelect: (mode: PermissionMode) => void
 	onSaveDefault: (mode: PermissionMode) => void
@@ -56,10 +57,12 @@ export function createPermissionModePicker(
 	selectList.onCancel = options.onCancel
 
 	const title = new Text("", 0, 0)
+	const defaultStatus = new Text("", 0, 0)
 	const confirm = keybindings.getKeys("tui.select.confirm").join("/") || "enter"
 	const cancel = keybindings.getKeys("tui.select.cancel").join("/") || "escape"
 	const container = new Container()
 	container.addChild(title)
+	container.addChild(defaultStatus)
 	container.addChild(new Spacer(1))
 	container.addChild(selectList)
 	container.addChild(new Spacer(1))
@@ -69,6 +72,7 @@ export function createPermissionModePicker(
 	return {
 		render(width: number) {
 			title.setText(theme.bold(theme.fg("accent", `Select permission mode — current: ${options.getCurrentMode()}`)))
+			defaultStatus.setText(theme.fg("muted", `workspace default: ${options.getDefaultMode()}`))
 			return container.render(Math.max(1, width))
 		},
 		invalidate() {
