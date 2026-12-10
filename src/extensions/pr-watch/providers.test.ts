@@ -137,6 +137,58 @@ describe("GitHub snapshots", () => {
 		expect(query?.[4]).toMatchObject({ variables: { owner: "owner", name: "repo", number: 7 } })
 	})
 
+	it.each([
+		{ name: "GitHub App bot without App metadata", type: "Bot", trusted: true },
+		{ name: "ordinary user without repository association", type: "User", trusted: false },
+	])("trusts $name through the snapshot pipeline", async ({ type, trusted }) => {
+		vi.mocked(pages).mockResolvedValue([
+			{
+				id: 9,
+				performed_via_github_app: null,
+				user: { login: type === "Bot" ? "kimchi-review[bot]" : "outsider", type },
+			},
+		])
+		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
+			if (endpoint.pathname.endsWith("/pulls/7")) return response(pull())
+			if (endpoint.pathname.endsWith(`/commits/${head}/check-runs`)) return response({ total_count: 0, check_runs: [] })
+			if (endpoint.pathname.endsWith(`/commits/${head}/status`)) return response({ total_count: 0, statuses: [] })
+			if (endpoint.pathname === "/graphql")
+				return response({
+					data: {
+						repository: {
+							pullRequest: {
+								headRefOid: head,
+								reviewThreads: {
+									nodes: [
+										{
+											id: "thread-1",
+											isResolved: false,
+											isOutdated: false,
+											comments: {
+												nodes: [
+													{
+														id: "comment-1",
+														databaseId: 9,
+														body: "Use bounded navigation",
+														updatedAt: "2026-12-10T10:52:38Z",
+														author: { login: type === "Bot" ? "kimchi-review" : "outsider" },
+														authorAssociation: "NONE",
+													},
+												],
+											},
+										},
+									],
+									pageInfo: { hasNextPage: false },
+								},
+							},
+						},
+					},
+				})
+			throw new Error(`unexpected ${endpoint.pathname}`)
+		})
+		expect((await readPRSnapshot(url, signal)).feedback).toEqual([expect.objectContaining({ trusted })])
+	})
+
 	it("refuses a partial check list rather than missing failures", async () => {
 		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
 			if (endpoint.pathname.endsWith("/pulls/7")) return response(pull())
