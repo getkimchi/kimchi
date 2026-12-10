@@ -9,7 +9,9 @@ import {
 	createWizardComponent,
 	decodeWizardKey,
 	renderWizard,
+	SIGN_IN_HELP,
 	WIZARD_HELP,
+	wizardHelp,
 	type WizardComponentOptions,
 } from "./wizard-component.js"
 
@@ -55,6 +57,32 @@ describe("renderWizard", () => {
 
 	it("shows the help line", () => {
 		expect(text(state())).toContain(WIZARD_HELP)
+	})
+
+	describe("help while the sign-in waits", () => {
+		const signingIn = (phase: "opening" | "waiting") =>
+			state({
+				stepIndex: 2,
+				git: { status: "loaded", apps: [GITHUB] },
+				gitSignIn: phase === "opening" ? { app: GITHUB, phase } : { app: GITHUB, phase, url: "https://x.test/a" },
+			})
+
+		it("is only esc while the browser opens", () => {
+			expect(SIGN_IN_HELP).toBe("esc: cancel sign-in")
+			expect(wizardHelp(signingIn("opening"), WIZARD_STEPS)).toBe(SIGN_IN_HELP)
+			const out = text(signingIn("opening"))
+			expect(out).toContain(SIGN_IN_HELP)
+			expect(out).not.toContain("←→ steps")
+		})
+
+		it("is only esc while it waits for the browser", () => {
+			expect(wizardHelp(signingIn("waiting"), WIZARD_STEPS)).toBe(SIGN_IN_HELP)
+			expect(text(signingIn("waiting"))).not.toContain("↑↓ select")
+		})
+
+		it("goes back to the normal help when the sign-in ends", () => {
+			expect(wizardHelp({ ...signingIn("waiting"), gitSignIn: undefined }, WIZARD_STEPS)).not.toBe(SIGN_IN_HELP)
+		})
 	})
 
 	it("renders the name input and its error", () => {

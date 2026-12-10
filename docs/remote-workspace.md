@@ -258,7 +258,8 @@ browser. The tab shows `Opening <app name> in your browser…`, then
 link under it, so you can open it yourself when no browser starts (for example over SSH). The
 browser finishes the sign-in on the Kimchi console's `/oauth/callback` page, so the browser
 needs a console session. Kimchi checks the app every 1.5 seconds. While it waits, only `Esc`
-works: it stops the wait and keeps you on the Connections tab.
+works: it stops the wait and keeps you on the Connections tab. The help line then says only
+`esc: cancel sign-in`.
 
 | State | What you see |
 |---|---|

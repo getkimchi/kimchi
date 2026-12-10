@@ -13,6 +13,14 @@ import type { WizardUpdate } from "./git-sign-in.js"
 import { reduceWizard, type WizardKey, type WizardState, type WizardStep } from "./state.js"
 
 export const WIZARD_HELP = "←→ steps · ↑↓ select · enter next · esc cancel"
+/** While a sign-in runs, every key but Esc is ignored. */
+export const SIGN_IN_HELP = "esc: cancel sign-in"
+
+/** The help line names only the keys that work in the current state. */
+export function wizardHelp(state: WizardState, _steps: readonly WizardStep[]): string {
+	if (state.gitSignIn) return SIGN_IN_HELP
+	return WIZARD_HELP
+}
 
 /** How the wizard ended. `state` keeps every answer, so the caller can show it again. */
 export type WizardExit =
@@ -64,7 +72,7 @@ export function renderWizard(state: WizardState, steps: readonly WizardStep[], t
 		"",
 		...indent(step ? step.render(state, theme, inner) : []),
 		"",
-		...indent(wrapTextWithAnsi(theme.fg("dim", WIZARD_HELP), inner)),
+		...indent(wrapTextWithAnsi(theme.fg("dim", wizardHelp(state, steps)), inner)),
 	]
 	return truncateLinesToWidth(lines, w)
 }
