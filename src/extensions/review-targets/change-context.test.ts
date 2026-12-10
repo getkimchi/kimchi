@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { WorkPullRequest } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
-import type { WorkPullRequest } from "../pull-request-status/pull-requests.js"
 import {
 	clearLocalChangeContext,
 	discoverBranchReview,

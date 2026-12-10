@@ -15,8 +15,8 @@ const terminations: ReviewPrintTermination[] = []
 const addedSignalListeners: NodeJS.SignalsListener[] = []
 let previousExitCode: typeof process.exitCode
 
-function signalListeners(): NodeJS.SignalsListener[] {
-	return process.rawListeners("SIGTERM") as NodeJS.SignalsListener[]
+function signalListeners(signal: NodeJS.Signals = "SIGTERM"): NodeJS.SignalsListener[] {
+	return process.rawListeners(signal) as NodeJS.SignalsListener[]
 }
 
 function startTermination(options: Partial<ReviewPrintTerminationOptions> = {}): ReviewPrintTermination {
@@ -122,6 +122,73 @@ describe("review print termination", () => {
 		expect(exit).not.toHaveBeenCalled()
 		expect(process.exitCode).toBe(143)
 		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it.each([
+		{ signal: "SIGINT" as const, exitCode: 130 },
+		...(process.platform === "win32" ? [] : [{ signal: "SIGHUP" as const, exitCode: 129 }]),
+	])("aborts on $signal without exiting and finishes with $exitCode", async ({ signal, exitCode }) => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const abort = vi.fn()
+		const previous = signalListeners(signal)
+		const termination = startTermination({ abort })
+		const terminate = signalListeners(signal).find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error(`Missing scoped ${signal} listener`)
+
+		terminate(signal)
+		expect(abort).toHaveBeenCalledTimes(1)
+		expect(termination.signal.aborted).toBe(true)
+		expect(exit).not.toHaveBeenCalled()
+		await termination.finish()
+		expect(process.exitCode).toBe(exitCode)
+		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it("allows a second SIGINT to force immediate exit during finalization", async () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const abort = vi.fn()
+		const previous = signalListeners("SIGINT")
+		const termination = startTermination({ abort })
+		const terminate = signalListeners("SIGINT").find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error("Missing scoped SIGINT listener")
+
+		terminate("SIGINT")
+		terminate("SIGINT")
+		expect(abort).toHaveBeenCalledTimes(1)
+		expect(exit).toHaveBeenCalledExactlyOnceWith(130)
+		await termination.finish()
+		expect(exit).toHaveBeenCalledTimes(1)
+	})
+
+	it("allows a repeated signal to force exit while final output is backpressured", async () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const callbacks: Array<(error?: Error | null) => void> = []
+		vi.mocked(process.stdout.write).mockImplementation(((
+			chunk: string | Uint8Array,
+			encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+			callback?: (error?: Error | null) => void,
+		) => {
+			rawChunks.push(String(chunk))
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback
+			if (String(chunk).length === 0) done?.()
+			else if (done) callbacks.push(done)
+			return false
+		}) as typeof process.stdout.write)
+		const previous = signalListeners("SIGTERM")
+		const termination = startTermination()
+		const terminate = signalListeners("SIGTERM").find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error("Missing scoped SIGTERM listener")
+
+		terminate("SIGTERM")
+		const finishing = termination.finish()
+		await Promise.resolve()
+		terminate("SIGTERM")
+		const forcedExitCalls = exit.mock.calls.length
+		for (const callback of callbacks.splice(0)) callback()
+		await finishing
+
+		expect(forcedExitCalls).toBe(1)
+		expect(exit).toHaveBeenCalledExactlyOnceWith(143)
 	})
 
 	it("uses exit 143 when the watchdog expires before finish", async () => {

@@ -7,7 +7,23 @@ import {
 	type ResolvedResource,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
-import { isProjectScopeAllowed } from "../../project-scope-trust.js"
+import { getProjectScopeTrustDecision } from "../../project-scope-trust.js"
+
+/**
+ * Startup discovery can precede settingsTrustSyncExtension. Honor pi's
+ * persisted decision only when no in-memory decision has been recorded yet, so
+ * an explicit in-memory denial (such as `--no-approve`) overrides persisted
+ * trust. Malformed or unreadable trust storage fails closed.
+ */
+export function isProjectSkillScopeTrusted(cwd: string): boolean {
+	const decision = getProjectScopeTrustDecision(cwd)
+	if (decision !== undefined) return decision
+	try {
+		return new ProjectTrustStore(getAgentDir()).get(cwd) === true
+	} catch {
+		return false
+	}
+}
 
 /**
  * Ask pi which native skill entries are enabled for this project's effective
@@ -19,13 +35,6 @@ import { isProjectScopeAllowed } from "../../project-scope-trust.js"
  * of skill discovery. On failure there are no enabled candidates to match,
  * so the Claude copy stays visible instead of being suppressed on bad data.
  */
-/** Startup discovery can precede settingsTrustSyncExtension. Honor pi's
- * persisted decision even before Kimchi's in-memory mirror is populated.
- * No record in either source means fail-closed, as before. */
-export function isProjectSkillScopeTrusted(cwd: string): boolean {
-	return isProjectScopeAllowed(cwd) || new ProjectTrustStore(getAgentDir()).get(cwd) === true
-}
-
 export async function loadEnabledNativeSkillPaths(cwd: string): Promise<readonly string[]> {
 	try {
 		const agentDir = getAgentDir()

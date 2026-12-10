@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../../cli-args.js"
@@ -11,7 +12,6 @@ import { AUTO_MODEL_PROVIDER } from "../../auto-model/constants.js"
 import dapExtension from "../../dap.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createWorkerPermissionsExtension, getPermissionsExtensionOptions } from "../../permissions/index.js"
-import * as diagnostics from "../../work-attribution/diagnostics.js"
 import { flushWorkSummaries, readWorkRecords } from "../../work-attribution/summary.js"
 import { createWorkAttributionExtension, type WorkSegment } from "../../work-attribution.js"
 
@@ -19,6 +19,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "agent-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()
@@ -223,6 +225,7 @@ import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
+import { installKimchiHostPorts } from "../../work-attribution/host-ports.js"
 import { createInteractiveTimeBudget } from "../interactive-time-budget.js"
 import { getAgentConfig, getConfig, getToolNamesForType } from "../personas/agent-types.js"
 import { scanBriefSkills } from "../prompt/brief-skill-loader.js"
@@ -2975,15 +2978,17 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		mockSession(makeFakeSession({ emitUsage: false }))
 		const permissionMode: RunOptions["permissionMode"] = { mode: "auto", source: "runtime", initiatedBy: "system" }
 		const userApprovals = ["Dependency installation is approved inside the assigned fixture worktree."]
+		const workspaceRoots = { checkoutRoot: "/fixture/checkout", outputRoots: ["/fixture/scratch"] }
 
 		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "review", {
 			pi: pi as unknown as RunOptions["pi"],
 			permissionMode,
 			userApprovals,
+			workspaceRoots,
 		})
 
 		expect(mockCreateWorkerPermissionsExtension).toHaveBeenCalledWith(
-			expect.objectContaining({ modeOverride: permissionMode, userApprovals }),
+			expect.objectContaining({ modeOverride: permissionMode, userApprovals, workspaceRoots }),
 		)
 	})
 

@@ -1,6 +1,5 @@
+import { api, credential, githubGraphQL, pages, type Repository, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
-import { api, credential, githubGraphQL, pages, requestJSON } from "../pull-request-status/provider-api.js"
-import type { Repository } from "../pull-request-status/provider-records.js"
 import {
 	emptyChangeContext,
 	noteChangeContext,

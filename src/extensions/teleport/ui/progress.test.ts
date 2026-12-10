@@ -80,6 +80,18 @@ describe("createTeleportProgress", () => {
 		})
 	})
 
+	it("renders custom title and activity wording without changing the default overlay", () => {
+		const h = makeUi()
+		createTeleportProgress(h.ui, {
+			title: "Remote Session",
+			activityLabel: "Resuming remote workspace",
+		})
+		const joined = (h.customCalls[0].component?.render(80) ?? []).join("\n")
+		expect(joined).toContain("Remote Session")
+		expect(joined).toContain("Resuming remote workspace — input disabled")
+		expect(joined).not.toContain("Teleporting in progress")
+	})
+
 	it("step + complete updates the panel and the rendered body contains the completed label", () => {
 		const h = makeUi()
 		const progress = createTeleportProgress(h.ui)

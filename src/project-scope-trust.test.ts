@@ -3,6 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
+	getProjectScopeTrustDecision,
 	isProjectScopeAllowed,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
@@ -54,6 +55,27 @@ describe("isProjectScopeAllowed", () => {
 		resetProjectScopeTrustForTests()
 		setProjectScopeTrusted(process.cwd(), true)
 		expect(isProjectScopeAllowed()).toBe(true)
+	})
+})
+
+describe("getProjectScopeTrustDecision", () => {
+	it("distinguishes an absent decision from an explicit false denial", () => {
+		resetProjectScopeTrustForTests()
+		expect(getProjectScopeTrustDecision(join(ROOT, "repo"))).toBeUndefined()
+
+		setProjectScopeTrusted(join(ROOT, "repo"), false)
+		expect(getProjectScopeTrustDecision(join(ROOT, "repo"))).toBe(false)
+
+		setProjectScopeTrusted(join(ROOT, "repo"), true)
+		expect(getProjectScopeTrustDecision(join(ROOT, "repo"))).toBe(true)
+	})
+
+	it("returns the nearest ancestor decision", () => {
+		resetProjectScopeTrustForTests()
+		setProjectScopeTrusted(ROOT, true)
+		setProjectScopeTrusted(join(ROOT, "repo"), false)
+		expect(getProjectScopeTrustDecision(join(ROOT, "repo", "sub"))).toBe(false)
+		expect(getProjectScopeTrustDecision(join(ROOT, "other"))).toBe(true)
 	})
 })
 

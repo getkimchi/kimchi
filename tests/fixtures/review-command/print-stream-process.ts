@@ -33,6 +33,26 @@ async function main(): Promise<void> {
 		return
 	}
 
+	if (process.argv[2] === "sigint") {
+		let idle: NodeJS.Timeout | undefined
+		const termination = startReviewPrintTermination({
+			deadlineMs: Number.POSITIVE_INFINITY,
+			abort: () => {
+				void termination.finish().finally(() => {
+					if (idle) clearInterval(idle)
+				})
+			},
+		})
+		idle = setInterval(() => {}, 1_000)
+		emitReviewChildUsage({
+			writer: "sigint-ready",
+			provider: "fake",
+			model: "basic",
+			usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+		})
+		return
+	}
+
 	emitReviewChildUsage({
 		writer: "spec",
 		provider: "fake",

@@ -2,11 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createModel, createModelRegistry } from "../__mocks__/model-registry.js"
-import { backendFor } from "../pr-cost-reporting/ledger/records.js"
-import * as diagnostics from "../work-attribution/diagnostics.js"
+import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { flushWorkSummaries } from "../work-attribution/summary.js"
 import { getWorkId } from "../work-attribution.js"
 import { classifyToolCall, parseClassifierOutput } from "./classifier.js"
@@ -129,6 +130,8 @@ describe("classifyToolCall", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "classifier-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		completeMock.mockReset()
 		vi.useFakeTimers()
 	})
@@ -183,6 +186,16 @@ describe("classifyToolCall", () => {
 		expect(approved.messages[0].content[0].text).toContain("Explicit user approvals supplied by the trusted host")
 		expect(approved.messages[0].content[0].text).toContain(approval)
 		expect(result).toMatchObject({ ok: true, verdict: "safe", userApproved: true })
+	})
+
+	it("presents every host-authorized workspace root as in scope", async () => {
+		completeMock.mockResolvedValue(response())
+		const scratch = "/tmp/kimchi-review-worktrees/run/worker/scratch"
+		await classifyToolCall([primary], createModelRegistry(), { ...call, workspaceRoots: [call.cwd, scratch] }, options)
+		const text = completeMock.mock.calls[0]?.[1].messages[0].content[0].text
+		expect(text).toContain(call.cwd)
+		expect(text).toContain(scratch)
+		expect(text).toContain("Workspace roots")
 	})
 
 	it.each(["deepseek-v4-flash-0731", "kimi-k3"])("keeps classifier tags and token limits (%s)", async (modelId) => {

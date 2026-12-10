@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const {
 	authMock,
+	waitReadyMock,
+	progressMock,
+	progressController,
 	getGitRemoteHostMock,
 	readGitTokenMock,
 	provisionGitCredentialMock,
@@ -13,6 +16,9 @@ const {
 	missingHarnessMembersMock,
 } = vi.hoisted(() => ({
 	authMock: vi.fn(),
+	waitReadyMock: vi.fn(),
+	progressMock: vi.fn(),
+	progressController: { step: vi.fn(), complete: vi.fn(), stop: vi.fn() },
 	getGitRemoteHostMock: vi.fn(),
 	readGitTokenMock: vi.fn(),
 	provisionGitCredentialMock: vi.fn(),
@@ -24,6 +30,7 @@ const {
 }))
 
 vi.mock("../../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: authMock }))
+vi.mock("../../../sandbox/cloud/readiness.js", () => ({ waitForWorkspaceReady: waitReadyMock }))
 vi.mock("../../../sandbox/cloud/keys.js", () => ({ verifyApiKey: verifyApiKeyMock }))
 vi.mock("../../../sandbox/cloud/workspaces.js", () => ({ listWorkspaces: listWorkspacesMock }))
 vi.mock("../../../sandbox/git-credentials.js", () => ({ getGitRemoteHost: getGitRemoteHostMock }))
@@ -37,6 +44,12 @@ vi.mock("../../side-chat/harness.js", () => ({
 	missingHarnessMembers: missingHarnessMembersMock,
 }))
 vi.mock("../provisioning/proxy-command.js", () => ({ buildProxyCommand: buildProxyCommandMock }))
+vi.mock("../ui/progress.js", () => ({
+	createTeleportProgress: (...args: unknown[]) => {
+		progressMock(...args)
+		return progressController
+	},
+}))
 
 import { RemoteAuthError } from "../../../sandbox/cloud/types.js"
 import { createSideChatHost } from "../../__mocks__/side-chat-host.js"
@@ -111,6 +124,11 @@ function makeCtx(over: Partial<TeleportContext> = {}): {
 
 beforeEach(() => {
 	authMock.mockReset().mockResolvedValue(CREDS)
+	waitReadyMock.mockReset().mockResolvedValue(undefined)
+	progressMock.mockReset()
+	progressController.step.mockReset()
+	progressController.complete.mockReset()
+	progressController.stop.mockReset()
 	getGitRemoteHostMock.mockReset().mockResolvedValue(undefined)
 	readGitTokenMock.mockReset().mockReturnValue(undefined)
 	provisionGitCredentialMock.mockReset().mockResolvedValue(undefined)
@@ -179,6 +197,67 @@ describe("runTerminal", () => {
 			"sandbox@h.example",
 		])
 		expect(call.env.AUTH_TOKEN).toBeUndefined()
+	})
+
+	it("waits for workspace readiness before git provisioning and SSH", async () => {
+		const events: string[] = []
+		authMock.mockImplementation(async () => {
+			events.push("authenticated")
+			return CREDS
+		})
+		waitReadyMock.mockImplementation(async () => {
+			events.push("ready")
+		})
+		getGitRemoteHostMock.mockResolvedValue("github.com")
+		readGitTokenMock.mockReturnValue("ghp_cached")
+		provisionGitCredentialMock.mockImplementation(async () => {
+			events.push("git")
+		})
+		const runChild = vi.fn().mockImplementation(async () => {
+			events.push("ssh")
+			return 0
+		})
+		const { ctx } = makeCtx()
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(waitReadyMock).toHaveBeenCalledWith({
+			wsUrl: CREDS.wsUrl,
+			connectToken: CREDS.connectToken,
+			signal: ctx.signal,
+		})
+		expect(events).toEqual(["authenticated", "ready", "git", "ssh"])
+	})
+
+	it("shows visible authentication and sandbox preparation progress", async () => {
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
+
+		expect(progressMock).toHaveBeenCalledWith(ctx.ui, {
+			title: "Remote Session",
+			activityLabel: "Resuming remote workspace",
+		})
+		expect(progressController.step.mock.calls.map(([label]) => label)).toEqual(["Authenticating", "Preparing sandbox"])
+		expect(progressController.complete.mock.calls.map(([label]) => label)).toEqual(["Authenticated", "Sandbox ready"])
+		expect(progressController.stop).toHaveBeenCalledOnce()
+	})
+
+	it("does not provision credentials or start SSH when workspace readiness fails", async () => {
+		waitReadyMock.mockRejectedValue(new Error("cold"))
+		const { ctx, ui } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await expect(
+			runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild }),
+		).rejects.toBeInstanceOf(TeleportRefusal)
+
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/Sandbox never became ready.*cold/), "error")
+		expect(getGitRemoteHostMock).not.toHaveBeenCalled()
+		expect(provisionGitCredentialMock).not.toHaveBeenCalled()
+		expect(runChild).not.toHaveBeenCalled()
+		expect(progressController.stop).toHaveBeenCalledOnce()
 	})
 
 	it("hands the live TUI to the terminal handoff", async () => {
