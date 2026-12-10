@@ -11,7 +11,10 @@ export function formatDuration(ms: number): string {
 	return `${(ms / 1000).toFixed(1)}s`
 }
 
-/** Whole seconds, rounded down; minutes and more above one minute. Used by the "✻ Worked for" line. */
+/**
+ * Used by the "✻ Worked for" line. Below one minute: whole seconds, rounded
+ * down. From one minute: minutes and more, seconds rounded to the nearest.
+ */
 export function formatWorkedDuration(ms: number): string {
 	const safeMs = Math.max(0, Number.isFinite(ms) ? ms : 0)
 	if (safeMs < 60_000) {
