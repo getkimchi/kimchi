@@ -22,8 +22,9 @@ describe("reconcileQueue", () => {
 	})
 
 	it("consumes front-removed messages (pure left shift)", () => {
-		const { previousQueue, sessionUpdates } = reconcileQueue(["A", "B", "C"], ["C"])
+		const { previousQueue, sessionUpdates, consumedFromFront } = reconcileQueue(["A", "B", "C"], ["C"])
 		expect(sessionUpdates.map(chunkText)).toEqual(["A", "B"])
+		expect(consumedFromFront).toEqual(["A", "B"])
 		expect(previousQueue).toEqual(["C"])
 	})
 
@@ -69,6 +70,7 @@ describe("reconcileQueue", () => {
 
 		const reorder = reconcileQueue(["A", "B", "C"], ["C", "B"])
 		expect(reorder.sessionUpdates.map(chunkText)).toEqual(["A"])
+		expect(reorder.consumedFromFront).toEqual([])
 		expect(reorder.previousQueue).toEqual(["C", "B"])
 	})
 

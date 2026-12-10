@@ -63,7 +63,7 @@ export function takeSteerEchoOriginal(rewrites: SteerEchoRewrite[], text: string
 export function reconcileQueue(
 	previous: string[],
 	next: readonly string[],
-): { previousQueue: string[]; sessionUpdates: SessionUpdate[] } {
+): { previousQueue: string[]; sessionUpdates: SessionUpdate[]; consumedFromFront: string[] } {
 	// FIFO assumption: consumed messages are removed from the front.
 	// Pure-left-shift check: `next` equals `previous` shifted left by `delta`
 	// → the first `delta` messages were consumed (injected into the turn).
@@ -91,5 +91,7 @@ export function reconcileQueue(
 		content: { type: "text", text },
 	}))
 
-	return { previousQueue: [...next], sessionUpdates }
+	// Only a pure left shift proves delivery; the multiset fallback also
+	// matches removed-and-requeued messages that never reached the model.
+	return { previousQueue: [...next], sessionUpdates, consumedFromFront: isShift ? consumed : [] }
 }
