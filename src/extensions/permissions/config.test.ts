@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
-import { loadConfig } from "./config.js"
+import { loadConfig, saveDefaultMode } from "./config.js"
 
 let tmpCwd: string
 
@@ -121,7 +121,7 @@ describe("loadConfig merging", () => {
 
 		const { loaded } = loadConfig({ cwd: tmpCwd })
 
-		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.config.defaultMode).toBe("auto")
 		expect(loaded.defaultModeConfigured).toBe(false)
 	})
 
@@ -182,6 +182,49 @@ describe("loadConfig merging", () => {
 		expect(loaded.config.defaultMode).toBe("yolo")
 	})
 
+	it("uses auto as the built-in default when no mode is configured", () => {
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(tmpCwd, "agent"))
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("saves a default mode without dropping existing config", () => {
+		const path = join(tmpCwd, "agent", "permissions.json")
+		mkdirSync(dirname(path), { recursive: true })
+		writeFileSync(
+			path,
+			JSON.stringify({
+				defaultMode: "default",
+				allow: ["bash(git:*)"],
+				deny: ["write(.env)"],
+				classifierTimeoutMs: 4000,
+				classifierMaxTotalMs: 17000,
+			}),
+		)
+
+		saveDefaultMode(path, "yolo")
+
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			defaultMode: "yolo",
+			allow: ["bash(git:*)"],
+			deny: ["write(.env)"],
+			classifierTimeoutMs: 4000,
+			classifierMaxTotalMs: 17000,
+		})
+	})
+
+	it("creates the user config when saving a default mode for the first time", () => {
+		const path = join(tmpCwd, "new-agent", "permissions.json")
+
+		saveDefaultMode(path, "plan")
+
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({ defaultMode: "plan", allow: [], deny: [] })
+	})
+
 	it("ignores an untrusted repo's project and local permission files (fail closed)", () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(
@@ -194,7 +237,7 @@ describe("loadConfig merging", () => {
 		// repo cannot disarm the permission layer with its own rules.
 		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
 		expect(errors).toEqual([])
-		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.config.defaultMode).toBe("auto")
 		expect(loaded.config.allow).toEqual([])
 		expect(loaded.allowBySource.project).toEqual([])
 		expect(loaded.allowBySource.local).toEqual([])

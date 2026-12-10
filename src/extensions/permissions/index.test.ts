@@ -199,6 +199,9 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "plan-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// Most cases in this suite exercise Default-mode prompting. Pin it explicitly;
+	// the built-in Auto fallback is covered by focused startup and TUI/ACP tests.
+	writeFileSync(join(attributionDir, "permissions.json"), JSON.stringify({ defaultMode: "default" }))
 	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
 	installKimchiHostPorts()
 })

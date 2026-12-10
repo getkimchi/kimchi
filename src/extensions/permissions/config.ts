@@ -4,7 +4,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { z } from "zod"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { DEFAULT_CONFIG, PERMISSION_MODES } from "./constants.js"
-import type { PermissionsConfig } from "./types.js"
+import type { PermissionMode, PermissionsConfig } from "./types.js"
 
 const modeSchema = z.enum(PERMISSION_MODES)
 
@@ -148,6 +148,18 @@ export function userConfigPath(): string {
 
 export function projectConfigPath(cwd: string): string {
 	return resolve(cwd, PROJECT_CONFIG_SUFFIX)
+}
+
+export function saveDefaultMode(path: string, mode: PermissionMode): string {
+	let existing: PermissionsConfig = { ...DEFAULT_CONFIG }
+	if (existsSync(path)) {
+		const read = readConfigFile(path)
+		if (read.data) existing = read.data
+	} else {
+		mkdirSync(dirname(path), { recursive: true })
+	}
+	writeFileSync(path, `${JSON.stringify({ ...existing, defaultMode: mode }, null, 2)}\n`, "utf-8")
+	return path
 }
 
 export function appendToConfig(path: string, toAdd: { allow?: string[]; deny?: string[] }): string {

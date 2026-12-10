@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { appendToConfig, type LoadedConfig, projectConfigPath, userConfigPath } from "./config.js"
+import { appendToConfig, type LoadedConfig, projectConfigPath, saveDefaultMode, userConfigPath } from "./config.js"
 import { parseModeString } from "./mode.js"
-import { getAllowedModes, isModeAllowed } from "./policy.js"
+import { createPermissionModePicker } from "./mode-picker.js"
+import { clampMode, getAllowedModes, isModeAllowed } from "./policy.js"
 import { parseRule, stringifyRule } from "./rules.js"
 import { numberedChoices, stripChoiceNumber } from "./select-utils.js"
 import type { SessionMemory } from "./session-memory.js"
@@ -120,31 +121,25 @@ async function openModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise
 		ctx.ui.notify(`current mode: ${deps.getPermissionMode(ctx)}`, "info")
 		return
 	}
-	const current = deps.getPermissionMode(ctx)
-	const marker = (m: PermissionMode) => (m === current ? "●" : "○")
-
-	const CANCEL = "Cancel"
-	// Only modes the org policy allows are offered.
-	const modeOptions = [
-		{ mode: "default" as const, label: "default — ask before each tool call" },
-		{ mode: "plan" as const, label: "plan — read-only exploration" },
-		{ mode: "auto" as const, label: "auto — run freely, classifier guards the rest" },
-		{
-			mode: "yolo" as const,
-			label: "yolo — run freely, no classifier; deny rules enforced unless --dangerously-skip-permissions (DANGER)",
-		},
-	].filter((o) => isModeAllowed(o.mode))
-
-	const choice = await ctx.ui.select(
-		"Select permission mode",
-		numberedChoices([...modeOptions.map((o) => `${marker(o.mode)}  ${o.label}`), CANCEL]),
+	await ctx.ui.custom((tui, theme, _keybindings, done) =>
+		createPermissionModePicker(tui, theme, {
+			currentMode: deps.getPermissionMode(ctx),
+			defaultMode: clampMode(deps.getLoaded().config.defaultMode),
+			allowedModes: getAllowedModes(),
+			onSelect: (mode) => {
+				handleMode(ctx, deps, mode)
+				done(undefined)
+			},
+			onSaveDefault: (mode) => {
+				const path = saveDefaultMode(userConfigPath(), mode)
+				deps.reloadConfig(ctx)
+				handleMode(ctx, deps, mode)
+				ctx.ui.notify(`permissions: saved ${mode} as default in ${path}`, "info")
+				done(undefined)
+			},
+			onCancel: () => done(undefined),
+		}),
 	)
-	if (!choice) return
-	const selected = stripChoiceNumber(choice)
-	if (selected === CANCEL) return
-
-	const picked = modeOptions.find((o) => selected.includes(o.label))?.mode
-	if (picked) handleMode(ctx, deps, picked)
 }
 
 async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior: "allow" | "deny"): Promise<void> {
@@ -156,6 +151,7 @@ async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior:
 
 const HELP_TEXT = `/permissions — show current mode and rules
 /permissions mode <default|plan|auto|yolo> — switch mode
+/permissions mode — open picker (Ctrl+S saves the selection as the user default)
 /permissions allow <rule> — add a session allow rule
 /permissions deny <rule> — add a session deny rule
 /permissions save user|project — persist session rules to config

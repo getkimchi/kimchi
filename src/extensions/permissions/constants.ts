@@ -44,7 +44,7 @@ export const PERMISSION_MODES_WITH_META: Array<PermissionModeMeta & { mode: Perm
 )
 
 export const DEFAULT_CONFIG: PermissionsConfig = {
-	defaultMode: "default",
+	defaultMode: "auto",
 	allow: [],
 	deny: [],
 	classifierTimeoutMs: 8000,
