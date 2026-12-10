@@ -338,7 +338,8 @@ def wait_zombie_after_quit(tp, pid, sampler):
 
 
 def run_resume(binary, env, cwd, srv_state, settle_s=5):
-    """Resume the big session; gate: load+turn instr, peak footprint."""
+    """Resume the big session; gate: load (spawn to READY) and turn (all work
+    after READY, through the first turn) instr, peak footprint."""
     argv = [binary, "--provider", "fake", "--model", "basic", "--continue"]
     t_spawn = time.time()
     tp, sampler, cg = launch(env, cwd, argv, "resume", sampler_interval=0.1)
@@ -351,9 +352,18 @@ def run_resume(binary, env, cwd, srv_state, settle_s=5):
             res["screen_tail"] = tp.plain()[-1200:]
             return res
         res["ready_s"] = time.time() - t_spawn
-        # Same settle window as before (load counters keep their meaning); while
-        # waiting, note when screen output last changed: history rendering that
-        # continues after the prompt appears is part of what a user waits for.
+        # Load ends at READY, not at the end of a wall-clock settle window: a
+        # fixed duration captures a different amount of work on a faster core
+        # (the same binary reported 30% more work per five seconds on
+        # Neoverse-V3 than on Neoverse-N2), while the work a resume does before
+        # its prompt appears is the same on either. Everything after READY is
+        # turn work.
+        sampler.sample()
+        a = sampler.totals()
+        res["load"] = pick_counters(a)
+        # The settle window stays: post-READY background passes get time to run
+        # before the turn, and the last screen change stays advisory. Its work
+        # is charged to turn, not to load.
         settle_end = time.time() + settle_s
         last_n, last_change = tp.bytes_out(), time.time()
         while time.time() < settle_end:
@@ -363,9 +373,6 @@ def run_resume(binary, env, cwd, srv_state, settle_s=5):
                 last_n, last_change = n, time.time()
         res["settled_s"] = last_change - t_spawn
         res["settled_in_window"] = last_change < settle_end - 0.5
-        sampler.sample()
-        a = sampler.totals()
-        res["load"] = pick_counters(a)
         tok = f"{random.randrange(10**8):08d}"
         start = len(tp.plain())
         tp.send(f"hello there TOK{tok}")

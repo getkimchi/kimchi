@@ -69,7 +69,7 @@ test("experimental Ferment V2 leaves Plan mode, writes, and completes", async ({
 			seedHome: enableFermentV2Mode,
 			extraArgs: ["--plan=true"],
 			// The classifier resolves the kimchi-dev ladder provider-exactly, so the
-			// classifier model needs the dated slug under provider kimchi-dev (with
+			// classifier model needs its slug under provider kimchi-dev (with
 			// ai-enabler metadata, catalog refresh preserves that provider).
 			providerId: "kimchi-dev",
 			models: [
@@ -81,8 +81,8 @@ test("experimental Ferment V2 leaves Plan mode, writes, and completes", async ({
 					maxTokens: 8192,
 				},
 				{
-					slug: "deepseek-v4-flash-0731",
-					displayName: "DeepSeek V4 Flash",
+					slug: "minimax-m3.1-flash",
+					displayName: "MiniMax M3.1 Flash",
 					provider: "ai-enabler",
 					contextWindow: 200_000,
 					maxTokens: 8192,

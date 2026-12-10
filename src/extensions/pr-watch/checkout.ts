@@ -8,10 +8,10 @@ import {
 	getAgentDir,
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent"
+import { command } from "@getkimchi/kimchi-bridge/reconcile"
 import { lock } from "proper-lockfile"
 import { quote } from "shell-quote"
 import { resolvePreMainProjectTrust } from "../../project-trust.js"
-import { command } from "../pull-request-status/provider-api.js"
 import { readPRSource } from "./providers.js"
 import type { PRSnapshot } from "./types.js"
 
@@ -41,7 +41,12 @@ export async function checkoutProblem(cwd: string, pr: PRSnapshot, signal: Abort
 	if (!status?.startsWith("## ")) return "The working tree could not be verified."
 	const header = status.split("\n")[0]
 	if (header !== `## ${pr.branch}` && !header.startsWith(`## ${pr.branch}...`)) return "The checked-out branch changed."
-	return status.includes("\n") ? "Commit or stash local changes before auto-fixing this PR." : null
+	// Untracked files under .kimchi/ are Kimchi's own working documents (the Documents directory), not user changes.
+	const changes = status
+		.split("\n")
+		.slice(1)
+		.filter((line) => line && !line.startsWith("?? .kimchi/"))
+	return changes.length > 0 ? "Commit or stash local changes before auto-fixing this PR." : null
 }
 
 /** Fast-forwards one of Kimchi's own clean clones to the PR head. Other checkouts are never changed. */

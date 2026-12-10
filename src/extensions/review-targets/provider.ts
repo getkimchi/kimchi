@@ -1,16 +1,19 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, basename as pathBasename } from "node:path"
 import { promisify } from "node:util"
 import { type LockOptions, lock } from "proper-lockfile"
+import { removeReviewTree } from "../../shared/remove-review-tree.js"
 import {
 	errorMessage,
+	GIT_NO_TIMEOUT,
 	type GitRunOptions,
 	gitText,
 	optionalCommit,
 	repositoryRoot,
+	reviewCleanupGitOptions,
 	withReviewTargetFetchAuthorization,
 } from "./git.js"
 import {
@@ -582,7 +585,7 @@ async function janitorRepositoryCache(cachePath: string, signal?: AbortSignal): 
 	}
 	for (const candidate of candidates) {
 		if (candidate.path === cachePath) continue
-		await rm(candidate.path, { recursive: true, force: true }).catch(() => {})
+		await removeReviewTree(candidate.path).catch(() => {})
 	}
 }
 
@@ -604,6 +607,7 @@ async function pruneStaleProviderWorktrees(cachePath: string, signal?: AbortSign
 	const worktrees = await gitText(cachePath, ["worktree", "list", "--porcelain", "-z"], {
 		signal,
 		lazyFetch: true,
+		timeout: GIT_NO_TIMEOUT,
 	})
 	for (const field of worktrees.split("\0")) {
 		if (!field.startsWith("worktree ")) continue
@@ -622,11 +626,12 @@ async function pruneStaleProviderWorktrees(cachePath: string, signal?: AbortSign
 			continue
 		const metadata = await lstat(canonicalParent)
 		if (metadata.mtimeMs >= cutoff) continue
-		await rm(canonicalParent, { recursive: true, force: true })
+		await removeReviewTree(canonicalParent)
 	}
 	await gitText(cachePath, ["worktree", "prune", "--expire", "now"], {
 		signal,
 		lazyFetch: true,
+		timeout: GIT_NO_TIMEOUT,
 	})
 }
 
@@ -662,8 +667,8 @@ async function cloneIntoCacheAtomically(
 			`Could not clone the review repository ${sanitizeReviewDisplayText(`${request.host}/${request.project}`)} into the Kimchi cache: ${sanitizeReviewDisplayText(errorMessage(error))}${providerGitAuthenticationGuidance(request, error)}`,
 		)
 	} finally {
-		await rm(stagingPath, { recursive: true, force: true }).catch(() => {})
-		if (installed) await rm(backupPath, { recursive: true, force: true }).catch(() => {})
+		await removeReviewTree(stagingPath).catch(() => {})
+		if (installed) await removeReviewTree(backupPath).catch(() => {})
 	}
 }
 
@@ -739,7 +744,7 @@ export async function fetchProviderHead(
 		if (!sha) throw new ReviewTargetError("provider_head_fetch", "The fetched provider head is not a commit.")
 		return sha
 	} catch (error) {
-		await gitText(root, ["update-ref", "-d", ref], { signal: AbortSignal.timeout(30_000) }).catch(() => {})
+		await gitText(root, ["update-ref", "-d", ref], reviewCleanupGitOptions()).catch(() => {})
 		if (error instanceof ReviewTargetError) throw error
 		throw new ReviewTargetError(
 			"provider_head_fetch",
@@ -779,13 +784,26 @@ async function ensureProviderBase(
 }
 
 async function removeProviderWorktree(cachePath: string, worktreePath: string): Promise<void> {
+	let removalError: unknown
 	try {
 		await gitText(cachePath, ["worktree", "remove", "--force", worktreePath], {
-			signal: AbortSignal.timeout(30_000),
+			...reviewCleanupGitOptions(),
 			lazyFetch: true,
 		})
-	} finally {
-		await rm(worktreePath, { recursive: true, force: true }).catch(() => {})
+	} catch (error) {
+		removalError = error
+	}
+	try {
+		await removeReviewTree(worktreePath)
+	} catch (error) {
+		throw new AggregateError([removalError, error], `Could not remove provider review checkout ${worktreePath}.`)
+	}
+	await gitText(cachePath, ["worktree", "prune"], {
+		...reviewCleanupGitOptions(),
+		lazyFetch: true,
+	}).catch(() => {})
+	if (await pathExists(worktreePath)) {
+		throw new AggregateError([removalError], `Could not remove provider review checkout ${worktreePath}.`)
 	}
 }
 
@@ -821,11 +839,13 @@ export async function prepareProviderReview(
 				try {
 					if (cached && worktreePath) await removeProviderWorktree(root, worktreePath)
 				} finally {
-					if (worktreeParent) await rm(worktreeParent, { recursive: true, force: true }).catch(() => {})
+					if (worktreeParent) await removeReviewTree(worktreeParent).catch(() => {})
 					// Expected-SHA deletion makes cleanup unable to remove another resolution's ref.
-					await gitText(root, headSha ? ["update-ref", "-d", headRef, headSha] : ["update-ref", "-d", headRef], {
-						signal: AbortSignal.timeout(30_000),
-					})
+					await gitText(
+						root,
+						headSha ? ["update-ref", "-d", headRef, headSha] : ["update-ref", "-d", headRef],
+						reviewCleanupGitOptions(),
+					)
 				}
 			} finally {
 				await cache?.release()
@@ -853,6 +873,7 @@ export async function prepareProviderReview(
 						await gitText(root, ["worktree", "add", "--detach", worktreePath, headSha], {
 							signal: options.signal,
 							lazyFetch: true,
+							timeout: options.providerNetworkTimeoutMs ?? PROVIDER_GIT_TIMEOUT_MS,
 						})
 					} catch (error) {
 						throw new ReviewTargetError(

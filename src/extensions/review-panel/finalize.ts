@@ -605,6 +605,8 @@ export interface FinalizeReviewPanelOptions {
 	beforePublish?: () => Promise<void>
 	/** Trusted sandbox or coordinator environment limitations, merged with reviewer reports. */
 	environmentGaps?: EnvironmentGap[]
+	/** The manifest preparation cutoff expired before orchestration state could be created. */
+	timeLimitReached?: boolean
 }
 
 async function finalizationPresentationPaths(
@@ -899,7 +901,9 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			? store.state.reconciliation.semantic?.orchestration?.reviewed
 			: undefined
 	const timeLimitReached =
-		orchestration?.timeLimitReached === true || (setup?.cutoffFired === true && coverage.unfinished_lenses.length > 0)
+		options.timeLimitReached === true ||
+		orchestration?.timeLimitReached === true ||
+		(setup?.cutoffFired === true && coverage.unfinished_lenses.length > 0)
 	const checks = orchestration
 		? reviewChecksForOutcome(
 				{

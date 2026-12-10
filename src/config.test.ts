@@ -1,7 +1,14 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { defaultAgentDir, prReportingConsentAgentDir } from "./agent-dir.js"
+import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
+import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
+
+installKimchiHostPorts()
+
 import {
 	buildSkillPathOptions,
 	captureApiKeyFromEnvironment,
@@ -28,6 +35,7 @@ import {
 	readClaudeCodeInstructionsNoticeSeenAt,
 	readGitToken,
 	readHideTips,
+	readPrReportingConsent,
 	readStudioOnboardingSeenAt,
 	readTelemetryConfig,
 	readTeleportCompactHintEnabled,
@@ -43,6 +51,8 @@ import {
 	writeGitToken,
 	writeHideTips,
 	writeLanguage,
+	writePrReportingConflict,
+	writePrReportingConsent,
 	writeSessionModeWizardSeenAt,
 	writeStudioOnboardingSeenAt,
 	writeTelemetryEnabled,
@@ -2352,5 +2362,121 @@ describe("memoryExtraction config parsing", () => {
 
 		writeFileSync(configPath, JSON.stringify({ apiKey: "k" }))
 		expect(loadConfig({ configPath }).memoryExtraction).toBeUndefined()
+	})
+})
+
+describe("PR reporting consent", () => {
+	let tempDir: string
+	let configPath: string
+
+	it("rejects malformed synchronization metadata while keeping the explicit preference", () => {
+		writeFileSync(configPath, JSON.stringify({ prReporting: "on", prReportingSync: { protocol: 1, state: "bad" } }))
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(JSON.parse(readFileSync(configPath, "utf8")).prReporting).toBe("on")
+		expect(error).toHaveBeenCalled()
+	})
+
+	it("fails closed for an inherited preference that conflicts with legacy state", async () => {
+		await setReportingEnabled(tempDir, true)
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				prReporting: "follow-telemetry",
+				prReportingSync: {
+					protocol: 1,
+					state: "pending",
+					config: "follow-telemetry",
+					legacy: null,
+					legacyVersion: null,
+				},
+			}),
+		)
+		await expect(reconcilePrReportingConsent(tempDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingConsent(configPath)).toBe("off")
+	})
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-pr-reporting-consent-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+		vi.restoreAllMocks()
+	})
+
+	it("round-trips each persisted choice", () => {
+		for (const value of ["on", "off", "follow-telemetry"] as const) {
+			writePrReportingConsent(value, configPath)
+			expect(readPrReportingConsent(configPath)).toBe(value)
+			expect(JSON.parse(readFileSync(configPath, "utf-8")).prReporting).toBe(value)
+		}
+	})
+
+	it("returns undefined while the key is absent, including for a missing config", () => {
+		writeFileSync(configPath, JSON.stringify({ telemetry: { enabled: false } }))
+		expect(readPrReportingConsent(configPath)).toBeUndefined()
+		expect(readPrReportingConsent(join(tempDir, "absent.json"))).toBeUndefined()
+	})
+
+	it("keeps other config keys when writing the choice", () => {
+		writeFileSync(configPath, JSON.stringify({ telemetry: { enabled: true }, deviceId: "device" }))
+		writePrReportingConsent("off", configPath)
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw).toMatchObject({ telemetry: { enabled: true }, deviceId: "device", prReporting: "off" })
+	})
+
+	it("fails toward off and logs when the config is unreadable", () => {
+		writeFileSync(configPath, "{not json")
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(error).toHaveBeenCalledOnce()
+	})
+
+	it("does not log API-key fragments from malformed config", () => {
+		writeFileSync(configPath, '{"apiKey":"sk-secret-12345","x":}')
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		writePrReportingConflict("off", null, configPath)
+		const output = error.mock.calls.flat().join("\n")
+		expect(output).toContain("malformed JSON")
+		expect(output).not.toContain("sk-secret-12345")
+		expect(output).not.toContain("2345")
+	})
+
+	it("fails toward off and logs when the stored value is invalid", () => {
+		writeFileSync(configPath, JSON.stringify({ prReporting: "maybe" }))
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect(error).toHaveBeenCalledOnce()
+	})
+})
+
+describe("prReportingConsentAgentDir", () => {
+	const defaultDir = () => defaultAgentDir()
+	afterEach(() => vi.unstubAllEnvs())
+
+	it("keeps the session's directory when none was chosen explicitly", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", "")
+		expect(prReportingConsentAgentDir("/session/dir")).toBe("/session/dir")
+	})
+
+	it("keeps the session's directory when Kimchi derived it from HOME", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", defaultDir())
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", defaultDir())
+		expect(prReportingConsentAgentDir(defaultDir())).toBe(defaultDir())
+	})
+
+	it("keeps the session's directory when the default one was named explicitly", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", join(defaultDir(), "."))
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", "")
+		expect(prReportingConsentAgentDir(defaultDir())).toBe(defaultDir())
+	})
+
+	it("answers the default directory for a session given another one", () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", "/another/agent/dir")
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR_DERIVED", "")
+		expect(prReportingConsentAgentDir("/another/agent/dir")).toBe(defaultDir())
 	})
 })

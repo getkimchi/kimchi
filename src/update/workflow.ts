@@ -30,7 +30,6 @@ export interface CheckResult {
 export interface UpdateResult {
 	from: string
 	to: string
-	backupPath?: string
 }
 
 export interface CheckOptions {
@@ -253,7 +252,7 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 			await smokeTestBinary(newBinaryPath)
 			// From here on the install stays synchronous on purpose: yielding would
 			// let the user quit mid-copy, leaving a new binary without its share dir.
-			const { backupPath } = atomicInstall(newBinaryPath, targetPath)
+			atomicInstall(newBinaryPath, targetPath)
 
 			// Copy supporting files after binary is installed.
 			// Use the same resolution logic as entry.ts so updated
@@ -271,7 +270,7 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 			const clients = refreshBridge(shareDst, targetPath)
 			await reportBridgeRefresh(shareDst, clients)
 
-			return { from: opts.tag, to: opts.tag, backupPath }
+			return { from: opts.tag, to: opts.tag }
 		} finally {
 			rmSync(extractedRoot, { recursive: true, force: true })
 		}

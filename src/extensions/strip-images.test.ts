@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { backendFor } from "@getkimchi/kimchi-bridge/ledger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "./__mocks__/context.js"
-import { backendFor } from "./pr-cost-reporting/ledger/records.js"
 import { flushWorkSummaries } from "./work-attribution/summary.js"
 
 // All mock functions must be vi.hoisted
@@ -70,6 +70,7 @@ import {
 } from "./model-guard.js"
 // Import the extension after mocks are set up
 import stripImagesExtension, { formatStrippedImagesOutcome, stripSessionImages } from "./strip-images.js"
+import { installKimchiHostPorts } from "./work-attribution/host-ports.js"
 
 describe("strip-images extension", () => {
 	let attributionDir: string
@@ -83,6 +84,8 @@ describe("strip-images extension", () => {
 	beforeEach(() => {
 		attributionDir = mkdtempSync(join(tmpdir(), "strip-attribution-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+		// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+		installKimchiHostPorts()
 		vi.clearAllMocks()
 		completeMock.mockReset()
 		mockNotify.mockClear()

@@ -1,14 +1,25 @@
 import { createHash, randomUUID } from "node:crypto"
-import { link, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises"
+import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { withCleanupError } from "../../shared/cleanup-error.js"
+import { removeReviewTree } from "../../shared/remove-review-tree.js"
 import {
 	currentReviewHost,
 	currentReviewOwnerIdentity,
 	reviewProcessStartIdentity,
 } from "../review-command/owner-identity.js"
 import { checkReviewDirectory } from "../review-submit/directory-safety.js"
-import { gitBytes, gitResultError, gitText, repositoryRoot } from "../review-targets/git.js"
+import {
+	GIT_NO_TIMEOUT,
+	GitProcessGroupCleanupError,
+	gitBytes,
+	gitResultError,
+	gitText,
+	REVIEW_CLEANUP_GIT_TIMEOUT_MS,
+	repositoryRoot,
+	reviewCleanupGitOptions,
+} from "../review-targets/git.js"
 import { cleanupReviewSnapshot } from "../review-targets/resolve.js"
 import { captureReviewWorktreeGitAdmin } from "./git-admin.js"
 import type {
@@ -25,7 +36,6 @@ import type {
 const MANIFEST = "review-worktrees.json"
 const MANIFEST_VERSION = "review-worktrees/v1"
 const DEFAULT_ROOT = join(tmpdir(), "kimchi-review-worktrees")
-const CLEANUP_TIMEOUT_MS = 30_000
 const repositoryTails = new Map<string, Promise<void>>()
 
 interface WorktreeManifestEntry {
@@ -91,10 +101,43 @@ async function pathExists(path: string): Promise<boolean> {
 	}
 }
 
-async function ownerIsLive(manifest: WorktreeManifest): Promise<boolean> {
-	if (manifest.ownerPid === undefined && manifest.ownerHost === undefined && manifest.ownerStart === undefined) {
-		// Unknown ownership is not proof that reclamation is safe.
-		return true
+/** Move one validated worktree parent aside before recursive removal. Renaming a
+ * replaced parent symlink only moves the link; it never moves or removes its target. */
+async function removeOwnedWorktreeFallback(runDir: string, checkoutPath: string): Promise<void> {
+	const unsafe = (detail: string) =>
+		new Error(`Refusing reviewer worktree fallback removal outside review-owned state: ${detail}`)
+	if (!contained(runDir, checkoutPath) || checkoutPath === runDir)
+		throw unsafe("the checkout path escapes the run root.")
+	const parent = dirname(checkoutPath)
+	if (!contained(runDir, parent) || parent === runDir) throw unsafe("the checkout has no owned parent directory.")
+
+	const rootMetadata = await lstat(runDir)
+	if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory())
+		throw unsafe("the run root is not a real directory.")
+	let current = runDir
+	for (const component of relative(runDir, checkoutPath).split(/[\\/]/).filter(Boolean)) {
+		current = join(current, component)
+		const metadata = await lstat(current).catch((error: unknown) => {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+			throw error
+		})
+		if (metadata === undefined) return
+		if (metadata.isSymbolicLink()) throw unsafe(`${current} is a symlink.`)
+		if (current !== checkoutPath && !metadata.isDirectory()) throw unsafe(`${current} is not a directory.`)
+	}
+	const [resolvedRoot, resolvedParent] = await Promise.all([realpath(runDir), realpath(parent)])
+	if (!contained(resolvedRoot, resolvedParent) || resolvedRoot === resolvedParent) {
+		throw unsafe("the resolved checkout parent escapes the run root.")
+	}
+
+	const quarantine = join(runDir, `.cleanup-${randomUUID()}`)
+	await rename(parent, quarantine)
+	await removeReviewTree(quarantine)
+}
+
+async function reviewOwnerState(manifest: WorktreeManifest): Promise<"live" | "dead" | "unknown"> {
+	if (manifest.ownerPid === undefined || manifest.ownerHost === undefined || manifest.ownerStart === undefined) {
+		return "unknown"
 	}
 	if (
 		typeof manifest.ownerPid !== "number" ||
@@ -107,20 +150,19 @@ async function ownerIsLive(manifest: WorktreeManifest): Promise<boolean> {
 	) {
 		throw new Error("Reviewer worktree manifest has an unsafe owner identity.")
 	}
-	// Hostnames can change with the network. A foreign or unverifiable owner
-	// belongs to another review namespace and must never be reclaimed locally.
-	if (manifest.ownerHost !== currentReviewHost()) return true
+	// Hostnames can change with the network. Only the caller's age cutoff may
+	// authorize reclaiming a foreign host's unverifiable manifest.
+	if (manifest.ownerHost !== currentReviewHost()) return "unknown"
 	try {
 		process.kill(manifest.ownerPid, 0)
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
-		return true
+		if ((error as NodeJS.ErrnoException).code === "ESRCH") return "dead"
+		return "unknown"
 	}
 	try {
-		return (await reviewProcessStartIdentity(manifest.ownerPid)) === manifest.ownerStart
+		return (await reviewProcessStartIdentity(manifest.ownerPid)) === manifest.ownerStart ? "live" : "dead"
 	} catch {
-		// Unknown liveness preserves another root; it never guesses from PID reuse.
-		return true
+		return "unknown"
 	}
 }
 
@@ -188,6 +230,8 @@ class WorktreePool implements ReviewWorktreePool {
 	}> = []
 	private activeLeases = 0
 	private cleaned = false
+	private checkoutSettlementFailed = false
+	private interruptedDrain?: Promise<void>
 	private cleanupPromise?: Promise<void>
 
 	constructor(
@@ -197,8 +241,20 @@ class WorktreePool implements ReviewWorktreePool {
 		private readonly concurrency: number,
 		private readonly releaseTarget: () => Promise<void>,
 		private readonly manifest: WorktreeManifest,
+		private readonly signal?: AbortSignal,
 		private readonly crashPoint?: ReviewWorktreeOptions["worktreeCrashPoint"],
-	) {}
+	) {
+		this.signal?.addEventListener(
+			"abort",
+			() => {
+				// Git receives this same signal and starts stopping owned checkout writers.
+				// Drain them now, but leave deletion to the runner after its agents settle.
+				this.interruptedDrain = this.drainPendingCheckouts()
+				void this.interruptedDrain.catch(() => {})
+			},
+			{ once: true },
+		)
+	}
 
 	async getWorktree(
 		id: string,
@@ -253,10 +309,12 @@ class WorktreePool implements ReviewWorktreePool {
 				await atomicJson(join(this.runDir, MANIFEST), this.manifest)
 				await this.crashPoint?.("before-add", { path, runDir: this.runDir })
 				await gitText(this.repository, ["worktree", "add", "--quiet", "--detach", path, worktreeBase.pinnedSha], {
-					signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+					signal: this.signal,
+					timeout: GIT_NO_TIMEOUT,
+					processGroup: "owned",
 				})
 				await this.crashPoint?.("after-add", { path, runDir: this.runDir })
-				const gitAdminDir = await captureReviewWorktreeGitAdmin(path, AbortSignal.timeout(CLEANUP_TIMEOUT_MS))
+				const gitAdminDir = await captureReviewWorktreeGitAdmin(path, this.signal)
 				await mkdir(worktreeBase.scratchDir, { recursive: true, mode: 0o700 })
 				entry.gitAdminDir = gitAdminDir
 				entry.status = "ready"
@@ -268,10 +326,11 @@ class WorktreePool implements ReviewWorktreePool {
 				this.worktrees.set(key, worktree)
 				return worktree
 			} catch (error) {
-				await rm(path, { recursive: true, force: true }).catch(() => {})
-				await gitText(this.repository, ["worktree", "prune"], {
-					signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-				}).catch(() => {})
+				if (error instanceof GitProcessGroupCleanupError) this.checkoutSettlementFailed = true
+				if (!this.signal?.aborted) {
+					await removeReviewTree(path).catch(() => {})
+					await gitText(this.repository, ["worktree", "prune"], reviewCleanupGitOptions()).catch(() => {})
+				}
 				throw error
 			}
 		})
@@ -337,6 +396,108 @@ class WorktreePool implements ReviewWorktreePool {
 		}
 	}
 
+	private async drainPendingCheckouts(): Promise<void> {
+		const creations = [...this.pending.values()]
+		if (this.checkoutSettlementFailed) {
+			throw new Error("An interrupted reviewer checkout process could not be reaped; its manifest was retained.")
+		}
+		if (creations.length === 0) return
+		const signal = AbortSignal.timeout(REVIEW_CLEANUP_GIT_TIMEOUT_MS)
+		let onTimeout!: () => void
+		const timeout = new Promise<never>((_resolve, reject) => {
+			onTimeout = () => reject(new Error("Timed out draining in-flight reviewer checkout processes."))
+			signal.addEventListener("abort", onTimeout, { once: true })
+		})
+		try {
+			if (signal.aborted) onTimeout()
+			await Promise.race([Promise.allSettled(creations).then(() => undefined), timeout])
+		} finally {
+			signal.removeEventListener("abort", onTimeout)
+		}
+		if (this.checkoutSettlementFailed) {
+			throw new Error("An interrupted reviewer checkout process could not be reaped; its manifest was retained.")
+		}
+	}
+
+	private async removeAfterDrain(): Promise<void> {
+		await serializeRepository(this.repository, async () => {
+			const failures: unknown[] = []
+			for (const entry of [...this.entries.values()].reverse()) {
+				const removalErrors: unknown[] = []
+				let fallbackFailed = false
+				try {
+					if (await pathExists(entry.path)) {
+						await gitText(this.repository, ["worktree", "remove", "--force", entry.path], {
+							...reviewCleanupGitOptions(),
+						})
+					}
+				} catch (error) {
+					removalErrors.push(error)
+					try {
+						await removeOwnedWorktreeFallback(this.runDir, entry.path)
+					} catch (fallbackError) {
+						fallbackFailed = true
+						removalErrors.push(fallbackError)
+					}
+				}
+				try {
+					if (fallbackFailed || (await pathExists(entry.path))) {
+						failures.push(
+							new AggregateError(removalErrors, `Could not remove reviewer worktree checkout ${entry.path}.`),
+						)
+					}
+				} catch (error) {
+					removalErrors.push(error)
+					failures.push(
+						new AggregateError(removalErrors, `Could not verify reviewer worktree checkout removal ${entry.path}.`),
+					)
+				}
+			}
+			// Stale registrations alone must not pin the target, but a failed prune
+			// remains actionable and retains its manifest for a later recovery sweep.
+			let pruneFailure: unknown
+			try {
+				await gitText(this.repository, ["worktree", "prune"], reviewCleanupGitOptions())
+			} catch (error) {
+				pruneFailure = error
+			}
+			if (failures.length === 0 && pruneFailure !== undefined) {
+				this.cleaned = false
+				const retainedFailures: unknown[] = [
+					new AggregateError(
+						[pruneFailure],
+						"Could not prune reviewer worktree registrations; retry the recovery sweep.",
+					),
+				]
+				try {
+					await removeRunContentsExceptManifest(this.runDir)
+				} catch (error) {
+					retainedFailures.push(error)
+				}
+				try {
+					await this.releaseTarget()
+				} catch (error) {
+					retainedFailures.push(error)
+				}
+				throw new AggregateError(
+					retainedFailures,
+					"Could not finish reviewer worktree cleanup; the run manifest was retained for recovery.",
+				)
+			}
+			if (pruneFailure !== undefined) {
+				failures.push(new AggregateError([pruneFailure], "Could not prune reviewer worktree registrations."))
+			}
+			if (failures.length) {
+				this.cleaned = false
+				const suffix = this.manifest.snapshotRef ? "; the snapshot ref remains pinned." : "."
+				throw new AggregateError(failures, `Could not remove every reviewer worktree${suffix}`)
+			}
+			await removeRunContentsExceptManifest(this.runDir)
+			await this.releaseTarget()
+			await removeReviewTree(this.runDir)
+		})
+	}
+
 	cleanup = (): Promise<void> => {
 		if (this.cleanupPromise) return this.cleanupPromise
 		this.cleaned = true
@@ -344,28 +505,7 @@ class WorktreePool implements ReviewWorktreePool {
 			waiter.signal?.removeEventListener("abort", waiter.onAbort ?? (() => {}))
 			waiter.reject(new Error("Reviewer worktrees were cleaned up before a lease became available."))
 		}
-		const operation = serializeRepository(this.repository, async () => {
-			const failures: unknown[] = []
-			for (const entry of [...this.entries.values()].reverse()) {
-				try {
-					if (await pathExists(entry.path)) {
-						await gitText(this.repository, ["worktree", "remove", "--force", entry.path], {
-							signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-						})
-					}
-				} catch (error) {
-					failures.push(error)
-				}
-			}
-			if (failures.length) {
-				this.cleaned = false
-				throw new AggregateError(failures, "Could not remove every reviewer worktree; the snapshot ref remains pinned.")
-			}
-			await removeRunContentsExceptManifest(this.runDir)
-			await gitText(this.repository, ["worktree", "prune"], { signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS) })
-			await this.releaseTarget()
-			await rm(this.runDir, { recursive: true, force: true })
-		})
+		const operation = (this.interruptedDrain ?? this.drainPendingCheckouts()).then(() => this.removeAfterDrain())
 		this.cleanupPromise = operation.catch((error) => {
 			this.cleanupPromise = undefined
 			throw error
@@ -413,11 +553,30 @@ export async function createReviewWorktreePool(options: ReviewWorktreeOptions): 
 			options.concurrency ?? 1,
 			options.target.cleanup,
 			manifest,
+			options.signal,
 			options.worktreeCrashPoint,
 		)
 	} catch (error) {
-		if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {})
-		await options.target.cleanup().catch(() => {})
+		const cleanupErrors: unknown[] = []
+		if (runDir) {
+			try {
+				await removeReviewTree(runDir)
+			} catch (cleanupError) {
+				cleanupErrors.push(cleanupError)
+			}
+		}
+		try {
+			await options.target.cleanup()
+		} catch (cleanupError) {
+			cleanupErrors.push(cleanupError)
+		}
+		if (cleanupErrors.length > 0) {
+			const cleanup =
+				cleanupErrors.length === 1
+					? cleanupErrors[0]
+					: new AggregateError(cleanupErrors, "Could not clean up the incomplete reviewer worktree pool.")
+			throw withCleanupError(error, cleanup)
+		}
 		throw error
 	}
 }
@@ -443,7 +602,7 @@ function parseManifest(runDir: string, value: unknown): WorktreeManifest {
 async function removeRunContentsExceptManifest(runDir: string): Promise<void> {
 	for (const entry of await readdir(runDir)) {
 		if (entry === MANIFEST) continue
-		await rm(join(runDir, entry), { recursive: true, force: true })
+		await removeReviewTree(join(runDir, entry))
 	}
 }
 
@@ -480,12 +639,15 @@ export async function recoverReviewWorktrees(
 			const manifestPath = join(runDir, MANIFEST)
 			if (!(await pathExists(manifestPath))) continue
 			const metadata = await stat(manifestPath)
-			if (options.olderThanMs > 0 && metadata.mtimeMs > cutoff) continue
 			const manifest = parseManifest(runDir, JSON.parse(await readFile(manifestPath, "utf8")))
-			if (await ownerIsLive(manifest)) continue
+			const ownerState = await reviewOwnerState(manifest)
+			if (ownerState === "live") continue
+			// A zero age threshold is used for local crash recovery, never as evidence
+			// that a foreign or otherwise unverifiable owner can be reclaimed.
+			if (ownerState === "unknown" && (options.olderThanMs === 0 || metadata.mtimeMs > cutoff)) continue
 			await serializeRepository(manifest.repository, async () => {
 				if (!(await pathExists(manifest.repository))) {
-					await rm(runDir, { recursive: true, force: true })
+					await removeReviewTree(runDir)
 					recovered.push({
 						runDir,
 						repository: manifest.repository,
@@ -502,16 +664,20 @@ export async function recoverReviewWorktrees(
 						const result = await gitBytes(manifest.repository, args, {
 							signal: options.signal,
 							allowFailure: true,
+							timeout: GIT_NO_TIMEOUT,
 						})
 						if (result.exitCode !== 0 && (await pathExists(join(path, ".git")))) {
 							throw gitResultError(args, result)
 						}
-						await rm(path, { recursive: true, force: true })
+						await removeOwnedWorktreeFallback(runDir, path)
 					}
 					removedWorktrees.push(path)
 				}
 				await removeRunContentsExceptManifest(runDir)
-				await gitText(manifest.repository, ["worktree", "prune"], { signal: options.signal })
+				await gitText(manifest.repository, ["worktree", "prune"], {
+					signal: options.signal,
+					timeout: GIT_NO_TIMEOUT,
+				})
 				if (manifest.snapshotRef) {
 					await cleanupReviewSnapshot({
 						root: manifest.repository,
@@ -520,7 +686,7 @@ export async function recoverReviewWorktrees(
 						signal: options.signal,
 					})
 				}
-				await rm(runDir, { recursive: true, force: true })
+				await removeReviewTree(runDir)
 				recovered.push({
 					runDir,
 					repository: manifest.repository,

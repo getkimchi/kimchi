@@ -1,6 +1,8 @@
 import { lstat, readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { isCombinedCleanupError, withCleanupError } from "../../shared/cleanup-error.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { REVIEW_ORCHESTRATOR_TOOLS, WAIT_FOR_LENSES_TOOL } from "../../shared/review-orchestration-tools.js"
 import { utf8Prefix } from "../../shared/utf8-prefix.js"
 import { runAgent, type ToolActivity } from "../agents/manager/agent-runner.js"
 import { getSessionState } from "../bash-background/session-registry.js"
@@ -48,9 +50,7 @@ import {
 	createReviewOrchestratorExtension,
 	REVIEW_COMMAND_EXIT_STATUS_PROMPT,
 	REVIEW_EXECUTION_RULES_PROMPT,
-	REVIEW_ORCHESTRATOR_TOOLS,
 	REVIEW_PROBE_SAFETY_PROMPT,
-	WAIT_FOR_LENSES_TOOL,
 } from "./orchestrator.js"
 import {
 	candidateInputDigest,
@@ -98,7 +98,23 @@ function testGraceMs(name: "SUBMIT" | "CANCELLATION", productionMs: number): num
 const DEFAULT_SUBMIT_GRACE_MS = testGraceMs("SUBMIT", 30_000)
 const DEFAULT_CANCELLATION_GRACE_MS = testGraceMs("CANCELLATION", 1_000)
 const CLEANUP_EXIT_MARGIN_MS = 100
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 export const REVIEW_PANEL_FINAL_WRITE_HEADROOM_MS = 5_000
+
+function isInitialSetupCancellation(error: unknown, signal?: AbortSignal): boolean {
+	if (!signal?.aborted) return false
+	const seen = new Set<unknown>()
+	const pending = [error]
+	while (pending.length > 0) {
+		const current = pending.pop()
+		if (!current || seen.has(current)) continue
+		if (current === signal.reason || (current instanceof Error && current.name === "AbortError")) return true
+		seen.add(current)
+		if (current instanceof AggregateError) pending.push(...current.errors)
+		if (current instanceof Error) pending.push(current.cause)
+	}
+	return false
+}
 
 async function cleanupWithDeadline(
 	runner: ReviewRunner,
@@ -116,6 +132,59 @@ async function cleanupWithDeadline(
 	}
 	await raceWithTimeout(cleanup, Math.max(0, boundedDeadline - Date.now() - CLEANUP_EXIT_MARGIN_MS), undefined)
 	void cleanup.catch(() => {})
+}
+
+async function settleReviewPanel(options: {
+	store: ReviewPanelStateStore
+	usage: ReviewPanelUsageBuffer
+	getRunner: () => ReviewRunner | undefined
+	deadline: number | undefined
+	signal?: AbortSignal
+	cancellationGraceMs?: number
+	missingResultMessage: string
+	operation: (captureSetupCleanupFailure: (error: unknown) => void) => Promise<ReviewPanelResult>
+}): Promise<ReviewPanelResult> {
+	let completed: ReviewPanelResult | undefined
+	let hasFailure = false
+	let failure: unknown
+	let hasCleanupFailure = false
+	let cleanupFailure: unknown
+	const captureSetupCleanupFailure = (error: unknown) => {
+		if (!isCombinedCleanupError(error)) return
+		hasCleanupFailure = true
+		cleanupFailure = error
+	}
+	try {
+		completed = await options.operation(captureSetupCleanupFailure)
+	} catch (error) {
+		hasFailure = true
+		failure = error
+	} finally {
+		try {
+			try {
+				await options.store.close()
+				const runner = options.getRunner()
+				if (runner) {
+					await cleanupWithDeadline(runner, options.deadline, options.signal, options.cancellationGraceMs)
+				}
+			} finally {
+				try {
+					await options.usage.flush({ deadline: options.deadline, exitMarginMs: CLEANUP_EXIT_MARGIN_MS })
+				} finally {
+					options.usage.close()
+				}
+			}
+		} catch (cleanupError) {
+			hasCleanupFailure = true
+			cleanupFailure = cleanupError
+		}
+	}
+	if (hasFailure) {
+		throw hasCleanupFailure ? withCleanupError(failure, cleanupFailure) : failure
+	}
+	if (hasCleanupFailure) throw cleanupFailure
+	if (completed === undefined) throw new Error(options.missingResultMessage)
+	return completed
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -182,6 +251,37 @@ function finalWriteHeadroomValue(value: number | undefined): number {
 		)
 	}
 	return headroom
+}
+
+function armInitialPreparationDeadline(
+	deadline: number | undefined,
+	headroomMs: number,
+	signal: AbortSignal | undefined,
+): { signal?: AbortSignal; deadlineSignal?: AbortSignal; clear: () => void } {
+	if (deadline === undefined) return { signal, clear: () => {} }
+	const controller = new AbortController()
+	// Initial fallback has no orchestration to settle; retain one cancellation grace for publication.
+	const cutoff = deadline - headroomMs - DEFAULT_CANCELLATION_GRACE_MS
+	const abort = () => controller.abort(new Error("Review initial worktree preparation reached the manifest deadline."))
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const arm = () => {
+		const remaining = cutoff - Date.now()
+		if (remaining <= 0) {
+			timer = undefined
+			abort()
+			return
+		}
+		timer = setTimeout(arm, Math.min(remaining, MAX_TIMER_DELAY_MS))
+	}
+	arm()
+	return {
+		signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+		deadlineSignal: controller.signal,
+		clear: () => {
+			if (timer !== undefined) clearTimeout(timer)
+			timer = undefined
+		},
+	}
 }
 
 /** B is measured before the first checkout. No local deadline means no cutoff. */
@@ -482,7 +582,10 @@ async function rescanAllWriters(store: ReviewPanelStateStore, outputDir: string)
 async function finalizeWithWriterRescan(
 	store: ReviewPanelStateStore,
 	outputDir: string,
-	options: Pick<FinalizeReviewPanelOptions, "hasVerifier" | "reconcile" | "environmentGaps" | "worktreeRoot">,
+	options: Pick<
+		FinalizeReviewPanelOptions,
+		"hasVerifier" | "reconcile" | "environmentGaps" | "worktreeRoot" | "timeLimitReached"
+	>,
 ): Promise<ReviewPanelResult> {
 	for (let attempt = 0; attempt < 4; attempt += 1) {
 		const inputDigest = candidateInputDigest(store.state.candidates)
@@ -508,6 +611,7 @@ async function finalizeWithWriterRescan(
 		hasVerifier: false,
 		environmentGaps: options.environmentGaps,
 		worktreeRoot: options.worktreeRoot,
+		timeLimitReached: options.timeLimitReached,
 	})
 }
 
@@ -543,6 +647,17 @@ type ReviewSlotJob =
 			revision: "head" | "base"
 			shared: ReviewSharedSetup | undefined
 	  }
+
+function reviewFollowUpProgress(
+	store: ReviewPanelStateStore,
+	orchestration: ReviewOrchestrationStore,
+): ReviewOrchestrationProgress["followUps"] {
+	return orchestration.orchestrationState.followUps.map((followUp) => ({
+		id: followUp.id,
+		status: followUp.status,
+		candidateCount: store.state.candidates.filter((candidate) => candidate.lens === followUp.id).length,
+	}))
+}
 
 class OrchestrationDriver {
 	private readonly active = new Map<string, Promise<unknown>>()
@@ -593,12 +708,7 @@ class OrchestrationDriver {
 			phase,
 			fallback,
 			...(activity ? { activity } : {}),
-			followUps: this.options.orchestration.orchestrationState.followUps.map((followUp) => ({
-				id: followUp.id,
-				status: followUp.status,
-				candidateCount: this.options.store.state.candidates.filter((candidate) => candidate.lens === followUp.id)
-					.length,
-			})),
+			followUps: reviewFollowUpProgress(this.options.store, this.options.orchestration),
 		})
 	}
 
@@ -1087,16 +1197,38 @@ class OrchestrationDriver {
 			}
 		}
 		if (setup?.kind === "recipe") {
-			const unverified = this.options.runner.unverifiedOrchestratorRecipe(setup.commands)
-			if (unverified.length > 0) {
+			const rejections = this.options.runner.orchestratorRecipeRejections(setup.commands)
+			const unverified = rejections
+				.filter((rejection) => rejection.reason === "unobserved")
+				.map((rejection) => rejection.command)
+			const unsupportedRedirects = rejections
+				.filter((rejection) => rejection.reason === "unsupported_redirect")
+				.map((rejection) => rejection.command)
+			if (rejections.length > 0) {
+				const errors: string[] = []
+				if (unsupportedRedirects.length > 0) {
+					const commands = unsupportedRedirects.map((command) => JSON.stringify(command.command)).join("; ")
+					errors.push(
+						`${unsupportedRedirects.length} command(s) have unsupported output redirects: ${commands}. Use a relative path that resolves inside the orchestrator worktree or an allowed device sink; non-device absolute paths cannot be replayed. Correct each rejected command, run the corrected command with Bash at the same relative cwd and confirm a fresh successful execution with exit 0, then retry start_lenses.`,
+					)
+				}
+				if (unverified.length > 0) {
+					errors.push(
+						`${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
+					)
+				}
 				return {
 					started: false,
-					error: `Recipe rejected: ${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
-					unverified_commands: unverified,
+					error: `Recipe rejected: ${errors.join(" ")}`,
+					...(unverified.length > 0 ? { unverified_commands: unverified } : {}),
+					...(unsupportedRedirects.length > 0 ? { unsupported_redirect_commands: unsupportedRedirects } : {}),
 				}
 			}
 		}
 		await this.options.orchestration.updateSetup((state) => {
+			// The cutoff may win after the initial lensesStarted check. Its
+			// unavailable outcomes are authoritative over this late declaration.
+			if (state.cutoffFired) return
 			state.setup = setup
 			for (const worktree of state.worktrees) {
 				const note = notes.find((entry) => matchesWorktree(entry.worktree, worktree))
@@ -1613,90 +1745,156 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 	let phase: ReviewPanelPhase = "setup"
 	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
-	const runner = await makeRunner({
-		ctx: options.ctx,
-		pi: options.pi,
-		target,
-		outputDir,
-		concurrency: selection.slotCount,
-		execute: options.execute,
-		permissionMode: options.permissionMode,
-		allowInstall: options.allowInstall,
-		rootDir: options.rootDir,
+	let runner: ReviewRunner | undefined
+	return settleReviewPanel({
+		store,
+		usage,
+		getRunner: () => runner,
+		deadline,
 		signal: options.signal,
-		spawnAgent: options.spawnAgent,
-	})
-	try {
-		const startOfSetup = Date.now()
-		const prepared = await runner.prepareOrchestration(selection.lenses.map((lens) => lens.writer))
-		const worktrees = [prepared.orchestrator, ...prepared.lenses]
-		const orchestration = await ReviewOrchestrationStore.create(outputDir, {
-			setup: {
-				schema_version: REVIEW_SETUP_STATE_VERSION,
-				startedAt: startOfSetup,
-				cutoffAt: reviewSetupCutoff(startOfSetup, deadline, headroomMs, options.reconciliationReserveMs),
-				cutoffFired: false,
-				worktrees: worktrees.map((worktree) => ({
-					worktree: worktree.id,
-					path: worktree.path,
-					status: options.execute ? "not_finished" : "static",
-					note: options.execute ? "Setup has not been reported." : "Static read-only review.",
-				})),
-			},
-			orchestration: {
-				schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
-				phase: "setup",
-				execute: options.execute === true,
-				lensesStarted: false,
-				orchestrator: { id: "orchestrator", status: "running", worktreePath: prepared.orchestrator.path },
-				followUps: [],
-				shared: { artifacts: [], paths: [], commands: [] },
-				suiteOutcome: { status: "not_run", note: "The orchestrator has not reported a relevant-test outcome." },
-				unresolvedQuestions: [],
-				resolvedEnvironmentGaps: [],
-			},
-		})
-		const driver = new OrchestrationDriver({
-			target,
-			runner,
-			store,
-			orchestration,
-			outputDir,
-			usage,
-			agent: options.agent,
-			execute: options.execute === true,
-			allowInstall: options.allowInstall === true,
-			deadline,
-			headroomMs,
-			signal: options.signal,
-			environmentGaps: options.environmentGaps,
-			reconciliationReserveMs: options.reconciliationReserveMs,
-			submitGraceMs: options.submitGraceMs,
-			cancellationGraceMs: options.cancellationGraceMs,
-			setPhase: (next) => {
-				phase = next
-			},
-			onProgress: options.onProgress,
-			onOrchestrationProgress: options.onOrchestrationProgress,
-		})
-		const result = await driver.run()
-		await usage.flush()
-		driver.complete(result)
-		options.onProgress?.(result.progress)
-		options.onResultReady?.(result)
-		return result
-	} finally {
-		try {
-			await store.close()
-			await cleanupWithDeadline(runner, deadline, options.signal, options.cancellationGraceMs)
-		} finally {
-			try {
-				await usage.flush({ deadline, exitMarginMs: CLEANUP_EXIT_MARGIN_MS })
-			} finally {
-				usage.close()
+		cancellationGraceMs: options.cancellationGraceMs,
+		missingResultMessage: "Review panel finished without a result.",
+		operation: async (captureSetupCleanupFailure) => {
+			const startOfSetup = Date.now()
+			const initialDeadline = armInitialPreparationDeadline(deadline, headroomMs, options.signal)
+			const initial = await (async () => {
+				try {
+					const createdRunner = await makeRunner({
+						ctx: options.ctx,
+						pi: options.pi,
+						target,
+						outputDir,
+						concurrency: selection.slotCount,
+						execute: options.execute,
+						permissionMode: options.permissionMode,
+						allowInstall: options.allowInstall,
+						rootDir: options.rootDir,
+						signal: initialDeadline.signal,
+						spawnAgent: options.spawnAgent,
+					})
+					runner = createdRunner
+					return {
+						runner: createdRunner,
+						prepared: await createdRunner.prepareOrchestration(selection.lenses.map((lens) => lens.writer)),
+					}
+				} catch (error) {
+					if (!isInitialSetupCancellation(error, initialDeadline.signal)) throw error
+					captureSetupCleanupFailure(error)
+					return undefined
+				} finally {
+					initialDeadline.clear()
+				}
+			})()
+			if (initial === undefined) {
+				const timeLimitReached = initialDeadline.deadlineSignal?.aborted === true
+				await ReviewOrchestrationStore.create(outputDir, {
+					setup: {
+						schema_version: REVIEW_SETUP_STATE_VERSION,
+						startedAt: startOfSetup,
+						cutoffAt: reviewSetupCutoff(startOfSetup, deadline, headroomMs, options.reconciliationReserveMs),
+						cutoffFired: timeLimitReached,
+						worktrees: [],
+					},
+					orchestration: {
+						schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+						phase: "failed",
+						execute: options.execute === true,
+						lensesStarted: false,
+						orchestrator: { id: "orchestrator", status: "cancelled", worktreePath: "" },
+						followUps: [],
+						shared: { artifacts: [], paths: [], commands: [] },
+						suiteOutcome: {
+							status: "not_run",
+							note: "Review was cancelled before initial worktree preparation completed.",
+						},
+						timeLimitReached,
+						unresolvedQuestions: [],
+						resolvedEnvironmentGaps: [],
+					},
+				})
+				phase = "reserve"
+				await store.update((state) => {
+					for (const lens of state.lenses) {
+						if (lens.status === "queued" || lens.status === "running") {
+							lens.status = "cancelled"
+							lens.error = "Review was cancelled before initial worktree preparation completed."
+						}
+					}
+				})
+				options.onProgress?.(progressFor(store.state, phase))
+				phase = "reconciling"
+				options.onProgress?.(progressFor(store.state, phase))
+				const result = await finalizeWithWriterRescan(store, outputDir, {
+					worktreeRoot: runner?.worktrees.runDir,
+					hasVerifier: false,
+					environmentGaps: options.environmentGaps,
+					timeLimitReached,
+				})
+				await usage.flush()
+				options.onProgress?.(result.progress)
+				options.onResultReady?.(result)
+				return result
+			} else {
+				const { runner: initialRunner, prepared } = initial
+				const worktrees = [prepared.orchestrator, ...prepared.lenses]
+				const orchestration = await ReviewOrchestrationStore.create(outputDir, {
+					setup: {
+						schema_version: REVIEW_SETUP_STATE_VERSION,
+						startedAt: startOfSetup,
+						cutoffAt: reviewSetupCutoff(startOfSetup, deadline, headroomMs, options.reconciliationReserveMs),
+						cutoffFired: false,
+						worktrees: worktrees.map((worktree) => ({
+							worktree: worktree.id,
+							path: worktree.path,
+							status: options.execute ? "not_finished" : "static",
+							note: options.execute ? "Setup has not been reported." : "Static read-only review.",
+						})),
+					},
+					orchestration: {
+						schema_version: REVIEW_ORCHESTRATION_STATE_VERSION,
+						phase: "setup",
+						execute: options.execute === true,
+						lensesStarted: false,
+						orchestrator: { id: "orchestrator", status: "running", worktreePath: prepared.orchestrator.path },
+						followUps: [],
+						shared: { artifacts: [], paths: [], commands: [] },
+						suiteOutcome: { status: "not_run", note: "The orchestrator has not reported a relevant-test outcome." },
+						unresolvedQuestions: [],
+						resolvedEnvironmentGaps: [],
+					},
+				})
+				const driver = new OrchestrationDriver({
+					target,
+					runner: initialRunner,
+					store,
+					orchestration,
+					outputDir,
+					usage,
+					agent: options.agent,
+					execute: options.execute === true,
+					allowInstall: options.allowInstall === true,
+					deadline,
+					headroomMs,
+					signal: options.signal,
+					environmentGaps: options.environmentGaps,
+					reconciliationReserveMs: options.reconciliationReserveMs,
+					submitGraceMs: options.submitGraceMs,
+					cancellationGraceMs: options.cancellationGraceMs,
+					setPhase: (next) => {
+						phase = next
+					},
+					onProgress: options.onProgress,
+					onOrchestrationProgress: options.onOrchestrationProgress,
+				})
+				const result = await driver.run()
+				await usage.flush()
+				driver.complete(result)
+				options.onProgress?.(result.progress)
+				options.onResultReady?.(result)
+				return result
 			}
-		}
-	}
+		},
+	})
 }
 
 /** Resume the persisted orchestrator with durable candidates after a crash.
@@ -1766,89 +1964,134 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 	const permissionMode = store.state.permissionMode
 	const allowInstall = options.execute === true && store.state.allowInstall === true
 	let runner: ReviewRunner | undefined
-	try {
-		const finalReusable =
-			(store.state.reconciliation.status === "reconciled" && store.state.reconciliation.semantic !== undefined) ||
-			(store.state.reconciliation.status === "fallback" &&
-				store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
-		let result: ReviewPanelResult
-		let driver: OrchestrationDriver | undefined
-		if (finalReusable) {
-			result = await finalizeWithWriterRescan(store, outputDir, {
-				worktreeRoot: runner?.worktrees.runDir,
-				hasVerifier: false,
-				environmentGaps: options.environmentGaps,
-			})
-		} else {
-			runner = await makeRunner({
-				ctx: options.ctx,
-				pi: options.pi,
-				target,
-				outputDir,
-				concurrency: 1,
-				execute: options.execute,
-				permissionMode,
-				allowInstall,
-				rootDir: options.rootDir,
-				signal: options.signal,
-				spawnAgent: options.spawnAgent,
-			})
-			const worktree = await runner.worktrees.getWorktree("orchestrator", { kind: "orchestrator", revision: "head" })
-			await orchestration.updateOrchestration((state) => {
-				state.orchestrator.worktreePath = worktree.path
-				state.orchestrator.status = "running"
-				state.execute = options.execute === true
-			})
-			await orchestration.updateSetup((state) => {
-				const orchestratorWorktree = state.worktrees.find((entry) => entry.worktree === "orchestrator")
-				if (orchestratorWorktree) orchestratorWorktree.path = worktree.path
-				else
-					state.worktrees.unshift({
-						worktree: "orchestrator",
-						path: worktree.path,
-						status: "unavailable",
-						note: "Previous setup did not finish.",
-						reason: "No orchestrator setup outcome was recovered.",
+	return settleReviewPanel({
+		store,
+		usage,
+		getRunner: () => runner,
+		deadline,
+		signal: options.signal,
+		cancellationGraceMs: options.cancellationGraceMs,
+		missingResultMessage: "Review panel wrap-up finished without a result.",
+		operation: async (captureSetupCleanupFailure) => {
+			const finalReusable =
+				(store.state.reconciliation.status === "reconciled" && store.state.reconciliation.semantic !== undefined) ||
+				(store.state.reconciliation.status === "fallback" &&
+					store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
+			let result: ReviewPanelResult
+			let driver: OrchestrationDriver | undefined
+			if (finalReusable) {
+				result = await finalizeWithWriterRescan(store, outputDir, {
+					worktreeRoot: runner?.worktrees.runDir,
+					hasVerifier: false,
+					environmentGaps: options.environmentGaps,
+				})
+			} else {
+				const checkoutDeadline = armInitialPreparationDeadline(deadline, headroomMs, options.signal)
+				const checkout = await (async () => {
+					try {
+						const createdRunner = await makeRunner({
+							ctx: options.ctx,
+							pi: options.pi,
+							target,
+							outputDir,
+							concurrency: 1,
+							execute: options.execute,
+							permissionMode,
+							allowInstall,
+							rootDir: options.rootDir,
+							signal: checkoutDeadline.signal,
+							spawnAgent: options.spawnAgent,
+						})
+						runner = createdRunner
+						return {
+							runner: createdRunner,
+							worktree: await createdRunner.worktrees.getWorktree("orchestrator", {
+								kind: "orchestrator",
+								revision: "head",
+							}),
+						}
+					} catch (error) {
+						if (!isInitialSetupCancellation(error, checkoutDeadline.signal)) throw error
+						captureSetupCleanupFailure(error)
+						return undefined
+					} finally {
+						checkoutDeadline.clear()
+					}
+				})()
+				if (checkout === undefined) {
+					const checkoutTimeLimitReached = checkoutDeadline.deadlineSignal?.aborted === true
+					await orchestration.updateSetup((state) => {
+						state.cutoffFired ||= checkoutTimeLimitReached
 					})
-			})
-			driver = new OrchestrationDriver({
-				target,
-				runner,
-				store,
-				orchestration,
-				outputDir,
-				usage,
-				agent: options.agent,
-				execute: options.execute === true,
-				allowInstall,
-				deadline,
-				headroomMs,
-				signal: options.signal,
-				environmentGaps: options.environmentGaps,
-				cancellationGraceMs: options.cancellationGraceMs,
-				setPhase: (next) => {
-					phase = next
-				},
-				onProgress: options.onProgress,
-				onOrchestrationProgress: options.onOrchestrationProgress,
-				resume: true,
-			})
-			result = await driver.run()
-		}
-		await usage.flush()
-		driver?.complete(result)
-		options.onProgress?.(result.progress)
-		return result
-	} finally {
-		try {
-			await store.close()
-			if (runner) await cleanupWithDeadline(runner, deadline, options.signal, options.cancellationGraceMs)
-		} finally {
-			try {
-				await usage.flush({ deadline, exitMarginMs: CLEANUP_EXIT_MARGIN_MS })
-			} finally {
-				usage.close()
+					await orchestration.updateOrchestration((state) => {
+						state.timeLimitReached = state.timeLimitReached === true || checkoutTimeLimitReached
+					})
+					result = await finalizeWithWriterRescan(store, outputDir, {
+						worktreeRoot: runner?.worktrees.runDir,
+						hasVerifier: false,
+						environmentGaps: options.environmentGaps,
+						timeLimitReached: orchestration.orchestrationState.timeLimitReached,
+					})
+				} else {
+					const { runner: resumedRunner, worktree } = checkout
+					await orchestration.updateOrchestration((state) => {
+						state.orchestrator.worktreePath = worktree.path
+						state.orchestrator.status = "running"
+						state.execute = options.execute === true
+					})
+					await orchestration.updateSetup((state) => {
+						const orchestratorWorktree = state.worktrees.find((entry) => entry.worktree === "orchestrator")
+						if (orchestratorWorktree) orchestratorWorktree.path = worktree.path
+						else
+							state.worktrees.unshift({
+								worktree: "orchestrator",
+								path: worktree.path,
+								status: "unavailable",
+								note: "Previous setup did not finish.",
+								reason: "No orchestrator setup outcome was recovered.",
+							})
+					})
+					driver = new OrchestrationDriver({
+						target,
+						runner: resumedRunner,
+						store,
+						orchestration,
+						outputDir,
+						usage,
+						agent: options.agent,
+						execute: options.execute === true,
+						allowInstall,
+						deadline,
+						headroomMs,
+						signal: options.signal,
+						environmentGaps: options.environmentGaps,
+						cancellationGraceMs: options.cancellationGraceMs,
+						setPhase: (next) => {
+							phase = next
+						},
+						onProgress: options.onProgress,
+						onOrchestrationProgress: options.onOrchestrationProgress,
+						resume: true,
+					})
+					result = await driver.run()
+				}
 			}
-		}
-	}
+			await usage.flush()
+			if (driver) driver.complete(result)
+			else {
+				options.onOrchestrationProgress?.({
+					phase: "complete",
+					fallback: result.progress.reconciliation.status === "fallback",
+					followUps: reviewFollowUpProgress(store, orchestration),
+				})
+			}
+			options.onProgress?.(result.progress)
+			return result
+		},
+	})
+}
+
+export const REVIEW_PANEL_TESTING = {
+	armInitialPreparationDeadline,
+	cancellationGraceMs: DEFAULT_CANCELLATION_GRACE_MS,
 }

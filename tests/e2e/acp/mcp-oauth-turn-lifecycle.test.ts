@@ -34,6 +34,12 @@ function agentEndCount(homeDir: string, sessionId: string): number {
 	return lifecycleEntries(homeDir, sessionId).filter((entry) => entry.type === "agent_end").length
 }
 
+// Telemetry exports (for example the perf.run event of a cancelled run) share
+// the fake server and can land at any time, so only chat requests count.
+function modelRequestCount(fixture: AcpMcpFixture): number {
+	return fixture.fake.requests.filter((request) => request.url.endsWith("/chat/completions")).length
+}
+
 function oauthPrompt(): acp.PromptRequest["prompt"] {
 	return [{ type: "text", text: OAUTH_PROMPT_TEXT }]
 }
@@ -141,7 +147,7 @@ it(
 			expect(first.stopReason).toBe("end_turn")
 			expect(agentEndCount(fixture.homeDir, sessionId)).toBe(1)
 			expect(fixture.mcp.eventsOfType("tool_called")).toHaveLength(0)
-			const modelRequestsBeforeAuthorization = fixture.fake.requests.length
+			const modelRequestsBeforeAuthorization = modelRequestCount(fixture)
 
 			const opened = await fixture.mcp.waitForEvent("oauth_browser_opened", {
 				description: "legacy MCP OAuth authorization",
@@ -152,7 +158,7 @@ it(
 			await expect
 				.poll(() => agentEndCount(fixture.homeDir, sessionId), { message: "legacy adapter follow-up" })
 				.toBe(2)
-			expect(fixture.fake.requests.length).toBeGreaterThan(modelRequestsBeforeAuthorization)
+			expect(modelRequestCount(fixture)).toBeGreaterThan(modelRequestsBeforeAuthorization)
 			expect(fixture.initializeResponse.agentCapabilities._meta).toMatchObject(OAUTH_TURN_META)
 
 			await delay(OAUTH_SETTLE_QUIET_MS)
@@ -249,10 +255,10 @@ it(
 
 			// No model or connector work belonging to the completed turn may arrive
 			// after its ACP and transcript terminal boundaries.
-			const modelRequests = fixture.fake.requests.length
+			const modelRequests = modelRequestCount(fixture)
 			const connectorCalls = fixture.mcp.eventsOfType("tool_called").length
 			await delay(OAUTH_SETTLE_QUIET_MS)
-			expect(fixture.fake.requests).toHaveLength(modelRequests)
+			expect(modelRequestCount(fixture)).toBe(modelRequests)
 			expect(fixture.mcp.eventsOfType("tool_called")).toHaveLength(connectorCalls)
 			expect(agentEndCount(fixture.homeDir, sessionId)).toBe(1)
 
@@ -444,14 +450,14 @@ throw new Error("Fixture remote browser launch failed after cancellation")
 				if (!value) throw new Error(`OAuth callback fixture omitted ${name}`)
 				callback.searchParams.set(name, value)
 			}
-			const modelRequestsBeforeStatus = fixture.fake.requests.length
+			const modelRequestsBeforeStatus = modelRequestCount(fixture)
 			const terminalCount = agentEndCount(fixture.homeDir, sessionId)
 			const callbackResponse = await fetch(callback, { signal: AbortSignal.timeout(OAUTH_ACTION_TIMEOUT_MS) })
 			await callbackResponse.text()
 			await fixture.mcp.waitForEvent("oauth_token_rejected", { where: { grantType: "authorization_code" } })
 			await delay(OAUTH_SETTLE_QUIET_MS)
 
-			expect(fixture.fake.requests).toHaveLength(modelRequestsBeforeStatus)
+			expect(modelRequestCount(fixture)).toBe(modelRequestsBeforeStatus)
 			expect(agentEndCount(fixture.homeDir, sessionId)).toBe(terminalCount)
 			expect(fixture.mcp.eventsOfType("tool_called")).toHaveLength(0)
 			expect(
@@ -658,7 +664,7 @@ it.each([
 			else await fixture.conn.request("session/close", { sessionId })
 			const interrupted = await withTimeout(original, `${kind} OAuth prompt`)
 			expect(interrupted.stopReason).toBe("cancelled")
-			const modelRequests = fixture.fake.requests.length
+			const modelRequests = modelRequestCount(fixture)
 			const terminalCount = agentEndCount(fixture.homeDir, sessionId)
 
 			if (kind === "close") {
@@ -672,7 +678,7 @@ it.each([
 				await fixture.mcp.waitForEvent("oauth_token_issued", { where: { grantType: "authorization_code" } })
 			}
 			await delay(OAUTH_SETTLE_QUIET_MS)
-			expect(fixture.fake.requests).toHaveLength(modelRequests)
+			expect(modelRequestCount(fixture)).toBe(modelRequests)
 			expect(fixture.mcp.eventsOfType("tool_called")).toHaveLength(0)
 			expect(agentEndCount(fixture.homeDir, sessionId)).toBe(terminalCount)
 			expect(
@@ -994,13 +1000,13 @@ it(
 			expect(fixture.client.agentTextBySession().get(sessionId)).toContain(
 				"The retry was rejected while the original watcher finishes.",
 			)
-			const modelRequests = fixture.fake.requests.length
+			const modelRequests = modelRequestCount(fixture)
 			const terminalCount = agentEndCount(fixture.homeDir, sessionId)
 
 			await openAuthorization(opened.target)
 			await fixture.mcp.waitForEvent("oauth_token_issued", { where: { grantType: "authorization_code" } })
 			await delay(OAUTH_SETTLE_QUIET_MS)
-			expect(fixture.fake.requests).toHaveLength(modelRequests)
+			expect(modelRequestCount(fixture)).toBe(modelRequests)
 			expect(agentEndCount(fixture.homeDir, sessionId)).toBe(terminalCount)
 			expect(fixture.mcp.eventsOfType("tool_called")).toHaveLength(0)
 		} finally {

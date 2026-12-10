@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
-import { createExtensionApi } from "../__mocks__/extension-api.js"
-import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
-	buildReviewOrchestratorPrompt,
-	createReviewOrchestratorExtension,
 	START_FOLLOW_UP_TOOL,
 	START_LENSES_TOOL,
 	WAIT_FOR_LENSES_TOOL,
 	WAIT_FOR_RESULTS_TOOL,
-} from "./orchestrator.js"
+} from "../../shared/review-orchestration-tools.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
+import { buildReviewOrchestratorPrompt, createReviewOrchestratorExtension } from "./orchestrator.js"
 import { followUpPrompt, reviewerPrompt, reviewSetupCutoff } from "./panel.js"
 
 const target = {
@@ -193,6 +192,43 @@ describe("review orchestrator tools", () => {
 		expect(received).toEqual({
 			notes: [{ worktree: "spec", note: "Integration checks remain coordinator-owned." }],
 			setup: { kind: "recipe", commands: [{ command: "install-locked", cwd: "packages/app" }] },
+		})
+	})
+
+	it("accepts exact device sink redirects when capturing setup", async () => {
+		const commands = [
+			"pnpm install --frozen-lockfile >/dev/null 2>&1",
+			"npm ci &>/dev/null",
+			"cmd 2>/dev/null",
+			"cmd >/dev/stdout",
+			"cmd 2>/dev/stderr",
+			"cmd >/dev/fd/1",
+		]
+		const { api, getRegisteredTool } = createExtensionApi()
+		let received: unknown
+		createReviewOrchestratorExtension({
+			...toolHooks(),
+			startLenses: async (_notes, _shared, setup) => {
+				received = setup
+				return {}
+			},
+		})(api)
+
+		await getRegisteredTool(START_LENSES_TOOL).execute(
+			"device-sink-redirects",
+			{
+				notes: [],
+				change_brief: "purpose clear",
+				setup: { recipe: commands.map((command) => ({ command })) },
+			},
+			undefined,
+			undefined,
+			{} as never,
+		)
+
+		expect(received).toEqual({
+			kind: "recipe",
+			commands: commands.map((command) => ({ command, cwd: "." })),
 		})
 	})
 

@@ -4,13 +4,13 @@ import { defaultAgentDir } from "../agent-dir.js"
 import { isProjectScopeAllowed } from "../project-scope-trust.js"
 
 /**
- * "Collapse work" setting — folds completed agent work (tool calls and,
- * in "all" mode, interstitial assistant commentary) into a single
- * "Worked for Xs" row.
+ * "Collapse work" setting. Folds completed agent work into a single
+ * "Worked for Xs" row: tool calls and the thinking between them, plus,
+ * in "all" mode, interstitial assistant text.
  *
  * Modes:
- *  - "all":   fold tool calls AND interstitial assistant commentary
- *  - "tools": fold tool calls only; assistant text and thinking stay visible
+ *  - "all":   fold tool calls, thinking and interstitial assistant text
+ *  - "tools": fold tool calls and thinking; assistant text stays visible
  *  - "off":   classic rendering, nothing folds (default)
  *
  * Booleans are accepted for convenience: true → "all", false → "off".
@@ -39,7 +39,13 @@ import { isProjectScopeAllowed } from "../project-scope-trust.js"
  * A missing/invalid `collapseWork` key defaults to "off".
  */
 
-export type CollapseWorkMode = "all" | "tools" | "off"
+export const COLLAPSE_WORK_MODES = ["all", "tools", "off"] as const
+
+export type CollapseWorkMode = (typeof COLLAPSE_WORK_MODES)[number]
+
+export function isCollapseWorkMode(value: unknown): value is CollapseWorkMode {
+	return COLLAPSE_WORK_MODES.includes(value as CollapseWorkMode)
+}
 
 /** Settings file a write landed in, or would land in. */
 export type CollapseWorkWriteScope = "global" | "project"

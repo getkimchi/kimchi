@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../../cli-args.js"
@@ -11,7 +12,6 @@ import { AUTO_MODEL_PROVIDER } from "../../auto-model/constants.js"
 import dapExtension from "../../dap.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createWorkerPermissionsExtension, getPermissionsExtensionOptions } from "../../permissions/index.js"
-import * as diagnostics from "../../work-attribution/diagnostics.js"
 import { flushWorkSummaries, readWorkRecords } from "../../work-attribution/summary.js"
 import { createWorkAttributionExtension, type WorkSegment } from "../../work-attribution.js"
 
@@ -19,6 +19,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "agent-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()
@@ -184,6 +186,11 @@ vi.mock("../worker-report.js", async (importOriginal) => {
 vi.mock("../../mcp/index.js", () => ({
 	createKimchiMcpAdapterExtension: vi.fn(() => () => {}),
 }))
+// Full mock: the memory extension adds backend and gateway plumbing. These
+// tests verify worker-factory wiring; extension.test.ts owns memory behavior.
+vi.mock("../../memory/index.js", () => ({
+	createMemoryExtension: vi.fn(() => () => {}),
+}))
 
 import {
 	type AgentSession,
@@ -211,12 +218,14 @@ import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
 import { FERMENT_TOOL_NAMES } from "../../ferment/tool-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
+import { createMemoryExtension } from "../../memory/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
+import { installKimchiHostPorts } from "../../work-attribution/host-ports.js"
 import { createInteractiveTimeBudget } from "../interactive-time-budget.js"
 import { getAgentConfig, getConfig, getToolNamesForType } from "../personas/agent-types.js"
 import { scanBriefSkills } from "../prompt/brief-skill-loader.js"
@@ -1759,6 +1768,88 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 		expect(emitSpy).toHaveBeenCalledWith({ type: "session_start", reason: "resume" })
 	})
 
+	it("resumeAgent: emits session_shutdown after the prompt so restarted extensions release their state", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: {
+				emit: vi.fn(async (event: { type: string; reason: string }) => lifecycle.push(`${event.type}:${event.reason}`)),
+			},
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn(async () => lifecycle.push("prompt")),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "continue", {})
+
+		expect(lifecycle).toEqual(["session_start:resume", "prompt", "session_shutdown:quit"])
+	})
+
+	it("resumeAgent: emits session_shutdown when the prompt throws", async () => {
+		const emitSpy = vi.fn()
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: emitSpy },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockRejectedValue(new Error("provider down")),
+		}
+
+		await expect(resumeAgent(session as unknown as AgentSession, "continue", {})).rejects.toThrow("provider down")
+
+		expect(emitSpy).toHaveBeenLastCalledWith({ type: "session_shutdown", reason: "quit" })
+	})
+
+	it("resumeAgent: a second resume restarts and shuts down extensions again", async () => {
+		const lifecycle: string[] = []
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: vi.fn(async (event: { type: string }) => lifecycle.push(event.type)) },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await resumeAgent(session as unknown as AgentSession, "first", {})
+		await resumeAgent(session as unknown as AgentSession, "second", {})
+
+		expect(lifecycle).toEqual(["session_start", "session_shutdown", "session_start", "session_shutdown"])
+	})
+
+	it("resumeAgent: does not emit session_shutdown when session_start fails", async () => {
+		const emitSpy = vi.fn(async (event: { type: string }) => {
+			if (event.type === "session_start") throw new Error("extension failed")
+		})
+		const session = {
+			subscribe: vi.fn(() => () => {}),
+			abort: vi.fn(),
+			steer: vi.fn(),
+			messages: [],
+			extensionRunner: { emit: emitSpy },
+			getSessionStats: vi.fn().mockReturnValue({
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+			prompt: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await expect(resumeAgent(session as unknown as AgentSession, "continue", {})).rejects.toThrow("extension failed")
+
+		expect(emitSpy).toHaveBeenCalledOnce()
+		expect(session.prompt).not.toHaveBeenCalled()
+	})
+
 	it("resumeAgent: applies an active-tool allowlist after extensions restart", async () => {
 		const lifecycle: string[] = []
 		const session = {
@@ -1766,7 +1857,7 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			abort: vi.fn(),
 			steer: vi.fn(),
 			messages: [],
-			extensionRunner: { emit: vi.fn(async () => lifecycle.push("session_start")) },
+			extensionRunner: { emit: vi.fn(async (event: { type: string }) => lifecycle.push(event.type)) },
 			setActiveToolsByName: vi.fn((names: string[]) => lifecycle.push(`tools:${names.join(",")}`)),
 			getSessionStats: vi.fn().mockReturnValue({
 				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1778,7 +1869,7 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			activeToolNames: ["submit_finding", "submit_summary"],
 		})
 
-		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt"])
+		expect(lifecycle).toEqual(["session_start", "tools:submit_finding,submit_summary", "prompt", "session_shutdown"])
 	})
 
 	it("resumeAgent: restores the owning worker's host before its resume lifecycle", async () => {
@@ -1792,7 +1883,9 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 			messages: [],
 			extensionRunner: {
 				setUIContext: (ui: unknown) => lifecycle.push(ui === uiContext ? "host-bound" : "unexpected-host"),
-				emit: vi.fn(async () => lifecycle.push("resume")),
+				emit: vi.fn(async (event: { type: string }) =>
+					lifecycle.push(event.type === "session_start" ? "resume" : event.type),
+				),
 			},
 			getSessionStats: vi.fn().mockReturnValue({
 				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -1811,12 +1904,12 @@ describe("runAgent — token_budget tool skip (R2)", () => {
 					cleanup = release
 				},
 			})
-			expect(lifecycle).toEqual(["host-bound", "resume"])
+			expect(lifecycle).toEqual(["host-bound", "resume", "session_shutdown"])
 		} finally {
 			cleanup()
 			removeAdapter()
 		}
-		expect(lifecycle).toEqual(["host-bound", "resume", "cleanup"])
+		expect(lifecycle).toEqual(["host-bound", "resume", "session_shutdown", "cleanup"])
 	})
 })
 
@@ -2885,15 +2978,17 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		mockSession(makeFakeSession({ emitUsage: false }))
 		const permissionMode: RunOptions["permissionMode"] = { mode: "auto", source: "runtime", initiatedBy: "system" }
 		const userApprovals = ["Dependency installation is approved inside the assigned fixture worktree."]
+		const workspaceRoots = { checkoutRoot: "/fixture/checkout", outputRoots: ["/fixture/scratch"] }
 
 		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "review", {
 			pi: pi as unknown as RunOptions["pi"],
 			permissionMode,
 			userApprovals,
+			workspaceRoots,
 		})
 
 		expect(mockCreateWorkerPermissionsExtension).toHaveBeenCalledWith(
-			expect.objectContaining({ modeOverride: permissionMode, userApprovals }),
+			expect.objectContaining({ modeOverride: permissionMode, userApprovals, workspaceRoots }),
 		)
 	})
 
@@ -3743,6 +3838,7 @@ describe("buildInlineExtensionFactories", () => {
 	beforeEach(() => {
 		// Deterministic resource gates: a fresh empty agent dir has no
 		// settings.json, so the definitions' defaults apply (dap enabled).
+		resetOrgPolicyForTests()
 		agentDir = mkdtempSync(join(tmpdir(), "inline-ext-deps-"))
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
 	})
@@ -3925,6 +4021,34 @@ describe("buildInlineExtensionFactories", () => {
 		const emptyArray = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
 		expect(emptyArray).toHaveLength(8)
+	})
+
+	it("loads memory for extendable workers with the parent's override key", async () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ resources: { "extensions.memory": true } }))
+		const createExtension = vi.mocked(createMemoryExtension)
+		createExtension.mockClear()
+		const memoryOverrideSessionManager = {} as InlineExtensionFactoryDeps["memoryOverrideSessionManager"]
+
+		const factories = buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+
+		expect(factories).toHaveLength(10) // Core/MCP factories plus memory.
+		const childApi = createExtensionApi()
+		for (const factory of factories) await runInlineExtension(factory, childApi.api)
+
+		expect(createExtension).toHaveBeenCalledOnce()
+		expect(createExtension).toHaveBeenCalledWith({ overrideSessionKey: memoryOverrideSessionManager })
+	})
+
+	it("does not load memory into hermetic or opted-out worker processes", () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ resources: { "extensions.memory": true } }))
+		const createExtension = vi.mocked(createMemoryExtension)
+		createExtension.mockClear()
+		const memoryOverrideSessionManager = {} as InlineExtensionFactoryDeps["memoryOverrideSessionManager"]
+		buildInlineExtensionFactories(makeDeps({ effectiveExtensions: false, memoryOverrideSessionManager }))
+		buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [], memoryOverrideSessionManager }))
+		vi.stubEnv("KIMCHI_MEMORY", "off")
+		buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+		expect(createExtension).not.toHaveBeenCalled()
 	})
 
 	it("omits the MCP adapter factory for isolated children (effectiveExtensions false)", () => {

@@ -155,100 +155,25 @@ Ferment V2's policy numbers are adjustable. Edit `~/.config/kimchi/harness/setti
 
 Only non-default values need to be specified; missing or invalid keys fall back to their default rather than failing the extension. The full verifier evidence, integrity-guard, and failure-handling rules are in the [runtime guide](docs/ferment-v2.md).
 
-## Ferment -- cross-session project management
+## Ferment — from objective to watched PR
 
-Ferment is Kimchi's progressive-refinement project mode for multi-session work. Instead of starting from scratch each chat, Ferment persists a structured plan (goal, phases, steps) as a JSON state file.
+Start an ordinary coding run with a researched scope, automatic PR creation, and follow-up repairs:
 
-### Quick start
-
-```bash
-kimchi --ferment "Build Tetris"
+```text
+/ferment add passwordless login and cover its callback flow
 ```
 
-Or inside an active session:
+Ferment works in the terminal UI and IDE clients. The agent performs a short research gate, states the scope, implements the objective on a feature branch, reviews its own diff once, and opens a ready-for-review GitHub PR or GitLab MR. An existing PR keeps its title and body and receives one summary comment.
 
-```
-/ferment new "Build Tetris"    # create a ferment
-/ferment auto                   # keep going until done or blocked
-```
+The verified PR is watched with `autoFix: true` and `mode: "all"`, covering CI failures and trusted review comments under the shared three-repair limit. ACP clients need the `prMonitoring` and `backgroundRuns` capabilities for the watch; the ordinary `/ferment` command and PR creation work without them.
 
-### Concepts
+Starting from default permission mode switches the session to auto without replacing the saved preference, and stays there after the run. Only organization policy and Plan mode refuse a new run; the model handles non-git directories and missing provider access during the task. If the agent is already processing, `/ferment` stores its objective and starts it at the next non-aborted settle; an aborted turn cancels the pending objective. A second run starts only after replacement is confirmed.
 
-- **Ferment** -- the top-level project (e.g. "Build Tetris", "Auth rewrite")
-- **Phase** -- a milestone within the project (e.g. "Canvas & Grid", "Movement")
-- **Step** -- a single executable task within a phase (e.g. "Create index.html")
-- **Decision** -- an architectural choice recorded for posterity
-- **Memory** -- a gotcha, convention, or pattern encountered during work
+After a turn with `git push`, `gh pr create`, or `glab mr create`, Kimchi checks once for an open PR whose head is the local HEAD of the checkout the model published from (or the session directory) and is past the run's starting head. If nothing is found, the plain pending flag remains set and Kimchi tries once again at the next settle. Lookup failures and a model that stops without a PR stay silent and leave the run active until the session ends; ordinary resume requires a new `/ferment`, while `/reload` preserves continuity. Use a git worktree when unrelated uncommitted changes should remain isolated or when you want to continue other work while the PR is watched. New worktrees need their own dependency and ignored-file setup.
 
-### State machine
+PR Watch does not repair merge conflicts and does not reply on review threads. After a restart, automatic repairs need a new grant unless automatic watching is enabled globally. Existing `.kimchi/ferments/` V1 runs cannot be resumed by this command; `--ferment-oneshot` and `--init-git` retain the legacy V1 path for Terminal-Bench.
 
-All lifecycle transitions are validated by a deterministic finite state machine that enforces valid state changes and prevents illegal operations (e.g. completing a step before it starts, skipping an already-completed phase).
-
-```
-draft -> planned -> running -> [paused] -> complete
-```
-
-1. **draft** -- created via `/ferment new`, agent collects goal and phases conversationally
-2. **planned** -- `scope_ferment` sets goal, criteria, constraints, phase breakdown
-3. **running** -- `activate_ferment_phase` starts a phase, agent executes steps
-4. **paused** -- user intervention required, or paused with `/ferment pause`
-5. **complete** -- all phases terminal
-
-### Continuation policy
-
-Controls whether the active ferment advances across phase boundaries.
-
-| Policy | Behavior | Command |
-|--------|----------|---------|
-| **manual** | Ask before moving to the next phase | `/ferment manual` |
-| **automated** | Keep going until complete, blocked, paused, or user input is needed | `/ferment auto` |
-
-Pause/resume is separate: `/ferment pause` stops the ferment, `/ferment resume` continues it using the current policy. `/ferment exit` leaves Ferment mode without deleting or abandoning the ferment; planned/running work is paused first, active Ferment UI/tools are cleared, and you can later select it from `/ferment list` or `/ferment switch`.
-
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/ferment` | Start a new ferment via prompt |
-| `/ferment new "Name"` | Create new ferment |
-| `/ferment switch <id>` | Resume by ID prefix or name |
-| `/ferment delete <id>` | Delete permanently |
-| `/ferment export` | Export stats to JSON |
-| `/ferment progress` | Open phase/step navigator overlay |
-| `/ferment manual` | Set manual continuation policy |
-| `/ferment auto` | Set automated continuation policy |
-| `/ferment pause` | Pause the active ferment lifecycle |
-| `/ferment resume` | Resume the active ferment lifecycle |
-| `/ferment exit` | Leave Ferment mode without deleting the ferment |
-
-### Recovery
-
-Every session writes a `ferment_reference` entry in the session log. On next start, the harness reads this entry and resumes from the exact state.
-
-```bash
-# Day 1
-$ kimchi --ferment "Build Tetris"
-# ... agent works, crashes, terminal closes ...
-
-# Day 2
-$ kimchi --ferment "Build Tetris"
-# -> Rehydrates state, continues Phase 2 exactly where it left off
-```
-
-### Where state lives
-
-```
-.kimchi/
-  ferments/
-    <uuid>.json          -- snapshot (machine-readable plan state)
-    <uuid>.events.jsonl  -- append-only audit log of every transition
-  sessions/
-    <timestamp>.jsonl    -- chat history + tool calls
-```
-
-Every mutation is persisted as an append-only event with pre/post state hashes, enabling full auditability. Stats (phase/step counts, timing, model usage, grade distributions) are computed on demand from the snapshot and exported via `/ferment export`.
-
-For full documentation see `docs/ferment.md` and `docs/ferment-storage-schema.md`.
+See [docs/ferment.md](docs/ferment.md) for command guards, PR verification, ACP behavior, branch guidance, and known gaps.
 
 ## LSP Integration
 
@@ -279,40 +204,22 @@ The agent is prompted to prefer LSP tools over text-based alternatives (e.g., `l
 
 When LSP servers are active, the status bar shows the server name(s) and current diagnostic error count (e.g., `LSP: typescript-language-server (3 diags)`).
 
-## Remote Sessions
+## Remote execution
 
-Hand off an in-progress session to a cloud sandbox with `/teleport` — the agent keeps running when you close your laptop, switch machines, or hand off to a teammate. Resume from the CLI, the Kimchi console, or VS Code.
+Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent works in the background and notifies you when it completes; you can then review its results or pull its changes back to your machine. You can also attach to existing remote sessions, sync files, or open a terminal from the CLI.
 
-> **Requires Kimchi CLI v0.1.52+.** Check with `kimchi --version`, update with `kimchi update`. Not available on Windows.
-
-```bash
-/teleport
-```
 ### Commands
 
 | Command | Description |
 |---------|-------------|
-| `/teleport [name] [flags]` | Rsync working tree to a cloud sandbox and foreground it |
+| `/remote-run <prompt>` | Run a prompt on a remote sandbox worker |
 | `/remote-sessions` | Browse all workspaces and sessions; reattach with Enter |
 | `/sync up\|down --workspace <name> --source <path> --target <path>` | Push or pull files without restarting the session |
 | `/terminal [name-or-id]` | Open a raw SSH shell on the sandbox |
 
-
-### `/teleport` flags
-
-| Flag | Description |
-|------|-------------|
-| `--workspace <id\|name>` | Reuse an existing workspace instead of creating a new one |
-| `--git-repo <url>` | Clone from a git URL instead of rsyncing local files |
-| `--branch <branch>` | Branch to check out after cloning (requires `--git-repo`) |
-| `--allow-dirty` | Proceed with uncommitted changes |
-| `--force` | Override the 5 GB workspace size limit |
-| `--no-git-token` | Skip git credentials prompt |
-| `--skip-session` | Start remote agent fresh (don't upload current session history) |
-
 ### Workspace templates (`kimchi_workspace.yaml`)
 
-Declare how the sandboxes your project creates should be shaped — workspaces minted by `/teleport` and headless cloud agents alike — in a `kimchi_workspace.yaml` at the **root of your project**:
+Declare how the sandboxes your project creates should be shaped in a `kimchi_workspace.yaml` at the **root of your project**:
 
 ```yaml
 # kimchi_workspace.yaml — safe to commit; no secrets belong here
@@ -338,9 +245,9 @@ egressPolicy:
 
 Unknown fields inside a section are refused rather than silently ignored, and invalid values stop the command before anything is sent, naming the offending field. When you run kimchi from a subdirectory, the file is looked up walking toward the repository root.
 
-Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and re-teleport to pick up new values.
+Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and create a new workspace to pick up new values.
 
-Once teleported, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
+When you attach to a remote session, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
 
 For full documentation see [docs.kimchi.dev/docs/coding-remote-sessions](https://docs.kimchi.dev/docs/coding-remote-sessions).
 

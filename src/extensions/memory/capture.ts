@@ -30,6 +30,7 @@ import {
 } from "./config.js"
 import { parseBooleanFlag } from "./flags.js"
 import { resolveProjectScope } from "./scope.js"
+import { memoryProcessEnabled } from "./session-eligibility.js"
 import type { MemoryCaptureScheduleOutcome, MemoryTelemetryReporter } from "./telemetry-events.js"
 
 /**
@@ -198,7 +199,7 @@ export function captureMessagesTail(
  * other value keeps normal capture.
  */
 export function captureDisabled(): boolean {
-	return process.env.KIMCHI_MEMORY_CAPTURE === "off"
+	return !memoryProcessEnabled() || process.env.KIMCHI_MEMORY_CAPTURE === "off"
 }
 
 /**

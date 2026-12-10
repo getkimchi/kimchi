@@ -2,7 +2,10 @@ import type { AssistantMessage, ThinkingContent } from "@earendil-works/pi-ai"
 import { AssistantMessageComponent as _AssistantMessageComponent } from "@earendil-works/pi-coding-agent"
 import type { Component, MarkdownTheme } from "@earendil-works/pi-tui"
 import { Markdown, Spacer, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { formatThinkingTime } from "../format.js"
 import { isRefusalNotice } from "../refused-turns.js"
+import { type MessagePartKind, tagMessagePart, tagThinkingPart } from "../work-collapse/message-parts.js"
+import { isQuietWorkActive } from "../work-collapse/quiet-work.js"
 import { deriveThinkingStepsForMessage } from "./parse.js"
 import { ThinkingStepsComponent, tailRawLinesFromBlocks } from "./render.js"
 import {
@@ -10,6 +13,7 @@ import {
 	getActiveThinkingState,
 	getLastThinkingDuration,
 	getPatchCleanup,
+	getThinkingSpan,
 	getThinkingStepsMode,
 	incrementPatchRefCount,
 	resolveThinkingMessageScope,
@@ -81,6 +85,26 @@ function hasPatchableContentContainer(value: AssistantMessageComponentPrototype)
 }
 
 const LIVE_PREVIEW_LINES = 5
+
+function formatThoughtFor(durationMs: number): string {
+	return durationMs < 1000 ? "Thought for <1s" : `Thought for ${Math.round(durationMs / 1000)}s`
+}
+
+/** Without quiet work only the newest thinking message shows its duration. */
+function classicThinkingLabel(messageTimestamp: number, hiddenLabel: string): string {
+	const last = getLastThinkingDuration()
+	return last !== undefined && last.messageTimestamp === messageTimestamp
+		? formatThoughtFor(last.durationMs)
+		: hiddenLabel
+}
+
+/**
+ * Quiet work: the label is often the only sign a tool-less turn thought, so it
+ * must never read like live work ("Thinking...") after an abort or a resume.
+ */
+function quietThinkingLabel(durationMs: number | undefined): string {
+	return durationMs === undefined ? "Thought" : `Thought for ${formatThinkingTime(durationMs)}`
+}
 
 class LiveThinkingPreview implements Component {
 	// The working animation requests a render every 40-200ms while a request is
@@ -334,9 +358,18 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 			// active, no collapsed marker once settled. Display-only: the session
 			// transcript and exports keep the thinking blocks.
 			const thinkingSuppressed = getThinkingStepsMode(thinkingScopeKey) === "none"
-			const hasVisibleContent = hasVisibleTextContent(message) || (thinkingBlocks.length > 0 && !thinkingSuppressed)
+			const thinkingActive =
+				thinkingBlocks.length > 0 && getActiveThinkingState(message.timestamp, thinkingScopeKey).active
+			// Quiet work draws nothing while thinking streams; the status line says
+			// "Thinking" instead. Users who show thinking keep the live preview.
+			const thinkingQuietNow = thinkingActive && this.hideThinkingBlock && isQuietWorkActive()
+			const thinkingDrawn = thinkingBlocks.length > 0 && !thinkingSuppressed && !thinkingQuietNow
+			const hasVisibleContent = hasVisibleTextContent(message) || thinkingDrawn
+			// Tagged so work folding can hide thinking without hiding the text.
+			const addPart = (child: Component, kind: MessagePartKind) =>
+				this.contentContainer.addChild(tagMessagePart(child, kind))
 			if (hasVisibleContent) {
-				this.contentContainer.addChild(new Spacer(1))
+				addPart(new Spacer(1), "spacer")
 			}
 
 			let renderedThinking = false
@@ -371,7 +404,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 
 			for (const content of message.content) {
 				if (content.type === "text" && content.text.trim()) {
-					this.contentContainer.addChild(
+					addPart(
 						new Markdown(
 							content.text.trim(),
 							1,
@@ -387,15 +420,16 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 								? { transform: applyMarkdownTransformers }
 								: undefined,
 						),
+						"text",
 					)
 					continue
 				}
 
 				if (content.type === "thinking" && thinkingBlocks.length > 0 && !renderedThinking) {
 					renderedThinking = true
-					if (!thinkingSuppressed) {
-						const activeState = getActiveThinkingState(message.timestamp, thinkingScopeKey)
-						if (activeState.active) {
+					if (thinkingDrawn) {
+						const collapsed = !thinkingActive && this.hideThinkingBlock
+						if (thinkingActive) {
 							// While thinking streams, every message_update rebuilds the
 							// message content. Constructing ThinkingStepsComponent here
 							// re-derives every step from the full accumulated text on
@@ -404,34 +438,44 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 							// Render the cached tail-only preview until the message
 							// settles, then build the full view once.
 							this.contentContainer.addChild(
-								new LiveThinkingPreview(theme, thinkingBlocks, message.timestamp, thinkingScopeKey),
+								tagThinkingPart(new LiveThinkingPreview(theme, thinkingBlocks, message.timestamp, thinkingScopeKey), {
+									collapsed: false,
+									label: false,
+								}),
 							)
 						} else if (this.hideThinkingBlock) {
-							const lastDuration = getLastThinkingDuration()
-							const usesDuration = lastDuration !== undefined && message.timestamp === lastDuration.messageTimestamp
-							const rawLabel = usesDuration
-								? lastDuration.durationMs < 1000
-									? "Thought for <1s"
-									: `Thought for ${Math.round(lastDuration.durationMs / 1000)}s`
-								: this.hiddenThinkingLabel
+							const span = getThinkingSpan(message.timestamp)
+							const rawLabel = isQuietWorkActive()
+								? quietThinkingLabel(span?.durationMs)
+								: classicThinkingLabel(message.timestamp, this.hiddenThinkingLabel)
 							const styledLabel = theme.bold ? theme.bold(rawLabel) : rawLabel
 							this.contentContainer.addChild(
-								new Text(` ${theme.fg("muted", "▍")} ${theme.fg("dim", styledLabel)}`, 0, 0),
+								tagThinkingPart(new Text(` ${theme.fg("muted", "▍")} ${theme.fg("dim", styledLabel)}`, 0, 0), {
+									collapsed: true,
+									label: true,
+									startedAt: span?.startedAt,
+									endedAt: span?.endedAt,
+									durationMs: span?.durationMs,
+								}),
 							)
 						} else {
 							this.contentContainer.addChild(
-								new ThinkingStepsComponent(
-									theme,
-									message.timestamp,
-									thinkingBlocks,
-									thinkingScopeKey,
-									this,
-									deriveThinkingStepsForMessage(message, thinkingBlocks),
+								tagThinkingPart(
+									new ThinkingStepsComponent(
+										theme,
+										message.timestamp,
+										thinkingBlocks,
+										thinkingScopeKey,
+										this,
+										deriveThinkingStepsForMessage(message, thinkingBlocks),
+									),
+									{ collapsed: false, label: false },
 								),
 							)
 						}
+						// The gap belongs to the thinking, so it hides with it.
 						if (hasVisibleTextAfterThinking) {
-							this.contentContainer.addChild(new Spacer(1))
+							this.contentContainer.addChild(tagThinkingPart(new Spacer(1), { collapsed, label: false }))
 						}
 					}
 				}
@@ -444,12 +488,12 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 						message.errorMessage && message.errorMessage !== "Request was aborted"
 							? message.errorMessage
 							: "Operation aborted"
-					this.contentContainer.addChild(new Spacer(1))
-					this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), 1, 0))
+					addPart(new Spacer(1), "status")
+					addPart(new Text(theme.fg("error", abortMessage), 1, 0), "status")
 				} else if (message.stopReason === "error") {
 					const errorMessage = message.errorMessage || "Unknown error"
-					this.contentContainer.addChild(new Spacer(1))
-					this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMessage}`), 1, 0))
+					addPart(new Spacer(1), "status")
+					addPart(new Text(theme.fg("error", `Error: ${errorMessage}`), 1, 0), "status")
 				}
 			}
 		} catch (error) {

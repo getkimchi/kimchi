@@ -7,6 +7,7 @@ import {
 	hasHiddenShellEffects,
 	isCompoundCommand,
 	isHardBlockedBash,
+	isOutputRedirectOperator,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
 	parseCommandSegments,
@@ -1494,6 +1495,23 @@ describe("shell expansion (LLM-4829)", () => {
 
 	it("refuses allow-rule matching for command substitution in double quotes", () => {
 		expect(rememberedScopeTokens('echo "$(rm -rf x)"')).toEqual([])
+	})
+
+	it.each([">", ">>", ">|", ">&", "&>", "&>>"])("models %s through the shared output operator predicate", (op) => {
+		expect(isOutputRedirectOperator(op)).toBe(true)
+		const [segment] = parseCommandSegments(`cmd ${op} output.log`)
+		expect(segment.tokens).toEqual(["cmd"])
+		expect(segment.ops).toEqual([
+			expect.objectContaining({
+				op,
+				target: "output.log",
+				targetWord: expect.objectContaining({ text: "output.log" }),
+			}),
+		])
+	})
+
+	it("does not classify input redirects as output operators", () => {
+		for (const op of ["<", "<<", "<<<", "<&", "<>"]) expect(isOutputRedirectOperator(op)).toBe(false)
 	})
 
 	it("returns the poison segment on parse failure", () => {

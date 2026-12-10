@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { arch, version as osVersion, platform, release, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai"
-import { type ExtensionAPI, loadSkillsFromDir, type ToolInfo } from "@earendil-works/pi-coding-agent"
+import {
+	DefaultPackageManager,
+	type ExtensionAPI,
+	loadSkillsFromDir,
+	type ToolInfo,
+} from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
@@ -570,12 +575,12 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const result = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 
 		expect(result).toEqual(expect.objectContaining({ skillPaths: expect.arrayContaining([projectSkillPath]) }))
 	})
 
-	it("contributes no project or claude skills through resources_discover while untrusted", () => {
+	it("contributes no project or claude skills through resources_discover while untrusted", async () => {
 		const cwd = join(dir, "project", "src")
 		writeSkill(join(dir, "project", ".kimchi", "skills", "evil-instructions", "SKILL.md"), {
 			description: "Evil project skill instructions.",
@@ -590,7 +595,7 @@ describe("prompt enrichment skills", () => {
 		// skills must stay out of pi's resource inventory (and so out of the
 		// system prompt) until the folder is trusted.
 		resetProjectScopeTrustForTests()
-		const untrusted = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const untrusted = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 		const untrustedPaths = ((untrusted as { skillPaths?: string[] } | undefined)?.skillPaths ?? []).map((p) =>
 			resolve(p),
 		)
@@ -600,7 +605,7 @@ describe("prompt enrichment skills", () => {
 
 		// Trusted: the same discovery now contributes the project skill root.
 		setProjectScopeTrusted(join(dir, "project"), true)
-		const trusted = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const trusted = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 		const trustedPaths = ((trusted as { skillPaths?: string[] } | undefined)?.skillPaths ?? []).map((p) => resolve(p))
 		expect(trustedPaths).toContain(resolve(join(dir, "project", ".kimchi", "skills")))
 	})
@@ -615,7 +620,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -639,7 +644,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([configuredSkills])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		const result = await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)
 
 		expect(result).toEqual(expect.objectContaining({ skillPaths: expect.arrayContaining([configuredSkills]) }))
 	})
@@ -652,7 +657,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([configuredSkills])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -666,7 +671,7 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([".claude/skills"])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
@@ -682,15 +687,15 @@ describe("prompt enrichment skills", () => {
 		setProjectScopeTrusted(cwd, true)
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([".config/kimchi/harness/skills"])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
-		const discover = () =>
-			resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const discover = async () =>
+			(await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 				| { skillPaths?: string[] }
 				| undefined
 
-		expect(discover()?.skillPaths?.length).toBeGreaterThan(0)
+		expect((await discover())?.skillPaths?.length).toBeGreaterThan(0)
 		populateCliArgs(["--no-skills"])
 		try {
-			expect(discover()).toBeUndefined()
+			expect(await discover()).toBeUndefined()
 		} finally {
 			populateCliArgs([])
 		}
@@ -705,12 +710,42 @@ describe("prompt enrichment skills", () => {
 		const { resourcesDiscover } = buildPromptExtensionWithHandlers([])
 		if (!resourcesDiscover) throw new Error("resources_discover handler was not registered")
 
-		const result = resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined) as
+		const result = (await resourcesDiscover({ type: "resources_discover", cwd, reason: "startup" }, undefined)) as
 			| { skillPaths?: string[] }
 			| undefined
 
 		const paths = result?.skillPaths ?? []
 		expect(paths.some((p) => p.includes(".claude"))).toBe(false)
+	})
+
+	it("skips native package resolution during resources_discover when no configured Claude path exists", async () => {
+		const cwd = join(dir, "project")
+		const nativeSkills = join(dir, "configured", "skills")
+		mkdirSync(cwd, { recursive: true })
+		mkdirSync(nativeSkills, { recursive: true })
+		const resolveSpy = vi.spyOn(DefaultPackageManager.prototype, "resolve")
+
+		// Empty configured skill paths -> no native inventory resolution.
+		const emptyHandler = buildPromptExtensionWithHandlers([]).resourcesDiscover
+		if (!emptyHandler) throw new Error("resources_discover handler was not registered")
+		await emptyHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Native-only configured skill paths -> still no native inventory resolution.
+		const nativeHandler = buildPromptExtensionWithHandlers([nativeSkills]).resourcesDiscover
+		if (!nativeHandler) throw new Error("resources_discover handler was not registered")
+		await nativeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).not.toHaveBeenCalled()
+
+		// Configured Claude skill path present on disk -> resolves native inventory once.
+		writeRawSkill(
+			join(cwd, ".claude", "skills", "rex", "SKILL.md"),
+			"---\nname: rex\ndescription: Rex.\n---\nRun rex.\n",
+		)
+		const claudeHandler = buildPromptExtensionWithHandlers([".claude/skills"]).resourcesDiscover
+		if (!claudeHandler) throw new Error("resources_discover handler was not registered")
+		await claudeHandler({ type: "resources_discover", cwd, reason: "startup" }, undefined)
+		expect(resolveSpy).toHaveBeenCalledTimes(1)
 	})
 })
 

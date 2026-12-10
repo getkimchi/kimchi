@@ -1,13 +1,13 @@
 import type { Component } from "@earendil-works/pi-tui"
 import { matchesKey } from "@earendil-works/pi-tui"
 import { fg } from "../../../ansi.js"
+import { formatRelativeTime } from "../../../components/relative-time.js"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import type { TeleportContext } from "../types.js"
 import { formatK8sBytes, formatMillicores } from "./format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "./quota-footer.js"
 import type { CombinedStatus, SessionRow } from "./sessions-table.js"
-import { formatRelativeTime } from "./sessions-table.js"
 import type { WorkspaceRow } from "./workspaces-table.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
@@ -83,6 +83,8 @@ const STATUS_LABEL: Record<CombinedStatus, string> = {
 	active: "active",
 	disconnected: "disconnected",
 	idle: "idle",
+	hibernated: "hibernated",
+	archived: "archived",
 	completed: "completed",
 	unreachable: "unreachable",
 }
@@ -97,6 +99,8 @@ function statusLabel(s: CombinedStatus): string {
 		case "unreachable":
 			return fg("31", text)
 		case "idle":
+		case "hibernated":
+		case "archived":
 		case "completed":
 			return dim(text)
 	}
@@ -119,7 +123,7 @@ type Entry =
 
 function entryStatus(entry: Entry): CombinedStatus {
 	if (entry.kind === "session") return entry.node.status
-	// WorkspaceStatus ("active" | "idle" | "completed") is a subset of CombinedStatus.
+	// WorkspaceStatus is a subset of CombinedStatus.
 	return entry.node.unreachable ? "unreachable" : entry.node.row.status
 }
 

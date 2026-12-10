@@ -212,8 +212,8 @@ export type ReviewOrchestratorActivity =
 	| "checking findings"
 	| "reviewing findings"
 
-/** TUI-only orchestration detail. It is deliberately separate from onProgress
- * so existing ACP notification timing and payloads remain unchanged. */
+/** Presentation-only orchestration detail shared by the TUI and JSON progress
+ * projection. It stays separate from onProgress so ACP payloads remain unchanged. */
 export interface ReviewOrchestrationProgress {
 	phase: ReviewPanelPhase | "finalizing"
 	followUps: ReviewFollowUpProgress[]

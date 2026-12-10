@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionCommandContext, SessionManager } from "@ear
 import { truncateToWidth } from "@earendil-works/pi-tui"
 import { parse as parseShell } from "shell-quote"
 import { getParsedCliArgs } from "../../cli-args.js"
+import { withCleanupError } from "../../shared/cleanup-error.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import {
 	type ResolvedReviewPanel,
@@ -15,7 +16,7 @@ import {
 } from "../review-panel/index.js"
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
-import { resolveReviewDirectories } from "../review-submit/paths.js"
+import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
 import { materializeLocalIntentContext, readLocalIntentContext } from "../review-targets/change-context.js"
 import {
 	type BareReviewRequest,
@@ -46,9 +47,9 @@ import {
 	readReviewManifest,
 } from "./manifest.js"
 import { reviewPermissionModeRequest, selectExecutingReviewPermissionMode } from "./permission-mode.js"
+import type { ReviewProgressModel } from "./progress-events.js"
 import {
 	mountReviewProgressComponent,
-	type ReviewProgressModel,
 	showReviewStartupIndicator,
 	stopReviewProgressAnimation,
 	withReviewStartupHidden,
@@ -59,14 +60,16 @@ import {
 	renderReviewResult,
 	reviewResultDetails,
 } from "./result-message.js"
-import { createLocalReviewRunDirectory, reviewOwnedDirectories } from "./run-directory.js"
+import { createLocalReviewRunDirectory } from "./run-directory.js"
 import {
 	configureReviewPrintStream,
 	emitReviewAgentSettled,
 	emitReviewChildUsage,
 	emitReviewSystemMessage,
 	flushReviewPrintEvents,
+	type ReviewPrintTermination,
 	startReviewPrintTermination,
+	updateReviewPrintProgress,
 } from "./stream.js"
 import {
 	announceReviewNotice,
@@ -122,7 +125,12 @@ function tokenize(args: string): string[] {
 }
 
 function printReviewError(error: unknown): void {
-	const code = error instanceof ReviewTargetError ? error.code : "review_error"
+	const code =
+		error instanceof ReviewTargetError
+			? error.code
+			: typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+				? error.code
+				: "review_error"
 	const message = (error instanceof Error ? error.message : String(error)).replace(/\r?\n/g, " ")
 	console.error(`Review error [${code}]: ${message}`)
 }
@@ -185,10 +193,61 @@ function reviewResultSummary(
 	]
 }
 
+interface ReviewProgressTracker {
+	model(): ReviewProgressModel | undefined
+	scope(target: ResolvedReviewTarget): void
+	selection(selection: ResolvedReviewPanel): void
+	progress(progress: ReviewPanelProgress): void
+	orchestration(progress: ReviewOrchestrationProgress): void
+	complete(result: ReviewResultInput): void
+}
+
+function reviewProgressTracker(): ReviewProgressTracker {
+	let model: ReviewProgressModel | undefined
+	const changed = () => {
+		if (model) updateReviewPrintProgress(model)
+	}
+	const update = (change: Partial<ReviewProgressModel>) => {
+		if (!model) return
+		model = { ...model, ...change }
+		changed()
+	}
+	return {
+		model: () => model,
+		scope(target) {
+			model = { target }
+			changed()
+		},
+		selection(selection) {
+			update({ selection })
+		},
+		progress(progress) {
+			update({ progress })
+		},
+		orchestration(orchestration) {
+			update({ orchestration })
+		},
+		complete(result) {
+			if (!model) return
+			model = {
+				...model,
+				progress: result.progress,
+				orchestration: {
+					phase: "complete",
+					followUps: model.orchestration?.followUps ?? [],
+					fallback: model.orchestration?.fallback ?? false,
+				},
+			}
+			changed()
+		},
+	}
+}
+
 function nonTuiReporter(
 	ctx: ExtensionCommandContext,
 	visible: boolean,
 	execution: ResolvedReviewTrust["execution"] = "execute",
+	tracker: ReviewProgressTracker,
 ): Reporter {
 	let scopeLines: string[] = []
 	let selectionLines: string[] = []
@@ -203,6 +262,7 @@ function nonTuiReporter(
 	}
 	return {
 		scope(target, runDirectory) {
+			tracker.scope(target)
 			if (!visible) return
 			const scope = target.scope
 			scopeLines = [`Review ${scope.kind}; ${scope.files.changed} changed files`]
@@ -218,6 +278,7 @@ function nonTuiReporter(
 			paint()
 		},
 		selection(selection) {
+			tracker.selection(selection)
 			if (!visible) return
 			selectionLines = [`Reviewers: ${selection.lenses.length}; concurrency ${selection.slotCount}`]
 			notify(
@@ -231,6 +292,7 @@ function nonTuiReporter(
 			paint()
 		},
 		progress(progress) {
+			tracker.progress(progress)
 			progressLines = [
 				`Review ${progress.phase}; ${progress.counts.candidates} candidates; recon ${progress.reconciliation.status}`,
 				...progress.lenses.map(
@@ -240,8 +302,11 @@ function nonTuiReporter(
 			]
 			paint()
 		},
-		orchestration() {},
+		orchestration(progress) {
+			tracker.orchestration(progress)
+		},
 		result(result) {
+			tracker.complete(result)
 			if (!visible) return
 			const findings = result.findings.length
 				? result.findings.map(
@@ -271,43 +336,44 @@ function tuiReporter(
 	visible: boolean,
 	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"],
+	tracker: ReviewProgressTracker,
 ): Reporter {
-	let target: ResolvedReviewTarget | undefined
-	let model: ReviewProgressModel | undefined
 	const showWidget = visible && ctx.hasUI
 	const paint = () => {
+		const model = tracker.model()
 		if (!showWidget || !model) return
 		ctx.ui.setWidget(
 			"review-panel",
-			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model as ReviewProgressModel),
+			(tui, theme) => mountReviewProgressComponent(ctx, tui, theme, () => model),
 			REVIEW_WIDGET_OPTIONS,
 		)
 	}
 	return {
 		scope(nextTarget) {
+			tracker.scope(nextTarget)
 			if (!visible) return
-			target = nextTarget
-			model = { target: nextTarget }
 			paint()
 		},
 		selection(selection) {
-			if (!visible || !model) return
-			model = { ...model, selection }
+			tracker.selection(selection)
+			if (!visible) return
 			paint()
 		},
 		progress(progress) {
-			if (!visible || !model) return
-			model = { ...model, progress }
+			tracker.progress(progress)
+			if (!visible) return
 			paint()
 		},
 		orchestration(progress) {
-			if (!visible || !model) return
-			model = { ...model, orchestration: progress }
+			tracker.orchestration(progress)
+			if (!visible) return
 			paint()
 		},
 		result(result) {
+			tracker.complete(result)
 			if (!visible) return
 			clearReviewWidget(ctx)
+			const target = tracker.model()?.target
 			if (!target) return
 			const details = reviewResultDetails(target.scope, result, target.baseDisplayRef, execution, ctx.cwd)
 			pi.sendMessage({
@@ -330,7 +396,10 @@ export function reporter(
 	pi: ExtensionAPI,
 	execution: ResolvedReviewTrust["execution"] = "execute",
 ): Reporter {
-	return ctx.mode === "tui" ? tuiReporter(ctx, visible, pi, execution) : nonTuiReporter(ctx, visible, execution)
+	const tracker = reviewProgressTracker()
+	return ctx.mode === "tui"
+		? tuiReporter(ctx, visible, pi, execution, tracker)
+		: nonTuiReporter(ctx, visible, execution, tracker)
 }
 
 async function chooseDivergedBranch(
@@ -403,6 +472,8 @@ async function staleSweep(root: string, deps: ReviewCommandDependencies, signal?
 interface BareTargetSelection {
 	request?: ExplicitReviewRequest
 	message?: string
+	automaticBranch?: true
+	remoteAlreadyFetched?: true
 }
 
 export async function selectBareTarget(
@@ -423,8 +494,48 @@ export async function selectBareTarget(
 			"Review target discovery did not provide the required branch choice.",
 		)
 	}
-	// ACP intentionally uses explicit syntax rather than a picker. Every other
-	// headless frontend gets the same deterministic fallback; only a real TUI picks.
+	const workingTree = choices.choices[0]
+	const currentBranch = branch.currentBranch
+	if (branch.baseSuggestion && currentBranch) {
+		const dirty = choices.workingTreeStatus !== "clean"
+		const canReviewWorkingTree =
+			workingTree?.kind === "working-tree" && workingTree.available && choices.flaggedPathCount === 0
+		if (currentBranch.hasCommitsAheadOfBase && (!dirty || canReviewWorkingTree)) {
+			const base = branch.baseSuggestion.ref
+			const displayBase = friendlyRef(branch.baseSuggestion.resolvedRef ?? base)
+			surfaceNotice(
+				ctx,
+				`Reviewing branch ${friendlyRef(currentBranch.ref)} against ${displayBase}${dirty ? " (including uncommitted changes)" : ""}.`,
+			)
+			return {
+				automaticBranch: true,
+				remoteAlreadyFetched: request.fetch || undefined,
+				request: {
+					kind: "branch",
+					branch: currentBranch.ref,
+					base,
+					includeWorkingTree: dirty,
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
+		}
+		if (!currentBranch.hasCommitsAheadOfBase && dirty && canReviewWorkingTree) {
+			surfaceNotice(ctx, "Reviewing working tree changes.")
+			return {
+				remoteAlreadyFetched: request.fetch || undefined,
+				request: {
+					kind: "working-tree",
+					fetch: request.fetch,
+					contextFiles: request.contextFiles,
+					panel: request.panel,
+				},
+			}
+		}
+	}
+	// When no default can be selected, ACP intentionally uses explicit syntax
+	// rather than a picker. Every other headless frontend gets the same fallback.
 	if (!ctx.hasUI || getParsedCliArgs().options.mode !== undefined) {
 		return {
 			message:
@@ -539,7 +650,6 @@ async function runHeadless(
 	deps: ReviewCommandDependencies,
 	resumed: boolean,
 ): Promise<void> {
-	await configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	emitReviewSystemMessage(ctx, pi)
 	assertHeadlessProtocol()
 	const wrapUp = args[0] === "wrap-up"
@@ -592,8 +702,16 @@ async function runHeadless(
 				deadline: prepared.deadlineMs,
 				signal: termination.signal,
 				onProgress: report.progress,
+				onOrchestrationProgress: report.orchestration,
 				onChildUsage: (usage) => emitReviewChildUsage(usage),
 			})
+			if (getParsedCliArgs().options["allow-install"] === true && result.state.allowInstall !== true) {
+				announceReviewNotice(
+					ctx,
+					"--allow-install was ignored: install consent is fixed when the review panel starts.",
+					true,
+				)
+			}
 			report.result(result)
 			return
 		}
@@ -604,6 +722,7 @@ async function runHeadless(
 		if (targetRequest.kind !== "bare") throw invalid("--manifest composes only with lens and concurrency options.")
 		const selection = deps.resolvePanel(targetRequest.panel)
 		report.selection(selection)
+		const allowInstall = getParsedCliArgs().options["allow-install"] === true
 		const trust = await resolveReviewTrust(
 			ctx,
 			{
@@ -611,10 +730,14 @@ async function runHeadless(
 				target: { kind: "local" },
 				projectTrusted: ctx.isProjectTrusted(),
 				planMode: !execute,
+				allowInstall,
 			},
 			`${prepared.manifest.base_sha}..${prepared.manifest.head_sha}`,
 		)
 		announceReviewTrust(ctx, trust, true)
+		if (allowInstall && trust.execution === "static") {
+			announceReviewNotice(ctx, "--allow-install was ignored because this is a static review.", true)
+		}
 		await writeTrustArtifact(prepared.manifest.output_dir, prepared.target, trust)
 		await staleSweep(prepared.manifest.checkout_path, deps, termination.signal)
 		const result = await deps.runPanel({
@@ -624,10 +747,12 @@ async function runHeadless(
 			outputDir: prepared.manifest.output_dir,
 			...targetRequest.panel,
 			execute: trust.execution === "execute",
+			allowInstall: trust.installAllowed,
 			environmentGaps: headlessEnvironmentGaps(),
 			deadline: prepared.deadlineMs,
 			signal: termination.signal,
 			onProgress: report.progress,
+			onOrchestrationProgress: report.orchestration,
 			onChildUsage: (usage) => emitReviewChildUsage(usage),
 		})
 		report.result(result)
@@ -662,6 +787,8 @@ async function runLocal(
 		}
 		const intentContext = await readLocalIntentContext(ctx.cwd, parsed.contextFiles ?? [])
 		let request: ExplicitReviewRequest
+		let automaticBranch = false
+		let remoteAlreadyFetched = false
 		if (parsed.kind === "bare") {
 			showReviewStartupIndicator(ctx, "Resolving target…")
 			const selected = await selectBareTarget(parsed, ctx, deps, pending.signal)
@@ -672,6 +799,8 @@ async function runLocal(
 			}
 			if (!selected.request) return
 			request = selected.request
+			automaticBranch = selected.automaticBranch === true
+			remoteAlreadyFetched = selected.remoteAlreadyFetched === true
 		} else {
 			request = parsed
 		}
@@ -689,6 +818,7 @@ async function runLocal(
 			root: ctx.cwd,
 			contextDir: directories.contextDir,
 			excludedDirectories: reviewOwnedDirectories(directories),
+			remoteAlreadyFetched,
 			interactions: reviewTargetInteractions(ctx, pending.signal),
 			signal: pending.signal,
 			beforeProviderResolution: () => showReviewStartupIndicator(ctx, "Resolving target…"),
@@ -705,6 +835,14 @@ async function runLocal(
 			onBaseSelected: (suggestion) => surfaceNotice(ctx, `Using base ${friendlyRef(suggestion.ref)}.`),
 			onWarning: (message) => surfaceNotice(ctx, message, true),
 		})
+		if (automaticBranch && request.kind === "branch" && target.scope.files.changed === 0) {
+			await target.cleanup()
+			surfaceNotice(
+				ctx,
+				`Nothing to review: ${friendlyRef(request.branch)} has no changes against ${friendlyRef(target.baseDisplayRef ?? target.scope.refs.resolvedBase)}.`,
+			)
+			return
+		}
 		try {
 			await materializeLocalIntentContext(target.scope, intentContext)
 		} catch (error) {
@@ -782,6 +920,8 @@ async function runLocal(
 		showReviewStartupIndicator(ctx, "Preparing review…")
 		const report = reporter(ctx, !isPrintModeEnabled(), pi, trust.execution)
 		let operation: ReviewOperation | undefined
+		let hasFailure = false
+		let failure: unknown
 		try {
 			pending.signal.throwIfAborted()
 			const run = await createLocalReviewRunDirectory(directories.outputDir)
@@ -831,14 +971,21 @@ async function runLocal(
 				console.log([...reviewResultSummary(result, trust.execution), `Report: ${result.summaryPath}`].join("\n"))
 			}
 		} catch (error) {
-			if (isPrintModeEnabled()) throw error
-			report.error(error)
-		} finally {
-			try {
-				await target.cleanup().catch(() => {})
-			} finally {
-				await operation?.finish()
-			}
+			hasFailure = true
+			failure = error
+		}
+		await target.cleanup().catch((cleanupError) => {
+			if (hasFailure) failure = withCleanupError(failure, cleanupError)
+		})
+		try {
+			await operation?.finish()
+		} catch (error) {
+			if (!hasFailure) throw error
+			failure = withCleanupError(failure, error)
+		}
+		if (hasFailure) {
+			if (isPrintModeEnabled()) throw failure
+			report.error(failure)
 		}
 	} finally {
 		pending.finish()
@@ -851,7 +998,10 @@ export async function runReviewCommand(
 	pi: ExtensionAPI,
 	options: { resumed?: boolean; allowLocal?: boolean; dependencies?: Partial<ReviewCommandDependencies> } = {},
 ): Promise<void> {
+	// Stream setup and TUI startup must remain synchronous with command dispatch.
+	configureReviewPrintStream(reviewCliEnabled() && jsonPrintEnabled())
 	const deps = { ...dependencies, ...options.dependencies }
+	let localPrintTermination: ReviewPrintTermination | undefined
 	if (ctx.hasUI && ctx.mode === "tui" && !isPrintModeEnabled()) {
 		showReviewStartupIndicator(ctx, "Starting review…")
 	}
@@ -863,7 +1013,20 @@ export async function runReviewCommand(
 			throw invalid(
 				"Local /review targets require experimental mode or --review print mode; use --manifest or wrap-up.",
 			)
-		} else await runLocal(args, ctx, pi, deps)
+		} else {
+			if (isPrintModeEnabled()) {
+				localPrintTermination = startReviewPrintTermination({
+					deadlineMs: Number.POSITIVE_INFINITY,
+					abort: (reason) => {
+						void cancelActiveReview(
+							ctx.sessionManager.getSessionId(),
+							reason instanceof Error ? reason.message : String(reason),
+						)
+					},
+				})
+			}
+			await runLocal(args, ctx, pi, deps)
+		}
 	} catch (error) {
 		if (isPrintModeEnabled() || !ctx.hasUI || ctx.mode === "print" || ctx.mode === "json") {
 			printReviewError(error)
@@ -877,6 +1040,8 @@ export async function runReviewCommand(
 		}
 	} finally {
 		clearReviewWidget(ctx)
+		await localPrintTermination?.finish()
+		await flushReviewPrintEvents()
 	}
 }
 

@@ -52,6 +52,13 @@ const KNOWN_REGISTRARS: BlockRegistrar[] = [
 			"id sorts immediately after the base todo-guidance block in the assembled prompt",
 	},
 	{
+		file: "src/extensions/ferment-v3/index.ts",
+		owner: "ferment-v3",
+		blockId: "ferment-run",
+		expectedStability: "dynamic",
+		reason: "the research-gate block is present only while a V3 run is active",
+	},
+	{
 		file: "src/extensions/ferment/index.ts",
 		owner: "ferment",
 		blockId: "ferment-planning-block",

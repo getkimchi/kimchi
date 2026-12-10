@@ -1,17 +1,15 @@
-# Teleport
+# Remote workspace commands
 
-Teleport lets you spawn cloud sandboxes (workspaces) and run interactive PTY sessions inside them. You can open multiple sessions per workspace, sync files between your local machine and a sandbox, and switch between sessions with a tabbed terminal overlay.
+Kimchi can connect to cloud sandboxes (workspaces) and run interactive PTY sessions inside them. You can open multiple sessions per workspace, sync files between your local machine and a sandbox, and switch between sessions with a tabbed terminal overlay.
 
 ## Availability
 
-Teleport is available by default — its slash commands are exposed in every interactive session.
-
-It is automatically disabled when kimchi runs inside a sandbox worker (detected via the `KIMCHI_SANDBOX` environment variable), since teleport is meant to spawn and connect into sandbox workspaces from your local machine.
+These slash commands are exposed in interactive sessions on macOS and Linux. They are automatically disabled when kimchi runs inside a sandbox worker (detected via the `KIMCHI_SANDBOX` environment variable), since they are meant to connect into sandbox workspaces from your local machine. They are not available on Windows.
 
 ## Prerequisites
 
 - **A Kimchi sign-in.** Use an API key or SSO. Run `kimchi login` if you have not signed in yet.
-- **rsync** — must be on your `PATH` for `/sync` and for `/teleport` when syncing a local workspace. Install with `brew install rsync` (macOS) or `apt install rsync` (Linux).
+- **rsync** — must be on your `PATH` for `/sync`. Install with `brew install rsync` (macOS) or `apt install rsync` (Linux).
 
 ### Environment variables
 
@@ -24,8 +22,6 @@ It is automatically disabled when kimchi runs inside a sandbox worker (detected 
 ---
 
 ## Core concepts
-
-Teleport introduces three concepts that every flow builds on.
 
 ### Workspace
 
@@ -44,97 +40,12 @@ A **session** is a named PTY terminal session running inside a workspace. Each s
 
 When you open a session through the PTY overlay, it appears as a **tab** in the tab bar at the top of the screen. Tabs can be:
 
-- **Eager** — actively connected via WebSocket (the session you `/teleport`-ed into).
+- **Eager** — actively connected via WebSocket.
 - **Lazy** — present in the tab bar but disconnected. The WebSocket opens only when you switch to the tab. This keeps socket usage low.
 
 ---
 
 ## Commands
-
-### `/teleport`
-
-Spawn a new workspace (or reuse an existing one), create a PTY session, and open the tabbed overlay.
-
-```
-/teleport [name] [flags]
-```
-
-**What it does:**
-
-1. Checks pre-flight conditions (clean working tree, rsync available, workspace size under limit — unless overridden).
-2. Prompts for a git token if a git remote is detected (see [Git credentials prompt](#git-credentials-prompt)).
-3. Authenticates and provisions a cloud workspace.
-4. If you are in a git repo and did not pass `--git-repo`, rsyncs your local workspace to the remote.
-5. Sets your local git identity (`user.name`, `user.email`) on the sandbox.
-6. Propagates git credentials to the sandbox.
-7. Creates a new PTY session in the workspace.
-8. Exports and uploads your current session history so the remote agent has full context (unless `--skip-session`).
-9. Opens the **tabbed PTY overlay** wired to the new session.
-
-If a workspace already exists for the given `--workspace` ref, it is reused; a new session is created inside it. If you pass `--git-repo`, rsync is skipped and the repo is cloned on the sandbox instead.
-
-**Workspace setup dialog:**
-
-Choosing **`+ new workspace`** in the workspace picker opens a single-page setup dialog before anything is provisioned. When your organization has workspace templates (curated presets fetched from the Kimchi API), the form leads with a searchable **Template** field: press enter to open the picker, type to filter by name or description, enter to apply (tab applies and moves on; picking `(none — manual configuration)` clears it). A selected template is expanded by the control plane at creation time — the manual fields below are ignored while one is selected (rendered dimmed, values kept so clearing the template restores them).
-
-Without a template, the manual fields configure the workspace: resources (CPU, memory, PVC size as Kubernetes quantity strings such as `1500m` / `2Gi` / `20Gi`), dependencies (comma-separated tool references such as `jq, node@22`), and the egress policy (mode plus allowed/denied destination lists). Fields left empty inherit the organization defaults; validation errors are shown inside the dialog. A template and manual parameters are mutually exclusive on the wire — exactly one of the two rides the workspace-create request. While a template is selected, its preset values are shown read-only in the manual fields (fields it doesn't set show their placeholder); only the workspace name stays editable. Your own values reappear when the template is cleared.
-
-Manual values are prefilled from a `kimchi_workspace.yaml` in your project (nearest file up to the git root) when present; the file remains the configuration source when teleport mints a workspace automatically (no picker — e.g. your first workspace). Cancelling the dialog (`esc`) cancels the teleport — nothing is provisioned. If the template catalog cannot be fetched, teleport warns and shows the manual form only.
-
-**Arguments:**
-
-| Argument | Description |
-|---|---|
-| `name` | Optional. Give the session a name. Allowed characters: letters, digits, `-`, `_`. Names must be unique within a workspace. If omitted, a random name is generated. |
-
-**Flags:**
-
-| Flag | Description |
-|---|---|
-| `--workspace <ref>` | Reuse an existing workspace instead of minting a new one. Accepts UUID, name, or host nickname. If omitted, a new workspace is minted automatically. |
-| `--git-repo <url>` | Clone from a git repository URL instead of rsyncing the local workspace. Supports HTTPS and SSH URLs. |
-| `--branch <branch>` | Branch to check out after cloning. Requires `--git-repo`. The clone uses `--single-branch` for speed. |
-| `--fast` | Clone the repo on the sandbox (datacenter bandwidth), then rsync only the local working-tree diff on top — instead of uploading the whole repo from your machine. Requires a git repo with an origin remote, or `--git-repo <url>`. |
-| `--allow-dirty` | Proceed even if the git working tree has uncommitted changes. |
-| `--force` | Proceed even if the workspace exceeds the size limit. |
-| `--no-git-token` | Skip the git token prompt entirely. The remote won't be able to access private repos. |
-| `--skip-session` | Don't export or load the current session history on the remote. The remote agent starts fresh. |
-
-**Examples:**
-
-```
-/teleport                              # spawn workspace + session with defaults
-/teleport my-feature                   # spawn with a named session
-/teleport --allow-dirty                # ship uncommitted changes
-/teleport --git-repo https://github.com/org/repo.git --branch main
-/teleport --workspace mybox task-2     # new session in existing workspace
-```
-
-After a successful teleport, the tabbed overlay opens and takes over the terminal.
-
-#### `/teleport --fast` — clone + diff sync
-
-`--fast` changes provisioning so the sandbox does the heavy lifting: it clones the repo server-side from its origin URL (fast datacenter bandwidth, full clone), then rsyncs only the local working-tree diff over the fresh clone.
-
-**Requirements:**
-
-- Your cwd must be a git repo. The clone URL comes from `--git-repo <url>` if given, else from `git remote get-url origin`. If both exist they must name the same repo (scheme, user, `.git` suffix, and host case are ignored when comparing) — a mismatch refuses before anything touches the sandbox. An explicit `--git-repo` with no origin remote is allowed.
-- For private repos, the sandbox needs your git token for the clone (same token flow as `--git-repo`; use `--no-git-token` to skip for public repos).
-
-**Behavior:**
-
-- The clone branch is your current local branch (resolved via `git symbolic-ref`). The sandbox worker verifies branch existence against origin at clone time; if the branch doesn't exist there, the repo's default branch is cloned and, after the diff sync lands, your local branch is force-created on the sandbox at the synced HEAD (`git checkout -B`) so the remote session sits on the same branch name. Failure here only warns (content parity already holds).
-- The diff rsync sends tracked-plus-safe-untracked files (no `.git` upload). On a fresh remote dir extra clone files missing locally are pruned (`--delete`); the clone's `.git` is always filter-protected and never touched.
-- If the remote dir already exists (e.g. re-teleporting into a reused workspace), pruning is skipped and a warning is shown.
-- Uncommitted changes are shipped by design — `--fast` skips the dirty-tree refusal; `--allow-dirty` is only relevant for plain `/teleport`.
-
-**Consequences and fallbacks:**
-
-- The remote `.git` is a fresh clone of origin — unpushed local commits land as file content only, not as history on the sandbox.
-- If the server-side clone fails (bad URL, private repo without a token, …), teleport warns and falls back to today's behavior: a session without the clone step plus a full workspace rsync.
-- If the clone succeeds but the diff rsync fails, the session is kept (the repo is there; some working-tree files may be stale) and a warning is shown.
-
----
 
 ### `/terminal`
 
@@ -152,9 +63,10 @@ Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives y
 
 **What it does:**
 
-1. Authenticates the workspace.
-2. Propagates saved git credentials if available.
-3. Hands off your TTY to an `ssh` process connected to the sandbox.
+1. Authenticates the workspace and resumes or restores it if inactive.
+2. Waits for `/api/startupcompletedz` to report that the sandbox is ready.
+3. Propagates saved git credentials if available.
+4. Hands off your TTY to an `ssh` process connected to the sandbox.
 
 - Kimchi pauses its own screen while ssh runs. When you leave ssh, Kimchi restores its screen. In fullscreen mode you get the fullscreen view back. In regular mode the chat transcript stays in the scrollback.
 - `/terminal` works only in the interactive TUI. In ACP, print, json and rpc modes it refuses with `/terminal needs the interactive terminal.`
@@ -245,6 +157,8 @@ Browse and manage all workspaces and their sessions through a single interactive
 
 This opens a full-screen **tree** panel: each workspace is a top-level row, with its sessions nested beneath it (drawn with `├─` / `└─` connectors). Columns are `NAME / SESSION`, `STATUS`, and `LAST ACTIVITY`.
 
+Opening the panel is read-only and does not resume hibernated workspaces or restore archived workspaces. Inactive workspaces remain visible with an unknown session count; selecting a hibernated workspace and pressing Enter opens a terminal and resumes it explicitly.
+
 **Status:**
 
 | Status | Meaning |
@@ -252,6 +166,8 @@ This opens a full-screen **tree** panel: each workspace is a top-level row, with
 | **active** | Session is alive and has a client connected. |
 | **disconnected** | Session is alive but no client is connected. |
 | **idle** | Session exists on the server but is not alive (e.g. process exited). |
+| **hibernated** | Workspace is suspended. Its sessions are not queried until you explicitly resume it. |
+| **archived** | Workspace is archived and inactive. Its sessions are not queried while browsing. |
 | **completed** | Session has finished and been cleaned up. |
 | **unreachable** | Could not reach the workspace to list its sessions — shown on the workspace row, which then has no nested sessions. |
 
@@ -271,7 +187,7 @@ The action keys are context-aware — they apply to whichever kind of row (works
 
 ## The PTY overlay
 
-When you `/teleport` into a workspace, you enter the **tabbed PTY overlay**. This is a fullscreen TUI that hosts one or more terminal sessions as tabs.
+When you attach to a session with `/remote-sessions`, you enter the **tabbed PTY overlay**. This is a fullscreen TUI that hosts one or more terminal sessions as tabs.
 
 ### Tab bar
 
@@ -293,7 +209,7 @@ A tab bar appears at the top of the screen. Each tab shows its index and session
 
 ### Tab navigation
 
-Teleport uses a **Ctrl+B chord** system for switching tabs. Press `Ctrl+B`, release, then press the operand key:
+The overlay uses a **Ctrl+B chord** system for switching tabs. Press `Ctrl+B`, release, then press the operand key:
 
 | Chord | Action |
 |---|---|
@@ -332,52 +248,18 @@ When a session terminates normally (e.g. you type `exit` in the shell), its tab 
 
 ---
 
-## Git credentials prompt
-
-When you run `/teleport` and kimchi detects a git remote (e.g. `github.com`), it shows an interactive prompt asking for a personal access token. This token is forwarded to the sandbox so the remote agent can push and pull from private repositories.
-
-**The prompt offers:**
-
-- **Token input** — paste or type your token. The display is masked for security.
-- **Save for future sessions** — toggle with `Tab`. When enabled, the token is saved locally so you won't be prompted again for the same host.
-- **Skip** — press `Esc` to continue without git credentials. The remote won't be able to access private repos.
-
-**Keybindings:**
-
-| Key | Action |
-|---|---|
-| `Enter` | Submit the token |
-| `Tab` | Toggle "Save for future sessions" |
-| `Esc` | Skip (no git credentials) |
-
-If you previously saved a token for the detected host, kimchi uses it automatically. To skip the prompt entirely, use `/teleport --no-git-token`.
-
-On subsequent `/terminal` calls or when reusing a workspace, kimchi automatically propagates saved credentials if they haven't been synced yet.
-
----
-
 ## Common workflows
-
-### Spawn a workspace and work in the PTY overlay
-
-```
-/teleport my-task
-# (tabbed overlay opens — work in the remote shell)
-# Press Ctrl+D to exit; workspace and session keep running
-```
 
 ### Re-enter a workspace later
 
 ```
 /remote-sessions             # find your session under its workspace, press Enter to attach
-# or
-/teleport --workspace mybox  # create a new session in the existing workspace
 ```
 
 ### Multiple sessions in one workspace
 
 ```
-/teleport --workspace mybox task-1
+/remote-sessions             # attach to a session
 # (in overlay)
 # Ctrl+B n  to cycle to other sessions in the same workspace
 # Ctrl+B 2  to jump directly to tab 2
@@ -391,14 +273,6 @@ Sessions share the same workspace filesystem but have independent shells and his
 /terminal mybox
 # run commands, inspect files outside the PTY overlay
 exit                         # return to kimchi
-```
-
-### Clone a repo on a remote sandbox
-
-```
-/teleport --git-repo https://github.com/org/repo.git --git-branch feature-x
-# (work in the cloned repo inside the overlay)
-/sync down --workspace mybox --source ~/repo/ --target ./repo/
 ```
 
 ### Sync specific files
@@ -435,22 +309,9 @@ Ctrl+D           # exit overlay, then /remote-sessions to reattach later
 
 ## Limits and troubleshooting
 
-### Workspace size
-
-| Threshold | Behaviour |
-|---|---|
-| > 500 MB | Warning shown but teleport proceeds. Sync may take a while. |
-| > 5 GB | Teleport refused. Use `--force` to override. |
-
-**Tip:** Use `--exclude` to skip large directories you don't need on the remote (build artifacts, data files, etc.).
-
-### Dirty working tree
-
-By default, `/teleport` refuses if `git status --porcelain` shows uncommitted changes. This prevents accidentally shipping work-in-progress. Use `--allow-dirty` to override. `/teleport --fast` skips this refusal — shipping your uncommitted changes on top of the sandbox clone is the point of that mode.
-
 ### rsync not found
 
-If `rsync` is not on your `PATH`, `/sync` and `/teleport` (in rsync mode) will fail with an install hint. On macOS: `brew install rsync`. On Linux: use your package manager (e.g. `apt install rsync`).
+If `rsync` is not on your `PATH`, `/sync` will fail with an install hint. On macOS: `brew install rsync`. On Linux: use your package manager (e.g. `apt install rsync`).
 
 ### Session not found
 

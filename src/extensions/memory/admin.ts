@@ -90,7 +90,6 @@ export type ScopeFilter =
 
 export type AdminCommand =
 	| { op: "overview"; json: boolean }
-	| { op: "list"; scope: ScopeFilter; limit: number | "all"; offset: number; json: boolean }
 	| { op: "search"; query: string; scope: ScopeFilter; json: boolean }
 	| { op: "delete"; ids: string[] }
 	| { op: "reset"; scope: ScopeFilter; yes: boolean }
@@ -113,11 +112,9 @@ export type AdminCommand =
 	  }
 	| { op: "usage-error"; message: string }
 
-export const USAGE = `usage: memory [list|search|delete|reset|consolidate|maintain|explain|edit|enable|disable]
+export const USAGE = `usage: memory [search|delete|reset|consolidate|maintain|explain|edit|enable|disable]
 
   (no arguments)   overview: storage path, per-store stats, pending jobs
-  list    [--scope local|personal|project|all] [--project <owner/name>]
-          [--limit N|all] [--offset N] [--json]
   search  <query> [--scope ...] [--json]
   delete  <id> [<id>...]
   reset   --scope all|personal|project [--project <owner/name>] [--yes]
@@ -143,14 +140,13 @@ export const USAGE = `usage: memory [list|search|delete|reset|consolidate|mainta
           restart; the persistent feature switch is
           "kimchi resources enable|disable ${MEMORY_RESOURCE_ID}".
 
-  The default scope for list and search is local: the personal store plus
+  The default scope for search is local: the personal store plus
   the current project (personal only outside a repository). --scope all
   sees every store; --project pairs with --scope project only.`
 
 // --- grammar ------------------------------------------------------------------
 
 const KNOWN_SUBCOMMANDS = new Set([
-	"list",
 	"search",
 	"delete",
 	"reset",
@@ -164,9 +160,6 @@ const KNOWN_SUBCOMMANDS = new Set([
 	"enable",
 	"disable",
 ])
-const DEFAULT_LIST_LIMIT = 50
-
-export { DEFAULT_LIST_LIMIT }
 
 interface ParsedFlags {
 	values: Record<string, string>
@@ -197,17 +190,7 @@ function commandFlagError(sub: string, flags: ParsedFlags): string | undefined {
 	return unsupported ? `--${unsupported} is not supported by ${sub}` : undefined
 }
 
-const VALUE_FLAGS = new Set([
-	"--scope",
-	"--project",
-	"--limit",
-	"--offset",
-	"--port",
-	"--text",
-	"--kind",
-	"--confidence",
-	"--note",
-])
+const VALUE_FLAGS = new Set(["--scope", "--project", "--port", "--text", "--kind", "--confidence", "--note"])
 
 function parseFlagTokens(rest: string[]): ParsedFlags | { error: string } {
 	const values: Record<string, string> = {}
@@ -249,8 +232,7 @@ function localScope(cwd: string): ScopeFilter {
 
 /**
  * The local scope before project resolution. Overview and delete discard the
- * parsed scope, so they never pay the git probe that resolution runs — only
- * list and search resolve it (usesScope).
+ * parsed scope, so they never pay the git probe that scope-using operations run.
  */
 const LOCAL_UNRESOLVED: ScopeFilter = { kind: "local", scopeId: undefined }
 
@@ -339,7 +321,7 @@ function parseScopeFilter(
 	return { kind: "project", scopeId: resolved.id }
 }
 
-/** Parse the management grammar. Unit-tested under Node — resolving a local/project scope for list/search probes git (resolveProjectScope). */
+/** Parse the management grammar. Resolving a local/project scope for search probes git (resolveProjectScope). */
 export function parseAdminArgs(args: string[], opts: { cwd: string }): AdminCommand {
 	const first = args[0] ?? ""
 	if (first !== "" && !KNOWN_SUBCOMMANDS.has(first) && !first.startsWith("--")) {
@@ -372,12 +354,11 @@ export function parseAdminArgs(args: string[], opts: { cwd: string }): AdminComm
 		}
 		return { op: "dashboard", port, noOpen: flags.bools.has("no-open") }
 	}
-	// Only list, search, and consolidate consume the parsed scope — overview
-	// and delete get the unresolved local marker instead of paying the git
-	// probe.
+	// Overview and delete get the unresolved local marker instead of paying
+	// the git probe used by scope-aware operations.
 	const scope = parseScopeFilter(flags, opts, {
 		reset: sub === "reset",
-		usesScope: sub === "list" || sub === "search" || sub === "consolidate" || sub === "maintain" || sub === "edit",
+		usesScope: sub === "search" || sub === "consolidate" || sub === "maintain" || sub === "edit",
 	})
 	if ("error" in scope) return { op: "usage-error", message: scope.error }
 	const flagError = commandFlagError(sub, flags)
@@ -386,10 +367,8 @@ export function parseAdminArgs(args: string[], opts: { cwd: string }): AdminComm
 		return { op: "usage-error", message: "maintain requires one personal or project store, not --scope all" }
 	}
 
-	if (sub === "" || sub === "list") {
-		if (flags.positionals.length > 0) {
-			return { op: "usage-error", message: `${sub === "" ? "overview" : "list"} takes no positional arguments` }
-		}
+	if (sub === "" && flags.positionals.length > 0) {
+		return { op: "usage-error", message: "overview takes no positional arguments" }
 	}
 
 	switch (sub) {
@@ -481,7 +460,10 @@ export function parseAdminArgs(args: string[], opts: { cwd: string }): AdminComm
 		}
 		case "delete": {
 			if (flags.positionals.length === 0) {
-				return { op: "usage-error", message: "delete requires at least one memory id (see `memory list`)" }
+				return {
+					op: "usage-error",
+					message: "delete requires at least one memory id (see `memory search <query> --json`)",
+				}
 			}
 			return { op: "delete", ids: [...flags.positionals] }
 		}
@@ -497,27 +479,8 @@ export function parseAdminArgs(args: string[], opts: { cwd: string }): AdminComm
 			}
 			return { op: "consolidate", scope, yes: flags.bools.has("yes") }
 		}
-		default: {
-			// Bare `memory` (overview) or `memory list`.
-			const limit: number | "all" | { error: string } =
-				flags.values.limit === undefined
-					? DEFAULT_LIST_LIMIT
-					: flags.values.limit === "all"
-						? "all"
-						: parseNonNegativeInt(flags.values.limit, "--limit")
-			if (typeof limit === "object") {
-				return { op: "usage-error", message: limit.error }
-			}
-			let offset = 0
-			if (flags.values.offset !== undefined) {
-				const parsed = parseNonNegativeInt(flags.values.offset, "--offset")
-				if (typeof parsed === "object") return { op: "usage-error", message: parsed.error }
-				offset = parsed
-			}
-			return sub === "list"
-				? { op: "list", scope, limit, offset, json: flags.bools.has("json") }
-				: { op: "overview", json: flags.bools.has("json") }
-		}
+		default:
+			return { op: "overview", json: flags.bools.has("json") }
 	}
 }
 
@@ -636,24 +599,6 @@ function formatSize(bytes: number): string {
 	if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
 	if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
 	return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-}
-
-function recencyKey(item: AdminMemoryItem): string {
-	return item.updatedAt ?? item.createdAt ?? ""
-}
-
-function sortNewestFirst<T extends AdminMemoryItem>(items: T[]): T[] {
-	return items.sort((a, b) => recencyKey(b).localeCompare(recencyKey(a)))
-}
-
-function noMemoriesLine(scope: ScopeFilter): string {
-	if (scope.kind === "personal") return "No memories in the personal store yet."
-	if (scope.kind === "project") return `No memories for project ${scope.scopeId} yet.`
-	if (scope.kind === "local")
-		return scope.scopeId === undefined
-			? "No memories in the personal store yet."
-			: `No memories in the personal store or for project ${scope.scopeId} yet.`
-	return "No memories stored yet."
 }
 
 function countDirEntries(dir: string): number {
@@ -837,14 +782,6 @@ export function formatMemoryExplanation(explanation: AdminExplanation): string[]
 	return lines
 }
 
-function renderFactLines(page: AdminFact[]): string[] {
-	const scopeWidth = Math.max(8, ...page.map((p) => p.scopeId.length))
-	return page.map((p) => {
-		const date = recencyKey(p).slice(0, 10) || "-"
-		return `  ${p.id}  ${p.scopeId.padEnd(scopeWidth)}  ${date.padEnd(10)}  ${truncateText(p.memory, 100)}`
-	})
-}
-
 // --- operations ------------------------------------------------------------------
 
 /**
@@ -1009,13 +946,11 @@ export async function runAdminCommand(args: string[], options: AdminRunOptions):
 	const deps = resolveDeps(options.deps)
 	// The --json flag selects the rendering at the surface; the ops always
 	// produce both. Only the read ops carry a json flag.
-	const useJson = parsed.op === "overview" || parsed.op === "list" || parsed.op === "search" ? parsed.json : false
+	const useJson = parsed.op === "overview" || parsed.op === "search" ? parsed.json : false
 	try {
 		switch (parsed.op) {
 			case "overview":
 				return withMode(await opOverview(deps, options.memoryState, options.captureSessionId), useJson)
-			case "list":
-				return withMode(await opList(parsed, deps), useJson)
 			case "search":
 				return withMode(await opSearch(parsed, deps), useJson)
 			case "delete":
@@ -1068,20 +1003,6 @@ function result(payload: { text: string; code?: number; data: unknown }): Omit<A
 		code: payload.code ?? 0,
 		data: payload.data,
 	}
-}
-
-async function loadAllScoped(deps: ResolvedDeps, scope: ScopeFilter): Promise<AdminFact[]> {
-	const items: AdminFact[] = []
-	for (const store of selectStores(listStores(deps.memoryRoot), scope)) {
-		const backend = await deps.createBackend(store.dbPath)
-		for (const item of await backend.getAll({ metadata: true })) items.push({ ...item, scopeId: store.scopeId })
-	}
-	return items
-}
-
-/** Interactive surfaces (memory-panel): every fact in the selected scopes, newest first. */
-export async function adminListFacts(scope: ScopeFilter, deps?: AdminDeps): Promise<AdminFact[]> {
-	return sortNewestFirst(await loadAllScoped(resolveDeps(deps), scope))
 }
 
 /** Interactive surfaces: ranked search hits in the selected scopes (needs the gateway for the query embedding). */
@@ -1254,35 +1175,6 @@ function opSetEnabled(parsed: { enabled: boolean }, options: AdminRunOptions): O
 		text: parsed.enabled ? "Memory enabled." : "Memory disabled for this session — resets on restart.",
 		data: { enabled: parsed.enabled, sessionOverride: options.memoryState.read() },
 	})
-}
-
-async function opList(
-	parsed: { scope: ScopeFilter; limit: number | "all"; offset: number },
-	deps: ResolvedDeps,
-): Promise<Omit<AdminResult, "useJson">> {
-	const all = await adminListFacts(parsed.scope, deps)
-	const total = all.length
-	const page =
-		parsed.limit === "all" ? all.slice(parsed.offset) : all.slice(parsed.offset, parsed.offset + parsed.limit)
-	const data = {
-		total,
-		offset: parsed.offset,
-		limit: parsed.limit,
-		scope: parsed.scope,
-		facts: page.map(({ scopeId, ...item }) => ({ scope: scopeId, ...item })),
-	}
-
-	if (total === 0) return result({ text: noMemoriesLine(parsed.scope), data })
-	if (page.length === 0) {
-		return result({
-			text: `No facts on this page — offset ${parsed.offset} is past the last fact (total ${total}).`,
-			data,
-		})
-	}
-	const end = parsed.offset + page.length
-	const next = parsed.limit !== "all" && end < total ? ` — use --offset ${end} for the next page` : ""
-	const header = `showing ${parsed.offset + 1}–${end} of ${total}${next}`
-	return result({ text: [header, "", ...renderFactLines(page)].join("\n"), data })
 }
 
 async function opSearch(
@@ -1596,6 +1488,6 @@ async function opConsolidate(
 		await release()
 	}
 	lines.push("")
-	lines.push(`Deleted ${deletions.length} redundant fact(s). Run \`memory list\` to verify.`)
+	lines.push(`Deleted ${deletions.length} redundant fact(s).`)
 	return result({ text: lines.join("\n"), data: { scans, deletions, applied: true } })
 }

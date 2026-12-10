@@ -314,6 +314,13 @@ describe("authored-lane notice variant", () => {
 		expect(MEMORY_ENABLED_NOTICE_AUTHORED).not.toContain("no write tool")
 		expect(MEMORY_ENABLED_NOTICE).toContain("no write tool")
 	})
+
+	it("points users to search, not the removed list operation", () => {
+		for (const notice of [MEMORY_ENABLED_NOTICE, MEMORY_ENABLED_NOTICE_AUTHORED]) {
+			expect(notice).toContain("search, delete, reset")
+			expect(notice).not.toContain("list, delete, reset")
+		}
+	})
 })
 
 describe("renderFactClasses (KIMCHI_MEMORY_FACT_CLASSES)", () => {

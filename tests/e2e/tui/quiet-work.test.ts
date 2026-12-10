@@ -1,0 +1,389 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { expect, test } from "@microsoft/tui-test"
+import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import type { FakeModel } from "./support/fake-openai-server.js"
+import { runKimchiSession, setCollapseWorkMode, setQuietWork, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+
+test.use(TUI_TEST_CONFIG)
+
+// Quiet work is on by default whenever collapse work is "tools" or "all".
+
+const ALPHA = "ALPHA_QUIET_CONTENT"
+const BETA = "BETA_QUIET_CONTENT"
+const NOTE = "QUIET_NOTE_MARKER"
+const INTERIM = "QUIET_INTERIM_MARKER"
+const FINAL = "QUIET_WORK_COMPLETE"
+const SECRET = "SECRET_THINKING_WORD"
+
+const REASONING_MODELS: FakeModel[] = [
+	{
+		slug: "reasoner",
+		displayName: "Fake Reasoner",
+		provider: "ai-enabler",
+		reasoning: true,
+		input: ["text"],
+		contextWindow: 128_000,
+		maxTokens: 8_192,
+	},
+]
+
+const read = (id: string, index: number, path: string) => ({
+	id,
+	index,
+	function: { name: "read", arguments: JSON.stringify({ path }) },
+})
+
+function seedFiles(workDir: string): void {
+	writeFileSync(join(workDir, "a.txt"), `${ALPHA}\n`)
+	writeFileSync(join(workDir, "b.txt"), `${BETA}\n`)
+}
+
+/** Finished rows only: the bottom line's "✻ Worked for" does not count. */
+const finishedRows = (text: string) => text.match(/✓ (Worked for|Done)[^\n]*/g) ?? []
+
+/** Row header lines in any state: running, finished or failed. */
+const rowLines = (text: string) => text.match(/[⟳✓✗] (Working for|Worked for|Done)[^\n]*/g) ?? []
+
+/** Think, note, one read; think, interim note, one read; final answer. */
+function twoStepResponses() {
+	return [
+		{ thinking: ["Plan the first read."], stream: [NOTE], toolCalls: [read("r-a", 0, "a.txt")] },
+		{ thinking: ["Plan the second read."], stream: [INTERIM], toolCalls: [read("r-b", 0, "b.txt")] },
+		{ stream: [FINAL] },
+	]
+}
+
+test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			// A slow answer keeps the turn running after the second read.
+			responses: [...twoStepResponses().slice(0, 2), { stream: [FINAL], textDelayMs: 3_000 }],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read both files")
+			await waitForText(
+				terminal,
+				(text) => /read 2 files/.test(text) && text.includes(INTERIM) && !text.includes(FINAL),
+				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
+			)
+			const running = viewText(terminal)
+			expect(rowLines(running)).toHaveLength(1)
+			expect(running).not.toContain(NOTE)
+			expect(running.indexOf(rowLines(running)[0] ?? "")).toBeLessThan(running.indexOf(INTERIM))
+			trace.step("while the turn runs, one row and the newest note under it")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, (text) => finishedRows(text).length === 1 && !text.includes(INTERIM), {
+				full: false,
+			})
+			const view = viewText(terminal)
+			expect(rowLines(view)).toHaveLength(1)
+			expect(finishedRows(view)[0]).toMatch(/thought[^,]*, read 2 files/)
+			expect(view).not.toContain("Thought for")
+			expect(view).not.toContain(NOTE)
+			expect(view).not.toContain(INTERIM)
+			expect(view).not.toContain("Read a.txt")
+			trace.step("one row with thought and both reads, then the answer")
+		},
+	)
+})
+
+test("quiet work all: Esc during a command keeps one row and the last note under it", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all-esc",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{ stream: [NOTE], toolCalls: [read("r-a", 0, "a.txt")] },
+				{
+					stream: [INTERIM],
+					toolCalls: [
+						{
+							id: "call_bash",
+							function: { name: "bash", arguments: JSON.stringify({ command: "sleep 30 && echo done" }) },
+						},
+					],
+				},
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the slow command")
+			await waitForText(terminal, "running 1 command", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			const running = viewText(terminal)
+			expect(rowLines(running)).toHaveLength(1)
+			expect(running).toContain(INTERIM)
+			expect(running).not.toContain(NOTE)
+			trace.step("one row and the newest note while the command runs")
+			terminal.keyEscape()
+			// Esc aborts the command, so it gets a failed result.
+			await waitForText(terminal, "Operation aborted", { full: false })
+			await waitForText(terminal, "1 failed call", { full: false })
+			const view = viewText(terminal)
+			const rows = rowLines(view)
+			expect(rows).toHaveLength(1)
+			expect(rows[0]).toContain("read 1 file")
+			expect(view.indexOf(rows[0] ?? "")).toBeLessThan(view.indexOf(INTERIM))
+			expect(view).not.toContain(NOTE)
+			expect(view).not.toContain(FINAL)
+			trace.step("after Esc one row stays, with the last note under it")
+		},
+	)
+})
+
+test("quiet work tools: thinking folds into rows, the notes between them stay", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-tools",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				seedFiles(workDir)
+			},
+			responses: twoStepResponses(),
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read both files")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, (text) => finishedRows(text).length === 2, { full: false })
+			const view = viewText(terminal)
+			// Thinking right after a row's tools belongs to that row, so the
+			// first row holds both thoughts.
+			const [first, second] = finishedRows(view)
+			expect(first).toMatch(/thought[^,]*, read 1 file/)
+			expect(second).toContain("read 1 file")
+			expect(second).not.toContain("thought")
+			expect(view).toContain(NOTE)
+			expect(view).toContain(INTERIM)
+			expect(view).not.toContain("Thought for")
+			trace.step("each row carries its thinking, notes stay visible")
+		},
+	)
+})
+
+test("quiet work: no thinking text is on screen while the model thinks", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-thinking-hidden",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "all")
+			},
+			responses: [
+				{
+					thinking: [`${SECRET} one. `, `${SECRET} two. `, `${SECRET} three. `, `${SECRET} four.`],
+					thinkingDelayMs: 700,
+					stream: [FINAL],
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Think about it")
+			await waitForText(terminal, /Thinking/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the status line says Thinking")
+			for (let sample = 0; sample < 10; sample++) {
+				const view = viewText(terminal)
+				if (view.includes(FINAL)) break
+				expect(view).not.toContain(SECRET)
+				await new Promise((resolve) => setTimeout(resolve, 200))
+			}
+			trace.step("no thinking text while it streams")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, "Thought for", { full: false })
+			expect(viewText(terminal)).not.toContain(SECRET)
+			trace.step("a turn without tools keeps one Thought line")
+		},
+	)
+})
+
+test("quiet work: the status line names a slow command", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-slow-command",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "tools")
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_bash",
+							function: { name: "bash", arguments: JSON.stringify({ command: "sleep 3 && echo done" }) },
+						},
+					],
+				},
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the slow command")
+			await waitForText(terminal, /Running command {2}\ds/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the status line names the command with a timer")
+			await waitForText(terminal, "running 1 command", { full: false })
+			const running = viewText(terminal)
+			expect(running).not.toContain("sleep 3")
+			expect(running).not.toContain("No output yet")
+			trace.step("while it runs, the row shows progress and the command's block stays hidden")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })
+			expect(finishedRows(viewText(terminal))[0]).toContain("ran 1 command")
+			trace.step("the single command folds into a row")
+		},
+	)
+})
+
+test("quiet work: ctrl+o shows a running command's block", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-running-ctrl-o",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "tools")
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_bash",
+							function: { name: "bash", arguments: JSON.stringify({ command: "sleep 6 && echo done" }) },
+						},
+					],
+				},
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the slow command")
+			await waitForText(terminal, "running 1 command", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("sleep 6")
+			trace.step("the running command is a row only")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "sleep 6", { full: false })
+			expect(viewText(terminal)).not.toContain(FINAL)
+			trace.step("ctrl+o opens the row and shows the running block")
+		},
+	)
+})
+
+test("quiet work: think, one tool, answer is one row", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-single-tool",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				seedFiles(workDir)
+			},
+			responses: [{ thinking: ["Read it."], toolCalls: [read("r-a", 0, "a.txt")] }, { stream: [FINAL] }],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read a file")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })
+			const view = viewText(terminal)
+			expect(finishedRows(view)[0]).toMatch(/thought[^,]*, read 1 file/)
+			expect(view).not.toContain("Read a.txt")
+			expect(view).not.toContain("Thought for")
+			trace.step("one row, no classic tool block, no Thought line")
+		},
+	)
+})
+
+test("quiet work: ctrl+t shows thinking text again", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-ctrl-t",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				seedFiles(workDir)
+			},
+			responses: [{ thinking: [`${SECRET} plan.`], toolCalls: [read("r-a", 0, "a.txt")] }, { stream: [FINAL] }],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read a file")
+			await waitForText(terminal, FINAL, { full: false })
+			expect(viewText(terminal)).not.toContain(SECRET)
+			terminal.keyPress("t", { ctrl: true })
+			await waitForText(terminal, SECRET, { full: false })
+			trace.step("ctrl+t brings the thinking text back")
+		},
+	)
+})
+
+test("quiet work off: the Thought line and the classic single tool come back", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-off",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
+				seedFiles(workDir)
+			},
+			responses: [{ thinking: ["Read it."], toolCalls: [read("r-a", 0, "a.txt")] }, { stream: [FINAL] }],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read a file")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, "Thought for", { full: false })
+			const view = viewText(terminal)
+			expect(view).toContain("Read a.txt")
+			expect(finishedRows(view)).toHaveLength(0)
+			trace.step("the view is collapse work without quiet work")
+		},
+	)
+})
+
+test("collapse work off is unchanged with quiet work on", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-collapse-off",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "off")
+				setQuietWork(homeDir, true)
+				seedFiles(workDir)
+			},
+			responses: [
+				{ thinking: ["Read it."], toolCalls: [read("r-a", 0, "a.txt"), read("r-b", 1, "b.txt")] },
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read both files")
+			await waitForText(terminal, FINAL, { full: false })
+			const view = viewText(terminal)
+			expect(view).toContain("Thought for")
+			expect(view).toContain("Read a.txt")
+			expect(view).toContain("Read b.txt")
+			expect(finishedRows(view)).toHaveLength(0)
+			trace.step("classic view: Thought line and both tool blocks")
+		},
+	)
+})

@@ -103,6 +103,7 @@ import {
 	markCredentialStale,
 	prepareCredentialForLogin,
 } from "../../credential-staleness.js"
+import { getForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { markDeclaredArtifactsEmitted } from "../../extensions/artifacts/declared-emissions.js"
 import {
 	observeDirectArtifactWrite,
@@ -169,7 +170,8 @@ import { setPRMonitoringPermitted } from "../../extensions/pr-watch/session-poli
 import { isRefusal, refusalText } from "../../extensions/refused-turns.js"
 import { cancelActiveReview } from "../../extensions/review-command/active-runs.js"
 import { setSessionMessagesPermitted } from "../../extensions/session-messages/session-policy.js"
-import { getPerfLane } from "../../extensions/telemetry/perf/lane.js"
+import { getPerfLane, type LoadEndSource } from "../../extensions/telemetry/perf/lane.js"
+import type { StartMark } from "../../extensions/telemetry/perf/marks.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -196,6 +198,7 @@ import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
 } from "../../shared/bash-background-settle.js"
+import { CommandTurnTracker } from "../../shared/command-turn-tracker.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
@@ -244,13 +247,13 @@ import { handleProbeMcpServer } from "./ext-methods/mcp.js"
 import {
 	handleMemoryDelete,
 	handleMemoryGet,
-	handleMemoryList,
 	handleMemoryReset,
 	handleMemorySearch,
 	handleMemoryStatus,
 	handleMemoryUpdate,
 	handleSetMemoryEnabled,
 } from "./ext-methods/memory.js"
+import { handleSetProjectTrust } from "./ext-methods/project-trust.js"
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
@@ -331,9 +334,7 @@ import {
 	buildProjectTrustUpdate,
 	isPathWithin,
 	notifyProjectTrustUpdate,
-	parentTrustPath,
 	parsePathTrustDecision,
-	parseProjectTrustDecision,
 	pathTrustResponse,
 	requireAbsolutePath,
 } from "./trust-updates.js"
@@ -524,6 +525,16 @@ export type SetSessionModelResponse = Record<string, never>
 const SET_MODEL_COMPAT_METHOD = "session/set_model"
 const PERF_LOAD_PREFIX = "load:acp:"
 
+function loadEndOf(sessionId: string, session: AgentSession): LoadEndSource {
+	return () => ({ sessionId, sessionFile: session.sessionFile, entries: session.sessionManager.getEntries() })
+}
+
+/** Load-path context. The frame that started `mark` ends it; `reason` decides who owns it. */
+interface AcpPerfLoad {
+	reason: "load" | "resume" | "fork"
+	mark?: StartMark
+}
+
 interface ParentSessionLoadResult {
 	response: LoadSessionResponse
 	publication: Promise<void>
@@ -605,7 +616,7 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(notifiedSessionId)
 		const turn = entry?.turn
 		if (!entry || !turn?.planReviewHeld || turn.planReviewExecuting) return
-		this.finalizeHeldPlanReviewTurn(entry, turn)
+		this.finalizeHeldTurn(entry, turn)
 	})
 
 	/**
@@ -1069,10 +1080,10 @@ export class KimchiAcpAgent {
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.newSessionTracked(params))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark))
 	}
 
-	private async newSessionTracked(params: NewSessionRequest): Promise<NewSessionResponse> {
+	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
 		// Capture the credential epoch BEFORE creating the session: a mutation completing
 		// while the factory runs leaves the new runtime's snapshot pre-mutation, so the
 		// epoch check below rejects the session through the existing auth-required path
@@ -1175,6 +1186,9 @@ export class KimchiAcpAgent {
 			// first message_start only re-publishes when the router's pick has
 			// actually changed the label.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step before the response: the load is measured right
+			// after setup, with no await before the client sees the result.
+			getPerfLane().finishLoad(mark, "new", loadEndOf(sessionId, session))
 			return {
 				sessionId,
 				configOptions,
@@ -1217,6 +1231,7 @@ export class KimchiAcpAgent {
 			// legacy boolean keep working too.
 			mode: "rpc",
 			onError: (err) => {
+				this.sessions.get(session.sessionId)?.commandTurn?.markStarted()
 				process.stderr.write(`acp ext error [${err.extensionPath}] ${err.event}: ${err.error}\n`)
 			},
 		})
@@ -1472,7 +1487,7 @@ export class KimchiAcpAgent {
 	}
 
 	async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-		return this.loadSessionInternal(params, true)
+		return this.loadSessionInternal(params, true, { reason: "load" })
 	}
 
 	// session/resume (stable since the 1.9 schema line, advertised via
@@ -1482,14 +1497,17 @@ export class KimchiAcpAgent {
 	async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
 		// mcpServers is optional on resume (unlike load) — normalize before
 		// sharing the load pipeline.
-		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false)
+		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false, { reason: "resume" })
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, (perfLoadKey) => this.forkSessionTracked(params, perfLoadKey))
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.forkSessionTracked(params, mark))
 	}
 
-	private async forkSessionTracked(params: ForkSessionRequest, perfLoadKey: string): Promise<ForkSessionResponse> {
+	private async forkSessionTracked(
+		params: ForkSessionRequest,
+		mark: StartMark | undefined,
+	): Promise<ForkSessionResponse> {
 		readAcpSessionSetup(params)
 		if (params.cursorId != null) {
 			throw RequestError.invalidParams(
@@ -1584,7 +1602,7 @@ export class KimchiAcpAgent {
 		}
 		try {
 			sessionId = SessionManager.open(forkedPath, sessionDir, params.cwd).getSessionId()
-			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, perfLoadKey)
+			const response = await this.loadSessionInternal({ ...setup, sessionId }, false, { reason: "fork", mark })
 			return { sessionId, configOptions: response.configOptions }
 		} catch (err) {
 			// The new ID is private until a successful response. If activation did
@@ -1598,7 +1616,7 @@ export class KimchiAcpAgent {
 	private async loadSessionInternal(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		const sessionId = params.sessionId
 		this.rejectSubagentMutation(sessionId)
@@ -1610,7 +1628,7 @@ export class KimchiAcpAgent {
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
-			this.loadSessionOnce(params, replayHistory, perfLoadKey),
+			this.loadSessionOnce(params, replayHistory, perfLoad),
 		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
@@ -1638,7 +1656,7 @@ export class KimchiAcpAgent {
 	private async loadSessionOnce(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<ParentSessionLoadResult> {
 		const sessionId = params.sessionId
 		const recovery = this.subagentRegistry.begin(sessionId)
@@ -1691,7 +1709,7 @@ export class KimchiAcpAgent {
 				)
 				return { response: { configOptions }, publication: this.subagentRegistry.complete(sessionId, recovery) }
 			}
-			const response = await this.loadSessionFresh(params, replayHistory, perfLoadKey)
+			const response = await this.loadSessionFresh(params, replayHistory, perfLoad)
 			return { response, publication: this.subagentRegistry.complete(sessionId, recovery) }
 		} catch (error) {
 			this.pendingSubagentEvents.delete(sessionId)
@@ -1704,16 +1722,19 @@ export class KimchiAcpAgent {
 	private async loadSessionFresh(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
-		perfLoadKey?: string,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
-		// A fork already tracks its own key; only a plain load owns one here.
-		if (perfLoadKey) return this.loadSessionFreshTracked(params, replayHistory)
-		return getPerfLane().registry.track(PERF_LOAD_PREFIX, () => this.loadSessionFreshTracked(params, replayHistory))
+		// A fork frame owns its mark, even when it is undefined.
+		if (perfLoad.reason === "fork") return this.loadSessionFreshTracked(params, replayHistory, perfLoad)
+		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) =>
+			this.loadSessionFreshTracked(params, replayHistory, { ...perfLoad, mark }),
+		)
 	}
 
 	private async loadSessionFreshTracked(
 		params: LoadSessionRequest,
 		replayHistory: boolean,
+		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
 		// Captured before the loader runs, mirroring newSession. Loads stay presence-only
 		// (no auth-required gate on the load itself): a mutation completing while the loader
@@ -1848,6 +1869,9 @@ export class KimchiAcpAgent {
 			// Same seeding as newSession (see there) — a resumed Auto session
 			// hydrates its pick before this point, so the label is already final.
 			record.lastModelOptionName = autoOptionName(configOptions)
+			// Last sync step, after replay: the load is measured before the
+			// response is written, with no await before the return.
+			getPerfLane().finishLoad(perfLoad.mark, perfLoad.reason, loadEndOf(sessionId, session))
 			return {
 				configOptions,
 			}
@@ -2166,8 +2190,26 @@ export class KimchiAcpAgent {
 		// paused on `await session.prompt()`. Instead, attach handlers that drive
 		// finalizeTurn/failTurn and return `result` directly; settling `result`
 		// propagates to the caller regardless of whether session.prompt ever resolves.
-		entry.session.prompt(text, { source: "rpc", images }).then(
-			() => {
+		const commandTurn = new CommandTurnTracker(params.sessionId)
+		entry.commandTurn = commandTurn
+		const prompt = commandTurn.run(() => entry.session.prompt(text, { source: "rpc", images }))
+		prompt.then(
+			async () => {
+				// An extension command can queue its own ordinary user turn (for example /ferment) and return.
+				// session.prompt() then resolves as "handled" before that turn has settled, or even started
+				// streaming. Keep the ACP prompt open until the queued turn starts, then until the session is
+				// idle, so the ordinary agent_settled finalizer drains it instead of returning an early end_turn
+				// and orphaning the run.
+				if (commandTurn.queued && entry.turn) {
+					await Promise.race([commandTurn.start, pending.released])
+					entry.commandTurn = undefined
+					if (commandTurn.hasStarted || entry.session.isStreaming) {
+						if (entry.session.isStreaming) await entry.session.waitForIdle()
+						if (entry.turn) this.finalizeHeldTurn(entry, entry.turn)
+						return
+					}
+				}
+				entry.commandTurn = undefined
 				// session.prompt() is the source of truth for "turn is done". We
 				// deliberately do NOT finalize on agent_end: pi-mono's _runAgentPrompt
 				// (agent-session.js) chains multiple agent.prompt / agent.continue
@@ -2188,6 +2230,22 @@ export class KimchiAcpAgent {
 				// resolution, the follow-up chained into this same prompt run
 				// (planReviewExecuting already true) and finalization proceeds below.
 				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				const terminalFailure = entry.turn.lastAssistantError && !entry.turn.cancelled
+				if (terminalFailure) getForegroundJoinGate(entry.session.sessionManager)?.cancel()
+				// A model can ignore the join reminder and end its chain. Owning the
+				// prompt does not give it permission to discard live foreground work:
+				// retain this TurnContext for the existing result-delivery wake.
+				// This is internal lifecycle state; plain clients receive no new
+				// notifications or run boundaries while the prompt remains open.
+				if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+					entry.turn.foregroundJoinHeld = true
+					return
+				}
+				if (entry.turn.foregroundJoinHeld && !terminalFailure) {
+					if (!entry.turn.foregroundJoinExecuting) return
+					this.finalizeHeldTurn(entry, entry.turn)
+					return
+				}
 				// Resolved with terminal "error" (retries exhausted): do not report
 
 				// end_turn — the client would show a silent empty reply.
@@ -2290,6 +2348,10 @@ export class KimchiAcpAgent {
 		const entry = this.sessions.get(params.sessionId)
 		if (!entry) return
 		if (entry.turn) entry.turn.cancelled = true
+		// A parent held solely for a foreground join may already be idle. Retire
+		// automatic continuation before aborting so completion cannot wake it later.
+		// This retires prompt bookkeeping; it neither stops nor backgrounds children.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		// An unsolicited run (no prompt owns it) has no turn to mark: flag its
 		// passive context so agent_settled closes the run boundary with
 		// stopReason "cancelled" instead of mislabeling the cancel "end_turn".
@@ -2317,7 +2379,7 @@ export class KimchiAcpAgent {
 		// no-op (nothing is streaming) and no agent_settled is coming — finalize
 		// here. Held-executing turns finalize via agent_settled after the abort.
 		const heldTurn = entry.turn
-		if (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting) {
+		if (heldTurn?.foregroundJoinHeld || (heldTurn?.planReviewHeld && !heldTurn.planReviewExecuting)) {
 			this.finalizeTurn(entry, "cancelled")
 		}
 	}
@@ -2441,8 +2503,16 @@ export class KimchiAcpAgent {
 			case AVAILABLE_EXT_METHODS.set_project_trust:
 				// Session-scoped trust survey answer (LLM-3628): persists the
 				// decision, opens the kimchi project-scope gate, and (on grant)
-				// live-refreshes skills. See handleSetProjectTrust.
-				return this.handleSetProjectTrust(params)
+				// live-refreshes skills. See ext-methods/project-trust.ts.
+				return handleSetProjectTrust(
+					{
+						agentDir: this.agentDir,
+						sessions: this.sessions,
+						refreshAffectedSessions: (store, root, grant, inMemoryOverride) =>
+							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride),
+					},
+					params,
+				)
 			case AVAILABLE_EXT_METHODS.get_path_trust:
 				// Sessionless read (LLM-3628): resolved trust state for an
 				// arbitrary path, incl. ancestor inheritance and the canonicalized
@@ -2481,9 +2551,6 @@ export class KimchiAcpAgent {
 				return handleMemoryGet({}, params)
 			case AVAILABLE_EXT_METHODS.memory_update:
 				return handleMemoryUpdate({}, params)
-			case AVAILABLE_EXT_METHODS.memory_list:
-				// Sessionless store op: paginated facts across the selected scopes.
-				return handleMemoryList({}, params)
 			case AVAILABLE_EXT_METHODS.memory_search:
 				// Sessionless store op: ranked search across the selected scopes.
 				return handleMemorySearch({}, params)
@@ -3159,6 +3226,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_start": {
+				entry.commandTurn?.markStarted()
 				// New turn → contentIndex restarts from 0 and any in-flight tool
 				// id mappings from the previous turn are stale (the calls either
 				// ended or were orphaned). Wipe both maps so fresh allocations
@@ -3200,9 +3268,10 @@ export class KimchiAcpAgent {
 						void entry.session.abort()
 					}
 				}
-				// A held plan-review turn seeing the follow-up turn begin: pi events
-				// derive "decision applied with work" — no extension notification.
+				// A held turn seeing its follow-up begin: pi events derive execution
+				// from the observable turn, not an extension notification.
 				if (turn?.planReviewHeld) turn.planReviewExecuting = true
+				if (turn?.foregroundJoinHeld) turn.foregroundJoinExecuting = true
 				// Cancel raced the run start (acp-tck ACP-CANCEL-001/002):
 				// pi-mono's session.abort() drops the abort when it lands after
 				// _startRun marked the session active (_agentRunAbortRequested is only
@@ -3224,8 +3293,15 @@ export class KimchiAcpAgent {
 				// compaction) completes — the deterministic end point for an internal
 				// turn that has no session.prompt() promise to await. Prompt-owned
 				// only: an unsolicited run has no prompt to hold open.
+				if (
+					entry.turn?.foregroundJoinHeld &&
+					entry.turn.foregroundJoinExecuting &&
+					!getForegroundJoinGate(entry.session.sessionManager)?.hasPending()
+				) {
+					this.finalizeHeldTurn(entry, entry.turn)
+				}
 				if (entry.turn?.planReviewHeld && entry.turn.planReviewExecuting) {
-					this.finalizeHeldPlanReviewTurn(entry, entry.turn)
+					this.finalizeHeldTurn(entry, entry.turn)
 				}
 				// An unsolicited run finished its full chain: flush its buffered
 				// artifacts and final usage the way finalizeTurn does for prompts,
@@ -4016,109 +4092,6 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * `_kimchi.dev/set_project_trust` — record the client's trust-survey answer
-	 * for the session's project (LLM-3628).
-	 *
-	 * - "trust" / "deny_persist" persist via pi's ProjectTrustStore (canonical
-	 *   keying is the store's job — the /var vs /private/var trap lives there).
-	 * - "trust_parent" mirrors the TUI's "Trust parent folder" option exactly:
-	 *   it persists { [parent]: true, [cwd]: null } (one level up — the same
-	 *   single-level semantics pi's getProjectTrustOptions offers) and the
-	 *   clearing write keeps the parent's grant the nearest entry for the cwd.
-	 *   Sessions under that parent are refreshed and notified too.
-	 * - "trust_session" opens the gate for this connection only — the mirror
-	 *   of "deny": skills load live, but nothing is stored and the next
-	 *   session asks again.
-	 * - "deny" keeps the decision in-memory for this connection only.
-	 * - The kimchi project-scope gate is updated immediately, and the skill
-	 *   palette + system-prompt skill list refresh live on BOTH grant and
-	 *   revoke (no session restart): the refresher sweep re-runs
-	 *   resources_discover per session, and the per-loader skill-list block
-	 *   cache is invalidated so the next prompt rebuild advertises (or
-	 *   drops) the project skills.
-	 * - "deny" does NOT override an existing persisted grant for the cwd: it
-	 *   is meaningful only for a previously-undecided project, keeping this
-	 *   connection untrusted while the stored decision (if any) keeps
-	 *   governing new sessions. To override a stored grant, the client must
-	 *   send "deny_persist".
-	 * - Other gated categories (project config, .pi settings) keep applying on
-	 *   the next session; the returned `blocked` list tells the client what.
-	 */
-	private async handleSetProjectTrust(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-		const sessionId = params.sessionId
-		if (typeof sessionId !== "string" || sessionId.length === 0) {
-			throw RequestError.invalidParams(undefined, "sessionId must be a non-empty string")
-		}
-		const record = this.sessions.get(sessionId)
-		if (!record) {
-			throw RequestError.invalidParams(undefined, `unknown sessionId ${sessionId}`)
-		}
-		const decision = parseProjectTrustDecision(params.decision)
-		const trusted = decision === "trust" || decision === "trust_session" || decision === "trust_parent"
-		const cwd = record.cwd
-
-		// The directory whose stored decision governs the requesting session —
-		// the cwd for every decision except trust_parent, which grants the
-		// parent. Also the subtree of live sessions that must be notified and
-		// refreshed: trust is per-directory, not per-session, and the gate
-		// lookup walks ancestors, so a parent grant covers sibling sessions
-		// under it too.
-		let affectedRoot = cwd
-		if (decision === "trust_parent") {
-			const parent = parentTrustPath(cwd)
-			if (parent === undefined) {
-				throw RequestError.invalidParams(undefined, "session cwd is at the filesystem root; no parent to trust")
-			}
-			// Same update shape pi's "Trust parent folder" option writes
-			// (getProjectTrustOptions): grant the parent, clear any decision
-			// pinned on the cwd so the parent's is the nearest entry.
-			new ProjectTrustStore(this.agentDir).setMany([
-				{ path: parent, decision: true },
-				{ path: cwd, decision: null },
-			])
-			setProjectScopeTrusted(parent, true)
-			affectedRoot = parent
-		} else if (decision === "trust") {
-			new ProjectTrustStore(this.agentDir).set(cwd, true)
-			setProjectScopeTrusted(cwd, true)
-		} else if (decision === "deny_persist") {
-			new ProjectTrustStore(this.agentDir).set(cwd, false)
-			setProjectScopeTrusted(cwd, false)
-		} else {
-			// "trust_session" / "deny": in-memory only, nothing persisted. Scope
-			// caveat: the gate pin is keyed by cwd in the process-wide map
-			// (src/project-scope-trust.ts), not by session — so a second session
-			// on the SAME cwd shares the decision, and a new session at that cwd
-			// re-pins fail-closed at start (createSessionSettings), stomping a
-			// prior trust_session grant. Session-granular pins are a known v1
-			// limitation; only different-cwd sessions are isolated.
-			setProjectScopeTrusted(cwd, trusted)
-		}
-
-		// Session start pins a fail-closed decision on the session cwd when the
-		// project is undecided — and the ancestor-walking lookup would find that
-		// pin BEFORE the decision just recorded on affectedRoot, shadowing it
-		// (the in-memory analogue of why pi's "Trust parent folder" clears the
-		// cwd's store entry with `decision: null`). The sweep below re-mirrors
-		// every live session's pin from the store so the walk resolves through
-		// the new decision. Session-scoped decisions (trust_session/deny) live
-		// only in this in-memory map — the store has no entry for them — so the
-		// requester's own cwd is overridden with the in-memory decision instead
-		// of a store lookup. Sessions AT affectedRoot are included: without
-		// them a session pinned untrusted at the parent would keep shadowing a
-		// trust_parent grant.
-		this.refreshTrustAffectedSessions(
-			new ProjectTrustStore(this.agentDir),
-			affectedRoot,
-			trusted,
-			decision === "trust_session" || decision === "deny" ? { cwd, trusted } : undefined,
-		)
-
-		const update = buildProjectTrustUpdate(sessionId, cwd)
-		return { trusted: update.trusted, blocked: [...update.blocked] }
-	}
-
-	/**
 	 * `_kimchi.dev/get_path_trust` — sessionless resolved trust state for an
 	 * arbitrary path (LLM-3628). Runs the store's nearest-wins ancestor walk,
 	 * so an inherited ancestor grant reads as trusted with the ancestor as
@@ -4331,13 +4304,16 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Finalize a held plan-review turn, mirroring the outcome rules of the
-	 * normal prompt-resolution path: client cancel → "cancelled", terminal
-	 * assistant error → JSON-RPC failure (never a silent end_turn), otherwise
-	 * a clean end_turn. Invoked from agent_settled (execution drained) and the
-	 * plan-review-closed notification (rework / menu dismissal).
+	 * Finalize a held turn, mirroring normal prompt-resolution outcome rules:
+	 * client cancel → "cancelled", terminal assistant error → JSON-RPC failure,
+	 * otherwise a clean end_turn. A plan review and a foreground join may share
+	 * the turn; neither may release it while a foreground child is still active.
 	 */
-	private finalizeHeldPlanReviewTurn(entry: SessionRecord, turn: TurnContext): void {
+	private finalizeHeldTurn(entry: SessionRecord, turn: TurnContext): void {
+		if (getForegroundJoinGate(entry.session.sessionManager)?.hasPending()) {
+			turn.foregroundJoinHeld = true
+			return
+		}
 		if (turn.cancelled) {
 			this.finalizeTurn(entry, "cancelled")
 		} else if (turn.lastAssistantError) {
@@ -4432,6 +4408,9 @@ export class KimchiAcpAgent {
 	private failTurn(entry: SessionRecord, err: unknown): void {
 		const turn = entry.turn
 		if (!turn) return
+		// Provider-attempt errors may be retried. Only a genuinely failed prompt
+		// retires its foreground continuation; the child remains untouched.
+		getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		// A terminally errored run is not a settled response — the armed rating
 		// window (agent_settled fires before prompt() resolves) must not survive
