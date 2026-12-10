@@ -5,7 +5,7 @@ import { formatRelativeTime } from "../../../components/relative-time.js"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import type { TeleportContext } from "../../teleport/types.js"
-import { formatK8sBytes, formatMillicores } from "../../teleport/ui/format-bytes.js"
+import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
 import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../../teleport/ui/workspaces-table.js"
@@ -392,7 +392,7 @@ export class RemoteWorkspacePanel implements Component {
 				["ID", row.id],
 				["Host", row.host || "-"],
 				["SSH alias", row.sshAlias ?? "-"],
-				["CPU", row.cpuMillicores !== undefined ? formatMillicores(row.cpuMillicores) : "-"],
+				["CPU", row.cpuMillicores !== undefined ? formatVcpu(row.cpuMillicores) : "-"],
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
 				["Status", STATUS_LABEL[row.status]],

@@ -74,6 +74,14 @@ function mantissa(scaled: number): string {
 }
 
 /**
+ * Format a millicore count as vCPU for people, as the console does
+ * (4000 → "4 vCPU", 250 → "0.25 vCPU"): up to two decimals, no trailing zeros.
+ */
+export function formatVcpu(millicores: number): string {
+	return `${mantissa(millicores / 1000)} vCPU`
+}
+
+/**
  * Format a millicore count in Kubernetes convention: kubectl (describe
  * node/pod, top) keeps the millicore "m" suffix even above one core
  * (1500 → "1500m", not "1.5").

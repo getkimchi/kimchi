@@ -225,7 +225,7 @@ describe("RemoteWorkspacePanel", () => {
 		it("shows resource values in the details view only, not in the table", () => {
 			const { panel } = makePanel()
 			const table = textOf(panel)
-			expect(table).not.toContain("1500m")
+			expect(table).not.toContain("1.5 vCPU")
 			expect(table).not.toMatch(/\bCPU\b|\bRAM\b|\bPVC\b/)
 		})
 	})
@@ -636,7 +636,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			press(panel, "i")
 			const text = textOf(panel)
-			expect(text).toMatch(/CPU\s+1500m/)
+			expect(text).toMatch(/CPU\s+1\.5 vCPU/)
 			expect(text).toMatch(/RAM\s+6Gi/)
 			expect(text).toMatch(/PVC\s+20Gi/)
 		})

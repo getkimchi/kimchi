@@ -58,7 +58,7 @@ its ID. Search matches both the name and the SSH alias.
 | `n` | Start a new kimchi session in the selected workspace |
 | `d` | Delete the selected workspace (with all its sessions), after a confirmation |
 | `r` | Rename the selected workspace |
-| `i` | Show details of the selected workspace: host, SSH alias (`kimchi-<alias>`, the `Host` that `/ssh-config` writes; `-` when the workspace has no host yet), CPU, RAM and disk, and at the bottom your quota and your organization's quota |
+| `i` | Show details of the selected workspace: host, SSH alias (`kimchi-<alias>`, the `Host` that `/ssh-config` writes; `-` when the workspace has no host yet), CPU (in vCPU), RAM and disk, and at the bottom your quota and your organization's quota |
 | `/` | Search (see below) |
 | `Esc` / `q` / `x` | Close details, then the panel |
 
@@ -180,7 +180,8 @@ The tabs show `■` when done and `□` when not.
 1. **Name.** The current folder name is filled in. The name is trimmed and must not be empty
    (`Enter a name for the workspace.`).
 2. **Template.** Type to filter by name or description. Each row shows the description and the
-   size the template sets (for example `4 vCPU · 8Gi`). The last row, `+ Create new template…`,
+   size the template sets (for example `4 vCPU · 8Gi`). CPU is shown in vCPU, so `4000m` reads
+   `4 vCPU` and `250m` reads `0.25 vCPU`. The last row, `+ Create new template…`,
    opens `<console>/workspace-templates/new?org=<your org>` and ends the wizard: create the
    template in the console, then run `/remote-workspace` again. An organization without templates
    gets one row, **Default**: the workspace is created without a template, and the server picks

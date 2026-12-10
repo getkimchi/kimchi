@@ -1,6 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
+import { cpuQuantityToMillicores } from "../../../sandbox/cloud/resources.js"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
+import { formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { gitSummary } from "../git-connect/rows.js"
 import { gitStep } from "./git-step.js"
 import { row, wrap } from "./render.js"
@@ -25,7 +27,8 @@ const TEMPLATE_ROWS_VISIBLE = 8
 /** "4 vCPU · 8Gi": only the parts the template sets. */
 export function templateSizeText(template: WorkspaceTemplateSummary): string | undefined {
 	const resources = template.spec?.resources
-	const parts = [resources?.cpu ? `${resources.cpu} vCPU` : undefined, resources?.memory].filter(Boolean)
+	const millicores = cpuQuantityToMillicores(resources?.cpu)
+	const parts = [millicores !== undefined ? formatVcpu(millicores) : undefined, resources?.memory].filter(Boolean)
 	return parts.length > 0 ? parts.join(" · ") : undefined
 }
 

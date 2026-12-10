@@ -196,6 +196,22 @@ describe("templateSizeText", () => {
 		expect(templateSizeText({ ...PLAIN, spec: { resources: { memory: "4Gi" } } })).toBe("4Gi")
 	})
 
+	it.each([
+		["4000m", "4 vCPU"],
+		["4", "4 vCPU"],
+		["250m", "0.25 vCPU"],
+		["2500m", "2.5 vCPU"],
+		["100000m", "100 vCPU"],
+		["0.5", "0.5 vCPU"],
+	])("shows the Kubernetes quantity %s as %s", (cpu, text) => {
+		expect(templateSizeText({ ...PLAIN, spec: { resources: { cpu, memory: "8Gi" } } })).toBe(`${text} · 8Gi`)
+	})
+
+	it("leaves out a CPU it cannot parse, never NaN", () => {
+		expect(templateSizeText({ ...PLAIN, spec: { resources: { cpu: "abc", memory: "8Gi" } } })).toBe("8Gi")
+		expect(templateSizeText({ ...PLAIN, spec: { resources: { cpu: "abc" } } })).toBeUndefined()
+	})
+
 	it("is undefined without resources", () => {
 		expect(templateSizeText(PLAIN)).toBeUndefined()
 		expect(templateSizeText({ ...PLAIN, spec: { dependencies: ["git"] } })).toBeUndefined()
