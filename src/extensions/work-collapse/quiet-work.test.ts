@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { getResourceDefinition } from "../../resources/definitions.js"
+import { setResourceOverride } from "../../resources/store.js"
 import { resetToolGroupingSessionState } from "../tool-grouping.js"
 import {
 	invalidateQuietWorkCache,
@@ -62,6 +63,24 @@ afterEach(() => {
 })
 
 describe("isQuietWorkActive", () => {
+	it("applies a resource override at once, without waiting for the cache to expire", () => {
+		vi.useFakeTimers()
+		expect(isQuietWorkEnabled()).toBe(true)
+		setResourceOverride(QUIET_WORK_RESOURCE_ID, false)
+		expect(isQuietWorkEnabled()).toBe(false)
+		setResourceOverride(QUIET_WORK_RESOURCE_ID, true)
+		expect(isQuietWorkEnabled()).toBe(true)
+	})
+
+	it("keeps its cached answer when another resource changes", () => {
+		vi.useFakeTimers()
+		isQuietWorkEnabled()
+		const reads = state.resourceReads
+		setResourceOverride("extensions.memory", true)
+		isQuietWorkEnabled()
+		expect(state.resourceReads).toBe(reads)
+	})
+
 	it("is active by default when collapse work is tools", () => {
 		expect(isQuietWorkActive()).toBe(true)
 	})

@@ -1,4 +1,4 @@
-import { isResourceEnabled } from "../../resources/store.js"
+import { isResourceEnabled, onResourceOverrideChange } from "../../resources/store.js"
 import { COLLAPSE_WORK_MODE_TTL_MS, getCollapseWorkMode } from "./mode.js"
 import { QUIET_WORK_RESOURCE_ID } from "./quiet-work-resource.js"
 
@@ -6,6 +6,10 @@ import { QUIET_WORK_RESOURCE_ID } from "./quiet-work-resource.js"
 // answer per TTL window like the collapse mode does.
 let cache: { enabled: boolean; timestamp: number } | undefined
 let overrideForTest: boolean | undefined
+
+onResourceOverrideChange((id) => {
+	if (id === QUIET_WORK_RESOURCE_ID) cache = undefined
+})
 
 /** The resource alone, ignoring the collapse mode. */
 export function isQuietWorkEnabled(): boolean {
