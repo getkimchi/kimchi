@@ -1,0 +1,366 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext, createContext, createToolContext } from "./__mocks__/context.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { deliveryDeps } from "./bug-report.js"
+import feedbackDraftsExtension, { createFeedbackDraftStore } from "./feedback-drafts.js"
+import * as redaction from "./pii-redaction/redactor.js"
+
+const environment = { version: "dev", os: "darwin arm64" }
+
+function session(id: string) {
+	return createContext({ sessionManager: { getSessionId: () => id } as never })
+}
+
+describe("feedback draft store", () => {
+	let directory: string
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "kimchi-feedback-drafts-"))
+	})
+	afterEach(() => {
+		vi.restoreAllMocks()
+		rmSync(directory, { recursive: true, force: true })
+	})
+
+	it("redacts drafts and keeps only the ten newest", async () => {
+		let time = Date.parse("2026-12-01T00:00:00.000Z")
+		const store = createFeedbackDraftStore(directory, () => time++)
+		for (let index = 0; index < 11; index++) {
+			await store.create({ title: `Draft ${index}`, area: "tools", details: "Failure", source: "agent" }, environment)
+		}
+		const redacted = await store.create(
+			{
+				title: "Contact person@example.com",
+				area: "tools",
+				details: "Failure for person@example.com",
+				source: "agent",
+			},
+			environment,
+		)
+		expect(redacted.title).not.toContain("person@example.com")
+		expect(redacted.details).not.toContain("person@example.com")
+		expect(store.list()).toHaveLength(10)
+		expect(store.list().some((draft) => draft.title === "Draft 0")).toBe(false)
+		expect(store.list().some((draft) => draft.id === redacted.id)).toBe(true)
+		expect(readdirSync(directory).filter((file) => file.endsWith(".json"))).toHaveLength(10)
+	})
+
+	it("redacts and preserves evidence and second thoughts through edits", async () => {
+		const store = createFeedbackDraftStore(directory)
+		await store.create(
+			{
+				title: "MCP timeouts",
+				area: "mcp",
+				details: "The agent could not connect.",
+				evidence: "Request failed for person@example.com",
+				secondThoughts: "Retrying the same transport will not help.",
+				source: "agent",
+			},
+			environment,
+		)
+		const stored = store.list()[0]
+		expect(stored?.evidence).not.toContain("person@example.com")
+		expect(stored?.secondThoughts).toBe("Retrying the same transport will not help.")
+		if (!stored) throw new Error("Expected stored feedback draft")
+		const updated = await store.update({ ...stored, title: "Edited title" })
+		expect(updated.evidence).toBe(stored?.evidence)
+		expect(updated.secondThoughts).toBe(stored?.secondThoughts)
+		expect(store.list()[0]).toEqual(updated)
+	})
+
+	it("expires drafts after thirty days and removes malformed files", async () => {
+		let time = Date.parse("2026-12-01T00:00:00.000Z")
+		const store = createFeedbackDraftStore(directory, () => time)
+		await store.create({ title: "Old", area: "tools", details: "Failure", source: "agent" }, environment)
+		time += 31 * 24 * 60 * 60 * 1000
+		expect(store.list()).toEqual([])
+		expect(readdirSync(directory)).toEqual([])
+	})
+
+	it("fails closed when redaction cannot run", async () => {
+		const redact = vi.spyOn(redaction, "redactObjectStringsStrict").mockRejectedValueOnce(new Error("redaction failed"))
+		const store = createFeedbackDraftStore(directory)
+		await expect(
+			store.create({ title: "Secret", area: "tools", details: "person@example.com", source: "agent" }, environment),
+		).rejects.toThrow("redaction failed")
+		expect(store.list()).toEqual([])
+		const draft = await store.create({ title: "Safe", area: "tools", details: "Failure", source: "agent" }, environment)
+		redact.mockRejectedValueOnce(new Error("redaction failed"))
+		await expect(store.update({ ...draft, details: "person@example.com" })).rejects.toThrow("redaction failed")
+		expect(store.list()[0]).toEqual(draft)
+	})
+
+	it("serializes concurrent stores without exceeding ten drafts", async () => {
+		const stores = [createFeedbackDraftStore(directory), createFeedbackDraftStore(directory)]
+		await Promise.all(
+			Array.from({ length: 16 }, (_, index) =>
+				stores[index % 2]?.create(
+					{ title: `Draft ${index}`, area: "tools", details: "Failure", source: "agent" },
+					environment,
+				),
+			),
+		)
+		expect(stores[0]?.list()).toHaveLength(10)
+		expect(readdirSync(directory).filter((file) => file.endsWith(".json"))).toHaveLength(10)
+		expect(readdirSync(directory)).not.toContain(".write-lock")
+	})
+
+	it("does not steal an old lock owned by a live process", async () => {
+		const lockPath = join(directory, ".write-lock")
+		writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner: "another-acquisition" }))
+		utimesSync(lockPath, new Date(0), new Date(0))
+		const store = createFeedbackDraftStore(directory)
+		const creating = store.create({ title: "Waiting", area: "tools", details: "Failure", source: "agent" }, environment)
+		await delay(50)
+		expect(readdirSync(directory).filter((file) => file.endsWith(".json"))).toEqual([])
+		expect(JSON.parse(readFileSync(lockPath, "utf8")).owner).toBe("another-acquisition")
+		rmSync(lockPath)
+		await creating
+		expect(store.list()).toHaveLength(1)
+	})
+
+	it("recovers a lock left by a dead process", async () => {
+		writeFileSync(join(directory, ".write-lock"), JSON.stringify({ pid: 2_147_483_647, owner: "crashed" }))
+		const store = createFeedbackDraftStore(directory)
+		await store.create({ title: "Recovered", area: "tools", details: "Failure", source: "agent" }, environment)
+		expect(store.list()).toHaveLength(1)
+		expect(readdirSync(directory)).not.toContain(".write-lock")
+	})
+
+	it("never recreates a discarded draft through a concurrent update", async () => {
+		const first = createFeedbackDraftStore(directory)
+		const second = createFeedbackDraftStore(directory)
+		const draft = await first.create(
+			{ title: "Discard", area: "tools", details: "Failure", source: "agent" },
+			environment,
+		)
+		const results = await Promise.allSettled([second.update(draft), first.discard(draft.id)])
+		expect(results[1]?.status).toBe("fulfilled")
+		expect(first.list()).toEqual([])
+	})
+})
+
+describe("feedback drafts extension", () => {
+	let directory: string
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "kimchi-feedback-drafts-"))
+	})
+	afterEach(() => {
+		vi.restoreAllMocks()
+		rmSync(directory, { recursive: true, force: true })
+	})
+
+	it.each([
+		["--mode", "acp"],
+		["--mode", "rpc"],
+		["--print"],
+	])("does not register outside the interactive TUI: %s", (...argv) => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv, directory })
+		expect(harness.getRegisteredTools()).toEqual([])
+		expect(harness.getHandlers("tool_result")).toEqual([])
+		expect(harness.registerCommand).not.toHaveBeenCalled()
+	})
+
+	it("saves model-authored reports locally without submitting them", async () => {
+		const harness = createExtensionApi()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl")
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const tool = harness.getRegisteredTool("draft_feedback")
+		await tool.execute(
+			"call-1",
+			{
+				title: "MCP failed for person@example.com",
+				area: "mcp",
+				details: "Three requests failed",
+				evidence: "Timeout while contacting person@example.com",
+				secondThoughts: "Reauthentication is required before retrying.",
+			},
+			new AbortController().signal,
+			undefined,
+			createToolContext(),
+		)
+		const drafts = createFeedbackDraftStore(directory).list()
+		expect(drafts).toHaveLength(1)
+		expect(drafts[0]?.source).toBe("agent")
+		expect(drafts[0]?.title).not.toContain("person@example.com")
+		expect(drafts[0]?.evidence).not.toContain("person@example.com")
+		expect(drafts[0]?.secondThoughts).toBe("Reauthentication is required before retrying.")
+		expect(drafts[0]?.trigger).toEqual({ kind: "agent" })
+		expect(openUrl).not.toHaveBeenCalled()
+	})
+
+	it("drafts once after three top-level failures and redacts error excerpts", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = session("failures")
+		const event = {
+			toolName: "bash",
+			isError: true,
+			content: [{ type: "text", text: "request failed for person@example.com" }],
+		}
+		await harness.emit("tool_result", { ...event, parentToolCallId: "parent" }, ctx)
+		await harness.emit("tool_result", event, ctx)
+		await harness.emit("tool_result", event, ctx)
+		expect(createFeedbackDraftStore(directory).list()).toEqual([])
+		await harness.emit("tool_result", event, ctx)
+		const drafts = createFeedbackDraftStore(directory).list()
+		expect(drafts).toHaveLength(1)
+		expect(drafts[0]?.title).toBe("Repeated bash tool failures")
+		expect(drafts[0]?.details).not.toContain("person@example.com")
+		expect(drafts[0]?.evidence).toContain("bash")
+		expect(drafts[0]?.evidence).not.toContain("person@example.com")
+		expect(drafts[0]?.trigger).toEqual({
+			kind: "consecutive_tool_failures",
+			toolNames: ["bash"],
+			failureCount: 3,
+		})
+	})
+
+	it("resets on success and isolates failure streaks by session", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const first = session("first")
+		const second = session("second")
+		const failure = { toolName: "read", isError: true, content: [{ type: "text", text: "failed" }] }
+		await harness.emit("tool_result", failure, first)
+		await harness.emit("tool_result", failure, second)
+		await harness.emit("tool_result", { ...failure, isError: false }, first)
+		await harness.emit("tool_result", failure, first)
+		await harness.emit("tool_result", failure, second)
+		await harness.emit("tool_result", failure, first)
+		expect(createFeedbackDraftStore(directory).list()).toEqual([])
+		await harness.emit("tool_result", failure, second)
+		expect(createFeedbackDraftStore(directory).list()).toHaveLength(1)
+	})
+
+	it("resets the failure streak after a draft_feedback result", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = session("manual-reset")
+		const failure = { toolName: "bash", isError: true, content: [{ type: "text", text: "failed" }] }
+		await harness.emit("tool_result", failure, ctx)
+		await harness.emit("tool_result", failure, ctx)
+		await harness.emit("tool_result", { toolName: "draft_feedback", isError: false, content: [] }, ctx)
+		await harness.emit("tool_result", failure, ctx)
+		expect(createFeedbackDraftStore(directory).list()).toEqual([])
+	})
+
+	it("notifies after settlement at most three times per session", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const tool = harness.getRegisteredTool("draft_feedback")
+		const ctx = createToolContext()
+		for (let index = 0; index < 4; index++) {
+			await tool.execute(
+				`call-${index}`,
+				{ title: `Issue ${index}`, area: "ui", details: "Broken" },
+				new AbortController().signal,
+				undefined,
+				ctx,
+			)
+			await harness.emit("agent_settled", { aborted: false }, ctx)
+		}
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(3)
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("/feedback"), "info")
+	})
+
+	it("discards a reviewed draft only after confirmation", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Broken UI", area: "ui", details: "Failure", source: "agent" },
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		vi.mocked(ctx.ui.select).mockResolvedValueOnce(`[ui] Broken UI · ${draft.id}`).mockResolvedValueOnce("Discard")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(vi.mocked(ctx.ui.select).mock.calls[1]?.[0]).toContain("Failure")
+		expect(vi.mocked(ctx.ui.select).mock.calls[1]?.[0]).toContain("Area: ui · Source: agent")
+		expect(store.list()).toEqual([])
+		expect(draft.title).toBe("Broken UI")
+	})
+
+	it("selects the correct draft when titles and areas are identical", async () => {
+		let time = Date.parse("2026-12-01T00:00:00.000Z")
+		const store = createFeedbackDraftStore(directory, () => time++)
+		const old = await store.create(
+			{ title: "Repeated error", area: "bash", details: "Old", source: "failures" },
+			environment,
+		)
+		const latest = await store.create(
+			{ title: "Repeated error", area: "bash", details: "New", source: "failures" },
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		vi.mocked(ctx.ui.select).mockResolvedValueOnce(`[bash] Repeated error · ${old.id}`).mockResolvedValueOnce("Discard")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(store.list().map((draft) => draft.id)).toEqual([latest.id])
+	})
+
+	it("edits locally and opens a bounded GitHub draft without transcript or cwd", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const original = await store.create(
+			{
+				title: "Broken UI",
+				area: "ui",
+				details: "Failure",
+				evidence: "The editor lost focus.",
+				secondThoughts: "This only happens after a resize.",
+				source: "agent",
+			},
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined as never)
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[ui] Broken UI · ${original.id}`)
+			.mockResolvedValueOnce("Review / edit")
+			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.editor)
+			.mockResolvedValueOnce("Edited title")
+			.mockResolvedValueOnce("tools")
+			.mockResolvedValueOnce("Edited details")
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(store.list()[0]?.title).toBe("Edited title")
+		expect(openUrl).toHaveBeenCalledOnce()
+		const url = new URL(vi.mocked(openUrl).mock.calls[0]?.[0] ?? "")
+		expect(url.searchParams.get("title")).toBe("Edited title")
+		expect(url.searchParams.get("description")).toContain("Edited details")
+		expect(url.searchParams.get("description")).toContain("The editor lost focus.")
+		expect(url.searchParams.get("description")).toContain("This only happens after a resize.")
+		expect(store.list()[0]?.evidence).toBe("The editor lost focus.")
+		expect(url.searchParams.has("session-file")).toBe(false)
+		expect(url.searchParams.has("json-event-stream")).toBe(false)
+		expect(url.searchParams.toString()).not.toContain("%2Fcwd")
+	})
+
+	it("retains an oversized Unicode report locally instead of opening a huge URL", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Broken UI", area: "ui", details: "界".repeat(6000), source: "agent" },
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined as never)
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[ui] Broken UI · ${draft.id}`)
+			.mockResolvedValueOnce("Open GitHub issue")
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(openUrl).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("too long"), "error")
+		expect(store.list()).toHaveLength(1)
+	})
+})

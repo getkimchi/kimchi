@@ -28,7 +28,7 @@ import { getCliModeArg, hasPrintFlag } from "../cli-modes.js"
 import { getVersion } from "../utils.js"
 import { redactObjectStrings } from "./pii-redaction/redactor.js"
 
-const GITHUB_ISSUES_BASE = "https://github.com/getkimchi/kimchi/issues/new"
+export const GITHUB_ISSUES_BASE = "https://github.com/getkimchi/kimchi/issues/new"
 
 /** Shape of the upstream bundle at the scrub/deliver seam (1.3.0). */
 export interface BugReportBundle {

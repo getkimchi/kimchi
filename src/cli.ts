@@ -114,6 +114,7 @@ import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
+import feedbackDraftsExtension from "./extensions/feedback-drafts.js"
 import fermentExtension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
@@ -1050,6 +1051,7 @@ async function cliMain(): Promise<void> {
 				// session_start handlers are awaited in order; warn after the migration dialog closes.
 				createApiKeyWarningExtension(apiKeyWarning),
 				...enabledExtensionFactories([
+					{ id: "extensions.feedback-drafts", factory: feedbackDraftsExtension },
 					{ id: "extensions.loop-guard", factory: loopGuardExtension },
 					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
 					{

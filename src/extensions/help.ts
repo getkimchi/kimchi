@@ -28,6 +28,7 @@ function buildHelpRows(terminal: boolean): HelpRow[] {
 		...Object.entries(SLASH_COMMANDS)
 			.filter(([key]) => key !== "review" || isExperimentalFeaturesEnabled())
 			.filter(([key]) => key !== "factories" || (terminal && isResourceEnabled(FACTORIES_RESOURCE_ID)))
+			.filter(([key]) => key !== "feedback" || (terminal && isResourceEnabled("extensions.feedback-drafts")))
 			.map(([key, { hint }]) => ({
 				kind: "entry" as const,
 				key: `/${key}`,
