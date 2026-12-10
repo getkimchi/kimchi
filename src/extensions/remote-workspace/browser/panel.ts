@@ -451,7 +451,9 @@ export class RemoteWorkspacePanel implements Component {
 		)
 
 		const search = this.search()
-		if (search.focused) lines.push(row(`${theme.fg("accent", "/ ")}${search.query}█`))
+		// `/` does nothing in details, but the row stays so the height does not change.
+		if (this.showDetails) lines.push(blank())
+		else if (search.focused) lines.push(row(`${theme.fg("accent", "/ ")}${search.query}█`))
 		else if (search.query) lines.push(row(theme.fg("muted", `/ ${search.query}`)))
 		else lines.push(row(dim("/ search")))
 

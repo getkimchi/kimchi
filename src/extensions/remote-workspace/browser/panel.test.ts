@@ -701,6 +701,29 @@ describe("RemoteWorkspacePanel", () => {
 			expect(selectedLine(panel)).toContain("alpha")
 		})
 
+		it("hides the search line in workspace details and keeps the height", () => {
+			const { panel } = makePanel()
+			const baseline = panel.render(120).length
+			press(panel, "i")
+			expect(textOf(panel)).not.toContain("/ search")
+			expect(panel.render(120).length).toBe(baseline)
+		})
+
+		it("hides the search line in session details", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "i")
+			expect(textOf(panel)).toContain("session: pty-abc12")
+			expect(textOf(panel)).not.toContain("/ search")
+		})
+
+		it("hides a kept query in details and shows it again after", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "a", "l", RIGHT, LEFT, "i")
+			expect(textOf(panel)).not.toContain("/ al")
+			press(panel, "i")
+			expect(textOf(panel)).toContain("/ al")
+		})
+
 		it("emits the same line count with details open as with the table", () => {
 			const { panel } = makePanel(treeNodes, { termRows: 20 })
 			const baseline = panel.render(120).length
