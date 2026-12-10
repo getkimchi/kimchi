@@ -188,6 +188,16 @@ describe("classifyToolCall", () => {
 		expect(result).toMatchObject({ ok: true, verdict: "safe", userApproved: true })
 	})
 
+	it("presents every host-authorized workspace root as in scope", async () => {
+		completeMock.mockResolvedValue(response())
+		const scratch = "/tmp/kimchi-review-worktrees/run/worker/scratch"
+		await classifyToolCall([primary], createModelRegistry(), { ...call, workspaceRoots: [call.cwd, scratch] }, options)
+		const text = completeMock.mock.calls[0]?.[1].messages[0].content[0].text
+		expect(text).toContain(call.cwd)
+		expect(text).toContain(scratch)
+		expect(text).toContain("Workspace roots")
+	})
+
 	it.each(["deepseek-v4-flash-0731", "kimi-k3"])("keeps classifier tags and token limits (%s)", async (modelId) => {
 		let sentPayload: unknown
 		completeMock.mockImplementation((_model, _context, opts) => {

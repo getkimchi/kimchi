@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitBytes, gitResultError, gitText, OBJECT_ID } from "./git.js"
+import { type GitRunOptions, gitBytes, gitResultError, gitText, OBJECT_ID, reviewCleanupGitOptions } from "./git.js"
 import { excludeReviewOwnedPaths } from "./path-filter.js"
 import { assertNoConversionDrivers, workingTreeCandidatePaths } from "./preflight.js"
 import type { RemovedReviewSnapshot, WorkingTreeStatus } from "./types.js"
@@ -10,7 +10,6 @@ import { ReviewTargetError } from "./types.js"
 
 export const REVIEW_SNAPSHOT_REF_PREFIX = "refs/kimchi/review/snapshots/"
 const INDEX_FLAG_DISPLAY_LIMIT = 20
-const CLEANUP_TIMEOUT_MS = 30_000
 
 interface StatusEntry {
 	path: string
@@ -330,8 +329,8 @@ export async function freezeWorkingTree(
 			ref: snapshotRef,
 			cleanup: async () => {
 				// The caller may have aborted the completed resolution long ago. Cleanup
-				// gets its own bounded lifetime instead of inheriting that cancellation.
-				await deleteSnapshotRef(root, snapshotRef, headSha, AbortSignal.timeout(CLEANUP_TIMEOUT_MS))
+				// gets its own generous lifetime instead of inheriting that cancellation.
+				await deleteSnapshotRef(root, snapshotRef, headSha, reviewCleanupGitOptions())
 			},
 		}
 	} finally {
@@ -343,20 +342,20 @@ export async function deleteSnapshotRef(
 	root: string,
 	ref: string,
 	expectedHeadSha: string,
-	signal?: AbortSignal,
+	options: Pick<GitRunOptions, "signal" | "timeout"> = {},
 ): Promise<boolean> {
 	if (!ref.startsWith(REVIEW_SNAPSHOT_REF_PREFIX) || ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length).includes("/")) {
 		throw new ReviewTargetError("invalid_snapshot_ref", `Ref ${ref} is outside the private review snapshot namespace.`)
 	}
 	const args = ["show-ref", "--verify", "--quiet", ref] as const
-	const current = await gitBytes(root, args, { signal, allowFailure: true })
+	const current = await gitBytes(root, args, { ...options, allowFailure: true })
 	if (current.exitCode === 1 && current.failure?.code === 1 && !current.stderr) return false
 	if (current.exitCode !== 0) throw gitResultError(args, current)
-	const object = (await gitText(root, ["rev-parse", "--verify", "--end-of-options", ref], { signal })).trim()
+	const object = (await gitText(root, ["rev-parse", "--verify", "--end-of-options", ref], options)).trim()
 	if (object !== expectedHeadSha) {
 		throw new ReviewTargetError("snapshot_ref_changed", `Ref ${ref} no longer points to the snapshot being cleaned up.`)
 	}
-	await gitText(root, ["update-ref", "-d", ref, expectedHeadSha], { signal })
+	await gitText(root, ["update-ref", "-d", ref, expectedHeadSha], options)
 	return true
 }
 
@@ -407,7 +406,7 @@ export async function removeStaleSnapshots(
 		if (!kind || !/^\d+$/.test(timestamp) || Number(timestamp) >= cutoff) continue
 		const deleted =
 			kind === "snapshot"
-				? await deleteSnapshotRef(root, ref, headSha, signal)
+				? await deleteSnapshotRef(root, ref, headSha, { signal })
 				: await deleteStaleProviderRef(root, ref, headSha, signal)
 		if (deleted) removed.push({ ref, headSha })
 	}

@@ -128,7 +128,7 @@ export interface ResolveReviewTargetOptions extends ReviewInvocationOptions {
 	interactions?: ReviewTargetInteractions
 	/** Overrides the cache parent in tests; defaults to ~/.kimchi/review-repos. */
 	cacheRoot?: string
-	/** Provider clone/cache-fetch deadline in milliseconds; defaults to 15 minutes. */
+	/** Provider clone/cache-fetch and lazy-checkout deadline in milliseconds; defaults to 15 minutes. */
 	providerNetworkTimeoutMs?: number
 	/** Reports a deterministic base selected without a prompt. */
 	onBaseSelected?: (suggestion: ReviewBaseSuggestion) => void

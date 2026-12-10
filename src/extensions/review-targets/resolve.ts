@@ -649,7 +649,7 @@ export async function resolveReviewTarget(
 /** Recovery entry point for callers that persisted the scope instead of retaining its cleanup closure. */
 export async function cleanupReviewSnapshot(options: CleanupReviewSnapshotOptions): Promise<void> {
 	const root = await repositoryRoot(options.root, options.signal)
-	await deleteSnapshotRef(root, options.ref, options.expectedHeadSha, options.signal)
+	await deleteSnapshotRef(root, options.ref, options.expectedHeadSha, { signal: options.signal })
 }
 
 /** Reclaim private refs left when a resolver was interrupted before returning its scope. */
