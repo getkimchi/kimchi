@@ -19,12 +19,29 @@ export function gitWaitingText(provider: string): string {
 	return `Waiting for ${provider} in the browser. Come back here when you're done. (Esc to cancel)`
 }
 
+export function gitAlreadyConnectedText(provider: string): string {
+	return `${provider} is already connected.`
+}
+
 export function gitTimeoutText(provider: string): string {
 	return `${provider} sign-in did not finish in time. Try again.`
 }
 
 function rowsOf(state: WizardState): GitRow[] {
 	return gitRows(state.git.status === "loaded" ? state.git.apps : [])
+}
+
+/** The Connections row under the cursor. */
+export function gitCursorRow(state: WizardState): GitRow | undefined {
+	return rowsOf(state)[state.gitCursor]
+}
+
+const MESSAGE_COLOR = { info: "muted", warning: "warning", error: "error" } as const
+
+/** A note about one row is stale once the cursor moves; a sign-in result stays. */
+function moveCursor(state: WizardState, gitCursor: number): WizardState {
+	const gitMessage = state.gitMessage?.severity === "info" ? undefined : state.gitMessage
+	return { ...state, gitCursor, gitMessage }
 }
 
 const STATUS_COLOR = {
@@ -72,7 +89,7 @@ export const gitStep: WizardStep = {
 				lines.push(...wrap(theme.fg("dim", gitSignIn.url), width))
 			}
 		} else if (gitMessage) {
-			lines.push("", ...wrap(theme.fg(gitMessage.severity, gitMessage.text), width))
+			lines.push("", ...wrap(theme.fg(MESSAGE_COLOR[gitMessage.severity], gitMessage.text), width))
 		}
 		return lines
 	},
@@ -84,13 +101,17 @@ export const gitStep: WizardStep = {
 			return { state, effects: [] }
 		}
 		const rows = rowsOf(state)
-		if (key.kind === "up") return { state: { ...state, gitCursor: Math.max(0, state.gitCursor - 1) }, effects: [] }
+		if (key.kind === "up") return { state: moveCursor(state, Math.max(0, state.gitCursor - 1)), effects: [] }
 		if (key.kind === "down") {
-			return { state: { ...state, gitCursor: Math.min(rows.length - 1, state.gitCursor + 1) }, effects: [] }
+			return { state: moveCursor(state, Math.min(rows.length - 1, state.gitCursor + 1)), effects: [] }
 		}
 		if (key.kind === "enter") {
 			const picked = rows[state.gitCursor]
 			if (picked?.kind === "continue") return { state: goToStep(state, state.stepIndex + 1, steps), effects: [] }
+			if (picked?.status === "connected") {
+				const gitMessage = { text: gitAlreadyConnectedText(picked.app.name), severity: "info" as const }
+				return { state: { ...state, gitMessage }, effects: [] }
+			}
 			if (!canSignIn(picked)) return { state, effects: [] }
 			return {
 				state: { ...state, gitSignIn: { app: picked.app, phase: "opening" }, gitMessage: undefined },

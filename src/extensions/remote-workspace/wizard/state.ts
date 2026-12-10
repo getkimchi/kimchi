@@ -42,8 +42,8 @@ export interface WizardState {
 	git: GitAppsState
 	gitCursor: number
 	gitSignIn?: GitSignIn
-	/** The end of the last sign-in that did not connect: a timeout or an error. */
-	gitMessage?: { text: string; severity: "warning" | "error" }
+	/** The end of the last sign-in that did not connect, or a note on the row Enter was pressed on. */
+	gitMessage?: { text: string; severity: "info" | "warning" | "error" }
 	credentialsCursor: number
 	credentialsDone: boolean
 	/** The mapped error of the last failed create, shown on the Create tab. */

@@ -2,7 +2,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
 import { testTheme } from "../../__mocks__/theme.js"
 import type { GitApp } from "../git-connect/client.js"
-import { GIT_LOADING, GIT_NO_APPS, GIT_PROMPT, gitStep } from "./git-step.js"
+import { GIT_LOADING, GIT_NO_APPS, GIT_PROMPT, gitAlreadyConnectedText, gitStep } from "./git-step.js"
 import {
 	initialWizardState,
 	reduceWizard,
@@ -175,11 +175,37 @@ describe("git step keys", () => {
 		expect(result.state.gitMessage).toBeUndefined()
 	})
 
-	it("Enter on a connected or not needed row does nothing", () => {
+	it("Enter on a connected row says it is already connected", () => {
 		const state = onGit([CONNECTED, GITHUB], { gitCursor: 0 })
-		expect(press(state, enter)).toEqual({ state, effects: [] })
-		const notNeeded = { ...state, gitCursor: 1 }
+		const result = press(state, enter)
+		expect(result.effects).toEqual([])
+		expect(result.state.gitSignIn).toBeUndefined()
+		expect(result.state.stepIndex).toBe(GIT)
+		expect(result.state.gitMessage).toEqual({ text: "Github-kimchi is already connected.", severity: "info" })
+		expect(gitAlreadyConnectedText("Sentry")).toBe("Sentry is already connected.")
+	})
+
+	it("Enter on a not needed row does nothing", () => {
+		const notNeeded = onGit([CONNECTED, GITHUB], { gitCursor: 1 })
 		expect(press(notNeeded, enter)).toEqual({ state: notNeeded, effects: [] })
+	})
+
+	it("shows the already connected message on the tab", () => {
+		const state = press(onGit([CONNECTED, GITHUB], { gitCursor: 0 }), enter).state
+		expect(text(state)).toContain("Github-kimchi is already connected.")
+	})
+
+	it("moving the cursor clears the already connected message", () => {
+		const state = press(onGit([CONNECTED, GITHUB], { gitCursor: 0 }), enter).state
+		expect(press(state, down).state.gitMessage).toBeUndefined()
+		expect(press(state, up).state.gitMessage).toBeUndefined()
+	})
+
+	it("moving the cursor keeps a timeout or error message", () => {
+		for (const severity of ["warning", "error"] as const) {
+			const state = onGit([GITHUB, GITLAB], { gitMessage: { text: "timed out", severity } })
+			expect(press(state, down).state.gitMessage).toEqual({ text: "timed out", severity })
+		}
 	})
 
 	it("Enter on Continue goes to Credentials", () => {

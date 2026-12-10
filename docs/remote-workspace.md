@@ -238,9 +238,12 @@ app without host patterns is not listed. Apps created automatically for an MCP s
 with `discovery` set) are not listed either. The last row is `Continue`, which always moves on:
 connections are optional.
 
+On an app row the help line says `←→ steps · ↑↓ select · enter connect · esc cancel`. On the
+`Continue` row, and when no app is listed, it says `enter next` as on the other tabs.
+
 | Row status | Meaning | `Enter` |
 |---|---|---|
-| `✓ connected` | You are signed in with this app | Nothing. A connected host is never asked again |
+| `✓ connected` | You are signed in with this app | Says `<app name> is already connected.` A connected host is never asked again. The note goes away when you move the cursor |
 | `not needed` | Another app for the same host is connected | Nothing |
 | `reconnect` | The connection broke (the provider refused a token refresh) | Starts the sign-in |
 | `not connected` | You never signed in with this app | Starts the sign-in |

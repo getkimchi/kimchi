@@ -10,15 +10,19 @@ import {
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import type { GitApp } from "../git-connect/client.js"
 import type { WizardUpdate } from "./git-sign-in.js"
+import { gitCursorRow } from "./git-step.js"
 import { reduceWizard, type WizardKey, type WizardState, type WizardStep } from "./state.js"
 
 export const WIZARD_HELP = "←→ steps · ↑↓ select · enter next · esc cancel"
 /** While a sign-in runs, every key but Esc is ignored. */
 export const SIGN_IN_HELP = "esc: cancel sign-in"
+/** On an app row Enter starts a sign-in, not the next tab. */
+export const CONNECTIONS_HELP = "←→ steps · ↑↓ select · enter connect · esc cancel"
 
 /** The help line names only the keys that work in the current state. */
-export function wizardHelp(state: WizardState, _steps: readonly WizardStep[]): string {
+export function wizardHelp(state: WizardState, steps: readonly WizardStep[]): string {
 	if (state.gitSignIn) return SIGN_IN_HELP
+	if (steps[state.stepIndex]?.id === "git" && gitCursorRow(state)?.kind === "app") return CONNECTIONS_HELP
 	return WIZARD_HELP
 }
 

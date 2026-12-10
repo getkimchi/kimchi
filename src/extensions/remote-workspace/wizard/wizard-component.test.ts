@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import { testTheme } from "../../__mocks__/theme.js"
 import type { GitApp } from "../git-connect/client.js"
-import { initialWizardState, type WizardState, withTemplates } from "./state.js"
+import { type GitAppsState, initialWizardState, type WizardState, withTemplates } from "./state.js"
 import { templateSizeText, WIZARD_STEPS } from "./steps.js"
 import {
 	createWizardComponent,
 	decodeWizardKey,
 	renderWizard,
+	CONNECTIONS_HELP,
 	SIGN_IN_HELP,
 	WIZARD_HELP,
 	wizardHelp,
@@ -57,6 +58,45 @@ describe("renderWizard", () => {
 
 	it("shows the help line", () => {
 		expect(text(state())).toContain(WIZARD_HELP)
+	})
+
+	describe("help on the Connections tab", () => {
+		const onConnections = (overrides: Partial<WizardState>) => state({ stepIndex: 2, ...overrides })
+
+		it("says enter connect on an app row", () => {
+			expect(CONNECTIONS_HELP).toBe("←→ steps · ↑↓ select · enter connect · esc cancel")
+			const s = onConnections({ git: { status: "loaded", apps: [GITHUB, GITLAB] }, gitCursor: 1 })
+			expect(wizardHelp(s, WIZARD_STEPS)).toBe(CONNECTIONS_HELP)
+			expect(text(s)).toContain(CONNECTIONS_HELP)
+		})
+
+		it("says enter connect on a connected app row too", () => {
+			const s = onConnections({ git: { status: "loaded", apps: [{ ...GITHUB, state: "connected" }] }, gitCursor: 0 })
+			expect(wizardHelp(s, WIZARD_STEPS)).toBe(CONNECTIONS_HELP)
+		})
+
+		it("says enter next on the Continue row", () => {
+			const s = onConnections({ git: { status: "loaded", apps: [GITHUB] }, gitCursor: 1 })
+			expect(wizardHelp(s, WIZARD_STEPS)).toBe(WIZARD_HELP)
+		})
+
+		it("says enter next when there are no apps, while they load, and when they failed", () => {
+			const states: GitAppsState[] = [
+				{ status: "loaded", apps: [] },
+				{ status: "loading" },
+				{ status: "failed", message: "HTTP 500" },
+			]
+			for (const git of states) {
+				expect(wizardHelp(onConnections({ git, gitCursor: 0 }), WIZARD_STEPS)).toBe(WIZARD_HELP)
+			}
+		})
+
+		it("says enter next on the other tabs", () => {
+			const apps: GitAppsState = { status: "loaded", apps: [GITHUB] }
+			for (const stepIndex of [0, 1, 3, 4]) {
+				expect(wizardHelp(state({ stepIndex, git: apps, gitCursor: 0 }), WIZARD_STEPS)).toBe(WIZARD_HELP)
+			}
+		})
 	})
 
 	describe("help while the sign-in waits", () => {
