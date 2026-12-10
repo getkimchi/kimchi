@@ -63,7 +63,7 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				expect(viewText(terminal)).toContain("□ Connections")
 				// The Connections step is optional: Continue goes on.
 				terminal.submit("")
-				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Open credentials in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
 				terminal.keyDown()
 				terminal.submit("")

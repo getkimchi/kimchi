@@ -18,8 +18,8 @@ import {
 
 export const TEMPLATE_PROMPT = "Which template should this workspace use?"
 export const CREDENTIALS_PROMPT =
-	"Need API keys or other secrets in the workspace? Add them in the console before you create it."
-export const CREDENTIALS_OPTIONS = ["Open secrets in the console…", "Skip"] as const
+	"Need API keys or other credentials in the workspace? Add them in the console before you create it."
+export const CREDENTIALS_OPTIONS = ["Open credentials in the console…", "Skip"] as const
 export const CONSOLE_TEMPLATE_ROW = "+ Create new template…"
 export const DEFAULT_TEMPLATE_ROW = "Default"
 const TEMPLATE_ROWS_VISIBLE = 8
@@ -164,7 +164,7 @@ const credentialsStep: WizardStep = {
 		if (key.kind === "down") return { state: { ...state, credentialsCursor: 1 }, effects: [] }
 		if (key.kind === "enter") {
 			const done = { ...state, credentialsDone: true }
-			// The user may add several secrets, so opening the console keeps the wizard on this step.
+			// The user may add several credentials, so opening the console keeps the wizard on this step.
 			if (state.credentialsCursor === 0) return { state: done, effects: [{ kind: "open-secrets" }] }
 			return { state: goToStep(done, state.stepIndex + 1, steps), effects: [] }
 		}

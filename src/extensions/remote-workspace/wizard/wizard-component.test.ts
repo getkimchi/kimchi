@@ -194,8 +194,11 @@ describe("renderWizard", () => {
 
 	it("renders the credentials options", () => {
 		const out = text(state({ stepIndex: 3 }))
-		expect(out).toContain("Need API keys or other secrets in the workspace?")
-		expect(out).toContain("> Open secrets in the console…")
+		expect(out).toContain(
+			"Need API keys or other credentials in the workspace? Add them in the console before you create it.",
+		)
+		expect(out).toContain("> Open credentials in the console…")
+		expect(out).not.toContain("secrets")
 		expect(out).toContain("Skip")
 	})
 

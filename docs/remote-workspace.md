@@ -201,8 +201,9 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
 3. **Connections.** Optional. Connect your accounts (GitHub, GitLab and any other OAuth app your
    organization added) before the workspace is created. See [Connect accounts](#connect-accounts)
    below.
-4. **Credentials.** Optional. `Open secrets in the console…` opens `<console>/secrets?org=<your org>`
-   and keeps the wizard open, so you can add API keys before you create the workspace. `Skip`
+4. **Credentials.** Optional. `Open credentials in the console…` opens the console's Credentials page
+   (`<console>/secrets?org=<your org>`) and keeps the wizard open, so you can add API keys before
+   you create the workspace. `Skip`
    goes on.
 5. **Create.** Shows the name, the template and the connections on one line (for
    example `Connections: GitHub connected, GitLab not connected, +2 more connected`).

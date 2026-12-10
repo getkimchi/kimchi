@@ -53,7 +53,7 @@ test("connecting GitHub in the wizard marks it connected", async ({ terminal }) 
 
 				// The cursor moved to Continue: nothing else needs a sign-in.
 				terminal.submit("")
-				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Open credentials in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.keyDown()
 				terminal.submit("")
 				await waitForText(terminal, "Connections: GitHub connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -97,7 +97,7 @@ test("an already connected GitHub is not asked again", async ({ terminal }) => {
 				terminal.submit("")
 				terminal.keyDown()
 				terminal.submit("")
-				await waitForText(terminal, "Open secrets in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Open credentials in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).not.toContain("Waiting for Github")
 				expect(fake.calls.some((c) => c.path.endsWith("/login:start"))).toBe(false)
 				trace.step("Enter on the connected row starts no sign-in")

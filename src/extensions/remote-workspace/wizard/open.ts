@@ -185,7 +185,7 @@ export async function openCreateWizard(
 		(err): GitAppsState => ({ status: "failed", message: errorText(err) }),
 	)
 	const onOpenSecrets = () => {
-		void openUrlWithFallback(ctx.ui, consoleSecretsUrl(orgId), { what: "the secrets page" })
+		void openUrlWithFallback(ctx.ui, consoleSecretsUrl(orgId), { what: "the credentials page" })
 	}
 	const createIndex = WIZARD_STEPS.findIndex((step) => step.id === "create")
 

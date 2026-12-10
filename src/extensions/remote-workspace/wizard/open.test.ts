@@ -158,7 +158,7 @@ describe("openCreateWizard", () => {
 		expect(client.create).not.toHaveBeenCalled()
 	})
 
-	it("the secrets row opens the secrets page of the org", async () => {
+	it("the credentials row opens the credentials page of the org", async () => {
 		const ctx = makeCtx()
 		const { showWizard } = scriptedWizard((o) => {
 			o.onOpenSecrets()
@@ -166,7 +166,7 @@ describe("openCreateWizard", () => {
 		})
 		await run(ctx, { client: fakeClient(), showWizard })
 		expect(notices(ctx, "info")[0]).toBe(
-			"Opening the secrets page in your browser: https://console.example.com/secrets?org=org-7",
+			"Opening the credentials page in your browser: https://console.example.com/secrets?org=org-7",
 		)
 	})
 
