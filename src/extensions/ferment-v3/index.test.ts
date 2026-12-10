@@ -197,6 +197,28 @@ describe("Ferment V3 lifecycle wiring", () => {
 		expect(isFermentRunActive("test-session")).toBe(true)
 	})
 
+	it("ignores a cd from an earlier command when the push runs in the session directory", async () => {
+		const ctx = createContext({ cwd: "/work/widgets" })
+		const harness = await setup(ctx)
+		setCurrentFermentRun("test-session", run())
+		await publish(harness, ctx, "cd /work/other-clone && git log --oneline -1")
+		await publish(harness, ctx, "git push -u origin feat/v3")
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.findPullRequest.mock.calls.map((call) => call[1])).toEqual(["/work/widgets"])
+	})
+
+	it("treats git -C <dir> push as a publish from that directory", async () => {
+		const ctx = createContext({ cwd: "/work/widgets" })
+		const harness = await setup(ctx)
+		setCurrentFermentRun("test-session", run())
+		await publish(harness, ctx, "git -C /work/widgets-feature push -u origin feature")
+		await publish(harness, ctx, "gh pr create --head feature --fill")
+
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(mocks.findPullRequest.mock.calls.map((call) => call[1])).toEqual(["/work/widgets-feature", "/work/widgets"])
+	})
+
 	it("looks first in the directory of the last publish, even after the model cd's elsewhere", async () => {
 		const ctx = createContext({ cwd: "/work/widgets" })
 		const harness = await setup(ctx)

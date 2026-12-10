@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import type { FermentRun, FermentRunOutcome } from "./state.js"
+import { endFermentRun, type FermentRun, type FermentRunOutcome } from "./state.js"
 
 export const FERMENT_V3_TELEMETRY_CHANNEL = "ferment-v3:telemetry"
 
@@ -78,4 +78,15 @@ export function fermentRunEnded(pi: ExtensionAPI, run: FermentRun, outcome: Ferm
 			duration_ms: Math.max(0, Date.now() - Date.parse(run.startedAt)),
 		},
 	})
+}
+
+/** End a run: report it while the run is still active, so telemetry tags a ferment session, then record the end. */
+export function finishFermentRun(
+	pi: ExtensionAPI,
+	sessionId: string,
+	run: FermentRun,
+	outcome: FermentRunOutcome,
+): FermentRun {
+	fermentRunEnded(pi, run, outcome)
+	return endFermentRun(pi, sessionId, run, outcome)
 }

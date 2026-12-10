@@ -6,8 +6,8 @@ import { isAgentWorker } from "../agent-worker-context.js"
 import { getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { isFermentRunnable, isModeAllowed } from "../permissions/policy.js"
 import { git } from "./git.js"
-import { appendFermentRun, currentFermentRun, endFermentRun, type FermentRun } from "./state.js"
-import { fermentRunEnded, fermentRunStarted } from "./telemetry.js"
+import { appendFermentRun, currentFermentRun, type FermentRun } from "./state.js"
+import { fermentRunStarted, finishFermentRun } from "./telemetry.js"
 
 export type FermentStartResult = { started: true } | { started: false; reason: string }
 
@@ -50,11 +50,11 @@ function refuse(ctx: ExtensionContext, reason: string, severity: "info" | "error
 }
 
 function canPromptForObjective(ctx: ExtensionContext): boolean {
-	return ctx.hasUI && ctx.mode === "tui" && Boolean(ctx.ui.editor)
+	return ctx.hasUI && ctx.mode === "tui"
 }
 
 async function promptForObjective(ctx: ExtensionContext): Promise<string | undefined> {
-	const typed = await ctx.ui.editor?.(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
+	const typed = await ctx.ui.editor(`${OBJECTIVE_PROMPT_TITLE}\n${OBJECTIVE_PROMPT_PLACEHOLDER}`, "")
 	return typed?.trim() ? typed : undefined
 }
 
@@ -112,9 +112,8 @@ export async function startFermentRun(
 		if (!active && !pending) return refuse(ctx, "No /ferment run is active.", "info")
 		if (pending) cancelPendingFermentRun(sessionId)
 		if (active) {
-			const ended = endFermentRun(pi, sessionId, active, "stopped")
+			const ended = finishFermentRun(pi, sessionId, active, "stopped")
 			options?.onRunEnd?.(ended)
-			fermentRunEnded(pi, ended, "stopped")
 		}
 		notifyUser(ctx, "Stopped the /ferment run. The session continues as normal; nothing was undone.", "info")
 		return { started: false, reason: "stopped" }
@@ -140,9 +139,8 @@ export async function startFermentRun(
 		if (!replace) return { started: false, reason: `${kind === "active" ? "Active" : "Pending"} /ferment run kept.` }
 		if (previousPending) cancelPendingFermentRun(sessionId)
 		if (previous) {
-			const replaced = endFermentRun(pi, sessionId, previous, "replaced")
+			const replaced = finishFermentRun(pi, sessionId, previous, "replaced")
 			options?.onRunEnd?.(replaced)
-			fermentRunEnded(pi, replaced, "replaced")
 		}
 	}
 

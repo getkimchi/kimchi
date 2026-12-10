@@ -8,15 +8,15 @@ import { observedCommandDirectory } from "../pull-request-status/command-anchor.
 import { activateFermentObjective, cancelPendingFermentRun, startFermentRun, takePendingFermentRun } from "./command.js"
 import { renderFermentPromptBlock } from "./prompt-block.js"
 import { findRunPullRequest, watchFermentPR } from "./pull-request.js"
-import { clearFermentRun, currentFermentRun, endFermentRun, type FermentRun, restoreFermentRun } from "./state.js"
-import { fermentRunEnded, fermentRunPrOpened, fermentRunPrWatchStarted } from "./telemetry.js"
+import { clearFermentRun, currentFermentRun, type FermentRun, restoreFermentRun } from "./state.js"
+import { fermentRunPrOpened, fermentRunPrWatchStarted, finishFermentRun } from "./telemetry.js"
 
-const PUBLISH_COMMAND = /\b(?:git\s+push|gh\s+pr\s+create|glab\s+mr\s+create)\b/
+const PUBLISH_COMMAND = /\b(?:git\s+(?:-C\s+\S+\s+)?push|gh\s+pr\s+create|glab\s+mr\s+create)\b/
 const PR_CREATE_COMMAND = /\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b/
 
 interface SessionRuntime {
 	runId?: string
-	observed?: string
+	/** Where the last publish command ran: its own `cd` / `git -C` target, else the session directory. */
 	publishDirectory?: string
 	publishSeen: boolean
 	prCreateSeen: boolean
@@ -48,9 +48,8 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 			data = newRuntime(run, ctx.sessionManager)
 			sessions.set(sessionId, data)
 		} else if (run && data.runId !== run.id) {
-			const observed = data.observed
 			cancelLookup(sessionId)
-			data = { ...newRuntime(run, ctx.sessionManager), observed }
+			data = newRuntime(run, ctx.sessionManager)
 			sessions.set(sessionId, data)
 		}
 		return data
@@ -95,21 +94,16 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		if (event.toolName !== "bash" || typeof event.args?.command !== "string") return
 		const sessionId = ctx.sessionManager.getSessionId()
 		const run = currentFermentRun(sessionId)
+		if (!run) return
 		const command = event.args.command
 		const data = runtime(ctx, run)
-		const observed = observedCommandDirectory(command, ctx.cwd)
-		if (observed !== undefined) data.observed = observed
-		if (!run) return
 		if (PUBLISH_COMMAND.test(command)) {
 			data.publishSeen = true
-			data.publishDirectory = data.observed ?? ctx.cwd
+			// Each bash call starts in the session directory, so only the command's own target counts. A publish
+			// without one (`gh pr create --head <branch>`) keeps the directory of the publish before it.
+			data.publishDirectory = observedCommandDirectory(command, ctx.cwd) ?? data.publishDirectory ?? ctx.cwd
 		}
 		if (PR_CREATE_COMMAND.test(command)) data.prCreateSeen = true
-	})
-
-	pi.on("user_bash", (event, ctx) => {
-		const observed = observedCommandDirectory(event.command, event.cwd)
-		if (observed !== undefined) runtime(ctx).observed = observed
 	})
 
 	pi.on("agent_settled", async (event, ctx) => {
@@ -134,26 +128,23 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const controller = new AbortController()
 		data.lookup = controller
 		try {
-			// The model may publish from a checkout it cd'd into (a clone or worktree), then cd elsewhere.
 			let pr: Awaited<ReturnType<typeof findRunPullRequest>>
-			for (const directory of new Set(
-				[data.publishDirectory, data.observed, ctx.cwd].filter((dir) => dir !== undefined),
-			)) {
+			for (const directory of new Set([data.publishDirectory ?? ctx.cwd, ctx.cwd])) {
 				pr = await findRunPullRequest(run, directory, controller.signal)
 				if (pr || controller.signal.aborted) break
 			}
 			if (!pr || currentFermentRun(sessionId)?.id !== run.id) return
 
 			data.publishSeen = false
-			const ended = endFermentRun(pi, sessionId, { ...run, pullRequestUrl: pr.url }, "pr_opened")
-			fermentRunPrOpened(pi, ended, pr.provider, reusedExisting)
+			const found = { ...run, pullRequestUrl: pr.url }
+			fermentRunPrOpened(pi, found, pr.provider, reusedExisting)
 			const watcher = getPRWatcher(ctx.sessionManager)
 			const result = await watchFermentPR(pr, { watcher, ctx, signal: controller.signal })
-			fermentRunPrWatchStarted(pi, ended, result)
+			fermentRunPrWatchStarted(pi, found, result)
 			if (!result.ok && watcher) {
 				notifyUser(ctx, `PR Watch couldn't start for ${pr.url}: ${result.reason}. Run /pr-watch to retry.`, "warning")
 			}
-			fermentRunEnded(pi, ended, "pr_opened")
+			if (currentFermentRun(sessionId)?.id === run.id) finishFermentRun(pi, sessionId, found, "pr_opened")
 		} finally {
 			if (data.lookup === controller) data.lookup = undefined
 		}
@@ -168,8 +159,7 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 		const run = currentFermentRun(sessionId)
 		if (run && event.reason !== "reload") {
 			try {
-				const ended = endFermentRun(pi, sessionId, run, "session_ended")
-				fermentRunEnded(pi, ended, "session_ended")
+				finishFermentRun(pi, sessionId, run, "session_ended")
 			} catch {
 				// Best effort while the session is closing.
 			}

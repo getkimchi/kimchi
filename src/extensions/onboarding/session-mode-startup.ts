@@ -20,7 +20,7 @@ export function createSessionModeOnboardingForStartup(options: SessionModeStartu
 		(async ({ pi, ctx }) => {
 			await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
 				const objective = await ctx.ui.editor("What should /ferment build or fix?", "")
-				if (objective !== undefined) await startFermentRun(pi, ctx, objective, "onboarding")
+				if (objective?.trim()) await startFermentRun(pi, ctx, objective, "onboarding")
 			})
 		})
 

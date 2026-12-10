@@ -4,7 +4,13 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { PermissionModeState } from "../permissions/types.js"
 import { cancelPendingFermentRun, pendingFermentRun, startFermentRun } from "./command.js"
 import { git } from "./git.js"
-import { currentFermentRun, FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "./state.js"
+import {
+	currentFermentRun,
+	FERMENT_RUN_ENTRY,
+	type FermentRun,
+	isFermentRunActive,
+	setCurrentFermentRun,
+} from "./state.js"
 
 const mocks = vi.hoisted(() => ({
 	permission: { mode: "default", initiatedBy: "user", source: "config" } as PermissionModeState,
@@ -193,6 +199,19 @@ describe("startFermentRun", () => {
 		expect(setPermissionMode).not.toHaveBeenCalled()
 	})
 
+	it("reports the end while the run is still active, so telemetry tags it as a ferment session", async () => {
+		setCurrentFermentRun("test-session", activeRun())
+		const { api, emitEvent } = createExtensionApi()
+		const activeAtEnd: boolean[] = []
+		emitEvent.mockImplementation((_channel, data) => {
+			if ((data as { name?: string }).name === "ferment_v3.ended") activeAtEnd.push(isFermentRunActive("test-session"))
+		})
+
+		await startFermentRun(api, createCommandContext({ cwd }), "stop", "command")
+		expect(activeAtEnd).toEqual([true])
+		expect(isFermentRunActive("test-session")).toBe(false)
+	})
+
 	it("reports stop with no active run", async () => {
 		const { api } = createExtensionApi()
 		const ctx = createCommandContext({ cwd })
@@ -327,9 +346,9 @@ describe("startFermentRun with a bare /ferment", () => {
 		expect(sendUserMessage).not.toHaveBeenCalled()
 	})
 
-	it("shows usage without a UI or editor", async () => {
+	it("shows usage outside the terminal UI", async () => {
 		const { api } = createExtensionApi()
-		const ctx = createCommandContext({ cwd, ui: { editor: undefined } })
+		const ctx = createCommandContext({ cwd, mode: "rpc" })
 		const reason = "Usage: /ferment <what to build or fix>"
 
 		await expect(startFermentRun(api, ctx, "", "command", prompt)).resolves.toEqual({ started: false, reason })

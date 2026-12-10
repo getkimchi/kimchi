@@ -53,7 +53,7 @@ The `open-pr` skill tells the model to:
 4. For an existing open PR, preserve its title and body, push the branch, and add one comment summarizing the run.
 5. End with the PR URL.
 
-After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi performs one awaited PR lookup at settle, including after an aborted turn. The lookup uses `ctx.cwd` and the command directory currently tracked by `pull-request-status`; replacement or session shutdown cancels it. No publish command means no lookup. A found PR must:
+After a turn that ran `git push`, `gh pr create`, or `glab mr create`, Kimchi performs one awaited PR lookup at settle, including after an aborted turn. The lookup runs in the directory the publish command ran in (its own `cd <dir>` or `git -C <dir>`; a publish without one keeps the previous publish's directory), then the session directory; replacement or session shutdown cancels it. No publish command means no lookup. A found PR must:
 
 - be open on the tracked checkout's current branch;
 - have a head commit equal to that checkout's `HEAD`; and
@@ -75,7 +75,7 @@ An existing target receives the same grant. Kimchi does not write the global PR 
 
 The grant covers CI failures and trusted review comments, with a shared three-repair limit. Repairs still require an idle session, no queued input, a clean trusted checkout at the PR head, an available lease, and a mode outside Plan mode. They do not reply on review threads or resolve them.
 
-ACP clients receive the watch only when they opted into both `prMonitoring` and `backgroundRuns` during initialization. The prompt block warns the model when watching is unavailable so its PR response can explain that limitation. Otherwise a watch failure produces one warning naming the PR and `/pr-watch` as the retry path. Between turns, an unopted client receives no Ferment or PR Watch work. Visible command replies use ordinary ACP message chunks, while the custom run entry is omitted from replay.
+ACP clients receive the watch only when they opted into both `prMonitoring` and `backgroundRuns` during initialization. The prompt block warns the model when watching is unavailable so its PR response can explain that limitation. Otherwise a watch failure produces one warning naming the PR and `/pr-watch` as the retry path. Between turns, an unopted client receives no Ferment or PR Watch work. Visible command replies use ordinary ACP message chunks, while the custom run entry is omitted from replay. A `/ferment` sent while an ACP prompt is in progress is refused like any other prompt; the pending slot applies to the terminal UI.
 
 ## Known gaps and operational notes
 
@@ -83,8 +83,9 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 - Kimchi does not remind a model that stopped before opening a PR; ask it to continue.
 - Questions wait for the user. No recommended answers are auto-selected.
 - Unsupported remotes may allow the model to open a PR but prevent Kimchi from verifying it or starting PR Watch. Use `/pr-watch` manually when appropriate.
-- The lookup runs in the directory the last publish command ran in, then the last directory a command `cd`'d into (a clone or worktree, even when the session started outside any repository), then the session directory. A `cd` form the parser does not understand leaves the previous directory; the lookup then finds nothing and stays silent.
-- Publish detection is deliberately limited to the plain `git push`, `gh pr create`, and `glab mr create` text forms. Wrappers and global-flag forms such as `git -C <worktree> push` do not trigger verification; use `/pr-watch` manually if needed.
+- The lookup runs in the directory the publish command ran in (its own `cd <dir>` or `git -C <dir>`; a publish without one keeps the previous publish's directory), then the session directory. A clone or worktree works, even when the session started outside any repository. A `cd` form the parser does not understand falls back to the session directory; the lookup then finds nothing and stays silent.
+- Publish detection is deliberately limited to the `git push`, `git -C <dir> push`, `gh pr create`, and `glab mr create` text forms. Wrappers such as `env … git push` do not trigger verification; use `/pr-watch` manually if needed.
+- The run's starting `HEAD` is read in the session directory only. In a worktree or clone, a push that adds nothing still adopts that branch's existing open PR.
 - PR Watch does not repair merge conflicts; resolve them in the checkout.
 - Review fixes do not reply on threads, and bot nitpicks count toward the three-repair limit.
 - Normal session shutdown finalizes the active run with best-effort `session_ended` telemetry. Ordinary resume has no active run, so start again with `/ferment`. `/reload` stays silent and restores the active run for continuity. PR Watch resumes monitoring, but automatic repairs need a new grant unless automatic PR watching is enabled globally.

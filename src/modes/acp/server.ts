@@ -1816,19 +1816,8 @@ export class KimchiAcpAgent {
 		if (!entry) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
 		}
-		const busyCommand = entry.turn
-			? params.prompt.length === 1 && params.prompt[0]?.type === "text" && params.prompt[0].text.startsWith("/")
-				? params.prompt[0].text
-				: undefined
-			: undefined
-		if (entry.turn && !busyCommand) {
+		if (entry.turn) {
 			throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
-		}
-		if (busyCommand) {
-			const name = busyCommand.slice(1).split(/\s/, 1)[0]
-			if (name !== "ferment" || !entry.session.extensionRunner.getCommand(name)) {
-				throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
-			}
 		}
 		// Compaction runs outside the main agent loop (its lifecycle streams via
 		// the agent_activity notification, not the turn's session updates), so a
@@ -1851,33 +1840,9 @@ export class KimchiAcpAgent {
 		const pendingPrompts = entry.pendingPrompts
 		pendingPrompts.add(pending)
 		try {
-			return await (busyCommand
-				? this.runBusyExtensionCommand(entry, busyCommand, pending)
-				: this.runPrompt(entry, params, pending))
+			return await this.runPrompt(entry, params, pending)
 		} finally {
 			pendingPrompts.delete(pending)
-		}
-	}
-
-	/** Run a registered slash command without replacing the foreground turn it joins. */
-	private async runBusyExtensionCommand(
-		entry: SessionRecord,
-		text: string,
-		pending: PendingPrompt,
-	): Promise<PromptResponse> {
-		const tracker = new CommandTurnTracker(entry.session.sessionId)
-		entry.commandTurn = tracker
-		try {
-			await tracker.run(() => entry.session.prompt(text, { source: "rpc" }))
-			if (tracker.queued) {
-				if (!entry.session.isStreaming) await Promise.race([tracker.start, pending.released])
-				while (tracker.queued && !pending.cancelled && entry.session.isStreaming) {
-					await Promise.race([entry.session.waitForIdle(), tracker.cancellation, pending.released])
-				}
-			}
-			return { stopReason: pending.cancelled ? "cancelled" : "end_turn" }
-		} finally {
-			if (entry.commandTurn === tracker) entry.commandTurn = undefined
 		}
 	}
 
@@ -2089,10 +2054,6 @@ export class KimchiAcpAgent {
 					}
 				}
 				entry.commandTurn = undefined
-				if (entry.turn && entry.session.isStreaming) {
-					await entry.session.waitForIdle()
-					return
-				}
 				// session.prompt() is the source of truth for "turn is done". We
 				// deliberately do NOT finalize on agent_end: pi-mono's _runAgentPrompt
 				// (agent-session.js) chains multiple agent.prompt / agent.continue

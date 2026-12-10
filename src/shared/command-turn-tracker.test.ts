@@ -64,7 +64,6 @@ describe("CommandTurnTracker", () => {
 
 		expect(tracker.queued).toBe(false)
 		await expect(tracker.start).resolves.toBeUndefined()
-		await expect(tracker.cancellation).resolves.toBeUndefined()
 		expect(tracker.hasStarted).toBe(false)
 	})
 

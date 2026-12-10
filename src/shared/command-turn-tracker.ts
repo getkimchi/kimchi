@@ -9,14 +9,9 @@ export class CommandTurnTracker {
 	queued = false
 	hasStarted = false
 	private release = () => {}
-	private releaseCancellation = () => {}
 	/** Resolves when a turn started or an extension failed, so the host never waits forever. */
 	readonly start = new Promise<void>((resolve) => {
 		this.release = resolve
-	})
-	/** Resolves only when a queued turn is discarded, unlike `start`, which may already be resolved. */
-	readonly cancellation = new Promise<void>((resolve) => {
-		this.releaseCancellation = resolve
 	})
 
 	constructor(readonly sessionId: string) {}
@@ -30,7 +25,6 @@ export class CommandTurnTracker {
 	cancel(): void {
 		this.queued = false
 		this.release()
-		this.releaseCancellation()
 	}
 
 	/** Run the prompt so commands it dispatches can reach this tracker through `announceQueuedTurn`. */

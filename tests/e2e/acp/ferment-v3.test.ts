@@ -140,107 +140,31 @@ describe("Ferment V3 ACP flow", () => {
 		})
 	})
 
-	async function startBusy(artifactName: string, later: FakeResponseScript[] = []) {
+	async function startBusy(artifactName: string) {
 		let release!: () => void
 		const hold = new Promise<void>((resolve) => {
 			release = resolve
 		})
 		const fixture = await startAcpFixture({
 			artifactName,
-			responses: [{ holdUntil: hold, stream: ["Original turn complete."] }, ...later],
+			responses: [{ holdUntil: hold, stream: ["Original turn complete."] }],
 		})
 		fixtures.push(fixture)
 		const sessionId = await newSession(fixture, fixture.workDir)
 		return { fixture, sessionId, release }
 	}
 
-	it("keeps a busy /ferment prompt open until its queued turn finishes", async () => {
-		const { fixture, sessionId, release } = await startBusy("ferment-v3-busy", [
-			{ stream: ["Queued Ferment objective complete."] },
-		])
-
+	it("refuses a /ferment sent while a prompt is in progress, like any other prompt", async () => {
+		const { fixture, sessionId, release } = await startBusy("ferment-v3-busy-refused")
 		const first = prompt(fixture, sessionId, "hold the ordinary turn")
 		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
-		let earlyResult: Awaited<ReturnType<typeof prompt>> | undefined
-		const queued = prompt(fixture, sessionId, "/ferment queue this objective").then((result) => {
-			earlyResult = result
-			return result
-		})
-		await new Promise((resolve) => setTimeout(resolve, 150))
-		expect(earlyResult).toBeUndefined()
-		expect(chatRequests(fixture)).toHaveLength(1)
 
+		const busy = await prompt(fixture, sessionId, "/ferment queue this objective")
+		expect(busy.stopReason).toBe("ERROR")
+		expect(String(busy.error)).toContain("a prompt is already in progress for this session")
+		expect(busy.chunks).toBe("")
 		release()
 		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
-		await expect(queued).resolves.toMatchObject({
-			stopReason: "end_turn",
-			chunks: expect.stringContaining("Queued Ferment objective complete"),
-		})
-		expect(chatRequests(fixture)).toHaveLength(2)
-	})
-
-	it("retains the busy refusal for extension commands other than /ferment", async () => {
-		const { fixture, sessionId, release } = await startBusy("ferment-v3-other-busy-command")
-		const first = prompt(fixture, sessionId, "hold the ordinary turn")
-		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
-
-		const other = await prompt(fixture, sessionId, "/compact")
-		expect(other.stopReason).toBe("ERROR")
-		expect(String(other.error)).toContain("a prompt is already in progress for this session")
-		expect(other.chunks).toBe("")
-		release()
-		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
-	})
-
-	it("resolves a stopped pending prompt without starting its objective", async () => {
-		const { fixture, sessionId, release } = await startBusy("ferment-v3-busy-stop")
-		const first = prompt(fixture, sessionId, "hold the ordinary turn")
-		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
-		const pending = prompt(fixture, sessionId, "/ferment pending objective")
-		await new Promise((resolve) => setTimeout(resolve, 150))
-
-		await expect(prompt(fixture, sessionId, "/ferment stop")).resolves.toMatchObject({ stopReason: "end_turn" })
-		await expect(pending).resolves.toMatchObject({ stopReason: "end_turn" })
-		expect(chatRequests(fixture)).toHaveLength(1)
-
-		release()
-		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
-		expect(chatRequests(fixture)).toHaveLength(1)
-	})
-
-	it("resolves the first prompt when a double-busy objective replaces it", async () => {
-		const { fixture, sessionId, release } = await startBusy("ferment-v3-busy-replace", [
-			{ stream: ["Replacement objective complete."] },
-		])
-		const first = prompt(fixture, sessionId, "hold the ordinary turn")
-		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
-		const replaced = prompt(fixture, sessionId, "/ferment first pending objective")
-		await new Promise((resolve) => setTimeout(resolve, 150))
-		const replacement = prompt(fixture, sessionId, "/ferment replacement objective")
-
-		await expect(replaced).resolves.toMatchObject({ stopReason: "end_turn" })
-		expect(chatRequests(fixture)).toHaveLength(1)
-		release()
-		await expect(first).resolves.toMatchObject({ stopReason: "end_turn" })
-		await expect(replacement).resolves.toMatchObject({
-			stopReason: "end_turn",
-			chunks: expect.stringContaining("Replacement objective complete."),
-		})
-		expect(chatRequests(fixture)).toHaveLength(2)
-	})
-
-	it("cancels both the original turn and its pending objective", async () => {
-		const { fixture, sessionId, release } = await startBusy("ferment-v3-busy-cancel")
-		const first = prompt(fixture, sessionId, "hold the ordinary turn")
-		await expect.poll(() => chatRequests(fixture)).toHaveLength(1)
-		const pending = prompt(fixture, sessionId, "/ferment pending objective")
-		await new Promise((resolve) => setTimeout(resolve, 150))
-
-		await fixture.conn.notify("session/cancel", { sessionId })
-		release()
-
-		await expect(first).resolves.toMatchObject({ stopReason: "cancelled" })
-		await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" })
 		expect(chatRequests(fixture)).toHaveLength(1)
 	})
 

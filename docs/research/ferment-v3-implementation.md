@@ -84,7 +84,7 @@ Every new error path, refusal or hidden message in a review of this feature has 
 | D4 | Surfaces | V3 runs in the terminal UI and in IDE (ACP) clients. Print and JSON mode refuse `/ferment`. It stays off the ACP command palette (as today). |
 | D5 | Command | `/ferment <objective>` starts a run. A bare `/ferment` with no active run asks what to work on, as V1 did (terminal UI; other clients show usage). A bare `/ferment` with an active run shows its status. `/ferment stop` ends the active run or discards a pending objective, like `/goal clear`. `stop` is the only reserved word; other old V1 words (`list`, `pause`, …) count as part of the objective. The objective can be anything the model can act on, including a ticket or issue link ("/ferment Implement ticket: <url>"). Kimchi never parses it. |
 | D6 | Second run | A `/ferment` while a run is active or pending replaces it after a confirmation. |
-| D7 | Busy agent | `/ferment` typed while the agent is mid-turn stores its objective in V3-owned pending state. The next non-aborted settle activates and sends it once; an aborted settle discards it. |
+| D7 | Busy agent | `/ferment` typed while the agent is mid-turn stores its objective in V3-owned pending state. The next non-aborted settle activates and sends it once; an aborted settle discards it. In an IDE (ACP) client a busy session refuses the prompt as for any other prompt ("a prompt is already in progress"). |
 | D8 | Refusals | Only Plan mode ("Leave Plan mode to start a /ferment run"), print/JSON mode and org policy refuse. A folder that isn't a usable git repository is **not** refused: the model finds out during the research gate and asks the user (nudge rule 5). |
 | D9 | Permission mode | Default mode switches to auto for the run and is never switched back. Auto and yolo are left unchanged. If org policy disallows auto, the session stays in default mode and Kimchi says so. |
 | D10 | Esc | Esc stops the current turn, as in any session. The run stays active. |
@@ -267,7 +267,7 @@ export function startFermentRun(
 // pull-request.ts
 export function findRunPullRequest(
 	run: FermentRun,
-	cwd: string, // the checkout the PR was found in (the last `cd` target, or the session directory)
+	cwd: string, // the checkout the PR was found in (the publish command's directory, or the session directory)
 	signal: AbortSignal,
 ): Promise<{ url: string; cwd: string; provider: "github" | "gitlab" } | undefined> // undefined on any failure
 export function watchFermentPR(
@@ -320,8 +320,8 @@ The block is the same for every run, apart from the optional rule 6. It says not
 ### 5.5 Finding the run's PR and starting PR Watch
 
 **When Kimchi looks.**
-- `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. A `cd <dir>` updates the observed directory (`observedCommandDirectory`, shared with `pull-request-status`). The shared publish detector keeps its original simple behavior: no new `git -C`, global-flag, wrapper, heredoc, or continuation parsing.
-- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` in the directory of the last publish command, then the last observed directory, then `ctx.cwd` (each once). The observed directory may be any checkout, including a clone made when the session started outside a repository. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
+- `tool_execution_start` for `bash`: if the plain command text is a publish command, set `publishSeen`; PR creation is tracked separately for `reused_existing`. The publish command's own `cd <dir>` or `git -C <dir>` (`observedCommandDirectory`, shared with `pull-request-status`) gives its directory; each bash call starts in the session directory, so a `cd` in an earlier command does not count. V3's detector matches `git push`, `git -C <dir> push`, `gh pr create` and `glab mr create`; no wrapper, heredoc, or continuation parsing.
+- `agent_settled`, any outcome, aborted included: if an activated run has `publishSeen`, call `findRunPullRequest` in the directory the publish command ran in (its own `cd <dir>` or `git -C <dir>`; a publish without one keeps the previous publish's directory), then the session directory (each once). That directory may be any checkout, including a clone made when the session started outside a repository. Otherwise do nothing. An empty or failed lookup keeps the plain flag pending, so the next settle tries once again without requiring another publish command. Clear it when the run's PR is found or the run ends. Replacement and session shutdown abort an awaited lookup without moving it to the background; V3 remains ordered before PR Watch.
 
 **What counts as the run's PR** (`findRunPullRequest`):
 1. `lookupBranchPullRequest(directory, signal)` returns an open PR/MR for that checkout's current branch.
@@ -465,7 +465,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 
 | Surface | Change for a plain client | Verdict |
 | --- | --- | --- |
-| Main turn | `/ferment X` sends X as a normal prompt. A busy `/ferment` stores X, and `CommandTurnTracker` keeps that command's ACP prompt open until the next non-aborted settle sends it and the resulting ordinary turn drains. Aborted settle, stop, and confirmed replacement release the previous pending prompt; cancellation resolves it as cancelled. There are no hidden turns. | Compatible |
+| Main turn | `/ferment X` sends X as a normal prompt, and `CommandTurnTracker` keeps that command's ACP prompt open until the turn it queued drains. A `/ferment` sent while a prompt is in progress is refused like any other prompt ("a prompt is already in progress"). There are no hidden turns. | Compatible |
 | Between turns | Nothing. PR Watch starts only for clients that opted into `prMonitoring` + `backgroundRuns` (existing contract). | Compatible |
 | Mode | Default → auto sends the standard `config_option_update`, the same one a user-initiated mode change sends. | Compatible, visible by design |
 | Replay | The V3 run entry (`custom`) is not replayed (§4.8). Everything the user saw is ordinary assistant text and tool calls. | Compatible |
@@ -538,7 +538,7 @@ The required PR-body statement: *what does a client that opts into nothing see c
 | `ferment-v3-bare-and-stop` | Bare `/ferment`, type an objective; then bare `/ferment` again; then `/ferment stop` | Editor prompt; the typed text is the user message; the status line; the stop reply; the nudge is gone from the next request |
 | `ferment-v3-regular-flow` | Any run | The objective is the user message; the nudge is in the system prompt (`wire-requests.ts`); no Ferment tools in the request |
 
-**ACP e2e (CI):** a plain client sends `/ferment …` and gets one normal turn; a busy `/ferment` keeps its prompt open until the pending objective's turn ends; double-busy replacement, stop, and cancellation resolve both prompts without starting discarded objectives; usage and refusals arrive as `agent_message_chunk`; an opted-in client gets the watch started; a plain client gets no watch.
+**ACP e2e (CI):** a plain client sends `/ferment …` and gets one normal turn; a `/ferment` sent while a prompt is in progress is refused like any other prompt; usage and refusals arrive as `agent_message_chunk`; an opted-in client gets the watch started; a plain client gets no watch.
 
 **Live runs (verify stage; not CI):** a real model (`kimi-k3.1-pro`), the real binary and the `kimchi-tmux` skill, against the throwaway repository `mszostok/kimchi-review-rig`. Run each, and save the session file and a screen capture of the end:
 
@@ -603,7 +603,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 12. Known gaps to document
 
 - **A run without a PR stays active.** The nudge stays in the system prompt until a PR is verified, the user runs `/ferment stop`, a new `/ferment` replaces the run, or the session ends. Ordinary resume has no active run; `/reload` preserves continuity.
-- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The lookup tries the directory of the last publish command, then the last observed directory, then the session directory; `git -C`, global flags, wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
+- **Simple publish observation.** An empty lookup retries once at each later settle while pending. The lookup tries the directory the publish command ran in (its own `cd <dir>` or `git -C <dir>`; a publish without one keeps the previous publish's directory), then the session directory; wrappers, heredocs, and continuations are not added to publish detection. Use `/pr-watch` manually when that misses a PR.
 - **No nudge to finish.** If the model stops before opening the PR, nothing reminds it; the user asks it to. Revisit only if live runs show this happens.
 - **Questions wait.** A question the user doesn't answer waits, as in any session.
 - **Unsupported remotes:** the model may open the PR, but Kimchi can't verify it or start PR Watch.
@@ -617,7 +617,7 @@ V1 TUI scenarios that change with the swap (`ferment-*`, `todo-widget-ferment`, 
 ## 13. To verify during implementation
 
 - **V1. Pre-authorization wording.** Nudge rule 4 tells the model not to ask for approval before pushing and opening the PR. Check, in the green-theme live run, that it overrides a user skill that asks first. If it doesn't, report it; don't add harness logic.
-- **V2. Observed directory.** Reuse `observedCommandDirectory` from `pull-request-status`; any checkout the model `cd`'d into is accepted, not only linked worktrees of the session's repository.
+- **V2. Publish directory.** Reuse `observedCommandDirectory` from `pull-request-status` on the publish command; any checkout is accepted, not only linked worktrees of the session's repository.
 - **V3. Mode switch in the TUI.** Keep PR 2019's `initiatedBy` choice that doesn't persist the user's default.
 - **V4. Handler order.** Confirm V3's `agent_settled` handler still runs before `pr-watch`'s offer.
 - **V5. Telemetry.** Confirm the attribute names against the ingestion allowlist conventions when writing PR 2.
