@@ -993,6 +993,52 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(lensPrompt).toContain("process.exit(0)")
 	})
 
+	it("reports redirect recipe rejections with corrected-command recovery guidance", async () => {
+		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
+		const rejectedCommand = `node -e "process.exit(0)" > ../redirect-rejection.log`
+		const correctedCommand = `node -e "process.exit(0)" > redirect-rejection.log`
+		const start = (command: string): ScriptTurn => ({
+			toolCalls: [
+				{
+					name: "start_lenses",
+					arguments: { notes: [], change_brief: "purpose clear", setup: { recipe: [{ command }] } },
+				},
+			],
+		})
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command: rejectedCommand } }] }
+			if (call.turn === 2) return start(rejectedCommand)
+			if (call.turn === 3) return { toolCalls: [{ name: "bash", arguments: { command: correctedCommand } }] }
+			if (call.turn === 4) return start(correctedCommand)
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const finalOrchestrator = requests.filter((request) => request.agent === "orchestrator").at(-1)
+		if (!finalOrchestrator) throw new Error("The orchestrator did not run.")
+		const starts = toolJson(finalOrchestrator.context, "start_lenses") as Array<{
+			started?: boolean
+			error?: string
+			unverified_commands?: Array<{ command: string }>
+			unsupported_redirect_commands?: Array<{ command: string }>
+		}>
+		expect(starts).toHaveLength(2)
+		expect(starts[0]?.started).toBe(false)
+		expect(starts[0]?.unsupported_redirect_commands).toEqual([{ command: rejectedCommand, cwd: "." }])
+		expect(starts[0]?.unverified_commands).toBeUndefined()
+		expect(starts[0]?.error).toContain(JSON.stringify(rejectedCommand))
+		expect(starts[0]?.error).toContain("unsupported output redirect")
+		expect(starts[0]?.error).toContain("relative path that resolves inside the orchestrator worktree")
+		expect(starts[0]?.error).toContain("device sink")
+		expect(starts[0]?.error).toContain("corrected command")
+		expect(starts[0]?.error).toContain("fresh successful execution")
+		expect(starts[0]?.error).not.toContain("not observed succeeding")
+		expect(starts[0]?.error).not.toContain("Run exactly those command strings")
+		expect(starts[1]?.started, JSON.stringify(starts)).toBe(true)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+	})
+
 	it("verifies and replays commands at a nested worktree-relative cwd", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
 		const eventsPath = join(sandbox, "nested-cwd-events")

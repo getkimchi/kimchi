@@ -185,6 +185,11 @@ function lifecycleOperations(
 	return createReviewCommandOperations(onExecuted)
 }
 
+export interface ReviewOrchestratorRecipeRejection {
+	command: ReviewSetupCommand
+	reason: "unobserved" | "unsupported_redirect"
+}
+
 export class ReviewRunner {
 	private readonly runId = randomUUID()
 	private metricSequence = 0
@@ -228,19 +233,24 @@ export class ReviewRunner {
 		return [...this.active.keys()]
 	}
 
-	unverifiedOrchestratorRecipe(commands: readonly ReviewSetupCommand[]): ReviewSetupCommand[] {
+	orchestratorRecipeRejections(commands: readonly ReviewSetupCommand[]): ReviewOrchestratorRecipeRejection[] {
 		const worktree = this.orchestratorWorktree
-		if (!worktree) return [...commands]
-		return commands.filter(
-			(command) =>
-				hasUnsupportedReviewSetupRedirect(command.command, worktree, command.cwd) ||
-				!this.orchestratorCommands.some(
-					(executed) =>
-						executed.command === command.command &&
-						executed.cwd === normalizeReviewSetupCwd(command.cwd) &&
-						executed.exitCode === 0,
-				),
-		)
+		if (!worktree) return commands.map((command) => ({ command, reason: "unobserved" }))
+		const rejections: ReviewOrchestratorRecipeRejection[] = []
+		for (const command of commands) {
+			if (hasUnsupportedReviewSetupRedirect(command.command, worktree, command.cwd)) {
+				rejections.push({ command, reason: "unsupported_redirect" })
+				continue
+			}
+			const observed = this.orchestratorCommands.some(
+				(executed) =>
+					executed.command === command.command &&
+					executed.cwd === normalizeReviewSetupCwd(command.cwd) &&
+					executed.exitCode === 0,
+			)
+			if (!observed) rejections.push({ command, reason: "unobserved" })
+		}
+		return rejections
 	}
 
 	cancelReviewer(id: string, reason?: unknown): boolean {

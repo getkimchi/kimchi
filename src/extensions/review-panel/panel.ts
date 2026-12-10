@@ -1092,12 +1092,31 @@ class OrchestrationDriver {
 			}
 		}
 		if (setup?.kind === "recipe") {
-			const unverified = this.options.runner.unverifiedOrchestratorRecipe(setup.commands)
-			if (unverified.length > 0) {
+			const rejections = this.options.runner.orchestratorRecipeRejections(setup.commands)
+			const unverified = rejections
+				.filter((rejection) => rejection.reason === "unobserved")
+				.map((rejection) => rejection.command)
+			const unsupportedRedirects = rejections
+				.filter((rejection) => rejection.reason === "unsupported_redirect")
+				.map((rejection) => rejection.command)
+			if (rejections.length > 0) {
+				const errors: string[] = []
+				if (unsupportedRedirects.length > 0) {
+					const commands = unsupportedRedirects.map((command) => JSON.stringify(command.command)).join("; ")
+					errors.push(
+						`${unsupportedRedirects.length} command(s) have unsupported output redirects: ${commands}. Use a relative path that resolves inside the orchestrator worktree or an allowed device sink; non-device absolute paths cannot be replayed. Correct each rejected command, run the corrected command with Bash at the same relative cwd and confirm a fresh successful execution with exit 0, then retry start_lenses.`,
+					)
+				}
+				if (unverified.length > 0) {
+					errors.push(
+						`${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
+					)
+				}
 				return {
 					started: false,
-					error: `Recipe rejected: ${unverified.length} command(s) were not observed succeeding with exit 0 in your orchestrator worktree at the same relative cwd. Run exactly those command strings with Bash, confirm success, then retry start_lenses.`,
-					unverified_commands: unverified,
+					error: `Recipe rejected: ${errors.join(" ")}`,
+					...(unverified.length > 0 ? { unverified_commands: unverified } : {}),
+					...(unsupportedRedirects.length > 0 ? { unsupported_redirect_commands: unsupportedRedirects } : {}),
 				}
 			}
 		}

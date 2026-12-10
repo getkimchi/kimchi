@@ -328,14 +328,14 @@ describe("review runner writer and worktree isolation", () => {
 		const result = await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
 		const absolute = absoluteCommand(result.worktree.path)
 		expect(
-			runner.unverifiedOrchestratorRecipe([
+			runner.orchestratorRecipeRejections([
 				{ command: escapingCommand, cwd: "." },
 				{ command: absolute, cwd: "." },
 				{ command: confinedCommand, cwd: "." },
 			]),
 		).toEqual([
-			{ command: escapingCommand, cwd: "." },
-			{ command: absolute, cwd: "." },
+			{ command: { command: escapingCommand, cwd: "." }, reason: "unsupported_redirect" },
+			{ command: { command: absolute, cwd: "." }, reason: "unsupported_redirect" },
 		])
 		expect(readFileSync(join(result.worktree.path, "runner-capture-inside.txt"), "utf8")).toBe("captured")
 		expect(readFileSync(join(result.worktree.path, "runner-capture-absolute.txt"), "utf8")).toBe("captured")
