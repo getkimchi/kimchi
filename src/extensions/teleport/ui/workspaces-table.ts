@@ -7,8 +7,11 @@ export interface WorkspaceRow {
 	createdAt?: Date
 	lastActivityAt?: Date
 	host?: string
-	/** Number of sessions in the workspace, or "?" if the worker was unreachable. */
-	sessionCount: number | "?"
+	/**
+	 * Number of running sessions; "?" when unknown (not listed, or the listing
+	 * failed); "-" when the workspace has no tmux, so no session keeps running.
+	 */
+	sessionCount: number | "?" | "-"
 	/**
 	 * Disambiguated display name. Falls back to `name` when the name is unique;
 	 * adds an `-<id-prefix>` suffix on collisions, matching the SSH alias logic.

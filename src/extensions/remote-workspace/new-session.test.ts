@@ -1,20 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const m = vi.hoisted(() => ({
-	resolveClonePlan: vi.fn(),
-	isBranchOnOrigin: vi.fn(),
-	resolveBaseBranch: vi.fn(),
-	authenticateWorkspace: vi.fn(),
-	waitForWorkspaceReady: vi.fn(),
-	createSession: vi.fn(),
-	readLocalGitConfig: vi.fn(),
-	getGitRemoteHost: vi.fn(),
-	readGitToken: vi.fn(),
-	provisionGitIdentity: vi.fn(),
-	provisionGitCredential: vi.fn(),
-	provisionHarnessConfig: vi.fn(),
+	planClone: vi.fn(),
+	connectWorkspace: vi.fn(),
+	provisionWorkspace: vi.fn(),
+	createRemoteSsh: vi.fn(),
+	runChild: vi.fn(),
+	getSideChatHost: vi.fn(),
+	missingHarnessMembers: vi.fn(),
 	createTeleportProgress: vi.fn(),
-	createTabsOverlay: vi.fn(),
+	getKittyKeyboardSupport: vi.fn(),
+	detectColorMode: vi.fn(),
 	progress: {
 		step: vi.fn(),
 		complete: vi.fn(),
@@ -23,45 +19,98 @@ const m = vi.hoisted(() => ({
 	},
 }))
 
-vi.mock("../teleport/provisioning/clone-plan.js", async (importOriginal) => ({
-	...(await importOriginal<typeof ClonePlanModule>()),
-	resolveClonePlan: m.resolveClonePlan,
+vi.mock("./sessions/connect.js", async (importOriginal) => ({
+	...(await importOriginal<typeof ConnectModule>()),
+	planClone: m.planClone,
+	connectWorkspace: m.connectWorkspace,
+	provisionWorkspace: m.provisionWorkspace,
 }))
-vi.mock("./origin-branch.js", () => ({ isBranchOnOrigin: m.isBranchOnOrigin }))
-vi.mock("../remote-run/git-workflow.js", () => ({ resolveBaseBranch: m.resolveBaseBranch }))
-vi.mock("../../sandbox/cloud/auth.js", () => ({ authenticateWorkspace: m.authenticateWorkspace }))
-vi.mock("../../sandbox/cloud/readiness.js", () => ({ waitForWorkspaceReady: m.waitForWorkspaceReady }))
-vi.mock("../../sandbox/worker/client.js", () => ({ WorkerClient: class {} }))
-vi.mock("../../sandbox/worker/sessions.js", () => ({ createSession: m.createSession }))
-vi.mock("../../sandbox/git-credentials.js", () => ({
-	readLocalGitConfig: m.readLocalGitConfig,
-	getGitRemoteHost: m.getGitRemoteHost,
+vi.mock("./sessions/remote-ssh.js", async (importOriginal) => ({
+	...(await importOriginal<typeof RemoteSshModule>()),
+	createRemoteSsh: m.createRemoteSsh,
 }))
-vi.mock("../../config.js", () => ({ readGitToken: m.readGitToken }))
-vi.mock("../teleport/provisioning/git-provision.js", () => ({
-	provisionGitIdentity: m.provisionGitIdentity,
-	provisionGitCredential: m.provisionGitCredential,
+vi.mock("../teleport/ui/tty-handoff.js", () => ({ runChildWithTTYHandoff: m.runChild }))
+vi.mock("../side-chat/harness.js", () => ({
+	getSideChatHost: m.getSideChatHost,
+	missingHarnessMembers: m.missingHarnessMembers,
 }))
-vi.mock("../teleport/provisioning/harness-config.js", () => ({ provisionHarnessConfig: m.provisionHarnessConfig }))
 vi.mock("../teleport/ui/progress.js", () => ({ createTeleportProgress: m.createTeleportProgress }))
-vi.mock("../teleport/overlay/overlay-component.js", () => ({ createTabsOverlay: m.createTabsOverlay }))
+vi.mock("../terminal-compat/keyboard-capability.js", () => ({ getKittyKeyboardSupport: m.getKittyKeyboardSupport }))
+vi.mock("../../terminal-bg-probe.js", () => ({ detectColorMode: m.detectColorMode }))
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
-import { RemoteQuotaError } from "../../sandbox/cloud/types.js"
 import { createContext } from "../__mocks__/context.js"
+import { createSideChatHost } from "../__mocks__/side-chat-host.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
-import type * as ClonePlanModule from "../teleport/provisioning/clone-plan.js"
-import { ClonePlanError } from "../teleport/provisioning/clone-plan.js"
 import type { TeleportContext } from "../teleport/types.js"
-import { newSessionName, startNewSession, wakeActivityLabel } from "./new-session.js"
+import {
+	attachSession,
+	endedNotice,
+	LOCAL_TMUX_HINT,
+	leftNotice,
+	leftRunningNotice,
+	NO_TMUX_NOTICE,
+	newSessionName,
+	PREPARE_STEP,
+	resetLocalTmuxHint,
+	startNewSession,
+	wakeActivityLabel,
+} from "./new-session.js"
 import type { WorkspaceTarget } from "./service.js"
+import type * as ConnectModule from "./sessions/connect.js"
+import { ConnectError } from "./sessions/connect.js"
+import type * as RemoteSshModule from "./sessions/remote-ssh.js"
+import { type ExecOptions, type ExecResult, RemoteSshError } from "./sessions/remote-ssh.js"
 
 const CREDS = { connectToken: "ctok", expiresAt: "2030-01-01T00:00:00Z", wsUrl: "wss://w.example", host: "w.example" }
 const TARGET: WorkspaceTarget = { id: "w-1", name: "alpha", status: "active" }
-const PLAN = {
-	url: "git@github.com:acme/widgets.git",
-	httpsUrl: "https://github.com/acme/widgets.git",
-	branch: "feat-x",
+const CLONE = { httpsUrl: "https://github.com/acme/widgets.git", branch: "feat-x", dir: "widgets" }
+const PLAN = { clone: CLONE, repo: "acme/widgets", notices: ["Starting a session in alpha on acme/widgets (feat-x)."] }
+
+interface FakeState {
+	prepare: string
+	/** Exit code of has-session. */
+	exists: number
+	create: ExecResult
+	prepareResult?: () => Promise<ExecResult>
+	existsError?: Error
+}
+
+let state: FakeState
+let ssh: ReturnType<typeof makeSsh>
+
+function prepareOutput(over: { tmux?: string; kimchi?: string; clone?: string; cwd?: string; extra?: string } = {}) {
+	return [
+		`tmux=${over.tmux ?? "tmux 3.4"}`,
+		`kimchi=${over.kimchi ?? "/usr/local/bin/kimchi"}`,
+		`clone=${over.clone ?? "cloned"}`,
+		...(over.extra ? [over.extra] : []),
+		`cwd=${over.cwd ?? "/home/sandbox/widgets"}`,
+		"",
+	].join("\n")
+}
+
+/** Answers the prepare, create and has-session calls from `state`. */
+function makeSsh() {
+	return {
+		exec: vi.fn(async (_target: unknown, command: string, _opts: ExecOptions): Promise<ExecResult> => {
+			if (command === "bash -s") {
+				if (state.prepareResult) return state.prepareResult()
+				return { stdout: state.prepare, stderr: "", code: 0 }
+			}
+			if (command.includes(" new-session ")) return state.create
+			if (command.includes(" has-session ")) {
+				if (state.existsError) throw state.existsError
+				return { stdout: "", stderr: "", code: state.exists }
+			}
+			return { stdout: "", stderr: "", code: 0 }
+		}),
+		interactiveArgv: vi.fn((target: { host: string }, command: string) => ({
+			cmd: "ssh" as const,
+			args: [target.host, command],
+			env: { FAKE: "1" },
+		})),
+	}
 }
 
 function makeCtx(over: Partial<TeleportContext> = {}): { ctx: TeleportContext; ui: ExtensionUIContext } {
@@ -70,6 +119,7 @@ function makeCtx(over: Partial<TeleportContext> = {}): { ctx: TeleportContext; u
 		credentials: { token: "tok" },
 		endpoint: "http://api",
 		cwd: "/work/My Project",
+		configPath: "/cfg/config.json",
 		mode: "tui",
 		ui,
 		...over,
@@ -84,27 +134,41 @@ function notices(ui: ExtensionUIContext, severity: "info" | "warning" | "error")
 		.map(([text]) => text)
 }
 
-function createdRequests(): unknown[] {
-	return m.createSession.mock.calls.map((c) => c[2])
+function execCommands(): string[] {
+	return ssh.exec.mock.calls.map((c) => c[1])
 }
+
+/** The remote command of the one interactive ssh call. */
+function attachedCommand(): string {
+	const args = m.runChild.mock.calls[0]?.[0]?.args as string[] | undefined
+	return args?.[1] ?? ""
+}
+
+let host: ReturnType<typeof createSideChatHost>["host"]
 
 beforeEach(() => {
 	for (const fn of Object.values(m)) if (typeof fn === "function") fn.mockReset()
 	for (const fn of Object.values(m.progress)) fn.mockReset()
-	m.resolveClonePlan.mockResolvedValue(PLAN)
-	m.isBranchOnOrigin.mockResolvedValue(true)
-	m.resolveBaseBranch.mockReturnValue("main")
-	m.authenticateWorkspace.mockResolvedValue(CREDS)
-	m.waitForWorkspaceReady.mockResolvedValue(undefined)
-	m.createSession.mockImplementation(async (_client, name: string) => ({ name, agentMode: "PTY" }))
-	m.readLocalGitConfig.mockResolvedValue({ name: "Ada", email: "ada@example.com" })
-	m.getGitRemoteHost.mockResolvedValue("github.com")
-	m.readGitToken.mockReturnValue("ghp_saved")
-	m.provisionGitIdentity.mockResolvedValue(undefined)
-	m.provisionGitCredential.mockResolvedValue(undefined)
-	m.provisionHarnessConfig.mockResolvedValue({ ok: true })
+	resetLocalTmuxHint()
+	vi.stubEnv("TMUX", "")
+	vi.stubEnv("TERM_PROGRAM", "ghostty")
+	state = { prepare: prepareOutput(), exists: 0, create: { stdout: "", stderr: "", code: 0 } }
+	ssh = makeSsh()
+	host = createSideChatHost().host
+	m.createRemoteSsh.mockReturnValue(ssh)
+	m.planClone.mockResolvedValue(PLAN)
+	m.connectWorkspace.mockResolvedValue(CREDS)
+	m.provisionWorkspace.mockResolvedValue(undefined)
+	m.runChild.mockResolvedValue(0)
+	m.getSideChatHost.mockReturnValue(host)
+	m.missingHarnessMembers.mockReturnValue([])
 	m.createTeleportProgress.mockReturnValue(m.progress)
-	m.createTabsOverlay.mockReturnValue("overlay-factory")
+	m.getKittyKeyboardSupport.mockReturnValue(true)
+	m.detectColorMode.mockReturnValue("truecolor")
+})
+
+afterEach(() => {
+	vi.unstubAllEnvs()
 })
 
 describe("newSessionName", () => {
@@ -139,271 +203,433 @@ describe("wakeActivityLabel", () => {
 	})
 })
 
-describe("startNewSession", () => {
-	it("clones the current repo and branch, then attaches to the new session", async () => {
+describe("after-leave copy", () => {
+	it("uses the exact text for each outcome", () => {
+		expect(leftRunningNotice("s-1", "alpha")).toBe(
+			"Left s-1 in alpha. It keeps running. Open /remote-workspace to return.",
+		)
+		expect(endedNotice("s-1", "alpha")).toBe(
+			"Session s-1 in alpha ended. Its chat is saved: start kimchi there and use /resume.",
+		)
+		expect(leftNotice("s-1", "alpha")).toBe("Left s-1 in alpha.")
+	})
+})
+
+describe("startNewSession: tmux", () => {
+	it("plans the clone, wakes, provisions, prepares, creates the tmux session, then attaches", async () => {
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
 
-		expect(notices(ui, "info")).toEqual(["Starting a session in alpha on acme/widgets (feat-x)."])
-		expect(m.createSession).toHaveBeenCalledTimes(1)
-		const [, name, req, opts] = m.createSession.mock.calls[0] ?? []
-		expect(name).toMatch(/^my-project-[a-z0-9]{6}$/)
-		expect(req).toEqual({
-			agentMode: "PTY",
-			cwd: "/home/sandbox/widgets",
-			details: {
-				git: { repo: PLAN.httpsUrl, branch: "feat-x", targetDirectory: "widgets", noHistory: true },
-			},
-		})
-		expect(opts).toEqual({ signal: undefined, timeoutMs: 600_000 })
-		expect(m.progress.finish).toHaveBeenCalledWith({
-			id: "w-1",
-			url: `wss://w.example/session/${name}/connect`,
-			description: "alpha",
-		})
-		expect(m.createTabsOverlay).toHaveBeenCalledWith(
-			expect.objectContaining({
-				creds: CREDS,
-				workspaceId: "w-1",
-				workspaceName: "alpha",
-				initialSession: { name, agentMode: "PTY" },
-			}),
-		)
-		expect(ui.custom).toHaveBeenCalledWith("overlay-factory", expect.objectContaining({ overlay: true }))
-	})
-
-	it("wakes the workspace with its name and waits until it is ready", async () => {
-		const { ctx } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(m.authenticateWorkspace).toHaveBeenCalledWith("w-1", ctx.credentials, "alpha", { endpoint: "http://api" })
-		expect(m.waitForWorkspaceReady).toHaveBeenCalledWith({
-			wsUrl: CREDS.wsUrl,
-			connectToken: CREDS.connectToken,
+		expect(m.planClone).toHaveBeenCalledWith({ cwd: "/work/My Project", workspaceName: "alpha", signal: undefined })
+		expect(notices(ui, "info")[0]).toBe("Starting a session in alpha on acme/widgets (feat-x).")
+		const input = m.connectWorkspace.mock.calls[0]?.[0]
+		expect(input).toEqual({
+			workspaceId: "w-1",
+			workspaceName: "alpha",
+			cwd: "/work/My Project",
+			credentials: { token: "tok" },
+			endpoint: "http://api",
+			configPath: "/cfg/config.json",
 			signal: undefined,
 		})
+		expect(m.provisionWorkspace).toHaveBeenCalledWith(input, CREDS, expect.any(Object))
+
+		const [prepareTarget, , prepareOpts] = ssh.exec.mock.calls[0] ?? []
+		expect(prepareTarget).toEqual({
+			workspaceId: "w-1",
+			workspaceName: "alpha",
+			host: "w.example",
+			credentials: { token: "tok" },
+		})
+		expect(prepareOpts?.stdin).toContain("https://github.com/acme/widgets.git")
+		expect(m.progress.step).toHaveBeenCalledWith(PREPARE_STEP)
+
+		const commands = execCommands()
+		expect(commands[0]).toBe("bash -s")
+		expect(commands[1]).toMatch(/ new-session -d -s 'widgets-[a-z0-9]{6}' -c '\/home\/sandbox\/widgets' /)
+		expect(commands[1]).toContain("bash -lc 'exec kimchi'")
+		const name = /-s '([a-z0-9-]+)'/.exec(commands[1] ?? "")?.[1] ?? ""
+
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		const child = m.runChild.mock.calls[0]?.[0]
+		expect(child.cmd).toBe("ssh")
+		expect(child.env).toEqual({ FAKE: "1" })
+		expect(child.tui).toBe(host.ui)
+		expect(attachedCommand()).toContain(` -T 'RGB,extkeys,clipboard' attach-session -t '=${name}'`)
+		expect(ssh.exec.mock.invocationCallOrder[1]).toBeLessThan(m.runChild.mock.invocationCallOrder[0] ?? 0)
+		expect(m.progress.stop.mock.invocationCallOrder[0]).toBeLessThan(m.runChild.mock.invocationCallOrder[0] ?? 0)
+
+		expect(commands[2]).toContain(`has-session -t '=${name}'`)
+		expect(notices(ui, "info").at(-1)).toBe(leftRunningNotice(name, "alpha"))
+		expect(notices(ui, "warning")).toEqual([])
 	})
 
-	it.each([
-		["active", "Starting session"],
-		["hibernated", "Resuming remote workspace"],
-		["starting", "Waiting for the workspace to start"],
-	] as const)("shows the %s wake copy in the progress overlay", async (status, label) => {
+	it("shows nothing while the terminal belongs to ssh", async () => {
 		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, { ...TARGET, status })
-		expect(m.createTeleportProgress).toHaveBeenCalledWith(ui, { title: "Remote workspace", activityLabel: label })
-	})
-
-	it("starts on the default branch when the local branch is not on origin", async () => {
-		m.isBranchOnOrigin.mockResolvedValue(false)
-		const { ctx, ui } = makeCtx()
+		let during = -1
+		m.runChild.mockImplementation(async () => {
+			during = vi.mocked(ui.notify).mock.calls.length
+			return 0
+		})
 		await startNewSession(ctx, TARGET)
-		expect(m.isBranchOnOrigin).toHaveBeenCalledWith("/work/My Project", "feat-x", undefined)
-		expect(notices(ui, "info")).toEqual([
-			"Your branch feat-x is not on origin, so the session starts on main.\nStarting a session in alpha on acme/widgets (main).",
-		])
-		expect(createdRequests()[0]).toMatchObject({ details: { git: { branch: "main" } } })
+		expect(vi.mocked(ui.notify).mock.calls.length).toBe(during + 1)
 	})
 
-	it("omits the branch when it is not on origin and no default branch is known", async () => {
-		m.isBranchOnOrigin.mockResolvedValue(false)
-		m.resolveBaseBranch.mockReturnValue(undefined)
-		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "info")).toEqual([
-			"Your branch feat-x is not on origin, so the session starts on the default branch.\nStarting a session in alpha on acme/widgets.",
-		])
-		const req = createdRequests()[0] as { details: { git: { branch?: string } } }
-		expect(req.details.git.branch).toBeUndefined()
-	})
-
-	it("uses the default branch on a detached HEAD without a warning", async () => {
-		m.resolveClonePlan.mockResolvedValue({ ...PLAN, branch: undefined })
-		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(m.isBranchOnOrigin).not.toHaveBeenCalled()
-		expect(notices(ui, "info")).toEqual(["Starting a session in alpha on acme/widgets (main)."])
-	})
-
-	it.each([
-		["not-a-git-repo" as const],
-		["no-origin" as const],
-		["not-https" as const],
-	])("clones nothing when the clone plan fails with %s", async (code) => {
-		m.resolveClonePlan.mockRejectedValue(new ClonePlanError(code, "nope"))
-		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "info")).toEqual([
-			"Starting a session in alpha. This folder isn't a git repo with an origin, so nothing is cloned.",
-		])
-		expect(createdRequests()).toEqual([{ agentMode: "PTY" }])
-		expect(m.createTabsOverlay).toHaveBeenCalled()
-	})
-
-	it("rethrows an unexpected clone plan error before waking anything", async () => {
-		m.resolveClonePlan.mockRejectedValue(new Error("spawn git ENOENT"))
+	it("leaves out the -T features the local terminal lacks", async () => {
+		m.detectColorMode.mockReturnValue("256color")
+		m.getKittyKeyboardSupport.mockReturnValue(undefined)
+		vi.stubEnv("TERM_PROGRAM", "Apple_Terminal")
 		const { ctx } = makeCtx()
-		await expect(startNewSession(ctx, TARGET)).rejects.toThrow("spawn git ENOENT")
-		expect(m.authenticateWorkspace).not.toHaveBeenCalled()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).not.toContain(" -T ")
+		expect(attachedCommand()).toMatch(/^exec tmux .* attach-session -t '=widgets-[a-z0-9]{6}'$/)
 	})
 
-	it("retries without the clone when the first create fails, and warns", async () => {
-		m.createSession.mockRejectedValueOnce(new Error("repository not found"))
+	it("says the session ended when tmux no longer has it", async () => {
+		state.exists = 1
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(createdRequests()).toEqual([expect.objectContaining({ details: expect.anything() }), { agentMode: "PTY" }])
-		expect(m.createSession.mock.calls[1]?.[1]).toBe(m.createSession.mock.calls[0]?.[1])
-		expect(notices(ui, "warning")).toContain(
-			"Could not clone acme/widgets: repository not found. The session started in the workspace home.",
-		)
-		expect(m.createTabsOverlay).toHaveBeenCalled()
+		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. Its chat is saved/)
 	})
 
 	it.each([
-		["a trailing newline", "repository not found\n"],
-		["trailing CRLF and spaces", "repository not found\r\n  "],
-	])("trims %s from the clone error in the warning", async (_label, message) => {
-		m.createSession.mockRejectedValueOnce(new Error(message))
+		["ssh fails", { exists: 255 }],
+		["ssh throws", { existsError: new RemoteSshError("timeout", "ssh timed out after 8000 ms") }],
+	])("only says the user left when %s after leaving", async (_label, over) => {
+		Object.assign(state, over)
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "warning")).toContain(
-			"Could not clone acme/widgets: repository not found. The session started in the workspace home.",
-		)
+		expect(notices(ui, "info").at(-1)).toMatch(/^Left widgets-[a-z0-9]{6} in alpha\.$/)
 	})
 
-	it("keeps a line break inside the clone error", async () => {
-		m.createSession.mockRejectedValueOnce(new Error("fatal: clone failed\nexit 128\n"))
-		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "warning")).toContain(
-			"Could not clone acme/widgets: fatal: clone failed\nexit 128. The session started in the workspace home.",
-		)
-	})
-
-	it("refuses when the retry without the clone fails too", async () => {
-		m.createSession.mockRejectedValueOnce(new Error("clone failed")).mockRejectedValueOnce(new Error("worker down"))
+	it("refuses when tmux cannot create the session, and hands nothing over", async () => {
+		state.create = { stdout: "", stderr: "duplicate session: x\n", code: 1 }
 		const { ctx, ui } = makeCtx()
 		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["Could not create session: worker down"])
+		expect(notices(ui, "error")[0]).toMatch(/^Could not start session widgets-[a-z0-9]{6}: duplicate session: x$/)
+		expect(m.runChild).not.toHaveBeenCalled()
 		expect(m.progress.stop).toHaveBeenCalled()
-		expect(m.createTabsOverlay).not.toHaveBeenCalled()
 	})
 
-	it("refuses without a retry when a create without a clone fails", async () => {
-		m.resolveClonePlan.mockRejectedValue(new ClonePlanError("not-a-git-repo", "nope"))
-		m.createSession.mockRejectedValue(new Error("worker down"))
+	it("names the step when ssh times out while creating the session", async () => {
+		ssh.exec.mockImplementation(async (_t: unknown, command: string) => {
+			if (command === "bash -s") return { stdout: state.prepare, stderr: "", code: 0 }
+			throw new RemoteSshError("timeout", "ssh timed out after 20000 ms")
+		})
 		const { ctx, ui } = makeCtx()
 		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(m.createSession).toHaveBeenCalledTimes(1)
-		expect(notices(ui, "error")).toEqual(["Could not create session: worker down"])
+		expect(notices(ui, "error")[0]).toMatch(
+			/^Could not start session widgets-[a-z0-9]{6}: ssh timed out after 20000 ms$/,
+		)
+	})
+})
+
+describe("startNewSession: plain ssh", () => {
+	it.each([
+		["missing", "none"],
+		["older than 3.2", "tmux 3.1"],
+	])("warns before the handover when tmux is %s, then runs kimchi over plain ssh", async (_label, tmux) => {
+		state.prepare = prepareOutput({ tmux })
+		const { ctx, ui } = makeCtx()
+		let warnedBefore = false
+		m.runChild.mockImplementation(async () => {
+			warnedBefore = notices(ui, "warning").includes(NO_TMUX_NOTICE)
+			return 0
+		})
+		await startNewSession(ctx, TARGET)
+		expect(warnedBefore).toBe(true)
+		expect(execCommands()).toEqual(["bash -s"])
+		expect(attachedCommand()).toBe("cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi'")
+		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. Its chat is saved/)
+	})
+})
+
+describe("startNewSession: prepare results", () => {
+	it("refuses when kimchi is not installed, and hands nothing over", async () => {
+		state.prepare = prepareOutput({ kimchi: "none" })
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["kimchi is not installed in alpha. Open a shell (Enter) to check."])
+		expect(execCommands()).toEqual(["bash -s"])
+		expect(m.runChild).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
 	})
 
-	it("rethrows an aborted create without retrying", async () => {
+	it("warns with git's last error line when the clone fails, and starts in the home folder", async () => {
+		state.prepare = prepareOutput({
+			clone: "failed",
+			cwd: "/home/sandbox",
+			extra: "clone_error=Cloning into '/home/sandbox/widgets'...\nclone_error=fatal: repository not found",
+		})
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "warning")).toEqual([
+			"Could not clone acme/widgets: fatal: repository not found. The session started in the workspace home.",
+		])
+		expect(execCommands()[1]).toContain(" -c '/home/sandbox' ")
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+	})
+
+	it("says 'unknown error' when a failed clone left no error text", async () => {
+		state.prepare = prepareOutput({ clone: "failed", cwd: "/home/sandbox" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "warning")).toEqual([
+			"Could not clone acme/widgets: unknown error. The session started in the workspace home.",
+		])
+	})
+
+	it("names the existing folder it reused in the notice after leaving", async () => {
+		state.prepare = prepareOutput({ clone: "existing" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		const last = notices(ui, "info").at(-1) ?? ""
+		expect(last.split("\n")).toEqual([expect.stringMatching(/^Left widgets-/), "Using the existing folder ~/widgets."])
+		expect(notices(ui, "warning")).toEqual([])
+	})
+
+	it("starts in the home folder without a clone note when the folder is no git repo", async () => {
+		m.planClone.mockResolvedValue({ notices: ["Starting a session in alpha. Nothing is cloned."] })
+		state.prepare = prepareOutput({ clone: "none", cwd: "/home/sandbox" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(ssh.exec.mock.calls[0]?.[2].stdin).toContain("echo clone=none")
+		expect(execCommands()[1]).toMatch(/-s 'sandbox-[a-z0-9]{6}'/)
+		expect(notices(ui, "warning")).toEqual([])
+		expect(notices(ui, "info").at(-1)).not.toContain("existing folder")
+	})
+
+	it("refuses with ssh's error when the prepare call fails", async () => {
+		state.prepareResult = async () => ({ stdout: "", stderr: "Connection closed by remote host\n", code: 255 })
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["Could not prepare alpha: Connection closed by remote host"])
+		expect(m.runChild).not.toHaveBeenCalled()
+	})
+
+	it("names the step when the prepare call times out", async () => {
+		state.prepareResult = async () => {
+			throw new RemoteSshError("timeout", "ssh timed out after 120000 ms")
+		}
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["Could not prepare alpha: ssh timed out after 120000 ms"])
+	})
+
+	it("rethrows an abort without a notice", async () => {
 		const controller = new AbortController()
-		m.createSession.mockImplementation(async () => {
+		const abort = new RemoteSshError("aborted", "ssh was cancelled")
+		state.prepareResult = async () => {
 			controller.abort()
-			throw new Error("aborted")
-		})
-		const { ctx } = makeCtx({ signal: controller.signal })
-		await expect(startNewSession(ctx, TARGET)).rejects.toThrow("aborted")
-		expect(m.createSession).toHaveBeenCalledTimes(1)
-	})
-
-	it("refuses with the authentication message when the wake fails", async () => {
-		m.authenticateWorkspace.mockRejectedValue(new Error("403"))
-		const { ctx, ui } = makeCtx()
-		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["Authentication failed: 403"])
-		expect(m.progress.stop).toHaveBeenCalled()
-		expect(m.createSession).not.toHaveBeenCalled()
-	})
-
-	it("passes a quota error through verbatim", async () => {
-		m.authenticateWorkspace.mockRejectedValue(new RemoteQuotaError("Unable to provision workspace: CPU limit", 429))
-		const { ctx, ui } = makeCtx()
-		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["Unable to provision workspace: CPU limit"])
-	})
-
-	it("refuses with the retry hint when the workspace does not start in time", async () => {
-		m.waitForWorkspaceReady.mockRejectedValue(new Error("Workspace did not become ready within 600s"))
-		const { ctx, ui } = makeCtx()
-		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["The workspace did not start in time. Try again from /remote-workspace."])
-		expect(m.createSession).not.toHaveBeenCalled()
-	})
-
-	it("rethrows an abort while waiting for the workspace", async () => {
-		const controller = new AbortController()
-		controller.abort()
-		m.waitForWorkspaceReady.mockRejectedValue(new Error("Aborted while waiting"))
+			throw abort
+		}
 		const { ctx, ui } = makeCtx({ signal: controller.signal })
-		await expect(startNewSession(ctx, TARGET)).rejects.toThrow("Aborted while waiting")
+		await expect(startNewSession(ctx, TARGET)).rejects.toBe(abort)
 		expect(notices(ui, "error")).toEqual([])
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+})
+
+describe("startNewSession: resume", () => {
+	it("skips the clone plan and starts kimchi --resume in the home folder", async () => {
+		state.prepare = prepareOutput({ clone: "none", cwd: "/home/sandbox" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET, { resume: true })
+		expect(m.planClone).not.toHaveBeenCalled()
+		expect(ssh.exec.mock.calls[0]?.[2].stdin).toContain("echo clone=none")
+		const create = execCommands()[1] ?? ""
+		expect(create).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox' /)
+		expect(create).toContain("bash -lc 'exec kimchi --resume'")
+		expect(notices(ui, "info")).toEqual([expect.stringMatching(/^Left resume-[a-z0-9]{6} in alpha\. It keeps running/)])
 	})
 
-	it("copies the git identity, the saved git token and the harness config", async () => {
-		const { ctx } = makeCtx({ configPath: "/cfg.json" })
+	it("uses --resume over plain ssh too", async () => {
+		state.prepare = prepareOutput({ tmux: "none", clone: "none", cwd: "/home/sandbox" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET, { resume: true })
+		expect(attachedCommand()).toBe("cd '/home/sandbox' && exec bash -lc 'exec kimchi --resume'")
+	})
+})
+
+describe("startNewSession: local tmux hint", () => {
+	it("adds the hint to the first notice only, once per kimchi process", async () => {
+		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
+		const first = makeCtx()
+		await startNewSession(first.ctx, TARGET)
+		expect(notices(first.ui, "info").at(-1)?.split("\n").at(-1)).toBe(LOCAL_TMUX_HINT)
+
+		const second = makeCtx()
+		await startNewSession(second.ctx, TARGET)
+		expect(notices(second.ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+	})
+
+	it("shows no hint outside tmux", async () => {
+		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(m.provisionGitIdentity).toHaveBeenCalledWith(
-			expect.anything(),
-			{ name: "Ada", email: "ada@example.com" },
-			undefined,
-		)
-		expect(m.readGitToken).toHaveBeenCalledWith("github.com", "/cfg.json")
-		expect(m.provisionGitCredential).toHaveBeenCalledWith(
-			expect.anything(),
-			{ gitHost: "github.com", gitToken: "ghp_saved" },
-			undefined,
-		)
-		expect(m.provisionHarnessConfig).toHaveBeenCalledWith({
-			remoteHost: "w.example",
-			credentials: ctx.credentials,
-			signal: undefined,
+		expect(notices(ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+	})
+})
+
+describe("startNewSession: connect and provisioning", () => {
+	it("refuses with the connect error and closes the progress", async () => {
+		m.connectWorkspace.mockRejectedValue(new ConnectError("not-ready", "The workspace did not start in time."))
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["The workspace did not start in time."])
+		expect(m.provisionWorkspace).not.toHaveBeenCalled()
+		expect(ssh.exec).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("rethrows an unexpected connect error as is", async () => {
+		const error = new Error("socket hang up")
+		m.connectWorkspace.mockRejectedValue(error)
+		const { ctx } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBe(error)
+	})
+
+	it("shows the wake copy for the workspace status", async () => {
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, { ...TARGET, status: "hibernated" })
+		expect(m.createTeleportProgress).toHaveBeenCalledWith(ctx.ui, {
+			title: "Remote workspace",
+			activityLabel: "Resuming remote workspace",
 		})
 	})
 
-	it("skips the identity and the token when there is nothing local to copy", async () => {
-		m.readLocalGitConfig.mockResolvedValue({})
-		m.readGitToken.mockReturnValue(undefined)
-		const { ctx } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(m.provisionGitIdentity).not.toHaveBeenCalled()
-		expect(m.provisionGitCredential).not.toHaveBeenCalled()
-		expect(m.provisionHarnessConfig).toHaveBeenCalled()
-	})
-
-	it("skips the token lookup when the folder has no git host", async () => {
-		m.getGitRemoteHost.mockResolvedValue(undefined)
-		const { ctx } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(m.readGitToken).not.toHaveBeenCalled()
-		expect(m.provisionGitCredential).not.toHaveBeenCalled()
-	})
-
-	it("only warns when provisioning fails, and still starts the session", async () => {
-		m.provisionGitIdentity.mockRejectedValue(new Error("id boom"))
-		m.provisionGitCredential.mockRejectedValue(new Error("cred boom"))
-		m.provisionHarnessConfig.mockResolvedValue({ ok: false, error: "rsync missing" })
+	it("routes progress and notices from connect and provisioning to the overlay and the notices", async () => {
+		m.connectWorkspace.mockImplementation(async (_input, cb) => {
+			cb.onStep("Authenticating")
+			cb.onStepDone("Authenticated")
+			cb.onNotice("info", "fyi")
+			return CREDS
+		})
+		m.provisionWorkspace.mockImplementation(async (_input, _creds, cb) => {
+			cb.onNotice("warning", "Could not set git identity on sandbox: 500")
+		})
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "warning")).toEqual(
-			expect.arrayContaining([
-				"Could not set git identity on sandbox: id boom",
-				"Could not configure git credentials on sandbox: cred boom",
-				"Could not sync harness config to sandbox: rsync missing",
-			]),
-		)
-		expect(m.createSession).toHaveBeenCalled()
-		expect(m.createTabsOverlay).toHaveBeenCalled()
+		expect(m.progress.step).toHaveBeenCalledWith("Authenticating")
+		expect(m.progress.complete).toHaveBeenCalledWith("Authenticated")
+		expect(notices(ui, "info")).toContain("fyi")
+		expect(notices(ui, "warning")).toEqual(["Could not set git identity on sandbox: 500"])
+	})
+})
+
+describe("startNewSession: terminal and handover", () => {
+	it("refuses outside the interactive terminal before planning anything", async () => {
+		const { ctx, ui } = makeCtx({ mode: "rpc" })
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["/remote-workspace needs the interactive terminal."])
+		expect(m.planClone).not.toHaveBeenCalled()
 	})
 
-	it("treats failing local git reads as nothing to copy", async () => {
-		m.readLocalGitConfig.mockRejectedValue(new Error("no git"))
-		m.getGitRemoteHost.mockRejectedValue(new Error("no git"))
-		const { ctx } = makeCtx()
+	it("refuses when the live TUI is not reachable", async () => {
+		m.getSideChatHost.mockReturnValue(undefined)
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["/remote-workspace needs the interactive terminal."])
+	})
+
+	it("names the missing harness members when the build cannot reach the screen", async () => {
+		m.getSideChatHost.mockReturnValue(undefined)
+		m.missingHarnessMembers.mockReturnValue(["ui", "editor"])
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual([
+			"/remote-workspace cannot reach the Kimchi screen in this build (missing ui, editor). Update kimchi.",
+		])
+	})
+
+	it("refuses without credentials", async () => {
+		const { ctx, ui } = makeCtx({ credentials: { token: "" } })
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["No credentials configured. Run `kimchi` and sign in (API key or SSO)."])
+		expect(m.connectWorkspace).not.toHaveBeenCalled()
+	})
+
+	it("warns on an unusual ssh exit code and still says where the session is", async () => {
+		m.runChild.mockResolvedValue(255)
+		state.exists = 255
+		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(m.provisionGitIdentity).not.toHaveBeenCalled()
-		expect(m.provisionGitCredential).not.toHaveBeenCalled()
-		expect(m.createSession).toHaveBeenCalled()
+		expect(notices(ui, "warning")).toEqual(["ssh exited with code 255."])
+		expect(notices(ui, "info").at(-1)).toMatch(/^Left widgets-[a-z0-9]{6} in alpha\.$/)
+	})
+
+	it.each([130, 143])("does not warn on exit code %i", async (code) => {
+		m.runChild.mockResolvedValue(code)
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "warning")).toEqual([])
+	})
+
+	it("refuses when ssh cannot start", async () => {
+		m.runChild.mockRejectedValue(new Error("spawn ssh ENOENT"))
+		const { ctx, ui } = makeCtx()
+		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["Failed to launch ssh: spawn ssh ENOENT"])
+	})
+})
+
+describe("attachSession", () => {
+	const SESSION = { sessionName: "fix-login", cwd: "/home/sandbox/repo" }
+
+	it("wakes the workspace without provisioning, checks the session, attaches and reports", async () => {
+		const { ctx, ui } = makeCtx()
+		await expect(attachSession(ctx, TARGET, SESSION)).resolves.toBe("attached")
+		expect(m.connectWorkspace).toHaveBeenCalledTimes(1)
+		expect(m.provisionWorkspace).not.toHaveBeenCalled()
+		expect(m.planClone).not.toHaveBeenCalled()
+		expect(execCommands()[0]).toContain("has-session -t '=fix-login'")
+		expect(attachedCommand()).toContain(" -T 'RGB,extkeys,clipboard' attach-session -t '=fix-login'")
+		expect(m.progress.stop.mock.invocationCallOrder[0]).toBeLessThan(m.runChild.mock.invocationCallOrder[0] ?? 0)
+		expect(notices(ui, "info")).toEqual([leftRunningNotice("fix-login", "alpha")])
+	})
+
+	it("warns and hands nothing over when the session is gone", async () => {
+		state.exists = 1
+		const { ctx, ui } = makeCtx()
+		await expect(attachSession(ctx, TARGET, SESSION)).resolves.toBe("gone")
+		expect(notices(ui, "warning")).toEqual(["Session fix-login is no longer running."])
+		expect(m.runChild).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("still attaches when the check cannot tell", async () => {
+		state.existsError = new RemoteSshError("timeout", "ssh timed out after 8000 ms")
+		const { ctx, ui } = makeCtx()
+		await expect(attachSession(ctx, TARGET, SESSION)).resolves.toBe("attached")
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		expect(notices(ui, "info")).toEqual([leftNotice("fix-login", "alpha")])
+	})
+
+	it("says the session ended when the user quit kimchi inside it", async () => {
+		let checks = 0
+		ssh.exec.mockImplementation(async () => ({ stdout: "", stderr: "", code: checks++ === 0 ? 0 : 1 }))
+		const { ctx, ui } = makeCtx()
+		await attachSession(ctx, TARGET, SESSION)
+		expect(notices(ui, "info")).toEqual([endedNotice("fix-login", "alpha")])
+	})
+
+	it("refuses with the connect error", async () => {
+		m.connectWorkspace.mockRejectedValue(new ConnectError("auth", "Authentication failed: 401"))
+		const { ctx, ui } = makeCtx()
+		await expect(attachSession(ctx, TARGET, SESSION)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")).toEqual(["Authentication failed: 401"])
+		expect(m.runChild).not.toHaveBeenCalled()
+	})
+
+	it("refuses outside the interactive terminal", async () => {
+		const { ctx } = makeCtx({ mode: "print" })
+		await expect(attachSession(ctx, TARGET, SESSION)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(m.connectWorkspace).not.toHaveBeenCalled()
+	})
+
+	it("adds the local tmux hint to the notice after leaving", async () => {
+		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
+		const { ctx, ui } = makeCtx()
+		await attachSession(ctx, TARGET, SESSION)
+		expect(notices(ui, "info")).toEqual([`${leftRunningNotice("fix-login", "alpha")}\n${LOCAL_TMUX_HINT}`])
 	})
 })

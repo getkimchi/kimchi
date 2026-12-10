@@ -51,7 +51,7 @@ export function createFakeRemoteWorkspaceService(
 		quota: (signal?: AbortSignal) => record("quota", [signal], () => seed.quota),
 		renameWorkspace: (id: string, name: string) => record("renameWorkspace", [id, name], () => undefined),
 		deleteWorkspace: (id: string) => record("deleteWorkspace", [id], () => undefined),
-		deleteSession: (target: WorkspaceTarget, sessionName: string, signal?: AbortSignal) =>
-			record("deleteSession", [target, sessionName, signal], () => undefined),
+		stopSession: (target: WorkspaceTarget, sessionName: string, signal?: AbortSignal) =>
+			record("stopSession", [target, sessionName, signal], () => undefined),
 	}
 }

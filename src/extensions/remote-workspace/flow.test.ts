@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { pickMock, startNewSessionMock, openShellMock, openCreateWizardMock, runAttachSessionMock } = vi.hoisted(() => ({
+const { pickMock, startNewSessionMock, openShellMock, openCreateWizardMock, attachSessionMock } = vi.hoisted(() => ({
 	pickMock: vi.fn(),
 	startNewSessionMock: vi.fn(),
 	openShellMock: vi.fn(),
 	openCreateWizardMock: vi.fn(),
-	runAttachSessionMock: vi.fn(),
+	attachSessionMock: vi.fn(),
 }))
 
 vi.mock("./browser/panel.js", async (importOriginal) => ({
@@ -15,10 +15,10 @@ vi.mock("./browser/panel.js", async (importOriginal) => ({
 vi.mock("./new-session.js", async (importOriginal) => ({
 	...(await importOriginal<typeof NewSessionModule>()),
 	startNewSession: startNewSessionMock,
+	attachSession: attachSessionMock,
 }))
 vi.mock("./shell.js", () => ({ openShell: openShellMock }))
 vi.mock("./wizard/open.js", () => ({ openCreateWizard: openCreateWizardMock }))
-vi.mock("../teleport/commands/attach.js", () => ({ runAttachSession: runAttachSessionMock }))
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import type { QuotaUsage, WorkspaceStatus } from "../../sandbox/cloud/types.js"
@@ -30,6 +30,7 @@ import type * as PanelModule from "./browser/panel.js"
 import { LOADING_TEXT, LOADING_WIDGET, runRemoteWorkspace } from "./flow.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "./service.js"
+import { KeeperError } from "./sessions/keeper.js"
 
 function makeCtx(): { ctx: TeleportContext; ui: ExtensionUIContext } {
 	const { ui } = createContext({ cwd: "/work/proj" })
@@ -53,7 +54,7 @@ function workspace(
 		name?: string
 		displayName?: string
 		status?: WorkspaceStatus
-		sessionCount?: number | "?"
+		sessionCount?: number | "?" | "-"
 	} = {},
 ) {
 	const node: RemoteWorkspaceNode = {
@@ -72,7 +73,7 @@ function workspace(
 
 const ALPHA = workspace()
 
-/** Picks the delete option, which must be the second one: Cancel comes first. */
+/** Picks the delete or stop option, which must be the second one: Cancel comes first. */
 function chooseDelete(ui: ExtensionUIContext): void {
 	vi.mocked(ui.select).mockImplementation(async (_title, options) => options[1])
 }
@@ -82,7 +83,7 @@ beforeEach(() => {
 	startNewSessionMock.mockReset().mockResolvedValue(undefined)
 	openShellMock.mockReset().mockResolvedValue(undefined)
 	openCreateWizardMock.mockReset().mockResolvedValue({ kind: "handed-off" })
-	runAttachSessionMock.mockReset().mockResolvedValue(undefined)
+	attachSessionMock.mockReset().mockResolvedValue("attached")
 })
 
 describe("runRemoteWorkspace: loading", () => {
@@ -205,23 +206,48 @@ describe("runRemoteWorkspace: actions", () => {
 	})
 
 	it.each([
-		["active", "Starting session"],
-		["hibernated", "Resuming remote workspace"],
-		["starting", "Waiting for the workspace to start"],
-	] as const)("Enter on a session in a %s workspace attaches with the remote workspace progress copy", async (status, label) => {
+		"active",
+		"hibernated",
+		"starting",
+	] as const)("Enter on a session in a %s workspace attaches with the parent's status, then ends the command", async (status) => {
 		const parent = workspace({ status })
-		pickMock.mockResolvedValueOnce({ action: "open-session", node: session() })
+		const node = session({ cwd: "/home/sandbox/proj" })
+		pickMock.mockResolvedValueOnce({ action: "open-session", node })
 		const service = createFakeRemoteWorkspaceService({ trees: [[parent]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(runAttachSessionMock).toHaveBeenCalledWith(
-			{
-				workspaceId: "w-1",
-				sessionName: "s-1",
-				workspaceName: "alpha",
-				progress: { title: "Remote workspace", activityLabel: label },
-			},
+		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status }, node)
+		expect(pickMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("attaches with the local folder name when the session's workspace has no name", async () => {
+		const node = session({ workspaceName: "" })
+		pickMock.mockResolvedValueOnce({ action: "open-session", node })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, service)
+		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "proj", status: "active" }, node)
+	})
+
+	it("shows the refreshed browser when the session ended before the attach", async () => {
+		attachSessionMock.mockResolvedValueOnce("gone")
+		pickMock.mockResolvedValueOnce({ action: "open-session", node: session() })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, service)
+		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("resumes a saved chat in the workspace and ends the command", async () => {
+		pickMock.mockResolvedValueOnce({ action: "resume-chat", node: workspace({ status: "hibernated" }) })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, service)
+		expect(startNewSessionMock).toHaveBeenCalledWith(
 			ctx,
+			{ id: "w-1", name: "alpha", status: "hibernated" },
+			{ resume: true },
 		)
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
@@ -308,6 +334,7 @@ describe("runRemoteWorkspace: actions", () => {
 		[1, "Delete workspace alpha and its 1 session?"],
 		[3, "Delete workspace alpha and its 3 sessions?"],
 		["?", "Delete workspace alpha (session count unknown; existing sessions will be destroyed too)?"],
+		["-", "Delete workspace alpha?"],
 	] as const)("asks before deleting a workspace with %s sessions, Cancel first", async (count, question) => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: workspace({ sessionCount: count }) })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
@@ -393,47 +420,59 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(openCreateWizardMock).not.toHaveBeenCalled()
 	})
 
-	it("deletes a session through its workspace after confirmation, then shows the browser again", async () => {
-		pickMock.mockResolvedValueOnce({ action: "delete-session", node: session() })
-		const service = createFakeRemoteWorkspaceService({ trees: [[workspace({ status: "hibernated" })]] })
+	it("stops a session through its workspace after confirmation, then shows the browser again", async () => {
+		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
 		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.select).toHaveBeenCalledWith("Delete session\nDelete session s-1 from workspace alpha?", [
-			"Cancel",
-			"Delete s-1",
-		])
-		expect(service.callsTo("deleteSession")).toEqual([
-			[{ id: "w-1", name: "alpha", status: "hibernated" }, "s-1", undefined],
-		])
-		expect(ui.notify).toHaveBeenCalledWith("Deleted s-1", "info")
+		expect(ui.select).toHaveBeenCalledWith(
+			"Stop session\nStop session s-1 in alpha? kimchi exits. Its chat is saved.",
+			["Cancel", "Stop s-1"],
+		)
+		expect(service.callsTo("stopSession")).toEqual([[{ id: "w-1", name: "alpha", status: "active" }, "s-1", undefined]])
+		expect(ui.notify).toHaveBeenCalledWith("Stopped s-1", "info")
+		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
 	it.each([
 		["Cancel", "Cancel"],
 		["Esc", undefined],
-	])("does not delete a session on %s, and shows the browser again", async (_label, choice) => {
-		pickMock.mockResolvedValueOnce({ action: "delete-session", node: session() })
+	])("does not stop a session on %s, and shows the browser again", async (_label, choice) => {
+		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
 		vi.mocked(ui.select).mockResolvedValue(choice)
 		await runRemoteWorkspace(ctx, service)
-		expect(service.callsTo("deleteSession")).toEqual([])
+		expect(service.callsTo("stopSession")).toEqual([])
+		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Stopped"), "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
-	it("warns when the session delete fails", async () => {
-		pickMock.mockResolvedValueOnce({ action: "delete-session", node: session() })
+	it("warns when the session stop fails before tmux runs", async () => {
+		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({
 			trees: [[ALPHA]],
-			failures: { deleteSession: new Error("gone") },
+			failures: { stopSession: new Error("401 bad key") },
 		})
 		const { ctx, ui } = makeCtx()
 		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.notify).toHaveBeenCalledWith("Could not delete session: gone", "warning")
+		expect(ui.notify).toHaveBeenCalledWith("Could not stop session: 401 bad key", "warning")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("shows tmux's own stop failure once, without a second prefix", async () => {
+		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[ALPHA]],
+			failures: { stopSession: new KeeperError("Could not stop session s-1: permission denied", "", 1) },
+		})
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.notify).toHaveBeenCalledWith("Could not stop session s-1: permission denied", "warning")
 	})
 
 	it("throws on an unknown action instead of falling through to a delete", async () => {
@@ -441,7 +480,7 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await expect(runRemoteWorkspace(ctx, service)).rejects.toThrow(/Unhandled remote workspace action/)
-		expect(service.callsTo("deleteSession")).toEqual([])
+		expect(service.callsTo("stopSession")).toEqual([])
 	})
 })
 

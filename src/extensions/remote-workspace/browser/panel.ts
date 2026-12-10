@@ -29,7 +29,8 @@ export type RemoteWorkspaceResult =
 	| { action: "rename-workspace"; node: RemoteWorkspaceNode }
 	| { action: "new-session"; node: RemoteWorkspaceNode }
 	| { action: "open-session"; node: RemoteSessionNode }
-	| { action: "delete-session"; node: RemoteSessionNode }
+	| { action: "stop-session"; node: RemoteSessionNode }
+	| { action: "resume-chat"; node: RemoteWorkspaceNode }
 	| { action: "create-workspace" }
 
 interface PickerTui {
@@ -38,17 +39,21 @@ interface PickerTui {
 }
 
 export const CREATE_ROW = "+ Create new workspace"
+/** Pinned first on the sessions level: the remote kimchi's own /resume picker lists every saved chat. */
+export const RESUME_ROW = "+ Resume a saved chat"
+export const NO_SESSIONS_NOTE = "(no sessions in this workspace)"
+export const PLAIN_NOTE = "Running sessions need tmux in the workspace."
+export const HIBERNATED_NOTE = "No running sessions. A hibernated workspace stops them."
 
 const ESCAPE = "\x1b"
 
-/** Delete confirms put Cancel first, so a quick Enter never deletes. */
+/** Delete and stop confirms put Cancel first, so a quick Enter never deletes or stops. */
 export const DELETE_CANCEL = "Cancel"
 export const DELETE_WORKSPACE_NOTE = "Its sessions stop. You can restore it in the Kimchi console for 30 days."
 export const UNREACHABLE_HINT = "Could not reach this workspace."
 
 /** Shown in the modal when `→` cannot open a workspace's sessions. */
 export const ARROW_MESSAGE = {
-	hibernated: "This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.",
 	starting: "This workspace is still starting. Try again in a moment.",
 	failed: "This workspace failed. Delete it, or open the console for details.",
 	deleting: "This workspace is being deleted.",
@@ -61,7 +66,7 @@ const WORKSPACE_HINT = [
 ]
 const SESSION_HINT = [
 	["←: workspaces", "enter: open", "n: new session", "/: search"],
-	["i: details", "d: delete", "esc: back"],
+	["i: details", "d: stop", "esc: back"],
 ]
 // Each level names only the arrow that works there.
 const WORKSPACE_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "→: open", "esc: clear search"]]
@@ -134,11 +139,18 @@ function blockedMessage(node: RemoteWorkspaceNode): string | undefined {
 /** Why `→` cannot open this workspace's sessions, or undefined when it can. */
 function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
 	const { status } = node.row
-	if (status === "starting" || status === "hibernated") return ARROW_MESSAGE[status]
+	// A hibernated workspace opens: its sessions level offers the saved chats.
+	if (status === "starting") return ARROW_MESSAGE.starting
 	const blocked = blockedMessage(node)
 	if (blocked) return blocked
 	if (node.unreachable) return ARROW_MESSAGE.unreachable
 	return undefined
+}
+
+function emptySessionsNote(node: RemoteWorkspaceNode): string {
+	if (node.row.status === "hibernated") return HIBERNATED_NOTE
+	if (node.keeper === "plain") return PLAIN_NOTE
+	return NO_SESSIONS_NOTE
 }
 
 /** The name cell keeps the `›` marker visible when the name truncates. */
@@ -149,6 +161,8 @@ function nameCell(name: string, marker: string, width: number, style: (s: string
 }
 
 type WorkspaceItem = { kind: "create" } | { kind: "workspace"; node: RemoteWorkspaceNode }
+
+type SessionItem = { kind: "resume" } | { kind: "session"; node: RemoteSessionNode }
 
 type Level = { kind: "workspaces" } | { kind: "sessions"; node: RemoteWorkspaceNode }
 
@@ -196,8 +210,10 @@ export class RemoteWorkspacePanel implements Component {
 		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
 	}
 
-	private sessionItems(node: RemoteWorkspaceNode): RemoteSessionNode[] {
-		return node.sessions.filter((s) => matchesQuery(this.sessionSearch.query, s.sessionName))
+	/** The resume row stays first and visible while searching, like the create row. */
+	private sessionItems(node: RemoteWorkspaceNode): SessionItem[] {
+		const matches = node.sessions.filter((s) => matchesQuery(this.sessionSearch.query, s.sessionName))
+		return [{ kind: "resume" }, ...matches.map((session) => ({ kind: "session" as const, node: session }))]
 	}
 
 	private selectedWorkspace(): RemoteWorkspaceNode | undefined {
@@ -207,7 +223,8 @@ export class RemoteWorkspacePanel implements Component {
 
 	private selectedSession(): RemoteSessionNode | undefined {
 		if (this.level.kind !== "sessions") return undefined
-		return this.sessionItems(this.level.node)[this.sessionIndex]
+		const item = this.sessionItems(this.level.node)[this.sessionIndex]
+		return item?.kind === "session" ? item.node : undefined
 	}
 
 	private detailsTarget(): DetailsTarget | undefined {
@@ -296,7 +313,7 @@ export class RemoteWorkspacePanel implements Component {
 		}
 		const session = this.selectedSession()
 		if (matchesKey(data, "d") && session && session.sessionName !== "") {
-			this.finish({ action: "delete-session", node: session })
+			this.finish({ action: "stop-session", node: session })
 		}
 	}
 
@@ -337,9 +354,15 @@ export class RemoteWorkspacePanel implements Component {
 	 */
 	private clearQuery(): void {
 		if (this.level.kind === "sessions") {
+			const { node } = this.level
 			const kept = this.selectedSession()
+			const onResume = this.sessionItems(node)[this.sessionIndex]?.kind === "resume"
 			this.sessionSearch.query = ""
-			this.sessionIndex = kept ? Math.max(0, this.sessionItems(this.level.node).indexOf(kept)) : 0
+			const index = this.sessionItems(node).findIndex((item) =>
+				kept ? item.kind === "session" && item.node === kept : onResume && item.kind === "resume",
+			)
+			if (index >= 0) this.sessionIndex = index
+			else this.resetSelection()
 			return
 		}
 		const before = this.workspaceItems()
@@ -354,7 +377,7 @@ export class RemoteWorkspacePanel implements Component {
 
 	/** After the query changes, select the first match. */
 	private resetSelection(): void {
-		if (this.level.kind === "sessions") this.sessionIndex = 0
+		if (this.level.kind === "sessions") this.sessionIndex = this.sessionItems(this.level.node).length > 1 ? 1 : 0
 		else this.workspaceIndex = this.workspaceItems().length > 1 ? 1 : 0
 	}
 
@@ -370,8 +393,10 @@ export class RemoteWorkspacePanel implements Component {
 
 	private activate(): void {
 		if (this.level.kind === "sessions") {
-			const session = this.selectedSession()
-			if (session && session.sessionName !== "") this.finish({ action: "open-session", node: session })
+			const { node } = this.level
+			const item = this.sessionItems(node)[this.sessionIndex]
+			if (item?.kind === "resume") this.finish({ action: "resume-chat", node })
+			else if (item && item.node.sessionName !== "") this.finish({ action: "open-session", node: item.node })
 			return
 		}
 		const item = this.workspaceItems()[this.workspaceIndex]
@@ -400,7 +425,8 @@ export class RemoteWorkspacePanel implements Component {
 		}
 		this.level = { kind: "sessions", node }
 		this.sessionSearch = { query: "", focused: false }
-		this.sessionIndex = 0
+		// Like the workspace level: start on the first real row, below the pinned one.
+		this.sessionIndex = node.sessions.length > 0 ? 1 : 0
 	}
 
 	/** `←`: back to the workspace list, with the same workspace selected. */
@@ -440,6 +466,7 @@ export class RemoteWorkspacePanel implements Component {
 			["Workspace", session.workspaceName || "-"],
 			["Workspace ID", session.workspaceId],
 			["Workspace Host", parent?.row.host || "-"],
+			["Folder", session.cwd || "-"],
 			["Status", STATUS_LABEL[session.status]],
 			["Client connected", session.clientConnected ? "yes" : "no"],
 			["Last activity", `${rel(session.lastActivityAt)} (${abs(session.lastActivityAt)})`],
@@ -626,9 +653,12 @@ export class RemoteWorkspacePanel implements Component {
 		const header = [cell("SESSION", fit.nameW), ...fit.columns.map((c) => cell(c.header, c.width))].join(gap)
 
 		const items = this.sessionItems(node)
-		const rows = items.map((session, i) => {
+		const rows = items.map((item, i) => {
 			const selected = i === this.sessionIndex
 			const prefix = selected ? accent("> ") : "  "
+			// The resume row has no other cells, so it may use the whole width.
+			if (item.kind === "resume") return `${prefix}${accent(RESUME_ROW)}`
+			const session = item.node
 			const name = cell(session.sessionName || "-", fit.nameW, selected ? accent : undefined)
 			const cells = fit.columns.map((c) =>
 				c.id === "status"
@@ -638,11 +668,7 @@ export class RemoteWorkspacePanel implements Component {
 			return [`${prefix}${name}`, ...cells].join(gap)
 		})
 		const note =
-			node.sessions.length === 0
-				? "(no sessions in this workspace)"
-				: items.length === 0
-					? "No sessions match."
-					: undefined
+			node.sessions.length === 0 ? emptySessionsNote(node) : items.length === 1 ? "No sessions match." : undefined
 		return { header, rows, selected: this.sessionIndex, note }
 	}
 

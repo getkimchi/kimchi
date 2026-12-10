@@ -1,33 +1,47 @@
+/**
+ * TUI adapter for remote sessions: kimchi runs in a tmux session in the
+ * workspace (plain ssh without tmux), and the local terminal is handed to it
+ * over ssh. The surface-free steps live in `./sessions/`.
+ */
+
 import { randomInt } from "node:crypto"
 import { basename } from "node:path"
-import { readGitToken } from "../../config.js"
-import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
-import { waitForWorkspaceReady } from "../../sandbox/cloud/readiness.js"
 import type { WorkspaceCredentials, WorkspaceStatus } from "../../sandbox/cloud/types.js"
-import { getGitRemoteHost, readLocalGitConfig } from "../../sandbox/git-credentials.js"
-import { WorkerClient } from "../../sandbox/worker/client.js"
-import { createSession } from "../../sandbox/worker/sessions.js"
-import type { CreateSessionRequest, Session, SessionGitDetails } from "../../sandbox/worker/types.js"
-import { resolveBaseBranch } from "../remote-run/git-workflow.js"
-import { authFailureMessage, info, refuse, warn } from "../teleport/commands/errors.js"
-import { createTabsOverlay } from "../teleport/overlay/overlay-component.js"
-import { ClonePlanError, resolveClonePlan } from "../teleport/provisioning/clone-plan.js"
-import { SANDBOX_HOME } from "../teleport/provisioning/constants.js"
-import { provisionGitCredential, provisionGitIdentity } from "../teleport/provisioning/git-provision.js"
-import { provisionHarnessConfig } from "../teleport/provisioning/harness-config.js"
-import { repoBasename } from "../teleport/provisioning/paths.js"
+import { detectColorMode } from "../../terminal-bg-probe.js"
+import { getSideChatHost, missingHarnessMembers } from "../side-chat/harness.js"
+import { info, refuse, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
-import { createTeleportProgress } from "../teleport/ui/progress.js"
-import { isBranchOnOrigin } from "./origin-branch.js"
+import { createTeleportProgress, type TeleportProgress } from "../teleport/ui/progress.js"
+import { type HandoffTui, runChildWithTTYHandoff } from "../teleport/ui/tty-handoff.js"
+import { getKittyKeyboardSupport } from "../terminal-compat/keyboard-capability.js"
 import type { WorkspaceTarget } from "./service.js"
+import {
+	type ClonePlanResult,
+	type ConnectCallbacks,
+	ConnectError,
+	type ConnectInput,
+	connectWorkspace,
+	planClone,
+	provisionWorkspace,
+} from "./sessions/connect.js"
+import { type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
+import { type PrepareResult, runPrepare } from "./sessions/prepare.js"
+import { createRemoteSsh, type RemoteSsh, RemoteSshError, type RemoteTarget } from "./sessions/remote-ssh.js"
+import type { ClientFeatures, StartSpec } from "./sessions/tmux.js"
 
-const SESSION_CREATE_TIMEOUT_MS = 10 * 60_000
 const SESSION_NAME_MAX = 40
 const SUFFIX_LENGTH = 6
 const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 export const PROGRESS_TITLE = "Remote workspace"
 export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
+export const PREPARE_STEP = "Preparing the workspace"
+export const NO_TMUX_NOTICE =
+	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Your chat is saved."
+export const LOCAL_TMUX_HINT = "You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux."
+
+const INTERACTIVE_ONLY = "/remote-workspace needs the interactive terminal."
+const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
 
 /** Wait copy for the progress overlay: only a hibernated workspace is resumed. */
 export function wakeActivityLabel(status: WorkspaceStatus): string {
@@ -42,7 +56,7 @@ function randomSuffix(): string {
 	return out
 }
 
-/** `<folder>-<6 random [a-z0-9]>`, at most 40 characters, safe in a worker URL path. */
+/** `<folder>-<6 random [a-z0-9]>`, at most 40 characters, a valid tmux session name. */
 export function newSessionName(cwd: string, suffix: string = randomSuffix()): string {
 	const slug = basename(cwd)
 		.toLowerCase()
@@ -53,183 +67,293 @@ export function newSessionName(cwd: string, suffix: string = randomSuffix()): st
 	return `${prefix}-${suffix}`
 }
 
-/** `owner/repo` from an https clone URL, for the notices. */
-function repoLabel(httpsUrl: string): string {
-	try {
-		return new URL(httpsUrl).pathname.replace(/^\/+/, "").replace(/\.git$/, "") || httpsUrl
-	} catch {
-		return httpsUrl
-	}
+export function leftRunningNotice(session: string, workspace: string): string {
+	return `Left ${session} in ${workspace}. It keeps running. Open /remote-workspace to return.`
 }
 
-interface SessionPlan {
-	git?: SessionGitDetails
-	cwd?: string
-	repo?: string
-	notices: string[]
+export function endedNotice(session: string, workspace: string): string {
+	return `Session ${session} in ${workspace} ended. Its chat is saved: start kimchi there and use /resume.`
 }
 
-/** Local and offline: decides what the worker clones before the workspace wakes. */
-async function planSession(ctx: TeleportContext, target: WorkspaceTarget): Promise<SessionPlan> {
-	let plan: Awaited<ReturnType<typeof resolveClonePlan>>
-	try {
-		plan = await resolveClonePlan(ctx.cwd, undefined, { signal: ctx.signal })
-	} catch (err) {
-		if (!(err instanceof ClonePlanError)) throw err
-		return {
-			notices: [
-				`Starting a session in ${target.name}. This folder isn't a git repo with an origin, so nothing is cloned.`,
-			],
-		}
-	}
-
-	const notices: string[] = []
-	let branch = plan.branch
-	if (branch && !(await isBranchOnOrigin(ctx.cwd, branch, ctx.signal))) {
-		const fallback = resolveBaseBranch(ctx)
-		notices.push(
-			`Your branch ${branch} is not on origin, so the session starts on ${fallback ?? "the default branch"}.`,
-		)
-		branch = fallback
-	} else if (!branch) {
-		// Detached HEAD: there is no branch to match, so use the default one.
-		branch = resolveBaseBranch(ctx)
-	}
-
-	const repo = repoLabel(plan.httpsUrl)
-	notices.push(`Starting a session in ${target.name} on ${repo}${branch ? ` (${branch})` : ""}.`)
-	const targetDirectory = repoBasename(plan.httpsUrl)
-	return {
-		git: { repo: plan.httpsUrl, branch, targetDirectory, noHistory: true },
-		cwd: `${SANDBOX_HOME}/${targetDirectory}`,
-		repo,
-		notices,
-	}
+export function leftNotice(session: string, workspace: string): string {
+	return `Left ${session} in ${workspace}.`
 }
 
 function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err)
 }
 
-/** Copies the local git identity, a saved git token and the harness config. Failures only warn. */
-async function provision(ctx: TeleportContext, creds: WorkspaceCredentials): Promise<void> {
-	const signal = ctx.signal
-	const client = new WorkerClient(creds)
-	const [gitConfig, gitHost] = await Promise.all([
-		readLocalGitConfig(ctx.cwd).catch((): { name?: string; email?: string } => ({})),
-		getGitRemoteHost(ctx.cwd).catch(() => undefined),
-	])
-	const gitToken = gitHost ? readGitToken(gitHost, ctx.configPath) : undefined
-	const warnUnlessAborted = (prefix: string) => (err: unknown) => {
-		if (!signal?.aborted) warn(ctx, `${prefix}: ${errorText(err)}`)
-	}
-
-	await Promise.all([
-		gitConfig.name || gitConfig.email
-			? provisionGitIdentity(client, { name: gitConfig.name, email: gitConfig.email }, signal).catch(
-					warnUnlessAborted("Could not set git identity on sandbox"),
-				)
-			: undefined,
-		gitHost && gitToken
-			? provisionGitCredential(client, { gitHost, gitToken }, signal).catch(
-					warnUnlessAborted("Could not configure git credentials on sandbox"),
-				)
-			: undefined,
-		provisionHarnessConfig({ remoteHost: creds.host, credentials: ctx.credentials, signal }).then((result) => {
-			if (!result.ok && !signal?.aborted) warn(ctx, `Could not sync harness config to sandbox: ${result.error}`)
-		}),
-	])
+/** git prints progress first; its last line holds the reason. */
+function lastLine(text: string): string {
+	const lines = text
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0)
+	return lines[lines.length - 1] ?? ""
 }
 
-async function createWithFallback(
-	ctx: TeleportContext,
-	creds: WorkspaceCredentials,
-	name: string,
-	plan: SessionPlan,
-): Promise<Session> {
-	const client = new WorkerClient(creds)
-	const opts = { signal: ctx.signal, timeoutMs: SESSION_CREATE_TIMEOUT_MS }
-	const req: CreateSessionRequest = { agentMode: "PTY" }
-	if (plan.git) {
-		req.cwd = plan.cwd
-		req.details = { git: plan.git }
+// Once per kimchi process: the hint does not change between sessions.
+let localTmuxHintShown = false
+
+/** For tests: show the local tmux hint again. */
+export function resetLocalTmuxHint(): void {
+	localTmuxHintShown = false
+}
+
+function takeLocalTmuxHint(): string[] {
+	if (localTmuxHintShown || !process.env.TMUX) return []
+	localTmuxHintShown = true
+	return [LOCAL_TMUX_HINT]
+}
+
+/** What the local terminal can do, so remote tmux passes it through. */
+export function localClientFeatures(): ClientFeatures {
+	return {
+		rgb: detectColorMode() === "truecolor",
+		extkeys: getKittyKeyboardSupport() === true,
+		// Terminal.app ignores OSC 52 clipboard writes.
+		clipboard: process.env.TERM_PROGRAM !== "Apple_Terminal",
 	}
+}
+
+/** ssh needs the real TTY, which only the interactive TUI can hand over. */
+function requireHandoffTui(ctx: TeleportContext): HandoffTui {
+	if (ctx.mode !== "tui") refuse(ctx, INTERACTIVE_ONLY)
+	const tui = getSideChatHost()?.ui
+	if (!tui) {
+		// The TUI comes from the side-chat harness, so an incompatible pi hides a live TUI.
+		const missing = missingHarnessMembers()
+		if (missing.length > 0) {
+			refuse(
+				ctx,
+				`/remote-workspace cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+			)
+		}
+		refuse(ctx, INTERACTIVE_ONLY)
+	}
+	if (!ctx.credentials.token) refuse(ctx, NO_CREDENTIALS)
+	return tui
+}
+
+function progressCallbacks(ctx: TeleportContext, progress: TeleportProgress): ConnectCallbacks {
+	return {
+		onStep: (label) => progress.step(label),
+		onStepDone: (label) => progress.complete(label),
+		onNotice: (severity, message) => (severity === "warning" ? warn(ctx, message) : info(ctx, message)),
+	}
+}
+
+function connectInput(ctx: TeleportContext, target: WorkspaceTarget): ConnectInput {
+	return {
+		workspaceId: target.id,
+		workspaceName: target.name,
+		cwd: ctx.cwd,
+		credentials: ctx.credentials,
+		endpoint: ctx.endpoint,
+		configPath: ctx.configPath,
+		signal: ctx.signal,
+	}
+}
+
+/** Wake and wait; a connect failure becomes the user's error notice. */
+async function connect(
+	ctx: TeleportContext,
+	input: ConnectInput,
+	cb: ConnectCallbacks,
+): Promise<{ creds: WorkspaceCredentials; remote: RemoteTarget }> {
+	let creds: WorkspaceCredentials
 	try {
-		return await createSession(client, name, req, opts)
+		creds = await connectWorkspace(input, cb)
+	} catch (err) {
+		if (err instanceof ConnectError) refuse(ctx, err.message)
+		throw err
+	}
+	const remote: RemoteTarget = {
+		workspaceId: input.workspaceId,
+		workspaceName: input.workspaceName,
+		host: creds.host,
+		credentials: input.credentials,
+	}
+	return { creds, remote }
+}
+
+/** Runs one remote step and refuses on failure. ssh's own errors get `prefix` to say which step failed. */
+async function remoteStep<T>(ctx: TeleportContext, prefix: string, run: () => Promise<T>): Promise<T> {
+	try {
+		return await run()
 	} catch (err) {
 		if (ctx.signal?.aborted) throw err
-		if (!plan.git) refuse(ctx, `Could not create session: ${errorText(err)}`)
-		// A clone can fail on a private repo without a token; the session is still useful without it.
-		let session: Session
-		try {
-			session = await createSession(client, name, { agentMode: "PTY" }, opts)
-		} catch (retryErr) {
-			if (ctx.signal?.aborted) throw retryErr
-			refuse(ctx, `Could not create session: ${errorText(retryErr)}`)
-		}
-		// The worker's clone error ends with a newline, which would put the "." on a line of its own.
-		const reason = errorText(err).trimEnd()
-		warn(ctx, `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`)
-		return session
+		refuse(ctx, err instanceof RemoteSshError ? `${prefix}: ${err.message}` : errorText(err))
 	}
 }
 
-/** Start a fresh kimchi session in the workspace and attach to it. */
-export async function startNewSession(ctx: TeleportContext, target: WorkspaceTarget): Promise<void> {
-	const plan = await planSession(ctx, target)
-	// One notice: the TUI shows only the latest, so separate ones would hide each other.
-	info(ctx, plan.notices.join("\n"))
+async function handOver(
+	ctx: TeleportContext,
+	tui: HandoffTui,
+	ssh: RemoteSsh,
+	target: RemoteTarget,
+	remoteCommand: string,
+): Promise<void> {
+	const argv = ssh.interactiveArgv(target, remoteCommand)
+	let code: number
+	try {
+		code = await runChildWithTTYHandoff({ cmd: argv.cmd, args: argv.args, env: argv.env, signal: ctx.signal, tui })
+	} catch (err) {
+		refuse(ctx, `Failed to launch ssh: ${errorText(err)}`)
+	}
+	// 130 (SIGINT) and 143 (SIGTERM) are normal ways to leave; only warn on real failures.
+	if (code !== 0 && code !== 130 && code !== 143) warn(ctx, `ssh exited with code ${code}.`)
+}
 
-	const name = newSessionName(ctx.cwd)
+/**
+ * tmux attach exits 0 on both detach and session end, so ask tmux. Notes from
+ * before the handover join this notice: the TUI shows only the latest info
+ * line, and the handover hid them.
+ */
+async function afterLeave(
+	ctx: TeleportContext,
+	keeper: SessionKeeper,
+	target: RemoteTarget,
+	session: string,
+	notes: string[],
+): Promise<void> {
+	const workspace = target.workspaceName
+	let text: string
+	if (keeper.kind === "plain") {
+		text = endedNotice(session, workspace)
+	} else {
+		let running: boolean | undefined
+		try {
+			running = await keeper.exists(target, session, ctx.signal)
+		} catch {
+			running = undefined
+		}
+		if (running === true) text = leftRunningNotice(session, workspace)
+		else if (running === false) text = endedNotice(session, workspace)
+		else text = leftNotice(session, workspace)
+	}
+	info(ctx, [text, ...notes].join("\n"))
+}
+
+export interface StartSessionOptions {
+	/** Start the remote kimchi's own /resume picker in the home folder, without a clone. */
+	resume?: boolean
+}
+
+/** Start kimchi in the workspace and hand the terminal to it. */
+export async function startNewSession(
+	ctx: TeleportContext,
+	target: WorkspaceTarget,
+	opts: StartSessionOptions = {},
+): Promise<void> {
+	const tui = requireHandoffTui(ctx)
+	const resume = opts.resume === true
+	let plan: ClonePlanResult | undefined
+	if (!resume) {
+		plan = await planClone({ cwd: ctx.cwd, workspaceName: target.name, signal: ctx.signal })
+		// One notice: the TUI shows only the latest, so separate ones would hide each other.
+		info(ctx, plan.notices.join("\n"))
+	}
+
+	const ssh = createRemoteSsh()
+	const input = connectInput(ctx, target)
 	const progress = createTeleportProgress(ctx.ui, {
 		title: PROGRESS_TITLE,
 		activityLabel: wakeActivityLabel(target.status),
 	})
-	let creds: WorkspaceCredentials
-	let session: Session
+	const cb = progressCallbacks(ctx, progress)
+	let remote: RemoteTarget
+	let prepared: PrepareResult
+	let keeper: SessionKeeper
+	let spec: StartSpec
 	try {
-		progress.step("Authenticating")
-		try {
-			creds = await authenticateWorkspace(target.id, ctx.credentials, target.name, { endpoint: ctx.endpoint })
-		} catch (err) {
-			refuse(ctx, authFailureMessage(err))
+		const connected = await connect(ctx, input, cb)
+		remote = connected.remote
+		await provisionWorkspace(input, connected.creds, cb)
+		progress.step(PREPARE_STEP)
+		prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
+			runPrepare(ssh, remote, plan?.clone, ctx.signal),
+		)
+		progress.complete("Workspace ready")
+		if (!prepared.kimchiPath) refuse(ctx, `kimchi is not installed in ${target.name}. Open a shell (Enter) to check.`)
+
+		keeper = selectKeeper(prepared.tmux, ssh)
+		spec = {
+			// The home folder name says nothing; a resumed chat gets a name that says what it is.
+			name: newSessionName(resume ? "resume" : prepared.cwd),
+			cwd: prepared.cwd,
+			resume,
+			workspaceName: target.name,
 		}
-		progress.complete("Authenticated")
-
-		progress.step("Preparing sandbox")
-		try {
-			await waitForWorkspaceReady({ wsUrl: creds.wsUrl, connectToken: creds.connectToken, signal: ctx.signal })
-		} catch (err) {
-			if (ctx.signal?.aborted) throw err
-			refuse(ctx, NOT_READY_MESSAGE)
+		if (keeper.kind === "tmux") {
+			progress.step("Starting session")
+			await remoteStep(ctx, `Could not start session ${spec.name}`, () => keeper.create(remote, spec, ctx.signal))
+			progress.complete("Session started")
 		}
-		progress.complete("Sandbox ready")
-
-		progress.step("Provisioning workspace")
-		await provision(ctx, creds)
-		progress.complete("Workspace provisioned")
-
-		progress.step("Starting session")
-		session = await createWithFallback(ctx, creds, name, plan)
-		progress.complete("Session started")
-
-		progress.finish({ id: target.id, url: `${creds.wsUrl}/session/${name}/connect`, description: target.name })
-	} catch (err) {
+	} finally {
+		// Close the overlay before handing the terminal to ssh, and on every refusal.
 		progress.stop()
-		throw err
 	}
 
-	await ctx.ui.custom<undefined>(
-		createTabsOverlay({
-			creds,
-			workspaceId: target.id,
-			workspaceName: target.name,
-			credentials: ctx.credentials,
-			cwd: ctx.cwd,
-			endpoint: ctx.endpoint,
-			ui: ctx.ui,
-			initialSession: session,
-		}),
-		{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" } },
-	)
+	const notes: string[] = []
+	if (plan?.clone && prepared.clone === "failed") {
+		const reason = lastLine(prepared.cloneError ?? "") || "unknown error"
+		warn(ctx, `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`)
+	} else if (plan?.clone && prepared.clone === "existing") {
+		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
+	}
+	// A warning, not info: it stays visible after the session ends and explains why it ended.
+	if (keeper.kind === "plain") warn(ctx, NO_TMUX_NOTICE)
+	notes.push(...takeLocalTmuxHint())
+
+	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	await afterLeave(ctx, keeper, remote, spec.name, notes)
+}
+
+/**
+ * Reattach to a running tmux session. Returns "gone" when it ended after the
+ * list was read, so the caller can show the list again.
+ */
+export async function attachSession(
+	ctx: TeleportContext,
+	target: WorkspaceTarget,
+	session: { sessionName: string; cwd?: string },
+): Promise<"attached" | "gone"> {
+	const tui = requireHandoffTui(ctx)
+	const ssh = createRemoteSsh()
+	const keeper = new TmuxKeeper(ssh)
+	const progress = createTeleportProgress(ctx.ui, {
+		title: PROGRESS_TITLE,
+		activityLabel: wakeActivityLabel(target.status),
+	})
+	let remote: RemoteTarget
+	let running: boolean | undefined
+	try {
+		remote = (await connect(ctx, connectInput(ctx, target), progressCallbacks(ctx, progress))).remote
+		try {
+			running = await keeper.exists(remote, session.sessionName, ctx.signal)
+		} catch (err) {
+			if (ctx.signal?.aborted) throw err
+			// Unknown: try the attach, which shows ssh's own error if it fails.
+			running = undefined
+		}
+	} finally {
+		progress.stop()
+	}
+
+	if (running === false) {
+		warn(ctx, `Session ${session.sessionName} is no longer running.`)
+		return "gone"
+	}
+
+	const spec: StartSpec = {
+		name: session.sessionName,
+		cwd: session.cwd ?? "",
+		resume: false,
+		workspaceName: target.name,
+	}
+	const notes = takeLocalTmuxHint()
+	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	await afterLeave(ctx, keeper, remote, session.sessionName, notes)
+	return "attached"
 }

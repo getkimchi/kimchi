@@ -13,16 +13,9 @@ import { provisionGitCredential, provisionGitIdentity } from "../../teleport/pro
 import { provisionHarnessConfig } from "../../teleport/provisioning/harness-config.js"
 import { repoBasename } from "../../teleport/provisioning/paths.js"
 import { isBranchOnOrigin } from "../origin-branch.js"
+import type { ClonePlanInput } from "./prepare.js"
 
 const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
-
-// Same shape as ClonePlanInput in ./prepare.ts (written in parallel); keep only one when both exist.
-export interface ClonePlanInput {
-	httpsUrl: string
-	branch?: string
-	/** Repo basename: the folder the clone goes to in the sandbox home. */
-	dir: string
-}
 
 export interface ConnectCallbacks {
 	onStep(label: "Authenticating" | "Preparing sandbox" | "Provisioning workspace"): void

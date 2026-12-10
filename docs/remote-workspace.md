@@ -2,8 +2,8 @@
 
 `/remote-workspace` is the one place in the terminal to see your remote workspaces, open a
 shell in one, start a kimchi session in one, and reattach to a running session. A remote
-workspace is an isolated virtual machine. The agent in it keeps working when you close your
-laptop.
+workspace is an isolated virtual machine. A session there is a normal kimchi running in tmux,
+reached over ssh, so it keeps working when you close your laptop.
 
 The command exists only in the interactive TUI, on macOS and Linux. It is not registered on
 Windows or inside a workspace. ACP clients do not see it: ACP has a fixed command list, and
@@ -15,8 +15,8 @@ this command is not on it.
 2. It lists your own workspaces, with the same statuses as the console's main list. Deleted
    workspaces are not listed. You restore them in the console, under "Recently deleted", for
    30 days. **Listing never wakes a workspace.** It asks only running workspaces for their
-   sessions, with a read-only token. Starting, hibernated, deleting, failed and terminated
-   workspaces are not contacted.
+   tmux sessions, over ssh with a read-only token, with an 8 second limit for each workspace.
+   Starting, hibernated, deleting, failed and terminated workspaces are not contacted.
 3. It refreshes `~/.config/kimchi/ssh_config`, so `ssh <alias>` keeps working. The details
    view (`i`) shows each workspace's alias.
 4. It opens the browser panel, or the create wizard if you have no workspaces yet.
@@ -47,7 +47,7 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 ```
 
 The `+ Create new workspace` row is always first. The selection starts on the first workspace.
-`›` after a name means the workspace has sessions to show with `→`.
+`›` after a name means the workspace has running sessions to show with `→`.
 
 Rows show the workspace name as you typed it, the same as the console (for example
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
@@ -66,13 +66,13 @@ its ID. Search matches both the name and the SSH alias.
 | `/` | Search (see below) |
 | `Esc` / `Ctrl+C` / `q` / `x` | Close details, then the panel |
 
-`→` does not open a workspace whose sessions kimchi did not list. It shows a message instead,
-and the next key clears it. On a failed, terminated or deleting workspace, `Enter` and `n` show
-the same message and wake nothing. `d` still deletes it.
+`→` on a hibernated workspace opens its session level with only the resume row (see below).
+It wakes nothing. `→` does not open other workspaces whose sessions kimchi did not list. It
+shows a message instead, and the next key clears it. On a failed, terminated or deleting
+workspace, `Enter` and `n` show the same message and wake nothing. `d` still deletes it.
 
 | Workspace | Message |
 |---|---|
-| Hibernated | `This workspace is hibernated. Press Enter to wake it and open a shell, or n to start a session.` |
 | Starting | `This workspace is still starting. Try again in a moment.` |
 | Failed, Terminated | `This workspace failed. Delete it, or open the console for details.` |
 | Deleting | `This workspace is being deleted.` |
@@ -86,26 +86,44 @@ the same message and wake nothing. `d` still deletes it.
 │   SESSION             STATUS        LAST ACTIVITY                            │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
+│   + Resume a saved chat                                                      │
 │ > fix-flaky-checkout  Active        15m ago                                  │
 │   bundle-size         Disconnected  22m ago                                  │
 │                                                                              │
 │   ←: workspaces  enter: open  n: new session  /: search                      │
-│   i: details  d: delete  esc: back                                           │
+│   i: details  d: stop  esc: back                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The sessions come from the list kimchi made when the panel opened. `→` does not ask the
-workspace again. A workspace without sessions shows `(no sessions in this workspace)`.
+The rows are the tmux sessions that run kimchi in the workspace. They come from the list
+kimchi made when the panel opened. `→` does not ask the workspace again. The
+`+ Resume a saved chat` row is always first, and stays visible while you search. The selection
+starts on the first session, or on the resume row when there is none.
+
+When there are no sessions, a dim line under the resume row says why:
+
+| Workspace | Line |
+|---|---|
+| Running, with tmux | `(no sessions in this workspace)` |
+| Running, without tmux 3.2 or newer | `Running sessions need tmux in the workspace.` |
+| Hibernated | `No running sessions. A hibernated workspace stops them.` |
 
 | Key | Action |
 |---|---|
-| `↑` / `↓` (or `k` / `j`) | Move between sessions |
-| `Enter` | Reattach to the session in the PTY overlay. Wakes the workspace if needed |
+| `↑` / `↓` (or `k` / `j`) | Move between rows |
+| `Enter` on a session | Attach to it (see [Attached to a session](#attached-to-a-session)). Wakes the workspace if needed. If the session ended since the list was read, kimchi says `Session <name> is no longer running.` and shows the list again |
+| `Enter` on `+ Resume a saved chat` | Start a new session that runs `kimchi --resume` in the workspace home. The remote kimchi's own `/resume` picker then lists every chat saved in that workspace: from this command, from Kimchi Studio and from plain ssh |
 | `n` | Start a new kimchi session in this workspace |
-| `d` | Delete the selected session, after a confirmation. The confirm lists `Cancel` first, then `Delete <session>`, and starts on `Cancel`. `Esc` cancels |
-| `i` | Show details of the selected session |
+| `d` | Stop the selected session, after a confirmation (see below). Does nothing on the resume row |
+| `i` | Show details of the selected session, with its folder. Does nothing on the resume row |
 | `/` | Search (see below) |
 | `←` / `Esc` / `Ctrl+C` / `q` / `x` | Back to the workspace level, with the same workspace selected |
+
+Stopping a session ends its tmux session, so the remote kimchi exits. Its chat stays saved in
+the workspace, and `/resume` there finds it. The confirm is titled `Stop session` and asks
+`Stop session <name> in <workspace>? kimchi exits. Its chat is saved.` It lists `Cancel` first,
+then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi says
+`Stopped <name>` and shows the list again. If the stop fails, it warns with tmux's reason.
 
 ### Search
 
@@ -129,7 +147,7 @@ When the query is cleared (`Esc` or `Ctrl+U`), the selected row stays selected. 
 matched, the first row is selected.
 
 The create row stays visible while you search. Without a match the panel says
-`No workspaces match.` or `No sessions match.` A query you leave with `→` stays in place when you
+`No workspaces match.` or `No sessions match.` The resume row stays too. A query you leave with `→` stays in place when you
 come back with `←`. Then the first `Esc` clears it, and the next one closes the panel.
 
 Rename and delete keep you in the panel and refresh it. The panel opens again at the workspace
@@ -151,15 +169,19 @@ Workspace rows use the same words as the web console. Session rows are not a con
 | **Deleting** | workspace | The workspace is being deleted. Nothing can run in it |
 | **Failed**, **Terminated** | workspace | The workspace stopped with an error. Delete it, or open the console for details |
 | **Idle** | workspace | Shown when the backend reports an unknown status |
-| **Active** | session | The session is alive and a client is connected |
-| **Disconnected** | session | The session is alive, but no client is connected |
-| **Idle** | session | The session exists but its process is not alive |
-| **Completed** | session | The session finished |
+| **Active** | session | A client is attached to the tmux session (you, or another terminal) |
+| **Disconnected** | session | kimchi runs in the tmux session, and no client is attached |
 
 Deleted workspaces are not in the list. The console shows them under "Recently deleted", and
 restores them for 30 days.
 
-The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?` when kimchi did not ask (Starting, Hibernated, Deleting, Failed, Terminated). When kimchi asked and could not reach a running workspace, the row keeps its console status and the `?` is red. The details view (`i`) then says `Could not reach this workspace.`
+The SESSIONS column shows how many tmux sessions run kimchi in a workspace. It shows `?` when
+kimchi did not ask (Starting, Hibernated, Deleting, Failed, Terminated). When kimchi asked and
+could not reach a running workspace (ssh failed or took longer than 8 seconds), the row keeps
+its console status and the `?` is red. The details view (`i`) then says
+`Could not reach this workspace.` It shows `-` when the workspace has no tmux 3.2 or newer: a
+session there stops when you disconnect, so there is nothing to count. The `/terminal` picker
+shows the same column.
 
 ## States you can reach
 
@@ -172,6 +194,9 @@ The SESSIONS column shows how many kimchi sessions a workspace has. It shows `?`
 | No workspaces | The create wizard opens, titled `Create your first workspace` |
 | Last workspace deleted | The panel stays open with only the create row and `(no workspaces)`. Press `Enter` or `c` to create one |
 | Workspace does not start in time (new session) | `The workspace did not start in time. Try again from /remote-workspace.` |
+| kimchi is not installed in the workspace | `kimchi is not installed in <workspace>. Open a shell (Enter) to check.` Nothing starts |
+| ssh fails before kimchi starts | `Could not prepare <workspace>: <reason>`, or `Could not start session <name>: <reason>` |
+| The session's ssh exits with an error | `ssh exited with code <code>.` (not for 0, 130 or 143), then the after-leave notice |
 
 ## Create a workspace
 
@@ -287,50 +312,111 @@ use an expired token.
 The progress overlay is titled "Remote workspace". Its activity line depends on the workspace
 status: "Starting session" for a running workspace, "Resuming remote workspace" for a
 hibernated one, and "Waiting for the workspace to start" for one that is still starting.
-Reattaching to a session (`Enter` on the session level) uses the same lines.
+Reattaching to a session (`Enter` on the session level) and the resume row use the same lines.
+
+The steps:
+
+1. Wake the workspace and wait until it is ready.
+2. Copy your local git name and email, a git token you saved with kimchi for the repo's host,
+   and your harness config. A failure there only warns.
+3. `Preparing the workspace`: one ssh call writes kimchi's tmux config, finds tmux and kimchi,
+   and clones your repo when needed.
+4. With tmux: one ssh call starts kimchi in a new detached tmux session. Then kimchi hands your
+   terminal to `ssh -t … tmux attach`. Without tmux, see
+   [Without tmux](#without-tmux).
 
 What the session clones depends on your current folder. Nothing is uploaded with rsync.
 
 | Your folder | The session |
 |---|---|
-| A git repo with an https or ssh `origin` | Clones that repo (shallow) into `/home/sandbox/<repo>/<repo>` and starts there. The worker clones into `<cwd>/<targetDirectory>`, and kimchi sends `/home/sandbox/<repo>` for both parts |
+| A git repo with an https or ssh `origin` | Clones that repo (shallow) into `~/<repo>` in the workspace and starts there |
+| `~/<repo>` already exists in the workspace | Uses it as it is, without a pull or a reset, and says `Using the existing folder ~/<repo>.` |
 | Your branch exists on `origin` | Checks out your branch |
-| Your branch is not on `origin` (checked offline) | Checks out the default branch (`origin/HEAD`) and tells you. If no default is known, the worker picks one |
+| Your branch is not on `origin` (checked offline) | Checks out the default branch (`origin/HEAD`) and tells you. If no default is known, git picks one |
 | Detached HEAD | Checks out the default branch |
 | Not a git repo, or no `origin` | Clones nothing and starts in the workspace home |
-| The clone fails (for example, a private repo without a token) | Starts again without the clone, in the workspace home, and warns you |
+| The clone fails (for example, a private repo without a token) | Starts in the workspace home and warns: `Could not clone <owner/repo>: <git's last error line>. The session started in the workspace home.` |
 
-Kimchi also copies your local git name and email, a git token you saved with kimchi for the
-repo's host, and your harness config. A failure there only warns.
+The session name is `<folder>-<6 random characters>`, at most 40 characters, where the folder
+is the one kimchi starts in. A session from the resume row is named `resume-<6 random characters>`.
 
-The session name is `<folder>-<6 random characters>`, at most 40 characters.
+### Attached to a session
+
+While you are attached, the screen belongs to the kimchi in the workspace. For 4 seconds after
+you attach, tmux shows `Ctrl+\ leaves · kimchi keeps running` at the bottom.
+
+- `Ctrl+\` detaches. The session keeps running.
+- Quitting kimchi (`/quit`, `Ctrl+C` twice) ends the session. Its chat stays saved.
+- The terminal title is `<session> · <workspace> (remote)`.
+- Closing your terminal or losing the network is a detach too. Reattach from
+  `/remote-workspace`.
+
+When ssh returns, local kimchi asks tmux whether the session still runs and shows one notice:
+
+| Outcome | Notice |
+|---|---|
+| Still running | `Left <session> in <workspace>. It keeps running. Open /remote-workspace to return.` |
+| Ended | `Session <session> in <workspace> ended. Its chat is saved: start kimchi there and use /resume.` |
+| Unknown (ssh failed) | `Left <session> in <workspace>.` |
+
+Kimchi cannot show notices while ssh owns the terminal. So information from before the
+handover that is not a warning (`Using the existing folder ~/<repo>.`, the local tmux hint)
+is added to this notice.
+
+If your local terminal runs inside tmux, the first notice of the kimchi process also says
+`You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux.`
+
+A hibernated workspace stops every process, so its tmux sessions end too. The chats stay
+saved: use `+ Resume a saved chat` to continue one. A workspace hibernates after a period
+without activity that the platform measures. An agent that works in tmux while nobody is
+connected may not count as activity.
+
+### Without tmux
+
+When the workspace has no tmux 3.2 or newer, kimchi runs over plain ssh
+(`cd <folder> && exec kimchi`) and warns first:
+`This workspace has no tmux 3.2+, so the session stops when you disconnect. Your chat is saved.`
+The warning stays on screen after you come back. The session ends when you leave, so the
+notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
+leave with `/quit`. The session level shows only the resume row and
+`Running sessions need tmux in the workspace.`
+
+### The remote contract
+
+Kimchi Studio and other clients can share these sessions. A client that follows this contract
+gets sessions that `/remote-workspace` lists and attaches, and the other way around:
+
+- tmux runs on the private socket `kimchi` (`tmux -L kimchi`) with the config file
+  `~/.config/kimchi/tmux.conf`. The user's `~/.tmux.conf` is not read. A client may write its
+  own copy of the config with the same content.
+- Session names match `^[a-z0-9-]{1,64}$`. The session option `@kimchi_workspace` holds the
+  workspace display name.
+- The pane runs `bash -lc 'exec kimchi'`, or `bash -lc 'exec kimchi --resume'`, in the
+  session's folder.
+- The environment has `KIMCHI_TMUX=1`, `KIMCHI_WORKSPACE_NAME=<name>` and
+  `COLORTERM=truecolor`.
+- Listing uses `list-sessions -F` with the fields session name, created, last activity,
+  attached clients and pane folder, separated by tab characters.
+- Chats are in the remote kimchi's normal session store. No client writes there.
 
 ## Seeing that you are remote
 
-While you are attached to a session (`Enter` on a session, a new session with `n`, or
-`/teleport`), the first line of the screen is a bar in the theme's accent color:
-
-```
- REMOTE WORKSPACE  QA Fix 1 │  1:hello-world-zan… │  2:fix-flaky              ctrl+d: leave
-```
-
-`ctrl+d` leaves the overlay and returns to local kimchi. The workspace keeps running. See
-[teleport.md](teleport.md#remote-bar-and-tabs) for how the bar fits narrow terminals. Opening a
-shell gives the terminal to `ssh`, so a shell has no bar.
-
 Kimchi running inside a workspace shows a badge as the first part of its status line, in the
-same color:
+theme's accent color. In a session that `/remote-workspace` started, the badge names the
+workspace (from `KIMCHI_WORKSPACE_NAME`), cut to 24 characters:
 
 ```
- REMOTE WORKSPACE  · ● default → shift+tab · kimi-k2 → ctrl+p · 12% ctx      / for commands
+ REMOTE WORKSPACE · QA Fix 1  · ● default → shift+tab · kimi-k2 → ctrl+p · 12% ctx   / for commands
 ```
 
-This also covers plain `ssh` and tmux in the workspace, where there is no overlay. Inside the
-overlay you see both the bar and the badge. On a narrow terminal the badge shortens to `REMOTE`
-before any other status part is dropped, and `REMOTE` itself is never dropped. When even the
-main parts do not fit, the line is cut at the right edge, so the context percentage goes first.
-The badge has no workspace name, because kimchi inside the workspace does not know it.
-It needs a kimchi release with this change in the workspace.
+Without the name (plain `ssh` that kimchi did not start, or an older client) the badge is
+`REMOTE WORKSPACE`. On a narrow terminal the badge shortens to `REMOTE` before any other
+status part is dropped, and `REMOTE` itself is never dropped. When even the main parts do not
+fit, the line is cut at the right edge, so the context percentage goes first. It needs a
+kimchi release with this change in the workspace.
+
+Kimchi inside kimchi's own tmux also skips the local "tmux needs extended-keys" startup
+warning, because kimchi's tmux config already turns them on.
 
 Local kimchi shows nothing new. No label means local.
 
@@ -352,4 +438,4 @@ cannot run this command.
 
 ## Related
 
-- [teleport.md](teleport.md): `/terminal`, `/sync`, `/ssh-config` and the PTY overlay.
+- [teleport.md](teleport.md): `/terminal`, `/sync` and `/ssh-config`.

@@ -127,6 +127,16 @@ describe("WorkspacesPanel", () => {
 			expect(row).not.toContain(` ${status} `)
 		})
 
+		it("renders '-' for a workspace without tmux", () => {
+			const { panel } = makePanel([makeRow({ name: "plainbox", sessionCount: "-" })])
+			const lines = panel.render(120).map(stripAnsi)
+			const header = lines.find((l) => l.includes("SESSIONS")) ?? ""
+			const row = lines.find((l) => l.includes("plainbox")) ?? ""
+			const at = header.indexOf("SESSIONS")
+			expect(at).toBeGreaterThan(0)
+			expect(row.slice(at, at + "SESSIONS".length).trim()).toBe("-")
+		})
+
 		it("renders a numeric session count when known", () => {
 			const { panel } = makePanel([makeRow({ name: "alpha", sessionCount: 7 })])
 			const text = panel.render(120).map(stripAnsi).join("\n")

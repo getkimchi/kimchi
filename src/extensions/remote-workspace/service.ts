@@ -1,17 +1,17 @@
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
-import { authenticateWorkspace, authenticateWorkspaceProbe, createOrUpdateWorkspace } from "../../sandbox/cloud/auth.js"
+import { authenticateWorkspace, createOrUpdateWorkspace } from "../../sandbox/cloud/auth.js"
 import { verifyApiKey } from "../../sandbox/cloud/keys.js"
 import { getQuotaUsage } from "../../sandbox/cloud/quota.js"
 import type { QuotaUsage, Workspace, WorkspaceStatus } from "../../sandbox/cloud/types.js"
 import { deleteWorkspace, LIVE_WORKSPACE_STATUSES, listWorkspaces } from "../../sandbox/cloud/workspaces.js"
-import { WorkerClient } from "../../sandbox/worker/client.js"
-import { deleteSession, listSessions } from "../../sandbox/worker/sessions.js"
-import type { Session } from "../../sandbox/worker/types.js"
-import { isVisibleSession } from "../teleport/session-filter.js"
 import { sshHostAliases } from "../teleport/ssh-config/render.js"
-import type { CombinedStatus, SessionRow } from "../teleport/ui/sessions-table.js"
+import type { SessionRow } from "../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../teleport/ui/workspaces-table.js"
 import { assignWorkspaceSlugs } from "../teleport/workspace-slugs.js"
+import { listRunning } from "./sessions/catalog.js"
+import { type KeeperKind, TmuxKeeper } from "./sessions/keeper.js"
+import { createRemoteSsh, type RemoteSsh } from "./sessions/remote-ssh.js"
+import type { RunningSession } from "./sessions/tmux.js"
 
 export interface WorkspaceTarget {
 	id: string
@@ -24,10 +24,12 @@ export type RemoteSessionNode = SessionRow
 
 export interface RemoteWorkspaceNode {
 	row: WorkspaceRow
-	/** Visible sessions, already sorted by lastActivityAt desc. */
+	/** Running tmux sessions, already sorted by lastActivityAt desc. */
 	sessions: RemoteSessionNode[]
-	/** True when the worker could not be reached (auth/listSessions failed). */
+	/** True when the workspace could not be reached (auth or the ssh listing failed). */
 	unreachable: boolean
+	/** How sessions run there; undefined when the workspace was not listed or the listing failed. */
+	keeper?: KeeperKind
 }
 
 export interface RemoteWorkspaceService {
@@ -38,7 +40,8 @@ export interface RemoteWorkspaceService {
 	quota(signal?: AbortSignal): Promise<QuotaUsage | undefined>
 	renameWorkspace(id: string, name: string): Promise<void>
 	deleteWorkspace(id: string): Promise<void>
-	deleteSession(target: WorkspaceTarget, sessionName: string, signal?: AbortSignal): Promise<void>
+	/** Ends the tmux session; the chat stays in the workspace's session store. */
+	stopSession(target: WorkspaceTarget, sessionName: string, signal?: AbortSignal): Promise<void>
 }
 
 export interface RemoteWorkspaceServiceDeps {
@@ -47,10 +50,13 @@ export interface RemoteWorkspaceServiceDeps {
 	endpoint: string | undefined
 	/** Runs with the raw list after each successful listing (the ssh_config sync). */
 	onListed?: (workspaces: Workspace[]) => Promise<void>
+	/** Defaults to the system ssh through kimchi's proxy. */
+	ssh?: RemoteSsh
 }
 
 export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): RemoteWorkspaceService {
 	const { endpoint } = deps
+	const ssh = deps.ssh ?? createRemoteSsh()
 	let identity: Promise<{ orgId: string; userId: string | undefined }> | undefined
 
 	const getIdentity = (): Promise<{ orgId: string; userId: string | undefined }> => {
@@ -80,7 +86,7 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 				statuses: LIVE_WORKSPACE_STATUSES,
 			})
 			await deps.onListed?.(workspaces)
-			return buildTree(workspaces, { credentials: deps.credentials(), endpoint, signal })
+			return buildTree(workspaces, { credentials: deps.credentials(), endpoint, signal, ssh })
 		},
 		async quota(signal) {
 			const { orgId } = await getIdentity()
@@ -94,10 +100,15 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 			const { orgId } = await getIdentity()
 			await deleteWorkspace(orgId, id, deps.credentials(), { endpoint })
 		},
-		async deleteSession(target, sessionName, signal) {
+		async stopSession(target, sessionName, signal) {
 			// The user picked a live session, so waking its workspace is expected here.
-			const creds = await authenticateWorkspace(target.id, deps.credentials(), target.name, { endpoint })
-			await deleteSession(new WorkerClient(creds), sessionName, signal)
+			const credentials = deps.credentials()
+			const creds = await authenticateWorkspace(target.id, credentials, target.name, { endpoint })
+			await new TmuxKeeper(ssh).stop(
+				{ workspaceId: target.id, workspaceName: target.name, host: creds.host, credentials },
+				sessionName,
+				signal,
+			)
 		},
 	}
 }
@@ -115,26 +126,33 @@ export interface ProbeContext {
 	credentials: BearerCredentials
 	endpoint?: string
 	signal?: AbortSignal
+	ssh: RemoteSsh
+}
+
+interface Listed {
+	keeper: KeeperKind
+	sessions: SessionRow[]
 }
 
 /**
- * Fetch every running workspace's sessions in a single pass and assemble the tree.
- * Listing must never resume a workspace: workers that are not running are
- * skipped, and other workers use read-only authentication without an upsert
- * or resume.
+ * List every running workspace's tmux sessions in one pass and assemble the tree.
+ * Listing must never resume a workspace: workspaces that are not running are
+ * skipped, and the others use read-only authentication without an upsert or
+ * resume.
  */
 export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Promise<RemoteWorkspaceNode[]> {
 	const results = await Promise.allSettled(
-		workspaces.map(async (ws): Promise<SessionRow[] | undefined> => {
+		workspaces.map(async (ws): Promise<Listed | undefined> => {
 			// These workers are not routable; probing them would only report a false "unreachable".
 			if (NOT_PROBED.has(ws.status)) return undefined
-
-			const creds = await authenticateWorkspaceProbe(ws.id, ctx.credentials, {
+			const listed = await listRunning({
+				workspace: ws,
+				credentials: ctx.credentials,
 				endpoint: ctx.endpoint,
+				ssh: ctx.ssh,
+				signal: ctx.signal,
 			})
-			const client = new WorkerClient(creds)
-			const sessions = await listSessions(client, ctx.signal)
-			return sessions.filter(isVisibleSession).map((s) => toRow(ws, s))
+			return { keeper: listed.keeper, sessions: listed.sessions.map((s) => toRow(ws, s)) }
 		}),
 	)
 
@@ -144,8 +162,8 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 
 	const nodes = workspaces.map((ws, idx): RemoteWorkspaceNode => {
 		const res = results[idx]
-		const sessionsListed = res?.status === "fulfilled" && res.value !== undefined
-		const sessions = res?.status === "fulfilled" ? (res.value ?? []) : []
+		const listed = res?.status === "fulfilled" ? res.value : undefined
+		const sessions = listed?.sessions ?? []
 		sessions.sort((a, b) => {
 			const at = a.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
 			const bt = b.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
@@ -161,13 +179,14 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 				createdAt: ws.createdAt,
 				lastActivityAt: ws.lastActivityAt,
 				host: ws.host,
-				sessionCount: sessionsListed ? sessions.length : "?",
+				sessionCount: sessionCount(listed),
 				cpuMillicores: ws.cpuMillicores,
 				ramBytes: ws.ramBytes,
 				pvcSizeBytes: ws.pvcSizeBytes,
 			},
 			sessions,
 			unreachable: res?.status === "rejected",
+			keeper: listed?.keeper,
 		}
 	})
 
@@ -179,20 +198,21 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 	return nodes
 }
 
-export function deriveStatus(s: Session): CombinedStatus {
-	if (s.finishedAt) return "completed"
-	if (!s.alive) return "idle"
-	return s.clientConnected ? "active" : "disconnected"
+function sessionCount(listed: Listed | undefined): WorkspaceRow["sessionCount"] {
+	if (!listed) return "?"
+	// Without tmux nothing keeps running, so a count would mislead.
+	return listed.keeper === "tmux" ? listed.sessions.length : "-"
 }
 
-export function toRow(ws: Workspace, s: Session): SessionRow {
+export function toRow(ws: Workspace, s: RunningSession): SessionRow {
+	const attached = s.attachedClients > 0
 	return {
 		workspaceId: ws.id,
 		workspaceName: ws.name,
 		sessionName: s.name,
 		cwd: s.cwd || undefined,
-		status: deriveStatus(s),
-		clientConnected: s.clientConnected,
-		lastActivityAt: s.lastActivityAt ? new Date(s.lastActivityAt) : undefined,
+		status: attached ? "active" : "disconnected",
+		clientConnected: attached,
+		lastActivityAt: s.lastActivityAt,
 	}
 }

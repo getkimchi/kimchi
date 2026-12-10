@@ -1,11 +1,13 @@
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { type FakeRemoteWorkspace, startFakeRemoteWorkspace } from "./support/fake-remote-workspace.js"
+import { installFakeSsh } from "./support/fake-ssh.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
 const LIST_HINT = "→: sessions"
+const RESUME_ROW = "+ Resume a saved chat"
 
 function wakeCalls(fake: FakeRemoteWorkspace) {
 	return fake.calls.filter((c) => c.method === "PUT" || c.path.endsWith(":resume"))
@@ -20,12 +22,6 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 			{ id: "ws-docs", description: "docs-site", status: "ACTIVE", createTime: "2026-12-01T00:00:00Z" },
 			{ id: "ws-gone", description: "deleted-prototype", status: "ARCHIVED", createTime: "2026-12-04T00:00:00Z" },
 		],
-		sessions: {
-			"ws-pay": [
-				{ name: "fix-flaky-checkout", alive: true, clientConnected: true },
-				{ name: "bundle-size", alive: true, clientConnected: false },
-			],
-		},
 	})
 	try {
 		await runKimchiSession(
@@ -33,7 +29,16 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 			{
 				artifactName: "remote-workspace-browse-search",
 				responses: [],
-				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+				// The fake ssh answers every workspace the same, so each awake one lists these two.
+				seedHome: (homeDir) => ({
+					env: {
+						KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,
+						...installFakeSsh(homeDir, {
+							tmux: "tmux 3.4",
+							sessions: [{ name: "fix-flaky-checkout", attached: true }, { name: "bundle-size" }],
+						}).env,
+					},
+				}),
 			},
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspace")
@@ -80,7 +85,10 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 				expect(sessions).toMatch(/fix-flaky-checkout\s+Active/)
 				expect(sessions).toMatch(/bundle-size\s+Disconnected/)
 				expect(sessions).toContain("←: workspaces")
-				trace.step("→ shows both sessions of the selected workspace")
+				expect(sessions).toContain("d: stop")
+				expect(sessions.indexOf(RESUME_ROW)).toBeGreaterThan(-1)
+				expect(sessions.indexOf(RESUME_ROW)).toBeLessThan(sessions.indexOf("fix-flaky-checkout"))
+				trace.step("→ shows the resume row first, then both running sessions of the selected workspace")
 
 				terminal.keyLeft()
 				await waitForText(terminal, LIST_HINT, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -99,7 +107,7 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 	}
 })
 
-test("a hibernated workspace explains how to wake it", async ({ terminal }) => {
+test("a hibernated workspace offers only its saved chats and wakes nothing", async ({ terminal }) => {
 	const fake = await startFakeRemoteWorkspace({
 		workspaces: [
 			{ id: "ws-awake", description: "awake-box", status: "ACTIVE", createTime: "2026-12-02T00:00:00Z" },
@@ -112,7 +120,9 @@ test("a hibernated workspace explains how to wake it", async ({ terminal }) => {
 			{
 				artifactName: "remote-workspace-browse-hibernated",
 				responses: [],
-				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+				seedHome: (homeDir) => ({
+					env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...installFakeSsh(homeDir, { tmux: "tmux 3.4" }).env },
+				}),
 			},
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspace")
@@ -121,20 +131,19 @@ test("a hibernated workspace explains how to wake it", async ({ terminal }) => {
 
 				terminal.keyDown()
 				terminal.keyRight()
-				await waitForText(terminal, "This workspace is hibernated.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Remote workspace: sleepy-box", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
-				expect(view).toContain("Remote workspaces")
-				expect(view).not.toContain("Remote workspace: sleepy-box")
+				expect(view).toContain(RESUME_ROW)
+				expect(view).toContain("No running sessions. A hibernated workspace stops them.")
+				expect(view).toMatch(/> \+ Resume a saved chat/)
 				expect(wakeCalls(fake)).toEqual([])
 				expect(fake.calls.some((c) => c.path.startsWith("/w/ws-sleepy/"))).toBe(false)
-				trace.step("→ on a hibernated workspace explains how to wake it and wakes nothing")
+				trace.step("→ on a hibernated workspace shows only the resume row, says why, and wakes nothing")
 
-				terminal.keyUp()
-				await waitForText(terminal, (text) => !text.includes("This workspace is hibernated."), {
-					timeoutMs: INPUT_TIMEOUT_MS,
-					full: false,
-				})
-				trace.step("the next key clears the message")
+				terminal.keyLeft()
+				await waitForText(terminal, LIST_HINT, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).toMatch(/> sleepy-box/)
+				trace.step("← goes back with the hibernated workspace selected")
 
 				terminal.keyEscape()
 				await waitForText(terminal, (text) => !text.includes(LIST_HINT), { timeoutMs: INPUT_TIMEOUT_MS, full: false })

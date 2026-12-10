@@ -206,7 +206,7 @@ export class WorkspacesPanel implements Component {
 		const idLabel = (r: WorkspaceRow) => shortId(r.id)
 		const createdLabel = (r: WorkspaceRow) => (r.createdAt ? formatRelativeTime(r.createdAt, this.now) : "-")
 		const lastLabel = (r: WorkspaceRow) => (r.lastActivityAt ? formatRelativeTime(r.lastActivityAt, this.now) : "-")
-		const sessionsLabel = (r: WorkspaceRow) => (r.sessionCount === "?" ? "?" : String(r.sessionCount))
+		const sessionsLabel = (r: WorkspaceRow) => String(r.sessionCount)
 		const hostLabel = (r: WorkspaceRow) => r.host || "-"
 		const cpuLabel = (r: WorkspaceRow) => (r.cpuMillicores !== undefined ? formatMillicores(r.cpuMillicores) : "-")
 		const ramLabel = (r: WorkspaceRow) => (r.ramBytes !== undefined ? formatK8sBytes(r.ramBytes) : "-")

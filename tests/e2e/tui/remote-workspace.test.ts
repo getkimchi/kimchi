@@ -1,6 +1,7 @@
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { type FakeRemoteWorkspace, startFakeRemoteWorkspace } from "./support/fake-remote-workspace.js"
+import { type FakeSsh, installFakeSsh } from "./support/fake-ssh.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -17,15 +18,18 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 			{ id: "ws-awake", description: "awake-box", status: "ACTIVE", createTime: "2026-12-02T00:00:00Z" },
 			{ id: "ws-sleepy", description: "sleepy-box", status: "SUSPENDED", createTime: "2026-12-01T00:00:00Z" },
 		],
-		sessions: { "ws-awake": [{ name: "proj-abc123", alive: true, clientConnected: false }] },
 	})
+	let ssh: FakeSsh | undefined
 	try {
 		await runKimchiSession(
 			terminal,
 			{
 				artifactName: "remote-workspace-list",
 				responses: [],
-				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+				seedHome: (homeDir) => {
+					ssh = installFakeSsh(homeDir, { tmux: "tmux 3.4", sessions: [{ name: "proj-abc123" }] })
+					return { env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...ssh.env } }
+				},
 			},
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspace")
@@ -54,9 +58,13 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				trace.step("the hibernated workspace shows an unknown session count")
 
 				expect(wakeCalls(fake)).toEqual([])
-				expect(fake.calls.some((c) => c.path.startsWith("/w/ws-awake/api/session"))).toBe(true)
+				const remote = ssh?.read().log ?? []
+				expect(remote.filter((c) => c.includes(" list-sessions "))).toHaveLength(1)
+				expect(remote.some((c) => c.includes(" new-session ") || c.includes(" kill-session "))).toBe(false)
 				expect(fake.calls.some((c) => c.path.startsWith("/w/ws-sleepy/"))).toBe(false)
-				trace.step("listing made no PUT, no resume and no call to the hibernated worker")
+				trace.step(
+					"listing made no PUT, no resume, one ssh list for the awake workspace, and no call to the hibernated one",
+				)
 
 				terminal.keyEscape()
 				await waitForText(terminal, /WORKSPACE\s+SESSIONS/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -84,7 +92,9 @@ test("c in the browser opens the create wizard", async ({ terminal }) => {
 			{
 				artifactName: "remote-workspace-create-from-browser",
 				responses: [],
-				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+				seedHome: (homeDir) => ({
+					env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...installFakeSsh(homeDir, { tmux: "tmux 3.4" }).env },
+				}),
 			},
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspace")
