@@ -267,7 +267,8 @@ test("keeps long gateway resource names distinct and callable", async ({ termina
 		name: `skill_${"a".repeat(120)}_${String(index).padStart(50, "0")}`,
 		uri: `skill://example/${String(index).padStart(3, "0")}`,
 	}))
-	const resourceCalls = resources.slice(0, 2).map((resource) => {
+	const readResources = resources.slice(0, 2)
+	const resourceCalls = readResources.map((resource) => {
 		const originalName = `read_${resource.name}`
 		const fullName = `gateway_${originalName}`
 		const hash = createHash("sha256").update(fullName, "utf8").digest("hex").slice(0, 8)
@@ -290,18 +291,35 @@ test("keeps long gateway resource names distinct and callable", async ({ termina
 				serverName: "gateway",
 				lifecycle: "eager",
 				exposeResources: true,
-				behavior: { catalogResources: resources },
+				behavior: {
+					catalogResources: resources,
+					resources: readResources.map((resource, index) => ({
+						uri: resource.uri,
+						response: {
+							contents: [
+								{
+									uri: resource.uri,
+									mimeType: "text/plain",
+									text: `long-resource-${index}-expected`,
+								},
+							],
+						},
+					})),
+				},
 			},
 			responses: [...resourceCalls.map((call) => call.response), modelReply("Both long resources stayed available.")],
 		},
 		async (fixture, trace) => {
 			terminal.submit("Read the first two long resources")
 			await waitForText(terminal, "Both long resources stayed available.", { timeoutMs: STREAM_TIMEOUT_MS })
-			for (const resource of resources.slice(0, 2)) {
+			for (const [index, resource] of readResources.entries()) {
 				expect(fixture.mcp.hasEvent("resource_read", { uri: resource.uri })).toBe(true)
+				const result = toolResultText(fixture.fake.requests, resourceCalls[index]!)
+				expect(result).toContain(`long-resource-${index}-expected`)
+				expect(result).not.toContain("isError: true")
 			}
 			expect(fullText(terminal)).not.toContain("tools skipped")
-			trace.step("all 141 long names survived without a truncation warning; two distinct resources were read")
+			trace.step("all 141 long names survived without a warning; both hashed resources returned their contents")
 		},
 	)
 })
