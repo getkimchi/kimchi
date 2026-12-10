@@ -1,54 +1,45 @@
 ---
 name: open-pr
-description: Open or update the current task's PR or MR.
+description: Publish finished work as a ready-for-review PR or MR, or update the branch's open one. Use at the end of a /ferment run or when asked to open a PR.
 ---
 
 # Open a pull request
 
-Publish the current task as a ready-for-review GitHub pull request or GitLab merge request. Follow the repository's own instructions and PR/MR templates.
+Publish the current task as a ready-for-review GitHub pull request or GitLab merge request. This skill is the whole publishing flow: write the title and body yourself from the task and the diff, and follow the repository's own PR/MR instructions and templates.
 
-## 1. Select the branch
+The task authorizes everything below: committing, pushing the feature branch, opening its PR/MR, and the one summary comment on an existing one. Every other remote action still needs the user's approval, in particular pushing the default branch, force-pushing, merging, enabling auto-merge, resolving review threads, and requesting reviewers (unless repository instructions require reviewers).
 
-- Identify the repository's default branch and the branch associated with this task. Continue on the current non-default branch only when it relates to the task.
-- Otherwise create a feature branch from the up-to-date default branch. If unrelated uncommitted changes are present, use a separate git worktree for this task.
-- A new worktree may need dependency installation and local configuration before its checks can run.
+## 1. Select the feature branch
 
-Done when the intended task changes are on a non-default feature branch and unrelated changes remain untouched.
+- Find the default branch and the current branch. Keep the current branch when it is a non-default branch for this task.
+- Otherwise create a feature branch from the up-to-date default branch. When unrelated uncommitted changes are present, create it in a separate git worktree so they stay where they are.
+- A new worktree may need dependency installation and local configuration before its checks run.
+
+Done when the task's changes are on a feature branch and unrelated changes are untouched.
 
 ## 2. Review your own diff once
 
-Inspect the diff against the merge base with the default branch. Read the changed files and their immediate context. Fix obvious correctness mistakes, debug leftovers, and unrelated changes in the task branch. This is one self-review pass, not a `/review` workflow.
+Read the diff against the merge base with the default branch, with the changed files' immediate context. Fix correctness mistakes, debug leftovers, and changes unrelated to the task. One pass.
 
-Done when the diff contains only the intended task changes and obvious self-review findings are resolved.
+Done when the diff holds only the task's changes.
 
 ## 3. Commit and push
 
-Stage only changes made for this task or Ferment run. Never stage pre-existing unrelated changes.
-
-Commit with a concise conventional message consistent with the repository's history. Then run:
+Stage only the task's changes. Commit with a concise message in the style of the repository's history, then push the feature branch to its remote (usually `origin`):
 
 ```bash
 git push -u origin <branch>
 ```
 
-Use the repository's actual remote name when it is not `origin`. Publish only ordinary commits on the feature branch; preserve existing history.
+Add ordinary commits on top of the existing history.
 
-Done when the feature branch and its tip commit are present on the remote.
+Done when the branch's tip commit is on the remote.
 
-## 4. Open or update the PR
+## 4. Open or update the PR/MR
 
-First inspect whether this branch already has an open PR/MR.
+Check whether the feature branch already has an open PR/MR.
 
-For a **new PR/MR**:
+- **None open:** create it with `gh pr create` (GitHub) or `glab mr create` (GitLab), based on the default branch and ready for review. Fill in the repository's PR/MR template when there is one. Add the labels and metadata its instructions ask for.
+- **One open:** keep its title and body, and add one comment summarizing this run's changes.
 
-- Use `gh pr create` on GitHub or `glab mr create` on GitLab, with the repository's default branch as base.
-- Open it ready for review, not as a draft.
-- Follow any `.github/pull_request_template.md`, corresponding GitLab template, or repository-documented equivalent.
-- Apply labels required by repository instructions. Summarize what changed and why.
-- Follow repository rules for reviewers and other metadata.
-
-For an **existing PR/MR**, push the branch, keep its title and body unchanged, and add exactly one comment summarizing this run's changes.
-
-The task authorization covers this feature-branch push and PR/MR creation. It does not cover the default branch, force-pushing, merging, enabling auto-merge, resolving review threads, or requesting reviewers unless repository documentation explicitly requires the last item.
-
-Done when the PR/MR is open and ready for review, or the existing PR/MR has the new commits and one summary comment. Finish by reporting its URL and any watch or publication limitation the user needs to know.
+Done when the PR/MR is open and ready for review, or the open one has the new commits and the summary comment. End with its URL, plus any limitation the user needs to know (for example, CI or review fixes won't start automatically).

@@ -348,17 +348,12 @@ V3's `agent_settled` handler runs before `pr-watch`'s, so the "Enable automatic 
 
 ### 5.6 The `open-pr` skill
 
-`resources/skills/open-pr/SKILL.md`, usable by any session ("open a PR for this"). Contents:
+`resources/skills/open-pr/SKILL.md`, usable by any session ("open a PR for this"). The skill file is the source of truth; its decisions:
 
-- **Branch.** Same rule as the nudge. Never commit to the default branch.
-- **Self-review.** Read `git diff` against the merge base once. Fix obvious mistakes, debug leftovers and unrelated changes.
-- **Commit.** Conventional message, matching the repo's history.
-- **Push.** `git push -u origin <branch>`. No force-push.
-- **Provider.** `gh pr create` for GitHub, `glab mr create` for GitLab. Base is the default branch. Ready for review, not a draft.
-- **Title and body.** Follow the repo's PR template when one exists (`.github/pull_request_template.md` or similar), plus repo-documented labels (for example the AGENTS.md label table). Summarize what changed and why.
-- **Existing PR.** If the branch has an open PR, push and add one comment summarizing the change, without editing its title or body.
-- **Finish.** End with the PR URL.
-- **Never.** Merge, enable auto-merge, or request reviewers unless the repo's docs say to.
+- **Self-contained.** The skill is the whole publishing flow: the model writes the title and body itself. Live runs showed models otherwise following a user-level PR-writing skill's evidence or approval gate and stopping before the PR.
+- **Authorization up front.** Committing, pushing the feature branch, opening the PR/MR, and the one summary comment on an existing PR/MR. Everything else (default branch, force-push, merge, auto-merge, resolving threads, requesting reviewers unless the repo requires it) needs the user's approval. Naming the comment removes the deliberation live runs showed over whether it was covered.
+- **Steps.** Feature branch (same rule as the nudge; a worktree when unrelated changes are present) → one self-review pass over the diff → commit in the repo's style and push → `gh pr create` / `glab mr create`, ready for review, following the repo's template and label rules; or, with a PR already open, one summary comment and an unchanged title and body.
+- **Finish.** End with the PR URL and any limitation the user needs to know.
 
 ### 5.7 Other entry points
 
