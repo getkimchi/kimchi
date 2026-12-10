@@ -3,6 +3,8 @@ import { parseCommandSegments, type Segment } from "../permissions/taxonomy.js"
 import { git } from "./git.js"
 import { isFermentRunActive } from "./state.js"
 
+const githubPrCreateValueFlags = new Set(["--title", "--body", "--base", "--head", "-H"])
+
 /**
  * `/ferment` authorizes pushing the run's feature branch and opening its PR (spec D12). In auto mode the
  * permission gate accepts exactly these commands without asking the classifier:
@@ -36,8 +38,13 @@ export async function isFermentRunPublish(
 	try {
 		const [program, ...args] = tokens
 		if (program === "git") return await isFeatureBranchPush(args, directory, signal)
-		if (program === "gh" && args[0] === "pr" && args[1] === "create")
-			return await isFeatureBranchPullRequest(args.slice(2), ["--head", "-H"], directory, signal)
+		if (program === "gh" && args[0] === "pr" && args[1] === "create") {
+			const prArgs = args.slice(2)
+			return (
+				hasOnlyGithubPrCreateFlags(prArgs) &&
+				(await isFeatureBranchPullRequest(prArgs, ["--head", "-H"], directory, signal))
+			)
+		}
 		if (program === "glab" && args[0] === "mr" && args[1] === "create")
 			return await isFeatureBranchPullRequest(args.slice(2), ["--source-branch", "-s"], directory, signal)
 		return false
@@ -79,6 +86,18 @@ async function isFeatureBranchPush(args: string[], cwd: string, signal?: AbortSi
 	return branch !== undefined && (ref === branch || ref === "HEAD")
 }
 
+function hasOnlyGithubPrCreateFlags(args: string[]): boolean {
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index]
+		if (arg === "--draft" || arg === "--fill") continue
+		const separator = arg.indexOf("=")
+		const flag = separator === -1 ? arg : arg.slice(0, separator)
+		if (!githubPrCreateValueFlags.has(flag)) return false
+		if (separator === -1 && ++index === args.length) return false
+	}
+	return true
+}
+
 async function isFeatureBranchPullRequest(
 	args: string[],
 	headFlags: string[],
@@ -89,9 +108,10 @@ async function isFeatureBranchPullRequest(
 	const branch = await featureBranch(cwd, "origin", signal)
 	if (branch === undefined) return false
 	for (const [index, arg] of args.entries()) {
-		const [flag, inline] = arg.split("=", 2)
+		const separator = arg.indexOf("=")
+		const flag = separator === -1 ? arg : arg.slice(0, separator)
 		if (!headFlags.includes(flag)) continue
-		const head = inline ?? args[index + 1]
+		const head = separator === -1 ? args[index + 1] : arg.slice(separator + 1)
 		if (head?.split(":").pop() !== branch) return false
 	}
 	return true

@@ -10447,6 +10447,12 @@ describe("a /ferment run's own push and PR in auto mode", () => {
 		toolName: "bash",
 		input: { command: "git push -u origin feat/x" },
 	}
+	const pullRequest = {
+		type: "tool_call",
+		toolCallId: "tc-pr",
+		toolName: "bash",
+		input: { command: "gh pr create --fill --repo someone/else" },
+	}
 
 	beforeEach(() => {
 		fermentPublish.allowed = false
@@ -10466,12 +10472,12 @@ describe("a /ferment run's own push and PR in auto mode", () => {
 		expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "ferment_internal" })])
 	})
 
-	it("leaves any other push to the classifier", async () => {
+	it("leaves a PR with unapproved flags to the classifier", async () => {
 		const harness = createPermissionsHarness(["bash"], { auto: true })
 		const ctx = createClassifierContext()
 		await harness.fire("session_start", {}, ctx)
 
-		await harness.fire("tool_call", push, ctx)
+		await harness.fire("tool_call", pullRequest, ctx)
 		expect(classifyToolCall).toHaveBeenCalledTimes(1)
 	})
 
