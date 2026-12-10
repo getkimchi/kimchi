@@ -1,33 +1,50 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { AssistantMessageComponent, ToolExecutionComponent } from "@earendil-works/pi-coding-agent"
-import { Box, Container, SettingsList, type SettingsListTheme, Spacer } from "@earendil-works/pi-tui"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent"
+import { Box, Container, SettingsList, type SettingsListTheme, visibleWidth } from "@earendil-works/pi-tui"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { ToolBlockView } from "../components/tool-block.js"
+import { createContext } from "./__mocks__/context.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { testTheme } from "./__mocks__/theme.js"
+import { retainThinkingStepsPatch } from "./thinking-steps/internal-patch.js"
+import { resetThinkingStepsViewState } from "./thinking-steps/state.js"
 import registerToolGrouping, {
 	buildCurrentToolLine,
 	buildGroupSummaryText,
-	buildGroupView,
-	classifyTool,
-	computeExpandPropagation,
-	decideAssistantTextFold,
-	ensureOriginalChildren,
-	findToolGroup,
+	buildRowView,
 	formatSummary,
-	getCollapseWorkMode,
 	getParent,
-	invalidateCollapseWorkModeCache,
-	isSupersededByLaterTool,
 	maybeInjectCollapseWorkSetting,
-	muteAssistantLines,
 	patchAddChild,
-	patchToolGroupRendering,
+	renderWorkRow,
 	resetToolGroupingSessionState,
+	rowHint,
 } from "./tool-grouping.js"
+import { patchAssistantMessageRender } from "./tool-rendering.js"
+import type { FoldSegment } from "./work-collapse/fold-plan.js"
+import { collectFoldUnits, resetFoldPlanCache } from "./work-collapse/fold-units.js"
+import { messagePartKind } from "./work-collapse/message-parts.js"
+import { setQuietWorkOverrideForTest } from "./work-collapse/quiet-work.js"
+import { classifyTool } from "./work-collapse/tool-category.js"
+import { applyExpandStep, getWorkViewLevel, isRowOpen, toggleRowOpen } from "./work-collapse/view-state.js"
+
+// cli.ts registers tool-rendering before tool-grouping, so the grouping patch
+// wraps the cached assistant render. Install in the same order here, and keep
+// the renders as they were before grouping, to compare against.
+initTheme("default")
+patchAssistantMessageRender()
+const classicAssistantRender = AssistantMessageComponent.prototype.render
+const classicToolRender = ToolExecutionComponent.prototype.render
 
 // The fold mode is the only input these render paths take from settings; keep it
 // controllable per test instead of touching the user's real settings file.
 const settings = vi.hoisted(() => ({ mode: "tools" as "all" | "tools" | "off", reads: 0, writeFails: false }))
-vi.mock("./work-collapse-settings.js", () => ({
+
+import type * as WorkCollapseSettings from "./work-collapse-settings.js"
+
+vi.mock("./work-collapse-settings.js", async (importOriginal) => ({
+	...(await importOriginal<typeof WorkCollapseSettings>()),
 	readCollapseWorkMode: () => {
 		settings.reads += 1
 		return settings.mode
@@ -41,7 +58,14 @@ vi.mock("./work-collapse-settings.js", () => ({
 	isCollapseWorkOverriddenByProject: () => false,
 }))
 
+// These tests pin the collapse-work view without quiet work. Quiet work tests
+// turn it on themselves.
+beforeEach(() => {
+	setQuietWorkOverrideForTest(false)
+})
+
 afterEach(() => {
+	setQuietWorkOverrideForTest(undefined)
 	vi.useRealTimers()
 	settings.mode = "tools"
 	settings.reads = 0
@@ -95,9 +119,19 @@ describe("classifyTool", () => {
 	it("classifies bash tail as file", () => {
 		expect(classifyTool("bash", { command: "tail -f log" })).toBe("file")
 	})
-	it("classifies unrecognized bash as operation", () => {
-		expect(classifyTool("bash", { command: "git status" })).toBe("operation")
+	it("counts a plain bash command as a command", () => {
+		expect(classifyTool("bash", { command: "git status" })).toBe("command")
+		expect(classifyTool("bash", { command: "pnpm test" })).toBe("command")
+		expect(classifyTool("bash", { command: "ls -la" })).toBe("directory")
 	})
+	it.each([
+		["web_fetch", "web-fetch"],
+		["web_search", "web-search"],
+		["Agent", "agent"],
+		["subagent", "agent"],
+		["lsp_rename", "edit"],
+		["mcp_x", "operation"],
+	])("classifies %s as %s", (name, cat) => expect(classifyTool(name, {})).toBe(cat))
 	it("classifies unknown tool as operation", () => {
 		expect(classifyTool("some_mcp_tool", {})).toBe("operation")
 	})
@@ -145,6 +179,22 @@ describe("formatSummary", () => {
 	})
 	it("formats continuous tense edit", () => {
 		expect(formatSummary(new Map([["edit", 1]]), true)).toBe("editing 1 file")
+	})
+	it("formats the new categories", () => {
+		expect(
+			formatSummary(
+				new Map([
+					["command", 2],
+					["web-fetch", 1],
+					["web-search", 3],
+					["agent", 1],
+				]),
+				false,
+			),
+		).toBe("ran 2 commands, fetched 1 page, ran 3 web searches, ran 1 agent")
+		expect(formatSummary(new Map([["agent", 2]]), true)).toBe("running 2 agents")
+		expect(formatSummary(new Map([["web-fetch", 2]]), true)).toBe("fetching 2 pages")
+		expect(formatSummary(new Map([["web-search", 1]]), true)).toBe("running 1 web search")
 	})
 	it("formats continuous tense operation", () => {
 		expect(formatSummary(new Map([["operation", 2]]), true)).toBe("2 operations")
@@ -219,239 +269,6 @@ function mockTool(id: string, opts: { isPartial?: boolean; isError?: boolean } =
 	}
 }
 
-describe("findToolGroup", () => {
-	it("returns [self] when alone in parent", () => {
-		const tool = mockTool("a")
-		const children = [tool]
-		expect(findToolGroup(tool, children)).toEqual([tool])
-	})
-
-	it("groups two consecutive completed tools", () => {
-		const a = mockTool("a")
-		const b = mockTool("b")
-		const children = [a, b]
-		expect(findToolGroup(a, children)).toEqual([a, b])
-		expect(findToolGroup(b, children)).toEqual([a, b])
-	})
-
-	it("spacers are transparent — do not break the run", () => {
-		const a = mockTool("a")
-		const spacer = new Spacer(1)
-		const b = mockTool("b")
-		const children = [a, spacer, b]
-		expect(findToolGroup(a, children)).toEqual([a, b])
-		expect(findToolGroup(b, children)).toEqual([a, b])
-	})
-
-	it("spacers are not included in the returned run array", () => {
-		const a = mockTool("a")
-		const spacer = new Spacer(1)
-		const b = mockTool("b")
-		const children = [a, spacer, b]
-		const group = findToolGroup(a, children)
-		expect(group).not.toContain(spacer)
-	})
-
-	it("non-tool, non-spacer breaks the run", () => {
-		const a = mockTool("a")
-		const b = mockTool("b")
-		const other = { render: () => [], invalidate: () => {} }
-		const c = mockTool("c")
-		const children = [a, b, other, c]
-		expect(findToolGroup(a, children)).toEqual([a, b])
-		expect(findToolGroup(c, children)).toEqual([c])
-	})
-
-	it("failed tool joins the run — folds like other work once the agent moves on", () => {
-		const a = mockTool("a")
-		const b = mockTool("b", { isError: true })
-		const c = mockTool("c")
-		const children = [a, b, c]
-		expect(findToolGroup(a, children)).toEqual([a, b, c])
-		expect(findToolGroup(c, children)).toEqual([a, b, c])
-	})
-
-	it("in-progress tools are included in the run", () => {
-		const a = mockTool("a")
-		const b = mockTool("b", { isPartial: true })
-		const children = [a, b]
-		expect(findToolGroup(b, children)).toEqual([a, b])
-	})
-
-	it("returns [self] when self is not present in children", () => {
-		const a = mockTool("a")
-		const b = mockTool("b")
-		const other = mockTool("x")
-		const children = [a, b]
-		expect(findToolGroup(other, children)).toEqual([other])
-	})
-
-	it("returns [self] for a failed tool not present in children", () => {
-		const failed = mockTool("z", { isError: true })
-		const children: object[] = []
-		expect(findToolGroup(failed, children)).toEqual([failed])
-	})
-
-	it("operation tool joins the run", () => {
-		const a = mockTool("a")
-		const op = { toolName: "some_mcp_tool", toolCallId: "op1", args: {}, isPartial: false }
-		const b = mockTool("b")
-		const children = [a, op, b]
-		expect(findToolGroup(a, children)).toEqual([a, op, b])
-		expect(findToolGroup(b, children)).toEqual([a, op, b])
-	})
-
-	it("operation tool not in children returns [self]", () => {
-		const op = { toolName: "some_mcp_tool", toolCallId: "op1", args: {}, isPartial: false }
-		expect(findToolGroup(op, [])).toEqual([op])
-	})
-
-	it("assistant text between tools joins the run without being counted", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" }, render: () => [], invalidate: () => {} }
-		const b = mockTool("b")
-		const children = [a, text, b]
-		expect(findToolGroup(a, children)).toEqual([a, b])
-	})
-
-	it("user message breaks the run", () => {
-		const a = mockTool("a")
-		const userTurn = { lastMessage: { role: "user" }, render: () => [], invalidate: () => {} }
-		const b = mockTool("b")
-		const children = [a, userTurn, b]
-		expect(findToolGroup(a, children)).toEqual([a])
-		expect(findToolGroup(b, children)).toEqual([b])
-	})
-})
-
-describe("isSupersededByLaterTool", () => {
-	it("is true when a later tool exists, even across text and spacers", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const b = mockTool("b")
-		const children = [a, text, new Spacer(1), b]
-		expect(isSupersededByLaterTool(children, 0)).toBe(true)
-	})
-
-	it("is true for a same-run tool separated by a spacer only", () => {
-		const a = mockTool("a")
-		const b = mockTool("b")
-		const children = [a, new Spacer(1), b]
-		expect(isSupersededByLaterTool(children, 0)).toBe(true)
-	})
-
-	it("is false for the last tool", () => {
-		const a = mockTool("a")
-		const b = mockTool("b")
-		const children = [a, b]
-		expect(isSupersededByLaterTool(children, 1)).toBe(false)
-	})
-
-	it("is false when only text follows", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const children = [a, text]
-		expect(isSupersededByLaterTool(children, 0)).toBe(false)
-	})
-
-	it("does not cross a turn boundary into the next turn's tools", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const userTurn = { lastMessage: { role: "user" } }
-		const b = mockTool("b")
-		const children = [a, text, userTurn, b]
-		expect(isSupersededByLaterTool(children, 0)).toBe(false)
-	})
-
-	it("stops at the first run breaker, matching findRunSpan", () => {
-		const a = mockTool("a")
-		const other = { render: () => [], invalidate: () => {} }
-		const b = mockTool("b")
-		const children = [a, other, b]
-		expect(isSupersededByLaterTool(children, 0)).toBe(false)
-		// …and the run itself agrees there is no group to fold.
-		expect(findToolGroup(a, children)).toEqual([a])
-	})
-})
-
-describe("decideAssistantTextFold", () => {
-	it("folds text strictly between two tools of the same run", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const b = mockTool("b")
-		const children = [a, text, b]
-		const decision = decideAssistantTextFold(children, 1)
-		expect(decision.fold).toBe(true)
-		expect(decision.expandController).toBe(b)
-	})
-
-	it("does not fold trailing text after the last tool", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const children = [a, text]
-		expect(decideAssistantTextFold(children, 1).fold).toBe(false)
-	})
-
-	it("does not fold leading text before any tool", () => {
-		const text = { lastMessage: { role: "assistant" } }
-		const b = mockTool("b")
-		const children = [text, b]
-		expect(decideAssistantTextFold(children, 0).fold).toBe(false)
-	})
-
-	it("does not fold across a user message", () => {
-		const a = mockTool("a")
-		const text = { lastMessage: { role: "assistant" } }
-		const userTurn = { lastMessage: { role: "user" } }
-		const b = mockTool("b")
-		const children = [a, text, userTurn, b]
-		expect(decideAssistantTextFold(children, 1).fold).toBe(false)
-	})
-})
-
-describe("muteAssistantLines", () => {
-	const FG = "\x1b[38;2;140;140;140m"
-
-	it("wraps body text in the muted color with a default-fg reset", () => {
-		expect(muteAssistantLines(["plain text"], FG)).toEqual([`${FG}plain text\x1b[39m`])
-	})
-
-	it("re-asserts the muted color after embedded markdown resets", () => {
-		const line = `\x1b[1mbold\x1b[0m and default tail`
-		expect(muteAssistantLines([line], FG)).toEqual([`${FG}\x1b[1mbold\x1b[0m${FG} and default tail\x1b[39m`])
-	})
-
-	it("preserves leading and trailing OSC 133 markers untouched", () => {
-		const line = `\x1b]133;A\x07text\x1b]133;B\x07\x1b]133;C\x07`
-		expect(muteAssistantLines([line], FG)).toEqual([`\x1b]133;A\x07${FG}text\x1b[39m\x1b]133;B\x07\x1b]133;C\x07`])
-	})
-
-	it("leaves blank lines untouched", () => {
-		expect(muteAssistantLines(["", "   "], FG)).toEqual(["", "   "])
-	})
-
-	it("returns lines unchanged when no fg is available", () => {
-		const lines = ["text"]
-		expect(muteAssistantLines(lines, "")).toBe(lines)
-	})
-})
-
-describe("computeExpandPropagation", () => {
-	it("returns run members with a differing expanded flag, excluding self", () => {
-		const a = { ...mockTool("a"), expanded: false }
-		const b = { ...mockTool("b"), expanded: true }
-		const c = { ...mockTool("c"), expanded: false }
-		const run = [a, b, c]
-		expect(computeExpandPropagation(run, a, true)).toEqual([c])
-		expect(computeExpandPropagation(run, a, false)).toEqual([b])
-	})
-
-	it("returns nothing for a run of one", () => {
-		const a = { ...mockTool("a"), expanded: false }
-		expect(computeExpandPropagation([a], a, true)).toEqual([])
-	})
-})
-
 function mockToolFull(toolName: string, args: Record<string, unknown>, opts: { isPartial?: boolean } = {}): object {
 	return {
 		toolName,
@@ -472,12 +289,31 @@ describe("buildGroupSummaryText", () => {
 			mockToolFull("read", { path: "b.ts" }),
 			mockToolFull("grep", { pattern: "foo" }),
 		]
-		expect(buildGroupSummaryText(run, false)).toBe("read 2 files, listed 1 directory, searched for 1 pattern")
+		expect(buildGroupSummaryText(segmentOf(run).tools)).toBe("read 2 files, listed 1 directory, searched for 1 pattern")
 	})
 
-	it("uses continuous tense when isInProgress is true", () => {
+	it("uses continuous tense for running tools only", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("bash", { command: "ls src/" })]
-		expect(buildGroupSummaryText(run, true)).toBe("reading 1 file, listing 1 directory")
+		for (const tool of run) (tool as any).isPartial = true
+		expect(buildGroupSummaryText(segmentOf(run).tools)).toBe("reading 1 file, listing 1 directory")
+	})
+
+	it("puts finished tools in past tense, then running ones in continuous tense", () => {
+		const run = [
+			mockToolFull("read", { path: "a.ts" }),
+			mockToolFull("bash", { command: "ls src/" }, { isPartial: true }),
+			mockToolFull("read", { path: "b.ts" }, { isPartial: true }),
+		]
+		expect(buildGroupSummaryText(segmentOf(run).tools)).toBe("read 1 file, listing 1 directory, reading 1 file")
+	})
+
+	it("puts an interrupted tool in past tense when the agent is idle", () => {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" }, { isPartial: true })]
+		expect(buildGroupSummaryText(segmentOf(run, true).tools)).toBe("read 2 files")
+	})
+
+	it("returns empty text for no tools", () => {
+		expect(buildGroupSummaryText([])).toBe("")
 	})
 })
 
@@ -521,7 +357,23 @@ describe("buildCurrentToolLine", () => {
 	})
 })
 
-describe("buildGroupView", () => {
+const HINT = "(ctrl+o to expand)"
+
+/** A segment over real tool fakes, built through the real units adapter. */
+function segmentOf(run: object[], agentIdle = false): FoldSegment {
+	const tools = collectFoldUnits(run, agentIdle).flatMap((u) => (u.kind === "tool" ? [u] : []))
+	return {
+		key: tools[0]?.key ?? "none",
+		members: tools,
+		tools,
+		inProgress: tools.some((t) => t.running),
+		failedCount: tools.filter((t) => t.failed).length,
+		interruptedCount: tools.filter((t) => t.interrupted).length,
+		open: false,
+	}
+}
+
+describe("buildRowView", () => {
 	const plainTheme = {
 		fg: (_key: string, value: string) => value,
 	}
@@ -532,7 +384,7 @@ describe("buildGroupView", () => {
 		vi.setSystemTime(now)
 		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" }, { isPartial: true })]
 		;(run[1] as any).rendererState = { _executionStartedAt: now.getTime() - 5000 }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
@@ -545,7 +397,7 @@ describe("buildGroupView", () => {
 		vi.setSystemTime(now)
 		const run = [mockToolFull("read", { path: "a.ts" }, { isPartial: true })]
 		;(run[0] as any).rendererState = { _executionStartedAt: now.getTime() - 500 }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
@@ -555,7 +407,7 @@ describe("buildGroupView", () => {
 	it("appends timer for completed groups", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
 		;(run[1] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
@@ -565,7 +417,7 @@ describe("buildGroupView", () => {
 	it("shows 'Worked for' duration, counts, and failed count when completed", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockTool("b", { isError: true })]
 		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
 		expect(headerLine).toContain("Worked for 5.0s")
 		expect(headerLine).toContain("read 2 files")
@@ -581,7 +433,7 @@ describe("buildGroupView", () => {
 			mockToolFull("bash", { command: "cargo build" }, { isPartial: true }),
 		]
 		;(run[1] as any).rendererState = { _executionStartedAt: now.getTime() - 5000 }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
 		expect(headerLine).toContain("Working for 5.0s")
 		expect(headerLine).toContain("ctrl+o to expand")
@@ -589,7 +441,7 @@ describe("buildGroupView", () => {
 
 	it("falls back to a bare status label when no timestamps are available", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
 		expect(headerLine).toContain("Done")
 		expect(headerLine).toContain("read 2 files")
@@ -598,7 +450,7 @@ describe("buildGroupView", () => {
 	it("renders an error glyph and an error-coloured failure count for failed runs", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockTool("b", { isError: true })]
 		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
-		const view = buildGroupView(run, plainTheme)
+		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
 		expect(headerLine).toContain("✗")
 		expect(headerLine).not.toContain("✓")
@@ -606,7 +458,78 @@ describe("buildGroupView", () => {
 	})
 })
 
-describe("buildGroupView live timer on mixed runs", () => {
+describe("row text with thinking time", () => {
+	const plainTheme = { fg: (_key: string, value: string) => value }
+	function finishedRun(): object[] {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
+		;(run[1] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
+		return run
+	}
+	const header = (segment: FoldSegment) => buildRowView(segment, plainTheme, HINT).render(120)[0] ?? ""
+
+	it("puts thought first in the counts", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 8_000 } }
+		expect(header(segment)).toContain("✓ Worked for 5.0s · thought 8s, read 2 files")
+	})
+
+	it("rounds the thinking time down to whole seconds, like the Worked for line", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 2_600 } }
+		expect(header(segment)).toContain("· thought 2s, read 2 files")
+	})
+
+	it("spans the row time over its thinking too", () => {
+		const now = Date.now()
+		const segment = {
+			...segmentOf(finishedRun()),
+			thought: { durationMs: 3_000, startedAt: now - 9_000, endedAt: now - 6_000 },
+		}
+		expect(header(segment)).toContain("✓ Worked for 9.0s · thought 3s, read 2 files")
+	})
+
+	it("ends the row time at thinking that comes after its tools", () => {
+		const now = Date.now()
+		const segment = {
+			...segmentOf(finishedRun()),
+			thought: { durationMs: 2_000, startedAt: now + 1_000, endedAt: now + 3_000 },
+		}
+		expect(header(segment)).toContain("✓ Worked for 8.0s")
+	})
+
+	it("keeps a running row's timer on the clock with thinking before it", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const now = Date.now()
+		const run = [mockToolFull("read", { path: "a.ts" }, { isPartial: true })]
+		;(run[0] as any).rendererState = { _executionStartedAt: now - 2_000 }
+		const segment = { ...segmentOf(run), thought: { durationMs: 4_000, startedAt: now - 7_000, endedAt: now - 3_000 } }
+		expect(header(segment)).toContain("⟳ Working for 7.0s · thought 4s, reading 1 file")
+	})
+
+	it("says thought <1s for a short think", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 400 } }
+		expect(header(segment)).toContain("· thought <1s, read 2 files")
+	})
+
+	it("says thought without seconds when no duration is known", () => {
+		const segment = { ...segmentOf(finishedRun()), thought: {} }
+		expect(header(segment)).toContain("· thought, read 2 files")
+	})
+
+	it("has no thought text when the row has no thinking", () => {
+		expect(header(segmentOf(finishedRun()))).not.toContain("thought")
+	})
+
+	it("counts only tools and thinking when a kept note joins the row", () => {
+		const base = { ...segmentOf(finishedRun()), thought: { durationMs: 3_000 } }
+		const [first, ...rest] = base.members
+		const note = { kind: "text" as const, ref: {}, live: false }
+		const joined = { ...base, members: [...(first ? [first] : []), note, ...rest] }
+		expect(header(joined)).toBe(header(base))
+		expect(header(joined)).toContain("· thought 3s, read 2 files")
+	})
+})
+
+describe("buildRowView live timer on mixed runs", () => {
 	const plainTheme = {
 		fg: (_key: string, value: string) => value,
 	}
@@ -620,14 +543,14 @@ describe("buildGroupView live timer on mixed runs", () => {
 		const running = mockToolFull("bash", { command: "cargo build" }, { isPartial: true })
 		;(running as any).rendererState = { _executionStartedAt: now - 1000 }
 
-		const header = buildGroupView([completed, running], plainTheme).render(120)[0]
+		const header = buildRowView(segmentOf([completed, running]), plainTheme, HINT).render(120)[0]
 		expect(header).toContain("Working")
 		// Live elapsed (8.0s from the run start), not the frozen completed span (1.0s).
 		expect(header).toContain("8.0s")
 		expect(header).not.toContain("1.0s")
 
 		vi.advanceTimersByTime(3000)
-		const later = buildGroupView([completed, running], plainTheme).render(120)[0]
+		const later = buildRowView(segmentOf([completed, running]), plainTheme, HINT).render(120)[0]
 		expect(later).toContain("11.0s")
 	})
 
@@ -638,8 +561,206 @@ describe("buildGroupView live timer on mixed runs", () => {
 		const completed = mockToolFull("read", { path: "a.ts" })
 		;(completed as any).rendererState = { _executionStartedAt: now - 8000, _executionEndedAt: now - 7000 }
 		vi.advanceTimersByTime(3000)
-		const header = buildGroupView([completed], plainTheme).render(120)[0]
+		const header = buildRowView(segmentOf([completed]), plainTheme, HINT).render(120)[0]
 		expect(header).toContain("Worked for 1.0s")
+	})
+
+	it("says Done and stays still when the only member was interrupted after it started", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const interrupted = mockToolFull("read", { path: "a.ts" }, { isPartial: true })
+		;(interrupted as any).rendererState = { _executionStartedAt: Date.now() - 2000 }
+
+		const header = buildRowView(segmentOf([interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(header).toContain("✓ Done · read 1 file · 1 interrupted call")
+		expect(header).not.toContain("Worked for")
+
+		vi.advanceTimersByTime(5000)
+		const later = buildRowView(segmentOf([interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(later).toBe(header)
+	})
+
+	it("ends the span at the last finished member when another member was interrupted", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+		const now = Date.now()
+		const completed = mockToolFull("read", { path: "a.ts" })
+		;(completed as any).rendererState = { _executionStartedAt: now - 8000, _executionEndedAt: now - 7000 }
+		const interrupted = mockToolFull("read", { path: "b.ts" }, { isPartial: true })
+		;(interrupted as any).rendererState = { _executionStartedAt: now - 6000 }
+
+		vi.advanceTimersByTime(5000)
+		const header = buildRowView(segmentOf([completed, interrupted], true), plainTheme, HINT).render(120)[0]
+		expect(header).toContain("Worked for 1.0s")
+		expect(header).toContain("1 interrupted call")
+	})
+})
+
+describe("rowHint", () => {
+	it("names what the next ctrl+o press does", () => {
+		expect(rowHint("folded")).toMatch(/^\(.+ to expand\)$/)
+		expect(rowHint("open")).toMatch(/^\(.+ for full output\)$/)
+		expect(rowHint("full")).toMatch(/^\(.+ to collapse\)$/)
+	})
+})
+
+describe("renderWorkRow", () => {
+	const theme = { fg: (_key: string, value: string) => value }
+	const done = () => {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
+		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
+		return run
+	}
+
+	it("draws a finished row under exactly one blank line", () => {
+		const lines = renderWorkRow(segmentOf(done()), 80, theme, HINT, "default")
+		expect(lines).toHaveLength(2)
+		expect(lines[0]).toBe("")
+		expect(lines[1]).toContain("✓ Worked for 5.0s · read 2 files")
+		expect(lines[1]).toContain(HINT)
+	})
+
+	it("marks a failed row with the error glyph and count", () => {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockTool("b", { isError: true })]
+		const lines = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
+		expect(lines[1]).toContain("✗")
+		expect(lines[1]).toContain("1 failed call")
+	})
+
+	it("pins the padding of an in-progress row", () => {
+		const run = [
+			mockToolFull("read", { path: "a.ts" }),
+			mockToolFull("bash", { command: "sleep 9" }, { isPartial: true }),
+		]
+		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 2000, _executionEndedAt: Date.now() }
+		const lines = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
+		expect(lines[1]?.startsWith(" ▍ ⟳ Working for")).toBe(true)
+	})
+
+	it("says Done, never 0s, when timing is missing (resumed session)", () => {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
+		const line = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")[1] ?? ""
+		expect(line).toContain("✓ Done · read 2 files")
+		expect(line).not.toContain("0s")
+	})
+
+	it("uses the normal tool frame in outlines mode", () => {
+		const lines = renderWorkRow(segmentOf(done()), 40, theme, HINT, "outlines").map((l) =>
+			l.replace(new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g"), ""),
+		)
+		expect(lines[1]).toBe("─".repeat(40))
+		expect(lines[2]).toContain("Worked for")
+		expect(lines[3]).toBe("─".repeat(40))
+	})
+
+	it("drops the hint before it cuts the row's counts on a narrow terminal", () => {
+		const line = renderWorkRow(segmentOf(done()), 40, theme, HINT, "default")[1] ?? ""
+		expect(line).toContain("✓ Worked for 5.0s · read 2 files")
+		expect(line).not.toContain("ctrl+o")
+	})
+
+	it("keeps the hint when everything fits", () => {
+		const line = renderWorkRow(segmentOf(done()), 80, theme, HINT, "default")[1] ?? ""
+		expect(line).toContain(HINT)
+	})
+
+	it("marks an interrupted call as finished with a warning count", () => {
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" }, { isPartial: true })]
+		const line = renderWorkRow(segmentOf(run, true), 80, theme, HINT, "default")[1] ?? ""
+		expect(line).toContain("✓ Done · read 2 files · 1 interrupted call")
+		expect(line).not.toContain("Working")
+	})
+
+	it("colours the interrupted count with the warning colour", () => {
+		const coloured = { fg: (key: string, value: string) => `<${key}>${value}</${key}>` }
+		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" }, { isPartial: true })]
+		const line = renderWorkRow(segmentOf(run, true), 200, coloured, HINT, "default")[1] ?? ""
+		expect(line).toContain("<warning>1 interrupted call</warning>")
+	})
+
+	it("says calls for more than one interrupted call, after the failed count", () => {
+		const run = [
+			mockTool("a", { isError: true }),
+			mockToolFull("read", { path: "b.ts" }, { isPartial: true }),
+			mockToolFull("read", { path: "c.ts" }, { isPartial: true }),
+		]
+		const line = renderWorkRow(segmentOf(run, true), 120, theme, HINT, "default")[1] ?? ""
+		expect(line).toContain("1 failed call · 2 interrupted calls")
+	})
+
+	describe("line cache", () => {
+		afterEach(() => vi.restoreAllMocks())
+
+		it("reuses the lines of an unchanged row and draws a changed one again", () => {
+			const segment = segmentOf(done())
+			const build = vi.spyOn(ToolBlockView.prototype, "setHeader")
+			const first = renderWorkRow(segment, 80, theme, HINT, "default")
+			const second = renderWorkRow(segment, 80, theme, HINT, "default")
+			expect(second).toEqual(first)
+			expect(build).toHaveBeenCalledTimes(1)
+
+			renderWorkRow(segment, 60, theme, HINT, "default")
+			renderWorkRow(segment, 60, theme, "(ctrl+o to collapse)", "default")
+			expect(build).toHaveBeenCalledTimes(3)
+		})
+
+		it("reuses the lines of an interrupted-only row as time passes", () => {
+			vi.useFakeTimers()
+			vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"))
+			const interrupted = mockToolFull("read", { path: "a.ts" }, { isPartial: true })
+			;(interrupted as any).rendererState = { _executionStartedAt: Date.now() - 2000 }
+			const segment = segmentOf([interrupted], true)
+			const build = vi.spyOn(ToolBlockView.prototype, "setHeader")
+			renderWorkRow(segment, 80, theme, HINT, "default")
+			vi.advanceTimersByTime(5000)
+			renderWorkRow(segment, 80, theme, HINT, "default")
+			expect(build).toHaveBeenCalledTimes(1)
+		})
+
+		it("draws the row again when a theme switch changes only the hint colour", () => {
+			const segment = segmentOf(done())
+			const palette = { dim: "grey" }
+			// One theme object across switches, like the session theme.
+			const live = {
+				fg: (key: string, value: string) => (key === "dim" ? `<${palette.dim}>${value}` : value),
+			}
+			const before = renderWorkRow(segment, 120, live, HINT, "default")
+			palette.dim = "blue"
+			const after = renderWorkRow(segment, 120, live, HINT, "default")
+			expect(before[1]).toContain(`<grey>${HINT}`)
+			expect(after[1]).toContain(`<blue>${HINT}`)
+		})
+
+		it("draws the row again when its header changes", () => {
+			const run = done()
+			const before = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
+			;(run[1] as any).result = { content: [], isError: true }
+			const after = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
+			expect(before[1]).not.toContain("failed")
+			expect(after[1]).toContain("1 failed call")
+		})
+
+		it("keeps the cache safe from changes to the returned lines", () => {
+			const segment = segmentOf(done())
+			const first = renderWorkRow(segment, 80, theme, HINT, "default")
+			first[1] = "changed"
+			expect(renderWorkRow(segment, 80, theme, HINT, "default")[1]).toContain("Worked for")
+		})
+
+		it("frames cached lines with the current background mode", () => {
+			const segment = segmentOf(done())
+			renderWorkRow(segment, 40, theme, HINT, "default")
+			const framed = renderWorkRow(segment, 40, theme, HINT, "outlines")
+			expect(framed).toHaveLength(4)
+			expect(framed[2]).toContain("Worked for")
+		})
+	})
+
+	it.each([1, 2, 5, 10])("fits a terminal %i columns wide", (width) => {
+		for (const mode of ["default", "outlines"] as const) {
+			const lines = renderWorkRow(segmentOf(done()), width, theme, HINT, mode)
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		}
 	})
 })
 
@@ -682,112 +803,6 @@ function makeFakeToolHarness(index: number): FakeToolHarness {
 	})
 	return { fake, callRegion, resultRegion, originalBg }
 }
-
-describe("patched render: mode-off restore", () => {
-	it("restores the original children when the mode switches from tools to off", () => {
-		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-
-		const first = makeFakeToolHarness(1)
-		const second = makeFakeToolHarness(2)
-		const parent = new Container()
-		parent.addChild(first.fake)
-		parent.addChild(second.fake)
-
-		first.fake.render(80)
-		// Folded: the contentBox holds the group row only, repainted per tool state.
-		expect(first.fake.contentBox.children).toHaveLength(1)
-		expect(first.fake.contentBox.bgFn).not.toBe(first.originalBg)
-		expect(first.fake.contentBox.paddingY).toBe(0)
-
-		settings.mode = "off"
-		invalidateCollapseWorkModeCache()
-		first.fake.render(80)
-
-		// This is the regression: the old code restored cosmetics and then let the
-		// dead-code guard swallow the rebuild, leaving the folded row on screen.
-		expect(first.fake.updateDisplay).toHaveBeenCalledTimes(1)
-		expect(first.fake.contentBox.children).toEqual([first.callRegion, first.resultRegion])
-		expect(first.fake.contentBox.bgFn).toBe(first.originalBg)
-		expect(first.fake.contentBox.paddingY).toBe(1)
-	})
-
-	it("does not rebuild again on later off-mode frames", () => {
-		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-
-		const first = makeFakeToolHarness(3)
-		const second = makeFakeToolHarness(4)
-		const parent = new Container()
-		parent.addChild(first.fake)
-		parent.addChild(second.fake)
-		first.fake.render(80)
-
-		settings.mode = "off"
-		invalidateCollapseWorkModeCache()
-		first.fake.render(80)
-		first.fake.render(80)
-		expect(first.fake.updateDisplay).toHaveBeenCalledTimes(1)
-	})
-})
-
-describe("ensureOriginalChildren", () => {
-	it("is a no-op when no fold swap is registered", () => {
-		const harness = makeFakeToolHarness(5)
-		ensureOriginalChildren(harness.fake)
-		expect(harness.fake.updateDisplay).not.toHaveBeenCalled()
-		expect(harness.fake.contentBox.children).toEqual([harness.callRegion, harness.resultRegion])
-	})
-
-	it("restores cosmetics and rebuilds the children exactly once", () => {
-		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-		const harness = makeFakeToolHarness(6)
-		// Register a fold swap through the real patched group render, then impair
-		// the cosmetics as a mode-off restoration would see them.
-		const parent = new Container()
-		parent.addChild(harness.fake)
-		parent.addChild(makeFakeToolHarness(66).fake)
-		harness.fake.render(80)
-		harness.fake.contentBox.bgFn = () => ""
-		harness.fake.contentBox.paddingY = 0
-
-		ensureOriginalChildren(harness.fake)
-		expect(harness.fake.updateDisplay).toHaveBeenCalledTimes(1)
-		expect(harness.fake.contentBox.children).toEqual([harness.callRegion, harness.resultRegion])
-		expect(harness.fake.contentBox.bgFn).toBe(harness.originalBg)
-		expect(harness.fake.contentBox.paddingY).toBe(1)
-
-		ensureOriginalChildren(harness.fake)
-		expect(harness.fake.updateDisplay).toHaveBeenCalledTimes(1)
-	})
-
-	it("never throws and re-arms the swap when updateDisplay fails", () => {
-		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-		const harness = makeFakeToolHarness(7)
-		const parent = new Container()
-		parent.addChild(harness.fake)
-		parent.addChild(makeFakeToolHarness(77).fake)
-		harness.fake.contentBox.bgFn = () => ""
-		harness.fake.render(80)
-		harness.fake.contentBox.bgFn = () => ""
-
-		const failing = vi.fn(() => {
-			throw new Error("updateDisplay boom")
-		})
-		harness.fake.updateDisplay = failing
-		expect(() => ensureOriginalChildren(harness.fake)).not.toThrow()
-
-		harness.fake.updateDisplay = vi.fn()
-		ensureOriginalChildren(harness.fake)
-		expect(harness.fake.updateDisplay).toHaveBeenCalledTimes(1)
-	})
-})
 
 describe("interstitial assistant commentary across model cycles", () => {
 	function fakeAssistantMessage(text: string): AssistantMessageComponent {
@@ -856,36 +871,6 @@ describe("settings write failures", () => {
 	})
 })
 
-describe("getCollapseWorkMode caching", () => {
-	it("reads the settings file at most once within the TTL window", () => {
-		resetToolGroupingSessionState()
-		settings.reads = 0
-		vi.useFakeTimers()
-		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
-
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(settings.reads).toBe(1)
-
-		// After the TTL elapses the next read re-consults the file.
-		vi.advanceTimersByTime(5_001)
-		expect(getCollapseWorkMode()).toBe("tools")
-		expect(settings.reads).toBe(2)
-	})
-
-	it("invalidateCollapseWorkModeCache forces the next read to observe a change", () => {
-		resetToolGroupingSessionState()
-		settings.reads = 0
-		expect(getCollapseWorkMode()).toBe("tools")
-		settings.mode = "off"
-		// Without invalidation the cached value is still served.
-		expect(getCollapseWorkMode()).toBe("tools")
-		invalidateCollapseWorkModeCache()
-		expect(getCollapseWorkMode()).toBe("off")
-	})
-})
-
 describe("maybeInjectCollapseWorkSetting", () => {
 	function makeList() {
 		const items: Array<{ id: string; label: string; description: string; currentValue: string; values: string[] }> = []
@@ -931,6 +916,45 @@ describe("maybeInjectCollapseWorkSetting", () => {
 		expect(calls).toEqual([{ id: "hide-thinking", value: "true" }])
 	})
 
+	it("folds every row again when the mode changes", () => {
+		const { list } = makeList()
+		maybeInjectCollapseWorkSetting(list)
+		applyExpandStep({ level: "open" })
+		toggleRowOpen("k")
+		list.onChange("collapse-work", "all")
+		expect(getWorkViewLevel()).toBe("folded")
+		expect(isRowOpen("k")).toBe(false)
+	})
+
+	it("keeps the row view when the mode does not change", () => {
+		const { list } = makeList()
+		maybeInjectCollapseWorkSetting(list)
+		applyExpandStep({ level: "open" })
+		toggleRowOpen("k")
+		list.onChange("collapse-work", "tools")
+		expect(getWorkViewLevel()).toBe("open")
+		expect(isRowOpen("k")).toBe(false)
+		expect(isRowOpen("other")).toBe(true)
+	})
+
+	it("keeps the row view when the write fails", () => {
+		const { list } = makeList()
+		maybeInjectCollapseWorkSetting(list)
+		applyExpandStep({ level: "open" })
+		settings.writeFails = true
+		list.onChange("collapse-work", "all")
+		expect(getWorkViewLevel()).toBe("open")
+	})
+
+	it("ignores an unknown value without touching the row view", () => {
+		const { list } = makeList()
+		maybeInjectCollapseWorkSetting(list)
+		applyExpandStep({ level: "open" })
+		list.onChange("collapse-work", "sideways")
+		expect(getWorkViewLevel()).toBe("open")
+		expect(settings.mode).toBe("tools")
+	})
+
 	it("ignores objects that are not settings lists", () => {
 		expect(maybeInjectCollapseWorkSetting(undefined)).toBe(false)
 		expect(maybeInjectCollapseWorkSetting({})).toBe(false)
@@ -938,101 +962,595 @@ describe("maybeInjectCollapseWorkSetting", () => {
 	})
 })
 
-describe("muteAssistantLines memoization", () => {
-	it("returns the cached result for the same input array and colour", () => {
-		const lines = ["first line", "second line"]
-		const first = muteAssistantLines(lines, "\x1b[90m")
-		const second = muteAssistantLines(lines, "\x1b[90m")
-		expect(second).toBe(first)
+// ---------------------------------------------------------------------------
+// Render patches driven by the fold plan
+// ---------------------------------------------------------------------------
 
-		const other = muteAssistantLines(["different"], "\x1b[90m")
-		expect(other).not.toBe(first)
+describe("fold render patches", () => {
+	let releaseThinkingPatch: () => Promise<void>
+	let groupingApi: ReturnType<typeof createExtensionApi>
+	/** Starts a session whose UI reports `fullOutput` as the global tools-expanded flag. */
+	async function startSession(fullOutput: () => boolean, isIdle: () => boolean = () => false): Promise<void> {
+		await groupingApi.emit("session_start", {}, createContext({ ui: { getToolsExpanded: fullOutput }, isIdle }))
+	}
+	async function endSession(): Promise<void> {
+		await groupingApi.emit("session_start", {}, createContext({ hasUI: false }))
+	}
+	// tool-rendering keeps a frame-local outline mode; strip ANSI for text checks.
+	const SGR = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g")
+	const plain = (lines: readonly string[]) => lines.map((l) => l.replace(SGR, ""))
+
+	beforeAll(async () => {
+		releaseThinkingPatch = await retainThinkingStepsPatch(testTheme)
+		groupingApi = createExtensionApi()
+		registerToolGrouping(groupingApi.api)
 	})
-})
-
-describe("folded group row: chrome and click paths", () => {
-	it("renders a spacer line before the folded header so the icon is not glued to the label", () => {
-		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-
-		const first = makeFakeToolHarness(50)
-		const second = makeFakeToolHarness(51)
-		const parent = new Container()
-		parent.addChild(first.fake)
-		parent.addChild(second.fake)
-
-		const lines = first.fake.render(80)
-		expect(lines.length).toBeGreaterThan(0)
-		expect(lines[0]?.trim()).toBe("")
-		const visible = lines.join("\n")
-		expect(visible).toContain("ctrl+o to expand")
+	afterAll(async () => {
+		await releaseThinkingPatch()
+	})
+	afterEach(() => {
+		resetThinkingStepsViewState()
+		resetFoldPlanCache()
 	})
 
-	it("self-shell tools get a framed row with a spacer and a click that expands the run", () => {
-		settings.mode = "tools"
-		// Full registration: the click handler propagates expansion via a patched
-		// setExpanded, which patchToolGroupRendering alone does not install.
-		registerToolGrouping({ on: () => {} } as any)
+	type Block =
+		| { type: "thinking"; thinking: string }
+		| { type: "text"; text: string }
+		| { type: "toolCall"; id: string }
+	const th = (thinking: string): Block => ({ type: "thinking", thinking })
+	const x = (text: string): Block => ({ type: "text", text })
+	const call = (id: string): Block => ({ type: "toolCall", id })
 
-		// Two real components in self mode share the same container (like upstream
-		// MCP tools with a custom renderer); the renderer reports the tool as self-shelled.
-		const make = (id: string) => {
-			const toolDefinition: any = {
-				renderShell: "self",
-				renderCall: () => ({ render: () => [`call-${id}`], invalidate: () => {} }),
-				renderResult: () => ({ render: () => [`result-${id}`], invalidate: () => {} }),
-			}
-			return new ToolExecutionComponent(id, id, {}, {}, toolDefinition, { theme: renderTheme } as any, process.cwd())
+	function assistantMessage(blocks: Block[], extra: Record<string, unknown> = {}): AssistantMessage {
+		const content = blocks.map((b) => (b.type === "toolCall" ? { ...b, name: "read", arguments: {} } : b))
+		const hasCalls = blocks.some((b) => b.type === "toolCall")
+		const msg = {
+			role: "assistant",
+			timestamp: 1,
+			content,
+			stopReason: hasCalls ? "toolUse" : "stop",
+			provider: "test",
+			api: "test",
+			model: "test",
+			usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0 },
+			...extra,
 		}
+		return msg as unknown as AssistantMessage
+	}
 
-		const first = make("tc-self-1")
-		const second = make("tc-self-2")
-		// Mark both completed: without a result upstream keeps isPartial=true, which
-		// real-Renderer grouping correctly refuses to fold.
-		for (const tool of [first, second]) {
-			tool.updateResult({ content: [], isError: false }, false)
+	function message(blocks: Block[], extra: Record<string, unknown> = {}): AssistantMessageComponent {
+		return messageOf(assistantMessage(blocks, extra))
+	}
+
+	function messageOf(msg: AssistantMessage): AssistantMessageComponent {
+		return new AssistantMessageComponent(msg, true, undefined, "THINKING_LABEL", 1, [])
+	}
+
+	function tool(id: string, opts: { running?: boolean; failed?: boolean } = {}): any {
+		const fake = makeFakeToolHarness(0).fake
+		fake.toolCallId = id
+		fake.contentBox.children = [
+			{ render: () => [`call-${id}`], invalidate: () => {} },
+			{ render: () => [`result-${id}`], invalidate: () => {} },
+		]
+		fake.updateDisplay = () => {}
+		if (opts.running) {
+			fake.isPartial = true
+			fake.result = undefined
 		}
+		if (opts.failed) fake.result = { content: [], isError: true }
+		return fake
+	}
+
+	function chat(...children: object[]): Container {
 		const parent = new Container()
-		parent.addChild(first)
-		parent.addChild(second)
+		for (const child of children) parent.addChild(child as any)
+		return parent
+	}
 
-		const lines = (first as any).render(80)
-		expect(lines[0]?.trim()).toBe("")
-		expect(lines.join("\n")).toMatch(/Done|Worked for/)
-		expect(lines.join("\n")).toContain("ctrl+o to expand")
+	const text = (lines: readonly string[]) => plain(lines).join("\n")
 
-		;(second as any).result = { content: [], isError: false }
-		// The folded summary is owned by the first completed member (the row tool),
-		// so its own handleMouse drives expansion for the whole run.
-		const event = { type: "click", button: "left" }
-		const result = (first as any).handleMouse(event)
+	function typicalTurn() {
+		const m1 = message([th("first thought"), x("FIRST_NOTE"), call("A"), call("B"), call("C")])
+		const tools1 = [tool("A"), tool("B"), tool("C")]
+		const m2 = message([th("second thought"), x("SECOND_NOTE"), call("D"), call("E")])
+		const tools2 = [tool("D"), tool("E")]
+		const m3 = message([th("third thought"), x("FINAL_ANSWER")])
+		const parent = chat(m1, ...tools1, m2, ...tools2, m3)
+		return { parent, m1, m2, m3, tools: [...tools1, ...tools2] }
+	}
+
+	it("off mode renders every component exactly as classic", () => {
+		settings.mode = "off"
+		const { m1, m3, tools } = typicalTurn()
+		for (const component of [m1, m3]) {
+			expect(component.render(80)).toEqual(classicAssistantRender.call(component, 80))
+		}
+		for (const component of tools) {
+			expect(component.render(80)).toEqual(classicToolRender.call(component, 80))
+		}
+	})
+
+	it("tools mode gives two rows, keeps the notes in normal colour and hides later thinking", () => {
+		settings.mode = "tools"
+		const { parent, m1, m2 } = typicalTurn()
+		const out = text(parent.render(80))
+		expect(out.match(/Done · read \d files/g)).toHaveLength(2)
+		expect(out).toContain("read 3 files")
+		expect(out).toContain("read 2 files")
+		expect(out).toContain("FIRST_NOTE")
+		expect(out).toContain("SECOND_NOTE")
+		expect(out).toContain("FINAL_ANSWER")
+		expect(out.match(/THINKING_LABEL/g)).toHaveLength(1)
+		for (const id of ["A", "B", "C", "D", "E"]) expect(out).not.toContain(`call-${id}`)
+		// Text lines are byte-identical to classic: no greying.
+		const classicLines = [...classicAssistantRender.call(m1, 80), ...classicAssistantRender.call(m2, 80)]
+		const noteLines = parent.render(80).filter((l: string) => l.includes("FIRST_NOTE") || l.includes("SECOND_NOTE"))
+		for (const line of noteLines) expect(classicLines).toContain(line)
+	})
+
+	it("quiet work folds the turn's thinking into its rows and shows thought in the row", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const { parent } = typicalTurn()
+		const out = text(parent.render(80))
+		expect(out).not.toContain("THINKING_LABEL")
+		expect(out.match(/Done · thought, read \d files/g)).toHaveLength(2)
+		expect(out).toContain("FIRST_NOTE")
+		expect(out).toContain("SECOND_NOTE")
+		expect(out).toContain("FINAL_ANSWER")
+		await endSession()
+	})
+
+	it("quiet work makes a single tool a row", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const parent = chat(message([x("NOTE"), call("A")]), tool("A"), message([x("ANSWER")]))
+		const out = text(parent.render(80))
+		expect(out).toContain("Done · read 1 file")
+		expect(out).not.toContain("call-A")
+		await endSession()
+	})
+
+	it("quiet work marks a single failed web_fetch row as failed", async () => {
+		settings.mode = "tools"
+		setQuietWorkOverrideForTest(true)
+		await startSession(
+			() => false,
+			() => true,
+		)
+		const fetch = tool("A")
+		fetch.toolName = "web_fetch"
+		fetch.args = { url: "https://x.invalid" }
+		fetch.result = { content: [{ type: "text", text: "Error: getaddrinfo ENOTFOUND x.invalid" }] }
+		const parent = chat(message([x("NOTE"), call("A")]), fetch, message([x("ANSWER")]))
+		const out = text(parent.render(80))
+		expect(out).toContain("✗")
+		expect(out).toContain("1 failed call")
+		await endSession()
+	})
+
+	it("all mode folds the interstitial note and keeps the final answer", () => {
+		settings.mode = "all"
+		const { parent } = typicalTurn()
+		const out = text(parent.render(80))
+		expect(out.match(/Done · /g)).toHaveLength(1)
+		expect(out).toContain("read 5 files")
+		expect(out).toContain("FIRST_NOTE")
+		expect(out).not.toContain("SECOND_NOTE")
+		expect(out).toContain("FINAL_ANSWER")
+	})
+
+	it("a final answer keeps its markers and worked line when its thinking folds", () => {
+		settings.mode = "tools"
+		const { m3, parent } = typicalTurn()
+		;(m3 as any).lastMessage._piClaudeStyleWorkedDurationMs = 65_000
+		parent.render(80)
+		const classic = classicAssistantRender.call(m3, 80)
+		const folded = m3.render(80)
+		const thinkingAt = classic.findIndex((l: string) => l.includes("THINKING_LABEL"))
+		expect(thinkingAt).toBeGreaterThan(0)
+		// Classic minus the thinking line and the gap after it.
+		const expected = classic.filter((_l: string, i: number) => i !== thinkingAt && i !== thinkingAt + 1)
+		expect(folded).toEqual(expected)
+		expect(text(folded)).toContain("✻ Worked for 1m 5s")
+		expect(folded[0]).toContain("\x1b]133;A\x07")
+		expect(folded[folded.length - 1]).toContain("\x1b]133;B\x07")
+	})
+
+	it("a final message with only thinking keeps its worked line when the thinking folds", () => {
+		settings.mode = "tools"
+		const last = message([th("wrap up")])
+		;(last as any).lastMessage._piClaudeStyleWorkedDurationMs = 12_000
+		chat(message([x("intro")]), tool("A"), tool("B"), last)
+		const lines = last.render(80)
+		expect(text(lines)).not.toContain("THINKING_LABEL")
+		expect(text(lines)).toContain("✻ Worked for 12s")
+		expect(lines[0]).toContain("\x1b]133;A\x07")
+	})
+
+	describe("pending tools and the agent state", () => {
+		afterEach(endSession)
+
+		it("shows a pending tool as running while the agent works", async () => {
+			settings.mode = "tools"
+			await startSession(
+				() => false,
+				() => false,
+			)
+			const a = tool("A")
+			chat(message([x("intro")]), a, tool("B", { running: true }))
+			const out = text(a.render(80))
+			expect(out).toContain("Working")
+			expect(out).not.toContain("interrupted")
+		})
+
+		it("shows a pending tool as interrupted once the agent is idle", async () => {
+			settings.mode = "tools"
+			await startSession(
+				() => false,
+				() => true,
+			)
+			const a = tool("A")
+			const b = tool("B", { running: true })
+			chat(message([x("intro")]), a, b)
+			const out = text(a.render(80))
+			expect(out).toContain("Done · read 2 files · 1 interrupted call")
+			expect(out).not.toContain("Working")
+			expect(b.render(80)).toEqual([])
+		})
+
+		it("keeps a pending tool running when the idle check throws", async () => {
+			settings.mode = "tools"
+			await startSession(
+				() => false,
+				() => {
+					throw new Error("stale context")
+				},
+			)
+			const a = tool("A")
+			chat(message([x("intro")]), a, tool("B", { running: true }))
+			expect(text(a.render(80))).toContain("Working")
+		})
+	})
+
+	it("a hidden message with only thinking and no worked line renders nothing", () => {
+		settings.mode = "tools"
+		const middle = message([th("between")])
+		chat(message([x("intro")]), tool("A"), middle, tool("B"))
+		expect(middle.render(80)).toEqual([])
+	})
+
+	it("a message without text owns the row and ends with it", () => {
+		settings.mode = "tools"
+		const m = message([th("plan"), call("A"), call("B")])
+		const a = tool("A")
+		const b = tool("B")
+		chat(message([x("intro")]), m, a, b)
+		const lines = plain(m.render(80))
+		expect(lines.join("\n")).not.toContain("THINKING_LABEL")
+		expect(lines.filter((l) => l.trim() !== "").at(-1)).toMatch(/─|Done · read 2 files/)
+		expect(lines.join("\n")).toContain("Done · read 2 files")
+		expect(a.render(80)).toEqual([])
+		expect(b.render(80)).toEqual([])
+	})
+
+	it("an interstitial message hidden in all mode renders nothing", () => {
+		settings.mode = "all"
+		const note = message([x("BETWEEN")])
+		chat(tool("A"), tool("B"), note, tool("C"), tool("D"))
+		expect(note.render(80)).toEqual([])
+	})
+
+	it("ctrl+o open shows member headers without full output", () => {
+		settings.mode = "tools"
+		const { parent } = typicalTurn()
+		applyExpandStep({ level: "open" })
+		const out = text(parent.render(80))
+		expect(out).toContain("call-B")
+		expect(out).toContain("call-E")
+		expect(out.match(/Done · /g)).toHaveLength(2)
+		expect(out).toContain("for full output")
+		expect(out.match(/THINKING_LABEL/g)?.length).toBe(3)
+		applyExpandStep({ level: "folded" })
+	})
+
+	it("a click on a folded row header opens only that row", () => {
+		settings.mode = "tools"
+		const { parent, tools } = typicalTurn()
+		parent.render(80)
+		const [a, , , d] = tools
+		const header = plain(a.render(80)).findIndex((l: string) => l.includes("Done ·"))
+		const result = a.handleMouse({ type: "click", button: "left", x: 2, y: header, width: 80, height: 10 })
 		expect(result).toEqual({ handled: true })
-		expect((second as any).expanded).toBe(true)
-		expect((first as any).expanded).toBe(true)
-
-		// Expand restores real children once expanded no longer folds: the rendered
-		// transcript shows the original tool output, not the group summary.
-		;(second as any).updateDisplay()
-		const restored = (first as any).render(80).join("\n")
-		expect(restored).toContain("result-tc-self-1")
-		expect(restored).not.toContain("ctrl+o to expand")
+		const out = text(parent.render(80))
+		expect(out).toContain("call-B")
+		expect(out).not.toContain("call-E")
+		expect(d.render(80).length).toBeGreaterThan(0)
+		// The click toggled a row, not a tool's full output.
+		expect(a.expanded).toBe(false)
 	})
 
-	it("self-shell with no container still renders the group header instead of dropping it", () => {
+	it("a member expanded by a click does not make the row hint say collapse", async () => {
 		settings.mode = "tools"
-		patchAddChild()
-		patchToolGroupRendering()
-
-		const first = makeFakeToolHarness(70)
-		const second = makeFakeToolHarness(71)
-		for (const harness of [first, second]) {
-			harness.fake.getRenderShell = () => "self"
+		await startSession(() => false)
+		try {
+			const { parent, tools } = typicalTurn()
+			applyExpandStep({ level: "open" })
+			tools[0].setExpanded(true)
+			const out = text(parent.render(80))
+			expect(out).toContain("for full output")
+			expect(out).not.toContain("to collapse")
+		} finally {
+			applyExpandStep({ level: "folded" })
+			await endSession()
 		}
-		const parent = new Container()
-		parent.addChild(first.fake)
-		parent.addChild(second.fake)
-		const lines = first.fake.render(80)
-		expect(lines.join("\n")).toMatch(/Done|Worked for/)
+	})
+
+	it("the row hint says collapse when full output is on for the session", async () => {
+		settings.mode = "tools"
+		await startSession(() => true)
+		try {
+			const { parent } = typicalTurn()
+			applyExpandStep({ level: "full" })
+			expect(text(parent.render(80))).toContain("to collapse")
+		} finally {
+			applyExpandStep({ level: "folded" })
+			await endSession()
+		}
+	})
+
+	it("a click below the header of an open row goes to the tool itself", () => {
+		settings.mode = "tools"
+		const { parent, tools } = typicalTurn()
+		applyExpandStep({ level: "open" })
+		parent.render(80)
+		const a = tools[0]
+		const rowHeight = plain(a.render(80)).findIndex((l: string) => l.includes("call-A"))
+		a.handleMouse({ type: "click", button: "left", x: 2, y: rowHeight, width: 80, height: 20 })
+		// Still open: the click did not toggle the row.
+		expect(text(parent.render(80))).toContain("call-B")
+		applyExpandStep({ level: "folded" })
+	})
+
+	it("press and move events on the header are not swallowed as clicks", () => {
+		settings.mode = "tools"
+		const { parent, tools } = typicalTurn()
+		parent.render(80)
+		const a = tools[0]
+		const header = plain(a.render(80)).findIndex((l: string) => l.includes("Done ·"))
+		expect(a.handleMouse({ type: "press", button: "left", x: 2, y: header, width: 80, height: 10 })).toBeUndefined()
+		expect(text(parent.render(80))).not.toContain("call-B")
+	})
+
+	it("a failed tool shows as a count on the folded row", () => {
+		settings.mode = "tools"
+		const parent = chat(tool("A"), tool("B", { failed: true }), tool("C"))
+		const out = text(parent.render(80))
+		expect(out).toContain("1 failed call")
+		expect(out).not.toContain("call-B")
+	})
+
+	it("a running tool at the tail keeps its live output under the row", () => {
+		settings.mode = "tools"
+		const parent = chat(tool("A"), tool("B"), tool("C", { running: true }))
+		const out = text(parent.render(80))
+		expect(out).toContain("Working")
+		expect(out).toContain("call-C")
+		expect(out).not.toContain("call-B")
+	})
+
+	it("decision tools never fold", () => {
+		settings.mode = "all"
+		const plan = tool("P")
+		plan.toolName = "submit_plan"
+		const parent = chat(tool("A"), tool("B"), plan, tool("C"), tool("D"))
+		const out = text(parent.render(80))
+		expect(out).toContain("call-P")
+		expect(out.match(/Done · /g)).toHaveLength(2)
+	})
+
+	it("falls back to the classic render when the fold path throws", () => {
+		settings.mode = "tools"
+		const a = tool("A")
+		const b = tool("B")
+		// Row text reads the tool args; a throwing getter breaks only the row.
+		Object.defineProperty(b, "args", {
+			get() {
+				throw new Error("boom")
+			},
+		})
+		chat(a, b)
+		expect(a.render(80)).toEqual(classicToolRender.call(a, 80))
+	})
+
+	it("shows the thinking of a streaming message after finished tools, and folds it once streaming ends", () => {
+		settings.mode = "tools"
+		const msg = assistantMessage([th("live thought")])
+		const live = messageOf(msg)
+		live.updateContent(msg, true)
+		const parent = chat(message([x("intro")]), tool("A"), tool("B"), live)
+		const streaming = text(parent.render(80))
+		expect(streaming).toContain("Done · read 2 files")
+		expect(text(live.render(80))).toContain("THINKING_LABEL")
+
+		live.updateContent(msg, false)
+		resetFoldPlanCache()
+		expect(text(parent.render(80))).toContain("Done · read 2 files")
+		expect(live.render(80)).toEqual([])
+	})
+
+	describe("full output from the session flag", () => {
+		afterEach(async () => {
+			applyExpandStep({ level: "folded" })
+			await endSession()
+		})
+
+		it("opens rows and says collapse when the session starts with full output on", async () => {
+			settings.mode = "tools"
+			await startSession(() => true)
+			expect(getWorkViewLevel()).toBe("folded")
+			const { parent } = typicalTurn()
+			const out = text(parent.render(80))
+			expect(out).toContain("call-B")
+			expect(out).toContain("call-E")
+			expect(out).toContain("to collapse")
+			expect(out).not.toContain("to expand")
+		})
+
+		it("follows a dialog that flips full output with no event", async () => {
+			settings.mode = "tools"
+			let full = false
+			await startSession(() => full)
+			const { parent } = typicalTurn()
+			let out = text(parent.render(80))
+			expect(out).not.toContain("call-B")
+			expect(out).toContain("to expand")
+
+			full = true
+			resetFoldPlanCache()
+			out = text(parent.render(80))
+			expect(out).toContain("call-B")
+			expect(out).toContain("to collapse")
+
+			full = false
+			resetFoldPlanCache()
+			out = text(parent.render(80))
+			expect(out).not.toContain("call-B")
+			expect(out).toContain("to expand")
+		})
+
+		it("keeps rows open on a header click and stores no override", async () => {
+			settings.mode = "tools"
+			let full = true
+			await startSession(() => full)
+			const { parent, tools } = typicalTurn()
+			parent.render(80)
+			const a = tools[0]
+			const header = plain(a.render(80)).findIndex((l: string) => l.includes("Done ·"))
+			expect(header).toBeGreaterThanOrEqual(0)
+			const result = a.handleMouse({ type: "click", button: "left", x: 2, y: header, width: 80, height: 10 })
+			// Consumed, so the tool below does not get a click aimed at the header.
+			expect(result).toEqual({ handled: true })
+			expect(text(parent.render(80))).toContain("call-B")
+			expect(isRowOpen("A")).toBe(false)
+
+			// With full output off again the row is folded: the click left nothing behind.
+			full = false
+			resetFoldPlanCache()
+			expect(text(parent.render(80))).not.toContain("call-B")
+		})
+	})
+
+	describe("clicks under an open row owned by a message", () => {
+		function ownedRow() {
+			const m = message([x("NOTE"), th("plan"), call("A"), call("B")])
+			const parent = chat(message([x("intro")]), m, tool("A"), tool("B"))
+			const owner = (m as any).contentContainer.children.find((part: object) => messagePartKind(part) === "thinking")
+			const spy = vi.fn(() => ({ handled: true as const }))
+			owner.handleMouse = spy
+			return { m, parent, owner, spy }
+		}
+
+		afterEach(() => applyExpandStep({ level: "folded" }))
+
+		it("sends a click on the owner's lines to the owner with a shifted y", () => {
+			settings.mode = "tools"
+			applyExpandStep({ level: "open" })
+			const { m, parent, owner, spy } = ownedRow()
+			parent.render(80)
+			const lines = m.render(80)
+			const selfLines = owner.render(80)
+			expect(selfLines.length).toBeGreaterThan(0)
+			const selfStart = lines.length - selfLines.length
+			const click = { type: "click", button: "left", x: 2, y: selfStart, width: 80, height: lines.length } as const
+			expect(m.handleMouse(click as any)).toEqual({ handled: true })
+			expect(spy).toHaveBeenCalledTimes(1)
+			expect(spy).toHaveBeenCalledWith(expect.objectContaining({ y: 0, height: selfLines.length }))
+			// The row stays open: the click went to the part, not the header.
+			expect(text(m.render(80))).toContain("THINKING_LABEL")
+		})
+
+		it("still toggles the row on a header click", () => {
+			settings.mode = "tools"
+			applyExpandStep({ level: "open" })
+			const { m, parent, spy } = ownedRow()
+			parent.render(80)
+			const header = plain(m.render(80)).findIndex((l) => l.includes("Done ·"))
+			expect(header).toBeGreaterThan(0)
+			const click = { type: "click", button: "left", x: 2, y: header, width: 80, height: 20 } as const
+			expect(m.handleMouse(click as any)).toEqual({ handled: true })
+			expect(spy).not.toHaveBeenCalled()
+			expect(text(m.render(80))).not.toContain("THINKING_LABEL")
+		})
+
+		it("does not send clicks above the row or below the owner to the owner", () => {
+			settings.mode = "tools"
+			applyExpandStep({ level: "open" })
+			const { m, parent, spy } = ownedRow()
+			parent.render(80)
+			const lines = m.render(80)
+			const above = { type: "click", button: "left", x: 2, y: 0, width: 80, height: lines.length } as const
+			expect(m.handleMouse(above as any)).toBeUndefined()
+			const below = { ...above, y: lines.length }
+			expect(m.handleMouse(below as any)).toBeUndefined()
+			expect(spy).not.toHaveBeenCalled()
+		})
+
+		it("sends nothing to the owner while the row is folded", () => {
+			settings.mode = "tools"
+			const { m, parent, spy } = ownedRow()
+			parent.render(80)
+			const lines = m.render(80)
+			for (let y = 0; y < lines.length + 2; y++) {
+				m.handleMouse({ type: "press", button: "left", x: 2, y, width: 80, height: lines.length } as any)
+			}
+			expect(spy).not.toHaveBeenCalled()
+		})
+	})
+
+	describe("tools that draw their own shell", () => {
+		function selfShell(id: string): any {
+			const fake = tool(id)
+			fake.toolDefinition = { name: "read", renderShell: "self" }
+			fake.selfRenderContainer = { render: () => [`self-${id}`], invalidate: () => {} }
+			fake.imageComponents = []
+			fake.imageSpacers = []
+			return fake
+		}
+
+		it("draws only the folded row when it owns the row", () => {
+			settings.mode = "tools"
+			const a = selfShell("A")
+			expect(a.getRenderShell()).toBe("self")
+			chat(a, tool("B"))
+			const out = text(a.render(80))
+			expect(out).toContain("Done · read 2 files")
+			expect(out).not.toContain("self-A")
+		})
+
+		it("renders nothing as a hidden member", () => {
+			settings.mode = "tools"
+			const b = selfShell("B")
+			chat(tool("A"), b)
+			expect(b.render(80)).toEqual([])
+		})
+	})
+
+	it("keeps the filtered children array stable so the message render cache hits", () => {
+		settings.mode = "tools"
+		const { m3, parent } = typicalTurn()
+		parent.render(80)
+		const first = m3.render(80)
+		resetFoldPlanCache()
+		expect(m3.render(80)).toBe(first)
 	})
 })
