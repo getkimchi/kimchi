@@ -13,10 +13,10 @@ import { type Mocked, vi } from "vitest"
 import { createModelRegistry } from "./model-registry.js"
 import { testTheme } from "./theme.js"
 
-export function createCommandContext(): ExtensionCommandContext {
+export function createCommandContext(overrides?: Parameters<typeof createContext>[0]): ExtensionCommandContext {
 	return {
-		...createContext(),
-		getSystemPromptOptions: vi.fn(() => ({ cwd: "/tmp" })),
+		...createContext(overrides),
+		getSystemPromptOptions: vi.fn(() => ({ cwd: overrides?.cwd ?? "/tmp" })),
 		waitForIdle: vi.fn(async () => {}),
 		newSession: vi.fn(async () => ({ cancelled: false })),
 		fork: vi.fn(async () => ({ cancelled: false })),

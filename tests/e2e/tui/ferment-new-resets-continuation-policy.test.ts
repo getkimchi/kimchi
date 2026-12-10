@@ -21,6 +21,7 @@ test("a new interactive ferment resets automated continuation to manual", async 
 		{
 			artifactName: "ferment-new-resets-continuation-policy",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			responses: [{ stream: ["The old ferment draft is ready."] }, { stream: ["The new ferment draft is ready."] }],
 		},
 		async (_fixture, trace) => {

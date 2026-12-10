@@ -40,6 +40,7 @@ test("draft with persisted proposal reopens plan review across session restart",
 		{
 			artifactName: "ferment-draft-proposal-persistence",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			// No propose_ferment_scoping in the response script: the review is
 			// re-armed from disk, not from a model tool call. A benign text
 			// stream keeps the (post-resume) turn non-empty without re-proposing.

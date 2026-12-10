@@ -72,6 +72,7 @@ test("per-scope staleness: step work and step writes keep global-list pressure a
 		{
 			artifactName: "todos-scope-staleness",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 1_000_000, maxTokens: 4096 }],
 			responses: [
 				// Turn 1: propose scoping (same entry flow as the other
