@@ -89,8 +89,11 @@ test("theme selector can select and save the bundled red theme", async ({ termin
 			terminal.submit("")
 			await waitForText(terminal, "→ system", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
-			// The picker lists system first, then the other themes alphabetically.
-			for (let i = 0; i < 15; i++) terminal.keyDown()
+			const redIsHighlighted = () => terminal.getViewableBuffer().some((row) => row.join("").trim() === "→ red")
+			for (let attempts = 0; attempts < 30 && !redIsHighlighted(); attempts++) {
+				terminal.keyDown()
+				await new Promise((resolve) => setTimeout(resolve, 50))
+			}
 			await waitForText(terminal, "→ red", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("highlighted red")
 

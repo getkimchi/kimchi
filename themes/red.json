@@ -54,7 +54,7 @@
 		"mdHr": "border-muted",
 		"mdListBullet": "accent-coral",
 		"toolDiffAdded": "accent-green",
-		"toolDiffRemoved": "accent-red",
+		"toolDiffRemoved": "accent-coral",
 		"toolDiffContext": "text-muted",
 		"syntaxComment": "text-dim",
 		"syntaxKeyword": "accent-coral",
