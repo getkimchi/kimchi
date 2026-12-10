@@ -33,6 +33,7 @@ export const SLASH_COMMANDS = {
 	update: { hint: "Manage kimchi auto-update" },
 	"remote-start": { hint: "Start a new Remote session for this folder" },
 	"remote-workspaces": { hint: "Browse remote workspaces and their Kimchi sessions" },
+	"demo-git-connect": { hint: "Prototype: in-context GitHub/GitLab connect prompt" },
 	teleport: { hint: "Teleport to a remote workspace" },
 	sync: { hint: "Sync files between local and sandbox workspace" },
 	terminal: { hint: "Open a raw SSH shell into a sandbox workspace" },

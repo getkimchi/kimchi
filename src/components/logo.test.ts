@@ -19,7 +19,6 @@ vi.mock("../utils.js", () => ({
 
 const {
 	LogoHeader,
-	LEAVE_REMOTE_HINT,
 	LOCAL_REMOTE_BENEFIT,
 	REMOTE_EXIT_HINT,
 	REMOTE_INSTALL_HINT,
@@ -108,7 +107,7 @@ describe("LogoHeader", () => {
 		expect(tip).toContain("Remote workspaces:")
 		expect(tip).toContain(LOCAL_REMOTE_BENEFIT)
 		expect(rightText).toContain("/remote-workspaces")
-		expect(rightText).toContain(LEAVE_REMOTE_HINT)
+		expect(rightText).not.toContain("/exit")
 		expect(rightText).not.toContain("/remote to create and manage")
 		expect(rightText).not.toContain("/remote-start")
 		expect(rightText).not.toContain("/resume")
@@ -116,20 +115,13 @@ describe("LogoHeader", () => {
 		expect(rightText).not.toContain("network access")
 		expect(rightText).not.toContain("Templates set up")
 
-		// Contains a horizontal rule in the right column
-		const hrRow = lines.slice(1, -1).find((l) => {
-			const stripped = stripAnsi(l)
-			return stripped.includes("──")
-		})
-		expect(hrRow).toBeDefined()
-
 		// No content line exceeds the requested width
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(120)
 		}
 	})
 
-	it("points a local session to /remote-workspaces and /exit", () => {
+	it("points a local session to /remote-workspaces without /exit", () => {
 		const theme = createMockTheme()
 		const text = (): string =>
 			new LogoHeader(theme)
@@ -139,17 +131,17 @@ describe("LogoHeader", () => {
 				.join(" ")
 				.replace(/\s+/g, " ")
 		expect(text()).toContain(LOCAL_REMOTE_BENEFIT)
-		expect(text()).toContain(LEAVE_REMOTE_HINT)
+		expect(text()).not.toContain("/exit")
 		expect(text()).not.toContain("/remote to create and manage")
 		expect(text()).not.toContain("/remote-start")
 		expect(text()).not.toContain("/resume")
 		expect(text()).not.toContain("ctrl+e")
 	})
 
-	it("highlights /remote-workspaces and /exit on Local", () => {
+	it("highlights /remote-workspaces on Local without /exit", () => {
 		const rendered = new LogoHeader(createMockTheme()).render(180).join("\n")
 		expect(rendered).toContain(`\x1b[36m/remote-workspaces${RST_FG}`)
-		expect(rendered).toContain(`\x1b[36m/exit${RST_FG}`)
+		expect(rendered).not.toContain(`\x1b[36m/exit${RST_FG}`)
 		expect(rendered).not.toContain(`\x1b[36m/resume${RST_FG}`)
 	})
 
@@ -184,7 +176,7 @@ describe("LogoHeader", () => {
 		expect(rightText).toContain("isolated and secure")
 		// Hyphenated command may wrap mid-token at this width.
 		expect(rightText.replace(/ /g, "")).toContain("/remote-workspaces")
-		expect(rightText).toContain("/exit")
+		expect(rightText).not.toContain("/exit")
 		expect(rightText).not.toContain("/remote-start")
 		expect(rightText).not.toContain("/resume")
 		expect(rightText).not.toContain("ctrl+e")
@@ -434,10 +426,10 @@ describe("LogoHeader", () => {
 
 			// Exit is the last non-empty right-column row (flush to the box bottom).
 			const lastContent = [...rows].reverse().find((row) => row.trim().length > 0) ?? ""
-			expect(lastContent.replace(/\s+/g, " ").trim()).toContain("To exit the remote session")
+			expect(lastContent.replace(/\s+/g, " ").trim()).toContain("To go back to the workspace terminal")
 			expect(lastContent).toContain("/exit")
 			const installAt = rows.findIndex((row) => row.includes("missing any dependencies"))
-			const exitAt = rows.findIndex((row) => row.includes("To exit the remote session"))
+			const exitAt = rows.findIndex((row) => row.includes("To go back to the workspace terminal"))
 			expect(installAt).toBeGreaterThan(ruleAt)
 			expect(exitAt).toBeGreaterThan(installAt)
 		})

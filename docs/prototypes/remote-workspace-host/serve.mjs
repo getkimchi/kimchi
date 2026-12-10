@@ -10,6 +10,7 @@
 //     a mock-folder file saying whether the current folder is a git repo (KIMCHI_REMOTE_PROTOTYPE_FOLDER),
 //     a start-folder file choosing project folder or workspace home (KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER),
 //     a connectors file saying whether OAuth apps exist under Connectors (KIMCHI_REMOTE_PROTOTYPE_CONNECTORS),
+//     a git-auth file saying whether GitHub/GitLab are already connected (KIMCHI_REMOTE_PROTOTYPE_GIT_AUTH),
 //     and a UX version file (KIMCHI_REMOTE_PROTOTYPE_UX) selecting V1 vs V2;
 //     so your real ~/.config/kimchi preferences are never touched;
 //   - the sidebar page, which edits that same file through /api/preferences (live, both directions)
@@ -46,6 +47,7 @@ const accountFile = join(sandbox, "account.json")
 const folderFile = join(sandbox, "folder.json")
 const startFolderFile = join(sandbox, "startfolder.json")
 const connectorsFile = join(sandbox, "connectors.json")
+const gitAuthFile = join(sandbox, "git-auth.json")
 const uxFile = join(sandbox, "ux.json")
 const socketPath = join(sandbox, "term.sock")
 const binDir = join(sandbox, "bin")
@@ -77,6 +79,7 @@ function defaultBundle(_version) {
 		folder: { folder: "git" },
 		startFolder: { startFolder: "project" },
 		connectors: { connectors: "configured" },
+		gitAuth: { gitAuth: "connected" },
 	}
 }
 
@@ -123,6 +126,10 @@ function normalizeConnectors(next) {
 	return { connectors: next?.connectors === "none" ? "none" : "configured" }
 }
 
+function normalizeGitAuth(next) {
+	return { gitAuth: next?.gitAuth === "disconnected" ? "disconnected" : "connected" }
+}
+
 function atomicWrite(path, value) {
 	writeFileSync(`${path}.tmp`, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
 	renameSync(`${path}.tmp`, path)
@@ -141,6 +148,7 @@ function writeActiveFiles() {
 	atomicWrite(folderFile, bundle.folder)
 	atomicWrite(startFolderFile, bundle.startFolder)
 	atomicWrite(connectorsFile, bundle.connectors)
+	atomicWrite(gitAuthFile, bundle.gitAuth)
 	atomicWrite(uxFile, { version: activeVersion })
 }
 
@@ -173,6 +181,11 @@ function syncBundleFromDisk() {
 	} catch {
 		/* keep in-memory */
 	}
+	try {
+		bundle.gitAuth = normalizeGitAuth(JSON.parse(readFileSync(gitAuthFile, "utf8")))
+	} catch {
+		/* keep in-memory */
+	}
 }
 
 function snapshot() {
@@ -185,6 +198,7 @@ function snapshot() {
 		folder: { ...bundle.folder },
 		startFolder: { ...bundle.startFolder },
 		connectors: { ...bundle.connectors },
+		gitAuth: { ...bundle.gitAuth },
 	}
 }
 
@@ -240,6 +254,16 @@ function writeConnectors(next) {
 	return { ...bundles[activeVersion].connectors }
 }
 
+function readGitAuth() {
+	syncBundleFromDisk()
+	return { ...bundles[activeVersion].gitAuth }
+}
+function writeGitAuth(next) {
+	bundles[activeVersion].gitAuth = normalizeGitAuth(next)
+	writeActiveFiles()
+	return { ...bundles[activeVersion].gitAuth }
+}
+
 function readUx() {
 	return snapshot()
 }
@@ -281,6 +305,7 @@ const ttyd = spawn(
 			KIMCHI_REMOTE_PROTOTYPE_FOLDER: folderFile,
 			KIMCHI_REMOTE_PROTOTYPE_STARTFOLDER: startFolderFile,
 			KIMCHI_REMOTE_PROTOTYPE_CONNECTORS: connectorsFile,
+			KIMCHI_REMOTE_PROTOTYPE_GIT_AUTH: gitAuthFile,
 			KIMCHI_REMOTE_PROTOTYPE_UX: uxFile,
 		},
 	},
@@ -329,6 +354,7 @@ const server = createServer(async (request, response) => {
 		"/api/folder": [readFolder, writeFolder],
 		"/api/startfolder": [readStartFolder, writeStartFolder],
 		"/api/connectors": [readConnectors, writeConnectors],
+		"/api/git-auth": [readGitAuth, writeGitAuth],
 		"/api/ux": [readUx, writeUx],
 	}[path]
 	if (resource) {

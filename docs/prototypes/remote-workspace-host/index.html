@@ -82,6 +82,12 @@
 		<label class="opt"><input type="radio" name="connectors" value="none"><span>No OAuth apps</span><small>Create flow asks user to ask admin under Connectors.</small></label>
 	</fieldset>
 
+	<fieldset id="gitauth">
+		<legend>Git connections</legend>
+		<label class="opt"><input type="radio" name="gitAuth" value="connected"><span>Connected</span><small>Git clone/fetch works — no in-context prompt.</small></label>
+		<label class="opt"><input type="radio" name="gitAuth" value="disconnected"><span>Not connected</span><small>Agent git clone prompts to connect GitHub/GitLab.</small></label>
+	</fieldset>
+
 	<fieldset>
 		<button class="action" id="reset" type="button">Clear saved defaults</button>
 	</fieldset>
@@ -91,6 +97,7 @@
 		<p><code>kimchi</code> always starts locally</p>
 		<p><code>/remote-workspaces</code> — create and manage remote workspaces and sessions</p>
 		<p><code>ctrl+e</code> — switch this session to Remote</p>
+		<p>With <strong>Not connected</strong>: type <code>/demo-git-connect</code> in Kimchi</p>
 	</div>
 	<p class="status" id="status" role="status"></p>
 </aside>
@@ -107,6 +114,7 @@
 	let folder = { folder: "git" };
 	let startFolder = { startFolder: "project" };
 	let connectors = { connectors: "configured" };
+	let gitAuth = { gitAuth: "connected" };
 	let saving = false;
 
 	function render() {
@@ -117,6 +125,7 @@
 		for (const input of document.querySelectorAll('input[name="folder"]')) input.checked = input.value === folder.folder;
 		for (const input of document.querySelectorAll('input[name="startFolder"]')) input.checked = input.value === startFolder.startFolder;
 		for (const input of document.querySelectorAll('input[name="connectors"]')) input.checked = input.value === connectors.connectors;
+		for (const input of document.querySelectorAll('input[name="gitAuth"]')) input.checked = input.value === gitAuth.gitAuth;
 		for (const input of document.querySelectorAll('input[name="folder"]')) {
 			input.disabled = ux === "v1" && startFolder.startFolder === "home";
 		}
@@ -156,6 +165,7 @@
 			folder = payload.folder;
 			startFolder = payload.startFolder;
 			connectors = payload.connectors;
+			gitAuth = payload.gitAuth ?? { gitAuth: "connected" };
 			statusEl.textContent = ux === "v2"
 				? "Switched to V2 — defaults are separate from V1."
 				: "Switched to V1 — project/home folder defaults restored.";
@@ -226,6 +236,21 @@
 		}
 		render();
 	});
+	document.getElementById("gitauth").addEventListener("change", async (event) => {
+		try {
+			gitAuth = await (await fetch("/api/git-auth", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ gitAuth: event.target.value }),
+			})).json();
+			statusEl.textContent = gitAuth.gitAuth === "disconnected"
+				? "Git not connected — ask the agent to git clone to see the connect prompt."
+				: "Git connected — clone/fetch will not prompt.";
+		} catch {
+			statusEl.textContent = "Could not save. Is the host server still running?";
+		}
+		render();
+	});
 	document.getElementById("reset").addEventListener("click", () => {
 		save({ startLocation: "local", defaultWorkspace: undefined });
 	});
@@ -251,12 +276,14 @@
 			folder = snapshot.folder;
 			startFolder = snapshot.startFolder;
 			connectors = snapshot.connectors ?? { connectors: "configured" };
+			gitAuth = snapshot.gitAuth ?? { gitAuth: "connected" };
 		} catch {
 			await Promise.all([
 				fetch("/api/startfolder", { cache: "no-store" }).then((r) => r.json()).then((next) => { startFolder = next; }).catch(() => {}),
 				fetch("/api/folder", { cache: "no-store" }).then((r) => r.json()).then((next) => { folder = next; }).catch(() => {}),
 				fetch("/api/account", { cache: "no-store" }).then((r) => r.json()).then((next) => { account = next; }).catch(() => {}),
 				fetch("/api/connectors", { cache: "no-store" }).then((r) => r.json()).then((next) => { connectors = next; }).catch(() => {}),
+				fetch("/api/git-auth", { cache: "no-store" }).then((r) => r.json()).then((next) => { gitAuth = next; }).catch(() => {}),
 				poll(),
 			]);
 		}

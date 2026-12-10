@@ -61,11 +61,8 @@ export const LOCAL_REMOTE_BENEFIT =
 export const REMOTE_SESSION_BENEFIT =
 	"Use /remote-workspaces to manage workspaces and sessions. The agent keeps working even if you close your laptop."
 
-/** Under the rule on Local: how to leave a Remote session later. */
-export const LEAVE_REMOTE_HINT = "To leave a remote session use /exit"
-
 /** Remote tip footer — pinned to the bottom of the header box. */
-export const REMOTE_EXIT_HINT = "To exit the remote session, use /exit."
+export const REMOTE_EXIT_HINT = "To go back to the workspace terminal, use /exit."
 
 export class LogoHeader implements Component {
 	private readonly theme: Theme
@@ -139,7 +136,8 @@ export class LogoHeader implements Component {
 		const tip1Text = workspace
 			? accentCommand(REMOTE_SESSION_BENEFIT, "/remote-workspaces")
 			: accentCommand(LOCAL_REMOTE_BENEFIT, "/remote-workspaces")
-		const secondaryText = workspace ? REMOTE_INSTALL_HINT : accentCommand(LEAVE_REMOTE_HINT, "/exit")
+		// Local: benefit only. Remote: install hint under the rule; /exit pinned to the box bottom.
+		const secondaryText = workspace ? REMOTE_INSTALL_HINT : undefined
 
 		const labelWrap = labelLine ? wrapTextWithAnsi(labelLine, rightColWidth) : []
 		const wrap1 = wrapTextWithAnsi(tip1Text, rightColWidth)

@@ -108,6 +108,8 @@ Shared controls:
 
 - **User has...:** one workspace / several / no workspace yet.
 - **Current folder:** **Git folder** / **Not a git folder**. This pretends what kind of folder Kimchi was started in. **Git folder** (the default) behaves as a repo with an `origin`; **Not a git folder** starts in an empty workspace folder.
+- **Org Connectors:** whether OAuth apps exist for the create-flow Connections step.
+- **Git connections:** **Connected** (default) or **Not connected**. When **Not connected**, Kimchi notifies you to run **`/demo-git-connect`** — that slash command shows the in-context GitHub/GitLab connect prompt (prototype stand-in for “agent couldn’t clone”).
 - **Clear saved defaults** (scoped to the active V1/V2).
 
 The sidebar does not choose a workspace. That happens in Kimchi, as it would for a real user, and the sidebar just reflects it.
@@ -166,9 +168,9 @@ The tabs stay on the same title row when switching, so they do not jump or take 
 
 ### Switching environment with ctrl+e
 
-Header tip hierarchy (Local): **Remote workspaces:** → `Use /remote-workspaces and run Kimchi in an isolated and secure virtual machine…` (`/remote-workspaces` in accent) → rule → `To leave a remote session use /exit` (`/exit` in accent). No ctrl+e tip.
+Header tip hierarchy (Local): **Remote workspaces:** → `Use /remote-workspaces and run Kimchi in an isolated and secure virtual machine…` (`/remote-workspaces` in accent). No `/exit`, no ctrl+e tip.
 
-Header tip hierarchy (Remote): `Use /remote-workspaces to manage workspaces and sessions. To exit the remote session, use /exit.` (`/remote-workspaces` and `/exit` in accent) → rule → `If you're missing any dependencies, ask Kimchi to install them.` No ctrl+e tip.
+Header tip hierarchy (Remote): `Use /remote-workspaces to manage workspaces and sessions…` (`/remote-workspaces` in accent) → rule → install hint → bottom-pinned `To go back to the workspace terminal, use /exit.` (`/exit` in accent). No ctrl+e tip.
 
 The questionnaire uses accent (orange on the pre-session theme) for the focused option’s `>` marker and label, so you can see which choice is selected; unfocused options stay normal text.
 

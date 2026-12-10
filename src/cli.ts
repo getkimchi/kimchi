@@ -177,6 +177,7 @@ import remoteRunExtension from "./extensions/remote-run/index.js"
 import { applyRemoteSettingsPatch } from "./extensions/remote-settings.js"
 import { applyRemoteWindowTitlePatch } from "./extensions/remote-window-title.js"
 import remoteWorkspaceCommandExtension from "./extensions/remote-workspace-command.js"
+import remoteWorkspacePrototypeGitConnectExtension from "./extensions/remote-workspace-prototype-git-connect.js"
 import {
 	clearRemoteWorkspaceBrowserRequested,
 	readRemoteWorkspaceBrowserRequested,
@@ -1239,6 +1240,7 @@ async function cliMain(): Promise<void> {
 				tagsExtension,
 				teleportExtension,
 				remoteWorkspaceCommandExtension,
+				remoteWorkspacePrototypeGitConnectExtension,
 				...enabledExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
