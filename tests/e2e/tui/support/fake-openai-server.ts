@@ -143,6 +143,8 @@ interface StartFakeOpenAiServerOptions {
 	 *  X-CastAi-Organization-Id header, like the real API, else the default org.
 	 *  Other workspace routes keep the default 404 and are still recorded. */
 	workspaceApi?: { defaultOrganizationId: string }
+	/** Handle additional HTTP routes before the built-in fake endpoints. Return true when handled. */
+	httpHandler?: (req: IncomingMessage, res: ServerResponse, body: unknown) => boolean
 }
 
 /** Org policy served by the fake platform endpoints; `modes: undefined` means "no modes field". */
@@ -229,6 +231,8 @@ export async function startFakeOpenAiServer(options: StartFakeOpenAiServerOption
 			if (!res.writableEnded) recorded.aborted = true
 		})
 		requests.push(recorded)
+
+		if (options.httpHandler?.(req, res, body)) return
 
 		try {
 			if (options.rejectedApiKeys?.some((key) => req.headers.authorization === `Bearer ${key}`)) {

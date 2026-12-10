@@ -1,11 +1,9 @@
 import type { McpConfig, ServerEntry } from "pi-mcp-adapter/types"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
+import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { REGIONS } from "../../regions.js"
-import { isResourceEnabled } from "../../resources/store.js"
-
-export const KIMCHI_MCP_GATEWAY_RESOURCE_ID = "plugins.kimchi-mcp-gateway"
 
 /**
  * Server name for the injected entry. Cosmetic — conflict detection is by
@@ -33,9 +31,19 @@ function gatewayUrlForCastApi(castApiUrl: string): string | undefined {
  * schemeless base (possible via env overrides or self-hosted config) must
  * never receive the Bearer header.
  */
-function isSecureUrl(url: string): boolean {
+export function isSecureUrl(url: string): boolean {
 	try {
-		return new URL(url).protocol === "https:"
+		const parsed = new URL(url)
+		if (parsed.protocol === "https:") return true
+		// Loopback HTTP is safe for local development and test gateways: the
+		// credential never leaves the machine. Non-loopback HTTP stays blocked.
+		if (parsed.protocol !== "http:") return false
+		return (
+			parsed.hostname === "localhost" ||
+			parsed.hostname === "127.0.0.1" ||
+			parsed.hostname === "[::1]" ||
+			parsed.hostname === "::1"
+		)
 	} catch {
 		// Expected for malformed bases from arbitrary config/env values.
 		return false
@@ -81,14 +89,15 @@ export function getGatewayAddresses(): string[] {
 
 /**
  * The built-in gateway server, or undefined when it must not be registered:
- * resource disabled, no gateway credential (KIMCHI_API_KEY env, the saved
- * config.json key, or an SSO login's auth.json credential — the same
- * resolution the rest of the harness uses), or no gateway URL for this
- * deployment (self-hosted without a base URL). Silent skips are deliberate:
- * the gateway is optional, like any user-configured MCP server.
+ * no gateway credential (KIMCHI_API_KEY env, the saved config.json key, or an
+ * SSO login's auth.json credential — the same resolution the rest of the
+ * harness uses), or no gateway URL for this deployment (self-hosted without a
+ * base URL). Silent skips are deliberate: the gateway is optional, like any
+ * user-configured MCP server. TUI e2e runs that do not exercise the gateway
+ * disable it through a test-only seam so their fixture server stays isolated.
  */
 export function buildBuiltinGatewayServer(): BuiltInGatewayServer | undefined {
-	if (!isResourceEnabled(KIMCHI_MCP_GATEWAY_RESOURCE_ID)) return undefined
+	if (readE2eSeam("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY") === "1") return undefined
 	const url = gatewayUrlForCastApi(resolveEndpoints().castApiUrl)
 	if (url === undefined || !isSecureUrl(url)) return undefined
 	const credentials = resolveGatewayCredentials({ apiKey: getEnvironmentApiKey() ?? readApiKeyFromConfigFile() ?? "" })
@@ -127,4 +136,23 @@ export function hasGatewayAddress(config: McpConfig, addresses: readonly string[
 		if (normalized !== undefined && gatewayAddresses.has(normalized)) return true
 	}
 	return false
+}
+
+/**
+ * Names of configured servers that point at a gateway address. Only secure
+ * URLs qualify: a configured plain-http endpoint must not receive discovery
+ * traffic just because it reuses a gateway's host.
+ */
+export function configuredGatewayServerNames(
+	config: McpConfig,
+	addresses: readonly string[] = getGatewayAddresses(),
+): string[] {
+	const gatewayAddresses = new Set(addresses)
+	const names: string[] = []
+	for (const [name, entry] of Object.entries(config.mcpServers)) {
+		if (typeof entry.url !== "string" || !isSecureUrl(entry.url)) continue
+		const normalized = normalizeServerUrl(entry.url)
+		if (normalized !== undefined && gatewayAddresses.has(normalized)) names.push(name)
+	}
+	return names
 }

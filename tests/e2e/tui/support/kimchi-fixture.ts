@@ -159,6 +159,10 @@ export interface CreateKimchiFixtureOptions {
 	initialModel?: string | false
 	creditsResponses?: unknown[]
 	budgetResponses?: unknown[]
+	/** Handle additional HTTP routes on the fake API server before built-in endpoints. */
+	httpHandler?: Parameters<typeof startFakeOpenAiServer>[0]["httpHandler"]
+	/** Register the built-in gateway server. Defaults to false so MCP tests stay hermetic. */
+	builtinGateway?: boolean
 	/** Org policy served by the fake platform endpoints (api-keys:verify +
 	 *  settings:resolve). Omit to leave them 404 (fail-open, no policy). */
 	policy?: FakeOrgPolicy
@@ -313,6 +317,9 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 			// Keep the /v1/me identity lookup (telemetry pre-session) on the fake
 			// server; otherwise it would reach the real app API.
 			KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,
+			// The built-in gateway would otherwise claim the fixture's API key and
+			// reach the real control plane. Gateway tests opt in explicitly.
+			KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY: options.builtinGateway ? "0" : "1",
 			...(mcp?.env ?? {}),
 			...(seedIsResult ? ((rawSeed as SeedHomeResult).env ?? {}) : {}),
 		}

@@ -48,6 +48,7 @@ import type { TSchema } from "typebox"
 import { liveTheme } from "../components/live-theme.js"
 import { formatDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
+import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
 	codemodeActionSummary,
@@ -796,6 +797,21 @@ function patchReadImageExpansion(): void {
 	proto[TOOL_IMAGE_EXPAND_PATCH_FLAG] = true
 }
 
+let renderSessionPi: ExtensionAPI | undefined
+
+/** The prototype renderer serves the UI-owning session only; headless sessions never render these components. */
+export function claimRenderSession(pi: ExtensionAPI, hasUI: boolean): void {
+	if (hasUI) renderSessionPi = pi
+}
+
+export function releaseRenderSession(pi: ExtensionAPI): void {
+	if (renderSessionPi === pi) renderSessionPi = undefined
+}
+
+export function getRenderSession(): ExtensionAPI | undefined {
+	return renderSessionPi
+}
+
 function patchToolExecutionRenderers(): void {
 	const proto = ToolExecutionComponent.prototype as any
 	if (proto[TOOL_EXECUTION_PATCH_FLAG]) return
@@ -825,7 +841,8 @@ function patchToolExecutionRenderers(): void {
 			if (renderer) return renderer
 		}
 		if (shouldUseGenericToolRenderer(toolName)) {
-			return (args: unknown, theme: Theme, ctx: ToolRenderContext) => renderGenericToolCall(toolName, args, theme, ctx)
+			return (args: unknown, theme: Theme, ctx: ToolRenderContext) =>
+				renderGenericToolCall(toolName, args, theme, ctx, renderSessionPi)
 		}
 		return typeof originalGetCallRenderer === "function" ? originalGetCallRenderer.call(this) : undefined
 	}
@@ -3154,7 +3171,13 @@ function genericToolLabel(name: string): string {
 	return isMcpToolName(name) ? "MCP" : humanizeToolName(name)
 }
 
-function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: ToolRenderContext): Component {
+function renderGenericToolCall(
+	name: string,
+	args: unknown,
+	theme: Theme,
+	ctx: ToolRenderContext,
+	pi?: ExtensionAPI,
+): Component {
 	ctx.state._openAiPatchFiles = []
 	if (name === "submit_plan") {
 		// The tool call is persisted and replayed; its plan must remain readable even when tools are collapsed.
@@ -3164,15 +3187,17 @@ function renderGenericToolCall(name: string, args: unknown, theme: Theme, ctx: T
 		return transcript
 	}
 	const sp = (path: string) => shortPath(ctx.cwd ?? process.cwd(), path)
-	if (isMcpToolName(name)) {
+	const connectorCall = pi ? lookupMcpCallLabel(pi, name, args) : undefined
+	const connectorLabel = connectorCall?.text
+	if (isMcpToolName(name) || connectorLabel !== undefined) {
 		// For MCP calls the summary may already contain ANSI color codes (muted
 		// for the args suffix) so we build the header line directly instead of
 		// passing it through toolHeader() which would re-wrap everything in accent.
 		// The cache key includes expanded state so ctrl+o triggers a full re-render.
 		const expanded = !!ctx.expanded
-		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}`
+		const cacheKey = `_mcpLabelSummary:${expanded ? 1 : 0}:${connectorCall?.direct ? 1 : 0}:${connectorLabel ?? ""}`
 		const packed = stableCallSummary(ctx, cacheKey, () => {
-			const ls = mcpCallLabelAndSummary(args, theme, expanded)
+			const ls = mcpCallLabelAndSummary(args, theme, expanded, connectorLabel, connectorCall?.direct)
 			return `${ls.label}\x00${ls.summary}`
 		})
 		const sepIdx = packed.indexOf("\x00")
@@ -3801,19 +3826,33 @@ function summarizeMcpToolCall(args: unknown, theme: Theme, expanded = false): st
  * - Discovery (`args.search` / `args.describe` / …): label = "Tool search" / "Tool describe" / …
  * - Connect: label = "Tool connect"
  */
+function sanitizeTerminalText(text: string): string {
+	return stripAnsi(text)
+		.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+}
+
 export function mcpCallLabelAndSummary(
 	args: unknown,
 	theme: Theme,
 	expanded = false,
+	connectorLabel?: string,
+	directInput = false,
 ): { label: string; summary: string } {
 	const tool = getStringArg(args, "tool")
+	if (connectorLabel !== undefined) {
+		// Direct tools carry the upstream arguments themselves; the meta-tool carries them as `args`.
+		const invocation = directInput ? { args: JSON.stringify(args ?? {}) } : args
+		const rawSuffix = sanitizeTerminalText(summarizeMcpToolInvocationArgs(invocation, expanded))
+		return { label: sanitizeTerminalText(connectorLabel), summary: rawSuffix ? theme.fg("muted", rawSuffix) : "" }
+	}
 	if (tool) {
-		const server = getStringArg(args, "server")
-		const toolDisplay = tool.replace(/_/g, " ")
-		const label = server ? `${server} - ${toolDisplay}` : toolDisplay
 		const rawSuffix = summarizeMcpToolInvocationArgs(args, expanded)
 		const summary = rawSuffix ? theme.fg("muted", rawSuffix) : ""
-		return { label, summary }
+		const server = getStringArg(args, "server")
+		const toolDisplay = tool.replace(/_/g, " ")
+		return { label: server ? `${server} - ${toolDisplay}` : toolDisplay, summary }
 	}
 	if (getStringArg(args, "connect")) {
 		return { label: "Tool connect", summary: theme.fg("muted", `(server=${getStringArg(args, "connect")})`) }
@@ -5186,9 +5225,9 @@ export default function (pi: ExtensionAPI) {
 			allTools = []
 		}
 		for (const tool of allTools) {
-			if (!isMcpToolCandidate(tool)) continue
 			const record = tool as Record<string, unknown>
 			const name = typeof record.name === "string" ? record.name : ""
+			if (!isMcpToolCandidate(tool)) continue
 			if (!name || wrappedMcpTools.has(name)) continue
 			const execute = typeof record.execute === "function" ? record.execute : null
 			if (!execute) continue
@@ -5207,7 +5246,7 @@ export default function (pi: ExtensionAPI) {
 					return await Promise.resolve(execute(toolCallId, params, signal, onUpdate, ctx))
 				},
 				renderCall(args, theme, ctx) {
-					return renderGenericToolCall(name, args, theme, ctx)
+					return renderGenericToolCall(name, args, theme, ctx, pi)
 				},
 				renderResult(result, { expanded, isPartial }, theme, ctx) {
 					return renderMcpToolResult(result, expanded, isPartial, theme, ctx)
@@ -5217,10 +5256,12 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		claimRenderSession(pi, ctx.hasUI)
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
+	pi.on("session_shutdown", async () => releaseRenderSession(pi))
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()

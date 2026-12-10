@@ -2,7 +2,6 @@ import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { CLAUDE_CODE_SKILLS_RESOURCE_ID } from "../extensions/claude-code-skills/definition.js"
 import { FACTORIES_RESOURCE_ID } from "../extensions/factories/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "../extensions/ferment-v2/constants.js"
-import { KIMCHI_MCP_GATEWAY_RESOURCE_ID } from "../extensions/mcp/gateway.js"
 import { MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
 import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/index.js"
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
@@ -280,16 +279,6 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		label: "MCP apps",
 		description: "Enable MCP/app connector tools.",
 		defaultEnabled: true,
-		restartRequired: true,
-	},
-	{
-		id: KIMCHI_MCP_GATEWAY_RESOURCE_ID,
-		kind: "plugins",
-		label: "Kimchi MCP gateway",
-		description:
-			"Connect the built-in Cast AI MCP gateway (Jira, Confluence, and more) using the same API key as model access. " +
-			"Once enabled it is available in every project, including untrusted ones, like any user-level MCP server.",
-		defaultEnabled: false,
 		restartRequired: true,
 	},
 	{
