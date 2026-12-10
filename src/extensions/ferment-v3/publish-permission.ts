@@ -2,7 +2,7 @@ import { realpath, stat } from "node:fs/promises"
 import { join, resolve, sep } from "node:path"
 import { parseCommandSegments, type Segment } from "../permissions/taxonomy.js"
 import { git } from "./git.js"
-import { isFermentRunActive } from "./state.js"
+import { currentFermentRun, type FermentRun } from "./state.js"
 
 /**
  * The flags a run's own PR/MR may carry. Anything else (repository overrides, other file-reading flags, the web
@@ -18,6 +18,16 @@ interface PullRequestFlags {
 	/** Value flags reading a local file, which must resolve (symlinks included) under the checkout's `.kimchi/docs/`. */
 	file: readonly string[]
 }
+
+/** Where a run published first: its later publishes must be the same checkout and branch. */
+interface PublishTarget {
+	checkout: string
+	branch: string
+}
+
+// Keyed by the run object, so a stopped, replaced or ended run (dropped from the session's active runs) takes its
+// binding with it, and each session's run keeps its own.
+const publishTargets = new WeakMap<FermentRun, PublishTarget>()
 
 const githubPrCreateFlags: PullRequestFlags = {
 	value: new Set(["--title", "--body", "--body-file", "-F", "--base", "--head", "-H", "--label", "-l"]),
@@ -61,6 +71,9 @@ const gitlabMrCreateFlags: PullRequestFlags = {
  *   glab mr create: --title/-t --description/-d --description-file --target-branch/-b --source-branch/-s
  *                   --label/-l --draft --fill/-f --yes/-y
  *
+ * The run's first accepted publish binds it to that checkout and branch; a later publish from another checkout or
+ * branch goes to the classifier. A fresh clone works because nothing is bound before the first publish.
+ *
  * Every other shape (force, delete, another branch, other flags, expansions, redirects, more commands) is left
  * to the classifier.
  */
@@ -70,7 +83,8 @@ export async function isFermentRunPublish(
 	cwd: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	if (!isFermentRunActive(sessionId) || /[\r\n]/.test(command)) return false
+	const run = currentFermentRun(sessionId)
+	if (!run || /[\r\n]/.test(command)) return false
 	const segments = parseCommandSegments(command)
 	if (!segments.every(isStatic)) return false
 	let directory = cwd
@@ -84,16 +98,27 @@ export async function isFermentRunPublish(
 		return false
 	}
 	try {
-		const [program, ...args] = tokens
-		if (program === "git") return await isFeatureBranchPush(args, directory, signal)
-		if (program === "gh" && args[0] === "pr" && args[1] === "create")
-			return await isFeatureBranchPullRequest(args.slice(2), githubPrCreateFlags, directory, signal)
-		if (program === "glab" && args[0] === "mr" && args[1] === "create")
-			return await isFeatureBranchPullRequest(args.slice(2), gitlabMrCreateFlags, directory, signal)
-		return false
+		const target = await publishTarget(tokens, directory, signal)
+		if (!target) return false
+		const bound = publishTargets.get(run)
+		if (!bound) {
+			publishTargets.set(run, target)
+			return true
+		}
+		return bound.checkout === target.checkout && bound.branch === target.branch
 	} catch {
 		return false
 	}
+}
+
+async function publishTarget(tokens: string[], cwd: string, signal?: AbortSignal): Promise<PublishTarget | undefined> {
+	const [program, ...args] = tokens
+	if (program === "git") return await featureBranchPush(args, cwd, signal)
+	if (program === "gh" && args[0] === "pr" && args[1] === "create")
+		return await featureBranchPullRequest(args.slice(2), githubPrCreateFlags, cwd, signal)
+	if (program === "glab" && args[0] === "mr" && args[1] === "create")
+		return await featureBranchPullRequest(args.slice(2), gitlabMrCreateFlags, cwd, signal)
+	return undefined
 }
 
 function isStatic(segment: Segment): boolean {
@@ -108,25 +133,29 @@ function isCdThenCommand(command: string, first: Segment): boolean {
 	return connectors.split("&&").length === 2 && !/[;|&]/.test(connectors.replace("&&", ""))
 }
 
-async function isFeatureBranchPush(args: string[], cwd: string, signal?: AbortSignal): Promise<boolean> {
+async function featureBranchPush(
+	args: string[],
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<PublishTarget | undefined> {
 	let directory = cwd
 	let index = 0
 	if (args[0] === "-C") {
-		if (!args[1]) return false
+		if (!args[1]) return undefined
 		directory = resolve(cwd, args[1])
 		index = 2
 	}
-	if (args[index] !== "push") return false
+	if (args[index] !== "push") return undefined
 	const positional: string[] = []
 	for (const arg of args.slice(index + 1)) {
 		if (arg === "-u" || arg === "--set-upstream") continue
-		if (arg.startsWith("-")) return false
+		if (arg.startsWith("-")) return undefined
 		positional.push(arg)
 	}
-	if (positional.length !== 2) return false
+	if (positional.length !== 2) return undefined
 	const [remote, ref] = positional
-	const branch = await featureBranch(directory, remote, signal)
-	return branch !== undefined && (ref === branch || ref === "HEAD")
+	const target = await featureBranch(directory, remote, signal)
+	return target && (ref === target.branch || ref === "HEAD") ? target : undefined
 }
 
 /** The PR/MR arguments as `[flag, value]` pairs, or `undefined` when one is not in the table or lacks its value. */
@@ -148,37 +177,41 @@ function parseFlags(args: string[], flags: PullRequestFlags): [string, string | 
 	return parsed
 }
 
-async function isFeatureBranchPullRequest(
+async function featureBranchPullRequest(
 	args: string[],
 	flags: PullRequestFlags,
 	cwd: string,
 	signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<PublishTarget | undefined> {
 	const parsed = parseFlags(args, flags)
-	if (parsed === undefined) return false
-	const branch = await featureBranch(cwd, "origin", signal)
-	if (branch === undefined) return false
+	if (parsed === undefined) return undefined
+	const target = await featureBranch(cwd, "origin", signal)
+	if (target === undefined) return undefined
 	for (const [flag, value] of parsed) {
-		if (flags.head.includes(flag) && value !== branch) return false
-		if (flags.file.includes(flag) && !(await isRunDocsFile(cwd, value, signal))) return false
+		if (flags.head.includes(flag) && value !== target.branch) return undefined
+		if (flags.file.includes(flag) && !(await isRunDocsFile(target.checkout, cwd, value))) return undefined
 	}
-	return true
+	return target
 }
 
 /**
- * A regular file whose real path lies under the checkout's `.kimchi/docs/`. Stdin (`-`) and `~` are refused:
- * the shell expands `~`, which the parsed token does not show.
+ * A regular file whose real path lies under the checkout's own `.kimchi/docs/`; a `.kimchi` or `docs` that is a
+ * symlink is refused, since it could point anywhere on the machine. Stdin (`-`) and `~` are refused: the shell
+ * expands `~`, which the parsed token does not show.
  */
-async function isRunDocsFile(cwd: string, path: string | undefined, signal?: AbortSignal): Promise<boolean> {
+async function isRunDocsFile(checkout: string, cwd: string, path: string | undefined): Promise<boolean> {
 	if (!path || path === "-" || path.includes("~")) return false
-	const root = (await git(cwd, ["rev-parse", "--show-toplevel"], signal)).trim()
-	const docs = await realpath(join(root, ".kimchi", "docs"))
+	const docs = join(checkout, ".kimchi", "docs")
+	if ((await realpath(docs)) !== docs) return false
 	const file = await realpath(resolve(cwd, path))
 	return file.startsWith(docs + sep) && (await stat(file)).isFile()
 }
 
-/** The checkout's current branch, when it is a branch other than the remote's default branch. */
-async function featureBranch(cwd: string, remote: string, signal?: AbortSignal): Promise<string | undefined> {
+/**
+ * The checkout (its real top-level path) and current branch, when that branch is not the remote's default branch.
+ */
+async function featureBranch(cwd: string, remote: string, signal?: AbortSignal): Promise<PublishTarget | undefined> {
+	const checkout = await realpath((await git(cwd, ["rev-parse", "--show-toplevel"], signal)).trim())
 	const branch = (await git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"], signal)).trim()
 	await git(cwd, ["remote", "get-url", remote], signal)
 	const remoteHead = await git(cwd, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`], signal)
@@ -188,5 +221,5 @@ async function featureBranch(cwd: string, remote: string, signal?: AbortSignal):
 	if (!remoteHead.startsWith(`${remote}/`)) return undefined
 	const defaultBranch = remoteHead.slice(remote.length + 1)
 	if (!branch || branch === defaultBranch) return undefined
-	return branch
+	return { checkout, branch }
 }

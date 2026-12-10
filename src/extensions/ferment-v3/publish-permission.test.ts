@@ -2,7 +2,10 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import fermentV3Extension from "./index.js"
 import { isFermentRunPublish } from "./publish-permission.js"
 import { type FermentRun, setCurrentFermentRun } from "./state.js"
 
@@ -44,11 +47,27 @@ beforeAll(() => {
 	writeFileSync(join(docs, "pr.md"), "body\n")
 	writeFileSync(join(repo, "secret.env"), "TOKEN=x\n")
 	symlinkSync(join(repo, "secret.env"), join(docs, "leak.md"))
+	// Checkouts whose docs folder, or its `.kimchi` parent, is a symlink to a folder outside the checkout.
+	const outside = join(root, "outside")
+	mkdirSync(join(outside, "docs"), { recursive: true })
+	writeFileSync(join(outside, "secret.txt"), "TOKEN=x\n")
+	writeFileSync(join(outside, "docs", "secret.txt"), "TOKEN=x\n")
+	for (const [name, link, target] of [
+		["linked-docs", join(".kimchi", "docs"), outside],
+		["linked-kimchi", ".kimchi", outside],
+	]) {
+		const checkout = join(root, name)
+		gitIn(repo, "worktree", "add", "-q", "-b", `feature/${name}`, checkout)
+		mkdirSync(join(checkout, ".kimchi"), { recursive: true })
+		if (link === ".kimchi") rmSync(join(checkout, ".kimchi"), { recursive: true })
+		symlinkSync(target, join(checkout, link))
+	}
 })
 
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-beforeEach(() => setCurrentFermentRun("s1", run))
+// A fresh run object per test: a run is bound to the checkout and branch of its first publish.
+beforeEach(() => setCurrentFermentRun("s1", { ...run }))
 
 const allowed = (command: string, cwd = repo) => isFermentRunPublish("s1", command, cwd)
 
@@ -101,6 +120,18 @@ describe("isFermentRunPublish refusals", () => {
 		["a body file outside .kimchi/docs", "gh pr create --fill --body-file secret.env"],
 		["a body file escaping .kimchi/docs", "gh pr create --fill --body-file .kimchi/docs/../../secret.env"],
 		["a body file symlinked out of .kimchi/docs", "gh pr create --fill --body-file .kimchi/docs/leak.md"],
+		[
+			"a body file in a symlinked .kimchi/docs",
+			"cd ../linked-docs && gh pr create --fill --body-file .kimchi/docs/secret.txt",
+		],
+		[
+			"a body file in a symlinked .kimchi",
+			"cd ../linked-kimchi && gh pr create --fill --body-file .kimchi/docs/secret.txt",
+		],
+		[
+			"a GitLab description file in a symlinked .kimchi/docs",
+			"cd ../linked-docs && glab mr create --fill --description-file .kimchi/docs/secret.txt",
+		],
 		["a body file from the home directory", "gh pr create --fill --body-file ~/.kimchi/docs/pr.md"],
 		["a body file that does not exist", "gh pr create --fill --body-file .kimchi/docs/missing.md"],
 		["a body file that is a directory", "gh pr create --fill --body-file .kimchi/docs/nested"],
@@ -162,5 +193,82 @@ describe("isFermentRunPublish refusals", () => {
 	it("refuses every publish without an active run", async () => {
 		setCurrentFermentRun("s1", undefined)
 		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(false)
+	})
+})
+
+describe("isFermentRunPublish run binding", () => {
+	it("accepts later publishes only in the checkout and branch of the run's first publish", async () => {
+		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(true)
+
+		await expect(allowed("gh pr create --fill")).resolves.toBe(true)
+		await expect(allowed("git push origin HEAD")).resolves.toBe(true)
+		await expect(allowed("cd ../feature-worktree && git push -u origin feature/other")).resolves.toBe(false)
+		await expect(allowed("git -C ../feature-worktree push -u origin feature/other")).resolves.toBe(false)
+		await expect(allowed("cd ../feature-worktree && gh pr create --fill")).resolves.toBe(false)
+		await expect(allowed("gh pr create --fill", worktree)).resolves.toBe(false)
+	})
+
+	it("binds the run to a checkout other than the session directory when it publishes there first", async () => {
+		await expect(allowed("cd ../feature-worktree && gh pr create --fill")).resolves.toBe(true)
+
+		await expect(allowed("git push -u origin feature/other", worktree)).resolves.toBe(true)
+		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(false)
+	})
+
+	it("refuses a publish after the bound checkout switches to another branch", async () => {
+		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(true)
+		gitIn(repo, "switch", "-q", "-c", "feature/later")
+		try {
+			await expect(allowed("git push -u origin feature/later")).resolves.toBe(false)
+			await expect(allowed("gh pr create --fill")).resolves.toBe(false)
+		} finally {
+			gitIn(repo, "switch", "-q", "feature/helper")
+		}
+	})
+
+	it("keeps each session's binding to itself", async () => {
+		setCurrentFermentRun("s2", { ...run, id: "run-s2" })
+		await expect(allowed("git push -u origin feature/helper")).resolves.toBe(true)
+
+		await expect(isFermentRunPublish("s2", "git push -u origin feature/other", worktree)).resolves.toBe(true)
+		await expect(isFermentRunPublish("s2", "git push -u origin feature/helper", repo)).resolves.toBe(false)
+		setCurrentFermentRun("s2", undefined)
+	})
+})
+
+describe("isFermentRunPublish binding across /ferment runs", () => {
+	async function session(cwd: string) {
+		const ctx = createCommandContext({ cwd, isIdle: vi.fn(() => true), ui: { confirm: vi.fn(async () => true) } })
+		const harness = createExtensionApi()
+		fermentV3Extension(harness.api)
+		await harness.emit("session_start", {}, ctx)
+		const ferment = (args: string) => harness.getRegisteredCommand("ferment").handler(args, ctx)
+		const publish = (command: string) => isFermentRunPublish(ctx.sessionManager.getSessionId(), command, cwd)
+		return { ferment, publish }
+	}
+
+	it("lets a replacing run publish elsewhere", async () => {
+		const { ferment, publish } = await session(repo)
+		await ferment("first objective")
+		await expect(publish("git push -u origin feature/helper")).resolves.toBe(true)
+		await expect(publish("cd ../feature-worktree && gh pr create --fill")).resolves.toBe(false)
+
+		await ferment("second objective")
+
+		await expect(publish("cd ../feature-worktree && gh pr create --fill")).resolves.toBe(true)
+		await ferment("stop")
+	})
+
+	it("lets the next run publish elsewhere after /ferment stop", async () => {
+		const { ferment, publish } = await session(repo)
+		await ferment("first objective")
+		await expect(publish("git push -u origin feature/helper")).resolves.toBe(true)
+		await ferment("stop")
+		await expect(publish("git push -u origin feature/helper")).resolves.toBe(false)
+
+		await ferment("next objective")
+
+		await expect(publish("cd ../feature-worktree && gh pr create --fill")).resolves.toBe(true)
+		await ferment("stop")
 	})
 })
