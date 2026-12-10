@@ -93,23 +93,19 @@ describe("formatToolName", () => {
 	})
 
 	it("truncates names beyond the provider limit with a hash suffix", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const tail = "t".repeat(30)
 		const name = formatToolName(tail, "a".repeat(120), "server")
 		expect(name.length).toBeLessThanOrEqual(MAX_TOOL_NAME_LENGTH)
 		expect(name).toMatch(/_[0-9a-f]{8}$/)
 		expect(name).toMatch(PROVIDER_PATTERN)
-		warn.mockRestore()
 	})
 
 	it("truncates a tool name that alone exceeds the limit", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const name = formatToolName("b".repeat(200), "s", "server")
 		expect(name.length).toBe(MAX_TOOL_NAME_LENGTH)
-		warn.mockRestore()
 	})
 
-	it("logs long names at debug level once per full name", () => {
+	it("logs every overlong name at debug level and never warns", () => {
 		const debug = vi.spyOn(logger, "debug").mockImplementation(() => {})
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		try {
@@ -118,7 +114,7 @@ describe("formatToolName", () => {
 			const different = formatToolName("t".repeat(30), "w".repeat(121), "server")
 			expect(repeated).toBe(first)
 			expect(different).not.toBe(first)
-			expect(debug).toHaveBeenCalledTimes(2)
+			expect(debug).toHaveBeenCalledTimes(3)
 			expect(warn).not.toHaveBeenCalled()
 		} finally {
 			debug.mockRestore()

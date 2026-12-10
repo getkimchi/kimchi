@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto"
 import { reconstructToolMetadata } from "pi-mcp-adapter/metadata-cache"
-import { buildToolMetadata, formatSkippedToolsNotice } from "pi-mcp-adapter/tool-metadata"
 import type { McpResource, McpTool, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
 import { formatToolName, getToolNameCandidates, resolveToolNameOwnership } from "pi-mcp-adapter/types"
 import { describe, expect, it } from "vitest"
+// Pins the patched source mirrors directly: the naming helpers above resolve to
+// dist, and these files have no dist twin for the adapter to export.
 import { resolveDirectTools } from "../../../node_modules/pi-mcp-adapter/direct-tool-surface.ts"
 import { computeServerHash } from "../../../node_modules/pi-mcp-adapter/metadata-cache.ts"
+import { buildToolMetadata, formatSkippedToolsNotice } from "../../../node_modules/pi-mcp-adapter/tool-metadata.ts"
 
 /**
  * Regression guard for patches/pi-mcp-adapter@5.3.2.patch: a server that
@@ -152,13 +154,67 @@ describe("long tool names", () => {
 })
 
 describe("resolveToolNameOwnership", () => {
-	it("keeps only the first occurrence when the same object reference repeats", () => {
+	it("keeps one copy when a server lists the same name repeatedly on one route", () => {
 		const entry = { name: "gateway_echo", originalName: "echo" }
 		const result = resolveToolNameOwnership([entry, entry], (candidate) => candidate.name)
 
 		expect(result.unique).toEqual([entry])
 		expect(result.duplicates).toEqual([entry])
 		expect(result.collisions.size).toBe(0)
+	})
+
+	it("drops both copies when two servers share one canonical name", () => {
+		const alpha = { name: "echo", originalName: "echo", serverName: "alpha" }
+		const beta = { name: "echo", originalName: "echo", serverName: "beta" }
+		const result = resolveToolNameOwnership([alpha, beta], (candidate) => candidate.name)
+
+		expect(result.unique).toEqual([])
+		expect(result.duplicates).toEqual([])
+		expect(result.collisions.get("echo")).toEqual([alpha, beta])
+	})
+})
+
+describe("direct-tool routes", () => {
+	const unprefixed = { directTools: true, toolPrefix: "none" } satisfies Partial<ServerEntry>
+
+	function directCache(...servers: string[]) {
+		return {
+			version: 1 as const,
+			servers: Object.fromEntries(
+				servers.map((name) => {
+					const entry = { url: `https://${name}.test/mcp`, ...unprefixed }
+					return [name, { ...cacheEntry([tool("echo")]), configHash: computeServerHash(entry) }]
+				}),
+			),
+		}
+	}
+
+	it("keeps one copy when a single server lists a tool twice", () => {
+		const config = { mcpServers: { alpha: { url: "https://alpha.test/mcp", ...unprefixed } } }
+		const cache = directCache("alpha")
+		const specs = resolveDirectTools(config, cache, "server")
+
+		expect(specs.map((spec) => spec.serverName)).toEqual(["alpha"])
+	})
+
+	it("treats two servers sharing one canonical name as a collision", () => {
+		const config = {
+			mcpServers: {
+				alpha: { url: "https://alpha.test/mcp", ...unprefixed },
+				beta: { url: "https://beta.test/mcp", ...unprefixed },
+			},
+		}
+		const warnings: string[] = []
+		const warn = console.warn
+		console.warn = (message: string) => warnings.push(message)
+		try {
+			expect(resolveDirectTools(config, directCache("alpha", "beta"), "server")).toEqual([])
+		} finally {
+			console.warn = warn
+		}
+
+		expect(warnings.some((message) => message.includes('colliding direct name "echo"'))).toBe(true)
+		expect(warnings.some((message) => message.includes('"alpha"') && message.includes('"beta"'))).toBe(true)
 	})
 })
 
