@@ -21,6 +21,10 @@ this command is not on it.
    view (`i`) shows each workspace's alias.
 4. It opens the browser panel, or the create wizard if you have no workspaces yet.
 
+While steps 1 to 3 run, the line `Loading remote workspaces…` shows above the editor. It goes
+away when the panel or the wizard opens, or when an error is shown. The same line shows while
+the panel refreshes after a rename or a delete.
+
 ## The browser panel
 
 The panel has two levels: the workspace table, and the sessions of one workspace.

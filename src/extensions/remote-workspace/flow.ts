@@ -1,6 +1,6 @@
 import { basename } from "node:path"
 import { runAttachSession } from "../teleport/commands/attach.js"
-import { info, refuse, status, warn } from "../teleport/commands/errors.js"
+import { info, refuse, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
 	DELETE_CANCEL,
@@ -13,6 +13,18 @@ import { PROGRESS_TITLE, startNewSession, wakeActivityLabel } from "./new-sessio
 import type { RemoteSessionNode, RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceTarget } from "./service.js"
 import { openShell } from "./shell.js"
 import { type CreateWizardOutcome, openCreateWizard } from "./wizard/open.js"
+
+/** A widget, not the status bar: kimchi's status line does not draw extension status keys. */
+export const LOADING_WIDGET = "remote-workspace-loading"
+export const LOADING_TEXT = "Loading remote workspaces…"
+
+function showLoading(ctx: TeleportContext): void {
+	ctx.ui.setWidget(LOADING_WIDGET, [LOADING_TEXT])
+}
+
+function hideLoading(ctx: TeleportContext): void {
+	ctx.ui.setWidget(LOADING_WIDGET, undefined)
+}
 
 function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err)
@@ -51,16 +63,17 @@ async function actOnWizard(ctx: TeleportContext, outcome: CreateWizardOutcome): 
  */
 export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWorkspaceService): Promise<void> {
 	// The first backend call can be slow; show that something is happening.
-	status(ctx, "Loading…")
+	showLoading(ctx)
 	try {
 		await service.identity()
 	} catch (err) {
+		hideLoading(ctx)
 		refuse(ctx, `Could not verify your credentials: ${errorText(err)}`)
 	}
 
 	let firstRound = true
 	while (true) {
-		status(ctx, "Loading…")
+		showLoading(ctx)
 		// The quota footer fills in when this settles; a slow or failed quota
 		// call must never delay or break the browser.
 		const quotaPromise = service.quota(ctx.signal).catch(() => undefined)
@@ -70,7 +83,7 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 		} catch (err) {
 			refuse(ctx, `Could not list workspaces: ${errorText(err)}`)
 		} finally {
-			status(ctx, undefined)
+			hideLoading(ctx)
 		}
 
 		// Only the first round sends a user without workspaces to create one.

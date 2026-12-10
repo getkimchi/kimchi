@@ -27,7 +27,7 @@ import { createFakeRemoteWorkspaceService } from "../__mocks__/remote-workspace-
 import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import type * as PanelModule from "./browser/panel.js"
-import { runRemoteWorkspace } from "./flow.js"
+import { LOADING_TEXT, LOADING_WIDGET, runRemoteWorkspace } from "./flow.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "./service.js"
 
@@ -91,8 +91,8 @@ describe("runRemoteWorkspace: loading", () => {
 		const { ctx, ui } = makeCtx()
 		await expect(runRemoteWorkspace(ctx, service)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith("Could not verify your credentials: 401 bad key", "error")
-		expect(ui.setStatus).toHaveBeenNthCalledWith(1, "teleport", "Loading…")
-		expect(ui.setStatus).toHaveBeenLastCalledWith("teleport", undefined)
+		expect(ui.setWidget).toHaveBeenNthCalledWith(1, LOADING_WIDGET, [LOADING_TEXT])
+		expect(ui.setWidget).toHaveBeenLastCalledWith(LOADING_WIDGET, undefined)
 		expect(service.callsTo("listWorkspaceTree")).toEqual([])
 		expect(pickMock).not.toHaveBeenCalled()
 	})
@@ -103,15 +103,54 @@ describe("runRemoteWorkspace: loading", () => {
 		await expect(runRemoteWorkspace(ctx, service)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith("Could not list workspaces: 500 down", "error")
 		expect(pickMock).not.toHaveBeenCalled()
-		expect(ui.setStatus).toHaveBeenLastCalledWith("teleport", undefined)
+		expect(ui.setWidget).toHaveBeenLastCalledWith(LOADING_WIDGET, undefined)
 	})
 
-	it("shows a loading status while listing and clears it", async () => {
+	it("shows the loading line before the first backend call and clears it before the browser opens", async () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
+		const events: string[] = []
+		vi.mocked(ui.setWidget).mockImplementation((key, content) => {
+			events.push(`${key}:${content === undefined ? "clear" : String(content)}`)
+		})
+		const identity = service.identity
+		service.identity = () => {
+			events.push("identity")
+			return identity()
+		}
+		pickMock.mockImplementation(async () => {
+			events.push("panel")
+			return undefined
+		})
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.setStatus).toHaveBeenCalledWith("teleport", "Loading…")
-		expect(ui.setStatus).toHaveBeenLastCalledWith("teleport", undefined)
+		expect(events[0]).toBe(`${LOADING_WIDGET}:${LOADING_TEXT}`)
+		expect(events[1]).toBe("identity")
+		expect(events.at(-2)).toBe(`${LOADING_WIDGET}:clear`)
+		expect(events.at(-1)).toBe("panel")
+		expect(ui.setStatus).not.toHaveBeenCalled()
+	})
+
+	it("clears the loading line before the first-workspace wizard opens", async () => {
+		const service = createFakeRemoteWorkspaceService({ trees: [[]] })
+		const { ctx, ui } = makeCtx()
+		openCreateWizardMock.mockImplementation(async () => {
+			expect(ui.setWidget).toHaveBeenLastCalledWith(LOADING_WIDGET, undefined)
+			return { kind: "handed-off" }
+		})
+		await runRemoteWorkspace(ctx, service)
+		expect(openCreateWizardMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("shows and clears the loading line again on the refresh after a rename", async () => {
+		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node: ALPHA })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue("renamed")
+		await runRemoteWorkspace(ctx, service)
+		const calls = vi.mocked(ui.setWidget).mock.calls.filter(([key]) => key === LOADING_WIDGET)
+		expect(calls.filter(([, content]) => content !== undefined)).toHaveLength(3)
+		expect(calls.at(-1)).toEqual([LOADING_WIDGET, undefined])
+		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
 	it("opens the create seam for a first workspace when the list is empty, with no browser", async () => {
