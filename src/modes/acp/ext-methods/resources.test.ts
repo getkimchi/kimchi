@@ -59,7 +59,7 @@ describe("handleListResources", () => {
 			enabled: false, // defaultEnabled: false, no override
 			defaultEnabled: false,
 			restartRequired: true,
-			experimental: false,
+			experimental: true,
 			overridden: false,
 		})
 	})

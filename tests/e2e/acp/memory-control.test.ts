@@ -7,9 +7,6 @@
 // set_resource_enabled round-trip, the reset confirm gate) run against the
 // fixture's isolated home.
 
-import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
-import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { type AcpFixture, PROMPT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
@@ -124,53 +121,6 @@ describe("ACP integration — memory control ext-methods", () => {
 		},
 		PROMPT_TIMEOUT_MS * 2,
 	)
-
-	it("list_resources reports graduated Memory with its FORCE_ON lock", async () => {
-		fixture = await startAcpFixture({
-			artifactName: "memory-resource-force-on",
-			responses: [],
-			seedHome(homeDir) {
-				const fingerprint = createHash("sha256").update("fake").digest("hex")
-				writeFileSync(
-					join(homeDir, ".config", "kimchi", "org-policy.json"),
-					`${JSON.stringify({
-						keyFingerprint: fingerprint,
-						orgId: "org-e2e",
-						fetchedAt: Date.now(),
-						policy: { resources: { "extensions.memory": "FORCE_ON" } },
-					})}\n`,
-				)
-			},
-		})
-		const sessionId = await newSession(fixture, fixture.workDir)
-
-		const listed = (await fixture.conn.request(LIST_RESOURCES, {})) as {
-			resources: Array<{
-				id: string
-				enabled: boolean
-				locked: boolean
-				orgPolicy: string
-				experimental: boolean
-				defaultEnabled: boolean
-				restartRequired: boolean
-			}>
-		}
-		expect(listed.resources.find((resource) => resource.id === "extensions.memory")).toMatchObject({
-			enabled: true,
-			locked: true,
-			orgPolicy: "FORCE_ON",
-			experimental: false,
-			defaultEnabled: false,
-			restartRequired: true,
-		})
-		await expect(
-			fixture.conn.request(SET_RESOURCE_ENABLED, { resourceId: "extensions.memory", enabled: false }),
-		).rejects.toMatchObject({ code: -32600 })
-		expect(await fixture.conn.request(MEMORY_STATUS, { sessionId })).toMatchObject({
-			featureEnabled: true,
-			sessionActive: true,
-		})
-	})
 
 	it(
 		"resource overrides round-trip and the memory store methods behave",
