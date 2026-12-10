@@ -123,6 +123,18 @@ describe("resource definitions", () => {
 		})
 	})
 
+	it("registers Memory as a default-off, restart-gated extension", () => {
+		const resource = getResourceDefinitions().find((candidate) => candidate.id === "extensions.memory")
+
+		expect(resource).toMatchObject({
+			kind: "extensions",
+			label: "Memory",
+			defaultEnabled: false,
+			restartRequired: true,
+		})
+		expect(resource?.experimental).not.toBe(true)
+	})
+
 	it("registers Factory runs as an opt-in experimental extension", () => {
 		expect(getResourceDefinitions().find((resource) => resource.id === "extensions.factories")).toMatchObject({
 			kind: "extensions",

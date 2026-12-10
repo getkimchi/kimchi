@@ -294,7 +294,6 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 	{
 		id: MEMORY_RESOURCE_ID,
 		kind: "extensions",
-		experimental: true,
 		label: "Memory",
 		description: "Enable persistent personal memory (capture + recall across sessions; facts stored locally).",
 		defaultEnabled: false,
