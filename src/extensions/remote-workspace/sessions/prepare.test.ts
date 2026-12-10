@@ -20,8 +20,8 @@ describe("buildPrepareScript", () => {
 	it("writes the config heredoc only inside the tmux branch", () => {
 		const script = buildPrepareScript()
 		const branchStart = script.indexOf('if [ "$ver" != none ]; then')
-		const heredocStart = script.indexOf("<<'KIMCHI_TMUX_CONF'")
-		const heredocEnd = script.indexOf("\nKIMCHI_TMUX_CONF\n")
+		const heredocStart = script.indexOf("<<'TMUX_CONF_EOF'")
+		const heredocEnd = script.indexOf("\nTMUX_CONF_EOF\n")
 		const branchEnd = script.indexOf("\nfi\n", heredocEnd)
 		expect(branchStart).toBeGreaterThanOrEqual(0)
 		expect(heredocStart).toBeGreaterThan(branchStart)
