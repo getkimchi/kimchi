@@ -4,6 +4,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from
 import { formatRelativeTime } from "../../../components/relative-time.js"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
+import { withRawInputCapture } from "../../shared-input.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
@@ -37,6 +38,8 @@ interface PickerTui {
 }
 
 export const CREATE_ROW = "+ Create new workspace"
+
+const ESCAPE = "\x1b"
 
 /** Delete confirms put Cancel first, so a quick Enter never deletes. */
 export const DELETE_CANCEL = "Cancel"
@@ -227,7 +230,8 @@ export class RemoteWorkspacePanel implements Component {
 
 	handleInput(data: string): void {
 		this.message = undefined
-		this.handleKey(data)
+		// Other kimchi dialogs cancel on Esc or Ctrl+C, so Ctrl+C does what Esc does in every state.
+		this.handleKey(matchesKey(data, Key.ctrl("c")) ? ESCAPE : data)
 		if (!this.finished) this.tui.requestRender()
 	}
 
@@ -663,8 +667,12 @@ export function pickRemoteWorkspace(
 	nodes: RemoteWorkspaceNode[],
 	quota?: QuotaInput,
 ): Promise<RemoteWorkspaceResult | undefined> {
-	return ctx.ui.custom<RemoteWorkspaceResult | undefined>(
-		(tui, theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, theme, done, quota),
-		{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
+	// Without the claim, kimchi's global Ctrl+C listener takes the key first, and a
+	// second press inside its exit window quits kimchi.
+	return withRawInputCapture(() =>
+		ctx.ui.custom<RemoteWorkspaceResult | undefined>(
+			(tui, theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, theme, done, quota),
+			{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
+		),
 	)
 }

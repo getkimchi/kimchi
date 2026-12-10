@@ -64,7 +64,7 @@ its ID. Search matches both the name and the SSH alias.
 | `r` | Rename the selected workspace |
 | `i` | Show details of the selected workspace: host, SSH alias (`kimchi-<alias>`, the `Host` that `/ssh-config` writes; `-` when the workspace has no host yet), CPU (in vCPU), RAM and disk, and at the bottom your quota and your organization's quota. The search line is hidden in details, because `/` does nothing there |
 | `/` | Search (see below) |
-| `Esc` / `q` / `x` | Close details, then the panel |
+| `Esc` / `Ctrl+C` / `q` / `x` | Close details, then the panel |
 
 `→` does not open a workspace whose sessions kimchi did not list. It shows a message instead,
 and the next key clears it. On a failed, terminated or deleting workspace, `Enter` and `n` show
@@ -105,7 +105,7 @@ workspace again. A workspace without sessions shows `(no sessions in this worksp
 | `d` | Delete the selected session, after a confirmation. The confirm lists `Cancel` first, then `Delete <session>`, and starts on `Cancel`. `Esc` cancels |
 | `i` | Show details of the selected session |
 | `/` | Search (see below) |
-| `←` / `Esc` / `q` / `x` | Back to the workspace level, with the same workspace selected |
+| `←` / `Esc` / `Ctrl+C` / `q` / `x` | Back to the workspace level, with the same workspace selected |
 
 ### Search
 
@@ -120,7 +120,7 @@ not shortcuts.
 | `Ctrl+U` | Clear the query and stay in search |
 | `Enter` | Act on the selected row and leave search |
 | `→` / `←` | Leave search and go into the selected workspace, or back to the workspaces |
-| `Esc` | Clear the query and leave search |
+| `Esc` / `Ctrl+C` | Clear the query and leave search |
 
 The search hint names the arrow that works on the level: `→: open` on the workspace level,
 `←: back` on the session level.

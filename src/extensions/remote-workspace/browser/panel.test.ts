@@ -1,13 +1,17 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it, vi } from "vitest"
 import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
+import { createContext } from "../../__mocks__/context.js"
 import { testTheme } from "../../__mocks__/theme.js"
+import { isRawInputCaptureActive } from "../../shared-input.js"
+import type { TeleportContext } from "../../teleport/types.js"
 import type { QuotaInput } from "../../teleport/ui/quota-footer.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "../service.js"
 import {
 	ARROW_MESSAGE,
 	CREATE_ROW,
 	createRemoteWorkspacePanel,
+	pickRemoteWorkspace,
 	RemoteWorkspacePanel,
 	UNREACHABLE_HINT,
 } from "./panel.js"
@@ -29,6 +33,7 @@ const SESSION_HINT_2 = "i: details  d: delete  esc: back"
 const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  →: open  esc: clear search"
 const SESSION_SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  ←: back  esc: clear search"
 const CTRL_U = "\x15"
+const CTRL_C = "\x03"
 
 function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 	return {
@@ -342,6 +347,73 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel, tui } = makePanel()
 			press(panel, ENTER)
 			expect(tui.requestRender).not.toHaveBeenCalled()
+		})
+	})
+
+	describe("pickRemoteWorkspace", () => {
+		function teleportCtx(): TeleportContext {
+			return { credentials: { token: "t" }, cwd: "/w", mode: "tui", ui: createContext().ui }
+		}
+
+		// Global Ctrl+C, Shift+Tab and Ctrl+P listeners run before the overlay; the
+		// claim makes them leave the keys to the panel.
+		it("claims raw input while the panel is open and releases it after", async () => {
+			const ctx = teleportCtx()
+			let activeWhileOpen = false
+			vi.mocked(ctx.ui.custom).mockImplementation(async () => {
+				activeWhileOpen = isRawInputCaptureActive()
+				return undefined
+			})
+			await pickRemoteWorkspace(ctx, treeNodes)
+			expect(activeWhileOpen).toBe(true)
+			expect(isRawInputCaptureActive()).toBe(false)
+		})
+
+		it("releases raw input when the panel fails", async () => {
+			const ctx = teleportCtx()
+			vi.mocked(ctx.ui.custom).mockRejectedValue(new Error("boom"))
+			await expect(pickRemoteWorkspace(ctx, treeNodes)).rejects.toThrow("boom")
+			expect(isRawInputCaptureActive()).toBe(false)
+		})
+	})
+
+	describe("Ctrl+C acts like Esc", () => {
+		it("closes the panel on the workspace level", () => {
+			const { panel, done } = makePanel()
+			press(panel, CTRL_C)
+			expect(done).toHaveBeenCalledWith(undefined)
+		})
+
+		it("closes the details first", () => {
+			const { panel, done } = makePanel()
+			press(panel, "i", CTRL_C)
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toMatch(/WORKSPACE\s+SESSIONS/)
+		})
+
+		it("goes back from the session level", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, CTRL_C)
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("Remote workspaces")
+		})
+
+		it("clears the search and leaves it", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "b", "e", CTRL_C)
+			expect(done).not.toHaveBeenCalled()
+			const text = textOf(panel)
+			expect(text).toContain("/ search")
+			expect(text).toContain("alpha")
+		})
+
+		it("clears a kept query before it closes the panel", () => {
+			const { panel, done } = makePanel()
+			press(panel, "/", "a", "l", RIGHT, LEFT, CTRL_C)
+			expect(done).not.toHaveBeenCalled()
+			expect(textOf(panel)).toContain("beta")
+			press(panel, CTRL_C)
+			expect(done).toHaveBeenCalledWith(undefined)
 		})
 	})
 
