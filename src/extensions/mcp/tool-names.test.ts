@@ -1,6 +1,7 @@
 import { namespaceProxyName } from "pi-mcp-adapter"
 import { formatToolName, getServerPrefix, isToolExcluded, MAX_TOOL_NAME_LENGTH } from "pi-mcp-adapter/types"
 import { describe, expect, it, vi } from "vitest"
+// Pins the dist mirror, because the exported naming helpers above resolve there.
 import { logger } from "../../../node_modules/pi-mcp-adapter/dist/logger.js"
 
 // Provider-side contract (Anthropic custom tools): ^[a-zA-Z0-9_-]{1,128}$
