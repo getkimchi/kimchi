@@ -966,20 +966,24 @@ describe("classifier health reporting", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
 	})
 
-	it("warns once for fallback and allows escalation to unavailable", async () => {
+	it("shows nothing for a fallback answer and still warns when the classifier becomes unavailable", async () => {
 		const harness = createPermissionsHarness(["bash"], { auto: true })
 		const ctx = { ...createClassifierContext(), hasUI: true }
 		const emissions = vi.fn()
 		harness.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_DEGRADED, emissions)
 		await harness.fire("session_start", {}, ctx)
 		vi.mocked(ctx.ui.notify).mockClear()
-		for (const result of [degraded, degraded, unavailable]) {
+		for (const result of [degraded, degraded]) {
 			vi.mocked(classifyToolCall).mockResolvedValueOnce(result)
 			await harness.fire("tool_call", event, ctx)
 		}
 		expect(emissions).toHaveBeenCalledTimes(2)
 		expect(emissions).toHaveBeenLastCalledWith({ usedModelId: "minimax-m3", missingRefs: [] })
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(2)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
+		await harness.fire("tool_call", event, ctx)
+		expect(emissions).toHaveBeenCalledTimes(2)
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
 	})
 
 	it("does not let cancellation consume the unavailable warning", async () => {

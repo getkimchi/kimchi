@@ -736,16 +736,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			const health = classifierHealth(result, candidates, missingRefs, ctx.signal)
 			if (health) {
 				pi.events.emit(health.channel, health.payload)
-				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_DEGRADED) {
-					// A fallback model answered: informational, and it recurs on
-					// every call while a model ref is missing. Only the session
-					// that owns a UI shows it, once — a worker forwarding it would
-					// toast the parent on every subagent run.
-					if (ctx.hasUI && !classifierWarnings.has(health.notifyKey)) {
-						classifierWarnings.add(health.notifyKey)
-						reportClassifierNotice(ctx, health.message, "warning")
-					}
-				} else if (promptAvailable) {
+				// A degraded result (a fallback model answered, or a model ref is
+				// missing) is an event only: the call was classified and the user
+				// can do nothing about it, so nothing is shown.
+				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE && promptAvailable) {
 					// The health line is for the prompt path only: without a
 					// prompt the call is blocked below, and that notice names the
 					// cause — sending both would warn twice for one call. A trip
