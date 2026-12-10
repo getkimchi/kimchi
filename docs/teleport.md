@@ -159,13 +159,31 @@ and delete. See [remote-workspace.md](remote-workspace.md).
 
 When you attach to a session with `/remote-workspace`, you enter the **tabbed PTY overlay**. This is a fullscreen TUI that hosts one or more terminal sessions as tabs.
 
-### Tab bar
+### Remote bar and tabs
 
-A tab bar appears at the top of the screen. Each tab shows its index and session name:
+The first line of the overlay is a bar in the theme's accent color. It says that the screen below
+is a remote workspace, names the workspace, lists the tabs, and shows how to leave:
 
 ```
- 1:my-task │ 2:shell │⚠3:logs │ 4:server
+ REMOTE WORKSPACE  QA Fix 1 │  1:my-task │  2:shell │⚠3:logs                ctrl+d: leave
 ```
+
+The whole line has one background color, so it reads as a bar and not as text. Each tab shows
+its index and session name.
+
+On a narrow terminal the bar drops parts in this order:
+
+1. `ctrl+d: leave`.
+2. `REMOTE WORKSPACE` becomes `REMOTE`.
+3. The workspace name is cut with `…`.
+4. Tabs collapse around the active tab, and the name gets back the space they free.
+
+`REMOTE` and the active tab always stay. When the terminal is narrower than those two, the line
+is cut at the right edge. A workspace without a name shows no name.
+
+`/terminal` and "open a shell" give the terminal to `ssh` and draw no overlay, so they have no
+bar. When kimchi runs in that shell, its status line shows the remote badge (see
+[remote-workspace.md](remote-workspace.md#seeing-that-you-are-remote)).
 
 **Tab indicators:**
 

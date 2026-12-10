@@ -305,6 +305,21 @@ repo's host, and your harness config. A failure there only warns.
 
 The session name is `<folder>-<6 random characters>`, at most 40 characters.
 
+## Seeing that you are remote
+
+While you are attached to a session (`Enter` on a session, a new session with `n`, or
+`/teleport`), the first line of the screen is a bar in the theme's accent color:
+
+```
+ REMOTE WORKSPACE  QA Fix 1 │  1:hello-world-zan… │  2:fix-flaky              ctrl+d: leave
+```
+
+`ctrl+d` leaves the overlay and returns to local kimchi. The workspace keeps running. See
+[teleport.md](teleport.md#remote-bar-and-tabs) for how the bar fits narrow terminals. Opening a
+shell gives the terminal to `ssh`, so a shell has no bar.
+
+Local kimchi shows nothing new. No label means local.
+
 ## Header and yolo warning
 
 On macOS and Linux the startup header promotes `/remote-workspace`. Inside a workspace it says

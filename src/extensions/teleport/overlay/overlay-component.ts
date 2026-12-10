@@ -1,5 +1,5 @@
 import { basename } from "node:path"
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent"
 import { type Component, Key, type KeybindingsManager, matchesKey, type TUI } from "@earendil-works/pi-tui"
 import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
 import { authenticateWorkspace } from "../../../sandbox/cloud/auth.js"
@@ -32,7 +32,7 @@ const TOKEN_REFRESH_SKEW_MS = 30_000
 
 type OverlayFactory = (
 	tui: TUI,
-	theme: unknown,
+	theme: Theme,
 	keybindings: KeybindingsManager,
 	done: (result: undefined) => void,
 ) => Component & { dispose(): void }
@@ -52,7 +52,7 @@ export function createTabsOverlay(opts: TabsOverlayOpts): OverlayFactory {
 		return creds.connectToken
 	}
 
-	return (tui, _theme, _kb, done) => {
+	return (tui, theme, _kb, done) => {
 		let closedByHost = false
 		let disposed = false
 		let tickHandle: ReturnType<typeof setInterval> | null = null
@@ -83,7 +83,10 @@ export function createTabsOverlay(opts: TabsOverlayOpts): OverlayFactory {
 			},
 		})
 
-		const tabBar = new TabBar(() => ({ tabs: manager.tabs, activeIndex: manager.activeIndex }))
+		const tabBar = new TabBar(() => ({ tabs: manager.tabs, activeIndex: manager.activeIndex }), {
+			theme,
+			workspaceName: opts.workspaceName,
+		})
 		const banner = new ReconnectBanner(() => deriveBannerState(manager.activeTab))
 
 		manager.addTab(opts.initialSession, { eager: true })
