@@ -219,6 +219,7 @@ describe("quiet work thinking parts", () => {
 			label: true,
 			startedAt: 92_000,
 			endedAt: 100_000,
+			durationMs: 8_000,
 		})
 	})
 

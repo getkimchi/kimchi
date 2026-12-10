@@ -237,7 +237,7 @@ function thoughtOf(units: readonly FoldUnit[]): FoldSegment["thought"] {
 		found = true
 		const { startedAt, endedAt } = unit
 		if (!unit.label || startedAt === undefined || endedAt === undefined) continue
-		thought.durationMs = (thought.durationMs ?? 0) + (endedAt - startedAt)
+		thought.durationMs = (thought.durationMs ?? 0) + (unit.durationMs ?? endedAt - startedAt)
 		thought.startedAt = Math.min(thought.startedAt ?? startedAt, startedAt)
 		thought.endedAt = Math.max(thought.endedAt ?? endedAt, endedAt)
 	}

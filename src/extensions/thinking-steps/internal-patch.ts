@@ -13,7 +13,6 @@ import {
 	getActiveThinkingState,
 	getLastThinkingDuration,
 	getPatchCleanup,
-	getThinkingDuration,
 	getThinkingSpan,
 	getThinkingStepsMode,
 	incrementPatchRefCount,
@@ -447,7 +446,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 						} else if (this.hideThinkingBlock) {
 							const span = getThinkingSpan(message.timestamp)
 							const rawLabel = isQuietWorkActive()
-								? quietThinkingLabel(getThinkingDuration(message.timestamp))
+								? quietThinkingLabel(span?.durationMs)
 								: classicThinkingLabel(message.timestamp, this.hiddenThinkingLabel)
 							const styledLabel = theme.bold ? theme.bold(rawLabel) : rawLabel
 							this.contentContainer.addChild(
@@ -456,6 +455,7 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 									label: true,
 									startedAt: span?.startedAt,
 									endedAt: span?.endedAt,
+									durationMs: span?.durationMs,
 								}),
 							)
 						} else {

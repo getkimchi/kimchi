@@ -357,6 +357,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 	let thinkingStartMs = 0
 	/** Set while a thinking block streams; an abort ends the message without thinking_end. */
 	let thinkingMessageTimestamp: number | undefined
+	let thinkingContentIndex = 0
 
 	pi.on("message_update", async (event) => {
 		if (event.message.role !== "assistant") return
@@ -367,6 +368,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 			if (assistantEvent.type === "thinking_start") {
 				thinkingStartMs = Date.now()
 				thinkingMessageTimestamp = event.message.timestamp
+				thinkingContentIndex = assistantEvent.contentIndex
 			}
 			setActiveThinkingState(
 				{
@@ -386,7 +388,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 					: undefined
 			if (timestamp !== undefined) {
 				const now = Date.now()
-				recordThinkingDuration(timestamp, thinkingStartMs, now)
+				recordThinkingDuration(timestamp, thinkingStartMs, now, thinkingContentIndex)
 			}
 			thinkingMessageTimestamp = undefined
 		}
@@ -413,7 +415,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 					? (event.message as { timestamp: number }).timestamp
 					: undefined
 			if (timestamp !== undefined && timestamp === thinkingMessageTimestamp) {
-				recordInterruptedThinking(timestamp, thinkingStartMs, Date.now())
+				recordInterruptedThinking(timestamp, thinkingStartMs, Date.now(), thinkingContentIndex)
 				thinkingMessageTimestamp = undefined
 			}
 			clearActiveThinkingState(timestamp, ownerScopeKey)

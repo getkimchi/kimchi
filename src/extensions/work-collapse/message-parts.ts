@@ -14,9 +14,11 @@ const partKinds = new WeakMap<object, MessagePartKind>()
 export interface ThinkingPartInfo {
 	collapsed: boolean
 	label: boolean
-	/** Epoch ms; unknown after a resume. The row sums and spans these. */
+	/** Epoch ms; unknown after a resume. The row spans these. */
 	startedAt?: number
 	endedAt?: number
+	/** Time spent thinking. Less than the span when a message has several thinking blocks. */
+	durationMs?: number
 }
 
 const thinkingInfos = new WeakMap<object, ThinkingPartInfo>()

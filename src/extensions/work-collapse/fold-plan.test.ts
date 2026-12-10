@@ -405,6 +405,21 @@ describe("planFold with quiet work", () => {
 		expect(p.segments[1]?.thought).toEqual({ durationMs: 3_000, startedAt: 0, endedAt: 3_000 })
 	})
 
+	it("sums a label's own duration, not the gap between its blocks", () => {
+		const th: FoldUnit = {
+			kind: "thinking",
+			ref: { id: "th" },
+			live: false,
+			collapsed: true,
+			label: true,
+			startedAt: 0,
+			endedAt: 10_000,
+			durationMs: 5_000,
+		}
+		const units = [user(), th, t("A")]
+		expect(qplan(units).segments[0]?.thought).toEqual({ durationMs: 5_000, startedAt: 0, endedAt: 10_000 })
+	})
+
 	it("hides orphan thinking while the turn is active and shows it after", () => {
 		const units = [user(), qth("th", 5_000), x("x")]
 		expect(roles(units, qplan(units, "tools", quietLive))).toMatchObject({ th: "hidden", x: "normal" })
