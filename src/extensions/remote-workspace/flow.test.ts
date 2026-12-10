@@ -161,8 +161,9 @@ describe("runRemoteWorkspace: actions", () => {
 	})
 
 	it.each([
-		["active", "Resuming remote workspace"],
+		["active", "Starting session"],
 		["hibernated", "Resuming remote workspace"],
+		["starting", "Waiting for the workspace to start"],
 	] as const)("Enter on a session in a %s workspace attaches with the remote workspace progress copy", async (status, label) => {
 		const parent = workspace({ status })
 		pickMock.mockResolvedValueOnce({ action: "open-session", node: session() })

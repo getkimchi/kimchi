@@ -268,8 +268,10 @@ use an expired token.
 
 ## Starting a new session (`n`)
 
-The progress overlay is titled "Remote workspace". It says "Resuming remote workspace" while
-the workspace wakes.
+The progress overlay is titled "Remote workspace". Its activity line depends on the workspace
+status: "Starting session" for a running workspace, "Resuming remote workspace" for a
+hibernated one, and "Waiting for the workspace to start" for one that is still starting.
+Reattaching to a session (`Enter` on the session level) uses the same lines.
 
 What the session clones depends on your current folder. Nothing is uploaded with rsync.
 

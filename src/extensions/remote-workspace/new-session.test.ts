@@ -130,9 +130,10 @@ describe("newSessionName", () => {
 
 describe("wakeActivityLabel", () => {
 	it.each([
+		["active", "Starting session"],
+		["idle", "Starting session"],
 		["hibernated", "Resuming remote workspace"],
-		["active", "Resuming remote workspace"],
-		["starting", "Resuming remote workspace"],
+		["starting", "Waiting for the workspace to start"],
 	] as const)("%s → %s", (status, label) => {
 		expect(wakeActivityLabel(status)).toBe(label)
 	})
@@ -183,7 +184,9 @@ describe("startNewSession", () => {
 	})
 
 	it.each([
+		["active", "Starting session"],
 		["hibernated", "Resuming remote workspace"],
+		["starting", "Waiting for the workspace to start"],
 	] as const)("shows the %s wake copy in the progress overlay", async (status, label) => {
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, { ...TARGET, status })
