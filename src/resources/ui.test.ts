@@ -91,6 +91,30 @@ describe("ResourceManagerComponent", () => {
 		expect(extensions.render(160).join("\n")).not.toContain("extensions.ferment-v2")
 	})
 
+	it("shows default-off Memory in Extensions rather than only Experimental", () => {
+		const theme = {
+			fg: (_color: string, text: string) => text,
+			bg: (_color: string, text: string) => text,
+			bold: (text: string) => text,
+		} as unknown as Theme
+		const component = createResourceManager({ requestRender: vi.fn() } as unknown as TUI, theme, vi.fn(), "extensions")
+
+		let extensionsTab = ""
+		for (let attempt = 0; attempt < 40; attempt++) {
+			extensionsTab = component.render(200).join("\n")
+			if (extensionsTab.includes("extensions.memory — Applies after restart.")) break
+			component.handleInput("\u001b[B")
+		}
+		expect(extensionsTab).toContain("Memory")
+		expect(extensionsTab).toContain("extensions.memory")
+		expect(extensionsTab).toMatch(/○ Memory\s+↻\s+disabled/)
+
+		const experimental = createResourceManager({ requestRender: vi.fn() } as unknown as TUI, theme, vi.fn(), "plugins")
+		experimental.handleInput("\t")
+		experimental.handleInput("\t")
+		expect(experimental.render(200).join("\n")).not.toContain("extensions.memory")
+	})
+
 	it("org-locked resources show an org-locked value and cannot be toggled", async () => {
 		await setOrgPolicyForTests({ resources: { "tools.web_search": "FORCE_OFF" } })
 		const theme = {
