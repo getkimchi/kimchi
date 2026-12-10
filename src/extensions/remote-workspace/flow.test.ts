@@ -250,10 +250,30 @@ describe("runRemoteWorkspace: actions", () => {
 		const { ctx, ui } = makeCtx()
 		vi.mocked(ui.input).mockResolvedValue("  renamed  ")
 		await runRemoteWorkspace(ctx, service)
-		expect(ui.input).toHaveBeenCalledWith("Rename workspace", "alpha")
+		expect(ui.input).toHaveBeenCalledWith("Rename alpha", "alpha")
 		expect(service.callsTo("renameWorkspace")).toEqual([["w-1", "renamed"]])
 		expect(ui.notify).toHaveBeenCalledWith("Renamed to renamed", "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("names a workspace with spaces as typed in the rename title", async () => {
+		const node = workspace({ name: "QA Test_1", displayName: "qa-test-1" })
+		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node })
+		const service = createFakeRemoteWorkspaceService({ trees: [[node]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue(undefined)
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.input).toHaveBeenCalledWith("Rename QA Test_1", "QA Test_1")
+	})
+
+	it("uses the SSH alias in the rename title when the workspace has no name", async () => {
+		const node = workspace({ name: "", displayName: "qa-test-1" })
+		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node })
+		const service = createFakeRemoteWorkspaceService({ trees: [[node]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue(undefined)
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.input).toHaveBeenCalledWith("Rename qa-test-1", "")
 	})
 
 	it.each([

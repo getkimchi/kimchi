@@ -139,7 +139,7 @@ async function handleAction(
 
 	if (result.action === "rename-workspace") {
 		const row = result.node.row
-		const next = (await ctx.ui.input("Rename workspace", row.name))?.trim()
+		const next = (await ctx.ui.input(`Rename ${workspaceLabel(row)}`, row.name))?.trim()
 		if (!next || next === row.name) return false
 		try {
 			await service.renameWorkspace(row.id, next)
