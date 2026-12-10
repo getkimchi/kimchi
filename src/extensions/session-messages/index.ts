@@ -1331,15 +1331,15 @@ export function createSessionMessagesExtension(
 					)
 					if (tagged.includes(peer) || !matches) return []
 					const tag = tagOf(peer, peers)
-					// Branch first, for choosing between sessions of one repository; then folder (or session name when the tag fell back to folder).
 					const label = tagWords(tag)[0]?.word
-					const showsName =
-						label !== undefined &&
-						(label === peer.name ||
-							label === address(peer) ||
-							(normalizeSlug(label) !== "" && normalizeSlug(label) === normalizeSlug(peer.name)))
-					const doing = showsName ? shortHome(peer.cwd) : peer.name
-					return [{ value: tag, label: tag, description: [peer.branch, peer.state, doing].filter(Boolean).join(" · ") }]
+					const title = label !== peer.name && label !== address(peer) ? `"${peer.name}"` : undefined
+					return [
+						{
+							value: tag,
+							label: tag,
+							description: [title, peer.branch, peer.state, shortHome(peer.cwd)].filter(Boolean).join(" · "),
+						},
+					]
 				})
 				return sessions.length > 0 ? { prefix, items: [...sessions, ...(files?.items ?? [])] } : files
 			},

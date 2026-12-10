@@ -66,7 +66,7 @@ and spaces match interchangeably, so `@checkout-rounding` matches `Checkout roun
 
 ```text
 @api                    feat/v2-endpoint · busy · ~/code/shop-api
-@checkout-rounding      fix/rounding · idle · ~/code/shop
+@checkout-rounding      "Checkout rounding" · fix/rounding · idle · ~/code/shop
 src/
 ```
 

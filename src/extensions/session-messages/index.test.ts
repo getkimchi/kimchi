@@ -2064,7 +2064,7 @@ describe("session-messages", () => {
 		const checkout = {
 			value: "@checkout-rounding",
 			label: "@checkout-rounding",
-			description: "idle · /work/Checkout rounding",
+			description: '"Checkout rounding" · idle · /work/Checkout rounding',
 		}
 		const file = { value: "@src/", label: "src/" }
 
@@ -2165,7 +2165,11 @@ describe("session-messages", () => {
 		// Sessions pick a name after their first turn; the @ list shows the session name slug, while a folder tag picked earlier still resolves.
 		const shipping = await startSession(dir, { id: A2, name: "Add express shipping", cwd: "/work/shop-shipping" })
 		expect((await atList(a1)("@ship"))?.items).toEqual([
-			{ value: "@add-express-shipping", label: "@add-express-shipping", description: "idle · /work/shop-shipping" },
+			{
+				value: "@add-express-shipping",
+				label: "@add-express-shipping",
+				description: '"Add express shipping" · idle · /work/shop-shipping',
+			},
 		])
 		expect(await a1.type("@shop-shipping make it 9.90")).toEqual([{ action: "handled" }])
 		expect(shipping.harness.sendMessage).toHaveBeenCalledWith(
@@ -2760,8 +2764,8 @@ describe("session-messages", () => {
 		await startSession(dirDup, { id: A3, name: "Fix checkout", cwd: "/work/shop-web" })
 		expect((await atList(dupSelf)("@fix-checkout"))?.items).toEqual(
 			expect.arrayContaining([
-				{ value: "@shop-api", label: "@shop-api", description: "idle · Fix checkout" },
-				{ value: "@shop-web", label: "@shop-web", description: "idle · Fix checkout" },
+				{ value: "@shop-api", label: "@shop-api", description: '"Fix checkout" · idle · /work/shop-api' },
+				{ value: "@shop-web", label: "@shop-web", description: '"Fix checkout" · idle · /work/shop-web' },
 			]),
 		)
 
