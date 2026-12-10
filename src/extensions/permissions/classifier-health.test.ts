@@ -5,8 +5,8 @@ import { DEFAULT_CLASSIFIER_CANDIDATE_REFS } from "./classifier-models.js"
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import type { ClassifierFailureCode, ClassifierResult } from "./types.js"
 
-const primary = createModel("deepseek-v4-flash-0731")
-const fallback = createModel("minimax-m3")
+const primary = createModel("minimax-m3.1-flash")
+const fallback = createModel("glm-5.3-flash")
 const healthy: ClassifierResult = { verdict: "safe", ok: true, reason: "fine", usedModelId: primary.id }
 
 describe("classifierHealth", () => {

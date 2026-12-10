@@ -14,7 +14,7 @@
  *   - The fixture hardcodes `KIMCHI_PERMISSIONS=yolo`, which bypasses all prompts.
  *     All tests override via `--auto` flag, which takes precedence over env in
  *     `resolveMode` (flag > env > config).
- *   - The classifier makes its own LLM call to `deepseek-v4-flash-0731`, so that model
+ *   - The classifier makes its own LLM call to `minimax-m3.1-flash`, so that model
  *     slug must be present in the models config for tests 1 and 2. Both the main
  *     model and classifier hit the same fake server endpoint; response ordering in
  *     the queue must match the real request order: main turn → classifier → main
@@ -39,8 +39,8 @@ const MAIN_MODEL = {
 	maxTokens: 8192,
 }
 const CLASSIFIER_MODEL = {
-	slug: "deepseek-v4-flash-0731",
-	displayName: "DeepSeek V4 Flash",
+	slug: "minimax-m3.1-flash",
+	displayName: "MiniMax M3.1 Flash",
 	provider: "ai-enabler",
 	contextWindow: 200_000,
 	maxTokens: 8192,
@@ -206,7 +206,7 @@ test("auto mode uses fallback when the primary model is absent without warning t
 			artifactName: "permission-classifier-fallback",
 			providerId: "kimchi-dev",
 			extraArgs: ["--auto"],
-			models: [MAIN_MODEL, { ...CLASSIFIER_MODEL, slug: "minimax-m3", displayName: "MiniMax M3" }],
+			models: [MAIN_MODEL, { ...CLASSIFIER_MODEL, slug: "glm-5.3-flash", displayName: "GLM 5.3 Flash" }],
 			responses: [
 				{ stream: ["I'll create the file."], toolCalls: [{ function: { name: "write", arguments: WRITE_ARGS } }] },
 				{ stream: ['{"verdict":"safe","reason":"Routine file write","riskScore":"low"}'] },
