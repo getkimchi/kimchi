@@ -20,6 +20,7 @@ import { DEFAULT_CONFIG } from "../permissions/constants.js"
 import { registerPermissionPolicySource } from "../permissions/policy-source-registry.js"
 import { reviewWorktreeScratchDir } from "../review-runner/index.js"
 import type { ReviewFindingPriority } from "../review-submit/store.js"
+import { GitCommandError } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -534,6 +535,158 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			...extra,
 		}
 	}
+
+	function blockRepositoryRootResolution(name: string): string {
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, `${name}-git`)
+		const startedMarker = join(sandbox, `${name}-started`)
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" rev-parse --show-toplevel "*) printf started > "$REVIEW_TEST_REV_PARSE_STARTED"; exec sleep 30 ;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_REV_PARSE_STARTED", startedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		return startedMarker
+	}
+
+	async function waitForMarker(marker: string): Promise<void> {
+		const timeout = Date.now() + 5_000
+		while (!existsSync(marker)) {
+			if (Date.now() > timeout) throw new Error(`Timed out waiting for Git marker ${marker}.`)
+			await waitForDelay(10)
+		}
+	}
+
+	it("publishes a cancelled fallback when initial repository-root resolution is aborted", async () => {
+		const resolved = await target()
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const startedMarker = blockRepositoryRootResolution("initial-rev-parse")
+		const controller = new AbortController()
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, resolved, {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		controller.abort(new Error("Escape during repository root resolution"))
+
+		const result = await running
+		expect(ready).toBe(result)
+		expect(requests).toHaveLength(0)
+		expect(result.state.lenses[0]?.status).toBe("cancelled")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
+	})
+
+	it("publishes a cancelled wrap-up fallback when checkout-root resolution is aborted", async () => {
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const requestCount = requests.length
+		const startedMarker = blockRepositoryRootResolution("wrap-up-rev-parse")
+		const controller = new AbortController()
+		const running = wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			signal: controller.signal,
+		})
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		controller.abort(new Error("Escape during wrap-up repository root resolution"))
+
+		const result = await running
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.summary.completion?.time_limit_reached).toBe(false)
+		expect(requests).toHaveLength(requestCount)
+	})
+
+	it("surfaces no-runner target cleanup failure after publishing the cancelled result", async () => {
+		const resolved = await target()
+		const cleanupError = new Error("Persistent snapshot cleanup failure")
+		resolved.cleanup = vi.fn(async () => {
+			throw cleanupError
+		})
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const startedMarker = blockRepositoryRootResolution("initial-rev-parse-cleanup")
+		const controller = new AbortController()
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, resolved, {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		void running.catch(() => {})
+		await waitForMarker(startedMarker)
+		const reason = new Error("Escape during repository root resolution")
+		controller.abort(reason)
+
+		const outcome = await running.catch((error: unknown) => error)
+		expect(ready).toBeDefined()
+		expect(requests).toHaveLength(0)
+		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
+		expect(outcome).toBeInstanceOf(Error)
+		if (!(outcome instanceof Error)) throw new Error("Expected cleanup rejection after fallback publication")
+		expect(outcome.message).toContain(reason.message)
+		expect(outcome.message).toContain("Cleanup also failed")
+		expect(outcome.message).toContain(cleanupError.message)
+		expect(existsSync(ready?.summaryPath ?? "")).toBe(true)
+	})
+
+	it("keeps the run failure primary and reveals nested checkout cleanup causes", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const resolved = await target()
+		const checkout = join(sandbox, "reviewer-head-spec", "checkout")
+		const cleanupError = new AggregateError(
+			[
+				new AggregateError(
+					[
+						new GitCommandError(["worktree", "remove", "--force", checkout], 86, "fatal: checkout is locked\n"),
+						Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY", path: checkout }),
+					],
+					`Could not remove reviewer worktree checkout ${checkout}.`,
+				),
+			],
+			"Could not remove every reviewer worktree; the snapshot ref remains pinned.",
+		)
+		resolved.cleanup = vi.fn(async () => {
+			throw cleanupError
+		})
+		mkdirSync(reviewPanelPaths(outputDir).orchestrationPath, { recursive: true })
+
+		const outcome = await runReviewPanel(runOptions(ctx, resolved)).catch((error: unknown) => error)
+
+		expect(outcome).toBeInstanceOf(Error)
+		if (!(outcome instanceof Error)) throw new Error("Expected the panel to reject with an Error")
+		expect(outcome.message).toContain("EISDIR")
+		expect(outcome.message).toContain("Cleanup also failed: Could not remove every reviewer worktree")
+		expect(outcome.message).toContain("Could not remove reviewer worktree checkout")
+		expect(outcome.message).toContain("fatal: checkout is locked")
+		expect(outcome.message).toContain("exit code: 86")
+		expect(outcome.message).toContain("ENOTEMPTY")
+		expect(outcome.cause).toBe(cleanupError)
+	})
 
 	it("runs one orchestrator and independent lenses through validated final submission", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
@@ -2176,6 +2329,143 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		)
 	})
 
+	it("drains an in-flight add before cleaning up an aborted initial checkout", async () => {
+		const controller = new AbortController()
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, "blocked-git")
+		const startedMarker = join(sandbox, "worktree-add-started")
+		const finishedMarker = join(sandbox, "worktree-add-finished")
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*)\n  ( trap 'printf interrupted > "$REVIEW_TEST_WORKTREE_ADD_FINISHED"; exit 143' TERM; printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; sleep 0.3; "${realGit}" "$@"; printf finished > "$REVIEW_TEST_WORKTREE_ADD_FINISHED" ) > /dev/null 2>&1 &\n  child=$!\n  trap 'exit 143' TERM INT HUP\n  wait "$child"\n  exit $?\n ;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_STARTED", startedMarker)
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_FINISHED", finishedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		let ready: Awaited<ReturnType<typeof runReviewPanel>> | undefined
+		const running = runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				signal: controller.signal,
+				onResultReady: (result) => {
+					ready = result
+				},
+			}),
+		)
+		const abortBy = Date.now() + 5_000
+		while (!existsSync(startedMarker)) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture did not reach blocked worktree add."))
+				await running.catch(() => {})
+				throw new Error("Timed out waiting for initial worktree add.")
+			}
+			await waitForDelay(10)
+		}
+		controller.abort(new Error("Escape during initial worktree creation"))
+
+		const result = await running
+		while (!existsSync(finishedMarker)) {
+			if (Date.now() > abortBy) throw new Error("Timed out waiting for the detached worktree add.")
+			await waitForDelay(10)
+		}
+		expect(ready).toBe(result)
+		expect(requests).toHaveLength(0)
+		expect(result.state.lenses).toEqual([
+			expect.objectContaining({
+				id: "spec",
+				status: "cancelled",
+				error: "Review was cancelled before initial worktree preparation completed.",
+			}),
+		])
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(existsSync(result.summaryPath)).toBe(true)
+		const reviewRoot = result.reviewPaths?.reviewRoot
+		expect(reviewRoot).toBeDefined()
+		for (const checkout of result.reviewPaths?.checkoutPaths ?? []) expect(existsSync(checkout)).toBe(false)
+		const registrations = execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8" })
+		for (const checkout of result.reviewPaths?.checkoutPaths ?? []) expect(registrations).not.toContain(checkout)
+		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+
+		const summaryBeforeWrapUp = readFileSync(result.summaryPath, "utf8")
+		expect((await readReviewOrchestrationState(outputDir))?.timeLimitReached).toBe(false)
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+		})
+		expect(requests).toHaveLength(0)
+		expect(resumed.summary.completion?.time_limit_reached).toBe(false)
+		expect(readFileSync(resumed.summaryPath, "utf8")).toBe(summaryBeforeWrapUp)
+	})
+
+	it("publishes the bounded fallback before final-write cutoff when initial checkout stalls", async () => {
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, "deadline-git")
+		const startedMarker = join(sandbox, "deadline-worktree-add-started")
+		mkdirSync(wrapperDir)
+		const wrapper = join(wrapperDir, "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) printf started > "$REVIEW_TEST_WORKTREE_ADD_STARTED"; exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		execFileSync("chmod", ["+x", wrapper])
+		vi.stubEnv("REVIEW_TEST_WORKTREE_ADD_STARTED", startedMarker)
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const reviewTarget = await target()
+		const deadline = Date.now() + 2_000
+		let publishedAt: number | undefined
+		const result = await runReviewPanel(
+			runOptions(ctx, reviewTarget, {
+				lenses: ["spec"],
+				deadline,
+				reconciliationReserveMs: 1_000,
+				finalWriteHeadroomMs: 200,
+				onResultReady: () => {
+					publishedAt = Date.now()
+				},
+			}),
+		)
+
+		expect(existsSync(startedMarker)).toBe(true)
+		expect(requests).toHaveLength(0)
+		expect(publishedAt).toEqual(expect.any(Number))
+		if (publishedAt === undefined) throw new Error("The fallback was not published.")
+		expect(publishedAt).toBeLessThan(deadline - 200)
+		expect(result.state.lenses).toEqual([
+			expect.objectContaining({
+				id: "spec",
+				status: "cancelled",
+				error: "Review was cancelled before initial worktree preparation completed.",
+			}),
+		])
+		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(existsSync(result.summaryPath)).toBe(true)
+		const reviewRoot = result.reviewPaths?.reviewRoot
+		expect(reviewRoot).toBeDefined()
+		if (reviewRoot) expect(existsSync(reviewRoot)).toBe(false)
+		expect(result.summary.completion?.time_limit_reached).toBe(true)
+
+		const summaryBeforeWrapUp = readFileSync(result.summaryPath, "utf8")
+		expect((await readReviewOrchestrationState(outputDir))?.timeLimitReached).toBe(true)
+		const resumed = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+		})
+		expect(requests).toHaveLength(0)
+		expect(resumed.summary.completion?.time_limit_reached).toBe(true)
+		expect(readFileSync(resumed.summaryPath, "utf8")).toBe(summaryBeforeWrapUp)
+	})
+
 	it("honours abort while lenses finish after an orchestrator failure", async () => {
 		const controller = new AbortController()
 		const script: PanelScript = (call) => {
@@ -2184,10 +2474,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			const turn = defaultScript(call)
 			return call.turn === 1 ? { ...turn, delayMs: 4000 } : turn
 		}
-		const { ctx } = await scriptedContext(script)
-		const started = Date.now()
-		setTimeout(() => controller.abort(new Error("Escape")), 800)
-		await runReviewPanel(
+		const { ctx, requests } = await scriptedContext(script)
+		const running = runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec"],
 				signal: controller.signal,
@@ -2195,7 +2483,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				submitGraceMs: 200,
 			}),
 		)
-		expect(Date.now() - started).toBeLessThan(2500)
+		const abortBy = Date.now() + 5_000
+		while (
+			requests.filter((request) => request.agent === "orchestrator").length < 2 ||
+			!requests.some((request) => request.agent === "spec")
+		) {
+			if (Date.now() > abortBy) {
+				controller.abort(new Error("Fixture did not reach the failing orchestrator and active lens."))
+				await running.catch(() => {})
+				throw new Error("Timed out waiting for the post-orchestrator-failure abort point.")
+			}
+			await waitForDelay(20)
+		}
+		controller.abort(new Error("Escape"))
+		const result = await running
+		expect(result.state.lenses.find((lens) => lens.id === "spec")?.status).toBe("cancelled")
+		expect(result.state.reconciliation.status).toBe("fallback")
 	})
 
 	it("gives parallel start_follow_up calls distinct ids", async () => {

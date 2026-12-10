@@ -116,6 +116,53 @@ describe("local review print mode", () => {
 		expect(deps.runPanel).not.toHaveBeenCalled()
 	})
 
+	it("finalizes and cleans up a local print review on SIGINT", async () => {
+		const root = sandbox()
+		const ctx = createCommandContext()
+		ctx.cwd = root
+		ctx.hasUI = false
+		ctx.isProjectTrusted = vi.fn(() => true)
+		const { api } = createExtensionApi()
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const summaryPath = join(root, "report.json")
+		const deps = dependencies(root, summaryPath)
+		const targetCleanup = vi.fn(async () => {})
+		deps.resolveTarget = vi.fn(async () => ({
+			scope: {
+				kind: "working-tree",
+				refs: { head: "working-tree", resolvedBase: "HEAD" },
+				checkoutPath: root,
+				files: { changed: 1 },
+				pinned: { baseSha: "a", headSha: "b" },
+			},
+			cleanup: targetCleanup,
+		})) as never
+		const previousListeners = process.rawListeners("SIGINT") as NodeJS.SignalsListener[]
+		deps.runPanel = vi.fn(async (options: { signal: AbortSignal }) => {
+			const terminate = (process.rawListeners("SIGINT") as NodeJS.SignalsListener[]).find(
+				(listener) => !previousListeners.includes(listener),
+			)
+			if (!terminate) throw new Error("Missing scoped SIGINT listener")
+			terminate("SIGINT")
+			expect(options.signal.aborted).toBe(true)
+			return {
+				progress: { coverage: { status: "partial", unfinished_lenses: ["spec"] } },
+				findings: [],
+				summaryPath,
+				summary: reviewSummaryFixture("Coverage: partial."),
+			}
+		}) as never
+
+		await withPrintGate({ print: true }, () =>
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		)
+
+		expect(process.exitCode).toBe(130)
+		expect(targetCleanup).toHaveBeenCalledTimes(1)
+		expect(log).toHaveBeenCalledWith(expect.stringContaining(`Report: ${summaryPath}`))
+	})
+
 	it("keeps a plain headless review static and does not read removed settings", async () => {
 		const root = sandbox()
 		const ctx = createCommandContext()

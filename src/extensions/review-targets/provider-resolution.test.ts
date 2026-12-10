@@ -891,6 +891,102 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		await target.cleanup()
 	})
 
+	it("falls back to direct cached-checkout removal and releases refs and the cache lock", async () => {
+		const outside = join(sandbox, "outside-remove-fallback")
+		const cacheRoot = join(sandbox, "remove-fallback-cache")
+		mkdirSync(outside)
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "remove-fallback-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+
+		const log = join(sandbox, "remove-fallback.log")
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree remove "*) printf 'remove\\n' >> "$PROVIDER_CLEANUP_LOG"; exit 86 ;;\n *" worktree prune "*) printf 'prune\\n' >> "$PROVIDER_CLEANUP_LOG" ;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		chmodSync(wrapper, 0o755)
+		vi.stubEnv("PROVIDER_CLEANUP_LOG", log)
+		let privateRef = ""
+		const cachePath = reviewRepositoryCachePath(request(), cacheRoot)
+		const target = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "remove-fallback-context"),
+			cacheRoot,
+			beforeProviderResolution: (prepared) => {
+				privateRef = prepared.headRef
+			},
+		})
+		const checkout = target.scope.checkoutPath
+		const registeredCheckout = realpathSync(checkout)
+		writeFileSync(log, "")
+		try {
+			await expect(target.cleanup()).resolves.toBeUndefined()
+			await expect(target.cleanup()).resolves.toBeUndefined()
+			expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["remove", "prune"])
+			expect(existsSync(checkout)).toBe(false)
+			expect(existsSync(dirname(checkout))).toBe(false)
+			expect(git(cachePath, "worktree", "list", "--porcelain")).not.toContain(registeredCheckout)
+			expect(() => git(cachePath, "show-ref", "--verify", "--quiet", privateRef)).toThrow()
+			expect(existsSync(`${cachePath}.lock`)).toBe(false)
+		} finally {
+			await target.cleanup().catch(() => {})
+			rmSync(dirname(checkout), { recursive: true, force: true })
+		}
+	})
+
+	it.skipIf(process.platform === "win32")(
+		"retains cached-checkout Git and direct-removal failures while releasing refs and the lock",
+		async () => {
+			const outside = join(sandbox, "outside-direct-remove-failure")
+			const cacheRoot = join(sandbox, "direct-remove-failure-cache")
+			mkdirSync(outside)
+			const primed = await resolveReviewTarget(request(), {
+				root: outside,
+				contextDir: join(sandbox, "direct-remove-failure-primed-context"),
+				cacheRoot,
+			})
+			await primed.cleanup()
+
+			const wrapper = join(sandbox, "bin", "git")
+			writeFileSync(
+				wrapper,
+				`#!/bin/sh\ncase " $* " in\n *" worktree remove "*) exit 86 ;;\nesac\nexec "${realGit}" "$@"\n`,
+			)
+			chmodSync(wrapper, 0o755)
+			let privateRef = ""
+			const cachePath = reviewRepositoryCachePath(request(), cacheRoot)
+			const target = await resolveReviewTarget(request(), {
+				root: outside,
+				contextDir: join(sandbox, "direct-remove-failure-context"),
+				cacheRoot,
+				beforeProviderResolution: (prepared) => {
+					privateRef = prepared.headRef
+				},
+			})
+			const parent = dirname(target.scope.checkoutPath)
+			chmodSync(parent, 0o555)
+			try {
+				const outcome = await target.cleanup().catch((error: unknown) => error)
+				expect(outcome).toBeInstanceOf(AggregateError)
+				if (!(outcome instanceof AggregateError)) throw new Error("Expected an aggregate provider cleanup failure")
+				expect(outcome.message).toContain("Could not remove provider review checkout")
+				expect(outcome.errors).toHaveLength(2)
+				expect(outcome.errors[0]).toMatchObject({ exitCode: 86 })
+				expect(outcome.errors[1]).toMatchObject({ code: expect.stringMatching(/EACCES|EPERM/) })
+				await expect(target.cleanup()).rejects.toBe(outcome)
+				expect(() => git(cachePath, "show-ref", "--verify", "--quiet", privateRef)).toThrow()
+				expect(existsSync(`${cachePath}.lock`)).toBe(false)
+			} finally {
+				if (existsSync(parent)) chmodSync(parent, 0o755)
+				rmSync(parent, { recursive: true, force: true })
+			}
+		},
+	)
+
 	it("uses a configurable provider cache deadline and retains timeout diagnostics", async () => {
 		const outside = join(sandbox, "outside-timeout")
 		mkdirSync(outside)
@@ -905,6 +1001,33 @@ describe("PR/MR provider resolution", { timeout: 30_000 }, () => {
 		}).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
 		if (!(outcome instanceof Error)) await outcome.cleanup()
 		expect(outcome).toMatchObject({ code: "repository_cache_clone", message: expect.stringMatching(/timed out/i) })
+	})
+
+	it("applies the provider network deadline to cached lazy worktree checkout", async () => {
+		const outside = join(sandbox, "outside-checkout-timeout")
+		const cacheRoot = join(sandbox, "checkout-timeout-cache")
+		mkdirSync(outside)
+		const primed = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "checkout-timeout-primed-context"),
+			cacheRoot,
+		})
+		await primed.cleanup()
+
+		const wrapper = join(sandbox, "bin", "git")
+		writeFileSync(
+			wrapper,
+			`#!/bin/sh\ncase " $* " in\n *" worktree add "*) exec sleep 30;;\nesac\nexec "${realGit}" "$@"\n`,
+		)
+		chmodSync(wrapper, 0o755)
+		const outcome = await resolveReviewTarget(request(), {
+			root: outside,
+			contextDir: join(sandbox, "checkout-timeout-context"),
+			cacheRoot,
+			providerNetworkTimeoutMs: 5_000,
+		}).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+		if (!(outcome instanceof Error)) await outcome.cleanup()
+		expect(outcome).toMatchObject({ code: "provider_checkout", message: expect.stringMatching(/timed out/i) })
 	})
 
 	it("prunes cached refs when an upstream branch gains a conflicting child", async () => {
