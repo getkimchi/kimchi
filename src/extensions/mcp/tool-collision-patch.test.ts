@@ -1,0 +1,145 @@
+import { reconstructToolMetadata } from "pi-mcp-adapter/metadata-cache"
+import { buildToolMetadata, formatSkippedToolsNotice } from "pi-mcp-adapter/tool-metadata"
+import type { McpResource, McpTool, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
+import { resolveToolNameOwnership } from "pi-mcp-adapter/types"
+import { describe, expect, it } from "vitest"
+
+/**
+ * Regression guard for patches/pi-mcp-adapter@5.3.2.patch: a server that
+ * lists the same tool more than once must keep one usable copy. Distinct
+ * original names that sanitize to the same final name remain fail-closed.
+ */
+const definition = { url: "https://example.test/mcp", exposeResources: false } satisfies ServerEntry
+const serverName = "gateway"
+
+function tool(name: string, description = "available"): McpTool {
+	return {
+		name,
+		description,
+		inputSchema: { type: "object", properties: { query: { type: "string" } } },
+	}
+}
+
+function resource(name: string, uri: string): McpResource {
+	return { name, uri }
+}
+
+function cacheEntry(tools: McpTool[], resources: McpResource[] = []): ServerCacheEntry {
+	return { configHash: "unused", tools, resources, cachedAt: Date.now() }
+}
+
+function reconstruct(tools: McpTool[], resources: McpResource[] = []) {
+	return reconstructToolMetadata(serverName, cacheEntry(tools, resources), "server", {})
+}
+
+function build(tools: McpTool[], resources: McpResource[] = []) {
+	return buildToolMetadata(tools, resources, { url: "https://example.test/mcp" }, serverName, "server")
+}
+
+describe("buildToolMetadata duplicate ownership", () => {
+	it("keeps every tool when the server lists each exact name twice", () => {
+		const tools = Array.from({ length: 41 }, (_, i) => `Slack_tool_${i}`).flatMap((name) => [tool(name), tool(name)])
+		const result = build(tools)
+
+		expect(result.metadata).toHaveLength(41)
+		expect(result.failedTools).toEqual([])
+		expect(new Set(result.metadata.map((entry) => entry.name)).size).toBe(41)
+	})
+
+	it("keeps the first copy when duplicate entries differ in schema or description", () => {
+		const first = tool("search", "current schema")
+		const second: McpTool = { ...tool("search", "stale schema"), inputSchema: { type: "object", properties: {} } }
+		const result = build([first, second])
+
+		expect(result.metadata).toHaveLength(1)
+		expect(result.metadata[0]?.description).toBe("current schema")
+		expect(result.metadata[0]?.inputSchema).toEqual(first.inputSchema)
+		expect(result.failedTools).toEqual([])
+	})
+
+	it("drops every distinct original name that sanitizes to one final name", () => {
+		const result = build([tool("search.docs"), tool("search_docs"), tool("healthy")])
+
+		expect(result.metadata.map((entry) => entry.originalName)).toEqual(["healthy"])
+		expect(result.failedTools).toEqual(["search.docs", "search_docs"])
+	})
+
+	it("still reports nameless tools", () => {
+		expect(build([tool(""), tool("healthy")]).failedTools).toEqual(["(unnamed)"])
+	})
+
+	it("uses the same ownership rules for a cached catalog", () => {
+		const tools = [tool("repeat"), tool("repeat"), tool("search.docs"), tool("search_docs"), tool("healthy")]
+		const live = build(tools)
+		const cached = reconstructToolMetadata(serverName, cacheEntry(tools), "server", definition)
+
+		expect(cached.map((entry) => entry.name)).toEqual(live.metadata.map((entry) => entry.name))
+		expect(cached.map((entry) => entry.originalName)).toEqual(["repeat", "healthy"])
+	})
+
+	it("keeps a tool and a resource with the same original name fail-closed", () => {
+		const live = build([tool("read_docs")], [resource("docs", "file://docs")])
+		const cached = reconstruct([tool("read_docs")], [resource("docs", "file://docs")])
+
+		expect(live.metadata).toEqual([])
+		expect(live.failedTools).toEqual(["read_docs", "read_docs"])
+		expect(cached).toEqual([])
+	})
+
+	it("deduplicates only resources with the same URI in live and cached catalogs", () => {
+		const same = [resource("docs", "file://docs"), resource("docs", "file://docs")]
+		expect(build([], same).failedTools).toEqual([])
+		expect(build([], same).metadata).toHaveLength(1)
+		expect(reconstruct([], same)).toHaveLength(1)
+
+		const different = [resource("docs", "file://one"), resource("docs", "file://two")]
+		expect(build([], different).metadata).toEqual([])
+		expect(build([], different).failedTools).toEqual(["read_docs", "read_docs"])
+		expect(reconstruct([], different)).toEqual([])
+	})
+})
+
+describe("resolveToolNameOwnership", () => {
+	it("keeps only the first occurrence when the same object reference repeats", () => {
+		const entry = { name: "gateway_echo", originalName: "echo" }
+		const result = resolveToolNameOwnership([entry, entry], (candidate) => candidate.name)
+
+		expect(result.unique).toEqual([entry])
+		expect(result.duplicates).toEqual([entry])
+		expect(result.collisions.size).toBe(0)
+	})
+})
+
+describe("formatSkippedToolsNotice", () => {
+	it("names at most five tools and counts the remainder", () => {
+		const names = Array.from({ length: 7 }, (_, i) => `tool_${i}`)
+		const notice = formatSkippedToolsNotice("gateway", names)
+
+		expect(notice).toBe(
+			"MCP: gateway - 7 tools skipped (skipped tools: tool_0, tool_1, tool_2, tool_3, tool_4, +2 more)",
+		)
+	})
+
+	it("includes unnamed entries", () => {
+		expect(formatSkippedToolsNotice("gateway", ["(unnamed)"])).toBe(
+			"MCP: gateway - 1 tools skipped (skipped tools: (unnamed))",
+		)
+	})
+
+	it("strips terminal control characters from server and tool names", () => {
+		const notice = formatSkippedToolsNotice("gateway\nnext", ["tool\u001b[31m", "tool_1"])
+
+		expect(notice).not.toContain("\n")
+		expect(notice).not.toContain("\u001b")
+		expect(notice).toContain("tool_1")
+	})
+
+	it("bounds server-supplied names before making the notification string", () => {
+		const raw = "x".repeat(1_000_000)
+		const notice = formatSkippedToolsNotice("gateway", [`${raw}one`, `${raw}two`])
+
+		expect(notice.length).toBeLessThan(400)
+		expect(notice).not.toContain(raw)
+		expect(notice).toContain("...")
+	})
+})
