@@ -11,7 +11,7 @@ import {
 	seedGatewayOAuth,
 	seedSelfHostedGateway,
 } from "./support/gateway-api-fixture.js"
-import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import {
 	gatewayMcpCall,
 	modelReply,
@@ -281,7 +281,7 @@ test("keeps an empty gateway quiet and recovers tools after connector sign-in", 
 			terminal.submit("")
 			await waitForText(terminal, "OAuth finished for Issue Tracker", { timeoutMs: STREAM_TIMEOUT_MS })
 			terminal.keyPress("s", { ctrl: true })
-			await new Promise((resolve) => setTimeout(resolve, 250))
+			await waitForText(terminal, PROMPT_READY, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 
 			terminal.submit("Use the connector tool that just recovered")
 			await waitForText(terminal, "Recovered connector tool completed.", { timeoutMs: STREAM_TIMEOUT_MS })
@@ -335,7 +335,7 @@ test("retries failed org-managed discovery without an anonymous probe or a faile
 			terminal.keyPress("r", { ctrl: true })
 			await waitForText(terminal, "Calendar refreshed.", { timeoutMs: STREAM_TIMEOUT_MS })
 			terminal.keyPress("s", { ctrl: true })
-			await new Promise((resolve) => setTimeout(resolve, 250))
+			await waitForText(terminal, PROMPT_READY, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 			terminal.submit("Use the connector tool after the explicit reconnect")
 			await waitForText(terminal, "Retried connector tool completed.", { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(toolResultText(fixture.fake.requests, call)).toContain("gateway echo")

@@ -1,9 +1,6 @@
-export interface SearchRankingCatalogTool {
-	name: string
-	description: string
-	inputSchema: { type: "object"; properties: Record<string, unknown>; additionalProperties: false }
-	annotations: { readOnlyHint: boolean }
-}
+import type { McpTool } from "pi-mcp-adapter/types"
+
+export type SearchRankingCatalogTool = McpTool & Required<Pick<McpTool, "description" | "inputSchema" | "annotations">>
 
 function catalogTool(name: string, description: string, readOnlyHint = true): SearchRankingCatalogTool {
 	return {
