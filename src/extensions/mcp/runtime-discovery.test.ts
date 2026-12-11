@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createMcpAdapter, refreshMcpServerCatalog, registerMcpServer } from "pi-mcp-adapter"
+import { computeServerHash } from "pi-mcp-adapter/metadata-cache"
 import type { ServerEntry } from "pi-mcp-adapter/types"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { reconnectServer } from "../../../node_modules/pi-mcp-adapter/commands.ts"
@@ -459,6 +460,78 @@ describe("built-in gateway discovery", () => {
 
 		await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 10_000, interval: 20 })
 		expect(seen[0]).toContain("gateway")
+	})
+
+	describe("direct tools restart notice", () => {
+		const RESTART_NOTICE = "will be available after restart"
+		const SEEDED_AT = 1
+
+		// A cache entry already marked private makes startup skip the server, so the
+		// direct-tools bootstrap connects it afterwards and decides whether to announce a restart.
+		async function startWithPrivateCache(options: { serverStaysPrivate: boolean }) {
+			const direct = await startFixture({ tasks: options.serverStaysPrivate })
+			const definition = { url: direct.url, directTools: true }
+			mkdirSync(join(rootDir, "agent"), { recursive: true })
+			const cachePath = join(rootDir, "agent", "mcp-cache.json")
+			writeFileSync(
+				cachePath,
+				JSON.stringify({
+					version: 1,
+					servers: {
+						direct: {
+							configHash: computeServerHash(definition),
+							cachedAt: SEEDED_AT,
+							tools: [{ name: "get_issue", description: "Get a Jira issue", inputSchema: { type: "object" } }],
+							resources: [],
+							cacheScope: "private",
+							ttlMs: 0,
+						},
+					},
+				}),
+			)
+			const uiCtx = createToolContext({ cwd: rootDir, hasUI: true })
+			const notices = uiCtx.ui.notify as ReturnType<typeof vi.fn>
+			createMcpAdapter({ config: { mcpServers: { direct: definition } } })(host.api)
+			await host.emit("session_start", { type: "session_start", reason: "startup" }, uiCtx)
+			await vi.waitFor(
+				() => {
+					expect(direct.counts["tools/list"]).toBeGreaterThan(0)
+					expect(JSON.parse(readFileSync(cachePath, "utf8")).servers.direct.cachedAt).toBeGreaterThan(SEEDED_AT)
+				},
+				{ timeout: 10_000, interval: 20 },
+			)
+			await settle()
+			return {
+				notices,
+				messages: () => notices.mock.calls.map(([message]) => String(message)),
+				close: async () => {
+					direct.server.closeAllConnections()
+					await new Promise<void>((resolve) => direct.server.close(() => resolve()))
+				},
+			}
+		}
+
+		it("tells the user to restart when the refreshed catalog can be cached", async () => {
+			const session = await startWithPrivateCache({ serverStaysPrivate: false })
+			try {
+				await vi.waitFor(() => expect(session.messages()).toContain(`MCP: direct tools for direct ${RESTART_NOTICE}`), {
+					timeout: 10_000,
+					interval: 20,
+				})
+			} finally {
+				await session.close()
+			}
+		})
+
+		it("does not promise direct tools after restart when the server keeps its tool list private", async () => {
+			const session = await startWithPrivateCache({ serverStaysPrivate: true })
+			try {
+				await settle()
+				expect(session.messages().filter((message) => message.includes(RESTART_NOTICE))).toEqual([])
+			} finally {
+				await session.close()
+			}
+		})
 	})
 
 	it("keeps HTTP response bodies and callback details out of dormant debug diagnostics", async () => {
