@@ -2,40 +2,48 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 
-import { buildEvents } from "../../src/extensions/pr-cost-reporting/events.ts"
 import {
 	acknowledgeBatch,
-	effectiveClaim,
-	effectiveClaims,
-	type Fact,
-	observeEvents,
-	pendingBatch,
-	readOutboxStatus,
-} from "../../src/extensions/pr-cost-reporting/ledger/outbox.ts"
-import {
+	type Batch,
 	backendFor,
 	capture,
 	closeBackends,
+	effectiveClaim,
+	effectiveClaims,
+	encodeEvent,
+	eventHash,
+	type Fact,
+	normalizeIngestTimes,
+	observeEvents,
+	pendingBatch,
+	readOutboxStatus,
 	readRecords,
 	readStoredRecordsAsync,
 	type StoredRecord,
-} from "../../src/extensions/pr-cost-reporting/ledger/records.ts"
-import {
-	type Batch,
-	encodeEvent,
-	eventHash,
-	normalizeIngestTimes,
 	stableID,
 	validateIngestEvent,
-} from "../../src/extensions/pr-cost-reporting/protocol.ts"
+} from "@getkimchi/kimchi-bridge/ledger"
 import {
 	accountKey,
-	parseStoredWorkAccount,
-	type RepositoryIdentity,
-} from "../../src/extensions/pr-cost-reporting/snapshot.ts"
-import { readWorkCostReportAsync, reconcileWorkCosts } from "../../src/extensions/work-attribution/cost-sync.ts"
-import { isWorkScope, type WorkAccount } from "../../src/extensions/work-attribution/scope.ts"
-import type { WorkRecord } from "../../src/extensions/work-attribution/summary.ts"
+	buildEvents,
+	isWorkAccount,
+	isWorkScope,
+	type ReportingRepository,
+	readWorkCostReportAsync,
+	reconcileWorkCosts,
+	type WorkAccount,
+	type WorkRecord,
+} from "@getkimchi/kimchi-bridge/reconcile"
+import { installKimchiHostPorts } from "../../src/extensions/work-attribution/host-ports.ts"
+
+installKimchiHostPorts()
+
+function parseStoredWorkAccount(storedKey: string): WorkAccount | null {
+	const value: unknown = JSON.parse(storedKey)
+	if (!Array.isArray(value) || value.length !== 3) return null
+	const account = { apiUrl: value[0], organizationId: value[1], userId: value[2] }
+	return isWorkAccount(account) ? account : null
+}
 
 const LEGACY_API = "https://app.kimchi.dev/api"
 
@@ -57,7 +65,7 @@ function recordExpectations(
 
 type ExpectedHistory = Map<string, Set<string>>
 
-function repositoriesFor(records: readonly WorkRecord[]): Map<string, RepositoryIdentity> {
+function repositoriesFor(records: readonly WorkRecord[]): Map<string, ReportingRepository | "unsupported"> {
 	const repositories = [...new Set(records.flatMap((row) => (isWorkScope(row.scope) ? [row.scope.repository] : [])))]
 	return new Map(
 		repositories.map((repository, index) => [
