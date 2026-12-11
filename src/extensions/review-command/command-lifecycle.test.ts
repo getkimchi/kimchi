@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
@@ -10,8 +10,13 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { withPrintGate } from "../print-mode.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
-import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import { ReviewTargetError } from "../review-targets/types.js"
+import { GitCommandError } from "../review-targets/git.js"
+import {
+	REVIEW_TARGET_SYNTAX,
+	type ResolvedReviewTarget,
+	type ReviewTargetChoices,
+	ReviewTargetError,
+} from "../review-targets/types.js"
 import { activeReviewForTest } from "./active-runs.js"
 import type { ReviewCommandDependencies } from "./command.js"
 import { runReviewCommand } from "./command.js"
@@ -245,6 +250,162 @@ describe("review command widget lifecycle", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: panel exploded", "error")
 	})
 
+	it.each([false, true])("stops zero-file automatic branches (dirty: %s)", async (dirty) => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const baseSha = "a".repeat(40)
+		const tipSha = "b".repeat(40)
+		const headSha = dirty ? "c".repeat(40) : tipSha
+		const resolved = target(ctx.cwd)
+		resolved.baseDisplayRef = "refs/remotes/origin/main"
+		resolved.scope = {
+			...resolved.scope,
+			kind: "branch",
+			refs: {
+				branch: "refs/heads/feature",
+				base: "refs/remotes/origin/HEAD",
+				resolvedBase: "refs/remotes/origin/HEAD",
+				head: "refs/heads/feature",
+			},
+			includeWorkingTree: dirty,
+			baseSource: "remote-default",
+			pinned: { baseSha, headSha, tipSha },
+			headKind: dirty ? "working-tree-snapshot" : "commit",
+			dirty,
+			files: { changed: 0, anchorable: 0, unanchorable: 0 },
+		}
+		const runPanel = vi.fn(async () => {
+			throw new Error("empty review started")
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		deps.choices = vi.fn(
+			async (): Promise<ReviewTargetChoices> => ({
+				syntax: REVIEW_TARGET_SYNTAX,
+				workingTreeStatus: dirty ? "edits" : "clean",
+				flaggedPaths: [],
+				flaggedPathCount: 0,
+				choices: [
+					{ kind: "working-tree", available: true, preselected: dirty },
+					{
+						kind: "branch",
+						available: true,
+						preselected: !dirty,
+						baseSuggestion: {
+							ref: "refs/remotes/origin/HEAD",
+							resolvedRef: "refs/remotes/origin/main",
+							source: "remote-default",
+						},
+						currentBranch: { ref: "refs/heads/feature", hasCommitsAheadOfBase: true },
+					},
+				],
+			}),
+		)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("--fetch", ctx, api, { dependencies: deps })
+
+		expect(deps.resolveTarget).toHaveBeenCalledWith(
+			expect.objectContaining({ fetch: true }),
+			expect.objectContaining({ remoteAlreadyFetched: true }),
+		)
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Nothing to review: feature has no changes against origin/main.", "info")
+		expect(runPanel).not.toHaveBeenCalled()
+		expect(resolved.cleanup).toHaveBeenCalledOnce()
+		expect(existsSync(join(ctx.cwd, ".kimchi", "review-output", "runs"))).toBe(false)
+	})
+
+	it("keeps the review failure primary and includes nested checkout cleanup diagnostics", async () => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const resolved = target(ctx.cwd)
+		const worktreePath = join(ctx.cwd, "reviewer-head-spec", "checkout")
+		const moduleCache = join(ctx.cwd, "reviewer-head-spec", "scratch", "pkg", "mod")
+		const cleanupError = new AggregateError(
+			[
+				new AggregateError(
+					[
+						new GitCommandError(["worktree", "remove", "--force", worktreePath], 87, "fatal: prune locked\n"),
+						Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY", path: moduleCache }),
+					],
+					`Could not remove reviewer worktree checkout ${worktreePath}.`,
+				),
+			],
+			"Could not remove every reviewer worktree; the snapshot ref remains pinned.",
+		)
+		resolved.cleanup = vi.fn(async () => {
+			throw cleanupError
+		})
+		const runPanel = vi.fn(async () => {
+			throw new ReviewTargetError("snapshot_capture", "review exploded")
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps })
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			expect.stringMatching(
+				/^Review failed: review exploded\nCleanup also failed: Could not remove every reviewer worktree/,
+			),
+			"error",
+		)
+		for (const diagnostic of [
+			"Could not remove reviewer worktree checkout",
+			"fatal: prune locked",
+			"exit code: 87",
+			"ENOTEMPTY",
+			moduleCache,
+		]) {
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining(diagnostic), "error")
+		}
+	})
+
+	it.each([
+		[
+			"a default abort reason",
+			() => {
+				const controller = new AbortController()
+				controller.abort()
+				return controller.signal.reason
+			},
+		],
+		[
+			"a timeout abort reason",
+			async () => {
+				const signal = AbortSignal.timeout(1)
+				if (!signal.aborted) {
+					await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+				}
+				return signal.reason
+			},
+		],
+		["a frozen Error", () => Object.freeze(new Error("frozen primary"))],
+		["undefined", () => undefined],
+	])("finalizes when the primary failure is %s", async (_label, primary) => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const resolved = target(ctx.cwd)
+		resolved.cleanup = vi.fn(async () => {
+			throw new Error("cleanup exploded")
+		})
+		const runPanel = vi.fn(async () => {
+			throw await primary()
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		deps.resolveTarget = vi.fn(async () => resolved)
+
+		await expect(
+			runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+		).resolves.toBeUndefined()
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining("Cleanup also failed: cleanup exploded"),
+			"error",
+		)
+		expect(isReviewWidgetMounted(ctx)).toBe(false)
+		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
+	})
+
 	it("publishes the TUI result once before post-result cleanup", async () => {
 		const ctx = context()
 		const { api, sendMessage } = createExtensionApi()
@@ -455,6 +616,37 @@ describe("review command widget lifecycle", () => {
 			"Review failed: Review context file missing.md is missing or unreadable.",
 			"error",
 		)
+	})
+
+	it("preserves the primary target code when print cleanup also fails", async () => {
+		const ctx = context()
+		ctx.hasUI = false
+		ctx.mode = "print"
+		const { api } = createExtensionApi()
+		const resolved = target(ctx.cwd)
+		resolved.cleanup = vi.fn(async () => {
+			throw new Error("cleanup exploded")
+		})
+		const runPanel = vi.fn(async () => {
+			throw new ReviewTargetError("snapshot_capture", "review exploded")
+		}) as ReviewCommandDependencies["runPanel"]
+		const deps = dependencies(runPanel, ctx.cwd)
+		deps.resolveTarget = vi.fn(async () => resolved)
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		const previousExitCode = process.exitCode
+		try {
+			await withPrintGate({ print: true }, () =>
+				runReviewCommand("working-tree --lens spec", ctx, api, { dependencies: deps }),
+			)
+			expect(error).toHaveBeenCalledWith(
+				"Review error [snapshot_capture]: review exploded Cleanup also failed: cleanup exploded",
+			)
+			expect(process.exitCode).toBe(1)
+			expect(ctx.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			process.exitCode = previousExitCode
+			error.mockRestore()
+		}
 	})
 
 	it("reports command errors even when no UI notification channel exists", async () => {

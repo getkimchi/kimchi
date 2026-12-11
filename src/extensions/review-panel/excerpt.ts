@@ -69,10 +69,6 @@ function excerptBySentence(value: string, sentenceLimit: number): string {
 	return excerpt
 }
 
-export function compactPlainExcerpt(value: string, sentenceLimit: number, maxBytes: number): string {
-	return boundedText(excerptBySentence(value, sentenceLimit), maxBytes)
-}
-
 export function compactExcerpt(value: string, sentenceLimit: number, maxWidth: number): string {
 	return truncateToWidth(excerptBySentence(value, sentenceLimit), maxWidth, "…")
 }

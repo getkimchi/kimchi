@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -103,6 +104,14 @@ export async function macosCodesignReSign(newPath: string): Promise<void> {
 	}
 }
 
+function removeObsoleteBackups(): void {
+	try {
+		rmSync(backupDir(), { recursive: true, force: true })
+	} catch {
+		// Best-effort one-time cleanup must not fail a successful update.
+	}
+}
+
 /**
  * Replace `currentPath` with `newPath` atomically. Strategy depends on OS:
  *
@@ -122,14 +131,8 @@ export async function macosCodesignReSign(newPath: string): Promise<void> {
  *   rename `kimchi.exe` → `kimchi.exe.old`, drop the new binary in as
  *   `kimchi.exe`, leave the .old behind for the next launch to clean up.
  *   We can't delete the old in this run because we're still it.
- *
- * Optionally backs up the old binary to ~/.cache/kimchi/backups/ before
- * the swap so a corrupt new version can be rolled back manually.
  */
 export function atomicInstall(newPath: string, currentPath: string): { backupPath?: string } {
-	const backupRoot = backupDir()
-	mkdirSync(backupRoot, { recursive: true, mode: 0o700 })
-
 	if (process.platform === "win32") {
 		const dotOld = `${currentPath}.old`
 		// If a previous update left a stale .old behind, clean it now —
@@ -153,17 +156,6 @@ export function atomicInstall(newPath: string, currentPath: string): { backupPat
 			throw err
 		}
 		return { backupPath: dotOld }
-	}
-
-	// POSIX: keep a copy of the current binary as a backup before the swap.
-	// rename(currentPath, backup) would also work but takes the binary out
-	// of place during the window — copyFileSync is fine since we have time.
-	const backupPath = join(backupRoot, `kimchi.${Date.now()}`)
-	try {
-		copyFileSync(currentPath, backupPath)
-	} catch {
-		// Backup is best-effort — don't fail the update if we can't write
-		// the backups dir (e.g. read-only fs).
 	}
 
 	// Atomic swap. fs.renameSync uses POSIX rename(2) under the hood.
@@ -201,12 +193,14 @@ export function atomicInstall(newPath: string, currentPath: string): { backupPat
 				// non-fatal — the extract cleanup in applyUpdate will
 				// handle the containing directory.
 			}
-			return { backupPath }
+			removeObsoleteBackups()
+			return {}
 		}
 		throw err
 	}
 
-	return { backupPath }
+	removeObsoleteBackups()
+	return {}
 }
 
 /**

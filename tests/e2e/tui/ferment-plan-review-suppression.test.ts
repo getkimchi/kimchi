@@ -95,6 +95,7 @@ test("plan review: model stops after propose, review dialog appears, user confir
 		{
 			artifactName: "plan-review-confirm",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: model calls propose_ferment_scoping (questions=[]).
@@ -182,6 +183,7 @@ test("plan review: cancel restores planning tools, model can re-propose, ferment
 		{
 			artifactName: "plan-review-cancel",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: model calls propose_ferment_scoping (questions=[]).
@@ -295,6 +297,7 @@ test("plan review: existing zero-questions scoping flow still works (no regressi
 		{
 			artifactName: "plan-review-regression",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: model calls propose_ferment_scoping (questions=[]).

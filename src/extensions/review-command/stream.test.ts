@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import {
 	configureReviewPrintStream,
 	emitReviewAgentSettled,
@@ -6,6 +7,7 @@ import {
 	type ReviewPrintTermination,
 	type ReviewPrintTerminationOptions,
 	startReviewPrintTermination,
+	updateReviewPrintProgress,
 } from "./stream.js"
 
 const rawChunks: string[] = []
@@ -13,8 +15,8 @@ const terminations: ReviewPrintTermination[] = []
 const addedSignalListeners: NodeJS.SignalsListener[] = []
 let previousExitCode: typeof process.exitCode
 
-function signalListeners(): NodeJS.SignalsListener[] {
-	return process.rawListeners("SIGTERM") as NodeJS.SignalsListener[]
+function signalListeners(signal: NodeJS.Signals = "SIGTERM"): NodeJS.SignalsListener[] {
+	return process.rawListeners(signal) as NodeJS.SignalsListener[]
 }
 
 function startTermination(options: Partial<ReviewPrintTerminationOptions> = {}): ReviewPrintTermination {
@@ -38,7 +40,7 @@ function settledEvents(): Array<{ type: string; aborted: boolean }> {
 		.filter((event) => event.type === "agent_settled")
 }
 
-beforeEach(async () => {
+beforeEach(() => {
 	previousExitCode = process.exitCode
 	process.exitCode = undefined
 	vi.useFakeTimers()
@@ -54,13 +56,13 @@ beforeEach(async () => {
 		done?.()
 		return true
 	}) as typeof process.stdout.write)
-	await configureReviewPrintStream(true)
+	configureReviewPrintStream(true)
 })
 
 afterEach(async () => {
 	for (const termination of terminations.splice(0)) await termination.finish()
 	for (const listener of addedSignalListeners.splice(0)) process.off("SIGTERM", listener)
-	await configureReviewPrintStream(false)
+	configureReviewPrintStream(false)
 	process.exitCode = previousExitCode
 	vi.restoreAllMocks()
 	vi.useRealTimers()
@@ -72,6 +74,32 @@ describe("review print raw output", () => {
 		emitReviewAgentSettled()
 		await flushReviewPrintEvents()
 		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it("keeps agent_settled final when progress arrives after settlement", async () => {
+		const target = {} as ResolvedReviewTarget
+		updateReviewPrintProgress({ target })
+		updateReviewPrintProgress({
+			target,
+			orchestration: { phase: "complete", followUps: [], fallback: false },
+		})
+		emitReviewAgentSettled()
+		updateReviewPrintProgress({
+			target,
+			orchestration: { phase: "reviewing", followUps: [], fallback: false },
+		})
+		await flushReviewPrintEvents()
+
+		const events = rawChunks
+			.join("")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { type: string; phase?: string })
+		expect(events.map((event) => event.type)).toEqual(["review_progress", "review_progress", "agent_settled"])
+		expect(events.filter((event) => event.type === "review_progress").map((event) => event.phase)).toEqual([
+			"setup",
+			"done",
+		])
 	})
 })
 
@@ -94,6 +122,73 @@ describe("review print termination", () => {
 		expect(exit).not.toHaveBeenCalled()
 		expect(process.exitCode).toBe(143)
 		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it.each([
+		{ signal: "SIGINT" as const, exitCode: 130 },
+		...(process.platform === "win32" ? [] : [{ signal: "SIGHUP" as const, exitCode: 129 }]),
+	])("aborts on $signal without exiting and finishes with $exitCode", async ({ signal, exitCode }) => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const abort = vi.fn()
+		const previous = signalListeners(signal)
+		const termination = startTermination({ abort })
+		const terminate = signalListeners(signal).find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error(`Missing scoped ${signal} listener`)
+
+		terminate(signal)
+		expect(abort).toHaveBeenCalledTimes(1)
+		expect(termination.signal.aborted).toBe(true)
+		expect(exit).not.toHaveBeenCalled()
+		await termination.finish()
+		expect(process.exitCode).toBe(exitCode)
+		expect(settledEvents()).toEqual([{ type: "agent_settled", aborted: false }])
+	})
+
+	it("allows a second SIGINT to force immediate exit during finalization", async () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const abort = vi.fn()
+		const previous = signalListeners("SIGINT")
+		const termination = startTermination({ abort })
+		const terminate = signalListeners("SIGINT").find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error("Missing scoped SIGINT listener")
+
+		terminate("SIGINT")
+		terminate("SIGINT")
+		expect(abort).toHaveBeenCalledTimes(1)
+		expect(exit).toHaveBeenCalledExactlyOnceWith(130)
+		await termination.finish()
+		expect(exit).toHaveBeenCalledTimes(1)
+	})
+
+	it("allows a repeated signal to force exit while final output is backpressured", async () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
+		const callbacks: Array<(error?: Error | null) => void> = []
+		vi.mocked(process.stdout.write).mockImplementation(((
+			chunk: string | Uint8Array,
+			encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+			callback?: (error?: Error | null) => void,
+		) => {
+			rawChunks.push(String(chunk))
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback
+			if (String(chunk).length === 0) done?.()
+			else if (done) callbacks.push(done)
+			return false
+		}) as typeof process.stdout.write)
+		const previous = signalListeners("SIGTERM")
+		const termination = startTermination()
+		const terminate = signalListeners("SIGTERM").find((listener) => !previous.includes(listener))
+		if (!terminate) throw new Error("Missing scoped SIGTERM listener")
+
+		terminate("SIGTERM")
+		const finishing = termination.finish()
+		await Promise.resolve()
+		terminate("SIGTERM")
+		const forcedExitCalls = exit.mock.calls.length
+		for (const callback of callbacks.splice(0)) callback()
+		await finishing
+
+		expect(forcedExitCalls).toBe(1)
+		expect(exit).toHaveBeenCalledExactlyOnceWith(143)
 	})
 
 	it("uses exit 143 when the watchdog expires before finish", async () => {

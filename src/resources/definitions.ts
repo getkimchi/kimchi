@@ -1,12 +1,13 @@
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { CLAUDE_CODE_SKILLS_RESOURCE_ID } from "../extensions/claude-code-skills/definition.js"
+import { FACTORIES_RESOURCE_ID } from "../extensions/factories/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "../extensions/ferment-v2/constants.js"
-import { KIMCHI_MCP_GATEWAY_RESOURCE_ID } from "../extensions/mcp/gateway.js"
 import { MEMORY_RESOURCE_ID } from "../extensions/memory/config.js"
 import { PI_PACKAGE_LOOKUP_RESOURCE_ID } from "../extensions/pi-package-lookup/index.js"
 import { PII_REDACTION_RESOURCE_ID } from "../extensions/pii-redaction/resource.js"
 import { CLAUDE_CODE_INSTRUCTIONS_RESOURCE_ID } from "../extensions/prompt-construction/claude-code-instructions-resource.js"
 import { SIDE_CHAT_PILL_RESOURCE_ID } from "../extensions/side-chat/resource.js"
-import { COST_PER_PR_RESOURCE_ID } from "../extensions/work-attribution/resource.js"
+import { QUIET_WORK_RESOURCE_ID } from "../extensions/work-collapse/quiet-work-resource.js"
 import { discoverBashHookResources } from "./bash-hook-discovery.js"
 import { discoverClaudeCodeHookResourceDefinitions } from "./claude-code-hook-resources.js"
 import { discoverKimchiHookResourceDefinitions } from "./kimchi-hook-resources.js"
@@ -282,16 +283,6 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		restartRequired: true,
 	},
 	{
-		id: KIMCHI_MCP_GATEWAY_RESOURCE_ID,
-		kind: "plugins",
-		label: "Kimchi MCP gateway",
-		description:
-			"Connect the built-in Cast AI MCP gateway (Jira, Confluence, and more) using the same API key as model access. " +
-			"Once enabled it is available in every project, including untrusted ones, like any user-level MCP server.",
-		defaultEnabled: false,
-		restartRequired: true,
-	},
-	{
 		id: FERMENT_V2_RESOURCE_ID,
 		kind: "extensions",
 		experimental: true,
@@ -306,6 +297,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		experimental: true,
 		label: "Memory",
 		description: "Enable persistent personal memory (capture + recall across sessions; facts stored locally).",
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
+		id: FACTORIES_RESOURCE_ID,
+		kind: "extensions",
+		experimental: true,
+		label: "Factory runs",
+		description: "Enable the /factories terminal panel to inspect runs and answer waiting approvals.",
 		defaultEnabled: false,
 		restartRequired: true,
 	},
@@ -326,6 +326,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 			"Redact PII and secrets from prompts, tool results, and stored sessions. Tier policy: checksum-validated and prefixed detectors on; bare-shape detectors (dates, national IDs, unsigned secrets) off unless context-anchored. Tune via settings.json redaction.categories / redaction.entities (docs/pii-redaction-policy.md).",
 		defaultEnabled: false,
 		restartRequired: true,
+	},
+	{
+		id: QUIET_WORK_RESOURCE_ID,
+		kind: "extensions",
+		label: "Quiet work view",
+		description:
+			"With collapse work on, hide thinking text, fold thinking and single tools into rows, and show what the agent is doing in the status line. No effect when collapse work is off.",
+		defaultEnabled: true,
+		restartRequired: false,
 	},
 ]
 

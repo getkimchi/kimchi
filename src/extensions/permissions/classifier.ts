@@ -25,6 +25,8 @@ export interface ClassifyInput {
 	toolName: string
 	input: Record<string, unknown>
 	cwd: string
+	/** Trusted-host workspace roots; omission leaves the cwd as the only project-local root. */
+	workspaceRoots?: readonly string[]
 	/** Host-supplied facts about explicit user consent, including its scope. */
 	userApprovals?: readonly string[]
 }
@@ -247,6 +249,12 @@ function buildUserPrompt(call: ClassifyInput): string {
 	return [
 		`Tool: ${call.toolName}`,
 		`Working directory: ${call.cwd}`,
+		...(call.workspaceRoots?.length
+			? [
+					"Workspace roots authorized by the trusted host (treat exactly these directories as project-local scope; parent and sibling directories remain out of scope):",
+					...call.workspaceRoots.map((root) => `- ${root}`),
+				]
+			: []),
 		"Arguments:",
 		inputStr,
 		...(call.userApprovals?.length

@@ -78,6 +78,7 @@ test("todo tools are available during ferment execution", async ({ terminal }) =
 		{
 			artifactName: "todo-widget-ferment-visibility",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			responses: [
 				// Turn 1: orientation text then propose_ferment_scoping.
 				{

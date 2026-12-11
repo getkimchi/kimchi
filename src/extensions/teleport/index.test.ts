@@ -26,7 +26,6 @@ vi.mock("../../auth/gateway-credentials.js", () => ({
 	resolveGatewayCredentials: vi.fn(() => ({ token: "tok", organizationId: "org-a", source: "oauth" })),
 }))
 
-vi.mock("./commands/teleport.js", () => ({ runTeleport: vi.fn() }))
 vi.mock("./commands/terminal.js", () => ({ runTerminal: vi.fn() }))
 vi.mock("./commands/sync.js", () => ({ runSync: vi.fn() }))
 vi.mock("./commands/remote-sessions.js", () => ({ runRemoteSessions: vi.fn() }))
@@ -50,30 +49,20 @@ describe("teleportExtension", () => {
 		osTypeMock.mockReturnValue("Linux")
 	})
 
-	it("registers commands on Linux", () => {
+	it("registers the remote workspace commands but not teleport on Linux", () => {
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(5)
-	})
-
-	it("registers the teleport command with flag completions and an enriched description", () => {
-		const pi = makePi()
-		teleportExtension(pi)
-		const calls = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls
-		const teleportCall = calls.find(([name]) => name === "teleport")
-		expect(teleportCall).toBeDefined()
-		const config = teleportCall?.[1] as { description: string; getArgumentCompletions: unknown; handler: unknown }
-		expect(typeof config.getArgumentCompletions).toBe("function")
-		expect(config.description).toContain("--allow-dirty")
-		expect(config.description).toContain("--force")
-		expect(config.description).toContain("[name]")
+		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
+		const names = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls.map(([name]) => name)
+		expect(names).toEqual(["terminal", "sync", "remote-sessions", "ssh-config"])
+		expect(names).not.toContain("teleport")
 	})
 
 	it("registers commands on macOS", () => {
 		osTypeMock.mockReturnValue("Darwin")
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(5)
+		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
 	})
 
 	it("registers commands on WSL because WSL reports Linux", () => {
@@ -81,7 +70,7 @@ describe("teleportExtension", () => {
 		osTypeMock.mockReturnValue("Linux")
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(5)
+		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
 	})
 
 	it("does not register commands on Windows", () => {

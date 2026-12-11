@@ -11,6 +11,21 @@ import type { ToolCategory } from "./types.js"
 
 export const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"])
 
+export const SHELL_EVALUATORS = ["sh", "bash", "dash", "zsh", "ksh"] as const
+
+export function executableName(token: string): string {
+	const name = token.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
+	return name.endsWith(".exe") ? name.slice(0, -4) : name
+}
+
+export function matchesVersionedExecutable(executable: string, basenames: readonly string[]): boolean {
+	return basenames.some((basename) => {
+		if (!executable.startsWith(basename)) return false
+		const version = executable.slice(basename.length)
+		return version === "" || /^\d+(?:\.\d+)*$/.test(version)
+	})
+}
+
 const STATIC_CATEGORIES: Record<string, ToolCategory> = {
 	read: "readOnly",
 	skill: "readOnly",
@@ -1005,9 +1020,28 @@ interface SegmentExpansion {
 	globs: string[]
 }
 
+const OUTPUT_REDIRECT_OPERATORS = new Set([">", ">>", ">|", ">&", "&>", "&>>"])
+
+/** The single operator set shared by parsing and every output-write security gate. */
+export function isOutputRedirectOperator(op: string): boolean {
+	return OUTPUT_REDIRECT_OPERATORS.has(op)
+}
+
+/** Redirect destinations must be literal before a caller resolves their filesystem path. */
+export function isStaticRedirectWord(word: Word): boolean {
+	return !word.unknown && !word.globs && !word.brace && !word.procSubst && word.nested.length === 0
+}
+
+/** Exact process/device sinks that do not capture output in another filesystem file. */
+export function isDeviceSinkRedirectTarget(target: string): boolean {
+	return ["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target) || /^\/dev\/fd\/\d+$/.test(target)
+}
+
 export interface Segment {
 	tokens: string[]
-	ops: Array<{ op: string; target?: string }>
+	/** Redirect operations retain the parsed target so security-sensitive callers
+	 * can distinguish literal text from expansion and substitution syntax. */
+	ops: Array<{ op: string; target?: string; targetWord?: Word }>
 	/** Leading `KEY=value` assignments — stripped from tokens, applied at execution. */
 	env: string[]
 	expansion: SegmentExpansion
@@ -1073,8 +1107,8 @@ type CommandStage = Extract<Stage, { kind: "command" }>
 type ComplexStage = Extract<Stage, { kind: "complex" }>
 
 function addRedirect(segment: Segment, redirect: Redirect): void {
-	const target = redirect.target?.text
-	segment.ops.push(target === undefined ? { op: redirect.op } : { op: redirect.op, target })
+	const target = redirect.target
+	segment.ops.push(target ? { op: redirect.op, target: target.text, targetWord: target } : { op: redirect.op })
 	if (redirect.fd) segment.tokens.push(redirect.fd)
 	if (redirect.heredocStart) {
 		segment.tokens.push(redirect.heredocStart)
@@ -1084,7 +1118,7 @@ function addRedirect(segment: Segment, redirect: Redirect): void {
 	}
 	// Output redirect targets were consumed by the old tokenizer. Other
 	// targets stayed in argv order and are restored by source offset sorting.
-	if (redirect.target && ![">", ">>", ">&", "&>", "&>>"].includes(redirect.op)) {
+	if (redirect.target && !isOutputRedirectOperator(redirect.op)) {
 		const text = legacyWordText(redirect.target)
 		if (text.length > 0 || redirect.target.quoted) segment.tokens.push(text)
 	}

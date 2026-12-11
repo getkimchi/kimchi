@@ -1,17 +1,46 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent"
 import {
 	AssistantMessageComponent,
+	keyText,
 	SettingsSelectorComponent,
 	ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Container, MouseRegion, Spacer } from "@earendil-works/pi-tui"
+import { Box, type Component, Container, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { ToolBlockView } from "../components/tool-block.js"
-import { formatToolTimer } from "./tool-rendering.js"
+import { formatThinkingTime } from "./format.js"
 import {
-	type CollapseWorkMode,
+	formatToolTimer,
+	frameToolBlockLines,
+	hasWorkedDuration,
+	isBlankLine,
+	isToolExecutionLike,
+	type ToolBackgroundMode,
+} from "./tool-rendering.js"
+import { WORK_COLLAPSE_EVENTS, type WorkCollapseSettingChangedPayload } from "./work-collapse/events.js"
+import type { FoldRole, FoldSegment, FoldToolUnit } from "./work-collapse/fold-plan.js"
+import { getFoldPlan, invalidateFoldPlans, resetFoldPlanCache } from "./work-collapse/fold-units.js"
+import { messagePartKind } from "./work-collapse/message-parts.js"
+import {
+	collapseWorkProjectTrustedFor,
+	currentCollapseWorkCwd,
+	getCollapseWorkMode,
+	invalidateCollapseWorkModeCache,
+	setCollapseWorkSessionCwd,
+} from "./work-collapse/mode.js"
+import { invalidateQuietWorkCache, isQuietWorkActive } from "./work-collapse/quiet-work.js"
+import { type Category, classifyTool } from "./work-collapse/tool-category.js"
+import {
+	getWorkViewLevel,
+	isRowOpen,
+	resetWorkViewState,
+	rowLevel,
+	toggleRowOpen,
+	type WorkViewLevel,
+} from "./work-collapse/view-state.js"
+import {
+	COLLAPSE_WORK_MODES,
+	isCollapseWorkMode,
 	isCollapseWorkOverriddenByProject,
-	readCollapseWorkMode,
-	resolveCollapseWorkProjectTrust,
 	writeCollapseWorkMode,
 } from "./work-collapse-settings.js"
 
@@ -21,127 +50,30 @@ import {
 
 // The prototype patches below are installed process-wide, so every global in
 // this module assumes a SINGLE interactive session per process: `session_start`
-// resets all of them (cwd, settings cache, muted-colour calibration, turn
-// boundary) so a new session can never inherit the previous one's state.
-
-/** Session cwd captured at `session_start`; `process.cwd()` only before that. */
-let sessionCwd: string | undefined
+// resets all of them (cwd, settings cache, row view state) so a new session can
+// never inherit the previous one's state.
 
 /** `ctx.ui.notify`, captured at `session_start` for `/settings` write failures. */
 let sessionNotify: ((message: string, type?: "info" | "warning" | "error") => void) | undefined
 
-/** Live theme captured at `session_start` and refreshed whenever a render sees a different one. */
-let collapseWorkTheme: Theme | undefined
+/** `pi.events`, stored at registration to publish setting changes. */
+let workCollapseEvents: Pick<ExtensionAPI["events"], "emit"> | undefined
 
-/** Muted colour calibrated against `collapseWorkTheme` (see `resolveMutedFg`). */
-let mutedFgCalibrated: string | null | undefined
+/** `ctx.ui` captured at `session_start`; its `theme` getter follows theme switches. */
+let sessionUi: Pick<ExtensionUIContext, "theme" | "getToolsExpanded"> | undefined
 
-interface CollapseWorkModeCache {
-	cwd: string
-	projectTrusted: boolean
-	mode: CollapseWorkMode
-	timestamp: number
-}
-
-/** Resolved mode — keeps the render path free of per-component settings reads. */
-let collapseWorkModeCache: CollapseWorkModeCache | undefined
-let collapseWorkTrustCache: { cwd: string; trusted: boolean } | undefined
-
-/**
- * Mirrors the settings module's own file TTL: after this window we re-resolve
- * (at worst one synchronous read per window, never per component per frame).
- */
-const COLLAPSE_WORK_MODE_TTL_MS = 5_000
-
-function currentSessionCwd(): string {
-	return sessionCwd ?? process.cwd()
-}
-
-function projectTrustedFor(cwd: string): boolean {
-	if (collapseWorkTrustCache?.cwd === cwd) return collapseWorkTrustCache.trusted
-	const trusted = resolveCollapseWorkProjectTrust(cwd)
-	collapseWorkTrustCache = { cwd, trusted }
-	return trusted
-}
-
-/**
- * Effective collapse mode for the current session.
- *
- * Memoized per (cwd, project-trust). Every tool/assistant component asks for it
- * on every frame, but only the first caller in a TTL window — or the first
- * after a write / `session_start` — reads the settings files.
- */
-export function getCollapseWorkMode(): CollapseWorkMode {
-	const cwd = currentSessionCwd()
-	const projectTrusted = projectTrustedFor(cwd)
-	const now = Date.now()
-	const cached = collapseWorkModeCache
-	if (
-		cached &&
-		cached.cwd === cwd &&
-		cached.projectTrusted === projectTrusted &&
-		now - cached.timestamp < COLLAPSE_WORK_MODE_TTL_MS
-	) {
-		return cached.mode
-	}
-	const mode = readCollapseWorkMode(cwd, { projectTrusted })
-	collapseWorkModeCache = { cwd, projectTrusted, mode, timestamp: now }
-	return mode
-}
-
-/** Drop every memoized settings value — call after a write or a cwd change. */
-export function invalidateCollapseWorkModeCache(): void {
-	collapseWorkModeCache = undefined
-}
+/** `ctx.isIdle`, captured at `session_start`. Tells a running tool from an interrupted one. */
+let sessionIsIdle: (() => boolean) | undefined
 
 /** Reset every session-scoped global. Called from `session_start` (and tests). */
 export function resetToolGroupingSessionState(cwd?: string): void {
-	sessionCwd = cwd
+	setCollapseWorkSessionCwd(cwd)
+	invalidateQuietWorkCache()
 	sessionNotify = undefined
-	collapseWorkModeCache = undefined
-	collapseWorkTrustCache = undefined
-	mutedFgCalibrated = undefined
-	mutedLinesCache = new WeakMap()
-}
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export type Category = "file" | "pattern" | "directory" | "edit" | "command" | "operation"
-
-// ---------------------------------------------------------------------------
-// classifyTool
-// ---------------------------------------------------------------------------
-
-const BASH_DIRECTORY_CMDS = new Set(["ls", "fd", "find"])
-const BASH_PATTERN_CMDS = new Set(["grep", "rg"])
-const BASH_FILE_CMDS = new Set(["cat", "head", "tail", "read"])
-
-export function classifyTool(toolName: string, args: Record<string, unknown>): Category {
-	switch (toolName) {
-		case "read":
-			return "file"
-		case "grep":
-		case "find":
-			return "pattern"
-		case "ls":
-			return "directory"
-		case "write":
-		case "edit":
-		case "multiedit":
-			return "edit"
-		case "bash": {
-			const command = typeof args.command === "string" ? args.command.trim() : ""
-			const firstWord = command.split(/\s+/)[0] ?? ""
-			if (BASH_DIRECTORY_CMDS.has(firstWord)) return "directory"
-			if (BASH_PATTERN_CMDS.has(firstWord)) return "pattern"
-			if (BASH_FILE_CMDS.has(firstWord)) return "file"
-			return "operation"
-		}
-		default:
-			return "operation"
-	}
+	sessionUi = undefined
+	sessionIsIdle = undefined
+	resetWorkViewState()
+	resetFoldPlanCache()
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +86,9 @@ const PAST: Record<Category, (n: number) => string> = {
 	directory: (n) => `listed ${n} ${n === 1 ? "directory" : "directories"}`,
 	edit: (n) => `made ${n} ${n === 1 ? "edit" : "edits"}`,
 	command: (n) => `ran ${n} ${n === 1 ? "command" : "commands"}`,
+	"web-fetch": (n) => `fetched ${n} ${n === 1 ? "page" : "pages"}`,
+	"web-search": (n) => `ran ${n} ${n === 1 ? "web search" : "web searches"}`,
+	agent: (n) => `ran ${n} ${n === 1 ? "agent" : "agents"}`,
 	operation: (n) => `ran ${n} ${n === 1 ? "operation" : "operations"}`,
 }
 
@@ -163,6 +98,9 @@ const CONTINUOUS: Record<Category, (n: number) => string> = {
 	directory: (n) => `listing ${n} ${n === 1 ? "directory" : "directories"}`,
 	edit: (n) => `editing ${n} ${n === 1 ? "file" : "files"}`,
 	command: (n) => `running ${n} ${n === 1 ? "command" : "commands"}`,
+	"web-fetch": (n) => `fetching ${n} ${n === 1 ? "page" : "pages"}`,
+	"web-search": (n) => `running ${n} ${n === 1 ? "web search" : "web searches"}`,
+	agent: (n) => `running ${n} ${n === 1 ? "agent" : "agents"}`,
 	operation: (n) => `${n} ${n === 1 ? "operation" : "operations"}`,
 }
 
@@ -203,160 +141,29 @@ export function patchAddChild(): void {
 }
 
 // ---------------------------------------------------------------------------
-// findToolGroup
+// Row text
 // ---------------------------------------------------------------------------
 
-function isToolLike(
-	v: unknown,
-): v is { toolName: string; toolCallId: string; isPartial: boolean; args: Record<string, unknown> } {
-	if (!v || typeof v !== "object") return false
-	const c = v as Record<string, unknown>
-	return typeof c.toolName === "string" && typeof c.toolCallId === "string"
+interface ToolState {
+	args: Record<string, unknown>
 }
 
-function isFailedTool(v: unknown): boolean {
-	if (!isToolLike(v)) return false
-	const c = v as any
-	return c.result?.isError === true
-}
-
-/**
- * Assistant text messages are run members (folded interstitial commentary),
- * not run breakers. Duck-typed so plain objects work in tests.
- */
-function isAssistantTextMember(v: unknown): boolean {
-	if (v instanceof AssistantMessageComponent) return true
-	if (!v || typeof v !== "object") return false
-	const message = (v as { lastMessage?: unknown }).lastMessage
-	return Boolean(message && typeof message === "object" && (message as { role?: unknown }).role === "assistant")
-}
-
-/** A run breaks only at children that are neither tools, assistant text, nor spacers. */
-function breaksRun(child: unknown): boolean {
-	if (isToolLike(child)) return false
-	if (isAssistantTextMember(child)) return false
-	return !(child instanceof Spacer)
-}
-
-interface RunSpan {
-	start: number
-	end: number
-}
-
-function findRunSpan(children: object[], selfIdx: number): RunSpan {
-	// Walk backward to find start of run
-	let start = selfIdx
-	for (let i = selfIdx - 1; i >= 0; i--) {
-		const child = children[i]
-		if (child instanceof Spacer) continue
-		if (breaksRun(child)) break
-		start = i
-	}
-
-	// Walk forward to find end of run
-	let end = selfIdx
-	for (let i = selfIdx + 1; i < children.length; i++) {
-		const child = children[i]
-		if (child instanceof Spacer) continue
-		if (breaksRun(child)) break
-		end = i
-	}
-
-	return { start, end }
-}
-
-/** Tool members of the run containing `self`, in transcript order. */
-export function findToolGroup(self: object, children: object[]): object[] {
-	const selfIdx = children.indexOf(self)
-
-	if (selfIdx === -1) {
-		return isToolLike(self) ? [self] : []
-	}
-
-	const span = findRunSpan(children, selfIdx)
-
-	const tools: object[] = []
-	for (let i = span.start; i <= span.end; i++) {
-		const child = children[i]
-		if (isToolLike(child)) tools.push(child)
-	}
-
-	return tools
-}
-
-/**
- * True when a later tool of the SAME run follows `selfIdx` — interleaved text and
- * spacers don't block, but a run breaker (user message, images, …) does. Matching
- * `findRunSpan`'s forward walk keeps the two scans consistent: a lone tool from a
- * previous turn is never "superseded" by the next turn's tools.
- */
-export function isSupersededByLaterTool(children: object[], selfIdx: number): boolean {
-	for (let i = selfIdx + 1; i < children.length; i++) {
-		const child = children[i]
-		if (child instanceof Spacer) continue
-		if (isToolLike(child)) return true
-		if (breaksRun(child)) return false
-	}
-	return false
-}
-
-export interface AssistantFoldDecision {
-	/** Fold only when strictly between two tools of the same run. */
-	fold: boolean
-	/** Nearest later tool — its `expanded` flag controls the group's expand state. */
-	expandController: object | undefined
-	/** Nearest earlier tool, so callers can keep narration visible while work runs. */
-	prevTool: object | undefined
-}
-
-export function decideAssistantTextFold(children: object[], selfIdx: number): AssistantFoldDecision {
-	let prevTool: object | undefined
-	for (let i = selfIdx - 1; i >= 0; i--) {
-		const child = children[i]
-		if (child instanceof Spacer) continue
-		if (isToolLike(child)) {
-			prevTool = child
-			break
-		}
-		if (breaksRun(child)) break
-	}
-	if (!prevTool) return { fold: false, expandController: undefined, prevTool: undefined }
-
-	for (let i = selfIdx + 1; i < children.length; i++) {
-		const child = children[i]
-		if (child instanceof Spacer) continue
-		if (breaksRun(child)) break
-		if (isToolLike(child)) {
-			return { fold: true, expandController: child, prevTool }
-		}
-	}
-	return { fold: false, expandController: undefined, prevTool }
-}
-
-/** Run members other than `self` whose expanded flag differs from the new value. */
-export function computeExpandPropagation(run: object[], self: object, expanded: boolean): object[] {
-	if (run.length < 2) return []
-	return run.filter((member) => {
-		if (member === self) return false
-		return (member as { expanded?: boolean }).expanded !== expanded
-	})
-}
-
-// ---------------------------------------------------------------------------
-// buildGroupSummaryText
-// ---------------------------------------------------------------------------
-
-export function buildGroupSummaryText(run: object[], isInProgress: boolean): string {
-	const order: Category[] = []
+/** Counts per category, in first-appearance order. */
+function tallyCategories(tools: readonly Pick<FoldToolUnit, "ref">[]): Map<Category, number> {
 	const counts = new Map<Category, number>()
-	for (const tool of run) {
-		if (!isToolLike(tool)) continue
-		const cat = classifyTool(tool.toolName, tool.args)
-		if (!counts.has(cat)) order.push(cat)
+	for (const { ref } of tools) {
+		if (!isToolExecutionLike<ToolState>(ref)) continue
+		const cat = classifyTool(ref.toolName, ref.args)
 		counts.set(cat, (counts.get(cat) ?? 0) + 1)
 	}
-	const orderedCounts = new Map(order.map((cat) => [cat, counts.get(cat) ?? 0]))
-	return formatSummary(orderedCounts, isInProgress)
+	return counts
+}
+
+/** Finished tools in past tense, then running ones in continuous tense. */
+export function buildGroupSummaryText(tools: readonly Pick<FoldToolUnit, "ref" | "running">[]): string {
+	const finished = formatSummary(tallyCategories(tools.filter((tool) => !tool.running)), false)
+	const running = formatSummary(tallyCategories(tools.filter((tool) => tool.running)), true)
+	return [finished, running].filter(Boolean).join(", ")
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +171,7 @@ export function buildGroupSummaryText(run: object[], isInProgress: boolean): str
 // ---------------------------------------------------------------------------
 
 export function buildCurrentToolLine(tool: object): string {
-	if (!isToolLike(tool)) return "…"
+	if (!isToolExecutionLike<ToolState>(tool)) return "…"
 	const { toolName, args } = tool
 	switch (toolName) {
 		case "bash": {
@@ -390,16 +197,19 @@ export function buildCurrentToolLine(tool: object): string {
 }
 
 // ---------------------------------------------------------------------------
-// buildGroupView
+// Row view
 // ---------------------------------------------------------------------------
 
-const GROUP_RENDER_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-render")
+interface TimeBounds {
+	startedAt: number | undefined
+	endedAt: number | undefined
+}
 
-function runTimeBounds(run: object[]): { startedAt: number | undefined; endedAt: number | undefined } {
+function runTimeBounds(run: object[]): TimeBounds {
 	let startedAt: number | undefined
 	let endedAt: number | undefined
 	for (const tool of run) {
-		const rendererState = (tool as any)?.rendererState
+		const rendererState = (tool as { rendererState?: Record<string, unknown> }).rendererState
 		if (!rendererState || typeof rendererState !== "object") continue
 		const s = rendererState._executionStartedAt
 		const e = rendererState._executionEndedAt
@@ -409,480 +219,397 @@ function runTimeBounds(run: object[]): { startedAt: number | undefined; endedAt:
 	return { startedAt, endedAt }
 }
 
-function countFailedTools(run: object[]): number {
-	let failed = 0
-	for (const tool of run) {
-		if (isFailedTool(tool)) failed++
-	}
-	return failed
+/** Combine two optional bounds; a missing one leaves the other. */
+function pickBound(choose: (a: number, b: number) => number, a?: number, b?: number): number | undefined {
+	return a === undefined ? b : b === undefined ? a : choose(a, b)
 }
 
-export function buildGroupView(run: object[], theme: any): ToolBlockView {
-	const view = new ToolBlockView()
-	const running = run.find((member) => (member as any).isPartial === true) as any
-	const isInProgress = running !== undefined
-	const summaryText = buildGroupSummaryText(run, isInProgress)
-
-	// "Worked for Xs" spans the whole run: first start → last end. While any member
-	// is still running the run has no end yet, so the timer must advance live —
-	// otherwise a finished member's `_executionEndedAt` would freeze the clock.
-	const { startedAt, endedAt } = runTimeBounds(run)
-	const end = isInProgress ? Date.now() : (endedAt ?? Date.now())
-	const elapsedMs = startedAt !== undefined ? end - startedAt : 0
-	const timer = formatToolTimer(elapsedMs)
-	const failedCount = countFailedTools(run)
-	const failedText = failedCount > 0 ? `${failedCount} failed ${failedCount === 1 ? "call" : "calls"}` : ""
-	// Failures must not read as success: the suffix is error-coloured so it never
-	// blends into the muted counts, and the glyph below changes with it.
-	const failedSuffix = failedText ? ` · ${theme?.fg?.("error", failedText) ?? failedText}` : ""
-
-	const right = theme?.fg?.("dim", "(ctrl+o to expand)") ?? "(ctrl+o to expand)"
-
-	if (isInProgress) {
-		const icon = theme?.fg?.("accent", "⟳") ?? "⟳"
-		const duration = timer ? `Working for ${timer}` : "Working…"
-		const counts = summaryText ? ` · ${summaryText}` : ""
-		view.setHeader(`${icon} ${duration}${counts}${failedSuffix}`, right)
-		view.setBranchMode((s: string) => theme?.fg?.("borderMuted", s) ?? s)
-		// The running tool renders its own live output below the row.
-		view.setExtra([])
-	} else {
-		// A failed run gets an error glyph: a green ✓ next to "1 failed call" is
-		// the one signal a user scans for when something went wrong.
-		const icon = failedCount > 0 ? (theme?.fg?.("error", "✗") ?? "✗") : (theme?.fg?.("success", "✓") ?? "✓")
-		const duration = timer ? `Worked for ${timer}` : "Done"
-		const counts = summaryText ? ` · ${summaryText}` : ""
-		view.setHeader(`${icon} ${duration}${counts}${failedSuffix}`, right)
-		view.hideDivider()
-		view.setBottomRow("", "")
-		view.setExtra([])
+/** Quiet work folds thinking into the row, so its time must cover the thinking too. */
+function withThinking(bounds: TimeBounds, thought: FoldSegment["thought"]): TimeBounds {
+	return {
+		startedAt: pickBound(Math.min, bounds.startedAt, thought?.startedAt),
+		endedAt: pickBound(Math.max, bounds.endedAt, thought?.endedAt),
 	}
+}
 
+/** The row only paints with `fg`, so a plain stub works without a session UI. */
+export type RowTheme = Pick<Theme, "fg">
+
+/** One colour for the row's icon and its stroke. */
+function segmentColour(segment: FoldSegment): "accent" | "error" | "success" {
+	if (segment.inProgress) return "accent"
+	return segment.failedCount > 0 ? "error" : "success"
+}
+
+function countText(count: number, label: string): string {
+	return `${count} ${label} ${count === 1 ? "call" : "calls"}`
+}
+
+/** No duration known (a resume): just `thought`. */
+export function formatThoughtCount(thought: { durationMs?: number }): string {
+	return thought.durationMs === undefined ? "thought" : `thought ${formatThinkingTime(thought.durationMs)}`
+}
+
+/** The row's left text: status icon, duration, counts, failures and interruptions. */
+function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
+	const refs = segment.tools.map((tool) => tool.ref)
+	const isInProgress = segment.inProgress
+	const thought = segment.thought ? formatThoughtCount(segment.thought) : ""
+	const summaryText = [thought, buildGroupSummaryText(segment.tools)].filter(Boolean).join(", ")
+
+	// "Worked for Xs" spans the whole segment: first start to last end. While a
+	// member runs there is no end yet, so the timer must advance live.
+	const { startedAt, endedAt } = withThinking(runTimeBounds(refs), segment.thought)
+	// A settled row never reads the clock: an interrupted call has a start but
+	// no end, and its row would otherwise keep counting after the interruption.
+	const end = isInProgress ? Date.now() : endedAt
+	// No start or end time (a resumed session, an interrupted call): say "Done", never "0s".
+	const timer = startedAt !== undefined && end !== undefined ? formatToolTimer(end - startedAt) : ""
+	const failedCount = segment.failedCount
+	// A failure must not read as success, so the count gets the error colour.
+	const failedSuffix = failedCount > 0 ? ` · ${theme.fg("error", countText(failedCount, "failed"))}` : ""
+	// A call that never got a result did not fail, but it did not finish either.
+	const interruptedCount = segment.interruptedCount
+	const interruptedSuffix =
+		interruptedCount > 0 ? ` · ${theme.fg("warning", countText(interruptedCount, "interrupted"))}` : ""
+	const counts = summaryText ? ` · ${summaryText}` : ""
+	const notes = `${counts}${failedSuffix}${interruptedSuffix}`
+
+	const colour = segmentColour(segment)
+	if (isInProgress) {
+		const duration = timer ? `Working for ${timer}` : "Working…"
+		return `${theme.fg(colour, "⟳")} ${duration}${notes}`
+	}
+	const icon = theme.fg(colour, failedCount > 0 ? "✗" : "✓")
+	const duration = timer ? `Worked for ${timer}` : "Done"
+	return `${icon} ${duration}${notes}`
+}
+
+export function buildRowView(
+	segment: FoldSegment,
+	theme: RowTheme,
+	hint: string,
+	header = rowHeaderLeft(segment, theme),
+): ToolBlockView {
+	const view = new ToolBlockView()
+	view.setHeader(header, hint ? theme.fg("dim", hint) : "")
 	return view
 }
 
+/** Text for the row's right side: what the next ctrl+o press does. */
+export function rowHint(level: WorkViewLevel): string {
+	const key = keyText("app.tools.expand") || "ctrl+o"
+	if (level === "folded") return `(${key} to expand)`
+	if (level === "open") return `(${key} for full output)`
+	return `(${key} to collapse)`
+}
+
+interface CachedRowLines {
+	signature: string
+	lines: string[]
+}
+
+// Box lines per row, keyed by the row's first tool, which outlives every plan.
+// Every frame repaints all rows, even during a spinner tick. The session theme
+// is one object across theme switches, so the signature holds painted text:
+// the header carries the icon and stroke colour, and the dim hint is added.
+const rowLinesCache = new WeakMap<object, CachedRowLines>()
+
+/**
+ * The row drawn through the same Box stroke and frame as a normal tool block.
+ * The leading blank line stands in for the spacer upstream puts above a tool.
+ */
+export function renderWorkRow(
+	segment: FoldSegment,
+	width: number,
+	theme: RowTheme,
+	hint: string,
+	mode?: ToolBackgroundMode,
+): string[] {
+	const safeWidth = Math.max(1, width)
+	const header = rowHeaderLeft(segment, theme)
+	const colour = segmentColour(segment)
+	const signature = [header, theme.fg("dim", hint), safeWidth].join("\0")
+	const owner = segment.tools[0]?.ref
+	const cached = owner ? rowLinesCache.get(owner) : undefined
+	let lines = cached?.signature === signature ? cached.lines : undefined
+	if (!lines) {
+		const box = new Box(1, 0, (s: string) => theme.fg(colour, s))
+		// Padding and stroke take four cells. On a narrow terminal the counts say
+		// more than the key hint, so the hint goes first.
+		const fits = visibleWidth(header) + 2 + visibleWidth(hint) <= safeWidth - 4
+		box.addChild(buildRowView(segment, theme, fits ? hint : "", header))
+		lines = ["", ...box.render(safeWidth)]
+		if (owner) rowLinesCache.set(owner, { signature, lines })
+	}
+	// A copy, so no caller can change the cached lines. Framing runs every time
+	// because the tool background setting can change at any time.
+	return frameToolBlockLines([...lines], safeWidth, mode)
+}
+
 // ---------------------------------------------------------------------------
-// patchToolGroupRendering
+// Render patches
 // ---------------------------------------------------------------------------
 
-// Symbol key for the render cache managed by tool-rendering.ts — we need to
-// bust it when we inject a temporary group view so the real content isn't
-// evicted from the cache and the injected lines don't persist across renders.
-const TOOL_RENDER_CACHE_KEY = Symbol.for("pi-claude-style-tools:tool-render-cache")
+const TOOL_RENDER_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-tool-render")
+const ASSISTANT_RENDER_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-assistant-render")
 
-// Original contentBox cosmetics captured when a fold swap is applied, so they can
-// be restored when the fold no longer applies to this tool. Also the ownership
-// marker for a contentBox whose children were swapped by a fold (group row or
-// header-only row).
-const groupSwapOriginals = new WeakMap<object, { bgFn: unknown; paddingY: number }>()
+const PLAIN_THEME: RowTheme = { fg: (_color, text) => text }
 
-function restoreGroupCosmetics(self: any): void {
-	const contentBox = self?.contentBox
-	if (!contentBox) return
-	const saved = groupSwapOriginals.get(contentBox)
-	if (!saved) return
-	groupSwapOriginals.delete(contentBox)
-	contentBox.bgFn = saved.bgFn
-	contentBox.paddingY = saved.paddingY
+/** Where a component drew a row header in its last render, for click hit-tests. */
+interface RowHeader {
+	segment: FoldSegment
+	start: number
+	height: number
+}
+const rowHeaders = new WeakMap<object, RowHeader>()
+
+function rowTheme(): RowTheme {
+	return sessionUi?.theme ?? PLAIN_THEME
 }
 
 /**
- * The fold swap persists between frames (so mouse hit-testing, which
- * re-renders the CURRENT contentBox children, can reach its MouseRegion).
- * If the fold no longer applies but no updateDisplay ran (e.g. the mode was
- * switched off, or the group was expanded), rebuild the real call/result
- * regions once.
- *
- * This helper owns the ownership check, so every call site just calls it:
- * there is no separately-readable "is a swap applied?" state afterwards.
+ * Full output is read from the session flag at render time. Upstream keeps it
+ * across /new and /resume, and its dialogs toggle it with no event, while our
+ * stored level resets at session_start.
  */
-export function ensureOriginalChildren(self: any): void {
-	// Self-shell path: upstream rebuilds selfRenderContainer.children on every
-	// updateDisplay(), so dropping the swap marker is enough. If the rebuild
-	// fails, re-arm so a later frame retries instead of latching the fold.
-	const selfContainer = self?.selfRenderContainer
-	if (selfContainer && groupSwapOriginals.has(selfContainer)) {
-		const saved = groupSwapOriginals.get(selfContainer)
-		groupSwapOriginals.delete(selfContainer)
-		if (typeof self.updateDisplay === "function") {
-			try {
-				self.updateDisplay()
-			} catch {
-				if (saved) groupSwapOriginals.set(selfContainer, saved)
-			}
-		}
-		return
-	}
+function fullOutputOn(): boolean {
+	return sessionUi?.getToolsExpanded() === true
+}
 
-	const contentBox = self?.contentBox
-	if (!contentBox) return
-	const saved = groupSwapOriginals.get(contentBox)
-	if (!saved) return
-	restoreGroupCosmetics(self) // deletes the entry
+/** Full output wins over a click override, so every row is open under it. */
+function rowShownOpen(key: string): boolean {
+	return fullOutputOn() || isRowOpen(key)
+}
+
+/**
+ * The level the user sees. A single tool expanded by a click does not change
+ * what the next ctrl+o does.
+ */
+function visibleLevel(): WorkViewLevel {
+	return fullOutputOn() ? "full" : rowLevel(getWorkViewLevel())
+}
+
+function renderRow(segment: FoldSegment, width: number): string[] {
+	return renderWorkRow(segment, width, rowTheme(), rowHint(visibleLevel()))
+}
+
+/** The fold plan of the container this component sits in; undefined renders classic. */
+function currentPlan(component: object) {
+	const parent = getParent(component)
+	if (!parent) return undefined
+	const mode = getCollapseWorkMode()
+	if (mode === "off") return undefined
+	return getFoldPlan(parent, mode, rowShownOpen, agentIdle(), isQuietWorkActive())
+}
+
+/** Without a session, a pending tool stays running: that is how upstream draws it. */
+function agentIdle(): boolean {
 	try {
-		if (typeof self.updateDisplay === "function") self.updateDisplay()
+		return sessionIsIdle?.() === true
 	} catch {
-		// Re-arm the marker so a later frame retries the rebuild instead of
-		// leaving the folded shape latched forever.
-		groupSwapOriginals.set(contentBox, saved)
+		return false
 	}
+}
+
+function isLeftClick(event: TuiMouseEvent): boolean {
+	return event.type === "click" && event.button === "left"
+}
+
+/** The event did not land on a row header, so the caller handles it. */
+const OUTSIDE_ROW_HEADER = "outside"
+
+/**
+ * Hit-test an event against the row header drawn in the last render. A left
+ * click toggles the row; other events on the header are swallowed (returned
+ * as undefined) so they do not reach the hidden members under it.
+ */
+function rowHeaderMouse(
+	component: object,
+	event: TuiMouseEvent,
+): { handled: true } | undefined | typeof OUTSIDE_ROW_HEADER {
+	const header = rowHeaders.get(component)
+	if (!header) return OUTSIDE_ROW_HEADER
+	const offset = event.y - header.start
+	if (offset < 0 || offset >= header.height) return OUTSIDE_ROW_HEADER
+	if (!isLeftClick(event)) return undefined
+	// Under full output the row cannot close. Storing an override here would
+	// only show up later, as a surprise, once full output is off.
+	if (fullOutputOn()) return { handled: true }
+	toggleRowOpen(header.segment.key)
+	invalidateFoldPlans()
+	return { handled: true }
 }
 
 export function patchToolGroupRendering(): void {
 	const proto = ToolExecutionComponent.prototype as any
-	if (proto[GROUP_RENDER_PATCH_FLAG]) return
-
-	// Clicking anywhere on a tool that is currently showing the folded group row
-	// toggles the whole group. (A MouseRegion inside contentBox is unreachable
-	// here: Box hit-testing yields click offsets past the single-row child range,
-	// so region handlers never fire — clicks must be handled at the tool.)
+	if (proto[TOOL_RENDER_PATCH_FLAG]) return
 	const originalHandleMouse = proto.handleMouse
 	if (typeof originalHandleMouse !== "function") return // retried by the next registration
-	proto.handleMouse = function patchedGroupHandleMouse(event: { type?: string; button?: string | number }) {
-		// Self-shell groups swap selfRenderContainer.children; the regular path
-		// swaps contentBox.children. Both register in groupSwapOriginals.
-		const selfContainer = (this as any)?.selfRenderContainer
-		const contentBox = (this as any)?.contentBox
-		const showingGroupRow =
-			(selfContainer && groupSwapOriginals.has(selfContainer)) || (contentBox && groupSwapOriginals.has(contentBox))
-		if (
-			showingGroupRow &&
-			(this as any).result &&
-			(this as any).expanded !== true &&
-			event?.type === "click" &&
-			event?.button === "left"
-		) {
-			;(this as any).setExpanded(!(this as any).expanded)
-			return { handled: true }
+	// Resolves to the Container render patched by tool-rendering.ts (stroke,
+	// frame and render cache), so classic members look exactly as today.
+	const originalRender = proto.render
+
+	proto.render = function patchedToolGroupRender(width: number): string[] {
+		rowHeaders.delete(this)
+		let role: FoldRole | undefined
+		try {
+			role = currentPlan(this)?.roleOf(this)
+		} catch {
+			role = undefined
+		}
+		if (!role || role.kind === "normal") return originalRender.call(this, width)
+		if (role.kind === "hidden") return []
+		try {
+			const row = renderRow(role.segment, width)
+			rowHeaders.set(this, { segment: role.segment, start: 0, height: row.length })
+			// An open row, or a running owner without quiet work, keeps its output under the row.
+			return role.renderSelf ? [...row, ...originalRender.call(this, width)] : row
+		} catch {
+			rowHeaders.delete(this)
+			return originalRender.call(this, width)
+		}
+	}
+
+	proto.handleMouse = function patchedToolGroupHandleMouse(event: TuiMouseEvent) {
+		const hit = rowHeaderMouse(this, event)
+		if (hit !== OUTSIDE_ROW_HEADER) return hit
+		const header = rowHeaders.get(this)
+		// Below the header the tool's own lines start, so shift the event to them.
+		if (header && event.y >= header.height) {
+			return originalHandleMouse.call(this, {
+				...event,
+				y: event.y - header.height,
+				height: Math.max(0, event.height - header.height),
+			})
 		}
 		return originalHandleMouse.call(this, event)
 	}
 
-	// originalRender resolves via the prototype chain to Container.prototype.render,
-	// which has already been patched by tool-rendering.ts to apply the ▍ stroke
-	// (via contentBox / Box) and the spacing/border wrapper.  Calling it with a
-	// temporarily-swapped contentBox lets us reuse that full pipeline.
-	const originalRender = proto.render
-
-	const patchedGroupRenderInner = function (this: any, width: number): string[] {
-		const parent = getParent(this)
-		if (!parent) {
-			ensureOriginalChildren(this)
-			return originalRender.call(this, width)
-		}
-		const mode = getCollapseWorkMode()
-		if (mode === "off") {
-			ensureOriginalChildren(this)
-			return originalRender.call(this, width)
-		}
-
-		const children = parent.children as object[]
-		const run = findToolGroup(this, children)
-
-		// A lone completed tool renders normally until the next tool call arrives:
-		// that call becomes a run member above, so the whole completed run folds
-		// into the usual group row. There is no distinct singleton fold to reach,
-		// and user messages already bound runs, so previous turns stay intact.
-		if (run.length < 2) {
-			ensureOriginalChildren(this)
-			return originalRender.call(this, width)
-		}
-
-		// ctrl+o wires to component.setExpanded() on ALL tools globally.
-		// Use the last tool's .expanded field as the group's expand state.
-		const lastTool = run[run.length - 1] as any
-		if (lastTool.expanded === true) {
-			ensureOriginalChildren(this)
-			return originalRender.call(this, width)
-		}
-
-		// The folded row renders through the first completed tool of the run so
-		// that, in "tools" mode, the summary leads the visible narration. A
-		// still-running tool keeps rendering its own live output below the row
-		// (watching a long command must never require expanding the group).
-		// While EVERY member is still running there is nothing completed to
-		// summarize — show the real rows instead of a folded shell.
-		const firstNonPartial = run.find((member) => (member as any).isPartial !== true)
-		if (!firstNonPartial) return originalRender.call(this, width)
-		const rowTool = firstNonPartial
-		if (rowTool !== this) {
-			if ((this as any).isPartial === true) return originalRender.call(this, width)
-			return []
-		}
-
-		const theme = (this as any).ui?.theme
-		const groupView = buildGroupView(run, theme)
-
-		// Inject groupView into contentBox so the full render pipeline applies the
-		// ▍ stroke (Box) and spacing/border wrapper (patchedContainerRender).
-		const contentBox = (this as any).contentBox
-		const usingSelf = typeof (this as any).getRenderShell === "function" && (this as any).getRenderShell() === "self"
-
-		if (!contentBox || usingSelf) {
-			// Self-shell renderers (e.g. MCP's compact default) draw their own
-			// chrome, so substitute a framed group row there too: a spacer line up
-			// top (the spinner must not be glued to its label), the group view with
-			// a MouseRegion, and the swap markers the tool-level click handler and
-			// `ensureOriginalChildren` use. contentBox ALWAYS exists but must not be
-			// used here — upstream takes its self path, not contentBox.
-			const selfContainer = (this as any).selfRenderContainer
-			if (!usingSelf || !selfContainer || !Array.isArray(selfContainer.children)) {
-				return ["", ...groupView.render(width)]
-			}
-
-			const selfState = selfContainer
-			if (!groupSwapOriginals.has(selfState)) {
-				groupSwapOriginals.set(selfState, { bgFn: (selfState as any).bgFn, paddingY: 0 })
-			}
-			selfState.children = [
-				new MouseRegion(groupView, (event: any) => {
-					if (!lastTool.result || event.type !== "click" || event.button !== "left") return undefined
-					lastTool.setExpanded(!lastTool.expanded)
-					return { handled: true }
-				}),
-			]
-			const lines = originalRender.call(this, width)
-			delete (this as any)[TOOL_RENDER_CACHE_KEY]
-			return ["", ...lines]
-		}
-
-		const isInProgress = run.some((member) => (member as any).isPartial === true)
-
-		// Capture the pre-fold cosmetics once. The children swap is intentionally
-		// LEFT IN PLACE after rendering: the alt-screen mouse hit-test re-renders
-		// the CURRENT contentBox children, so a transient swap would make the
-		// folded row unclickable. updateDisplay() rebuilds the children on any
-		// real mutation, which drops the swap naturally.
-		if (!groupSwapOriginals.has(contentBox)) {
-			groupSwapOriginals.set(contentBox, { bgFn: contentBox.bgFn, paddingY: contentBox.paddingY as number })
-		}
-		const groupRow = new MouseRegion(groupView, (event) => {
-			if (!lastTool.result || event.type !== "click" || event.button !== "left") return undefined
-			lastTool.setExpanded(!lastTool.expanded)
-			return { handled: true }
-		})
-
-		// Swap in group view with the appropriate accent color and no vertical padding
-		// so the group summary takes a single content line instead of three.
-		contentBox.children = [groupRow]
-		const failedInRun = run.some((member) => isFailedTool(member))
-		contentBox.bgFn = isInProgress
-			? (s: string) => theme?.fg?.("accent", s) ?? s
-			: failedInRun
-				? (s: string) => theme?.fg?.("error", s) ?? s
-				: (s: string) => theme?.fg?.("success", s) ?? s
-		contentBox.paddingY = 0
-
-		// The folded row is rebuilt from live state every frame (the timer
-		// advances), so exactly one bust before rendering is enough — the next
-		// frame busts again and can never be served a stale cache entry.
-		delete (this as any)[TOOL_RENDER_CACHE_KEY]
-		contentBox.invalidate()
-
-		// The upstream self path already emits a leading spacer line before its
-		// tool chrome; without it the spinner ends up flush against the header
-		// ("▍ ⟳Working for…" reads as if there were no space after ⟳).
-		return ["", ...originalRender.call(this, width)]
-	}
-
-	proto.render = function patchedGroupRender(width: number): string[] {
-		try {
-			return patchedGroupRenderInner.call(this, width)
-		} catch {
-			try {
-				ensureOriginalChildren(this)
-			} catch {
-				/* ignore */
-			}
-			return originalRender.call(this, width)
-		}
-	}
-
-	proto[GROUP_RENDER_PATCH_FLAG] = true
+	proto[TOOL_RENDER_PATCH_FLAG] = true
 }
 
-// ---------------------------------------------------------------------------
-// Assistant text folding
-// ---------------------------------------------------------------------------
+// Filtered child arrays are memoized per full array, so the array identity
+// is stable across frames and tool-rendering's message render cache still hits.
+const filteredChildren = new WeakMap<object[], Map<string, object[]>>()
 
-const ASSISTANT_FOLD_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-assistant-text-fold")
-// OSC 133 shell-integration zone markers — built via RegExp so the control
-// characters stay in string escapes (same style as tool-rendering.ts).
-const OSC133_ANY_MARKER_RE = /\x1b\]133;[ABC]\x07/g
-
-/** Keep only the shell-integration zone markers so hiding text cannot break zones. */
-function markersOnlyLines(lines: string[]): string[] {
-	let markers = ""
-	for (const line of lines) {
-		const found = line.match(OSC133_ANY_MARKER_RE)
-		if (found) markers += found.join("")
+function stableFiltered(all: object[], keep: object[], keptIndexes: number[]): object[] {
+	let bySignature = filteredChildren.get(all)
+	if (!bySignature) {
+		bySignature = new Map()
+		filteredChildren.set(all, bySignature)
 	}
-	return markers ? [markers] : []
+	const signature = keptIndexes.join(",")
+	let filtered = bySignature.get(signature)
+	if (!filtered) {
+		filtered = keep
+		bySignature.set(signature, filtered)
+	}
+	return filtered
 }
 
-const ANSI_DEFAULT_FG = "\x1b[39m"
-const OSC133_LEADING_RE = /^(?:\x1b\]133;[ABC]\x07)+/
-const OSC133_TRAILING_RE = /(?:\x1b\]133;[ABC]\x07)+$/
-const ANSI_FG_RESET_RE = /(\x1b\[0m|\x1b\[39m)/g
-
-/** Memo for {@link muteAssistantLines} — re-muting the same rendered lines is wasted work. */
-let mutedLinesCache = new WeakMap<string[], { fg: string; lines: string[] }>()
-
-function themeForeground(theme: Theme | undefined): string | null {
-	for (const key of ["dim", "muted"] as const) {
-		try {
-			const ansi = theme?.getFgAnsi?.(key as Parameters<Theme["getFgAnsi"]>[0])
-			if (typeof ansi === "string" && ansi.length > 0) return ansi
-		} catch {
-			/* try the next key */
-		}
-	}
-	return null
+/** Where an assistant message drew the row owner's own lines, below its row. */
+interface OwnerLines {
+	part: Component
+	start: number
+	height: number
 }
+const ownerLines = new WeakMap<object, OwnerLines>()
 
-/**
- * The "Thought for Xs" label colour for assistant commentary in "tools" mode.
- *
- * The live theme is authoritative: `getFgAnsi("dim")` follows the current
- * palette, so a theme switch is picked up on the next render. The rendered-label
- * sniff below is only a fallback for themes that expose no ANSI colour, and its
- * value is dropped whenever the theme instance changes (a dark grey calibrated
- * on a dark theme is invisible on a light one).
- */
-function resolveMutedFg(lines: string[], liveTheme?: Theme): string | null {
-	const theme = liveTheme ?? collapseWorkTheme
-	if (theme !== collapseWorkTheme) {
-		// Theme switched (or first seen) — recalibrate against the new palette.
-		collapseWorkTheme = theme
-		mutedFgCalibrated = undefined
-		mutedLinesCache = new WeakMap()
-	}
-	const themeFg = themeForeground(theme)
-	if (themeFg) return themeFg
-	if (mutedFgCalibrated) return mutedFgCalibrated
-	for (const line of lines) {
-		// Only completed "Thought for Xs" labels — the streaming "Thinking..."
-		// state renders in a different (muted) color.
-		const labelIdx = line.search(/Thought for/)
-		if (labelIdx === -1) continue
-		// The label line also carries the muted ▍ stroke before the text; take the
-		// LAST foreground SGR before the label text — that is the label's color.
-		const fgRe = /\x1b\[38;2;\d+;\d+;\d+m|\x1b\[38;5;\d+m|\x1b\[3[0-7]m/g
-		let last: string | undefined
-		for (const m of line.matchAll(fgRe)) {
-			if ((m.index ?? 0) >= labelIdx) break
-			last = m[0]
-		}
-		if (last) {
-			mutedFgCalibrated = last
-			return last
-		}
-	}
-	return null
-}
-
-/**
- * Mute assistant commentary lines to the "Thought for Xs" label color
- * (theme "dim"). Embedded ANSI from markdown styling is kept, but the muted
- * foreground is re-asserted after every full/default-fg reset so styled
- * segments return to the subtle color instead of the default one. OSC 133
- * shell-integration markers at line boundaries are preserved untouched.
- */
-export function muteAssistantLines(lines: string[], fg: string): string[] {
-	if (!fg) return lines
-	const cached = mutedLinesCache.get(lines)
-	if (cached && cached.fg === fg) return cached.lines
-	const muted = lines.map((line) => {
-		if (line.trim() === "") return line
-		const leading = line.match(OSC133_LEADING_RE)?.[0] ?? ""
-		const trailing = line.match(OSC133_TRAILING_RE)?.[0] ?? ""
-		let core = line.slice(leading.length, line.length - trailing.length)
-		if (core.trim() === "") return line
-		core = core.replace(ANSI_FG_RESET_RE, `$1${fg}`)
-		return `${leading}${fg}${core}${ANSI_DEFAULT_FG}${trailing}`
-	})
-	mutedLinesCache.set(lines, { fg, lines: muted })
-	return muted
-}
-
-function patchAssistantTextFolding(): void {
+export function patchAssistantTextFolding(): void {
 	const proto = AssistantMessageComponent.prototype as any
-	if (proto[ASSISTANT_FOLD_PATCH_FLAG]) return
+	if (proto[ASSISTANT_RENDER_PATCH_FLAG]) return
 	const originalRender = proto.render
 	if (typeof originalRender !== "function") return
-	proto.render = function patchedAssistantTextFoldRender(width: number): string[] {
-		const lines = originalRender.call(this, width)
-		if (!Array.isArray(lines) || lines.length === 0) return lines
-		const mode = getCollapseWorkMode()
-		if (mode === "off") return lines
-		// Resolved once per render: this is both the opportunistic calibration
-		// pass (the label shows up in any message's thinking widget, fold-eligible
-		// or not) and the muted colour this frame uses.
-		const mutedFg = resolveMutedFg(lines, (this as any).ui?.theme)
-		const parent = getParent(this)
-		if (!parent) return lines
-		const children = parent.children as object[]
-		const selfIdx = children.indexOf(this)
-		if (selfIdx === -1) return lines
+	const originalHandleMouse = proto.handleMouse
 
-		// Only interstitial commentary between two completed tools of the same
-		// run folds. User messages already break runs, so previous turns' final
-		// answers are safe without a wall-clock cutoff (turn_start fires for
-		// every model/tool cycle, which would wrongly exclude live commentary).
-		const decision = decideAssistantTextFold(children, selfIdx)
-		if (!decision.fold) return lines
-		// Live narration while work is still running must stay visible — keeping
-		// the user oriented matters more than compressing in-flight steps.
-		if ((decision.prevTool as any)?.isPartial === true) return lines
-		const controller = decision.expandController as any
-		if (controller?.expanded === true) return lines
-		if (controller?.isPartial === true) return lines
-
-		// "all": fold commentary away entirely. "tools": keep it in the timeline
-		// but mute it to the thinking-label color so it reads as secondary.
-		if (mode === "tools") {
-			return muteAssistantLines(lines, mutedFg ?? "")
-		}
-		return markersOnlyLines(lines)
-	}
-	proto[ASSISTANT_FOLD_PATCH_FLAG] = true
-}
-
-// ---------------------------------------------------------------------------
-// Expand propagation (click on a folded row toggles the whole group)
-// ---------------------------------------------------------------------------
-
-const SET_EXPANDED_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-set-expanded")
-const propagationGuard = new WeakSet<object>()
-
-function patchSetExpandedPropagation(): void {
-	const proto = ToolExecutionComponent.prototype as any
-	if (proto[SET_EXPANDED_PATCH_FLAG]) return
-	const original = proto.setExpanded
-	if (typeof original !== "function") return
-
-	proto.setExpanded = function patchedSetExpanded(expanded: boolean): void {
-		original.call(this, expanded)
-		if (propagationGuard.has(this)) return
-		if (getCollapseWorkMode() === "off") return
-		const parent = getParent(this)
-		if (!parent) return
-		const run = findToolGroup(this, parent.children as object[])
-		const targets = computeExpandPropagation(run, this as any, expanded)
-		if (targets.length === 0) return
-		propagationGuard.add(this)
+	/**
+	 * Render with only the kept parts. Swapping the children in place keeps
+	 * the existing render path, so OSC 133 markers and the "✻ Worked for" line
+	 * stay exactly as in classic mode.
+	 */
+	const renderParts = (component: any, parts: object[], width: number): string[] => {
+		const container = component.contentContainer
+		const all = container.children
+		container.children = parts
 		try {
-			for (const target of targets) {
-				const t = target as { expanded?: boolean; setExpanded?: (v: boolean) => void }
-				if (typeof t.setExpanded === "function" && t.expanded !== expanded) {
-					t.setExpanded(expanded)
-				}
-			}
+			return originalRender.call(component, width)
 		} finally {
-			propagationGuard.delete(this)
+			container.children = all
 		}
 	}
-	proto[SET_EXPANDED_PATCH_FLAG] = true
+
+	const foldRender = (component: any, width: number): string[] | undefined => {
+		const parts = component.contentContainer?.children
+		if (!Array.isArray(parts)) return undefined
+		const plan = currentPlan(component)
+		if (!plan) return undefined
+
+		const keep: object[] = []
+		const keptIndexes: number[] = []
+		let owner: { part: Component; segment: FoldSegment; renderSelf: boolean } | undefined
+		for (const [index, part] of parts.entries()) {
+			const role = plan.roleOf(part)
+			if (role.kind === "hidden") continue
+			if (role.kind === "row") {
+				owner = { part, segment: role.segment, renderSelf: role.renderSelf }
+				continue
+			}
+			keep.push(part)
+			keptIndexes.push(index)
+		}
+		if (keep.length === parts.length) return undefined
+
+		// A turn-end message still draws its "✻ Worked for" line and prompt
+		// markers when all its parts fold: that line is how the user sees the
+		// turn ended.
+		const endsTurn = hasWorkedDuration(component.lastMessage)
+		const onlySpacers = keep.every((part) => messagePartKind(part) === "spacer")
+		const lines =
+			onlySpacers && !endsTurn ? [] : renderParts(component, stableFiltered(parts, keep, keptIndexes), width)
+		if (!owner) return lines
+
+		// The owner thinking is always the message's last visible part: other text
+		// after it splits the segment, and a kept note after it makes the first
+		// tool the owner. So the row goes below the kept lines.
+		const before = lines.every(isBlankLine) ? [] : lines
+		const row = renderRow(owner.segment, width)
+		rowHeaders.set(component, { segment: owner.segment, start: before.length, height: row.length })
+		const self = owner.renderSelf ? owner.part.render(width) : []
+		if (self.length > 0)
+			ownerLines.set(component, { part: owner.part, start: before.length + row.length, height: self.length })
+		return [...before, ...row, ...self]
+	}
+
+	proto.render = function patchedAssistantFoldRender(width: number): string[] {
+		rowHeaders.delete(this)
+		ownerLines.delete(this)
+		try {
+			return foldRender(this, width) ?? originalRender.call(this, width)
+		} catch {
+			rowHeaders.delete(this)
+			ownerLines.delete(this)
+			return originalRender.call(this, width)
+		}
+	}
+
+	if (typeof originalHandleMouse === "function") {
+		proto.handleMouse = function patchedAssistantFoldHandleMouse(event: TuiMouseEvent) {
+			const hit = rowHeaderMouse(this, event)
+			if (hit !== OUTSIDE_ROW_HEADER) return hit
+			// The owner part is drawn outside the kept layout the original
+			// hit-test walks, so its clicks are shifted to it here.
+			const self = ownerLines.get(this)
+			if (self && event.y >= self.start && event.y < self.start + self.height) {
+				return self.part.handleMouse?.({ ...event, y: event.y - self.start, height: self.height })
+			}
+			const header = rowHeaders.get(this)
+			if (header && event.y >= header.start) return undefined
+			return originalHandleMouse.call(this, event)
+		}
+	}
+
+	proto[ASSISTANT_RENDER_PATCH_FLAG] = true
 }
 
 // ---------------------------------------------------------------------------
@@ -894,7 +621,6 @@ const COLLAPSE_WORK_ITEM_ID = "collapse-work"
 const COLLAPSE_WORK_DESCRIPTION =
 	"Fold finished tool calls into one summary row. 'all': also hide the notes the agent writes between calls. 'tools': fold tool calls but keep those notes. 'off': show every step in full."
 const COLLAPSE_WORK_OVERRIDE_SUFFIX = " (overridden by .kimchi/settings.json)"
-const COLLAPSE_WORK_VALUES = ["all", "tools", "off"] as const
 
 interface SettingsListItem {
 	id: string
@@ -937,8 +663,8 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 	const items = candidate.items as SettingsListItem[]
 	if (items.some((item) => item?.id === COLLAPSE_WORK_ITEM_ID)) return false
 
-	const cwd = currentSessionCwd()
-	const projectTrusted = projectTrustedFor(cwd)
+	const cwd = currentCollapseWorkCwd()
+	const projectTrusted = collapseWorkProjectTrustedFor(cwd)
 	// A project override wins over the global file: say so, otherwise the row
 	// looks like a control that does nothing.
 	const overridden = isCollapseWorkOverriddenByProject(cwd, { projectTrusted })
@@ -950,7 +676,7 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 			? `${COLLAPSE_WORK_DESCRIPTION}${COLLAPSE_WORK_OVERRIDE_SUFFIX}`
 			: COLLAPSE_WORK_DESCRIPTION,
 		currentValue: getCollapseWorkMode(),
-		values: [...COLLAPSE_WORK_VALUES],
+		values: [...COLLAPSE_WORK_MODES],
 	})
 
 	const originalOnChange = candidate.onChange as (id: string, newValue: string) => void
@@ -959,7 +685,8 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 			originalOnChange(id, newValue)
 			return
 		}
-		if (newValue !== "all" && newValue !== "tools" && newValue !== "off") return
+		if (!isCollapseWorkMode(newValue)) return
+		const oldMode = getCollapseWorkMode()
 		// The write path lands in the project file when it already overrides the
 		// mode and the project is trusted, so cycling is never a silent no-op.
 		const result = writeCollapseWorkMode(newValue, { cwd, projectTrusted })
@@ -972,9 +699,26 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 			reportCollapseWorkWriteError(result.error)
 		} else {
 			writeErrorReported = false
+			if (oldMode !== newValue) {
+				// Row keys and the open level belong to the old mode's rows, so the
+				// new mode starts folded. Upstream full output is left as it is. The
+				// TUI repaints after the key press that called us.
+				resetWorkViewState()
+				invalidateFoldPlans()
+				publishSettingChanged({ oldMode, newMode: newValue, scope: result.scope })
+			}
 		}
 	}
 	return true
+}
+
+function publishSettingChanged(change: Omit<WorkCollapseSettingChangedPayload, "source">): void {
+	try {
+		const payload: WorkCollapseSettingChangedPayload = { ...change, source: "settings-ui" }
+		workCollapseEvents?.emit(WORK_COLLAPSE_EVENTS.SETTING_CHANGED, payload)
+	} catch {
+		// Telemetry must never break a settings write.
+	}
 }
 
 function patchSettingsSelectorEntry(): void {
@@ -1003,14 +747,15 @@ export default function registerToolGrouping(pi: ExtensionAPI): void {
 	patchAddChild()
 	patchToolGroupRendering()
 	patchAssistantTextFolding()
-	patchSetExpandedPropagation()
 	patchSettingsSelectorEntry()
+	workCollapseEvents = pi.events
 
 	pi.on("session_start", async (_event, ctx) => {
 		// The patches are process-wide, so session-scoped state is reset here (and
 		// documented as single-session) instead of being keyed by session id.
 		resetToolGroupingSessionState(ctx.cwd)
-		collapseWorkTheme = ctx.hasUI ? ctx.ui.theme : undefined
+		sessionUi = ctx.hasUI ? ctx.ui : undefined
+		sessionIsIdle = () => ctx.isIdle()
 		sessionNotify = ctx.hasUI ? (message, type) => ctx.ui.notify(message, type) : undefined
 		writeErrorReported = false
 	})

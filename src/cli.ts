@@ -48,6 +48,7 @@ import "./uncaught-epipe-patch.js"
 import "./paste-to-editor-patch.js"
 import { applyPiTelemetryPatch } from "./pi-telemetry-patch.js"
 import "./session-selector-adapter.js"
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { defaultAgentDir } from "./agent-dir.js"
 import { installAgentDirCredentials } from "./auth/agent-dir-credentials.js"
 import { loginAuthPath, resolveGatewayCredentials } from "./auth/gateway-credentials.js"
@@ -111,10 +112,12 @@ import dapExtension from "./extensions/dap.js"
 import documentIntakeExtension from "./extensions/documents/intake.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
+import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import fermentExtension from "./extensions/ferment/index.js"
+import fermentV1Extension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
+import fermentV3Extension from "./extensions/ferment-v3/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -216,8 +219,8 @@ import toolRenderingExtension from "./extensions/tool-rendering.js"
 import traceIdExtension from "./extensions/trace-id.js"
 import uiExtension from "./extensions/ui.js"
 import undecodableImageSanitizerExtension from "./extensions/undecodable-image-sanitizer.js"
+import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 import { installNativeUsageCapture } from "./extensions/work-attribution/native-usage.js"
-import { COST_PER_PR_RESOURCE_ID } from "./extensions/work-attribution/resource.js"
 import {
 	createWorkAttributionExtension,
 	prepareProviderRequest,
@@ -650,6 +653,12 @@ async function cliMain(): Promise<void> {
 				throw new Error("KIMCHI_CODING_AGENT_DIR is not set; cli.ts must be entered via entry.ts")
 			}
 			const modelsJsonPath = resolve(agentDir, "models.json")
+			// The bridge library (ledger + reconcile) resolves credentials, policy and
+			// telemetry through HostPorts; install the process default before any
+			// extension or instrumentation can reach that code. The ports take the
+			// session cwd as a parameter, so one default is correct for the ACP
+			// server's many sessions too.
+			installKimchiHostPorts()
 			installNativeUsageCapture()
 
 			let currentApiKey = apiKey
@@ -951,7 +960,14 @@ async function cliMain(): Promise<void> {
 			})
 			// Terminal chrome extensions need an actual TUI, not just an extension UI protocol.
 			const terminalUiExtensionFactories = isTerminalUiMode(rawArgs, terminalIo)
-				? [terminalColorsExtension, kimchiMinimalTintsExtension, uiExtension]
+				? [
+						terminalColorsExtension,
+						kimchiMinimalTintsExtension,
+						uiExtension,
+						...enabledExtensionFactories([
+							{ id: FACTORIES_RESOURCE_ID, factory: factoriesExtension },
+						] satisfies ManagedExtensionFactory[]),
+					]
 				: []
 			// Config-derived skill paths resolve lazily: the trust prompt is answered
 			// inside pi's main() (after this point), and resource discovery re-runs
@@ -1089,9 +1105,16 @@ async function cliMain(): Promise<void> {
 				...enabledExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
+				// V1 remains only for Terminal-Bench's legacy one-shot/bootstrap flags.
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
 				...enabledExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentExtension },
+					{
+						id: "extensions.ferment",
+						factory:
+							hasFermentOneshotArg(originalArgs) || originalArgs.includes("--init-git")
+								? fermentV1Extension
+								: fermentV3Extension,
+					},
 				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },

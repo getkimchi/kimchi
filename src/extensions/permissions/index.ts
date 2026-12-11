@@ -1,16 +1,15 @@
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { lstat, realpath } from "node:fs/promises"
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
-import { FermentEventStore } from "../../ferment/event-store.js"
-import { resolveFermentsDir } from "../../ferment/store.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { isResourceEnabled } from "../../resources/store.js"
+import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
 import * as EntryTriggerRegistry from "../../shared/planning/entry-trigger-registry.js"
-import { parseSharedPlan } from "../../shared/planning/plan-decomposition.js"
 import { derivePlanTitle, slugifyPlanName } from "../../shared/planning/plan-markdown.js"
 import {
 	consumePlanReviewContext,
@@ -30,6 +29,7 @@ import {
 import * as PromptSupplementRegistry from "../../shared/planning/prompt-supplement-registry.js"
 import { getToolsForProfile, SUBMIT_PLAN_TOOL_NAME } from "../../shared/planning/tool-catalog.js"
 import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.js"
+import { isCoordinatorReviewOrchestrationTool } from "../../shared/review-orchestration-tools.js"
 import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { notifyUser } from "../../utils/notify-user.js"
@@ -44,19 +44,8 @@ import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
 import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
-import { createFerment } from "../ferment/create.js"
-import { emitFermentCreated } from "../ferment/domain-events-emitter.js"
-import {
-	applyDegradedFermentStart,
-	clearFermentGateDecision,
-	deactivateIfStillActive,
-	FERMENT_PLAN_ONLY_MESSAGE,
-	gateFermentElevation,
-	getFermentGateDecision,
-} from "../ferment/elevation-gate.js"
-import { appendRefEntry } from "../ferment/nudge.js"
+import { clearFermentGateDecision, getFermentGateDecision } from "../ferment/elevation-gate.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { defaultFermentRuntime } from "../ferment/runtime.js"
 import { safeSendMessage } from "../ferment/safe-send.js"
 import {
 	getActive,
@@ -64,13 +53,12 @@ import {
 	hasActiveFerment,
 	notifyFermentActive,
 	onActiveFermentChange,
-	setFermentWorkId,
 } from "../ferment/state.js"
-import { createApplyAndPersist, formatNextActionHint, formatNoReplanningGuidance } from "../ferment/tool-helpers.js"
 import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-names.js"
-import { setActiveFermentAndApplyProfile } from "../ferment/tool-scope.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
+import { startFermentRun } from "../ferment-v3/command.js"
+import { isFermentRunPublish } from "../ferment-v3/publish-permission.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { isPathWithin } from "../lsp/utils.js"
@@ -89,9 +77,9 @@ import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
 import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
-import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
+import { saveToolPlan } from "../work-attribution.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
-import { classifyToolCallViaBreaker } from "./classifier-breaker.js"
+import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
 	CLASSIFIER_RECOVERED_NOTICE,
 	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
@@ -135,7 +123,11 @@ import {
 	registerParentSurface,
 	unregisterParentSurface,
 } from "./parent-surface-registry.js"
-import { PERMISSION_EVENTS, type PermissionDecision } from "./permissions-events.js"
+import {
+	PERMISSION_EVENTS,
+	type PermissionDecision,
+	type PermissionDecisionSourceDetail,
+} from "./permissions-events.js"
 import {
 	clampMode,
 	getAllowedModes,
@@ -169,16 +161,30 @@ import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
 import {
+	executableName,
 	hasHiddenShellEffects,
 	isCompoundCommand,
+	isDeviceSinkRedirectTarget,
 	isHardBlockedBash,
+	isOutputRedirectOperator,
 	isReadOnlyBashCommand,
 	isReadOnlyTool,
+	isStaticRedirectWord,
+	matchesVersionedExecutable,
 	parseCommandSegments,
+	SHELL_EVALUATORS,
 	splitCompoundCommand,
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
-import type { ModeChangeReason, PermissionMode, PermissionModeState, RiskScore, Rule, RuleSource } from "./types.js"
+import type {
+	ModeChangeReason,
+	PermissionMode,
+	PermissionModeState,
+	RiskScore,
+	Rule,
+	RuleSource,
+	WorkerWorkspaceRoots,
+} from "./types.js"
 
 /**
  * Check whether a file path is within .kimchi/plans/ relative to cwd.
@@ -298,26 +304,222 @@ function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
 	return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(`..${sep}`))
 }
 
-/**
- * Consent can remove a prompt only for a simple shell call whose explicit paths
- * stay in the worker cwd. Anything harder to prove keeps the ordinary prompt or
- * headless block; this is defense-in-depth, not a shell sandbox.
- */
-function hasDeterministicUserApprovalScope(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
-	if (toolName !== "bash" || typeof input.command !== "string") return false
-	if (input.cwd !== undefined && (typeof input.cwd !== "string" || !isWithinWorkerCwd(cwd, resolve(cwd, input.cwd)))) {
-		return false
+const PATH_EXPORT_PREFIX = /^\s*export\s+PATH=('[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[^\s;&|<>()`"'\\\n]+)\s*&&\s*/
+
+/** Strip only simple PATH exports before the scoped command. Other exports and
+ * substitutions keep the ordinary fail-closed path. The classifier still sees
+ * and judges the original command, including the chosen toolchain. */
+function stripLeadingPathExports(command: string): string | null {
+	let remaining = command
+	while (/^\s*export\b/.test(remaining)) {
+		const match = PATH_EXPORT_PREFIX.exec(remaining)
+		const value = match?.[1]
+		if (!match || !value || value.includes("`") || value.includes("$(")) return null
+		const unquoted = !value.startsWith("'") && !value.startsWith('"')
+		const withoutPathReferences = value.replace(/\$\{PATH\}|\$PATH(?![A-Za-z0-9_])/g, "")
+		if (unquoted && /[{}*?[~]/.test(withoutPathReferences)) return null
+		if (withoutPathReferences.includes("$")) return null
+		remaining = remaining.slice(match[0].length)
 	}
-	const segments = parseCommandSegments(input.command)
+	return remaining
+}
+
+/** Resolve a destination through symlinks. Missing components are appended to
+ * the nearest existing ancestor's real path; dangling symlinks and every other
+ * filesystem error fail closed. */
+async function canonicalizeDestination(target: string): Promise<string | undefined> {
+	let ancestor = target
+	const missing: string[] = []
+	while (true) {
+		try {
+			await lstat(ancestor)
+		} catch (error) {
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined
+			const parent = dirname(ancestor)
+			if (parent === ancestor) return undefined
+			missing.unshift(basename(ancestor))
+			ancestor = parent
+			continue
+		}
+		try {
+			return resolve(await realpath(ancestor), ...missing)
+		} catch {
+			return undefined
+		}
+	}
+}
+
+const INTERPRETER_FAMILIES = {
+	deno: ["deno"],
+	javascript: ["node", "nodejs", "bun"],
+	perl: ["perl"],
+	php: ["php"],
+	python: ["python"],
+	ruby: ["ruby"],
+	shell: SHELL_EVALUATORS,
+} as const
+const MAX_INSTALL_EVAL_DEPTH = 3
+
+type InterpreterFamily = keyof typeof INTERPRETER_FAMILIES
+
+const BUN_PACKAGE_MANAGER_SUBCOMMANDS = new Set(["add", "install"])
+const INTERPRETER_EVALUATION_FLAGS: Record<Exclude<InterpreterFamily, "deno">, readonly string[]> = {
+	javascript: ["-e", "--eval", "-p", "--print"],
+	perl: ["-e", "-E"],
+	php: ["-r", "--run"],
+	python: ["-c"],
+	ruby: ["-e"],
+	shell: ["-c"],
+}
+
+/** A numeric suffix that we do not recognize is not a new safe interpreter:
+ * re-check it without consent rather than guessing which flags it accepts. */
+function classifyInterpreter(executable: string): InterpreterFamily | "unknown" | undefined {
+	for (const [family, basenames] of Object.entries(INTERPRETER_FAMILIES) as Array<
+		[InterpreterFamily, readonly string[]]
+	>) {
+		if (matchesVersionedExecutable(executable, basenames)) return family
+		if (
+			basenames.some((basename) => executable.startsWith(basename) && /^\d/.test(executable[basename.length] ?? ""))
+		) {
+			return "unknown"
+		}
+	}
+	return undefined
+}
+
+/** Return a payload only for the simple forms whose nested command can be
+ * parsed without guessing at interpreter flags. Other forms fail closed. */
+function nestedShellCommand(tokens: readonly string[]): string | undefined {
+	if (tokens[0] === "eval" && tokens.length > 1) return tokens.slice(1).join(" ")
+	if (
+		matchesVersionedExecutable(executableName(tokens[0] ?? ""), SHELL_EVALUATORS) &&
+		tokens[1] === "-c" &&
+		tokens.length === 3
+	) {
+		return tokens[2]
+	}
+	return undefined
+}
+
+function hasUnsupportedInterpreterEvaluation(tokens: readonly string[]): boolean {
+	return tokens.some((token, index) => {
+		const executable = executableName(token)
+		const args = tokens.slice(index + 1)
+		if (executable === "eval") return true
+		// env -S/--split-string hides the interpreter and its flags in one word.
+		// Other env options can likewise change execution; do not guess them.
+		if (executable === "env") return args.some((arg) => arg.startsWith("-"))
+		const family = classifyInterpreter(executable)
+		if (family === "unknown") return true
+		if (family === undefined) return false
+		if (family === "deno") return args[0] === "eval"
+		// Package-operation flags belong to the package manager, not Bun's JS
+		// interpreter. Other interpreters check only their actual inline-eval forms.
+		if (executable === "bun" && BUN_PACKAGE_MANAGER_SUBCOMMANDS.has(args[0] ?? "")) return false
+		return args.some((arg) =>
+			INTERPRETER_EVALUATION_FLAGS[family].some((flag) => arg === flag || arg.startsWith(`${flag}=`)),
+		)
+	})
+}
+
+/**
+ * Consent can remove a prompt only for a simple shell call whose execution cwd
+ * and command paths stay under the canonical checkout root. Output redirects
+ * may use any host-authorized root or an exact device sink; anything harder to
+ * prove keeps the ordinary prompt or headless block. This is defense-in-depth,
+ * not a shell sandbox.
+ */
+async function hasDeterministicUserApprovalScope(
+	toolName: string,
+	input: Record<string, unknown>,
+	cwd: string,
+	workspaceRoots?: WorkerWorkspaceRoots,
+	depth = 0,
+): Promise<boolean> {
+	if (toolName !== "bash" || typeof input.command !== "string" || depth >= MAX_INSTALL_EVAL_DEPTH) return false
+	// Newlines can execute a separate command outside the parsed install prefix,
+	// and a final backslash leaves shell parsing incomplete. Keep consent static.
+	if (/[\r\n]/.test(input.command) || input.command.endsWith("\\")) return false
+	const checkoutRoot = resolve(cwd, workspaceRoots?.checkoutRoot ?? cwd)
+	const outputRoots = (workspaceRoots?.outputRoots ?? []).map((root) => resolve(cwd, root))
+	const roots = [checkoutRoot, ...outputRoots]
+	const executionCwd = input.cwd === undefined ? cwd : typeof input.cwd === "string" ? resolve(cwd, input.cwd) : null
+	if (!executionCwd || !isWithinWorkerCwd(checkoutRoot, executionCwd)) return false
+	const command = stripLeadingPathExports(input.command)
+	if (command === null) return false
+	const segments = parseCommandSegments(command)
 	if (segments.length !== 1) return false
 	const segment = segments[0]
-	if (!segment || segment.tokens.length === 0 || segment.env.length > 0 || segment.ops.length > 0) return false
+	if (!segment || segment.tokens.length === 0 || segment.env.length > 0) return false
+	if (segment.expansion.param || segment.expansion.brace || segment.expansion.globs.length > 0) return false
 	if (["cd", "pushd", "popd"].includes(segment.tokens[0] ?? "")) return false
-	return segment.tokens.every((token) => {
-		const value = token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+	const hasAttachedShortOption = segment.tokens.some(
+		(token) =>
+			token.startsWith("-") &&
+			!token.startsWith("--") &&
+			(token.includes("=") || (token.length > 2 && /^-[A-Za-z][^=]/.test(token))),
+	)
+	if (hasAttachedShortOption) return false
+	const isScopedPath = (value: string, scopedRoots: readonly string[]): boolean => {
 		if (value.startsWith("~") || value.split(/[\\/]/).includes("..")) return false
-		return !isAbsolute(value) || isWithinWorkerCwd(cwd, resolve(value))
-	})
+		return !isAbsolute(value) || scopedRoots.some((root) => isWithinWorkerCwd(root, resolve(value)))
+	}
+	const commandTokenValue = (token: string): string =>
+		token.startsWith("--") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token
+	const tokensAreScoped = segment.tokens.every((token) => isScopedPath(commandTokenValue(token), [checkoutRoot]))
+	if (!tokensAreScoped) return false
+	const nestedCommand = nestedShellCommand(segment.tokens)
+	if (nestedCommand === undefined && hasUnsupportedInterpreterEvaluation(segment.tokens)) return false
+	if (
+		nestedCommand !== undefined &&
+		!(await hasDeterministicUserApprovalScope(
+			toolName,
+			{ ...input, command: nestedCommand },
+			cwd,
+			workspaceRoots,
+			depth + 1,
+		))
+	) {
+		return false
+	}
+	let realCheckoutRoot: string
+	let realOutputRoots: string[]
+	try {
+		realCheckoutRoot = await realpath(checkoutRoot)
+		realOutputRoots = await Promise.all(outputRoots.map((root) => realpath(root)))
+	} catch {
+		return false
+	}
+	let realExecutionCwd: string
+	try {
+		realExecutionCwd = await realpath(executionCwd)
+	} catch {
+		return false
+	}
+	if (!isWithinWorkerCwd(realCheckoutRoot, realExecutionCwd)) return false
+	// A nested payload was checked as command text above, not as a pathname.
+	// Only the outer interpreter executable remains to canonicalize here.
+	const pathTokens = nestedCommand === undefined ? segment.tokens : [segment.tokens[0] ?? ""]
+	for (const token of pathTokens) {
+		const tokenPath = resolve(realExecutionCwd, commandTokenValue(token))
+		const realTokenPath = await canonicalizeDestination(tokenPath)
+		if (realTokenPath === undefined || !isWithinWorkerCwd(realCheckoutRoot, realTokenPath)) return false
+	}
+	const realRoots = [realCheckoutRoot, ...realOutputRoots]
+	for (const op of segment.ops) {
+		if (op.op === ">&") {
+			if (op.target === "-") return false
+			if (op.target !== undefined && /^\d+$/.test(op.target)) continue
+		}
+		if (!isOutputRedirectOperator(op.op) || !op.target || !op.targetWord) return false
+		if (!isStaticRedirectWord(op.targetWord)) return false
+		if (isDeviceSinkRedirectTarget(op.target)) continue
+		if (!isScopedPath(op.target, roots)) return false
+		const target = await canonicalizeDestination(resolve(executionCwd, op.target))
+		if (target === undefined || !realRoots.some((root) => isWithinWorkerCwd(root, target))) return false
+	}
+	return true
 }
 
 function resolvePrompter(ctx: ExtensionContext, worker = false): ToolPermissionPrompter | undefined {
@@ -372,6 +574,12 @@ export interface WorkerPermissionsOptions extends PermissionsExtensionOptions {
 	modeOverride?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
+	/**
+	 * Host-controlled roots for this worker. Ordinary classifier decisions treat
+	 * all roots as project-local; consent-backed install execution stays checkout-scoped
+	 * and uses additional roots only for output redirects. Relative roots resolve against its cwd.
+	 */
+	workspaceRoots?: WorkerWorkspaceRoots
 }
 
 type GateOptions = ({ role: "main" } & PermissionsExtensionOptions) | ({ role: "worker" } & WorkerPermissionsOptions)
@@ -407,6 +615,10 @@ function isRegisteredReviewResultSubmission(pi: ExtensionAPI, toolName: string):
 	return isReviewResultSubmissionToolName(toolName) && ToolProfileManager.isProviderReadOnlyTool(pi, toolName)
 }
 
+function isRegisteredReviewOrchestrationTool(pi: ExtensionAPI, toolName: string): boolean {
+	return isCoordinatorReviewOrchestrationTool(pi, toolName)
+}
+
 function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	const isWorker = options.role === "worker"
 	const configuredModeOverride = options.role === "worker" ? options.modeOverride : undefined
@@ -415,6 +627,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		? { ...configuredModeOverride, mode: clampMode(configuredModeOverride.mode) }
 		: undefined
 	const userApprovals = options.role === "worker" ? options.userApprovals : undefined
+	const workspaceRoots = options.role === "worker" ? options.workspaceRoots : undefined
+	const classifierWorkspaceRoots = workspaceRoots
+		? [workspaceRoots.checkoutRoot, ...workspaceRoots.outputRoots]
+		: undefined
 	if (!isWorker) {
 		pi.registerFlag("plan", {
 			description: "Start in plan mode (read-only exploration).",
@@ -488,6 +704,45 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		} else {
 			// stderr for both levels: stdout is program output in print runs.
 			console.error(message)
+		}
+	}
+
+	/** Emit health for a real classifier call, plus recovery and prompt notices. */
+	function reportClassifierHealth(
+		ctx: ExtensionContext,
+		outcome: BreakerOutcome,
+		candidates: Parameters<typeof classifierHealth>[1],
+		missingRefs: string[],
+		promptAvailable: boolean,
+	): void {
+		const { result, tripped, recovered, fromBreaker } = outcome
+		// Health events describe real classifier calls; a stored breaker failure
+		// is a cache hit, not a new failure.
+		if (!fromBreaker) {
+			const health = classifierHealth(result, candidates, missingRefs, ctx.signal)
+			if (health) {
+				pi.events.emit(health.channel, health.payload)
+				// A degraded result (a fallback model answered, or a model ref is
+				// missing) is an event only: the call was classified and the user
+				// can do nothing about it, so nothing is shown.
+				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE && promptAvailable) {
+					// The health line is for the prompt path only: without a
+					// prompt the call is blocked below, and that notice names the
+					// cause — sending both would warn twice for one call. A trip
+					// warns every time; failures the breaker ignores (bad output,
+					// no candidates, no API key) warn once per session.
+					if (tripped) {
+						reportClassifierNotice(ctx, health.message, "warning")
+					} else if (!classifierWarnings.has(health.notifyKey)) {
+						classifierWarnings.add(health.notifyKey)
+						reportClassifierNotice(ctx, health.message, "warning")
+					}
+				}
+			}
+		}
+		if (recovered) {
+			// A probe succeeded and closed the breaker — say so once.
+			reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
 		}
 	}
 
@@ -1802,202 +2057,29 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
-				// Converted into a ferment — same release as the execute path.
-				activePlanSlug = undefined
-				// ── Tool-swap contract ────────────────────────────────────────────────
-				// This is a SNAPSHOT SWAP that takes effect at the next turn boundary —
-				// there is no explicit handoff message and no model-visible notification.
-				// `ToolProfileManager.apply("implementation-ferment", "ferment", pi)`
-				// calls `pi.setActiveTools(...)` with the catalog-derived set for that
-				// profile (see `src/shared/planning/tool-catalog.ts`). The model sees the
-				// swap on its next invocation; nothing is queued or deferred.
-				//
-				// Tools REMOVED (adhoc / planning-only, no longer visible):
-				//   - questionnaire          (adhoc-only; superseded by ask_user)
-				//
-				// Note: todo lifecycle tools (create_todos, update_todos, add_todo,
-				// mark_todo, clear_todos) are shared core — they remain visible in
-				// all modes including ferment.
-				//
-				// Tools ADDED (ferment-mode, newly visible):
-				//   - ask_user               (interactive routing — TUI in interactive mode,
-				//                              judge model in oneshot via ferment/ask-user.ts)
-				//   - confirm_ferment_completion_criteria (interactive routing, planning)
-				//   - propose_ferment_scoping / scope_ferment / update_ferment_scope_field
-				//                            (planning — scoping surface)
-				//   - list_ferments          (always-both discovery)
-				//   - activate_ferment_phase (planning → implementation transition)
-				//   - refine/complete/skip/fail/start/complete/verify/skip/fail_ferment_step
-				//                            (implementation — step lifecycle)
-				//   - add_ferment_decision / add_ferment_memory
-				//                            (implementation — knowledge capture)
-				//   - complete_ferment       (implementation — termination)
-				//   - edit / write / Agent / get_subagent_result (implementation write set)
-				//
-				// Tools UNCHANGED (shared core, visible in both modes):
-				//   - read, grep, find, ls, web_fetch, web_search
-				//   - bash (read-only gate still applies — same per-call enforcement)
-				try {
-					// Parse the plan against the shared planning process structure first.
-					// Goal / Constraints / Chunks become structured ferment fields;
-					// Verification Strategy / Decision Log / Risks are metadata and must
-					// not become implementation steps. (PR #683 review nit 3473746281.)
-					const parsed = parseSharedPlan(rawText ?? planText)
-					// Create a storage instance scoped to ctx.cwd so the ferment artifact
-					// lands in the project's .kimchi/ferments/ directory, not process.cwd().
-					// defaultFermentRuntime.getStorage() always uses process.cwd(); in
-					// production these are the same, but tests (and future multi-root setups)
-					// need the explicit scoping.
-					const fermentDir = resolveFermentsDir(ctx.cwd)
-					const storage = new FermentEventStore(fermentDir)
-					const runtime = { ...defaultFermentRuntime, getStorage: () => storage }
-
-					// If the plan doesn't follow the shared structure (no `## Chunks`
-					// section), fall back to draft-only: persist the ferment but do NOT
-					// activate a phase or swap to implementation tools. Lossy section
-					// splitting would produce steps named "Goal", "Constraints", "Risks",
-					// etc., which silently misrepresent the plan. The user can resume
-					// the draft via /ferment list when they want to implement it.
-					if (parsed.chunks.length === 0) {
-						const draftName = parsed.goal.split("\n")[0] || "Plan from --plan mode"
-						const draft = createFerment(runtime, {
-							name: draftName,
-							goal: parsed.goal || (rawText ?? planText).trim(),
-							hasUI: ctx.hasUI,
-							isOneShot: pi.getFlag("ferment-oneshot") === true,
-							cwd: ctx.cwd,
-						})
-						tryWorkAttribution(() => setFermentWorkId(draft.id, getWorkId(ctx), fermentDir))
-						defaultFermentRuntime.setActive(draft)
-						if (pi.events) emitFermentCreated(pi.events, draft)
-						appendRefEntry(pi, draft.id)
-						ctx.ui?.notify?.(
-							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment list to resume and scope it interactively.`,
-						)
-						// A blocked release already warned and closed the review — done.
-						if (getRuntimePermissionMode().mode === "plan" && !releaseFromPlanForApproval(ctx)) return
-						// Draft-only conversion dispatches no follow-up turn: notify.
-						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-						return
+				const objective = (rawText ?? planText).trim() || (planPath ? `Implement the approved plan at ${planPath}` : "")
+				await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
+					if (!releaseFromPlanForApproval(ctx)) return
+					const restorePlan = () => {
+						const current = getRuntimePermissionMode().mode
+						if (current !== "plan") {
+							changeMode(ctx, current, { mode: "plan", initiatedBy: "user", source: "runtime" }, "ferment_restore")
+						}
 					}
-
-					// Create the ferment through the normal storage API so it gets a
-					// proper ID, is visible to runtime.getActive(), the scheduler, and
-					// the compaction / resume paths.
-					const fermentName = parsed.goal.split("\n")[0].slice(0, 80) || "Plan from --plan mode"
-					const draft = createFerment(runtime, {
-						name: fermentName,
-						goal: parsed.goal,
-						hasUI: ctx.hasUI,
-						isOneShot: pi.getFlag("ferment-oneshot") === true,
-						cwd: ctx.cwd,
-					})
-					// Set the draft active before emitting STARTED so telemetry can capture
-					// the scoping baseline. Keep planning tools until activation succeeds.
-					tryWorkAttribution(() => setFermentWorkId(draft.id, getWorkId(ctx), fermentDir))
-					defaultFermentRuntime.setActive(draft)
-					if (pi.events) emitFermentCreated(pi.events, draft)
-					// Scope it using the structured fields from the shared plan.
-					const applyAndPersist = createApplyAndPersist(runtime)
-					const scoped = applyAndPersist(draft.id, {
-						type: "scope",
-						goal: parsed.goal,
-						successCriteria: parsed.successCriteria,
-						constraints: parsed.constraints,
-						phases: [
-							{
-								name: fermentName,
-								goal: parsed.goal,
-								// Each chunk becomes one implementation step. Title and body
-								// are joined so the engineer sees the full chunk context.
-								steps: parsed.chunks.map((chunk) => ({
-									description: chunk.body ? `${chunk.title}\n${chunk.body}` : chunk.title,
-								})),
-							},
-						],
-					})
-					if (!scoped.ok) throw new Error(scoped.error.message)
-					// Activate the first phase so the ferment enters implementation mode.
-					const activated = applyAndPersist(draft.id, {
-						type: "activate_phase",
-						phaseId: scoped.ferment.phases[0]?.id ?? "phase-1",
-					})
-					if (!activated.ok) throw new Error(activated.error.message)
-					// Elevation gate: ask before the scoped ferment activates (ladder in
-					// elevation-gate.ts); cancelled/blocked leaves the scoped ferment
-					// inactive for a later /ferment resume.
-					const gate = ctx
-						? await gateFermentElevation(ctx, activated.ferment.id, activated.ferment.name)
-						: ({ kind: "stayed" } as const)
-					if (gate.kind === "cancelled" || gate.kind === "blocked") {
-						// Deactivate only the draft this flow activated: while the gate was
-						// open, another ferment (e.g. another session's wake-up) may have
-						// claimed the process-global active slot — never tear that one down.
-						deactivateIfStillActive(defaultFermentRuntime, draft.id)
-						ctx.ui.notify(
-							gate.kind === "blocked" ? FERMENT_PLAN_ONLY_MESSAGE : "Ferment start cancelled.",
-							gate.kind === "blocked" ? "warning" : "info",
-						)
-						// The review ends here with no follow-up turn: close it out for
-						// surfaces holding the prompt open (ACP).
-						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-						return
+					let started = false
+					try {
+						const result = await startFermentRun(pi, ctx, objective, "plan_review")
+						started = result.started
+						if (result.started) activePlanSlug = undefined
+						else restorePlan()
+					} catch (error) {
+						restorePlan()
+						const message = error instanceof Error ? error.message : String(error)
+						notifyUser(ctx, `Could not start this plan as a ferment: ${message}.`, "error")
+					} finally {
+						if (!started) notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
 					}
-					if (gate.kind === "degraded") {
-						// Declined elevation: keep THIS ferment on manual continuation —
-						// background steps cannot answer approval prompts.
-						applyDegradedFermentStart(ctx, activated.ferment.id)
-					}
-					defaultFermentRuntime.setActive(activated.ferment)
-					setActiveFermentAndApplyProfile(pi, defaultFermentRuntime, activated.ferment)
-					appendRefEntry(pi, activated.ferment.id)
-					// Explicit model-visible handoff. Without this, the only post-approval
-					// signal was the hidden `ferment_reference` entry above, and the model
-					// started "from scratch": it re-ran discovery (`list_ferments`) and
-					// re-drafted the whole scope via `scope_ferment`, which the FSM then
-					// rejected (already PHASE_ACTIVE). Tell the model the ferment is
-					// already scoped/active and what the immediate next action is, so "Start
-					// as ferment" goes straight to execution.
-					const activePhase = activated.ferment.phases.find((p) => p.status === "active")
-					const nextActionHint = formatNextActionHint(activated.ferment)
-					safeSendMessage(
-						pi,
-						{
-							customType: "ferment_handoff",
-							content: [
-								{
-									type: "text",
-									text: markHarnessSteer(
-										[
-											`Handoff from plan mode: the plan you just presented was approved by the user ("Start as ferment") and converted into ferment "${activated.ferment.name}" (${activated.ferment.id}).`,
-											planPath ? `Approved plan saved to: ${planPath}` : undefined,
-											`The ferment is ALREADY scoped — goal, success criteria, and constraints are set — and ${activePhase ? `phase "${activePhase.id}" (${activePhase.steps.length} steps) is ACTIVE` : "its first phase is ACTIVE"}.`,
-											`${formatNoReplanningGuidance()} Scope mutations will be rejected in this lifecycle state. Do not re-run any orient, interview, or planning steps.`,
-											nextActionHint,
-											"Go straight to execution.",
-										]
-											.filter(Boolean)
-											.join("\n"),
-									),
-								},
-							],
-							display: false,
-							details: { fermentId: activated.ferment.id, origin: "plan_mode_start_as_ferment" },
-						},
-						{ triggerTurn: true },
-					)
-					if (getRuntimePermissionMode().mode === "plan") {
-						releaseFromPlanForApproval(ctx)
-					}
-				} catch (err) {
-					// Promotion failed before activation. Keep the planning profile, clear
-					// the half-set runtime state, and tell the user that they can retry.
-					defaultFermentRuntime.setActive(undefined)
-					const message = err instanceof Error ? err.message : String(err)
-					ctx.ui?.notify?.(`Could not start this plan as a ferment: ${message}. Staying in plan mode.`)
-					// Promotion failed — the review is over with no follow-up turn: notify.
-					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-				}
+				})
 			} else if (payload.decision === "start_cloud") {
 				await executeInCloud()
 			} else if (payload.decision === "feedback") {
@@ -2151,16 +2233,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					const command = typeof input.command === "string" ? input.command : ""
 					const decision = sharedBashPolicy(command, mode, allRules(), isDangerBypass())
 					if (decision.kind !== "continue") {
-						const sourceDetail =
-							decision.source === "plan"
-								? decision.kind === "block"
-									? "plan_gate"
-									: "plan_readonly"
-								: decision.source === "compound"
-									? "compound_rule"
-									: decision.source === "hard-block"
-										? "yolo_hard_block"
-										: ruleSourceDetail(decision.rule)
+						const sourceDetail = sharedBashPolicySourceDetail(decision)
 						emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
 						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 					}
@@ -2265,7 +2338,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				if (
 					autoMcpDecision?.action !== "classify" &&
-					(isReadOnlyTool(toolName) || isRegisteredReviewResultSubmission(pi, event.toolName))
+					(isReadOnlyTool(toolName) ||
+						isRegisteredReviewResultSubmission(pi, event.toolName) ||
+						(isWorker && isRegisteredReviewOrchestrationTool(pi, event.toolName)))
 				) {
 					emitToolDecision(pi, event, mode, "accept", "readonly")
 					return undefined
@@ -2305,17 +2380,40 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						return undefined
 					}
 				}
+				// A /ferment run authorizes pushing its feature branch and opening that branch's PR (ferment-v3/
+				// publish-permission.ts lists the exact command shapes). Auto mode accepts those without the classifier;
+				// any other shape, including a push to another branch, still goes through it. Deny rules and a mode
+				// change during the branch lookup still win.
+				if (!isWorker && toolName === "bash" && mode === "auto" && typeof input.command === "string") {
+					if (await isFermentRunPublish(ctx.sessionManager.getSessionId(), input.command, ctx.cwd, ctx.signal)) {
+						if (getRuntimePermissionMode().mode !== mode) continue
+						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							emitToolDecision(
+								pi,
+								event,
+								mode,
+								decision.kind === "block" ? "reject" : "accept",
+								sharedBashPolicySourceDetail(decision),
+							)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+						}
+						emitToolDecision(pi, event, mode, "accept", "ferment_internal")
+						return undefined
+					}
+				}
 				if (canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) || (userApprovals?.length ?? 0) > 0) {
 					const { candidates, missingRefs } = resolveClassifierCandidates(ctx.modelRegistry)
-					const {
-						result: verdict,
-						tripped,
-						recovered,
-						fromBreaker,
-					} = await classifyToolCallViaBreaker(
+					const firstClassification = await classifyToolCallViaBreaker(
 						candidates,
 						ctx.modelRegistry,
-						{ toolName, input, cwd: ctx.cwd, ...(userApprovals?.length ? { userApprovals } : {}) },
+						{
+							toolName,
+							input,
+							cwd: ctx.cwd,
+							...(userApprovals?.length ? { userApprovals } : {}),
+							...(classifierWorkspaceRoots?.length ? { workspaceRoots: classifierWorkspaceRoots } : {}),
+						},
 						{
 							context: ctx,
 							timeoutMs: loaded.config.classifierTimeoutMs,
@@ -2323,40 +2421,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						},
 						ctx.signal,
 					)
-					// Health events describe real classifier calls; a stored breaker
-					// failure is a cache hit, not a new failure.
-					if (!fromBreaker) {
-						const health = classifierHealth(verdict, candidates, missingRefs, ctx.signal)
-						if (health) {
-							pi.events.emit(health.channel, health.payload)
-							if (health.channel === PERMISSION_EVENTS.CLASSIFIER_DEGRADED) {
-								// A fallback model answered: informational, and it recurs on
-								// every call while a model ref is missing. Only the session
-								// that owns a UI shows it, once — a worker forwarding it would
-								// toast the parent on every subagent run.
-								if (ctx.hasUI && !classifierWarnings.has(health.notifyKey)) {
-									classifierWarnings.add(health.notifyKey)
-									reportClassifierNotice(ctx, health.message, "warning")
-								}
-							} else if (promptAvailable) {
-								// The health line is for the prompt path only: without a
-								// prompt the call is blocked below, and that notice names the
-								// cause — sending both would warn twice for one call. A trip
-								// warns every time; failures the breaker ignores (bad output,
-								// no candidates, no API key) warn once per session.
-								if (tripped) {
-									reportClassifierNotice(ctx, health.message, "warning")
-								} else if (!classifierWarnings.has(health.notifyKey)) {
-									classifierWarnings.add(health.notifyKey)
-									reportClassifierNotice(ctx, health.message, "warning")
-								}
-							}
-						}
-					}
-					if (recovered) {
-						// A probe succeeded and closed the breaker — say so once.
-						reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
-					}
+					let verdict = firstClassification.result
+					reportClassifierHealth(ctx, firstClassification, candidates, missingRefs, promptAvailable)
 
 					// The classifier can take many seconds, and a mode change in that
 					// time found no prompt of this call to withdraw. Acting on the
@@ -2365,6 +2431,72 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					// the same. Decide again under the current mode instead.
 					refreshWorkerPolicy(ctx)
 					if (getRuntimePermissionMode().mode !== mode) continue
+
+					const firstClassificationFailed = !verdict.ok && verdict.failureCode !== "aborted"
+					let consentRequested =
+						!firstClassificationFailed && (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
+					const consentAccepted =
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						(await hasDeterministicUserApprovalScope(toolName, input, ctx.cwd, workspaceRoots))
+					// Scope resolution performs filesystem awaits too. Re-read the live
+					// worker policy before either acceptance path uses the captured mode.
+					refreshWorkerPolicy(ctx)
+					if (getRuntimePermissionMode().mode !== mode) continue
+					const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+					if (decision.kind !== "continue") {
+						const sourceDetail = sharedBashPolicySourceDetail(decision)
+						emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+					}
+
+					// `userApproved` says consent applied, not that the safe verdict relied on it.
+					// If deterministic consent did not accept the call, ask whether the identical
+					// call is safe without approvals before abandoning the ordinary safe fast path.
+					if (
+						mode === "auto" &&
+						verdict.ok &&
+						verdict.verdict === "safe" &&
+						consentRequested &&
+						!consentAccepted &&
+						canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)
+					) {
+						const consentFreeClassification = await classifyToolCallViaBreaker(
+							candidates,
+							ctx.modelRegistry,
+							{
+								toolName,
+								input,
+								cwd: ctx.cwd,
+								...(classifierWorkspaceRoots?.length ? { workspaceRoots: classifierWorkspaceRoots } : {}),
+							},
+							{
+								context: ctx,
+								timeoutMs: loaded.config.classifierTimeoutMs,
+								maxTotalMs: loaded.config.classifierMaxTotalMs,
+							},
+							ctx.signal,
+						)
+						verdict = consentFreeClassification.result
+						reportClassifierHealth(ctx, consentFreeClassification, candidates, missingRefs, promptAvailable)
+						if (ctx.signal?.aborted || verdict.failureCode === "aborted") {
+							emitOutcomeDecision(pi, event, mode, "aborted")
+							const settledOutcome = settleWorkerAbort("aborted")
+							if (promptAbortedByModeChange(settledOutcome)) continue
+							return settledOutcome
+						}
+
+						// The second classifier await has the same stale-policy hazards as the first.
+						refreshWorkerPolicy(ctx)
+						if (getRuntimePermissionMode().mode !== mode) continue
+						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							const sourceDetail = sharedBashPolicySourceDetail(decision)
+							emitToolDecision(pi, event, mode, decision.kind === "block" ? "reject" : "accept", sourceDetail)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+						}
+						if (verdict.ok) consentRequested = false
+					}
 
 					// A failed classification (timeout, provider error, bad output) is not
 					// a verdict: it never confirms the call. With a prompt the user is
@@ -2414,11 +2546,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
-					const consentRequested = (userApprovals?.length ?? 0) > 0 && verdict.userApproved === true
-					const consentAccepted =
-						verdict.verdict === "safe" &&
-						consentRequested &&
-						hasDeterministicUserApprovalScope(toolName, input, ctx.cwd)
 					if (
 						verdict.verdict === "safe" &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
@@ -3052,6 +3179,37 @@ type SharedBashPolicyDecision =
 	| { kind: "continue" }
 	| { kind: "allow"; source: "plan" | "compound" | "rule"; rule?: Rule }
 	| { kind: "block"; source: "plan" | "compound" | "hard-block" | "rule"; reason: string; rule?: Rule }
+
+function sharedBashPolicySourceDetail(
+	decision: Exclude<SharedBashPolicyDecision, { kind: "continue" }>,
+): PermissionDecisionSourceDetail {
+	if (decision.source === "plan") return decision.kind === "block" ? "plan_gate" : "plan_readonly"
+	if (decision.source === "compound") return "compound_rule"
+	if (decision.source === "hard-block") return "yolo_hard_block"
+	return ruleSourceDetail(decision.rule)
+}
+
+/** Reapply both allow and deny rules after every classifier or filesystem await. */
+function sharedPostAwaitPolicy(
+	toolName: string,
+	input: Record<string, unknown>,
+	mode: PermissionMode,
+	rules: Rule[],
+	dangerBypass: boolean,
+): SharedBashPolicyDecision {
+	if (toolName === "bash") {
+		const command = typeof input.command === "string" ? input.command : ""
+		return sharedBashPolicy(command, mode, rules, dangerBypass)
+	}
+	const match = evaluateRules(rules, toolName, input)
+	if (match.decision === "no-match") return { kind: "continue" }
+	return {
+		kind: match.decision === "deny" ? "block" : "allow",
+		source: "rule",
+		reason: `Denied by rule ${formatRule(match.rule)}`,
+		rule: match.rule,
+	}
+}
 
 /** Deterministic bash policy shared by ordinary main-session and worker gates. */
 function sharedBashPolicy(

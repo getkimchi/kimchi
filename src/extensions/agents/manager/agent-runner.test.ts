@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
+import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { Type } from "typebox"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../../cli-args.js"
@@ -11,7 +12,6 @@ import { AUTO_MODEL_PROVIDER } from "../../auto-model/constants.js"
 import dapExtension from "../../dap.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createWorkerPermissionsExtension, getPermissionsExtensionOptions } from "../../permissions/index.js"
-import * as diagnostics from "../../work-attribution/diagnostics.js"
 import { flushWorkSummaries, readWorkRecords } from "../../work-attribution/summary.js"
 import { createWorkAttributionExtension, type WorkSegment } from "../../work-attribution.js"
 
@@ -19,6 +19,8 @@ let attributionDir: string
 beforeEach(() => {
 	attributionDir = mkdtempSync(join(tmpdir(), "agent-attribution-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", attributionDir)
+	// The bridge scope functions read credentials and scopes through HostPorts; install after the per-test agent dir is stubbed.
+	installKimchiHostPorts()
 })
 afterEach(async () => {
 	await flushWorkSummaries()
@@ -184,6 +186,11 @@ vi.mock("../worker-report.js", async (importOriginal) => {
 vi.mock("../../mcp/index.js", () => ({
 	createKimchiMcpAdapterExtension: vi.fn(() => () => {}),
 }))
+// Full mock: the memory extension adds backend and gateway plumbing. These
+// tests verify worker-factory wiring; extension.test.ts owns memory behavior.
+vi.mock("../../memory/index.js", () => ({
+	createMemoryExtension: vi.fn(() => () => {}),
+}))
 
 import {
 	type AgentSession,
@@ -211,12 +218,14 @@ import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
 import { FERMENT_TOOL_NAMES } from "../../ferment/tool-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
+import { createMemoryExtension } from "../../memory/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
+import { installKimchiHostPorts } from "../../work-attribution/host-ports.js"
 import { createInteractiveTimeBudget } from "../interactive-time-budget.js"
 import { getAgentConfig, getConfig, getToolNamesForType } from "../personas/agent-types.js"
 import { scanBriefSkills } from "../prompt/brief-skill-loader.js"
@@ -2969,15 +2978,17 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		mockSession(makeFakeSession({ emitUsage: false }))
 		const permissionMode: RunOptions["permissionMode"] = { mode: "auto", source: "runtime", initiatedBy: "system" }
 		const userApprovals = ["Dependency installation is approved inside the assigned fixture worktree."]
+		const workspaceRoots = { checkoutRoot: "/fixture/checkout", outputRoots: ["/fixture/scratch"] }
 
 		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "review", {
 			pi: pi as unknown as RunOptions["pi"],
 			permissionMode,
 			userApprovals,
+			workspaceRoots,
 		})
 
 		expect(mockCreateWorkerPermissionsExtension).toHaveBeenCalledWith(
-			expect.objectContaining({ modeOverride: permissionMode, userApprovals }),
+			expect.objectContaining({ modeOverride: permissionMode, userApprovals, workspaceRoots }),
 		)
 	})
 
@@ -3827,6 +3838,7 @@ describe("buildInlineExtensionFactories", () => {
 	beforeEach(() => {
 		// Deterministic resource gates: a fresh empty agent dir has no
 		// settings.json, so the definitions' defaults apply (dap enabled).
+		resetOrgPolicyForTests()
 		agentDir = mkdtempSync(join(tmpdir(), "inline-ext-deps-"))
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
 	})
@@ -4009,6 +4021,34 @@ describe("buildInlineExtensionFactories", () => {
 		const emptyArray = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
 		expect(emptyArray).toHaveLength(8)
+	})
+
+	it("loads memory for extendable workers with the parent's override key", async () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ resources: { "extensions.memory": true } }))
+		const createExtension = vi.mocked(createMemoryExtension)
+		createExtension.mockClear()
+		const memoryOverrideSessionManager = {} as InlineExtensionFactoryDeps["memoryOverrideSessionManager"]
+
+		const factories = buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+
+		expect(factories).toHaveLength(10) // Core/MCP factories plus memory.
+		const childApi = createExtensionApi()
+		for (const factory of factories) await runInlineExtension(factory, childApi.api)
+
+		expect(createExtension).toHaveBeenCalledOnce()
+		expect(createExtension).toHaveBeenCalledWith({ overrideSessionKey: memoryOverrideSessionManager })
+	})
+
+	it("does not load memory into hermetic or opted-out worker processes", () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ resources: { "extensions.memory": true } }))
+		const createExtension = vi.mocked(createMemoryExtension)
+		createExtension.mockClear()
+		const memoryOverrideSessionManager = {} as InlineExtensionFactoryDeps["memoryOverrideSessionManager"]
+		buildInlineExtensionFactories(makeDeps({ effectiveExtensions: false, memoryOverrideSessionManager }))
+		buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [], memoryOverrideSessionManager }))
+		vi.stubEnv("KIMCHI_MEMORY", "off")
+		buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
+		expect(createExtension).not.toHaveBeenCalled()
 	})
 
 	it("omits the MCP adapter factory for isolated children (effectiveExtensions false)", () => {

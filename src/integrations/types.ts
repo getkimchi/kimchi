@@ -30,6 +30,6 @@ export interface ToolDefinition {
 		scope: ConfigScope,
 		apiKey: string,
 		models: readonly ModelMetadata[],
-		options?: { telemetryEnabled?: boolean },
+		options?: { telemetryEnabled?: boolean; mode?: "kimchi-key" | "subscription" },
 	) => Promise<void>
 }

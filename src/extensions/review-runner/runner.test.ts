@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -12,6 +12,7 @@ import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../review-targets/types.js"
 import { ReviewRunner } from "./runner.js"
+import { REVIEW_WORKTREE_TESTING } from "./worktrees.js"
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -252,9 +253,13 @@ describe("review runner writer and worktree isolation", () => {
 			},
 		})
 
-		await runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		const result = await runner.spawnReviewer({ id: "spec", prompt: "spec" })
 
 		expect(received?.permissionMode).toEqual({ mode: "auto", source: "runtime", initiatedBy: "system" })
+		expect(received?.workspaceRoots).toEqual({
+			checkoutRoot: result.worktree.path,
+			outputRoots: [result.worktree.scratchDir],
+		})
 		expect(received?.userApprovals).toHaveLength(1)
 		expect(received?.userApprovals?.[0]).toContain("explicitly approved dependency installation")
 		expect(received?.userApprovals?.[0]).toContain(received?.cwd)
@@ -289,6 +294,52 @@ describe("review runner writer and worktree isolation", () => {
 		expect(received?.toolNames).toEqual(["read", "grep", "find"])
 		expect(received?.permissionMode).toBeUndefined()
 		expect(received?.userApprovals).toBeUndefined()
+	})
+
+	it("rejects escaping and non-replayable absolute setup redirects at capture", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const escapingCommand = "printf captured > ../runner-capture-escaped.txt"
+		const confinedCommand = "printf captured > runner-capture-inside.txt"
+		const absoluteCommand = (cwd: string) => `printf captured > ${join(cwd, "runner-capture-absolute.txt")}`
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				const child = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					if (typeof extension === "function") extension(child.api)
+					else extension.factory(child.api)
+				}
+				for (const tool of options.customTools ?? []) child.api.registerTool(tool)
+				const bash = child.getRegisteredTool("bash")
+				const context = createToolContext({ cwd: options.cwd, hasUI: false })
+				if (!options.cwd) throw new Error("Orchestrator cwd is required for the absolute redirect probe.")
+				for (const command of [escapingCommand, absoluteCommand(options.cwd), confinedCommand]) {
+					const result = await bash.execute(`setup-${command}`, { command }, options.signal, undefined, context)
+					expect(result.isError).toBeUndefined()
+				}
+				return completedRun("setup captured")
+			},
+		})
+
+		const result = await runner.spawnOrchestrator({ id: "orchestrator", prompt: "orchestration" })
+		const absolute = absoluteCommand(result.worktree.path)
+		expect(
+			runner.orchestratorRecipeRejections([
+				{ command: escapingCommand, cwd: "." },
+				{ command: absolute, cwd: "." },
+				{ command: confinedCommand, cwd: "." },
+			]),
+		).toEqual([
+			{ command: { command: escapingCommand, cwd: "." }, reason: "unsupported_redirect" },
+			{ command: { command: absolute, cwd: "." }, reason: "unsupported_redirect" },
+		])
+		expect(readFileSync(join(result.worktree.path, "runner-capture-inside.txt"), "utf8")).toBe("captured")
+		expect(readFileSync(join(result.worktree.path, "runner-capture-absolute.txt"), "utf8")).toBe("captured")
 	})
 
 	it("gives each review role an explicit turn cap", async () => {
@@ -708,6 +759,86 @@ describe("review runner writer and worktree isolation", () => {
 			role: "lens",
 			error: "Review runner cleanup requested",
 		})
+	})
+
+	it("settles a writing lens process before external-abort worktree cleanup", async () => {
+		const target = await branchTarget(repo, join(sandbox, "review-context"))
+		const controller = new AbortController()
+		const readyMarker = join(sandbox, "lens-ready")
+		const outcomePath = join(sandbox, "lens-outcome.json")
+		let lateFile = ""
+		let runDir = ""
+		runner = await ReviewRunner.create({
+			ctx: createContext({ cwd: repo }),
+			pi: createExtensionApi().api,
+			target,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			signal: controller.signal,
+			execute: true,
+			spawnAgent: async ({ options }): Promise<RunResult> => {
+				const checkout = options.cwd ?? ""
+				lateFile = join(checkout, "late-write.txt")
+				runDir = runner?.worktrees.runDir ?? ""
+				const child = spawn(
+					process.execPath,
+					[
+						"-e",
+						`const fs = require("node:fs");
+const [checkout, ready, outcome, manifest] = process.argv.slice(1);
+const keepAlive = setInterval(() => {}, 1000);
+process.on("SIGTERM", () => {
+  const deadline = Date.now() + 500;
+  const poll = setInterval(() => {
+    if (fs.existsSync(manifest) && Date.now() < deadline) return;
+    clearInterval(poll);
+    const state = { checkoutPresent: fs.existsSync(checkout), manifestPresent: fs.existsSync(manifest) };
+    fs.mkdirSync(checkout, { recursive: true });
+    fs.writeFileSync(checkout + "/late-write.txt", "lens settled after abort");
+    fs.writeFileSync(outcome, JSON.stringify(state));
+    clearInterval(keepAlive);
+    process.exit(0);
+  }, 10);
+});
+fs.writeFileSync(ready, "ready");`,
+						checkout,
+						readyMarker,
+						outcomePath,
+						join(runDir, REVIEW_WORKTREE_TESTING.MANIFEST),
+					],
+					{ stdio: "ignore" },
+				)
+				return new Promise<RunResult>((_resolve, reject) => {
+					const stop = () => child.kill("SIGTERM")
+					options.signal?.addEventListener("abort", stop, { once: true })
+					child.once("error", reject)
+					child.once("close", () => {
+						options.signal?.removeEventListener("abort", stop)
+						reject(options.signal?.reason ?? new Error("Lens process exited before cancellation"))
+					})
+					if (options.signal?.aborted) stop()
+				})
+			},
+		})
+		const active = runner.spawnReviewer({ id: "spec", prompt: "spec" })
+		void active.catch(() => {})
+		const deadline = Date.now() + 5_000
+		while (!existsSync(readyMarker)) {
+			if (Date.now() > deadline) throw new Error("Timed out starting the lens process")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		controller.abort(new Error("External review cancellation"))
+		const cleanup = runner.cleanup()
+		await expect(active).rejects.toThrow()
+		await cleanup
+
+		const outcome = JSON.parse(readFileSync(outcomePath, "utf8")) as {
+			checkoutPresent: boolean
+			manifestPresent: boolean
+		}
+		expect(outcome).toEqual({ checkoutPresent: true, manifestPresent: true })
+		expect(existsSync(lateFile)).toBe(false)
+		expect(existsSync(runDir)).toBe(false)
 	})
 
 	it("does not wrap up again when an accepted summary was projected away by compaction", async () => {

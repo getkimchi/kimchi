@@ -101,12 +101,12 @@ share/kimchi/
 
 ## Why `proxy-helper.exe` Matters
 
-Teleport SSH uses an SSH `ProxyCommand`. In binary releases, the proxy command
-enters `kimchi.exe --ssh-proxy <target>`, and Kimchi then spawns the bundled Go
-helper from `share/kimchi/bin/proxy-helper.exe`.
+Remote Workspace operations use an SSH `ProxyCommand`. In binary releases, the
+proxy command enters `kimchi.exe --ssh-proxy <target>`, and Kimchi then spawns
+the bundled Go helper from `share/kimchi/bin/proxy-helper.exe`.
 
 Basic commands such as `--help`, `--version`, and non-SSH prompts do not prove
-that Teleport works. Always include a dummy `--ssh-proxy` check when validating
+that the proxy works. Always include a dummy `--ssh-proxy` check when validating
 Windows packaging.
 
 Expected dummy failure:

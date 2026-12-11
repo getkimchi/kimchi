@@ -5,11 +5,11 @@ import type { AgentContext } from "@agentclientprotocol/sdk/unstable"
 import type { BeforeAgentStartEvent, ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
-import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/status-line.js"
+import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "../../components/memory-status.js"
 import { createAcpUIContext } from "../../modes/acp/acp-ui-context.js"
 import { createCommandContext, createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { adminDeleteFacts, adminListFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
+import { adminDeleteFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
 import { MEMORY_PRE_REQUEST_TIMEOUT_MS, TURN_RECALL_QUERY_MAX_CHARS } from "./config.js"
 import { createMemoryExtension, type MemorySearcher, memoryEnabledNotice } from "./index.js"
 import { MemoryPanel } from "./memory-panel.js"
@@ -26,7 +26,6 @@ vi.mock("./admin.js", async (importOriginal) => {
 	return {
 		...actual,
 		runAdminCommand: vi.fn(),
-		adminListFacts: vi.fn(),
 		adminSearchFacts: vi.fn(),
 		adminDeleteFacts: vi.fn(),
 	}
@@ -44,8 +43,9 @@ vi.mock("./trace.js", async (importOriginal) => {
 vi.stubEnv("KIMCHI_MEMORY_DECISION_GATE", "off")
 
 beforeEach(() => {
+	vi.stubEnv("KIMCHI_MEMORY", undefined)
+	vi.stubEnv("KIMCHI_SUBAGENT", undefined)
 	vi.mocked(runAdminCommand).mockReset()
-	vi.mocked(adminListFacts).mockReset()
 	vi.mocked(adminSearchFacts).mockReset()
 	vi.mocked(adminDeleteFacts).mockReset()
 	vi.mocked(createRecallRecorder).mockReset().mockReturnValue(null)
@@ -121,6 +121,23 @@ describe("memory extension", () => {
 		expect(getRegisteredTool("memory_search")).toBeDefined()
 	})
 
+	it("registers no memory behavior in a standalone internal subprocess", () => {
+		vi.stubEnv("KIMCHI_MEMORY", "off")
+		const { api } = createExtensionApi()
+		createMemoryExtension({ isEnabled: () => true, createSearcher: async () => hits() })(api)
+		expect(api.on).not.toHaveBeenCalled()
+		expect(vi.mocked(api.registerTool)).not.toHaveBeenCalled()
+		expect(vi.mocked(api.registerCommand)).not.toHaveBeenCalled()
+	})
+
+	it("keeps in-process workers eligible without banning their identity", () => {
+		vi.stubEnv("KIMCHI_SUBAGENT", "1")
+		const { api } = createExtensionApi()
+		createMemoryExtension({ isEnabled: () => true, createSearcher: async () => hits() })(api)
+		expect(api.on).toHaveBeenCalledWith("before_agent_start", expect.any(Function))
+		expect(vi.mocked(api.registerTool)).toHaveBeenCalled()
+	})
+
 	it("registers nothing when disabled", () => {
 		const { api } = createExtensionApi()
 		createMemoryExtension({ isEnabled: () => false })(api)
@@ -170,14 +187,14 @@ describe("memory extension", () => {
 		expect(shown).toHaveLength(10)
 		expect(shown.at(-1)).toContain("30 more lines")
 
-		// list opens the interactive panel instead of dumping text.
-		vi.mocked(admin.adminListFacts).mockResolvedValue([
+		// Search opens the interactive panel instead of dumping text.
+		vi.mocked(admin.adminSearchFacts).mockResolvedValue([
 			{ id: "f1", memory: "the user's dog is named Fred", scopeId: "personal", createdAt: "2026-09-11" },
 		])
-		await command.handler("list", ctx)
+		await command.handler("search dog", ctx)
 		// /tmp (the mock cwd) is not a repository — the local default degrades
 		// to personal-only.
-		expect(admin.adminListFacts).toHaveBeenCalledWith({ kind: "local", scopeId: undefined })
+		expect(admin.adminSearchFacts).toHaveBeenCalledWith("dog", { kind: "local", scopeId: undefined })
 		expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
 		// Mount the factory as the TUI would and inspect the resulting panel.
 		const factory = vi.mocked(ctx.ui.custom).mock.calls[0]?.[0]
@@ -188,7 +205,7 @@ describe("memory extension", () => {
 			vi.fn(),
 		)
 		if (!(mounted instanceof MemoryPanel)) throw new Error("expected a MemoryPanel")
-		expect(mounted.render(80).join("\n")).toContain("Memory — 1 fact")
+		expect(mounted.render(80).join("\n")).toContain("Memory — “dog” (1)")
 		expect(mounted.render(80).join("\n")).toContain("the user's dog is named Fred")
 
 		// --json takes the text path instead of opening the panel.
@@ -198,8 +215,8 @@ describe("memory extension", () => {
 			code: 0,
 			useJson: true,
 		})
-		await command.handler("list --json", ctx)
-		expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // not called again for --json
+		await command.handler("search dog --json", ctx)
+		expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // not called again for --json
 		expect(ctx.ui.custom).toHaveBeenCalledTimes(1) // unchanged — no second panel
 		expect(ctx.ui.setWidget).toHaveBeenCalledWith("memory-view", ["{", '  "total": 0', "}"])
 
@@ -212,8 +229,8 @@ describe("memory extension", () => {
 			code: 0,
 			useJson: false,
 		})
-		await command.handler("list", rpcCtx)
-		expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // no second panel fetch
+		await command.handler("search dog", rpcCtx)
+		expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // no second panel fetch
 		expect(rpcCtx.ui.custom).not.toHaveBeenCalled()
 		expect(rpcCtx.ui.setWidget).toHaveBeenCalledWith("memory-view", ["rpc line 1", "rpc line 2"])
 
@@ -227,8 +244,8 @@ describe("memory extension", () => {
 				code: 0,
 				useJson: false,
 			})
-			await command.handler("list", plainCtx)
-			expect(admin.adminListFacts).toHaveBeenCalledTimes(1) // panel routing requires the TUI
+			await command.handler("search dog", plainCtx)
+			expect(admin.adminSearchFacts).toHaveBeenCalledTimes(1) // panel routing requires the TUI
 			expect(logSpy).toHaveBeenCalledWith("plain output")
 		} finally {
 			logSpy.mockRestore()
@@ -1107,6 +1124,32 @@ describe("memory extension", () => {
 		const back = await start(startEvent("turn 3"), ctx)
 		expect(back?.systemPrompt).toContain("flag fact")
 		expect(search).toHaveBeenCalledTimes(2)
+	})
+
+	it("a user's disable wins in a new worker runtime with a different session manager", async () => {
+		const parent = createContext()
+		const search = vi.fn(async () => [{ memory: "must not be recalled", score: 1 }])
+		const { start, getHandler } = await setup(
+			createMemoryExtension({
+				isEnabled: () => true,
+				createSearcher: async () => ({ search }),
+				overrideSessionKey: parent.sessionManager,
+				captureId: "worker-capture",
+			}),
+		)
+		const child = createContext()
+		expect(child.sessionManager).not.toBe(parent.sessionManager)
+		setSessionMemoryOverride(parent.sessionManager, false)
+
+		expect(await start(startEvent("worker starts after user disabled memory"), child)).toBeUndefined()
+		expect(search).not.toHaveBeenCalled()
+		const shutdown = getHandler<never, void>("session_shutdown")
+		expect(shutdown).toBeDefined()
+
+		setSessionMemoryOverride(parent.sessionManager, true)
+		const enabled = await start(startEvent("only an explicit user re-enable restores memory"), child)
+		expect(enabled?.systemPrompt).toContain("must not be recalled")
+		expect(search).toHaveBeenCalledTimes(1)
 	})
 
 	it("reports initial and toggle session state exactly once per transition", async () => {

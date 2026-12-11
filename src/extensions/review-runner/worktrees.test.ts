@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -8,6 +9,7 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs"
@@ -17,6 +19,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { reviewProcessStartIdentity } from "../review-command/owner-identity.js"
+import { REVIEW_CLEANUP_GIT_TIMEOUT_MS } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
@@ -30,6 +33,17 @@ function git(cwd: string, ...args: string[]): string {
 		env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" },
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim()
+}
+
+function installGitWrapper(sandbox: string, script: string): void {
+	const bin = join(sandbox, "git-wrapper")
+	mkdirSync(bin, { recursive: true })
+	const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+	const wrapper = join(bin, "git")
+	writeFileSync(wrapper, `#!/bin/sh\n${script}\nexec "$REVIEW_TEST_REAL_GIT" "$@"\n`)
+	execFileSync("chmod", ["+x", wrapper])
+	vi.stubEnv("REVIEW_TEST_REAL_GIT", realGit)
+	vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`)
 }
 
 function refExists(root: string, ref: string): boolean {
@@ -104,6 +118,7 @@ describe("review worktree lifecycle", () => {
 
 	afterEach(async () => {
 		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
 		await recoverReviewWorktrees({ rootDir, olderThanMs: 0 }).catch(() => {})
 		rmSync(sandbox, { recursive: true, force: true })
 	})
@@ -193,6 +208,221 @@ describe("review worktree lifecycle", () => {
 		await pool.cleanup()
 	})
 
+	it("allows slow worktree add and remove to finish without a live timeout", async () => {
+		installGitWrapper(sandbox, `case " $* " in\n *" worktree add "*|*" worktree remove "*) sleep 0.1 ;;\nesac`)
+		const cleanupTimeout = AbortSignal.timeout.bind(AbortSignal)
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+			if (milliseconds !== REVIEW_CLEANUP_GIT_TIMEOUT_MS) {
+				throw new Error(`Unexpected live Git timeout: ${milliseconds}`)
+			}
+			return cleanupTimeout(milliseconds)
+		})
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("slow")
+		expect(existsSync(worktree.path)).toBe(true)
+		await pool.cleanup()
+		expect(existsSync(worktree.path)).toBe(false)
+		expect(timeout).toHaveBeenCalled()
+	})
+
+	it("falls back to direct directory removal and continues after Git remove failures", async () => {
+		const attempts = join(sandbox, "remove-attempts")
+		installGitWrapper(
+			sandbox,
+			`case " $* " in\n *" worktree remove "*) printf '%s\\n' "$*" >> "$REVIEW_TEST_REMOVE_ATTEMPTS"; exit 86 ;;\nesac`,
+		)
+		vi.stubEnv("REVIEW_TEST_REMOVE_ATTEMPTS", attempts)
+		const resolved = await branchTarget()
+		const release = vi.fn(resolved.cleanup)
+		const pool = await createReviewWorktreePool({
+			target: { ...resolved, cleanup: release },
+			outputDir,
+			rootDir,
+			concurrency: 2,
+		})
+		const worktrees = await Promise.all([pool.getWorktree("one"), pool.getWorktree("two")])
+		await expect(pool.cleanup()).resolves.toBeUndefined()
+		expect(release).toHaveBeenCalledTimes(1)
+		expect(readFileSync(attempts, "utf8").trim().split("\n")).toHaveLength(2)
+		for (const worktree of worktrees) expect(existsSync(worktree.path)).toBe(false)
+		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktrees[0]?.path ?? "")
+		expect(existsSync(pool.runDir)).toBe(false)
+	})
+
+	it.skipIf(process.platform === "win32")("refuses fallback removal through a replaced parent symlink", async () => {
+		installGitWrapper(sandbox, `case " $* " in\n *" worktree remove "*) exit 86 ;;\nesac`)
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("replaced-parent")
+		const parent = dirname(worktree.path)
+		const originalParent = `${parent}-original`
+		const unrelated = join(sandbox, "unrelated")
+		const victim = join(unrelated, "checkout", "valuable.txt")
+		mkdirSync(dirname(victim), { recursive: true })
+		writeFileSync(victim, "must survive review cleanup\n")
+		renameSync(parent, originalParent)
+		symlinkSync(unrelated, parent, "dir")
+
+		try {
+			await expect(pool.cleanup()).rejects.toThrow("Could not remove every reviewer worktree")
+			expect(readFileSync(victim, "utf8")).toBe("must survive review cleanup\n")
+		} finally {
+			rmSync(parent, { force: true })
+			if (existsSync(originalParent)) renameSync(originalParent, parent)
+			await pool.cleanup().catch(() => {})
+		}
+	})
+
+	it.skipIf(process.platform === "win32")(
+		"removes reviewer scratch trees containing nested read-only module-cache directories",
+		async () => {
+			const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+			const worktree = await pool.getWorktree("read-only-scratch")
+			const moduleCache = join(worktree.scratchDir, "pkg", "mod", "cache", "download")
+			mkdirSync(moduleCache, { recursive: true })
+			writeFileSync(join(moduleCache, "module.zip"), "read-only module content")
+			chmodSync(moduleCache, 0o555)
+			try {
+				await expect(pool.cleanup()).resolves.toBeUndefined()
+				expect(existsSync(worktree.scratchDir)).toBe(false)
+				expect(existsSync(pool.runDir)).toBe(false)
+			} finally {
+				if (existsSync(moduleCache)) chmodSync(moduleCache, 0o755)
+				await pool.cleanup().catch(() => {})
+			}
+		},
+	)
+
+	it("retains the run manifest for prune retry after checkout removal succeeds", async () => {
+		const pruneAttempts = join(sandbox, "prune-attempts")
+		installGitWrapper(
+			sandbox,
+			`case " $* " in\n *" worktree prune "*) printf '%s\\n' "$*" >> "$REVIEW_TEST_PRUNE_ATTEMPTS"; if [ ! -f "$REVIEW_TEST_PRUNE_FAILED" ]; then touch "$REVIEW_TEST_PRUNE_FAILED"; printf '%s\\n' 'fatal: prune locked' >&2; exit 87; fi ;;\nesac`,
+		)
+		vi.stubEnv("REVIEW_TEST_PRUNE_ATTEMPTS", pruneAttempts)
+		vi.stubEnv("REVIEW_TEST_PRUNE_FAILED", join(sandbox, "prune-failed"))
+		const resolved = await branchTarget()
+		const release = vi.fn(resolved.cleanup)
+		const pool = await createReviewWorktreePool({
+			target: { ...resolved, cleanup: release },
+			outputDir,
+			rootDir,
+		})
+		const worktree = await pool.getWorktree("prune-retry")
+
+		await expect(pool.cleanup()).rejects.toThrow("run manifest was retained for recovery")
+		expect(existsSync(worktree.path)).toBe(false)
+		expect(existsSync(worktree.scratchDir)).toBe(false)
+		expect(existsSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST))).toBe(true)
+		expect(release).toHaveBeenCalledTimes(1)
+		expect(readFileSync(pruneAttempts, "utf8").trim().split("\n")).toHaveLength(1)
+
+		await markManifestProcessExited(pool.runDir)
+		await expect(recoverReviewWorktrees({ rootDir, olderThanMs: 0 })).resolves.toEqual([
+			expect.objectContaining({ runDir: pool.runDir, removedWorktrees: [worktree.path] }),
+		])
+		expect(existsSync(pool.runDir)).toBe(false)
+		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree.path)
+	})
+
+	it("skips creation prune after abort and leaves pruning to bounded cleanup", async () => {
+		const pruneCalled = join(sandbox, "creation-prune-called")
+		installGitWrapper(
+			sandbox,
+			`case " $* " in\n *" worktree prune "*) printf called > "$REVIEW_TEST_CREATION_PRUNE_CALLED";;\nesac`,
+		)
+		vi.stubEnv("REVIEW_TEST_CREATION_PRUNE_CALLED", pruneCalled)
+		const controller = new AbortController()
+		const pool = await createReviewWorktreePool({
+			target: await branchTarget(),
+			outputDir,
+			rootDir,
+			signal: controller.signal,
+			worktreeCrashPoint: (point) => {
+				if (point !== "before-add") return
+				const reason = new Error("initial checkout cancelled")
+				controller.abort(reason)
+				throw reason
+			},
+		})
+		try {
+			await expect(pool.getWorktree("aborted")).rejects.toThrow("initial checkout cancelled")
+			expect(existsSync(pruneCalled)).toBe(false)
+		} finally {
+			await pool.cleanup()
+		}
+	})
+
+	it("removes a pending entry whose interrupted add left a partial checkout", async () => {
+		writeFileSync(join(repo, "file.txt"), "pending working tree\n")
+		const target = await resolveReviewTarget(parseReviewTargetArgs(["working-tree"]) as ExplicitReviewRequest, {
+			root: repo,
+			contextDir,
+		})
+		let pendingPath = ""
+		const pool = await createReviewWorktreePool({
+			target,
+			outputDir,
+			rootDir,
+			worktreeCrashPoint: (point, details) => {
+				if (point !== "before-add") return
+				pendingPath = details.path
+				throw new Error("add interrupted")
+			},
+		})
+		await expect(pool.getWorktree("pending")).rejects.toThrow("add interrupted")
+		const manifest = JSON.parse(readFileSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST), "utf8")) as {
+			worktrees: Array<{ path: string; status: string }>
+		}
+		expect(manifest.worktrees).toEqual([expect.objectContaining({ path: pendingPath, status: "pending" })])
+		mkdirSync(pendingPath, { recursive: true })
+		writeFileSync(join(pendingPath, "partial.txt"), "incomplete checkout\n")
+		await expect(pool.cleanup()).resolves.toBeUndefined()
+		expect(existsSync(pendingPath)).toBe(false)
+		expect(existsSync(pool.runDir)).toBe(false)
+		expect(refExists(repo, target.scope.pinned.snapshotRef ?? "")).toBe(false)
+	})
+
+	it("drains an interrupted add before removing its pending checkout and manifest", async () => {
+		const startedMarker = join(sandbox, "pool-add-started")
+		const finishedMarker = join(sandbox, "pool-add-finished")
+		installGitWrapper(
+			sandbox,
+			`case " $* " in\n *" worktree add "*)\n  ( trap 'printf interrupted > "$REVIEW_TEST_POOL_ADD_FINISHED"; exit 143' TERM; printf started > "$REVIEW_TEST_POOL_ADD_STARTED"; sleep 0.3; "$REVIEW_TEST_REAL_GIT" "$@"; printf finished > "$REVIEW_TEST_POOL_ADD_FINISHED" ) > /dev/null 2>&1 &\n  child=$!\n  trap 'exit 143' TERM INT HUP\n  wait "$child"\n  exit $?\n ;;\nesac`,
+		)
+		vi.stubEnv("REVIEW_TEST_POOL_ADD_STARTED", startedMarker)
+		vi.stubEnv("REVIEW_TEST_POOL_ADD_FINISHED", finishedMarker)
+		const controller = new AbortController()
+		const pool = await createReviewWorktreePool({
+			target: await branchTarget(),
+			outputDir,
+			rootDir,
+			signal: controller.signal,
+		})
+		const creating = pool.getWorktree("interrupted")
+		const deadline = Date.now() + 5_000
+		while (!existsSync(startedMarker)) {
+			if (Date.now() > deadline) throw new Error("Timed out starting the worktree add")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		const manifest = JSON.parse(readFileSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST), "utf8")) as {
+			worktrees: Array<{ path: string; status: string }>
+		}
+		const pendingPath = manifest.worktrees[0]?.path
+		expect(manifest.worktrees).toEqual([expect.objectContaining({ path: pendingPath, status: "pending" })])
+		controller.abort(new Error("interrupt checkout setup"))
+		await expect(creating).rejects.toThrow()
+		await expect(pool.cleanup()).resolves.toBeUndefined()
+		while (!existsSync(finishedMarker)) {
+			if (Date.now() > deadline) throw new Error("Timed out draining the worktree add")
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		expect(pendingPath).toBeDefined()
+		expect(existsSync(pendingPath ?? "")).toBe(false)
+		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(pendingPath)
+		expect(existsSync(join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST))).toBe(false)
+		expect(existsSync(pool.runDir)).toBe(false)
+	})
+
 	it("removes worktrees before the snapshot ref and makes cleanup idempotent", async () => {
 		writeFileSync(join(repo, "file.txt"), "working tree\n")
 		const target = await resolveReviewTarget(parseReviewTargetArgs(["working-tree"]) as ExplicitReviewRequest, {
@@ -247,6 +477,75 @@ describe("review worktree lifecycle", () => {
 		expect(existsSync(pool.runDir)).toBe(false)
 		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree.path)
 		expect(refExists(repo, snapshotRef ?? "")).toBe(false)
+	})
+
+	it("reclaims a fresh dead-owner manifest while preserving live and unverifiable owners", async () => {
+		const deadPool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const livePool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const unknownPool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const deadWorktree = await deadPool.getWorktree("dead")
+		const liveWorktree = await livePool.getWorktree("live")
+		const unknownWorktree = await unknownPool.getWorktree("unknown")
+		try {
+			await markManifestProcessExited(deadPool.runDir)
+			const unknownManifestPath = join(unknownPool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+			const unknownManifest = JSON.parse(readFileSync(unknownManifestPath, "utf8")) as Record<string, unknown>
+			writeFileSync(
+				unknownManifestPath,
+				`${JSON.stringify({ ...unknownManifest, ownerHost: "other-host" }, null, 2)}\n`,
+			)
+
+			const recovered = await recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })
+
+			expect(recovered.map((run) => run.runDir)).toEqual([deadPool.runDir])
+			expect(existsSync(deadWorktree.path)).toBe(false)
+			expect(existsSync(deadPool.runDir)).toBe(false)
+			expect(existsSync(liveWorktree.path)).toBe(true)
+			expect(existsSync(livePool.runDir)).toBe(true)
+			expect(existsSync(unknownWorktree.path)).toBe(true)
+			expect(existsSync(unknownPool.runDir)).toBe(true)
+		} finally {
+			await deadPool.cleanup().catch(() => {})
+			await livePool.cleanup()
+			await unknownPool.cleanup()
+		}
+	})
+
+	it("treats a matching PID with a different start identity as a dead owner", async () => {
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("reused-pid")
+		const manifestPath = join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>
+		writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, ownerStart: "different-start" }, null, 2)}\n`)
+		try {
+			await expect(recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })).resolves.toEqual([
+				expect.objectContaining({ runDir: pool.runDir, removedWorktrees: [worktree.path] }),
+			])
+			expect(existsSync(worktree.path)).toBe(false)
+			expect(existsSync(pool.runDir)).toBe(false)
+		} finally {
+			await pool.cleanup().catch(() => {})
+		}
+	})
+
+	it("reclaims an age-expired manifest when its owner cannot be verified", async () => {
+		const pool = await createReviewWorktreePool({ target: await branchTarget(), outputDir, rootDir })
+		const worktree = await pool.getWorktree("missing-owner-old")
+		const manifestPath = join(pool.runDir, REVIEW_WORKTREE_TESTING.MANIFEST)
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>
+		manifest.ownerStart = undefined
+		writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+		const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+		utimesSync(manifestPath, old, old)
+		try {
+			await expect(recoverReviewWorktrees({ rootDir, olderThanMs: 24 * 60 * 60 * 1000 })).resolves.toEqual([
+				expect.objectContaining({ runDir: pool.runDir, removedWorktrees: [worktree.path] }),
+			])
+			expect(existsSync(worktree.path)).toBe(false)
+			expect(existsSync(pool.runDir)).toBe(false)
+		} finally {
+			if (existsSync(pool.runDir)) await pool.cleanup()
+		}
 	})
 
 	it("reclaims dead manifest state after its repository is deleted", async () => {

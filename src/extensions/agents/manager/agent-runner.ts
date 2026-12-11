@@ -15,6 +15,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { getParsedCliArgs, type SessionResourceFlags } from "../../../cli-args.js"
 import { loadConfig } from "../../../config.js"
 import { isResourceEnabled } from "../../../resources/store.js"
@@ -38,10 +39,13 @@ import { FERMENT_TOOL_NAMES } from "../../ferment/tool-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
+import { MEMORY_RESOURCE_ID } from "../../memory/config.js"
+import { createMemoryExtension } from "../../memory/index.js"
+import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
-import type { PermissionModeState } from "../../permissions/types.js"
+import type { PermissionModeState, WorkerWorkspaceRoots } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
@@ -49,7 +53,6 @@ import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
-import { COST_PER_PR_RESOURCE_ID } from "../../work-attribution/resource.js"
 import {
 	createWorkAttributionExtension,
 	getWorkId,
@@ -313,6 +316,12 @@ export interface RunOptions extends SessionResourceFlags {
 	permissionMode?: PermissionModeState
 	/** Trusted-host facts about explicit user approvals and their scope, supplied to the classifier. */
 	userApprovals?: readonly string[]
+	/**
+	 * Host-controlled roots for this worker's permission decisions only. Ordinary
+	 * classifier decisions treat all roots as project-local; consent-backed install
+	 * execution stays checkout-scoped and uses additional roots only for output redirects.
+	 */
+	workspaceRoots?: WorkerWorkspaceRoots
 	/** Persist this agent run to a pre-created session file. Omit for in-memory sessions. */
 	sessionFile?: string
 	/** Directory that owns sessionFile; used for later /new or branch operations. */
@@ -705,6 +714,7 @@ ${skillLines}`
 	const workerPermissionsExtension = createWorkerPermissionsExtension({
 		...(options.permissionMode ? { modeOverride: options.permissionMode } : {}),
 		...(options.userApprovals?.length ? { userApprovals: options.userApprovals } : {}),
+		...(options.workspaceRoots ? { workspaceRoots: options.workspaceRoots } : {}),
 		...(hostGateOptions?.preApproved ? { preApproved: hostGateOptions.preApproved } : {}),
 		...(hostGateOptions ? { askParent: false } : {}),
 		parentSessionId,
@@ -721,6 +731,7 @@ ${skillLines}`
 		model,
 		toolNames,
 		workerReport: options.workerReport,
+		memoryOverrideSessionManager: ctx.sessionManager,
 		costPerPrEnabled: isResourceEnabled(COST_PER_PR_RESOURCE_ID),
 		mcpAppsEnabled: isResourceEnabled("plugins.mcp-apps"),
 		inheritedWorkId,
@@ -1231,6 +1242,8 @@ export interface InlineExtensionFactoryDeps {
 	 * allowlists without "mcp" (including the worker-report `[]` edge) skip it.
 	 */
 	effectiveExtensions: true | string[] | false
+	/** Parent's live memory toggle key. Per-worker transcript capture uses the child's own manager. */
+	memoryOverrideSessionManager?: ExtensionContext["sessionManager"]
 	/** Resolved working directory; handed to the MCP adapter for config discovery. */
 	effectiveCwd: string
 	/** Rebuilds the subagent system prompt for an active-tool list / routed model id. */
@@ -1286,6 +1299,12 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		: []
 	const extensionFactories: InlineExtension[] = [
 		telemetryExtension(readEffectiveTelemetryConfig()),
+		...(deps.memoryOverrideSessionManager &&
+		(Array.isArray(deps.effectiveExtensions) ? deps.effectiveExtensions.length > 0 : deps.effectiveExtensions) &&
+		memoryProcessEnabled() &&
+		isResourceEnabled(MEMORY_RESOURCE_ID)
+			? [createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })]
+			: []),
 		...(deps.costPerPrEnabled
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
 			: []),
