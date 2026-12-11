@@ -3,7 +3,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 /** Space between two table columns. */
 export const GAP = 2
 /** The name column keeps at least this many cells before any other column is dropped. */
-const MIN_NAME_WIDTH = 12
+const DEFAULT_MIN_NAME_WIDTH = 12
 
 export interface TableColumn {
 	id: string
@@ -23,9 +23,10 @@ export function fitColumns(
 	nameNatural: number,
 	columns: TableColumn[],
 	dropOrder: string[],
+	minNameWidth = DEFAULT_MIN_NAME_WIDTH,
 ): { nameW: number; columns: TableColumn[] } {
 	const extra = (cols: TableColumn[]) => cols.reduce((sum, c) => sum + GAP + c.width, 0)
-	const minName = Math.min(MIN_NAME_WIDTH, nameNatural)
+	const minName = Math.min(minNameWidth, nameNatural)
 	let shown = columns
 	for (const id of dropOrder) {
 		if (minName + extra(shown) <= avail) break

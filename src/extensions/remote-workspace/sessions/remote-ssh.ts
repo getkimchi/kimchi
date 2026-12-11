@@ -5,6 +5,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process"
+import { StringDecoder } from "node:string_decoder"
 import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
 import { SANDBOX_USER } from "../../teleport/provisioning/constants.js"
 import { buildProxyCommand } from "../../teleport/provisioning/proxy-command.js"
@@ -29,7 +30,21 @@ export interface ExecResult {
 	code: number
 }
 
-export type RemoteSshErrorKind = "timeout" | "aborted" | "spawn"
+export interface ConverseOptions {
+	timeoutMs: number
+	/** More stdout than this is a failure. */
+	maxBytes: number
+	signal?: AbortSignal
+}
+
+/** Lines to and from a remote command. */
+export interface LineIo {
+	send(line: string): void
+	/** Undefined when the remote side closed its output. */
+	next(): Promise<string | undefined>
+}
+
+export type RemoteSshErrorKind = "timeout" | "aborted" | "spawn" | "overflow" | "exit"
 
 export class RemoteSshError extends Error {
 	readonly kind: RemoteSshErrorKind
@@ -44,6 +59,13 @@ export class RemoteSshError extends Error {
 export interface RemoteSsh {
 	/** A non-zero exit resolves: tmux uses exit 1 for "no such session". */
 	exec(target: RemoteTarget, remoteCommand: string, opts: ExecOptions): Promise<ExecResult>
+	/** Runs a command that reads and writes lines. Its stdin closes when `talk` settles. */
+	converse<T>(
+		target: RemoteTarget,
+		remoteCommand: string,
+		opts: ConverseOptions,
+		talk: (io: LineIo) => Promise<T>,
+	): Promise<T>
 	interactiveArgv(target: RemoteTarget, remoteCommand: string): { cmd: "ssh"; args: string[]; env: NodeJS.ProcessEnv }
 }
 
@@ -135,28 +157,152 @@ function runSsh({ spawner, args, env, opts }: RunInput): Promise<ExecResult> {
 	})
 }
 
+/** How long ssh may take to end by itself after its stdin closed. */
+const CLOSE_GRACE_MS = 2_000
+
+interface ConverseInput<T> {
+	spawner: typeof spawn
+	args: string[]
+	env: NodeJS.ProcessEnv
+	opts: ConverseOptions
+	talk: (io: LineIo) => Promise<T>
+}
+
+function converseSsh<T>({ spawner, args, env, opts, talk }: ConverseInput<T>): Promise<T> {
+	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) {
+			reject(new RemoteSshError("aborted", "ssh was cancelled"))
+			return
+		}
+		let child: ReturnType<typeof spawnPiped>
+		try {
+			child = spawnPiped(spawner, args, env)
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err)
+			reject(new RemoteSshError("spawn", `Could not start ssh: ${message}`, { cause: err }))
+			return
+		}
+
+		let settled = false
+		let ended = false
+		let bytes = 0
+		let partial = ""
+		let stderr = ""
+		const decoder = new StringDecoder("utf-8")
+		const lines: string[] = []
+		const waiting: ((line: string | undefined) => void)[] = []
+
+		const onAbort = () => fail(new RemoteSshError("aborted", "ssh was cancelled"))
+		const timer = setTimeout(
+			() => fail(new RemoteSshError("timeout", `ssh timed out after ${opts.timeoutMs} ms`)),
+			opts.timeoutMs,
+		)
+
+		function settle(): boolean {
+			if (settled) return false
+			settled = true
+			clearTimeout(timer)
+			opts.signal?.removeEventListener("abort", onAbort)
+			return true
+		}
+
+		function fail(err: unknown): void {
+			if (!settle()) return
+			child.kill()
+			reject(err)
+		}
+
+		function push(line: string): void {
+			const text = line.replace(/\r$/, "")
+			const waiter = waiting.shift()
+			if (waiter) waiter(text)
+			else lines.push(text)
+		}
+
+		child.stdout.on("data", (chunk: Buffer) => {
+			bytes += chunk.length
+			if (bytes > opts.maxBytes) {
+				fail(new RemoteSshError("overflow", "the workspace sent too much data"))
+				return
+			}
+			const parts = (partial + decoder.write(chunk)).split("\n")
+			partial = parts.pop() ?? ""
+			for (const line of parts) push(line)
+		})
+		child.stderr.on("data", (chunk: Buffer) => {
+			if (stderr.length < 10_000) stderr += chunk.toString("utf-8")
+		})
+		// ssh may exit before it reads all of stdin; the exit code reports that, not EPIPE.
+		child.stdin.on("error", () => {})
+		child.on("error", (err) => {
+			fail(new RemoteSshError("spawn", `Could not start ssh: ${err.message}`, { cause: err }))
+		})
+		child.on("close", (code) => {
+			if (code !== 0) {
+				const reason = stderr
+					.split("\n")
+					.map((line) => line.trim())
+					.find((line) => line.length > 0)
+				fail(new RemoteSshError("exit", reason ?? `ssh exited with code ${code ?? -1}`))
+				return
+			}
+			ended = true
+			const last = partial + decoder.end()
+			if (last) push(last)
+			for (const waiter of waiting.splice(0)) waiter(undefined)
+		})
+		opts.signal?.addEventListener("abort", onAbort, { once: true })
+
+		const io: LineIo = {
+			send: (line) => {
+				child.stdin.write(`${line}\n`)
+			},
+			next: () => {
+				const line = lines.shift()
+				if (line !== undefined) return Promise.resolve(line)
+				if (ended) return Promise.resolve(undefined)
+				return new Promise((done) => waiting.push(done))
+			},
+		}
+		talk(io).then((value) => {
+			if (!settle()) return
+			child.stdin.end()
+			const grace = setTimeout(() => child.kill(), CLOSE_GRACE_MS)
+			child.once("close", () => clearTimeout(grace))
+			resolve(value)
+		}, fail)
+	})
+}
+
+function spawnPiped(spawner: typeof spawn, args: string[], env: NodeJS.ProcessEnv) {
+	return spawner("ssh", args, { env, stdio: ["pipe", "pipe", "pipe"] })
+}
+
 export function createRemoteSsh(deps: RemoteSshDeps = {}): RemoteSsh {
 	const spawner = deps.spawn ?? spawn
 	const proxyCommand = () => deps.proxyCommand ?? buildProxyCommand()
+	const batchArgv = (target: RemoteTarget, remoteCommand: string, knownHostsFile: string) => [
+		// Callers show the first stderr line as the reason, so ssh's warnings must not come first.
+		"-o",
+		"LogLevel=ERROR",
+		...buildSshArgv({ proxyCommand: proxyCommand(), knownHostsFile, destination: destination(target), remoteCommand }),
+	]
 
 	return {
 		exec(target, remoteCommand, opts) {
 			return withSshSession(({ knownHostsFile }) =>
-				runSsh({
+				runSsh({ spawner, args: batchArgv(target, remoteCommand, knownHostsFile), env: sshEnv(target), opts }),
+			)
+		},
+
+		converse(target, remoteCommand, opts, talk) {
+			return withSshSession(({ knownHostsFile }) =>
+				converseSsh({
 					spawner,
-					args: [
-						// Callers show the first stderr line as the reason, so ssh's warnings must not come first.
-						"-o",
-						"LogLevel=ERROR",
-						...buildSshArgv({
-							proxyCommand: proxyCommand(),
-							knownHostsFile,
-							destination: destination(target),
-							remoteCommand,
-						}),
-					],
+					args: batchArgv(target, remoteCommand, knownHostsFile),
 					env: sshEnv(target),
 					opts,
+					talk,
 				}),
 			)
 		},

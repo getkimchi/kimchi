@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
+import { refOf } from "../../session-messages/index.js"
 import {
 	attachCommand,
 	CSI_U_CONFIG_LINE,
+	chatRefOf,
 	createCommand,
 	DETACH_HINT,
 	existsCommand,
@@ -81,9 +83,14 @@ describe("isValidSessionName", () => {
 
 describe("command strings", () => {
 	it("list", () => {
-		expect(listCommand()).toBe(
+		expect(listCommand().slice(0, listCommand().indexOf("|| true") + 7)).toBe(
 			`command -v tmux >/dev/null 2>&1 || { echo "tmux=none"; exit 0; }; echo "tmux=$(tmux -V)"; ${T} list-sessions -F '#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{pane_current_path}' 2>/dev/null || true`,
 		)
+	})
+
+	it("list also reports which chat each session runs, and never fails for it", () => {
+		expect(listCommand()).toContain(`|| true; ${T} list-panes -a -F '#{session_name}\t#{pane_pid}' 2>/dev/null | `)
+		expect(listCommand()).toMatch(/; true$/)
 	})
 
 	it("list uses real tab characters, which tmux passes through", () => {
@@ -99,6 +106,18 @@ describe("command strings", () => {
 
 	it("create with resume", () => {
 		expect(createCommand({ ...SPEC, resume: true })).toContain("-- bash -lc 'exec kimchi --resume' \\; set-option")
+	})
+
+	it("create opens a saved chat by its file", () => {
+		expect(createCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toContain(
+			`-- bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl' \\; set-option`,
+		)
+	})
+
+	it("plain attach opens a saved chat by its file", () => {
+		expect(plainAttachCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toBe(
+			`cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl'`,
+		)
 	})
 
 	it("create keeps the tmux separator outside quotes", () => {
@@ -317,6 +336,34 @@ describe("parseListOutput", () => {
 		])
 	})
 
+	describe("chat links", () => {
+		const a = row("a", "1", "2", "0", "/a")
+		const b = row("b", "1", "2", "0", "/b")
+		const refs = (...lines: string[]) =>
+			parseListOutput(["tmux=tmux 3.4", ...lines].join("\n")).sessions.map((s) => s.chatRef)
+
+		it("links a session to its chat, before or after its row", () => {
+			expect(refs(a, b, "chat=a\t047e9a")).toEqual(["047e9a", undefined])
+			expect(refs("chat=b\t047e9a", a, b)).toEqual([undefined, "047e9a"])
+		})
+
+		it.each(["XYZ", "047e9", "047e9a1", "047E9A", "047e9a\tx", ""])("ignores the bad ref %j", (ref) => {
+			expect(refs(a, `chat=a\t${ref}`)).toEqual([undefined])
+		})
+
+		it("has no link when a session reports two chats", () => {
+			expect(refs(a, "chat=a\t047e9a", "chat=a\t89fb54")).toEqual([undefined])
+		})
+
+		it("accepts the same chat twice", () => {
+			expect(refs(a, "chat=a\t047e9a", "chat=a\t047e9a")).toEqual(["047e9a"])
+		})
+
+		it("ignores a link for a session that is not listed", () => {
+			expect(refs(a, "chat=gone\t047e9a")).toEqual([undefined])
+		})
+	})
+
 	it("skips malformed rows", () => {
 		const out = [
 			"tmux=tmux 3.4",
@@ -403,5 +450,13 @@ describe("tmuxConfigText", () => {
 	it("names the gated lines from the contract", () => {
 		expect(PASSTHROUGH_CONFIG_LINE).toBe("set -g allow-passthrough on")
 		expect(CSI_U_CONFIG_LINE).toBe("set -s extended-keys-format csi-u")
+	})
+})
+
+describe("chatRefOf", () => {
+	it("matches the socket name kimchi gives a chat", () => {
+		const id = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
+		expect(chatRefOf(id)).toBe("047e9a")
+		expect(refOf(id)).toBe(chatRefOf(id))
 	})
 })

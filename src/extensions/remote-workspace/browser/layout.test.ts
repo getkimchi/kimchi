@@ -28,6 +28,11 @@ describe("fitColumns", () => {
 		expect(fitColumns(18, 4, COLUMNS, ["b", "a"])).toEqual({ nameW: 4, columns: COLUMNS })
 	})
 
+	it("keeps a larger minimum name width when asked", () => {
+		expect(fitColumns(33, 80, COLUMNS, ["b", "a"], 20).columns.map((c) => c.id)).toEqual(["a"])
+		expect(fitColumns(34, 80, COLUMNS, ["b", "a"], 20)).toEqual({ nameW: 20, columns: COLUMNS })
+	})
+
 	it("never returns a name width below 1", () => {
 		expect(fitColumns(0, 20, COLUMNS, ["b", "a"]).nameW).toBe(1)
 		expect(fitColumns(-5, 20, COLUMNS, []).nameW).toBe(1)

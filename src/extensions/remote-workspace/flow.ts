@@ -9,8 +9,14 @@ import {
 	type RemoteWorkspaceResult,
 	workspaceLabel,
 } from "./browser/panel.js"
-import { attachSession, goneNotice, startNewSession } from "./new-session.js"
-import type { RemoteSessionNode, RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceTarget } from "./service.js"
+import { attachSession, chatGoneNotice, goneNotice, openSavedChat, startNewSession } from "./new-session.js"
+import type {
+	RemoteSessionNode,
+	RemoteWorkspaceNode,
+	RemoteWorkspaceService,
+	SavedChatNode,
+	WorkspaceTarget,
+} from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
 import { openShell } from "./shell.js"
 import { type CreateWizardOutcome, openCreateWizard } from "./wizard/open.js"
@@ -18,6 +24,8 @@ import { type CreateWizardOutcome, openCreateWizard } from "./wizard/open.js"
 /** A widget, not the status bar: kimchi's status line does not draw extension status keys. */
 export const LOADING_WIDGET = "remote-workspace-loading"
 export const LOADING_TEXT = "Loading remote workspaces…"
+
+const UNKNOWN_CHAT_QUESTION = "A running session may already use this chat. Opening it twice can split it. Open anyway?"
 
 // Module state, so `/new` and `/resume` keep it.
 let lastWorkspaceId: string | undefined
@@ -66,14 +74,14 @@ function report(ctx: TeleportContext, severity: PanelMessage["severity"], text: 
 	return { text, severity }
 }
 
-function parentOf(nodes: RemoteWorkspaceNode[], session: RemoteSessionNode): RemoteWorkspaceNode | undefined {
+function parentOf(nodes: RemoteWorkspaceNode[], session: { workspaceId: string }): RemoteWorkspaceNode | undefined {
 	return nodes.find((n) => n.row.id === session.workspaceId)
 }
 
 function sessionTarget(
 	ctx: TeleportContext,
 	nodes: RemoteWorkspaceNode[],
-	session: RemoteSessionNode,
+	session: RemoteSessionNode | SavedChatNode,
 ): WorkspaceTarget {
 	return {
 		id: session.workspaceId,
@@ -131,6 +139,7 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 		const result = await pickRemoteWorkspace(ctx, nodes, quotaPromise, {
 			selectedId: lastWorkspaceId,
 			message,
+			loadChats: (node, signal) => service.listChats(node, signal),
 		})
 		if (!result) return
 		const next = await handleAction(ctx, service, nodes, result)
@@ -166,6 +175,18 @@ async function handleAction(
 		return { message: { text: goneNotice(session.sessionName), severity: "warning" } }
 	}
 
+	if (result.action === "open-chat") {
+		const chat = result.node
+		const target = sessionTarget(ctx, nodes, chat)
+		let outcome = await openSavedChat(ctx, target, chat)
+		if (outcome === "unknown") {
+			if (!(await confirmChoice(ctx, "Open chat", UNKNOWN_CHAT_QUESTION, "Open anyway"))) return undefined
+			outcome = await openSavedChat(ctx, target, chat, { allowUnknown: true })
+		}
+		if (outcome === "opened") return "done"
+		return { message: { text: chatGoneNotice(target.name), severity: "warning" } }
+	}
+
 	if (result.action === "new-session") {
 		await startNewSession(ctx, targetOf(ctx, result.node))
 		return "done"
@@ -198,9 +219,9 @@ async function handleAction(
 		const label = workspaceLabel(row)
 		const countSuffix =
 			row.sessionCount === "?"
-				? " (session count unknown; existing sessions will be destroyed too)"
+				? " (running session count unknown; existing sessions will be destroyed too)"
 				: typeof row.sessionCount === "number" && row.sessionCount > 0
-					? ` and its ${row.sessionCount} session${row.sessionCount === 1 ? "" : "s"}`
+					? ` and its ${row.sessionCount} running session${row.sessionCount === 1 ? "" : "s"}`
 					: ""
 		const question = `Delete workspace ${label}${countSuffix}? ${DELETE_WORKSPACE_NOTE}`
 		if (!(await confirmChoice(ctx, "Delete workspace", question, `Delete ${label}`))) return undefined
@@ -216,7 +237,9 @@ async function handleAction(
 		const session = result.node
 		const target = sessionTarget(ctx, nodes, session)
 		const name = session.sessionName
-		const question = `Stop session ${name} in ${target.name}? kimchi exits. Saved chats stay in the workspace.`
+		// The row shows the title, so the question must too.
+		const shown = session.title ? `${session.title} (${name})` : name
+		const question = `Stop session ${shown} in ${target.name}? kimchi exits. Saved chats stay in the workspace.`
 		if (!(await confirmChoice(ctx, "Stop session", question, `Stop ${name}`))) return undefined
 		try {
 			await service.stopSession(target, name, ctx.signal)

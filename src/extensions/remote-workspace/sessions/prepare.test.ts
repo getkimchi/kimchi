@@ -190,6 +190,7 @@ describe("runPrepare", () => {
 	function fakeSsh(result: Partial<ExecResult>): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
 		return {
 			exec: vi.fn(async () => ({ stdout: "", stderr: "", code: 0, ...result })),
+			converse: vi.fn(),
 			interactiveArgv: vi.fn(),
 		}
 	}
