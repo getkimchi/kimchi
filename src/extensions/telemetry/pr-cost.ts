@@ -6,6 +6,8 @@ import { _getTelemetryCtx } from "./index.js"
 export type PRCostMetric =
 	| { kind: "matching"; outcome: WorkSegment["attribution"] | "failed" | "limited" }
 	| { kind: "delivery"; outcome: "success" | "failed" | "canceled" }
+	| { kind: "workerFailure"; outcome: "crash" | "protocol" | "timeout" }
+	| { kind: "workerFallback"; outcome: "spawn" | "handshake" | "crashes" }
 	/** snapshotRequests and snapshotBytes describe the largest snapshot queued in a reporting pass. */
 	| { kind: "unpriced" | "queueDepth" | "snapshotRequests" | "snapshotBytes"; value: number }
 	| { kind: "reconciliation" }
@@ -27,9 +29,15 @@ export function trackPRCostMetric(metric: PRCostMetric): void {
 		consentVersion: consent.consentVersion,
 	}
 	const state = ctx.cumulative.prCost
-	if (metric.kind === "matching" || metric.kind === "delivery") {
-		const counts: Partial<Record<typeof metric.outcome, number>> = state[metric.kind]
-		counts[metric.outcome] = (counts[metric.outcome] ?? 0) + 1
+	if (
+		metric.kind === "matching" ||
+		metric.kind === "delivery" ||
+		metric.kind === "workerFailure" ||
+		metric.kind === "workerFallback"
+	) {
+		const counts: Partial<Record<typeof metric.outcome, number>> | undefined = state[metric.kind]
+		if (counts) counts[metric.outcome] = (counts[metric.outcome] ?? 0) + 1
+		else state[metric.kind] = { [metric.outcome]: 1 }
 	} else if (metric.kind === "reconciliation") state.reconciliationStartedAt = Date.now()
 	else if (Number.isSafeInteger(metric.value) && metric.value >= 0) state[metric.kind] = metric.value
 }
