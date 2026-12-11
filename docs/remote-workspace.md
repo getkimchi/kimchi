@@ -112,7 +112,7 @@ When there are no sessions, a dim line under the resume row says why:
 |---|---|
 | `↑` / `↓` (or `k` / `j`) | Move between rows |
 | `Enter` on a session | Attach to it (see [Attached to a session](#attached-to-a-session)). Wakes the workspace if needed. If the session ended since the list was read, kimchi says `Session <name> is no longer running.` and shows the list again |
-| `Enter` on `+ Resume a saved chat` | Start a new session that runs `kimchi --resume` in the workspace home. The remote kimchi's own `/resume` picker then lists every chat saved in that workspace: from this command, from Kimchi Studio and from plain ssh |
+| `Enter` on `+ Resume a saved chat` | Start a new session that runs `kimchi --resume` in the workspace. It starts in `~/<repo>` when your current repo is already cloned there, otherwise in the workspace home. Nothing is cloned. The remote kimchi's own `/resume` picker then lists the chats saved in that folder: from this command, from Kimchi Studio and from plain ssh. `Tab` shows the chats of every folder |
 | `n` | Start a new kimchi session in this workspace |
 | `d` | Stop the selected session, after a confirmation (see below). Does nothing on the resume row |
 | `i` | Show details of the selected session, with its folder. Does nothing on the resume row |
@@ -262,7 +262,8 @@ one of its host patterns is `github.com` or `*.github.com`, and as GitLab the sa
 `gitlab.com`. For any other app the host is its first host pattern, without a leading `*.`. An
 app without host patterns is not listed. Apps created automatically for an MCP server (apps
 with `discovery` set) are not listed either. The last row is `Continue`, which always moves on:
-connections are optional.
+connections are optional. The cursor starts there, so `Enter` goes on without opening a
+browser. `↑` goes to the apps. After a sign-in the cursor moves to the next app that needs one.
 
 On an app row the help line says `←→ steps · ↑↓ select · enter connect · esc cancel`. On the
 `Continue` row, and when no app is listed, it says `enter next` as on the other tabs.
@@ -335,6 +336,8 @@ What the session clones depends on your current folder. Nothing is uploaded with
 | Your branch is not on `origin` (checked offline) | Checks out the default branch (`origin/HEAD`) and tells you. If no default is known, git picks one |
 | Detached HEAD | Checks out the default branch |
 | Not a git repo, or no `origin` | Clones nothing and starts in the workspace home |
+| `~/<repo>` exists, is not empty and is not a git clone | Leaves the folder alone and starts in the workspace home, with the warning below |
+| The clone takes more than 100 seconds | Stops it and starts in the workspace home, with the warning below. Nothing half-cloned is left |
 | The clone fails (for example, a private repo without a token) | Starts in the workspace home and warns: `Could not clone <owner/repo>: <git's last error line>. The session started in the workspace home.` |
 
 The session name is `<folder>-<6 random characters>`, at most 40 characters, where the folder
@@ -342,12 +345,19 @@ is the one kimchi starts in. A session from the resume row is named `resume-<6 r
 
 ### Attached to a session
 
-While you are attached, the screen belongs to the kimchi in the workspace. For 4 seconds after
-you attach, tmux shows `Ctrl+\ leaves · kimchi keeps running` at the bottom.
+While you are attached, the screen belongs to the kimchi in the workspace. tmux shows one line
+at the bottom:
+
+```
+Ctrl+\ leaves · kimchi keeps running              REMOTE WORKSPACE · <workspace>
+```
+
+A terminal narrower than 80 columns shows only the left part.
 
 - `Ctrl+\` detaches. The session keeps running.
 - Quitting kimchi (`/quit`, `Ctrl+C` twice) ends the session. Its chat stays saved.
-- The terminal title is `<session> · <workspace> (remote)`.
+- The terminal title is `<session> · <workspace> (remote)`. Local kimchi sets its own title again
+  when you leave.
 - Closing your terminal or losing the network is a detach too. Reattach from
   `/remote-workspace`. The session can still show **Active** for a few minutes after that,
   because the workspace only later notices that the connection is gone.
@@ -364,10 +374,11 @@ Kimchi cannot show notices while ssh owns the terminal. So information from befo
 handover that is not a warning (`Using the existing folder ~/<repo>.`, the local tmux hint)
 is added to this notice.
 
-What you need to know inside the session is also shown on the remote screen. These are a
-failed clone, the missing tmux and the local tmux hint. With tmux, they replace the detach
-hint at the bottom for 8 seconds, followed by `Ctrl+\ leaves · kimchi keeps running`. Without
-tmux, they are printed before kimchi starts.
+What you need to know inside the session is also shown on the remote screen. With tmux, one
+notice replaces the bottom line for 4 seconds, or until you press a key. It is
+`Could not clone <owner/repo>. Started in home. Leave to see why.` after a failed clone, or else
+the local tmux hint. Without tmux, the full text of the failed clone, the missing tmux and the
+hint is printed before kimchi starts.
 
 If your local terminal runs inside tmux, the first notice of the kimchi process also says
 `You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux.`
@@ -395,7 +406,7 @@ gets sessions that `/remote-workspace` lists and attaches, and the other way aro
 
 - tmux runs on the private socket `kimchi` (`tmux -L kimchi`) with the config file
   `~/.config/kimchi/tmux.conf`. The user's `~/.tmux.conf` is not read. A client may write its
-  own copy of the config with the same content.
+  own copy of the config with the same content. The config includes the bottom line.
 - Session names match `^[a-z0-9-]{1,64}$`. The session option `@kimchi_workspace` holds the
   workspace display name.
 - The pane runs `bash -lc 'exec kimchi'`, or `bash -lc 'exec kimchi --resume'`, in the
