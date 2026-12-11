@@ -1,4 +1,5 @@
-import { type CredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai"
+import { createHash } from "node:crypto"
+import { type CredentialStore, InMemoryModelsStore, type OAuthCredentials } from "@earendil-works/pi-ai"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { ModelRuntime, type ModelRuntimeAuthOverrides, readStoredCredential } from "@earendil-works/pi-coding-agent"
 import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
@@ -38,6 +39,70 @@ export type RefreshAwareCredentialResolution = {
 	refreshed: boolean
 	/** Previous bearer used only for in-memory/persistent rejection bookkeeping; never logged. */
 	previousAccessToken?: string
+}
+
+/** In-memory correlation for a particular canonical OAuth credential version. */
+export function oauthCredentialFingerprint(credential: OAuthCredentials): string {
+	return fingerprint([
+		credential.access,
+		credential.refresh,
+		credential.expires,
+		credential.orgId,
+		credential.tokenUrl,
+		credential.clientId,
+		credential.audience,
+		credential.useIdToken,
+	])
+}
+
+function fingerprint(value: unknown): string {
+	return createHash("sha256").update(JSON.stringify(value)).digest("hex")
+}
+
+const recentRenewals = new Map<string, string>()
+const MAX_RECENT_RENEWALS = 32
+
+function renewalKey(authPath: string, credential: OAuthCredentials): string {
+	return JSON.stringify([authPath, oauthCredentialFingerprint(credential)])
+}
+
+/** Only a confirmed refresh carries the reporting identity forward to a rotated grant. */
+export function oauthReportingGrant(authPath: string, credential: OAuthCredentials): string {
+	return recentRenewals.get(renewalKey(authPath, credential)) ?? fingerprint(credential.refresh || credential.access)
+}
+
+function canonicalRefreshStore(paths: RefreshAwareCredentialPaths): CredentialStore {
+	const store = paths.credentials ?? AuthStorage.create(paths.authPath)
+	return {
+		read: store.read.bind(store),
+		list: store.list.bind(store),
+		delete: store.delete.bind(store),
+		modify: (provider, update, options) =>
+			store.modify(
+				provider,
+				async (current) => {
+					const next = await update(current)
+					if (
+						provider === KIMCHI_PROVIDER_ID &&
+						current?.type === "oauth" &&
+						next?.type === "oauth" &&
+						current !== next
+					) {
+						// Register under the store lock, before the new credential becomes
+						// visible to admission. The entry is inert unless that exact
+						// credential is subsequently read from the canonical store.
+						const key = renewalKey(paths.authPath, next)
+						recentRenewals.set(key, oauthReportingGrant(paths.authPath, current))
+						if (recentRenewals.size > MAX_RECENT_RENEWALS) {
+							const oldest = recentRenewals.keys().next().value
+							if (oldest !== undefined) recentRenewals.delete(oldest)
+						}
+					}
+					return next
+				},
+				options,
+			),
+	}
 }
 
 /** Only issuer-configured credentials can use Kimchi's refresh preflight. */
@@ -132,7 +197,7 @@ export async function resolveRefreshAwareKimchiAuth(
 			modelsPath: paths.modelsPath,
 			modelsStore: new InMemoryModelsStore(),
 			// A credential probe must always use the selected store, including an explicit ACP export path.
-			credentials: paths.credentials ?? AuthStorage.create(paths.authPath),
+			credentials: canonicalRefreshStore(paths),
 			refreshOnCreate: false,
 		})
 		installOAuth(modelRuntime, owner)

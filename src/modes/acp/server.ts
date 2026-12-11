@@ -51,7 +51,6 @@ import {
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
-import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import type { AgentSessionEvent, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import {
 	type AgentSession,
@@ -73,6 +72,7 @@ import {
 import open from "open"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import { ensureOrgPolicyCurrent, refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import {
@@ -83,7 +83,7 @@ import {
 } from "../../cli-auth/auth-methods.js"
 import { startCallbackServer } from "../../cli-auth/callback-server.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
-import { exchangeAuthorizationCode, type KimchiOrganization, listUserOrganizations } from "../../cli-auth/oauth.js"
+import { exchangeAuthorizationCode, listUserOrganizations } from "../../cli-auth/oauth.js"
 import {
 	clearApiKey,
 	endpointsForRegion,
@@ -187,6 +187,7 @@ import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from ".
 import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { resolveHeadlessProjectTrust } from "../../project-trust.js"
 import { isRegionId, type KimchiRegion, REGIONS, type RegionId, selectableRegions } from "../../regions.js"
+import { isResourceEnabled } from "../../resources/store.js"
 import {
 	ACP_LIFETIME_USAGE_META_KEY,
 	ACP_REATTACH_MID_TURN_META_KEY,
@@ -256,7 +257,7 @@ import {
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
-import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
+import { type SsoAwaitResponse, SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import {
@@ -272,6 +273,7 @@ import {
 	type ModelThinkingMetadataContext,
 	modelVirtualIdentity,
 } from "./model-thinking-metadata.js"
+import { AcpOrgPolicyAdmission } from "./org-policy-admission.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
@@ -812,6 +814,18 @@ export class KimchiAcpAgent {
 		return { sessions, nextCursor: null }
 	}
 
+	private readonly policyAdmission = new AcpOrgPolicyAdmission()
+	private readonly hasActiveWork = () =>
+		[...this.sessions.values()].some(
+			(entry) =>
+				entry.turn ||
+				entry.unsolicitedTurn ||
+				entry.pendingPrompts?.size ||
+				entry.manualCompaction ||
+				entry.session.isCompacting ||
+				entry.session.isStreaming,
+		)
+
 	async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
 		// Agent Auth ("kimchi-agent") follows the configured region; the pinned
 		// "kimchi-agent-<regionId>" companions authenticate against that region
@@ -862,31 +876,37 @@ export class KimchiAcpAgent {
 		// session_start handler (which reads loadConfig().apiKey), with its region
 		// and — for self-hosted — the console URL and discovery endpoints it was
 		// authenticated against.
-		const persist: WriteApiKeyOptions = { region }
-		if (selfHostedEndpoints) persist.selfHostedEndpoints = selfHostedEndpoints
-		writeApiKey(token, undefined, persist)
-		// A replacement invalidates earlier marks, but a repeated key retains its
-		// observed rejection through a cached refresh until authentication succeeds.
-		prepareCredentialForLogin(token, KIMCHI_PROVIDER_ID)
+		return this.policyAdmission.commit(this.hasActiveWork, async () => {
+			const persist: WriteApiKeyOptions = { region }
+			if (selfHostedEndpoints) persist.selfHostedEndpoints = selfHostedEndpoints
+			writeApiKey(token, undefined, persist)
+			await refreshOrgPolicyAfterLogin()
+			// A replacement invalidates earlier marks, but a repeated key retains its
+			// observed rejection through a cached refresh until authentication succeeds.
+			prepareCredentialForLogin(token, KIMCHI_PROVIDER_ID)
 
-		// Eagerly refresh the model cache so the subsequent newSession() call
-		// finds available models without another round-trip.
-		await updateModelsConfig(join(this.agentDir, "models.json"), token)
+			// Eagerly refresh the model cache so the subsequent newSession() call
+			// finds available models without another round-trip.
+			const modelsPath = join(this.agentDir, "models.json")
+			const effectiveKey = loadKimchiConfig().apiKey || token
+			await updateModelsConfig(modelsPath, effectiveKey)
+			applyOrganizationHeader(modelsPath, undefined)
 
-		// Write Pi's credential store too, and refresh every OPEN session's
-		// ModelRuntime: hasConfiguredAuth reads a snapshot captured at session
-		// creation (model-runtime.js), so without this an already-open session
-		// keeps rejecting with -32000 until the process is respawned. A failing
-		// refresh must not fail the login — the credential is persisted and the
-		// next action re-reads it.
-		await syncPiAuth(loginAuthPath(this.agentDir), join(this.agentDir, "models.json"), token)
-		await Promise.all(
-			[...this.sessions.values()].map((record) =>
-				record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
-			),
-		)
+			// Write Pi's credential store too, and refresh every OPEN session's
+			// ModelRuntime: hasConfiguredAuth reads a snapshot captured at session
+			// creation (model-runtime.js), so without this an already-open session
+			// keeps rejecting with -32000 until the process is respawned. A failing
+			// refresh must not fail the login — the credential is persisted and the
+			// next action re-reads it.
+			await syncPiAuth(loginAuthPath(this.agentDir), modelsPath, effectiveKey)
+			await Promise.all(
+				[...this.sessions.values()].map((record) =>
+					record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
+				),
+			)
 
-		return {}
+			return {}
+		})
 	}
 
 	/** Plain-authenticate Cast AI SSO path (non-Studio ACP clients): reuse the
@@ -894,11 +914,10 @@ export class KimchiAcpAgent {
 	 * manager's one-flow-per-connection slot, so it serializes with the ext
 	 * methods (SSO_IN_PROGRESS protects against interleaved logins). */
 	private async authenticateViaSso(region: RegionId): Promise<AuthenticateResponse> {
-		const begin = await this.sso.begin({ region })
+		const begin = await this.sso.beginForAuthenticate(region)
 
-		// The e2e seam skips the opener (TUI e2e parity with
-		// authenticateViaBrowser).
-		if (readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
+		// A retry of an already completed browser leg does not reopen the browser.
+		if (begin.authorizeUrl && readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
 			try {
 				await open(begin.authorizeUrl)
 			} catch {
@@ -928,17 +947,8 @@ export class KimchiAcpAgent {
 				`This Cast AI account has ${awaitResponse.organizations.length} organizations. Sign in from the Kimchi app, where you can choose an organization during login.`,
 			)
 		}
-		await this.applySsoSettledCredential()
+		await this.settleSsoCredential({ requestId: begin.requestId }, awaitResponse.org.id)
 		return {}
-	}
-
-	/** Apply the manager's settled credential — the one shared piece of the
-	 * settle tail: consume takeSettledCredential() and, when a login just
-	 * settled, persist + fan out + refresh. No-op for a settle that carries no
-	 * credential (e.g. org_selection_required). */
-	private async applySsoSettledCredential(): Promise<void> {
-		const settled = this.sso.takeSettledCredential()
-		if (settled) await this.settleSsoCredential(settled.credential, settled.org)
 	}
 
 	/** Run an SSO ext-method manager call and apply the settle tail to its
@@ -946,11 +956,11 @@ export class KimchiAcpAgent {
 	 * `_kimchi.dev/sso_select_org` reach the manager, so the tail cannot drift
 	 * between the two arms. */
 	private async settleSsoExtMethod(
-		call: (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+		call: (params: Record<string, unknown>) => Promise<SsoAwaitResponse>,
 		params: Record<string, unknown>,
 	): Promise<Record<string, unknown>> {
 		const response = await call(params)
-		await this.applySsoSettledCredential()
+		if (response.status === "authenticated") await this.settleSsoCredential(params, response.org.id)
 		return response
 	}
 
@@ -975,50 +985,60 @@ export class KimchiAcpAgent {
 	 *    authenticate()). updateModelsConfig already clears stale marks only
 	 *    after an authenticated fetch; the settle tail must not clear a cached-401 fallback.
 	 */
-	private async settleSsoCredential(credential: OAuthCredentials, org: KimchiOrganization): Promise<void> {
-		clearApiKey()
-		// `region` rides the credential extras (untyped in pi-ai's OAuthCredentials,
-		// same access pattern as the login extension's completeKimchiSsoLogin).
-		const credentialRegion = (credential as { region?: unknown }).region
-		if (isRegionId(credentialRegion)) {
-			writeRegion(credentialRegion)
-		}
-		const modelsPath = join(this.agentDir, "models.json")
-		const authPath = loginAuthPath(this.agentDir)
-		const orgScopedCredential = { ...credential, orgId: org.id, orgName: org.name }
-		// A failed refresh with no cached models must not leave old stored
-		// credentials with their rejection removed. Store the replacement first.
-		await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
-		// Retire anonymous/replaced-credential state before refreshing. Preserve
-		// this bearer's known rejection through a transient cached fallback.
-		prepareCredentialForLogin(credential.access, KIMCHI_PROVIDER_ID)
-		await updateModelsConfig(modelsPath, credential.access, {
-			allowCachedFallback: true,
-			organizationId: org.id,
+	private async settleSsoCredential(params: Record<string, unknown>, orgId: string): Promise<void> {
+		await this.policyAdmission.commit(this.hasActiveWork, async () => {
+			// Busy admission must not consume the request or its credential.
+			const { credential, org } = this.sso.takeSettledCredential(params, orgId)
+			clearApiKey()
+			// `region` rides the credential extras (untyped in pi-ai's OAuthCredentials,
+			// same access pattern as the login extension's completeKimchiSsoLogin).
+			const credentialRegion = (credential as { region?: unknown }).region
+			if (isRegionId(credentialRegion)) {
+				writeRegion(credentialRegion)
+			}
+			const modelsPath = join(this.agentDir, "models.json")
+			const authPath = loginAuthPath(this.agentDir)
+			const orgScopedCredential = { ...credential, orgId: org.id, orgName: org.name }
+			// A failed refresh with no cached models must not leave old stored
+			// credentials with their rejection removed. Store the replacement first.
+			await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
+			await refreshOrgPolicyAfterLogin()
+			// Retire anonymous/replaced-credential state before refreshing. Preserve
+			// this bearer's known rejection through a transient cached fallback.
+			prepareCredentialForLogin(credential.access, KIMCHI_PROVIDER_ID)
+			await updateModelsConfig(modelsPath, credential.access, {
+				allowCachedFallback: true,
+				organizationId: org.id,
+			})
+			applyOrganizationHeader(modelsPath, org.id)
+			await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
+			await Promise.all(
+				[...this.sessions.values()].map((record) =>
+					record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
+				),
+			)
 		})
-		applyOrganizationHeader(modelsPath, org.id)
-		await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
-		await Promise.all(
-			[...this.sessions.values()].map((record) =>
-				record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
-			),
-		)
 	}
 
 	async logout(_params: LogoutRequest): Promise<LogoutResponse> {
-		// Clear the persisted API key from config (loadConfig().apiKey), so
-		// new sessions no longer pick it up via the login extension.
-		clearApiKey()
+		return this.policyAdmission.commit(this.hasActiveWork, async () => {
+			// Clear the persisted API key from config (loadConfig().apiKey), so
+			// new sessions no longer pick it up via the login extension.
+			clearApiKey()
 
-		// clearPiAuth over AuthStorage.logout(): it removes kimchi-dev/*
-		// sub-provider entries, not just the exact kimchi-dev id.
-		await clearPiAuth(loginAuthPath(this.agentDir))
+			// clearPiAuth over AuthStorage.logout(): it removes kimchi-dev/*
+			// sub-provider entries, not just the exact kimchi-dev id.
+			await clearPiAuth(loginAuthPath(this.agentDir))
+			await refreshOrgPolicyAfterLogin()
 
-		return {}
+			return {}
+		})
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark))
+		return this.policyAdmission.open(() =>
+			getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark)),
+		)
 	}
 
 	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
@@ -1204,10 +1224,12 @@ export class KimchiAcpAgent {
 
 	async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
 		this.rejectSubagentMutation(params.sessionId)
+		await this.policyAdmission.refresh()
 		const record = this.sessions.get(params.sessionId)
 		if (!record) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
 		}
+		this.policyAdmission.requireCurrent(record.session.sessionManager)
 		switch (params.configId) {
 			case "permissions-mode": {
 				this.doSetPermissionMode(record, params.value ? `${params.value}` : "")
@@ -1552,7 +1574,7 @@ export class KimchiAcpAgent {
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
-			this.loadSessionOnce(params, replayHistory, perfLoad),
+			this.policyAdmission.open(() => this.loadSessionOnce(params, replayHistory, perfLoad)),
 		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
@@ -1587,6 +1609,7 @@ export class KimchiAcpAgent {
 		try {
 			const existing = this.sessions.get(sessionId)
 			if (existing) {
+				this.policyAdmission.requireCurrent(existing.session.sessionManager)
 				// Mid-turn attach is opt-in; clients passing the flag declared the
 				// previous connection dead, so attach and replay instead of rejecting.
 				// Everyone else keeps the strict guard.
@@ -1819,6 +1842,7 @@ export class KimchiAcpAgent {
 
 	async prompt(params: PromptRequest): Promise<PromptResponse> {
 		this.rejectSubagentMutation(params.sessionId)
+		this.policyAdmission.assertNotCommitting()
 		const entry = this.sessions.get(params.sessionId)
 		if (!entry) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
@@ -1832,7 +1856,7 @@ export class KimchiAcpAgent {
 		// session.prompt() with an internal-looking "Cannot submit a prompt …"
 		// throw. Gate here instead: an immediate, clearly worded rejection the
 		// client can retry after the compaction_end activity notification.
-		if (entry.session.isCompacting) {
+		if (entry.manualCompaction || entry.session.isCompacting) {
 			throw RequestError.invalidRequest(
 				undefined,
 				"compaction is in progress for this session — wait for the compaction_end activity notification and retry",
@@ -1979,7 +2003,10 @@ export class KimchiAcpAgent {
 		const singleTextBlock = params.prompt.length === 1 && params.prompt[0]?.type === "text"
 		const compactCommand = singleTextBlock ? tryParseCompactCommand(text) : undefined
 		if (compactCommand) {
-			return await this.runCompactCommand(params.sessionId, text, compactCommand, pending)
+			return this.withCompactionAdmission(
+				(getTarget) => this.runCompactCommand(params.sessionId, text, compactCommand, pending, getTarget),
+				pending,
+			)
 		}
 		let turnResolve!: (r: PromptResponse) => void
 		let turnReject!: (e: unknown) => void
@@ -2003,10 +2030,30 @@ export class KimchiAcpAgent {
 						activeProviderId,
 						entry.session.modelRuntime,
 					)
+		try {
+			await ensureOrgPolicyCurrent(
+				preparation === "oauth_revoked"
+					? "oauth-revoked"
+					: preparation === "oauth_refresh_failed"
+						? "oauth-refresh"
+						: undefined,
+			)
+		} catch {
+			this.failTurn(entry, RequestError.internalError(undefined, "Could not read current organization policy."))
+			return result
+		}
 		if (!entry.turn) return result
 		if (entry.turn.cancelled) {
 			this.finalizeTurn(entry, "cancelled")
 			return result
+		}
+		if (preparation === "ready") {
+			try {
+				this.policyAdmission.requireCurrent(entry.session.sessionManager)
+			} catch (error) {
+				this.failTurn(entry, error)
+				return result
+			}
 		}
 		if (preparation === "oauth_revoked") {
 			this.failTurn(
@@ -2159,6 +2206,18 @@ export class KimchiAcpAgent {
 		return result
 	}
 
+	private withCompactionAdmission<T>(
+		run: (getTarget: (id: string) => SessionTurnTarget | undefined) => Promise<T>,
+		ownPrompt?: PendingPrompt,
+	): Promise<T> {
+		return this.policyAdmission.compact({
+			sessions: this.sessions,
+			getTarget: (id) => this.getSessionTurnTarget(id),
+			run,
+			ownPrompt,
+		})
+	}
+
 	/** Run the locally-handled /compact command: persist the raw command text
 	 *  as a metadata-only custom entry so a session/load replay can re-surface
 	 *  it (the prompt is intercepted locally, so no session message records
@@ -2174,17 +2233,12 @@ export class KimchiAcpAgent {
 		rawText: string,
 		args: { instructions?: string },
 		pending: PendingPrompt,
+		getTarget: (id: string) => SessionTurnTarget | undefined,
 	): Promise<PromptResponse> {
 		if (pending.cancelled) return { stopReason: "cancelled" }
-		// Written BEFORE the compaction runs so the record survives even if the
-		// session dies mid-compaction. Any outcome still belongs in the log: the
-		// user issued the command whether it compacted, failed, or was aborted.
-		this.sessions.get(sessionId)?.session.sessionManager.appendCustomEntry(COMPACT_COMMAND_ENTRY_TYPE, {
-			text: rawText,
-		})
-		const outcome = await handleCompact((id) => this.getSessionTurnTarget(id), {
-			sessionId,
-			instructions: args.instructions,
+		const outcome = await handleCompact(getTarget, { sessionId, instructions: args.instructions }, (target) => {
+			// Record before execution so failed/aborted compactions also replay the command.
+			target.session.sessionManager.appendCustomEntry(COMPACT_COMMAND_ENTRY_TYPE, { text: rawText })
 		})
 		this.send({
 			sessionId,
@@ -2247,7 +2301,14 @@ export class KimchiAcpAgent {
 		this.rejectSubagentMutation(params.sessionId)
 		switch (method) {
 			case AVAILABLE_EXT_METHODS.probe_mcp_server: {
-				const result = await handleProbeMcpServer(this.mcpProbe, params)
+				const result = await handleProbeMcpServer(this.mcpProbe, params, async (probe) => {
+					await this.policyAdmission.refresh()
+					this.policyAdmission.assertNotCommitting()
+					if (!isResourceEnabled("plugins.mcp-apps")) {
+						throw RequestError.invalidParams(undefined, "MCP probe is not available")
+					}
+					return probe()
+				})
 				return result as Record<keyof ProbeResult, unknown>
 			}
 			case AVAILABLE_EXT_METHODS.auth_status:
@@ -2412,10 +2473,7 @@ export class KimchiAcpAgent {
 				// destructive op (the required confirm param mirrors --yes).
 				return handleMemoryReset({}, params)
 			case AVAILABLE_EXT_METHODS.compact:
-				// Session-scoped manual compaction. turnActive mirrors the turn
-				// bookkeeping prompt() uses: upstream compact() would silently abort
-				// the running turn, so the handler requires an idle session.
-				return handleCompact((sessionId) => this.getSessionTurnTarget(sessionId), params)
+				return this.withCompactionAdmission((getTarget) => handleCompact(getTarget, params))
 			case SET_MODEL_COMPAT_METHOD: {
 				// Compat: upstream removed `session/set_model` from the
 				// schema in favor of configOptions, so SDK 1.9.0 no longer routes

@@ -1,8 +1,10 @@
 import type { AgentContext, SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import type { ServerEntry } from "pi-mcp-adapter/types"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { McpProbe, ProbeResult } from "../../extensions/mcp/probe.js"
+import { resetOrgPolicyForTests } from "../../org-policy.js"
+import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { AVAILABLE_EXT_METHODS } from "./capabilities.js"
 import { type AcpSessionFactory, KimchiAcpAgent } from "./server.js"
 
@@ -44,6 +46,41 @@ function createAgent(mcpProbe?: McpProbe): KimchiAcpAgent {
 }
 
 describe("KimchiAcpAgent MCP probe extension method", () => {
+	afterEach(resetOrgPolicyForTests)
+
+	it("authorizes each queued probe under the current policy on the same connection", async () => {
+		const setEnabled = (enabled: boolean) =>
+			setOrgPolicyForTests({ resources: { "plugins.mcp-apps": enabled ? "FORCE_ON" : "FORCE_OFF" } })
+		await setEnabled(false)
+		const result: ProbeResult = { tools: [], needsAuth: false, error: null }
+		const probe = createProbe(result)
+		const agent = createAgent(probe)
+		const request = () =>
+			agent.extMethod(AVAILABLE_EXT_METHODS.probe_mcp_server, { server: { url: "https://example.test/mcp" } })
+
+		await expect(request()).rejects.toThrow(/MCP probe is not available/)
+		expect(probe.probeTools).not.toHaveBeenCalled()
+		await setEnabled(true)
+		let finishFirst!: (result: ProbeResult) => void
+		vi.mocked(probe.probeTools).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishFirst = resolve
+				}),
+		)
+		const first = request()
+		await vi.waitFor(() => expect(probe.probeTools).toHaveBeenCalledOnce())
+		const blocked = expect(request()).rejects.toThrow(/MCP probe is not available/)
+		try {
+			await setEnabled(false)
+		} finally {
+			finishFirst(result)
+		}
+		await expect(first).resolves.toEqual(result)
+		await blocked
+		expect(probe.probeTools).toHaveBeenCalledOnce()
+	})
+
 	it("routes probe requests through the configured upstream probe", async () => {
 		const server: ServerEntry = { command: "node", args: ["server.js"] }
 		const probeResult: ProbeResult = {

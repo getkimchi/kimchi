@@ -19,10 +19,11 @@ You are editing the kimchi coding harness. This repo extends the pi-mono SDK (`@
 
 ## Org policy (resources, modes, usage reporting)
 
-Org policy is fetched at startup and held for the session; each field has one enforcement module — route all consumption through it:
+[Org policy](docs/org-policy.md) is resolved at startup and refreshed on effective Kimchi sign-in changes. Each field has one enforcement module — route all consumption through it:
 
 - **Resources** — `isResourceEnabled()` in `src/resources/store.ts`.
 - **Permission modes** — `src/extensions/permissions/policy.ts`.
+- **Managed redaction** — `getManagedRedactionPolicy()` in `src/extensions/pii-redaction/config.ts`.
 - **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
 
 ## Development patterns

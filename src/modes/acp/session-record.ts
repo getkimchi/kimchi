@@ -88,6 +88,8 @@ export type SessionRecord = {
 	 * cancelled prompt resolves "cancelled" instead of starting its turn.
 	 */
 	pendingPrompts?: Set<PendingPrompt>
+	/** Manual compaction admitted by ACP, including before Pi sets isCompacting. */
+	manualCompaction?: boolean
 	/** Tracks the ordinary turn an extension command queued inside the running prompt. */
 	commandTurn?: CommandTurnTracker
 	/**

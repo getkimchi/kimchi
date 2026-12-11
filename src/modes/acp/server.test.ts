@@ -1291,17 +1291,17 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} = {},
 	) {
 		const begin = vi.fn(
-			async (): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
+			async (_params: Record<string, unknown>): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
 				outcomes.begin ?? {
 					requestId: "req-1",
 					authorizeUrl: "https://login.kimchi.dev/authorize?x=1",
 					expiresAt: "2026-01-01T00:00:00.000Z",
 				},
 		)
-		// Status-aware, like the real manager: only a terminal authenticated
-		// settle hands a credential to the settle tail — a parked
-		// org_selection_required settle (or an error) must surface undefined so
-		// a bug persisting a phantom credential cannot hide behind the fake.
+		const beginForAuthenticate = vi.fn((region: Parameters<SsoFlowManager["beginForAuthenticate"]>[0]) =>
+			begin({ region }),
+		)
+		// Only an authenticated outcome makes a credential available to consume.
 		let lastSettle: "authenticated" | "parked" | "error" | undefined
 		const awaitResult = vi.fn(async (): Promise<Awaited<ReturnType<SsoFlowManager["awaitResult"]>>> => {
 			if (outcomes.awaitResultError !== undefined) {
@@ -1325,17 +1325,22 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			credential: { access: "castai_v1_sso-token" } as OAuthCredentials,
 			org: { id: "org-1", name: "Acme" },
 		}
-		const takeSettledCredential = vi.fn(() => (lastSettle === "authenticated" ? settledCredential : undefined))
+		const takeSettledCredential = vi.fn((_params: Record<string, unknown>, _orgId: string) => {
+			if (lastSettle !== "authenticated") throw new Error("No authenticated SSO flow to consume")
+			lastSettle = undefined
+			return settledCredential
+		})
 		// Single cast at the injection seam: the object is typed against the
 		// Pick the server actually consumes, so a new consumed method breaks the
 		// type check instead of silently staying behind.
-		const manager = { begin, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
+		const manager = { begin, beginForAuthenticate, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
 			SsoFlowManager,
-			"begin" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
+			"begin" | "beginForAuthenticate" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
 		>
 		return {
 			manager: manager as SsoFlowManager,
 			begin,
+			beginForAuthenticate,
 			awaitResult,
 			selectOrg,
 			cancel,
@@ -1613,10 +1618,9 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 			expect(result).toEqual({})
 			// Region pinned from the method id — never setPendingOAuthRegion.
-			expect(sso.begin).toHaveBeenCalledWith({ region: "us" })
+			expect(sso.beginForAuthenticate).toHaveBeenCalledWith("us")
 			expect(sso.awaitResult).toHaveBeenCalledWith({ requestId: "req-1" })
-			// The settle tail runs server-side on the settled credential.
-			expect(sso.takeSettledCredential).toHaveBeenCalled()
+			expect(sso.takeSettledCredential).toHaveBeenCalledExactlyOnceWith({ requestId: "req-1" }, "org-1")
 			expect(updateModelsConfig).toHaveBeenCalledWith(join(tempAgentDir, "models.json"), "castai_v1_sso-token", {
 				allowCachedFallback: true,
 				organizationId: "org-1",
@@ -12392,6 +12396,31 @@ describe("setSessionConfigOption", () => {
 				"Context compacted from 12,345 tokens.\n\n",
 			)
 			expect((outcome?.update as { content: { text: string } }).content.text).not.toContain("fake compaction summary")
+		})
+
+		it("holds sign-in admission while direct compaction is still starting", async () => {
+			const fake = new FakeAgentSession("test-session-compact-admission")
+			let finishCompaction!: () => void
+			fake.compactImpl = async () => {
+				await new Promise<void>((resolve) => {
+					finishCompaction = resolve
+				})
+				return { summary: "summary", firstKeptEntryId: "entry-1", tokensBefore: 100 }
+			}
+			const { agent } = makeRecordingAgent(fake)
+			const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const compacting = agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })
+			try {
+				await vi.waitFor(() => expect(fake.compactCalls).toHaveLength(1))
+				expect(fake.isCompacting).toBe(false)
+				await expect(agent.unstable_logout({})).rejects.toThrow(/Wait for current work/)
+				await expect(agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })).rejects.toThrow(
+					/compaction is already in progress/,
+				)
+			} finally {
+				finishCompaction?.()
+			}
+			await expect(compacting).resolves.toMatchObject({ status: "completed" })
 		})
 
 		it("omits the token count when the compaction result has none", async () => {

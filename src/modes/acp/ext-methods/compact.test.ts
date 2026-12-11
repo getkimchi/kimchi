@@ -20,6 +20,9 @@ class FakeAgentSession extends BaseFakeAgentSession {
 
 	// Tests control when a turn finishes to exercise the compact-during-turn path.
 	private promptResolve: (() => void) | undefined
+	waitForPrompt(): Promise<void> {
+		return vi.waitFor(() => expect(this.promptResolve).toBeDefined())
+	}
 	override prompt(): Promise<void> {
 		return new Promise<void>((resolve) => {
 			this.promptResolve = resolve
@@ -190,7 +193,7 @@ describe("KimchiAcpAgent prompt gating during compaction", () => {
 		const agent = await makeReadyAgent(session)
 
 		const promptPromise = agent.prompt({ sessionId: "sess-1", prompt: [{ type: "text", text: "hello" }] })
-		await Promise.resolve()
+		await session.waitForPrompt()
 		session.finishTurn()
 		expect(await promptPromise).toEqual({ stopReason: "end_turn" })
 	})

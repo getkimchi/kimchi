@@ -7,40 +7,44 @@
 // cache-hit path — the same validation the real fetch pipeline uses — instead
 // of mutating the holder directly.
 
-import { createHash } from "node:crypto"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import type { OrgPolicy } from "./api/org-settings.js"
 import { initOrgPolicy } from "./org-policy.js"
 
-const SEED_API_KEY = "org-policy-seed-key"
+const endpoint = "https://policy.test"
+const seedKey = { source: "api-key", token: "org-policy-seed-key" } as const
 
-/** A fetch that can never succeed: the seeded background refresh fails open. */
-const unreachableFetch = (async () => {
-	throw new Error("org-policy test seed has no endpoint")
-}) as unknown as typeof globalThis.fetch
-
-/**
- * Seed the in-memory org-policy holder for a test.
- *
- * Writes a cache file matching the seed key's fingerprint and runs
- * initOrgPolicy with an unreachable fetch: the startup fetch fails and the
- * session falls back to the seeded cache — the same offline-fallback path a
- * real client takes. Passing `undefined` clears the holder (the empty-key
- * path). Await the call: the fallback is applied asynchronously.
- */
+/** Seed the holder through the real request/commit path without using home or network. */
 export async function setOrgPolicyForTests(policy: OrgPolicy | undefined): Promise<void> {
-	if (policy === undefined) {
-		await initOrgPolicy("", { fetch: unreachableFetch })
+	if (!policy) {
+		await initOrgPolicy({ source: "none", token: "" }, { endpoint })
 		return
 	}
-	const cachePath = join(mkdtempSync(join(tmpdir(), "org-policy-seed-")), "org-policy.json")
-	const fingerprint = createHash("sha256").update(SEED_API_KEY).digest("hex")
-	writeFileSync(
-		cachePath,
-		`${JSON.stringify({ keyFingerprint: fingerprint, orgId: "test-org", fetchedAt: 1, policy })}\n`,
-	)
-	await initOrgPolicy(SEED_API_KEY, { cachePath, fetch: unreachableFetch })
+	const dir = mkdtempSync(join(tmpdir(), "org-policy-seed-"))
+	try {
+		const fetch: typeof globalThis.fetch = async (url) => {
+			if (String(url).endsWith("api-keys:verify")) return Response.json({ organizationId: "test-org" })
+			return Response.json({
+				settings: {
+					kimchiAllowedPermissionModes: policy.allowedPermissionModes && {
+						...policy.allowedPermissionModes,
+						defaultMode: policy.allowedPermissionModes.default,
+					},
+					kimchiUsageReporting: policy.usageReporting && `KIMCHI_USAGE_REPORTING_${policy.usageReporting}`,
+					kimchiResources:
+						policy.resources &&
+						Object.fromEntries(
+							Object.entries(policy.resources).map(([key, value]) => [key, `KIMCHI_RESOURCE_POLICY_${value}`]),
+						),
+					kimchiRedaction: policy.redaction,
+				},
+			})
+		}
+		await initOrgPolicy(seedKey, { endpoint, cachePath: join(dir, "org-policy.json"), fetch })
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
 }

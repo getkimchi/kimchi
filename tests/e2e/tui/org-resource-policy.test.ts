@@ -20,11 +20,18 @@
  * the recorded tool list.
  */
 import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { STREAM_TIMEOUT_MS, viewText, waitForRequest, waitForText, waitForTurnToSettle } from "./support/assertions.js"
+import { loginInSeparateProcess } from "./support/cli-login.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	POLICY_PACKAGE_TOOL,
+	packageLockSettings,
+	policyPackageToolLists,
+	seedPolicyPackage,
+} from "./support/org-policy-package.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -43,11 +50,14 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 				{ stream: ["Searching."], toolCalls: [webSearchToolCall()] },
 				{ stream: ["Handled the blocked search."] },
 			],
-			seedHome(homeDir) {
+			seedHome(homeDir, _workDir, fakeBaseUrl) {
 				const fingerprint = createHash("sha256").update(FIXTURE_API_KEY).digest("hex")
 				writeFileSync(
 					join(homeDir, ".config", "kimchi", "org-policy.json"),
 					`${JSON.stringify({
+						version: 1,
+						credentialKind: "api-key",
+						endpoint: fakeBaseUrl,
 						keyFingerprint: fingerprint,
 						orgId: "org-e2e",
 						fetchedAt: Date.now(),
@@ -115,6 +125,171 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 				expect(tools.some((tool) => tool.function?.name === "web_search")).toBe(false)
 			}
 			trace.step("web_search absent from the model tool list")
+		},
+	)
+})
+
+test("signing in again with the same key removes a newly org-disabled package", async ({ terminal }) => {
+	let lockPackage = false
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-package-rebind",
+			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 128_000 }],
+			responses: [{ stream: ["Package initially available."] }, { stream: ["Continued under the updated policy."] }],
+			seedHome(homeDir) {
+				seedPolicyPackage(harnessSettingsPath(homeDir))
+			},
+			httpHandler(req, res) {
+				let body: object
+				if (req.url?.endsWith("/api-keys:verify")) body = { organizationId: "org-e2e" }
+				else if (req.url?.endsWith("/settings:resolve")) body = packageLockSettings(lockPackage)
+				else return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			const modelTools = () => policyPackageToolLists(fixture.fake.requests)
+			terminal.submit("Show that the session is ready")
+			await waitForText(terminal, "Package initially available.", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForTurnToSettle(fixture.fake.requests)
+			expect(modelTools()[0]).toContain(POLICY_PACKAGE_TOOL)
+			trace.step("initial session offers the package tool")
+
+			lockPackage = true
+			terminal.submit("/login")
+			await waitForText(terminal, "Use a Kimchi API key", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.keyDown(2)
+			terminal.submit("")
+			await waitForText(terminal, "Select region:", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit("")
+			await waitForText(terminal, "Kimchi API Key:", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit(FIXTURE_API_KEY)
+			await waitForText(terminal, "Kimchi endpoint", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit(fixture.fake.baseUrl)
+			await waitForText(terminal, "Reloaded", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("same-key login reloaded the session under the package lock")
+
+			terminal.submit("Continue after the policy change")
+			await waitForText(terminal, "Continued under the updated policy.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(modelTools()).toHaveLength(2)
+			expect(modelTools()[1]).not.toContain(POLICY_PACKAGE_TOOL)
+		},
+	)
+})
+
+test("a stale idle TUI records a background exit without starting inference", async ({ terminal }) => {
+	const replacement = "tui-wake-policy-replacement"
+	const completion = "TUI-POLICY-WAKE-RESULT"
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-stale-tui-wake",
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "stale-tui-wake-spawn",
+							function: {
+								name: "bash",
+								arguments: JSON.stringify({
+									command: `for ((i=0;i<260;i++)); do if [ -f release-wake ]; then echo '${completion}'; exit; fi; sleep 0.1; done; exit 1`,
+								}),
+							},
+						},
+					],
+				},
+				{ stream: ["Watcher running in background."] },
+				{ stream: ["Continued after the next prompt."] },
+			],
+			httpHandler(req, res) {
+				let body: object
+				if (req.url?.endsWith("/api-keys:verify")) {
+					const newKey = req.headers.authorization === `Bearer ${replacement}`
+					body = { organizationId: newKey ? "tui-wake-new-org" : "tui-wake-old-org" }
+				} else if (req.url?.endsWith("/settings:resolve")) body = { settings: {} }
+				else return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			terminal.submit("Start a background watcher")
+			await waitForText(terminal, "Watcher running in background.")
+			await waitForTurnToSettle(fixture.fake.requests)
+			await loginInSeparateProcess(fixture, replacement)
+			const beforeExit = fixture.fake.requests.length
+			writeFileSync(join(fixture.workDir, "release-wake"), "")
+			await waitForRequest(
+				fixture.fake.requests,
+				(req) =>
+					fixture.fake.requests.indexOf(req) >= beforeExit && req.url.endsWith("/tui-wake-new-org/settings:resolve"),
+				"the idle wake's policy lookup",
+			)
+			const sessions = join(fixture.agentDir, "sessions")
+			const deadline = Date.now() + STREAM_TIMEOUT_MS
+			let recorded = false
+			while (!recorded && Date.now() < deadline) {
+				const paths = readdirSync(sessions, { recursive: true, encoding: "utf8" })
+				recorded = paths.some(
+					(path) =>
+						path.endsWith(".jsonl") &&
+						readFileSync(join(sessions, path), "utf8")
+							.split("\n")
+							.some((line) => line.includes('"customType":"bash-background-exit"') && line.includes(completion)),
+				)
+				if (!recorded) await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			expect(recorded).toBe(true)
+			await waitForTurnToSettle(fixture.fake.requests)
+			expect(
+				fixture.fake.requests.slice(beforeExit).some((req) => JSON.stringify(req.body ?? null).includes(completion)),
+			).toBe(false)
+			trace.step("exit persisted without a model request from the stale session")
+
+			terminal.submit("Continue after the organization change")
+			await waitForText(terminal, "Continued after the next prompt.")
+		},
+	)
+})
+
+test("an external login changes the same TUI's available tools before its next prompt", async ({ terminal }) => {
+	const token = "new-profile-key"
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-external-login",
+			responses: [{ stream: ["New organization work completed."] }],
+			httpHandler(req, res) {
+				const isNew = req.headers.authorization === `Bearer ${token}`
+				let body: object
+				if (req.url?.endsWith("api-keys:verify")) body = { organizationId: isNew ? "new-org" : "old-org" }
+				else if (req.url?.endsWith("/settings:resolve"))
+					body = {
+						settings: isNew
+							? {
+									kimchiAllowedPermissionModes: { defaultMode: true },
+									kimchiResources: { "tools.web_search": "KIMCHI_RESOURCE_POLICY_FORCE_OFF" },
+								}
+							: {},
+					}
+				else return false
+				res.writeHead(200, { "content-type": "application/json" })
+				res.end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			await loginInSeparateProcess(fixture, token)
+			trace.step("separate CLI process signed in to the new org")
+			terminal.submit("Start work under the new organization")
+			await waitForText(terminal, "New organization work completed.", { timeoutMs: STREAM_TIMEOUT_MS })
+			const prompt = fixture.fake.requests.find((r) => r.url.includes("/chat/completions"))
+			expect(prompt !== undefined).toBe(true)
+			const tools = (prompt?.body as { tools?: Array<{ function?: { name?: string } }> })?.tools ?? []
+			expect(tools.some((tool) => tool.function?.name === "web_search")).toBe(false)
+			trace.step("next model request did not offer the org-disabled tool")
 		},
 	)
 })

@@ -6,6 +6,7 @@ import { getOrganization, type Organization, verifyApiKey } from "../../api/orga
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { type ApiKeySource, getApiKeySource, getEnvironmentApiKey, getSavedApiKey, loadConfig } from "../../config.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
+import { getOrgPolicyStatus } from "../../org-policy.js"
 import { refFromModel } from "../../shared/model-ref.js"
 import { getVersion } from "../../utils.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
@@ -37,6 +38,7 @@ interface StatusRowsDeps {
 	version: string
 	loginMethod: string
 	organization: Organization | undefined
+	policy?: string
 	email: string | undefined
 	sessionName: string | undefined
 	sessionId: string | undefined
@@ -64,6 +66,7 @@ export function buildStatusRows(deps: StatusRowsDeps): string[] {
 		identityRows.push(row("Organization:", `${deps.organization.name} (${deps.organization.id})`))
 	}
 	if (deps.email) identityRows.push(row("Email:", deps.email))
+	if (deps.policy) identityRows.push(row("Org policy:", deps.policy))
 
 	const sessionRows = [
 		row("Session name:", deps.sessionName ?? "(unnamed — use /name to add a name)"),
@@ -182,6 +185,21 @@ function isMcpStatusSnapshot(data: unknown): data is McpStatusSnapshot {
 	return typeof data === "object" && data !== null && Array.isArray((data as { servers?: unknown }).servers)
 }
 
+function policyStatusLabel(): string | undefined {
+	const status = getOrgPolicyStatus()
+	switch (status.kind) {
+		case "no-credential":
+			return undefined
+		case "unavailable":
+			return status.reason === "missing-org"
+				? "Unavailable — sign in again and select an organization"
+				: `Unavailable${status.orgId ? ` (${status.orgId})` : ""}`
+		case "fresh":
+		case "cached":
+			return `${status.kind === "fresh" ? "Fetched" : "Cached"} · ${status.orgId} · ${new Date(status.fetchedAt).toISOString()}${status.kind === "fresh" && status.cacheWriteFailed ? " · cache not saved" : ""}`
+	}
+}
+
 export function gatherStatusRows(ctx: ExtensionContext, sources: StatusSources = {}): string[] {
 	const envApiKey = getEnvironmentApiKey()
 
@@ -204,6 +222,7 @@ export function gatherStatusRows(ctx: ExtensionContext, sources: StatusSources =
 			authPath: getKimchiAuthPath(),
 		}),
 		organization: sources.identity?.organization,
+		policy: policyStatusLabel(),
 		email: sources.identity?.email,
 		sessionName: ctx.sessionManager.getSessionName(),
 		sessionId: ctx.sessionManager.getSessionId(),

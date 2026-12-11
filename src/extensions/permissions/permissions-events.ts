@@ -196,6 +196,7 @@ export const MODE_CHANGE_REASON_VALUES = [
 	"cloud_spawn_failed",
 	"command",
 	"session_start",
+	"org_policy",
 	"controller",
 ] as const satisfies readonly ModeChangeReason[]
 

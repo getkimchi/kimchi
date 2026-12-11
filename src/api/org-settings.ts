@@ -1,6 +1,5 @@
-import { GATEWAY_ORGANIZATION_HEADER } from "../auth/gateway-credentials.js"
-import { resolveEndpoints } from "../config.js"
-import { fetchWithRetry } from "../utils/http.js"
+import { type GatewayCredentials, gatewayAuthHeaders } from "../auth/gateway-credentials.js"
+import { boundedResponse } from "../utils/http.js"
 
 /**
  * The harness permission modes users may run, one toggle per mode. A set
@@ -51,15 +50,20 @@ export interface OrgPolicy {
  */
 export type ResourcePolicy = "ON" | "OFF" | "FORCE_ON" | "FORCE_OFF"
 
+export type OrgPolicyFailureReason =
+	| "missing-org"
+	| "denied"
+	| "http"
+	| "malformed"
+	| "network"
+	| "timeout"
+	| "cancelled"
+export type OrgPolicyStage = "verify" | "resolve"
+
 export type OrgPolicyFetchOutcome =
 	| { kind: "policy"; orgId: string; policy: OrgPolicy | undefined }
-	/** The key itself was rejected (401 on key verify): a cached policy for it can never revalidate. */
-	| { kind: "revoked" }
-	/** Policy resolution is denied or missing (403/404 on verify, auth failure on resolve) —
-	 * no verdict on the key itself; keep any previously known policy. */
-	| { kind: "no-access" }
-	/** Network/timeout/server error — keep any previously known policy. */
-	| { kind: "unreachable" }
+	| { kind: "revoked"; stage: "verify"; status: 401 }
+	| { kind: "unavailable"; reason: OrgPolicyFailureReason; stage: OrgPolicyStage; status?: number; orgId?: string }
 
 const USAGE_REPORTING = new Set(["USER_CHOICE", "FORCE_ON", "FORCE_OFF"] as const)
 const RESOURCE_POLICIES = new Set(["ON", "OFF", "FORCE_ON", "FORCE_OFF"] as const)
@@ -191,101 +195,94 @@ export function parseOrgPolicy(settings: unknown): OrgPolicy | undefined {
 	return policy
 }
 
-/**
- * The startup budget for policy fetches: both the key verification and the
- * resolve call run with a short timeout and no retries so a cold cache adds
- * at most a couple of seconds to startup. The fetchWithRetry default (10
- * retries, up to 60s backoff) would stall boot.
- */
-const STARTUP_FETCH_OPTIONS = { timeoutMs: 1500, retry: { maxRetries: 0 } } as const
+const REQUEST_TIMEOUT_MS = 1500
+const MAX_RESPONSE_BYTES = 1_000_000
 
-/**
- * Fetch the effective harness policy for the given API key by resolving
- * settings:resolve on the platform gateway. Never throws: failures are
- * reported through the outcome kind so callers can fail open.
- */
+interface OrgPolicyFetchOptions {
+	endpoint: string
+	fetch?: typeof globalThis.fetch
+	signal?: AbortSignal
+}
+
+type JsonReply =
+	| { kind: "json"; data: unknown }
+	| { kind: "status"; status: number }
+	| { kind: "failure"; reason: OrgPolicyFailureReason }
+
+async function requestJson(url: string, init: RequestInit, options: OrgPolicyFetchOptions): Promise<JsonReply> {
+	const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+	const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
+	const failed = (reason: OrgPolicyFailureReason): JsonReply => ({
+		kind: "failure",
+		reason: options.signal?.aborted ? "cancelled" : deadline.aborted ? "timeout" : reason,
+	})
+	let response: Response
+	try {
+		signal.throwIfAborted()
+		response = await (options.fetch ?? globalThis.fetch)(url, { ...init, signal, redirect: "error" })
+	} catch {
+		return failed("network")
+	}
+	if (!response.ok) {
+		void response.body?.cancel().catch(() => {
+			// The status is sufficient; no error response body is consumed.
+		})
+		return { kind: "status", status: response.status }
+	}
+	try {
+		const bounded = await boundedResponse(response, MAX_RESPONSE_BYTES, signal, "Org policy response too large")
+		return { kind: "json", data: await bounded.json() }
+	} catch {
+		return failed("malformed")
+	}
+}
+
+function objectValue(raw: unknown): Record<string, unknown> | undefined {
+	return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
+}
+
+function unavailable(reply: JsonReply, stage: OrgPolicyStage, orgId?: string): OrgPolicyFetchOutcome {
+	if (reply.kind === "status") {
+		return {
+			kind: "unavailable",
+			stage,
+			orgId,
+			status: reply.status,
+			reason: [401, 403, 404].includes(reply.status) ? "denied" : "http",
+		}
+	}
+	return { kind: "unavailable", stage, orgId, reason: reply.kind === "failure" ? reply.reason : "malformed" }
+}
+
+/** Resolve a selected SSO org directly; only an API key needs organization verification. */
 export async function fetchOrgPolicy(
-	apiKey: string,
-	options?: {
-		fetch?: typeof globalThis.fetch /** SSO organization routing header for OAuth bearers. */
-		organizationId?: string
-	},
+	credential: GatewayCredentials,
+	options: OrgPolicyFetchOptions,
 ): Promise<OrgPolicyFetchOutcome> {
-	const endpoint = resolveEndpoints().platformApiUrl
-	const fetchImpl = options?.fetch ?? globalThis.fetch
-
-	// Verify the key first so the org is authoritative for it. This mirrors
-	// verifyApiKey from organizations.ts but with the startup budget applied —
-	// that helper's defaults (10 retries) are fine for background callers but
-	// not for the blocking startup path.
-	const verifyUrl = `${endpoint}/ai-optimizer/v1beta/api-keys:verify`
-	let verifyResp: Response
-	try {
-		verifyResp = await fetchWithRetry(
-			verifyUrl,
-			{
-				method: "POST",
-				headers: {
-					Authorization: `Bearer ${apiKey}`,
-					...(options?.organizationId ? { [GATEWAY_ORGANIZATION_HEADER]: options.organizationId } : {}),
-					Accept: "application/json",
-				},
-			},
-			{ ...STARTUP_FETCH_OPTIONS, fetchImpl },
-		)
-	} catch {
-		return { kind: "unreachable" }
+	const base = `${options.endpoint.replace(/\/+$/, "")}/ai-optimizer/v1beta`
+	const selectedOrg = credential.source === "oauth" ? credential.organizationId : undefined
+	const headers = {
+		...gatewayAuthHeaders({ token: credential.token, organizationId: selectedOrg }),
+		Accept: "application/json",
+	}
+	let orgId: string
+	if (credential.source === "api-key") {
+		const reply = await requestJson(`${base}/api-keys:verify`, { method: "POST", headers }, options)
+		if (reply.kind === "status" && reply.status === 401) return { kind: "revoked", stage: "verify", status: 401 }
+		const verified = reply.kind === "json" ? objectValue(reply.data)?.organizationId : undefined
+		if (typeof verified !== "string" || !verified.trim()) return unavailable(reply, "verify")
+		orgId = verified
+	} else {
+		if (!selectedOrg?.trim()) return { kind: "unavailable", stage: "resolve", reason: "missing-org" }
+		orgId = selectedOrg
 	}
 
-	if (!verifyResp.ok) {
-		// 401 is a verdict on the key itself; 403/404 may be gateway or platform
-		// state and must not wipe a cached policy.
-		if (verifyResp.status === 401) return { kind: "revoked" }
-		if (verifyResp.status === 403 || verifyResp.status === 404) return { kind: "no-access" }
-		return { kind: "unreachable" }
-	}
-
-	const verifyBody: unknown = await verifyResp.json().catch(() => null)
-	if (verifyBody === null || typeof verifyBody !== "object") return { kind: "unreachable" }
-	const orgId = (verifyBody as Record<string, unknown>).organizationId
-	if (typeof orgId !== "string" || orgId.length === 0) return { kind: "unreachable" }
-
-	const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/settings:resolve`
-	let resp: Response
-	try {
-		resp = await fetchWithRetry(
-			url,
-			{
-				method: "GET",
-				headers: {
-					Authorization: `Bearer ${apiKey}`,
-					...(options?.organizationId ? { [GATEWAY_ORGANIZATION_HEADER]: options.organizationId } : {}),
-					Accept: "application/json",
-				},
-			},
-			{ ...STARTUP_FETCH_OPTIONS, fetchImpl },
-		)
-	} catch {
-		return { kind: "unreachable" }
-	}
-
-	if (!resp.ok) {
-		// A 401 here — right after a successful verify — is treated like 403/404:
-		// no verdict on the key, so any cached policy is kept.
-		if (resp.status === 401 || resp.status === 403 || resp.status === 404) return { kind: "no-access" }
-		return { kind: "unreachable" }
-	}
-
-	// A 200 with a non-JSON body is a transient gateway glitch, not a
-	// definitive "no policy": keep the last known good policy.
-	const data: unknown = await resp.json().catch(() => null)
-	if (data === null || typeof data !== "object") return { kind: "unreachable" }
-
-	const fields = data as Record<string, unknown>
-
-	return {
-		kind: "policy",
-		orgId,
-		policy: parseOrgPolicy(fields.settings),
-	}
+	const reply = await requestJson(
+		`${base}/organizations/${encodeURIComponent(orgId)}/settings:resolve`,
+		{ method: "GET", headers },
+		options,
+	)
+	const settings = reply.kind === "json" ? objectValue(objectValue(reply.data)?.settings) : undefined
+	if (!settings) return unavailable(reply, "resolve", orgId)
+	return { kind: "policy", orgId, policy: parseOrgPolicy(settings) }
 }

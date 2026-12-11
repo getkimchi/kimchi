@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import type { TelemetryConfig } from "../../config.js"
-import { readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
+import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
 import { fetchWithRetry } from "../../utils/http.js"
 import { getDetectedVersion } from "../../utils.js"
 import { nowNano, strAttr } from "./helpers.js"
@@ -69,9 +69,10 @@ export async function sendLog(
 	eventName: string,
 	attrs: Record<string, string | number | boolean>,
 	userEmail?: string,
+	canSend = captureTelemetryPolicyGate(),
 ): Promise<void> {
 	const record = buildLogRecord(sessionId, eventName, attrs)
-	await sendLogBatch(config, [record], userEmail)
+	await sendLogBatch(config, [record], userEmail, canSend)
 }
 
 export function buildLogRecord(
@@ -99,8 +100,14 @@ export function buildLogRecord(
 	}
 }
 
-export async function sendLogBatch(config: TelemetryConfig, records: LogRecord[], userEmail?: string): Promise<void> {
-	if (!config.enabled || !config.endpoint || records.length === 0) return
+export async function sendLogBatch(
+	config: TelemetryConfig,
+	records: LogRecord[],
+	userEmail?: string,
+	canSend = captureTelemetryPolicyGate(),
+): Promise<void> {
+	if (!config.enabled || !config.endpoint || records.length === 0 || !canSend()) return
+	const admission = new AbortController()
 	const payload: Record<string, unknown> = {
 		resourceLogs: [
 			{
@@ -132,7 +139,16 @@ export async function sendLogBatch(config: TelemetryConfig, records: LogRecord[]
 				headers: { "Content-Type": "application/json", ...config.headers },
 				body: JSON.stringify(payload),
 			},
-			{ timeoutMs: 10_000, retry: { maxRetries: 3 } },
+			{
+				timeoutMs: 10_000,
+				retry: { maxRetries: 3 },
+				signal: admission.signal,
+				fetchImpl: (url, init) => {
+					if (!canSend()) admission.abort()
+					admission.signal.throwIfAborted()
+					return globalThis.fetch(url, init)
+				},
+			},
 		)
 		if (!response.ok) {
 			logEventToFile("telemetry.response.error", {
@@ -158,8 +174,9 @@ export async function sendMetrics(
 	sessionStartNano: string,
 	userEmail?: string,
 	canSendAggregate?: (consent: TelemetryConfig) => boolean,
+	canSend = captureTelemetryPolicyGate(),
 ): Promise<void> {
-	if (!config.enabled || !config.metricsEndpoint || metrics.length === 0) return
+	if (!config.enabled || !config.metricsEndpoint || metrics.length === 0 || !canSend()) return
 	const now = nowNano()
 	const payload: Record<string, unknown> = {
 		resourceMetrics: [
@@ -210,7 +227,8 @@ export async function sendMetrics(
 				retry: { maxRetries: 3 },
 				signal: consent.signal,
 				fetchImpl: (url, init) => {
-					if (aggregate) {
+					if (!canSend()) consent.abort()
+					if (aggregate && !consent.signal.aborted) {
 						const current = readEffectiveTelemetryConfig()
 						if (!current.enabled || canSendAggregate?.(current) === false) consent.abort()
 					}

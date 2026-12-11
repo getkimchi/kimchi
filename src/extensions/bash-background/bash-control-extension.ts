@@ -91,6 +91,9 @@
  */
 import { randomUUID } from "node:crypto"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { ensureOrgPolicyCurrent, isOrgPolicySignInInProgress } from "../../auth/org-policy-lifecycle.js"
+import { isAcpSessionHost } from "../../modes/acp/state.js"
+import { needsOrgPolicyRebind } from "../../resources/filter.js"
 import { registerUnsolicitedRunReason } from "../../shared/run-reason-registry.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { classifyTool } from "../permissions/taxonomy.js"
@@ -292,6 +295,7 @@ interface ActiveControlCall {
 
 export default function bashControlExtension(pi: ExtensionAPI, options?: BashControlExtensionOptions): void {
 	let sessionId: string | undefined
+	let sessionContext: ExtensionContext | undefined
 	const getState = options?.getState ?? (() => (sessionId === undefined ? undefined : getSessionState(sessionId)))
 	// Tracked background handles whose lifecycle is not yet resolved.
 	// Non-blocking: the extension steers on conflicts but never blocks tools.
@@ -416,6 +420,7 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		sessionContext = ctx
 		if (!options?.getState) sessionId = ctx.sessionManager.getSessionId()
 		terminalDetails.clear()
 		trackedHandles = new Set()
@@ -542,6 +547,18 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 		exitDeliveryTimer = setTimeout(() => flushExitDeliveries(state), EXIT_BATCH_WINDOW_MS)
 	}
 
+	/** Check before enqueueing: agent_start is too late to admit an idle wake. */
+	async function refreshPolicyForIdleWake(): Promise<boolean> {
+		if (isOrgPolicySignInInProgress()) return false
+		try {
+			await ensureOrgPolicyCurrent()
+			return true
+		} catch {
+			console.error("[policy] Could not check organization policy before a background wake.")
+			return false
+		}
+	}
+
 	/** Flush the coalesced exit batch (armed by deliverUnattendedExit). */
 	function flushExitDeliveries(state: BashSessionState): void {
 		exitDeliveryTimer = undefined
@@ -556,6 +573,7 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 					pendingExitDeliveries = []
 					return
 				}
+				const ctx = sessionContext
 				const batch = pendingExitDeliveries
 				pendingExitDeliveries = []
 				for (const pending of batch) {
@@ -572,11 +590,20 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 						console.error("bash-background exit collection failed:", err)
 					}
 				}
-				// Collection awaited registry cleanup: re-check the session
-				// identity immediately before enqueueing — replacement or
-				// shutdown during the async gap must never deliver a stale
-				// result into the new session.
-				if (disposed || getState() !== state) return
+				if (disposed || getState() !== state || sessionContext !== ctx) return
+				const needsWake =
+					runTerminated === undefined &&
+					batch.some((handle) => {
+						const result = state.delivery.getPending(handle)
+						return result?.phase === "available" && result.owner === "automatic" && !result.userStopped
+					})
+				let policyAllowsWake = true
+				if (needsWake && ctx?.isIdle()) {
+					const refreshed = await refreshPolicyForIdleWake()
+					if (disposed || getState() !== state || sessionContext !== ctx) return
+					policyAllowsWake =
+						refreshed && !isOrgPolicySignInInProgress() && !needsOrgPolicyRebind(ctx.sessionManager, isAcpSessionHost())
+				}
 				// Atomic claim + enqueue: no awaits between markQueued and
 				// sendMessage, and the pending identity is set BEFORE the call
 				// because an idle-triggered send can start processing (and emit
@@ -595,7 +622,7 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 				// user asked for must not start a turn either: keep the payload in
 				// the conversation (appended, no inference wake) instead.
 				const userStopped = included.every((handle) => state.delivery.getPending(handle)?.userStopped === true)
-				const triggerTurn = runTerminated === undefined && !userStopped
+				const triggerTurn = runTerminated === undefined && !userStopped && policyAllowsWake
 				if (triggerTurn && sessionId !== undefined) {
 					// Label the run this wake may start (v1 bridge for the v2
 					// Background Work RFD state transition). No-op when the batch
@@ -1115,6 +1142,7 @@ export default function bashControlExtension(pi: ExtensionAPI, options?: BashCon
 	})
 
 	pi.on("session_shutdown", () => {
+		sessionContext = undefined
 		disposed = true
 		terminalDetails.clear()
 		trackedHandles.clear()

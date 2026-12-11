@@ -14,6 +14,11 @@ import {
 	OAuthSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Spacer, Text } from "@earendil-works/pi-tui"
+import {
+	ensureOrgPolicyCurrent,
+	refreshOrgPolicyAfterLogin,
+	withOrgPolicySignInTransition,
+} from "./auth/org-policy-lifecycle.js"
 import { clearApiKey, endpointsForRegion, loadConfig } from "./config.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
@@ -31,6 +36,7 @@ import {
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "./kimchi-provider.js"
 import { setPendingOAuthRegion, ssoAvailableRegions } from "./oauth-config.js"
 import type { RegionId, SelfHostedEndpoints } from "./regions.js"
+import { needsOrgPolicyRebind } from "./resources/filter.js"
 
 // ---------------------------------------------------------------------------
 // Intercept the upstream login flow to add the Kimchi browser auth choice
@@ -43,6 +49,10 @@ interface ModelLike {
 
 interface SessionLike {
 	modelRuntime: ModelRuntime
+	sessionManager?: object
+	isStreaming?: boolean
+	isCompacting?: boolean
+	isBashRunning?: boolean
 	setModel(model: ModelLike, options?: { persist?: boolean }): Promise<void>
 	model?: ModelLike | undefined
 }
@@ -73,6 +83,8 @@ type LoginModeLike = {
 	getLoginProviderOptions?: (authType: "oauth" | "api_key") => AuthSelectorProvider[]
 	getLogoutProviderOptions?: () => Promise<AuthSelectorProvider[]>
 	updateAvailableProviderCount?: () => Promise<void>
+	handleReloadCommand?: () => Promise<void>
+	defaultEditor?: { onSubmit?: (text: string) => void | Promise<void> }
 	session: SessionLike
 	ui?: UiLike
 }
@@ -133,11 +145,108 @@ export const warningDelegate = {
 
 /** Exported for testing: applies the prototype patch (idempotent re-apply is safe). */
 export function applyLoginCommandPatch(): void {
+	imProto.completeProviderAuthentication = patchedCompleteProviderAuthentication
+	imProto.setupEditorSubmitHandler = patchedSetupEditorSubmitHandler
+	imProto.init = patchedInit
 	imProto.getLoginProviderOptions = patchedGetLoginProviderOptions
 	imProto.getLogoutProviderOptions = patchedGetLogoutProviderOptions
 	imProto.handleLoginCommand = patchedHandleLoginCommand
 	imProto.showOAuthSelector = patchedShowOAuthSelector
 	imProto.showWarning = patchedShowWarning
+}
+
+const providerAuthentication = imProto.completeProviderAuthentication as (
+	this: InteractiveMode,
+	providerId: string,
+	providerName: string,
+	authType: "oauth" | "api_key",
+	previousModel: unknown,
+) => Promise<void>
+const setupEditorSubmit = imProto.setupEditorSubmitHandler as (this: InteractiveMode) => void
+const initInteractive = InteractiveMode.prototype.init
+const loginTransitions = new WeakSet<InteractiveMode>()
+
+async function applyTuiPolicy(im: InteractiveMode): Promise<boolean> {
+	const host = im as unknown as LoginModeLike
+	if (!host.session?.sessionManager || !needsOrgPolicyRebind(host.session.sessionManager)) return true
+	if (!host.session.isStreaming && !host.session.isCompacting && !host.session.isBashRunning) {
+		await host.session.modelRuntime.refresh({ allowNetwork: false })
+		await host.handleReloadCommand?.()
+	}
+	if (!needsOrgPolicyRebind(host.session.sessionManager)) return true
+	im.showWarning("Organization policy changed. Finish the current work, then run /reload before continuing.")
+	return false
+}
+
+async function patchedInit(this: InteractiveMode): Promise<void> {
+	await initInteractive.call(this)
+	await applyTuiPolicy(this)
+}
+
+function patchedSetupEditorSubmitHandler(this: InteractiveMode): void {
+	setupEditorSubmit.call(this)
+	const host = this as unknown as LoginModeLike
+	const editor = host.defaultEditor
+	const submit = editor?.onSubmit
+	if (!editor || !submit) return
+	editor.onSubmit = async (text) => {
+		const command = text.trim().split(/\s+/, 1)[0]
+		if (command === "/reload" || command === "/status" || command === "/quit") return submit.call(editor, text)
+		if (loginTransitions.has(this)) {
+			this.showWarning("Wait for Kimchi sign-in to finish before continuing.")
+			return
+		}
+		if (command !== "/login" && command !== "/logout") {
+			await ensureOrgPolicyCurrent()
+			if (!(await applyTuiPolicy(this))) return
+		}
+		return submit.call(editor, text)
+	}
+}
+
+async function patchedCompleteProviderAuthentication(
+	this: InteractiveMode,
+	providerId: string,
+	providerName: string,
+	authType: "oauth" | "api_key",
+	previousModel: unknown,
+): Promise<void> {
+	if (providerId !== KIMCHI_PROVIDER_ID || authType !== "oauth") {
+		return providerAuthentication.call(this, providerId, providerName, authType, previousModel)
+	}
+	const host = this as unknown as LoginModeLike
+	await completeKimchiSsoLogin({
+		modelRegistry: asLoginRegistry(host.session.modelRuntime),
+		setModel: (model) => host.session.setModel(model, { persist: true }),
+		getCurrentModel: () => host.session.model,
+		showStatus: host.showStatus?.bind(host),
+		showError: this.showError.bind(this),
+		addFeedback: (message) => addLoginFeedback(this, message),
+	})
+	await host.updateAvailableProviderCount?.()
+	await applyTuiPolicy(this)
+}
+
+function isTuiAuthBusy(im: InteractiveMode): boolean {
+	const { session } = im as unknown as LoginModeLike
+	if (!session?.isStreaming && !session?.isCompacting && !session?.isBashRunning && !loginTransitions.has(im))
+		return false
+	im.showWarning("Wait for the current work to finish before changing your Kimchi sign-in.")
+	return true
+}
+
+async function runTuiLogin(im: InteractiveMode, action: () => Promise<unknown>): Promise<boolean> {
+	if (isTuiAuthBusy(im)) return false
+	loginTransitions.add(im)
+	try {
+		await withOrgPolicySignInTransition(async () => {
+			await action()
+			await applyTuiPolicy(im)
+		})
+		return true
+	} finally {
+		loginTransitions.delete(im)
+	}
 }
 
 function visibleAuthProviders(providers: AuthSelectorProvider[]): AuthSelectorProvider[] {
@@ -199,23 +308,25 @@ async function startKimchiBrowserLogin(im: InteractiveMode, region: RegionId): P
 		}
 	}
 
-	await performKimchiBrowserLogin(
-		{
-			modelRegistry: asLoginRegistry(runtime),
-			// The user picked this model during login, so save it as their default.
-			setModel: (model) => session.setModel(model, { persist: true }),
-			// Preserve the active Kimchi provider model across login instead of
-			// forcing a switch — login is a credential refresh, not a model change.
-			getCurrentModel: () => session.model,
-			showStatus,
-			showError,
-			addFeedback: (message) => addLoginFeedback(im, message),
-			// Surface the generated browser-login URL in the TUI. The auto-open can land
-			// in the wrong browser or Chrome profile (and still "succeed"), so the user
-			// needs the URL to copy into the right one. console.log is swallowed under the TUI.
-			onBrowserUrl: (url) => addLoginFeedback(im, formatBrowserLoginMessage(url)),
-		},
-		{ region, selfHostedEndpoints },
+	await runTuiLogin(im, () =>
+		performKimchiBrowserLogin(
+			{
+				modelRegistry: asLoginRegistry(runtime),
+				// The user picked this model during login, so save it as their default.
+				setModel: (model) => session.setModel(model, { persist: true }),
+				// Preserve the active Kimchi provider model across login instead of
+				// forcing a switch — login is a credential refresh, not a model change.
+				getCurrentModel: () => session.model,
+				showStatus,
+				showError,
+				addFeedback: (message) => addLoginFeedback(im, message),
+				// Surface the generated browser-login URL in the TUI. The auto-open can land
+				// in the wrong browser or Chrome profile (and still "succeed"), so the user
+				// needs the URL to copy into the right one. console.log is swallowed under the TUI.
+				onBrowserUrl: (url) => addLoginFeedback(im, formatBrowserLoginMessage(url)),
+			},
+			{ region, selfHostedEndpoints },
+		),
 	)
 }
 
@@ -326,21 +437,23 @@ async function runKimchiApiKeyLogin(im: InteractiveMode, region: RegionId): Prom
 		endpoint = endpointInput.trim()
 	}
 
-	await performKimchiApiKeyLogin(
-		{
-			modelRegistry: registry,
-			setModel: (model) => session.setModel(model, { persist: true }),
-			getCurrentModel: () => session.model,
-			showStatus,
-			showError,
-			addFeedback: (message) => addLoginFeedback(im, message),
-		},
-		{
-			apiKey,
-			endpoint,
-			region,
-			selfHostedEndpoints,
-		},
+	await runTuiLogin(im, () =>
+		performKimchiApiKeyLogin(
+			{
+				modelRegistry: registry,
+				setModel: (model) => session.setModel(model, { persist: true }),
+				getCurrentModel: () => session.model,
+				showStatus,
+				showError,
+				addFeedback: (message) => addLoginFeedback(im, message),
+			},
+			{
+				apiKey,
+				endpoint,
+				region,
+				selfHostedEndpoints,
+			},
+		),
 	)
 }
 
@@ -489,22 +602,11 @@ async function runKimchiSsoLogin(im: InteractiveMode, region: RegionId): Promise
 	// The dialog drives the provider's registered OAuth login; the region the
 	// user just picked is handed over through the pending-region slot.
 	setPendingOAuthRegion(region)
-	await modeLike.showLoginDialog(KIMCHI_PROVIDER_ID, "Kimchi", () => showLoginChoiceSelector(im))
-
-	// The dialog returns after login completes (or is cancelled — then
-	// completeKimchiSsoLogin finds no OAuth credential and no-ops).
-	const ok = await completeKimchiSsoLogin({
-		modelRegistry: asLoginRegistry(runtime),
-		setModel: (model) => session.setModel(model, { persist: true }),
-		getCurrentModel: () => session.model,
-		showStatus: modeLike.showStatus?.bind(modeLike),
-		showError,
-		addFeedback: (message) => addLoginFeedback(im, message),
-	})
-	if (ok) {
-		void refreshBillingStatusFromConfig({ mode: "forced" })
-		await modeLike.updateAvailableProviderCount?.()
-	}
+	await runTuiLogin(
+		im,
+		() =>
+			modeLike.showLoginDialog?.(KIMCHI_PROVIDER_ID, "Kimchi", () => showLoginChoiceSelector(im)) ?? Promise.resolve(),
+	)
 }
 
 async function patchedShowOAuthSelector(this: InteractiveMode, mode: "login" | "logout") {
@@ -545,8 +647,15 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 
 				try {
 					if (isKimchiProvider(providerOption.id)) {
-						clearApiKey()
-						await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "")
+						const loggedOut = await runTuiLogin(im, async () => {
+							clearApiKey()
+							try {
+								await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "")
+							} finally {
+								await refreshOrgPolicyAfterLogin()
+							}
+						})
+						if (!loggedOut) return
 						void refreshBillingStatusFromConfig({ mode: "forced" })
 						await modeLike.updateAvailableProviderCount?.()
 						modeLike.showStatus?.("Logged out of Kimchi")
@@ -583,6 +692,10 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 async function patchedHandleLoginCommand(this: InteractiveMode, providerRef?: string) {
 	if (!providerRef) {
 		showLoginChoiceSelector(this)
+		return
+	}
+	if (providerRef === KIMCHI_PROVIDER_ID) {
+		await runTuiLogin(this, () => loginDelegate.original.call(this, providerRef))
 		return
 	}
 	return loginDelegate.original.call(this, providerRef)

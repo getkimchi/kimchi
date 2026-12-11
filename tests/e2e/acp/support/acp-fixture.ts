@@ -27,7 +27,7 @@ const REPO_ROOT = process.env.KIMCHI_REPO_ROOT
 	? resolve(process.env.KIMCHI_REPO_ROOT)
 	: fileURLToPath(new URL("../../../../", import.meta.url))
 
-const BINARY_PATH = resolve(REPO_ROOT, "dist/bin/kimchi")
+export const BINARY_PATH = resolve(REPO_ROOT, "dist/bin/kimchi")
 const PACKAGE_DIR = resolve(REPO_ROOT, "dist/share/kimchi")
 const TEST_EXTENSION_PATH = fileURLToPath(new URL("./test-ui-extension.js", import.meta.url))
 
@@ -133,6 +133,8 @@ export interface AcpFixtureOptions {
 	policy?: FakeOrgPolicy
 	/** Handle additional HTTP routes on the fake API server before built-in endpoints. */
 	httpHandler?: Parameters<typeof startFakeOpenAiServer>[0]["httpHandler"]
+	/** Local protocol fixtures can override endpoints without mutating the parent environment. */
+	env?: NodeJS.ProcessEnv | ((fakeBaseUrl: string) => NodeJS.ProcessEnv)
 	/** Reuse an existing home instead of a fresh temp dir (restart tests:
 	 *  the second CLI process must see the first one's session store). The
 	 *  fixture never deletes an overridden dir — the test owns its lifecycle. */
@@ -568,6 +570,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 				KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,
 				...(options.telemetry === undefined ? {} : { KIMCHI_TELEMETRY_ENABLED: String(options.telemetry) }),
 				...(mcp?.env ?? {}),
+				...(typeof options.env === "function" ? options.env(fake.baseUrl) : options.env),
 			},
 			cwd: options.processCwd ?? workDir,
 		})
