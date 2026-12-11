@@ -52,6 +52,7 @@ export interface LaunchSessionOptions {
 export interface DapToolDeps {
 	/** Session cwd (for resolving relative paths). */
 	cwd: string
+	assertTrusted: () => void
 	/** Look up an active session by id (from the session registry). */
 	getSession: (id: string) => DapSession | undefined
 	/** Remove a session from the registry after it has been terminated, so
@@ -164,11 +165,17 @@ function errorResult(message: string): ToolTextResult {
 	return { content: [{ type: "text", text: formatDapError(message) }], details: null }
 }
 
-/** Look up a session by id and throw a clean error if it doesn't exist. */
-function requireSession(deps: DapToolDeps, sessionId: string): DapSession {
+/** Look up a session by id and throw a clean error if it doesn't exist.
+ *  No trust check, so teardown still works after trust is revoked. */
+function findSession(deps: DapToolDeps, sessionId: string): DapSession {
 	const session = deps.getSession(sessionId)
 	if (!session) throw new Error(`No DAP session found for sessionId: ${sessionId}`)
 	return session
+}
+
+function requireSession(deps: DapToolDeps, sessionId: string): DapSession {
+	deps.assertTrusted()
+	return findSession(deps, sessionId)
 }
 
 // =============================================================================
@@ -537,7 +544,7 @@ export function createLayer1Tools(deps: DapToolDeps): ToolDefinition[] {
 			parameters: SessionIdSchema,
 			async execute(_toolCallId, params: Static<typeof SessionIdSchema>, _signal, _onUpdate, _ctx: ExtensionContext) {
 				try {
-					const session = requireSession(deps, params.session_id)
+					const session = findSession(deps, params.session_id)
 					await session.terminate()
 					deps.removeSession(params.session_id)
 					return textResult(`Session ${params.session_id.slice(0, 8)} terminated.`)

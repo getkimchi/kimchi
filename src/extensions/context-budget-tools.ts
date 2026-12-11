@@ -244,6 +244,7 @@ export const EXPECTED_UNRENDERABLE: ReadonlyArray<{ source: string; reason: stri
 function dapDeps(): DapToolDeps {
 	return {
 		cwd: CANONICAL_CWD,
+		assertTrusted: () => {},
 		getSession: () => undefined,
 		removeSession: () => undefined,
 		launchSession: async () => {

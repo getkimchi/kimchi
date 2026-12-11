@@ -10,7 +10,9 @@
 
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Container } from "@earendil-works/pi-tui"
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
+import { assertDapProjectTrusted, DAP_PROJECT_TRUST_ERROR } from "./project-trust.js"
 import type { DapSession } from "./session.js"
 import type { DapToolDeps, LaunchSessionOptions } from "./tools.js"
 import { createLayer1Tools, dapRenderCall } from "./tools.js"
@@ -78,6 +80,7 @@ function createDeps(stub?: StubSession): DapToolDeps {
 	if (stub) sessions.set(stub.id, stub)
 	return {
 		cwd: "/tmp",
+		assertTrusted: () => assertDapProjectTrusted("/tmp"),
 		getSession: (id: string) => sessions.get(id),
 		removeSession: (id: string) => {
 			sessions.delete(id)
@@ -125,9 +128,15 @@ describe("Layer 1 DAP tools", () => {
 	let tools: ReturnType<typeof createLayer1Tools>
 
 	beforeEach(() => {
+		resetProjectScopeTrustForTests()
+		setProjectScopeTrusted("/tmp", true)
 		stub = createStubSession()
 		deps = createDeps(stub)
 		tools = createLayer1Tools(deps)
+	})
+
+	afterEach(() => {
+		resetProjectScopeTrustForTests()
 	})
 
 	describe("tool registration", () => {
@@ -175,6 +184,7 @@ describe("Layer 1 DAP tools", () => {
 		it("returns an error when launchSession throws", async () => {
 			deps = {
 				cwd: "/tmp",
+				assertTrusted: () => assertDapProjectTrusted("/tmp"),
 				getSession: () => undefined,
 				removeSession: () => {},
 				launchSession: async () => {
@@ -314,6 +324,27 @@ describe("Layer 1 DAP tools", () => {
 			stub.getStackFrame.mockResolvedValue([])
 			const text = await executeTool(tools, "debug_backtrace", { session_id: stub.id })
 			expect(text).toContain("No stack frames")
+		})
+	})
+
+	describe("project trust enforcement", () => {
+		it("returns the trust error before looking up an existing session", async () => {
+			setProjectScopeTrusted("/tmp", false)
+
+			const text = await executeTool(tools, "debug_continue", { session_id: stub.id })
+
+			expect(text).toContain(DAP_PROJECT_TRUST_ERROR)
+			expect(text).not.toContain("No DAP session found")
+			expect(stub.continue).not.toHaveBeenCalled()
+		})
+
+		it("allows debug_terminate cleanup while untrusted", async () => {
+			setProjectScopeTrusted("/tmp", false)
+
+			const text = await executeTool(tools, "debug_terminate", { session_id: stub.id })
+
+			expect(text).toContain("terminated")
+			expect(stub.terminate).toHaveBeenCalledTimes(1)
 		})
 	})
 

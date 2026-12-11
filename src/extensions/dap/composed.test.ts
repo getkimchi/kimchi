@@ -10,7 +10,8 @@
 // fields) so assertions are on the orchestration, not the DAP wire protocol.
 // No subprocesses are spawned.
 
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import type { ComposedDeps } from "./composed.js"
 import {
 	ComposedTimeoutError,
@@ -21,6 +22,7 @@ import {
 	debugWatchChange,
 	TRACE_SENTINEL,
 } from "./composed.js"
+import { assertDapProjectTrusted, DAP_PROJECT_TRUST_ERROR } from "./project-trust.js"
 import type { DapSession } from "./session.js"
 import type {
 	Breakpoint,
@@ -115,6 +117,7 @@ function createDeps(stub?: StubSession): { deps: ComposedDeps; sessions: Map<str
 	if (stub) sessions.set(stub.id, stub)
 	const deps: ComposedDeps = {
 		cwd: "/tmp",
+		assertTrusted: () => assertDapProjectTrusted("/tmp"),
 		getSession: (id: string) => sessions.get(id),
 		launchSession: async (opts: { program: string }) => {
 			const s = createStubSession("launched-ddd-eee-fff")
@@ -143,6 +146,29 @@ function frame(id: number, name: string, file: string, line: number): StackFrame
 // =============================================================================
 // Tests
 // =============================================================================
+
+beforeEach(() => {
+	resetProjectScopeTrustForTests()
+	setProjectScopeTrusted("/tmp", true)
+})
+
+afterEach(() => {
+	resetProjectScopeTrustForTests()
+})
+
+describe("composed tools — project trust", () => {
+	it("returns the trust error before looking up an existing session", async () => {
+		const stub = createStubSession()
+		const { deps } = createDeps(stub)
+		setProjectScopeTrusted("/tmp", false)
+
+		await expect(debugStateAt(deps, { sessionId: stub.id, file: "app.ts", line: 10 })).rejects.toThrow(
+			DAP_PROJECT_TRUST_ERROR,
+		)
+		expect(stub.setBreakpoint).not.toHaveBeenCalled()
+		expect(stub.terminate).not.toHaveBeenCalled()
+	})
+})
 
 describe("composed tools — constants", () => {
 	it("exports DEFAULT_COMPOSED_TIMEOUT_MS = 30000", () => {
