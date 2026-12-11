@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("../settings-watcher.js", () => ({
@@ -10,7 +13,13 @@ vi.mock("../resources/definitions.js", () => ({
 }))
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { isProjectScopeAllowed, resetProjectScopeTrustForTests } from "../project-scope-trust.js"
+import {
+	isProjectScopeAllowed,
+	isProjectWorkspaceCodeAllowed,
+	pinProjectTrustResolution,
+	resetProjectScopeTrustForTests,
+	setProjectWorkspaceCodeAllowed,
+} from "../project-scope-trust.js"
 import { invalidateResourceDefinitionsCache } from "../resources/definitions.js"
 import { setSettingsProjectTrusted, setToolGateSession } from "../settings-watcher.js"
 import settingsTrustSyncExtension from "./settings-trust-sync.js"
@@ -18,6 +27,8 @@ import settingsTrustSyncExtension from "./settings-trust-sync.js"
 const mockSync = vi.mocked(setSettingsProjectTrusted)
 const mockToolGate = vi.mocked(setToolGateSession)
 const mockInvalidate = vi.mocked(invalidateResourceDefinitionsCache)
+
+let projectDir: string
 
 interface SessionStartCtx {
 	isProjectTrusted?: () => boolean
@@ -40,6 +51,7 @@ function sessionStartHandler(): SessionStartHandler {
 }
 
 beforeEach(() => {
+	projectDir = mkdtempSync(join(tmpdir(), "settings-trust-sync-"))
 	mockSync.mockReset()
 	mockToolGate.mockReset()
 	mockInvalidate.mockReset()
@@ -49,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks()
 	resetProjectScopeTrustForTests()
+	rmSync(projectDir, { recursive: true, force: true })
 })
 
 describe("settingsTrustSyncExtension", () => {
@@ -124,5 +137,95 @@ describe("settingsTrustSyncExtension", () => {
 		)
 		expect(mockSync).not.toHaveBeenCalled()
 		expect(warn).toHaveBeenCalled()
+	})
+
+	describe("project trust propagation", () => {
+		it("copies a trusted session decision to both gates when trust resources exist", () => {
+			mkdirSync(join(projectDir, ".kimchi"))
+			writeFileSync(join(projectDir, ".kimchi", "config.json"), "{}\n")
+
+			sessionStartHandler()({}, { isProjectTrusted: () => true, cwd: projectDir })
+
+			expect(isProjectScopeAllowed(projectDir)).toBe(true)
+			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(true)
+		})
+
+		it("copies an untrusted session decision to both gates when trust resources exist", () => {
+			mkdirSync(join(projectDir, ".kimchi"))
+			writeFileSync(join(projectDir, ".kimchi", "config.json"), "{}\n")
+			setProjectWorkspaceCodeAllowed(projectDir, true)
+
+			sessionStartHandler()({}, { isProjectTrusted: () => false, cwd: projectDir })
+
+			expect(isProjectScopeAllowed(projectDir)).toBe(false)
+			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(false)
+		})
+
+		it.each([
+			["--approve", true, true],
+			["--no-approve", false, false],
+			["always", true, true],
+			["never", false, true],
+			["ask", false, true],
+		])("preserves the preloaded workspace gate without resources for %s", (_origin, preloadedWorkspaceAllowed, sessionTrusted) => {
+			setProjectWorkspaceCodeAllowed(projectDir, preloadedWorkspaceAllowed)
+
+			sessionStartHandler()({}, { isProjectTrusted: () => sessionTrusted, cwd: projectDir })
+
+			expect(isProjectScopeAllowed(projectDir)).toBe(sessionTrusted)
+			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(preloadedWorkspaceAllowed)
+		})
+
+		describe("after automatic no-resource trust", () => {
+			beforeEach(() => {
+				// Pre-main or ACP resolution for a folder without trust resources.
+				pinProjectTrustResolution(projectDir, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+			})
+
+			it.each([
+				"startup",
+				"reload",
+				"new",
+			])("keeps TypeScript denied when a package.json appears before session_start (%s)", (reason) => {
+				const handler = sessionStartHandler()
+				handler({ type: "session_start", reason: "startup" }, { isProjectTrusted: () => true, cwd: projectDir })
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				handler({ type: "session_start", reason }, { isProjectTrusted: () => true, cwd: projectDir })
+
+				expect(isProjectScopeAllowed(projectDir)).toBe(true)
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(false)
+			})
+
+			it("keeps an intentional grant made after the automatic pin", () => {
+				// An ACP trust write is an intentional decision.
+				setProjectWorkspaceCodeAllowed(projectDir, true)
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				sessionStartHandler()({}, { isProjectTrusted: () => true, cwd: projectDir })
+
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(true)
+			})
+
+			it("still closes the gate when the session becomes untrusted", () => {
+				writeFileSync(join(projectDir, "package.json"), "{}\n")
+
+				sessionStartHandler()({}, { isProjectTrusted: () => false, cwd: projectDir })
+
+				expect(isProjectScopeAllowed(projectDir)).toBe(false)
+				expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(false)
+			})
+		})
+
+		it("opens the gate on a prompt grant when startup pinned an ordinary denial", () => {
+			// Resources present with "ask": pre-main denies both, then the
+			// interactive prompt grants.
+			writeFileSync(join(projectDir, "package.json"), "{}\n")
+			pinProjectTrustResolution(projectDir, { projectScopeAllowed: false, workspaceCodeAllowed: false })
+
+			sessionStartHandler()({}, { isProjectTrusted: () => true, cwd: projectDir })
+
+			expect(isProjectWorkspaceCodeAllowed(projectDir)).toBe(true)
+		})
 	})
 })

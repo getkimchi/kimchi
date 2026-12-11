@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 
 // Mock fs and child_process so we control marker-file presence and binary availability
 vi.mock("node:fs", () => ({
@@ -17,13 +18,30 @@ vi.mock("node:child_process", () => ({
 }))
 
 import {
-	detectMissingCandidates,
-	detectServerForPath,
-	detectServers,
+	detectMissingCandidates as detectMissingCandidatesWithScope,
+	detectServerForPath as detectServerForPathWithScope,
+	detectServers as detectServersWithScope,
+	detectTrustBlockedCandidates,
 	findMainRepoRoot,
 	resolveTsNativeServerPath,
 	resolveTsserverPath,
 } from "./servers.js"
+
+const PROJECT_SCOPE = { sessionCwd: "/project" } as const
+
+// Existing selection cases run with an explicit trusted scope. New policy cases
+// below call the production functions directly with their own scope.
+function detectServers(cwd: string) {
+	return detectServersWithScope(cwd, PROJECT_SCOPE)
+}
+
+function detectMissingCandidates(cwd: string) {
+	return detectMissingCandidatesWithScope(cwd, PROJECT_SCOPE)
+}
+
+function detectServerForPath(filePath: string) {
+	return detectServerForPathWithScope(filePath, PROJECT_SCOPE)
+}
 
 const mockExistsSync = vi.mocked(fs.existsSync)
 const mockSpawnSync = vi.mocked(spawnSync)
@@ -33,6 +51,8 @@ const mockReaddirSync = vi.mocked(fs.readdirSync)
 
 // Suppress Bun global so exists() uses the spawnSync path
 beforeEach(() => {
+	resetProjectScopeTrustForTests()
+	setProjectWorkspaceCodeAllowed("/project", true)
 	mockExistsSync.mockReset()
 	mockSpawnSync.mockReset()
 	mockStatSync.mockReset()
@@ -316,14 +336,15 @@ describe("resolveTsserverPath", () => {
 		expect(resolveTsserverPath("/cwd")).toBe(localTsserver)
 	})
 
-	it("returns main repo tsserver.js when cwd is a worktree without local node_modules", () => {
+	it("does not select main repo tsserver.js for a trusted worktree without local node_modules", () => {
+		setProjectWorkspaceCodeAllowed("/cwd", true)
 		const dotGit = "/cwd/.git"
 		mockExistsSync.mockImplementation((p: unknown) => p === dotGit || p === mainTsserver)
-		expect(resolveTsserverPath("/cwd")).toBe(mainTsserver)
+		expect(resolveTsserverPath("/cwd")).toBeUndefined()
 	})
 
 	it("returns undefined when not in a worktree and no local TypeScript", () => {
-		// .git doesn't exist -> findMainRepoRoot returns undefined early
+		// Repository metadata cannot make another checkout's package eligible.
 		mockExistsSync.mockReturnValue(false)
 		expect(resolveTsserverPath("/cwd")).toBeUndefined()
 	})
@@ -369,10 +390,11 @@ describe("resolveTsNativeServerPath", () => {
 		expect(resolveTsNativeServerPath("/cwd")).toBeUndefined()
 	})
 
-	it("falls back to the main-repo bin when cwd is a worktree without its own typescript", () => {
+	it("does not select the main-repo bin for a trusted worktree without its own typescript", () => {
+		setProjectWorkspaceCodeAllowed("/cwd", true)
 		const dotGit = "/cwd/.git"
 		mockExistsSync.mockImplementation((p: unknown) => p === dotGit || p === mainNativeBin)
-		expect(resolveTsNativeServerPath("/cwd")).toBe(mainNativeBin)
+		expect(resolveTsNativeServerPath("/cwd")).toBeUndefined()
 	})
 
 	it("returns undefined when no resolvable typescript exists anywhere", () => {
@@ -574,5 +596,140 @@ describe("detectServerForPath — file-anchored lazy activation", () => {
 			throw new Error("existsSync must not be called for unsupported extensions")
 		})
 		expect(detectServerForPath("/project/README.md")).toBeNull()
+	})
+})
+
+describe("TypeScript repository containment", () => {
+	const flavors = [
+		["native", "node_modules/typescript/bin/tsc", "typescript-native"],
+		["classic", "node_modules/typescript/lib/tsserver.js", "typescript-language-server"],
+	] as const
+
+	it.each(
+		flavors,
+	)("allows a project root above the session cwd in the same repository (%s)", (_flavor, compiler, name) => {
+		setFiles([".git", "package.json", compiler])
+		setBinaries(["typescript-language-server"])
+
+		const result = detectServerForPathWithScope("/project/src/app.ts", { sessionCwd: "/project/src" })
+		expect(result?.server.name).toBe(name)
+		expect(result?.root).toBe("/project")
+	})
+
+	it.each(flavors)("allows a nested package within the session repository (%s)", (_flavor, compiler, name) => {
+		setFiles([".git", "packages/web/package.json", `packages/web/${compiler}`])
+		setBinaries(["typescript-language-server"])
+
+		const result = detectServerForPathWithScope("/project/packages/web/src/app.ts", PROJECT_SCOPE)
+		expect(result?.server.name).toBe(name)
+		expect(result?.root).toBe("/project/packages/web")
+	})
+
+	it.each(
+		flavors,
+	)("rejects a disjoint sibling repository before %s compiler resolution or PATH probing", (_flavor, compiler) => {
+		const siblingRoot = "/sibling"
+		const siblingFiles = new Set([`${siblingRoot}/.git`, `${siblingRoot}/package.json`, `${siblingRoot}/${compiler}`])
+		mockExistsSync.mockImplementation((p: unknown) => siblingFiles.has(String(p)))
+		setBinaries(["typescript-language-server"])
+
+		const siblingRepoFile = `${siblingRoot}/src/app.ts`
+		expect(detectServerForPathWithScope(siblingRepoFile, PROJECT_SCOPE)).toBeNull()
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+
+	it.each(
+		flavors,
+	)("rejects a nested separate Git worktree or submodule before %s compiler resolution or PATH probing", (_flavor, compiler) => {
+		setFiles([".git", "nested/.git", "nested/package.json", `nested/${compiler}`])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectServerForPathWithScope("/project/nested/src/app.ts", PROJECT_SCOPE)).toBeNull()
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+})
+
+describe("TypeScript workspace-code trust guard", () => {
+	it.each([
+		["native", "node_modules/typescript/bin/tsc"],
+		["classic", "node_modules/typescript/lib/tsserver.js"],
+	])("denied startup returns no %s config before compiler resolution or PATH probing", (_flavor, compiler) => {
+		setProjectWorkspaceCodeAllowed("/project", false)
+		setFiles(["package.json", compiler])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectServersWithScope("/project", PROJECT_SCOPE)).toEqual([])
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+
+	it.each([
+		["native", "node_modules/typescript/bin/tsc"],
+		["classic", "node_modules/typescript/lib/tsserver.js"],
+	])("denied missing-candidate classification does not resolve the %s compiler or probe PATH", (_flavor, compiler) => {
+		setProjectWorkspaceCodeAllowed("/project", false)
+		setFiles(["package.json", compiler])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectMissingCandidatesWithScope("/project", PROJECT_SCOPE)).toEqual([])
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+
+	it.each([
+		["native", "node_modules/typescript/bin/tsc"],
+		["classic", "node_modules/typescript/lib/tsserver.js"],
+	])("denied lazy %s detection returns no config before compiler resolution or PATH probing", (_flavor, compiler) => {
+		setProjectWorkspaceCodeAllowed("/project", false)
+		setFiles(["package.json", compiler])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectServerForPathWithScope("/project/src/app.ts", PROJECT_SCOPE)).toBeNull()
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+
+	it("missing workspace-code state denies startup TypeScript selection", () => {
+		resetProjectScopeTrustForTests()
+		setFiles(["package.json"])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectServersWithScope("/project", PROJECT_SCOPE)).toEqual([])
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+	})
+
+	it("other languages still select without workspace-code state", () => {
+		resetProjectScopeTrustForTests()
+		setFiles(["go.mod"])
+		setBinaries(["gopls"])
+
+		expect(detectServersWithScope("/project", PROJECT_SCOPE).map((s) => s.name)).toEqual(["gopls"])
+	})
+})
+
+describe("detectTrustBlockedCandidates", () => {
+	it("reports the TypeScript winner using markers only", () => {
+		setProjectWorkspaceCodeAllowed("/project", false)
+		setFiles(["package.json", "node_modules/typescript/bin/tsc"])
+		setBinaries(["typescript-language-server"])
+
+		expect(detectTrustBlockedCandidates("/project", PROJECT_SCOPE).map((s) => s.name)).toEqual([
+			"typescript-language-server",
+		])
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(mockExistsSync.mock.calls.some(([p]) => String(p).includes("node_modules/typescript"))).toBe(false)
+	})
+
+	it("returns no blocked candidate for trusted TypeScript", () => {
+		setFiles(["package.json"])
+		expect(detectTrustBlockedCandidates("/project", PROJECT_SCOPE)).toEqual([])
+	})
+
+	it("returns no blocked candidate for another language without trust state", () => {
+		resetProjectScopeTrustForTests()
+		setFiles(["go.mod"])
+		expect(detectTrustBlockedCandidates("/project", PROJECT_SCOPE)).toEqual([])
 	})
 })

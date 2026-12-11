@@ -25,7 +25,23 @@ import {
 	waitForDiagnostics,
 } from "./lsp/client.js"
 import { applyWorkspaceEdit } from "./lsp/edits.js"
-import { detectMissingCandidates, detectServerForPath, detectServers, findRoot, serverForFile } from "./lsp/servers.js"
+import {
+	detectMissingCandidates,
+	detectServerForPath,
+	detectServers,
+	detectTrustBlockedCandidates,
+	findRoot,
+	serverForFile,
+} from "./lsp/servers.js"
+import {
+	assertCanAcquireServerAtRoot,
+	canAcquireServer,
+	canAcquireServerAtRoot,
+	isWorkspaceTypeScript,
+	type LspExecutionScope,
+	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
+} from "./lsp/trust-policy.js"
 import type {
 	Hover,
 	Location,
@@ -99,11 +115,17 @@ function lspSystemPrompt(servers: ServerConfig[]): string {
 LSP tools are available when a language server is detected on PATH (this session: ${languages}).`
 }
 
+const TRUST_BLOCKED_STATUS = "LSP: TypeScript disabled (project not trusted)"
+
 export default function (pi: ExtensionAPI) {
 	let cwd = ""
+	let executionScope: LspExecutionScope = { sessionCwd: "" }
 	let activeServers: ReturnType<typeof detectServers> = []
 	let degradedServers: ReturnType<typeof detectMissingCandidates> = []
+	let trustBlockedServers: ReturnType<typeof detectTrustBlockedCandidates> = []
 	let ui: ExtensionUIContext | undefined
+	/** Whether the status shows that a mid-session denial blocked an active server. */
+	let revokedStatusShown = false
 	// The five lsp_* tools (~670 est of
 	// description+schema) are dead weight when no language server exists for the
 	// session cwd — every execute() would only answer "No LSP server available".
@@ -193,6 +215,7 @@ export default function (pi: ExtensionAPI) {
 		phase: FailurePhase,
 		statusUi: ExtensionUIContext | undefined,
 	): void {
+		if (err instanceof TypeScriptProjectTrustError) return
 		const key = clientKey(server, root)
 		if (failedClients.has(key)) return
 		failedClients.set(key, phase)
@@ -216,6 +239,7 @@ export default function (pi: ExtensionAPI) {
 	 *  this session instead of re-spawning a doomed server. Throws a
 	 *  human-readable error so tool handlers surface something actionable. */
 	async function startClient(server: ServerConfig, root: string): Promise<LspClient> {
+		assertCanAcquireServerAtRoot(server, root, executionScope)
 		const phase = failedClients.get(clientKey(server, root))
 		if (phase) {
 			throw new Error(
@@ -223,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 			)
 		}
 		try {
-			return await getOrCreateClient(server, root)
+			return await getOrCreateClient(server, root, executionScope)
 		} catch (err) {
 			noteClientFailure(server, root, err, "start", ui)
 			throw err
@@ -241,9 +265,11 @@ export default function (pi: ExtensionAPI) {
 	 *  visibility vote that hid the lsp_* tools so the next request's tools
 	 *  array carries them, and mirror the session-start statusline. */
 	function maybeActivateForPath(resolved: string, statusUi: ExtensionUIContext | undefined): void {
-		const hit = detectServerForPath(resolved)
+		const hit = detectServerForPath(resolved, executionScope)
 		if (!hit) return
 		activeServers = [hit.server]
+		revokedStatusShown = false
+		if (isWorkspaceTypeScript(hit.server)) trustBlockedServers = []
 		activationRoot = hit.root
 		// A degraded "not installed" report from session start is stale the
 		// moment activation succeeds.
@@ -283,6 +309,17 @@ export default function (pi: ExtensionAPI) {
 		debug(`LSP: ${hit.server.name} activated mid-session for ${hit.root}`)
 	}
 
+	/** Re-detect a formerly blocked TypeScript winner on direct tool use. */
+	function serversForTool(filePath: string): ServerConfig[] {
+		if (activeServers.length === 0 && trustBlockedServers.length > 0) {
+			maybeActivateForPath(filePath, ui)
+		}
+		if (serverForFile(filePath, trustBlockedServers) && detectTrustBlockedCandidates(cwd, executionScope).length > 0) {
+			throw new TypeScriptProjectTrustError()
+		}
+		return activeServers.length > 0 ? activeServers : detectServers(cwd, executionScope)
+	}
+
 	/** Client root for a file: findRoot bounded by the activation root when
 	 *  the file lives inside it, otherwise by the session cwd. findRoot's
 	 *  boundary gives monorepo nested packages their own roots and falls
@@ -305,28 +342,56 @@ export default function (pi: ExtensionAPI) {
 		pendingRefresh = undefined
 	}
 
+	/** Active servers that current trust still allows. An ACP denial can close
+	 *  the TypeScript gate mid-session, and a later grant can open it again. */
+	function trustedActiveServers(): ServerConfig[] {
+		return activeServers.filter((server) => canAcquireServer(server, executionScope))
+	}
+
 	createSystemPromptBlocks(pi, "lsp").register({
 		id: "lsp-tools",
-		render: () => (activeServers.length > 0 ? lspSystemPrompt(activeServers) : undefined),
+		render: () => {
+			const servers = trustedActiveServers()
+			return servers.length > 0 ? lspSystemPrompt(servers) : undefined
+		},
+	})
+
+	// This extension registers before prompt construction, so the tools of the
+	// turn that starts now already match the current trust.
+	pi.on("before_agent_start", () => {
+		if (activeServers.length === 0) return
+		const trusted = trustedActiveServers()
+		if (trusted.length === 0) visibility.disable(LSP_TOOL_NAMES)
+		else visibility.enable(LSP_TOOL_NAMES)
+		const revoked = trusted.length < activeServers.length
+		if (revoked === revokedStatusShown) return
+		revokedStatusShown = revoked
+		ui?.setStatus("lsp", revoked ? TRUST_BLOCKED_STATUS : statusText())
 	})
 
 	// ── Session start: detect servers, hook file sync, shutdown on exit ─────────
 
 	pi.on("session_start", async (_event, ctx) => {
 		cwd = ctx.cwd
+		executionScope = { sessionCwd: ctx.cwd }
 		noteSessionStart()
 		ui = ctx.hasUI ? ctx.ui : undefined
 		degradedServers = []
+		trustBlockedServers = []
+		revokedStatusShown = false
 		failedClients = new Map()
 		reportedFailures = new Set()
-		activeServers = detectServers(cwd)
+		activeServers = detectServers(cwd, executionScope)
 		activationRoot = undefined
 
 		// Compute missing candidates independently of active servers. In a mixed
 		// repo (e.g. both go.mod and package.json present but only one server
 		// binary installed), this catches the missing server and surfaces it.
-		degradedServers = detectMissingCandidates(cwd)
-		if (degradedServers.length > 0 && ui) {
+		degradedServers = detectMissingCandidates(cwd, executionScope)
+		trustBlockedServers = detectTrustBlockedCandidates(cwd, executionScope)
+		if (trustBlockedServers.length > 0 && ui) {
+			ui.setStatus("lsp", TRUST_BLOCKED_STATUS)
+		} else if (degradedServers.length > 0 && ui) {
 			const names = degradedServers.map((s) => s.name).join(", ")
 			if (activeServers.length > 0) {
 				// Partial degradation: some servers active, some missing
@@ -360,6 +425,7 @@ export default function (pi: ExtensionAPI) {
 			ui = undefined
 		}
 		degradedServers = []
+		trustBlockedServers = []
 		failedClients = new Map()
 		reportedFailures = new Set()
 		// The client registry is shared by every session in this process (the
@@ -421,6 +487,7 @@ export default function (pi: ExtensionAPI) {
 		// the activation root instead of the session cwd — findRoot's session-cwd
 		// clamp cannot see markers above the cwd.
 		const root = clientRootForFile(resolved, server)
+		if (!canAcquireServerAtRoot(server, root, executionScope)) return
 		// Skip servers that already failed on this root this session —
 		// re-spawning once per file op floods the output with the same error.
 		if (hasClientFailed(server, root)) return
@@ -444,7 +511,7 @@ export default function (pi: ExtensionAPI) {
 		// (sendMessage below) rides in the same best-effort sync bucket.
 		let phase: FailurePhase = "start"
 		try {
-			const client = await getOrCreateClient(server, root)
+			const client = await getOrCreateClient(server, root, executionScope)
 			phase = "sync"
 			{
 				await refreshFile(client, resolved)
@@ -468,6 +535,9 @@ export default function (pi: ExtensionAPI) {
 						timeoutMs: DIAG_WAIT_TIMEOUT_MS,
 					})
 				}
+				// The catch below skips trust errors, so a revoked chain neither
+				// steers stale diagnostics nor overwrites the blocked status.
+				if (client.revoked) throw new TypeScriptRevocationError()
 				if (gotDiagnostics) {
 					const entry = client.diagnostics.get(uri)
 					const diags = entry?.diagnostics ?? []
@@ -522,7 +592,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const filePath = path.isAbsolute(params.file_path) ? params.file_path : path.join(cwd, params.file_path)
-			const servers = activeServers.length > 0 ? activeServers : detectServers(cwd)
+			const servers = serversForTool(filePath)
 			const server = serverForFile(filePath, servers)
 			if (!server) {
 				return { content: [{ type: "text", text: "No LSP server available for this file type." }], details: null }
@@ -557,6 +627,9 @@ export default function (pi: ExtensionAPI) {
 				endWork()
 			}
 
+			// A revocation during the wait leaves only stale cached diagnostics.
+			if (client.revoked) throw new TypeScriptRevocationError()
+
 			const entry = client.diagnostics.get(uri)
 			if (!entry || entry.diagnostics.length === 0) {
 				return { content: [{ type: "text", text: "No diagnostics found — file looks clean." }], details: null }
@@ -583,7 +656,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const filePath = path.isAbsolute(params.file_path) ? params.file_path : path.join(cwd, params.file_path)
-			const servers = activeServers.length > 0 ? activeServers : detectServers(cwd)
+			const servers = serversForTool(filePath)
 			const server = serverForFile(filePath, servers)
 			if (!server) {
 				return { content: [{ type: "text", text: "No LSP server available for this file type." }], details: null }
@@ -630,7 +703,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const filePath = path.isAbsolute(params.file_path) ? params.file_path : path.join(cwd, params.file_path)
-			const servers = activeServers.length > 0 ? activeServers : detectServers(cwd)
+			const servers = serversForTool(filePath)
 			const server = serverForFile(filePath, servers)
 			if (!server) {
 				return { content: [{ type: "text", text: "No LSP server available for this file type." }], details: null }
@@ -680,7 +753,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const filePath = path.isAbsolute(params.file_path) ? params.file_path : path.join(cwd, params.file_path)
-			const servers = activeServers.length > 0 ? activeServers : detectServers(cwd)
+			const servers = serversForTool(filePath)
 			const server = serverForFile(filePath, servers)
 			if (!server) {
 				return { content: [{ type: "text", text: "No LSP server available for this file type." }], details: null }
@@ -727,7 +800,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const filePath = path.isAbsolute(params.file_path) ? params.file_path : path.join(cwd, params.file_path)
-			const servers = activeServers.length > 0 ? activeServers : detectServers(cwd)
+			const servers = serversForTool(filePath)
 			const server = serverForFile(filePath, servers)
 			if (!server) {
 				return { content: [{ type: "text", text: "No LSP server available for this file type." }], details: null }

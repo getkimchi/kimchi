@@ -36,8 +36,8 @@ import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
-import { setProjectScopeTrusted } from "./project-scope-trust.js"
-import { resolvePreMainProjectTrustWithOverrides } from "./project-trust.js"
+import { pinProjectTrustResolution } from "./project-scope-trust.js"
+import { resolvePreMainProjectTrustResolutionWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
 // IMPORTANT: must be first local import — patches InteractiveMode.prototype
 // before any module can construct an InteractiveMode instance.
@@ -527,10 +527,12 @@ async function cliMain(): Promise<void> {
 		const cliTrustOverride =
 			cliTrustOptions["no-approve"] === true ? false : cliTrustOptions.approve === true ? true : undefined
 		const preMainAgentDir = process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir()
-		setProjectScopeTrusted(
+		const preMainTrust = resolvePreMainProjectTrustResolutionWithOverrides(
 			process.cwd(),
-			resolvePreMainProjectTrustWithOverrides(process.cwd(), preMainAgentDir, cliTrustOverride),
+			preMainAgentDir,
+			cliTrustOverride,
 		)
+		pinProjectTrustResolution(process.cwd(), preMainTrust)
 
 		const dispatch = await dispatchSubcommand(originalArgs)
 		if (dispatch.kind === "handled") {

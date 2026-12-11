@@ -1,9 +1,9 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
+import { STARTUP_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import type { KimchiFixture } from "./support/kimchi-fixture.js"
-import { pinStatusLineElements, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { PROMPT_READY, pinStatusLineElements, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -130,6 +130,43 @@ test("LSP active state shows status-bar segment and includes prompt in a TS proj
 
 			// LSP system prompt MUST appear in requests — server is active.
 			expect(anyRequestContains(fixture, LSP_PROMPT_PHRASE)).toBe(true)
+		},
+	)
+})
+
+// =============================================================================
+// Scenario 4: Untrusted TypeScript keeps its own status through a narrow resize
+// =============================================================================
+
+test("LSP trust-blocked status renders through existing truncation at narrow widths", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "lsp-trust-blocked-narrow",
+			trustWorkDir: false,
+			responses: [{ stream: ["Done."] }],
+			env: { KIMCHI_LSP_BINARIES: "" },
+			beforeReady: async (t) => {
+				await waitForText(t, "Trust project folder?", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				for (let i = 0; i < 3; i++) {
+					t.keyDown()
+					await new Promise((resolve) => setTimeout(resolve, 50))
+				}
+				t.submit("")
+			},
+			seedHome: (homeDir, workDir) => {
+				pinStatusLineElements(homeDir, "lsp")
+				writeFileSync(join(workDir, "package.json"), '{"name":"untrusted-ts","version":"1.0.0"}\n')
+			},
+		},
+		async (_fixture, trace) => {
+			await waitForText(terminal, "LSP: TypeScript disabled (project not trusted)", { full: false })
+			terminal.resize(44, TUI_TEST_CONFIG.rows)
+			await waitForText(terminal, "LSP: TypeScript disabled", { full: false })
+			expect(viewText(terminal)).toContain(PROMPT_READY)
+			expect(viewText(terminal)).not.toContain("not installed")
+			expect(viewText(terminal)).not.toContain("failed to start")
+			trace.step("narrow footer retained the blocked status prefix and a usable prompt")
 		},
 	)
 })

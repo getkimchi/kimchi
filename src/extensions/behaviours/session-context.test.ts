@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 import {
 	collectProbes,
+	defaultResolverIO,
 	parseRemoteHost,
 	type ResolverIO,
 	resolveSessionContext,
@@ -241,5 +243,33 @@ describe("resolveSessionContext", () => {
 		})
 		expect(called).toBe(false)
 		expect(ctx.lspServes.size).toBe(0)
+	})
+})
+
+describe("defaultResolverIO LSP detection", () => {
+	let cwd: string
+
+	beforeEach(() => {
+		cwd = mkdtempSync(join(tmpdir(), "kimchi-session-lsp-trust-"))
+		mkdirSync(join(cwd, "node_modules/typescript/bin"), { recursive: true })
+		writeFileSync(join(cwd, "package.json"), "{}\n")
+		writeFileSync(join(cwd, "node_modules/typescript/bin/tsc"), "")
+		resetProjectScopeTrustForTests()
+	})
+
+	afterEach(() => {
+		resetProjectScopeTrustForTests()
+		rmSync(cwd, { recursive: true, force: true })
+	})
+
+	it("uses its explicit cwd as the TypeScript execution scope", () => {
+		setProjectWorkspaceCodeAllowed(cwd, false)
+		setProjectWorkspaceCodeAllowed(join(cwd, "unrelated"), true)
+		expect([...defaultResolverIO.detectLspExtensions(cwd)]).toEqual([])
+
+		setProjectWorkspaceCodeAllowed(cwd, true)
+		expect(defaultResolverIO.detectLspExtensions(cwd)).toEqual(
+			new Set(["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]),
+		)
 	})
 })

@@ -1,11 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { type DefaultProjectTrust, ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+	type ProjectTrustResolution,
 	resolveHeadlessProjectTrust,
+	resolveHeadlessProjectTrustResolution,
 	resolvePreMainProjectTrust,
+	resolvePreMainProjectTrustResolution,
+	resolvePreMainProjectTrustResolutionWithOverrides,
 	resolvePreMainProjectTrustWithOverrides,
 } from "./project-trust.js"
 
@@ -22,6 +26,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	vi.restoreAllMocks()
 	rmSync(root, { recursive: true, force: true })
 })
 
@@ -33,6 +38,180 @@ function addProjectSettings(settings: Record<string, unknown> = {}): void {
 function writeGlobalDefaultProjectTrust(defaultProjectTrust: string): void {
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust }))
 }
+
+describe("resolveHeadlessProjectTrustResolution", () => {
+	const cases: Array<{
+		name: string
+		resources: boolean
+		decision?: boolean
+		defaultProjectTrust: DefaultProjectTrust | undefined
+		expected: ProjectTrustResolution
+	}> = [
+		{
+			name: "persisted trust without resources",
+			resources: false,
+			decision: true,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: true },
+		},
+		{
+			name: "persisted trust with resources",
+			resources: true,
+			decision: true,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: true },
+		},
+		{
+			name: "persisted denial without resources",
+			resources: false,
+			decision: false,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: false, workspaceCodeAllowed: false },
+		},
+		{
+			name: "persisted denial with resources",
+			resources: true,
+			decision: false,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: false, workspaceCodeAllowed: false },
+		},
+		{
+			name: "persisted denial without resources under always",
+			resources: false,
+			decision: false,
+			defaultProjectTrust: "always",
+			expected: { projectScopeAllowed: false, workspaceCodeAllowed: false },
+		},
+		{
+			name: "no resources with ask",
+			resources: false,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: false },
+		},
+		{
+			name: "no resources with always",
+			resources: false,
+			defaultProjectTrust: "always",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: true },
+		},
+		{
+			name: "no resources with never",
+			resources: false,
+			defaultProjectTrust: "never",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: false },
+		},
+		{
+			name: "no resources with an undefined default",
+			resources: false,
+			defaultProjectTrust: undefined,
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: false },
+		},
+		{
+			name: "resources with always",
+			resources: true,
+			defaultProjectTrust: "always",
+			expected: { projectScopeAllowed: true, workspaceCodeAllowed: true },
+		},
+		{
+			name: "resources with never",
+			resources: true,
+			defaultProjectTrust: "never",
+			expected: { projectScopeAllowed: false, workspaceCodeAllowed: false },
+		},
+		{
+			name: "resources with headless ask",
+			resources: true,
+			defaultProjectTrust: "ask",
+			expected: { projectScopeAllowed: false, workspaceCodeAllowed: false },
+		},
+	]
+
+	it.each(cases)("resolves project and workspace-code capabilities: $name", (testCase) => {
+		if (testCase.resources) addProjectSettings()
+		if (testCase.decision !== undefined) new ProjectTrustStore(agentDir).set(cwd, testCase.decision)
+		expect(resolveHeadlessProjectTrustResolution(cwd, agentDir, testCase.defaultProjectTrust)).toEqual(
+			testCase.expected,
+		)
+	})
+
+	it("fails both capabilities closed when the trust store throws", () => {
+		vi.spyOn(ProjectTrustStore.prototype, "get").mockImplementation(() => {
+			throw new Error("trust store unavailable")
+		})
+		expect(resolveHeadlessProjectTrustResolution(cwd, agentDir, "always")).toEqual({
+			projectScopeAllowed: false,
+			workspaceCodeAllowed: false,
+		})
+	})
+})
+
+describe("resolvePreMainProjectTrustResolution", () => {
+	it("resolves both capabilities from the global default", () => {
+		addProjectSettings()
+		writeGlobalDefaultProjectTrust("always")
+		expect(resolvePreMainProjectTrustResolution(cwd, agentDir)).toEqual({
+			projectScopeAllowed: true,
+			workspaceCodeAllowed: true,
+		})
+	})
+
+	it("fails both capabilities closed when settings resolution throws", () => {
+		vi.spyOn(SettingsManager, "create").mockImplementation(() => {
+			throw new Error("settings unavailable")
+		})
+		expect(resolvePreMainProjectTrustResolution(cwd, agentDir)).toEqual({
+			projectScopeAllowed: false,
+			workspaceCodeAllowed: false,
+		})
+	})
+})
+
+describe("resolvePreMainProjectTrustResolutionWithOverrides", () => {
+	it.each([
+		{ name: "approve without resources", resources: false, override: true },
+		{ name: "approve with resources", resources: true, override: true },
+		{ name: "no-approve without resources", resources: false, override: false },
+		{ name: "no-approve with resources", resources: true, override: false },
+	])("resolves both capabilities for $name", ({ resources, override }) => {
+		if (resources) addProjectSettings()
+		expect(resolvePreMainProjectTrustResolutionWithOverrides(cwd, agentDir, override)).toEqual({
+			projectScopeAllowed: override,
+			workspaceCodeAllowed: override,
+		})
+	})
+
+	it("applies an override before settings resolution", () => {
+		const createSettings = vi.spyOn(SettingsManager, "create")
+		expect(resolvePreMainProjectTrustResolutionWithOverrides(cwd, agentDir, true)).toEqual({
+			projectScopeAllowed: true,
+			workspaceCodeAllowed: true,
+		})
+		expect(createSettings).not.toHaveBeenCalled()
+	})
+
+	it("without an override, resolves the persisted decision for both capabilities", () => {
+		new ProjectTrustStore(agentDir).set(cwd, true)
+		expect(resolvePreMainProjectTrustResolutionWithOverrides(cwd, agentDir, undefined)).toEqual({
+			projectScopeAllowed: true,
+			workspaceCodeAllowed: true,
+		})
+	})
+})
+
+describe("boolean project trust resolvers", () => {
+	it("delegate to projectScopeAllowed from their dual-capability counterparts", () => {
+		addProjectSettings()
+		writeGlobalDefaultProjectTrust("always")
+		new ProjectTrustStore(agentDir).set(cwd, false)
+
+		const headless = resolveHeadlessProjectTrustResolution(cwd, agentDir, "always")
+		expect(resolveHeadlessProjectTrust(cwd, agentDir, "always")).toBe(headless.projectScopeAllowed)
+		const preMain = resolvePreMainProjectTrustResolution(cwd, agentDir)
+		expect(resolvePreMainProjectTrust(cwd, agentDir)).toBe(preMain.projectScopeAllowed)
+		const overridden = resolvePreMainProjectTrustResolutionWithOverrides(cwd, agentDir, true)
+		expect(resolvePreMainProjectTrustWithOverrides(cwd, agentDir, true)).toBe(overridden.projectScopeAllowed)
+	})
+})
 
 describe("resolveHeadlessProjectTrust", () => {
 	it("trusts a cwd with no trust-requiring project resources", () => {

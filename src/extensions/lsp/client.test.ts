@@ -15,7 +15,13 @@
 //   3. Valid frames after skipped ones still process.
 //   4. On reader crash, the zombie client is removed from the registry.
 //
+import * as childProcess from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Readable } from "node:stream"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
 import {
 	beginClientWork,
 	ensureFileOpen,
@@ -26,10 +32,12 @@ import {
 	noteSessionStart,
 	reapIdleClients,
 	refreshFile,
+	resetLiveTypeScriptClientsForTests,
 	sendNotification,
 	sendRequest,
 	shutdownAll,
 	splitStderrLines,
+	terminateWorkspaceTypeScriptClients,
 } from "./client.js"
 import {
 	LSP_EVICT_GRACE_MS,
@@ -38,14 +46,27 @@ import {
 	MAX_CHAINS,
 	OPEN_DOCS_MAX,
 } from "./lifecycle-constants.js"
+import * as servers from "./servers.js"
+import {
+	type LspExecutionScope,
+	TYPESCRIPT_PROJECT_TRUST_ERROR,
+	TypeScriptProjectTrustError,
+	TypeScriptRevocationError,
+} from "./trust-policy.js"
 import type { BunProcess, LspClient, ServerConfig } from "./types.js"
 import { fileToUri } from "./utils.js"
+
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof childProcess>()
+	return { ...actual, execFile: vi.fn(actual.execFile) }
+})
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
 const CWD = "/tmp/lsp-client-test"
+const SCOPE: LspExecutionScope = { sessionCwd: CWD }
 
 const FAKE_CONFIG: ServerConfig = {
 	name: "typescript-language-server",
@@ -172,7 +193,7 @@ function createFakeProc(): FakeProc {
 }
 
 /** Parse the initialize request the client writes on getOrCreateClient. */
-function parseWrittenRequest(s: string): { id: number; method: string } | null {
+function parseWrittenRequest(s: string): { id: number; method: string; params?: unknown } | null {
 	const idx = s.indexOf("\r\n\r\n")
 	if (idx === -1) return null
 	try {
@@ -189,7 +210,7 @@ function parseWrittenRequest(s: string): { id: number; method: string } | null {
  * but awaits the response + projectLoaded promise before returning.
  *
  * Usage:
- *   const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+ *   const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
  *   await answerInitialize(fake)
  *   const client = await clientPromise
  */
@@ -226,9 +247,748 @@ afterAll(() => {
 	;(globalThis as any).Bun = originalBun
 })
 
+beforeEach(() => {
+	resetProjectScopeTrustForTests()
+	setProjectWorkspaceCodeAllowed(CWD, true)
+})
+
 afterEach(() => {
+	vi.useRealTimers()
 	vi.restoreAllMocks()
 	shutdownAll()
+	resetLiveTypeScriptClientsForTests()
+	resetProjectScopeTrustForTests()
+})
+
+describe("TypeScript project trust acquisition", () => {
+	let fake: FakeProc
+	let spawn: ReturnType<typeof vi.fn>
+
+	beforeEach(() => {
+		fake = createFakeProc()
+		spawn = vi.fn(() => fake.proc)
+		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+		;(globalThis as any).Bun = { spawn }
+	})
+
+	async function makeClient(config = FAKE_CONFIG, cwd = CWD): Promise<LspClient> {
+		const clientPromise = getOrCreateClient(config, cwd, SCOPE)
+		await answerInitialize(fake)
+		return clientPromise
+	}
+
+	it("rejects a revoked cached client without touching activity or spawning", async () => {
+		const existing = await makeClient()
+		existing.lastActivity = 1234
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await expect(getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+		expect(existing.lastActivity).toBe(1234)
+		expect(getAllClients()).toEqual([existing])
+		expect(spawn).toHaveBeenCalledTimes(1)
+	})
+
+	it("rejects a denied caller before joining an existing creation lock", async () => {
+		const creator = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		creator.catch(() => {})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		const denied = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		const outcome = await Promise.race([
+			denied.then(
+				() => "resolved",
+				(err: unknown) => err,
+			),
+			new Promise<string>((resolve) => setTimeout(() => resolve("still awaiting lock"), 25)),
+		])
+
+		await answerInitialize(fake)
+		await creator
+		await denied.catch(() => {})
+		expect(outcome).toBeInstanceOf(TypeScriptProjectTrustError)
+		expect(spawn).toHaveBeenCalledTimes(1)
+	})
+
+	it("rechecks trust after an awaited creation lock resolves", async () => {
+		const creator = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		const initializingClient = getAllClients()[0]
+		const cacheKey = `${FAKE_CONFIG.command}:${CWD}`
+		const originalMapGet = Map.prototype.get
+		// Creation registers the client before initialization finishes. Hide only
+		// that cache entry to exercise the separate existing-lock branch.
+		vi.spyOn(Map.prototype, "get").mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+			const value = originalMapGet.call(this, key)
+			return key === cacheKey && value === initializingClient ? undefined : value
+		})
+		const waiter = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		vi.restoreAllMocks()
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await answerInitialize(fake)
+		await expect(creator).resolves.toBeDefined()
+		await expect(waiter).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+	})
+
+	it("denies a direct call before spawn without evicting cached clients", async () => {
+		const fakes = [fake, createFakeProc()]
+		spawn.mockImplementationOnce(() => fakes[0].proc).mockImplementationOnce(() => fakes[1].proc)
+		const firstPromise = getOrCreateClient(FAKE_CONFIG, `${CWD}/a`, SCOPE)
+		await answerInitialize(fakes[0])
+		const first = await firstPromise
+		const secondPromise = getOrCreateClient(FAKE_CONFIG, `${CWD}/b`, SCOPE)
+		await answerInitialize(fakes[1])
+		const second = await secondPromise
+		expect(getAllClients()).toHaveLength(MAX_CHAINS)
+		spawn.mockImplementation(() => {
+			throw new Error("unexpected spawn")
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await expect(getOrCreateClient(FAKE_CONFIG, `${CWD}/c`, SCOPE)).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+		expect(getAllClients()).toEqual([first, second])
+		expect(fakes[0].isKilled()).toBe(false)
+		expect(fakes[1].isKilled()).toBe(false)
+		expect(spawn).toHaveBeenCalledTimes(2)
+	})
+
+	it("rechecks immediately before spawn and leaves no rejected lock", async () => {
+		let policyReads = 0
+		const revokingScope: LspExecutionScope = {
+			get sessionCwd() {
+				policyReads++
+				if (policyReads === 4) setProjectWorkspaceCodeAllowed(CWD, false)
+				return CWD
+			},
+		}
+		spawn.mockImplementation(() => {
+			throw new Error("unexpected spawn")
+		})
+
+		await expect(getOrCreateClient(FAKE_CONFIG, CWD, revokingScope)).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+		expect(spawn).not.toHaveBeenCalled()
+
+		setProjectWorkspaceCodeAllowed(CWD, true)
+		spawn.mockImplementation(() => fake.proc)
+		const retry = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		await answerInitialize(fake)
+		await expect(retry).resolves.toBeDefined()
+	})
+
+	it.each([
+		"disjoint",
+		"nested-separate",
+	] as const)("denies a %s repository before compiler resolution or spawn", async (boundary) => {
+		const sessionCwd = mkdtempSync(join(tmpdir(), "lsp-code-source-"))
+		const clientRoot = boundary === "disjoint" ? join(sessionCwd, "..", "disjoint") : join(sessionCwd, "nested")
+		try {
+			if (boundary === "nested-separate") {
+				mkdirSync(clientRoot, { recursive: true })
+				writeFileSync(join(clientRoot, ".git"), "gitdir: /separate/repository/.git\n")
+			}
+			setProjectWorkspaceCodeAllowed(sessionCwd, true)
+			const resolveTsserver = vi.spyOn(servers, "resolveTsserverPath")
+			spawn.mockImplementation(() => {
+				throw new Error("unexpected spawn")
+			})
+
+			await expect(getOrCreateClient(FAKE_CONFIG, clientRoot, { sessionCwd })).rejects.toThrow(
+				TYPESCRIPT_PROJECT_TRUST_ERROR,
+			)
+			expect(resolveTsserver).not.toHaveBeenCalled()
+			expect(spawn).not.toHaveBeenCalled()
+			expect(getAllClients()).toEqual([])
+		} finally {
+			rmSync(sessionCwd, { recursive: true, force: true })
+		}
+	})
+
+	it.each([
+		"native",
+		"classic",
+	] as const)("denies a symlink into a disjoint repository's nested %s package before resolution or spawn", async (flavor) => {
+		const sessionCwd = mkdtempSync(join(tmpdir(), "lsp-symlink-session-"))
+		const otherRepo = mkdtempSync(join(tmpdir(), "lsp-symlink-other-repo-"))
+		const clientRoot = join(otherRepo, "packages", "foo")
+		const alias = join(sessionCwd, "link")
+		const nativeBin = join(clientRoot, "node_modules", "typescript", "bin", "tsc")
+		const classicTsserver = join(clientRoot, "node_modules", "typescript", "lib", "tsserver.js")
+		try {
+			mkdirSync(join(otherRepo, ".git"))
+			if (flavor === "native") {
+				mkdirSync(join(clientRoot, "node_modules", "typescript", "bin"), { recursive: true })
+				writeFileSync(nativeBin, "")
+			} else {
+				mkdirSync(join(clientRoot, "node_modules", "typescript", "lib"), { recursive: true })
+				writeFileSync(classicTsserver, "")
+			}
+			symlinkSync(clientRoot, alias, "dir")
+			setProjectWorkspaceCodeAllowed(sessionCwd, true)
+			const config: ServerConfig =
+				flavor === "native"
+					? {
+							...FAKE_CONFIG,
+							name: "typescript-native",
+							command: join(alias, "node_modules", "typescript", "bin", "tsc"),
+						}
+					: FAKE_CONFIG
+			const resolveTsserver = vi.spyOn(servers, "resolveTsserverPath")
+			spawn.mockImplementation(() => {
+				throw new Error("unexpected spawn")
+			})
+
+			await expect(getOrCreateClient(config, alias, { sessionCwd })).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+			expect(resolveTsserver).not.toHaveBeenCalled()
+			expect(spawn).not.toHaveBeenCalled()
+			expect(getAllClients()).toEqual([])
+		} finally {
+			rmSync(sessionCwd, { recursive: true, force: true })
+			rmSync(otherRepo, { recursive: true, force: true })
+		}
+	})
+
+	it("allows a nested package in the session repository and uses its local tsserver", async () => {
+		const sessionCwd = mkdtempSync(join(tmpdir(), "lsp-code-source-nested-package-"))
+		const clientRoot = join(sessionCwd, "packages", "web")
+		const tsserverPath = join(clientRoot, "node_modules", "typescript", "lib", "tsserver.js")
+		try {
+			mkdirSync(join(clientRoot, "node_modules", "typescript", "lib"), { recursive: true })
+			writeFileSync(tsserverPath, "")
+			setProjectWorkspaceCodeAllowed(sessionCwd, true)
+
+			const clientPromise = getOrCreateClient(FAKE_CONFIG, clientRoot, { sessionCwd })
+			await Promise.resolve()
+			await Promise.resolve()
+			const initRequest = parseWrittenRequest(fake.written[0])
+			expect(initRequest?.params).toMatchObject({ initializationOptions: { tsserver: { path: tsserverPath } } })
+			await answerInitialize(fake)
+			await expect(clientPromise).resolves.toBeDefined()
+		} finally {
+			rmSync(sessionCwd, { recursive: true, force: true })
+		}
+	})
+
+	it("preserves the exact local tsserver path in trusted classic initialization", async () => {
+		const localTsserverPath = `${CWD}/node_modules/typescript/lib/tsserver.js`
+		vi.spyOn(servers, "resolveTsserverPath").mockReturnValue(localTsserverPath)
+		const classicConfig: ServerConfig = {
+			...FAKE_CONFIG,
+			initOptions: { tsserver: { logVerbosity: "verbose" }, customOption: "preserved" },
+		}
+		const clientPromise = getOrCreateClient(classicConfig, CWD, SCOPE)
+		await Promise.resolve()
+		await Promise.resolve()
+		const initRequest = parseWrittenRequest(fake.written[0])
+
+		expect(initRequest?.params).toMatchObject({
+			initializationOptions: {
+				tsserver: { logVerbosity: "verbose", path: localTsserverPath },
+				customOption: "preserved",
+			},
+		})
+		await answerInitialize(fake)
+		await expect(clientPromise).resolves.toBeDefined()
+	})
+
+	it("does not apply TypeScript trust policy to other servers", async () => {
+		setProjectWorkspaceCodeAllowed(CWD, false)
+		const goConfig: ServerConfig = { ...FAKE_CONFIG, name: "gopls", language: "Go", command: "gopls" }
+
+		await expect(makeClient(goConfig)).resolves.toMatchObject({ name: `gopls:${CWD}` })
+	})
+})
+
+describe("TypeScript project trust revocation", () => {
+	const REVOCATION_ERROR = "TypeScript LSP stopped because project trust was revoked."
+	let fixtureDir: string
+	let workspaceScope: LspExecutionScope
+	let nodeChildren: childProcess.ChildProcessWithoutNullStreams[]
+
+	beforeEach(() => {
+		fixtureDir = mkdtempSync(join(tmpdir(), "lsp-revocation-"))
+		workspaceScope = { sessionCwd: fixtureDir }
+		setProjectWorkspaceCodeAllowed(fixtureDir, true)
+		for (const dir of ["native", "other", "classic"]) mkdirSync(join(fixtureDir, dir))
+		nodeChildren = []
+		// Exercise the production spawn contract with real controlled processes.
+		// The fixture is JavaScript written below, never repository TypeScript.
+		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+		;(globalThis as any).Bun = {
+			spawn(command: string[], options: { cwd: string; detached?: boolean }) {
+				const child = childProcess.spawn(command[0], command.slice(1), {
+					cwd: options.cwd,
+					detached: options.detached,
+					stdio: ["pipe", "pipe", "pipe"],
+				})
+				nodeChildren.push(child)
+				const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
+				return {
+					pid: child.pid,
+					stdin: {
+						write(data: Uint8Array | string) {
+							child.stdin.write(data)
+						},
+						end() {
+							child.stdin.end()
+						},
+					},
+					stdout: Readable.toWeb(child.stdout),
+					stderr: Readable.toWeb(child.stderr),
+					kill() {
+						child.kill("SIGKILL")
+					},
+					exited,
+					get exitCode() {
+						return child.exitCode
+					},
+				}
+			},
+		}
+	})
+
+	afterEach(async () => {
+		shutdownAll()
+		for (const child of nodeChildren) {
+			if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) continue
+			try {
+				if (process.platform === "win32") child.kill("SIGKILL")
+				else process.kill(-child.pid, "SIGKILL")
+			} catch {
+				// The revocation assertion already reaped this tree.
+			}
+		}
+		await Promise.all(
+			nodeChildren.map((child) =>
+				child.exitCode !== null || child.signalCode !== null
+					? undefined
+					: new Promise<void>((resolve) => child.once("exit", () => resolve())),
+			),
+		)
+		rmSync(fixtureDir, { recursive: true, force: true })
+	})
+
+	function writeFakeServer(answerInitialize = true): string {
+		const script = join(fixtureDir, answerInitialize ? "server.cjs" : "silent-server.cjs")
+		writeFileSync(
+			script,
+			`const { spawn } = require("node:child_process")
+const { writeFileSync } = require("node:fs")
+const childPath = process.argv[2]
+if (childPath) {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
+  writeFileSync(childPath, String(child.pid))
+}
+let input = Buffer.alloc(0)
+process.stdin.on("data", (chunk) => {
+  input = Buffer.concat([input, chunk])
+  while (true) {
+    const end = input.indexOf("\\r\\n\\r\\n")
+    if (end < 0) break
+    const length = Number(/Content-Length: (\\d+)/i.exec(input.subarray(0, end).toString())?.[1])
+    if (!Number.isFinite(length) || input.length < end + 4 + length) break
+    const message = JSON.parse(input.subarray(end + 4, end + 4 + length).toString())
+    input = input.subarray(end + 4 + length)
+    if (${answerInitialize} && message.method === "initialize") {
+      const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } }))
+      process.stdout.write(Buffer.concat([Buffer.from("Content-Length: " + body.length + "\\r\\n\\r\\n"), body]))
+    }
+  }
+})
+setInterval(() => {}, 1000)
+`,
+		)
+		return script
+	}
+
+	function config(name: string, script: string, childPath?: string): ServerConfig {
+		return {
+			name,
+			language: name === "gopls" ? "Go" : "TypeScript",
+			command: process.execPath,
+			args: [script, childPath ?? ""],
+			extensions: ["ts"],
+			skipProjectLoadWait: true,
+		}
+	}
+
+	function pidIsAlive(pid: number): boolean {
+		try {
+			process.kill(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+
+	async function waitForPidDeath(pid: number): Promise<void> {
+		const deadline = Date.now() + 5000
+		while (pidIsAlive(pid)) {
+			if (Date.now() >= deadline) throw new Error(`process ${pid} survived revocation`)
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		}
+	}
+
+	async function startControlledClient(pid: number): Promise<{
+		fake: FakeProc
+		client: LspClient
+		resolveExited: () => void
+	}> {
+		const fake = createFakeProc()
+		let resolveExited!: () => void
+		fake.proc.pid = pid
+		fake.proc.exited = new Promise<void>((resolve) => {
+			resolveExited = resolve
+		})
+		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+		;(globalThis as any).Bun = { spawn: () => fake.proc }
+		const pending = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		await answerInitialize(fake)
+		return { fake, client: await pending, resolveExited }
+	}
+
+	function errno(code: string): Error {
+		return Object.assign(new Error(code), { code })
+	}
+
+	function signalAttempts(kill: { mock: { calls: Array<Parameters<typeof process.kill>> } }): number {
+		return kill.mock.calls.filter(([, signal]) => signal === "SIGKILL").length
+	}
+
+	it("revocation terminates native work, rejects pending requests, and preserves non-TypeScript clients", async () => {
+		const script = writeFakeServer()
+		const nativeRoot = join(fixtureDir, "native")
+		const native = await getOrCreateClient(config("typescript-native", script), nativeRoot, workspaceScope)
+		const other = await getOrCreateClient(config("gopls", script), join(fixtureDir, "other"), workspaceScope)
+		const nativePid = native.proc.pid
+		const otherPid = other.proc.pid
+		if (nativePid === undefined || otherPid === undefined) throw new Error("real fixture PID missing")
+		const pending = sendRequest(native, "textDocument/hover", {})
+		const rejected = expect(pending).rejects.toThrow(REVOCATION_ERROR)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		await rejected
+		await waitForPidDeath(nativePid)
+		expect(pidIsAlive(otherPid)).toBe(true)
+		expect(getAllClients()).toEqual([other])
+		await expect(getOrCreateClient(config("typescript-native", script), nativeRoot, workspaceScope)).rejects.toThrow(
+			TYPESCRIPT_PROJECT_TRUST_ERROR,
+		)
+	})
+
+	it("revocation kills the classic wrapper and its real tsserver descendant", async () => {
+		const childPath = join(fixtureDir, "child.pid")
+		const classic = await getOrCreateClient(
+			config("typescript-language-server", writeFakeServer(), childPath),
+			join(fixtureDir, "classic"),
+			workspaceScope,
+		)
+		const parentPid = classic.proc.pid
+		if (parentPid === undefined) throw new Error("classic parent PID missing")
+		const childPid = Number(readFileSync(childPath, "utf-8"))
+		expect(pidIsAlive(parentPid)).toBe(true)
+		expect(pidIsAlive(childPid)).toBe(true)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		await expect(classic.proc.exited).resolves.toBeUndefined()
+		await waitForPidDeath(parentPid)
+		await waitForPidDeath(childPid)
+		expect(getAllClients()).toEqual([])
+		await expect(
+			getOrCreateClient(
+				config("typescript-language-server", writeFakeServer()),
+				join(fixtureDir, "classic"),
+				workspaceScope,
+			),
+		).rejects.toThrow(TYPESCRIPT_PROJECT_TRUST_ERROR)
+	})
+
+	it("revocation kills an evicted classic chain that is still in its grace window", async () => {
+		const childPath = join(fixtureDir, "child.pid")
+		const classic = await getOrCreateClient(
+			config("typescript-language-server", writeFakeServer(), childPath),
+			join(fixtureDir, "classic"),
+			workspaceScope,
+		)
+		const parentPid = classic.proc.pid
+		if (parentPid === undefined) throw new Error("classic parent PID missing")
+		const childPid = Number(readFileSync(childPath, "utf-8"))
+		evictClient(classic, 60_000)
+		expect(getAllClients()).toEqual([])
+		expect(pidIsAlive(parentPid)).toBe(true)
+		expect(pidIsAlive(childPid)).toBe(true)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		expect(pidIsAlive(parentPid)).toBe(false)
+		expect(pidIsAlive(childPid)).toBe(false)
+	})
+
+	it("revocation does not signal a TypeScript chain whose process already exited", async () => {
+		const native = await getOrCreateClient(
+			config("typescript-native", writeFakeServer()),
+			join(fixtureDir, "native"),
+			workspaceScope,
+		)
+		native.proc.kill()
+		await native.proc.exited
+		const kill = vi.spyOn(process, "kill")
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		expect(signalAttempts(kill)).toBe(0)
+	})
+
+	it.skipIf(process.platform === "win32")(
+		"revocation kills a same-group descendant that outlived the classic wrapper",
+		async () => {
+			const childPath = join(fixtureDir, "child.pid")
+			const classic = await getOrCreateClient(
+				config("typescript-language-server", writeFakeServer(), childPath),
+				join(fixtureDir, "classic"),
+				workspaceScope,
+			)
+			const parentPid = classic.proc.pid
+			if (parentPid === undefined) throw new Error("classic parent PID missing")
+			const childPid = Number(readFileSync(childPath, "utf-8"))
+			process.kill(parentPid, "SIGKILL")
+			await classic.proc.exited
+			expect(pidIsAlive(childPid)).toBe(true)
+			setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+			await terminateWorkspaceTypeScriptClients()
+
+			expect(pidIsAlive(childPid)).toBe(false)
+		},
+	)
+
+	it.skipIf(process.platform === "win32")(
+		"stops tracking an exited wrapper once its last descendant exits, so revocation sends no signal",
+		async () => {
+			const childPath = join(fixtureDir, "child.pid")
+			const classic = await getOrCreateClient(
+				config("typescript-language-server", writeFakeServer(), childPath),
+				join(fixtureDir, "classic"),
+				workspaceScope,
+			)
+			const parentPid = classic.proc.pid
+			if (parentPid === undefined) throw new Error("classic parent PID missing")
+			const childPid = Number(readFileSync(childPath, "utf-8"))
+			process.kill(parentPid, "SIGKILL")
+			await classic.proc.exited
+			process.kill(childPid, "SIGKILL")
+			await waitForPidDeath(childPid)
+			// Let the group poll notice that the group is empty.
+			await new Promise((resolve) => setTimeout(resolve, 750))
+			const kill = vi.spyOn(process, "kill")
+			setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+			await terminateWorkspaceTypeScriptClients()
+
+			expect(signalAttempts(kill)).toBe(0)
+		},
+	)
+
+	it("revocation rejects an initializing creator with a trust-policy error", async () => {
+		const creator = getOrCreateClient(
+			config("typescript-native", writeFakeServer(false)),
+			join(fixtureDir, "native"),
+			workspaceScope,
+		)
+		const rejection = creator.then(
+			() => undefined,
+			(err: unknown) => err,
+		)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		const err = await rejection
+		expect(err).toBeInstanceOf(TypeScriptRevocationError)
+		expect(err).toBeInstanceOf(TypeScriptProjectTrustError)
+		expect(err).toMatchObject({ message: REVOCATION_ERROR })
+	})
+
+	it("rejects a request sent to a revoked client at once", async () => {
+		const native = await getOrCreateClient(
+			config("typescript-native", writeFakeServer()),
+			join(fixtureDir, "native"),
+			workspaceScope,
+		)
+		expect(native.revoked).toBe(false)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+		await terminateWorkspaceTypeScriptClients()
+
+		expect(native.revoked).toBe(true)
+		await expect(sendRequest(native, "textDocument/hover", {})).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		await expect(sendRequest(native, "textDocument/hover", {})).rejects.toThrow(REVOCATION_ERROR)
+	})
+
+	it("revocation rejects creators and lock waiters and clears the old era", async () => {
+		const classicConfig = config("typescript-language-server", writeFakeServer(false))
+		const classicRoot = join(fixtureDir, "classic")
+		const creator = getOrCreateClient(classicConfig, classicRoot, workspaceScope)
+		const initializingClient = getAllClients()[0]
+		const cacheKey = `${classicConfig.command}:${classicRoot}`
+		const originalMapGet = Map.prototype.get
+		vi.spyOn(Map.prototype, "get").mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+			const value = originalMapGet.call(this, key)
+			return key === cacheKey && value === initializingClient ? undefined : value
+		})
+		const waiter = getOrCreateClient(classicConfig, classicRoot, workspaceScope)
+		vi.restoreAllMocks()
+		const creatorRejected = expect(creator).rejects.toThrow(REVOCATION_ERROR)
+		const waiterRejected = expect(waiter).rejects.toThrow(REVOCATION_ERROR)
+		setProjectWorkspaceCodeAllowed(fixtureDir, false)
+
+		await terminateWorkspaceTypeScriptClients()
+
+		await creatorRejected
+		await waiterRejected
+		expect(getAllClients()).toEqual([])
+		setProjectWorkspaceCodeAllowed(fixtureDir, true)
+		const replacement = await getOrCreateClient(
+			config("typescript-language-server", writeFakeServer()),
+			classicRoot,
+			workspaceScope,
+		)
+		expect(getAllClients()).toEqual([replacement])
+	})
+
+	it("shares an outstanding teardown across overlapping revocations", async () => {
+		const controlled = await startControlledClient(4101)
+		let allowExit = false
+		const kill = vi.spyOn(process, "kill").mockImplementation((_, signal) => {
+			if (signal === 0 && allowExit) throw errno("ESRCH")
+			return true
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		let firstSettled = false
+		let secondSettled = false
+		const first = terminateWorkspaceTypeScriptClients().finally(() => {
+			firstSettled = true
+		})
+		const second = terminateWorkspaceTypeScriptClients().finally(() => {
+			secondSettled = true
+		})
+		const both = Promise.all([first, second])
+		await new Promise((resolve) => setTimeout(resolve, 40))
+		const settledBeforeRelease = [firstSettled, secondSettled]
+		allowExit = true
+		controlled.resolveExited()
+		await both
+
+		expect(settledBeforeRelease).toEqual([false, false])
+		expect(signalAttempts(kill)).toBe(1)
+	})
+
+	it("retries a retained tree after the initial process-group signal fails", async () => {
+		const controlled = await startControlledClient(4102)
+		let attempts = 0
+		const kill = vi.spyOn(process, "kill").mockImplementation((_, signal) => {
+			if (signal === 0) throw errno("ESRCH")
+			attempts++
+			if (attempts === 1) throw errno("EPERM")
+			return true
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await expect(terminateWorkspaceTypeScriptClients()).rejects.toThrow(/cannot terminate/i)
+		controlled.resolveExited()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+
+		expect(signalAttempts(kill)).toBe(2)
+	})
+
+	it("rejects a surviving process group, then permits a later retry", async () => {
+		const controlled = await startControlledClient(4103)
+		let alive = true
+		const kill = vi.spyOn(process, "kill").mockImplementation((_, signal) => {
+			if (signal === 0 && !alive) throw errno("ESRCH")
+			return true
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+		vi.useFakeTimers()
+
+		const first = terminateWorkspaceTypeScriptClients()
+		const rejected = expect(first).rejects.toThrow(/timed out|survived revocation/i)
+		await vi.advanceTimersByTimeAsync(5001)
+		await rejected
+		expect(kill.mock.calls.filter(([, signal]) => signal === 0).length).toBeGreaterThan(2)
+		vi.useRealTimers()
+		alive = false
+		controlled.resolveExited()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+
+		expect(signalAttempts(kill)).toBe(2)
+	})
+
+	it("rejects an unresolved process exit, then permits a later retry", async () => {
+		const controlled = await startControlledClient(4104)
+		const kill = vi.spyOn(process, "kill").mockImplementation((_, signal) => {
+			if (signal === 0) throw errno("ESRCH")
+			return true
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+		vi.useFakeTimers()
+
+		const first = terminateWorkspaceTypeScriptClients()
+		const rejected = expect(first).rejects.toThrow(/timed out/i)
+		await vi.advanceTimersByTimeAsync(5001)
+		await rejected
+		vi.useRealTimers()
+		controlled.resolveExited()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+
+		// The group was confirmed gone, so the retry must not signal a group id
+		// that the system may have reused.
+		expect(signalAttempts(kill)).toBe(1)
+	})
+
+	it("surfaces Windows taskkill failure and retries the retained tree", async () => {
+		const controlled = await startControlledClient(4105)
+		vi.spyOn(process, "platform", "get").mockReturnValue("win32")
+		let attempts = 0
+		const execFile = vi.mocked(childProcess.execFile).mockImplementation(((
+			...args: Parameters<typeof childProcess.execFile>
+		) => {
+			attempts++
+			const callback = args.at(-1) as (error: Error | null) => void
+			callback(attempts === 1 ? new Error("taskkill failed") : null)
+		}) as typeof childProcess.execFile)
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await expect(terminateWorkspaceTypeScriptClients()).rejects.toThrow(/cannot terminate/i)
+		controlled.resolveExited()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+
+		expect(attempts).toBe(2)
+		expect(execFile.mock.calls[1]?.[0]).toBe("taskkill")
+		expect(execFile.mock.calls[1]?.[1]).toEqual(["/PID", "4105", "/T", "/F"])
+	})
+
+	it("reports unsupported process metadata and retries after metadata becomes available", async () => {
+		const controlled = await startControlledClient(4106)
+		controlled.fake.proc.pid = undefined
+		const kill = vi.spyOn(process, "kill").mockImplementation((_, signal) => {
+			if (signal === 0) throw errno("ESRCH")
+			return true
+		})
+		setProjectWorkspaceCodeAllowed(CWD, false)
+
+		await expect(terminateWorkspaceTypeScriptClients()).rejects.toThrow(/cannot terminate/i)
+		controlled.fake.proc.pid = 4106
+		controlled.resolveExited()
+		await expect(terminateWorkspaceTypeScriptClients()).resolves.toBeUndefined()
+
+		expect(signalAttempts(kill)).toBe(1)
+	})
 })
 
 describe("LSP client reader — malformed frame resilience", () => {
@@ -243,7 +1003,7 @@ describe("LSP client reader — malformed frame resilience", () => {
 	})
 
 	it("skips a bare null frame and continues processing valid frames", async () => {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		const client = await clientPromise
 
@@ -280,7 +1040,7 @@ describe("LSP client reader — malformed frame resilience", () => {
 	})
 
 	it("skips a bare number frame and continues processing valid frames", async () => {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		const client = await clientPromise
 
@@ -302,7 +1062,7 @@ describe("LSP client reader — malformed frame resilience", () => {
 	})
 
 	it("skips an unparseable JSON frame and continues processing valid frames", async () => {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		const client = await clientPromise
 
@@ -333,7 +1093,7 @@ describe("LSP client reader — malformed frame resilience", () => {
 		// Raw console writes corrupt the interactive TUI — the skip path must
 		// route through debuglog ("kimchi:lsp"), never console.error.
 		const consoleSpy = vi.spyOn(console, "error")
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		const client = await clientPromise
 
@@ -377,7 +1137,7 @@ describe("LSP client reader — zombie cleanup on crash", () => {
 	})
 
 	it("removes the client from the registry when the reader crashes", async () => {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		const client = await clientPromise
 
@@ -449,7 +1209,7 @@ describe("dead server pipe (EPIPE) resilience", () => {
 	}
 
 	async function startChain(): Promise<LspClient> {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fakes[fakes.length - 1])
 		return clientPromise
 	}
@@ -491,6 +1251,44 @@ describe("dead server pipe (EPIPE) resilience", () => {
 		await expect(sendRequest(client, "textDocument/hover", {})).rejects.toThrow(/pipe closed/)
 		expect(getAllClients()).toHaveLength(0)
 		expect(fakes[0].isKilled()).toBe(true)
+	})
+
+	describe("after trust revocation", () => {
+		/** The revocation lands while the write is in progress. */
+		function revokeDuringWrite(fake: FakeProc, client: LspClient): void {
+			fake.proc.stdin.write = () => {
+				client.revoked = true
+				throw epipe
+			}
+		}
+
+		it("rejects a notification with the revocation error when revocation lands during the write", async () => {
+			const client = await startChain()
+			revokeDuringWrite(fakes[0], client)
+
+			await expect(
+				sendNotification(client, "textDocument/didOpen", { textDocument: { uri: fileToUri(`${CWD}/f0.ts`) } }),
+			).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		})
+
+		it("rejects a request with the revocation error when revocation lands during the write", async () => {
+			const client = await startChain()
+			revokeDuringWrite(fakes[0], client)
+
+			await expect(sendRequest(client, "textDocument/hover", {})).rejects.toBeInstanceOf(TypeScriptRevocationError)
+		})
+
+		it("rejects refreshFile on a revoked client before writing anything", async () => {
+			const client = await startChain()
+			const writesBefore = fakes[0].written.length
+			client.revoked = true
+
+			await expect(refreshFile(client, `${CWD}/never-opened.ts`)).rejects.toBeInstanceOf(TypeScriptRevocationError)
+			await expect(
+				sendNotification(client, "textDocument/didOpen", { textDocument: { uri: fileToUri(`${CWD}/f0.ts`) } }),
+			).rejects.toThrow("TypeScript LSP stopped because project trust was revoked.")
+			expect(fakes[0].written.length).toBe(writesBefore)
+		})
 	})
 
 	it("respawns a fresh server on the next getOrCreateClient after a write failure", async () => {
@@ -627,7 +1425,7 @@ describe("openFiles LRU bound", () => {
 	})
 
 	async function makeClient() {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		return clientPromise
 	}
@@ -708,7 +1506,7 @@ describe("chain cap (MAX_CHAINS)", () => {
 		// Bun.spawn runs synchronously inside getOrCreateClient, so the fake
 		// for this chain is appended to `fakes` before the promise returns.
 		const spawnIndex = fakes.length
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd, SCOPE)
 		await answerInitialize(fakes[spawnIndex])
 		return clientPromise
 	}
@@ -776,7 +1574,7 @@ describe("idle client reaper", () => {
 	})
 
 	async function makeClient() {
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		return clientPromise
 	}
@@ -866,7 +1664,7 @@ describe("eviction/respawn lifecycle races", () => {
 
 	async function makeClientAt(cwd: string) {
 		const spawnIndex = fakes.length
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd, SCOPE)
 		await answerInitialize(fakes[spawnIndex])
 		return clientPromise
 	}
@@ -890,7 +1688,7 @@ describe("eviction/respawn lifecycle races", () => {
 		;(oldFake.proc as any).exited = oldExited
 		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
 		;(globalThis as any).Bun = { spawn: () => oldFake.proc }
-		const oldPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const oldPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(oldFake)
 		const old = await oldPromise
 
@@ -901,7 +1699,7 @@ describe("eviction/respawn lifecycle races", () => {
 		const freshFake = createFakeProc()
 		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
 		;(globalThis as any).Bun = { spawn: () => freshFake.proc }
-		const freshPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const freshPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(freshFake)
 		const fresh = await freshPromise
 		expect(fresh).not.toBe(old)
@@ -1046,7 +1844,7 @@ describe("eviction/respawn lifecycle races", () => {
 		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
 		;(globalThis as any).Bun = { spawn: () => exitedFake.proc }
 
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await Promise.resolve()
 		await Promise.resolve()
 		const initReq = parseWrittenRequest(exitedFake.written[0])
@@ -1087,7 +1885,7 @@ describe("eviction/respawn lifecycle races", () => {
 	 *  request is written synchronously inside getOrCreateClient. */
 	async function startMidInitChain(cwd: string) {
 		const spawnIndex = fakes.length
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, cwd, SCOPE)
 		const fake = fakes[spawnIndex]
 		await Promise.resolve()
 		await Promise.resolve()
@@ -1137,7 +1935,7 @@ describe("eviction/respawn lifecycle races", () => {
 		// Same-key retry: must spawn a fresh chain, not await the dying creator.
 		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
 		;(globalThis as any).Bun = { spawn: () => spawnKillAwareFake().proc }
-		const retry = getOrCreateClient(FAKE_CONFIG, CWD)
+		const retry = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		if (!fakes[1]) throw new Error("retry did not spawn a fresh chain")
 		await answerInitialize(fakes[1])
 		const client = await retry
@@ -1175,7 +1973,7 @@ describe("eviction/respawn lifecycle races", () => {
 		}
 
 		// (1) Chain A fully initialized; its file open is parked on gate 1.
-		const aPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const aPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fakes[0])
 		const a = await aPromise
 		const open1 = ensureFileOpen(a, FILE)
@@ -1187,7 +1985,7 @@ describe("eviction/respawn lifecycle races", () => {
 		noteSessionEnd()
 
 		// (3) Fresh chain A' on the same key, full handshake.
-		const retry = getOrCreateClient(FAKE_CONFIG, CWD)
+		const retry = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		if (!fakes[1]) throw new Error("retry did not spawn a fresh chain")
 		await answerInitialize(fakes[1])
 		const aPrime = await retry
@@ -1239,7 +2037,7 @@ describe("session ref-counted shutdown", () => {
 			return f
 		}
 		const fakeA = doSpawn()
-		const aPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const aPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fakeA)
 		await aPromise
 
@@ -1259,7 +2057,7 @@ describe("session ref-counted shutdown", () => {
 		const fake = createFakeProc()
 		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
 		;(globalThis as any).Bun = { spawn: () => fake.proc }
-		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD)
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
 		await answerInitialize(fake)
 		await clientPromise
 

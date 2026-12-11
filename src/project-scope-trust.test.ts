@@ -1,16 +1,31 @@
-import { readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { describe, expect, it } from "vitest"
+import { hasTrustRequiringProjectResources } from "@earendil-works/pi-coding-agent"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
+	clearProjectScopeTrust,
 	getProjectScopeTrustDecision,
 	isProjectScopeAllowed,
+	isProjectWorkspaceCodeAllowed,
+	isWorkspaceCodeDenialAutomatic,
+	pinProjectTrustResolution,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
 	TRUST_REQUIRING_PROJECT_RESOURCES,
 } from "./project-scope-trust.js"
 
 const ROOT = join("/private", "tmp", "kimchi-gate")
+const TYPESCRIPT_TRUST_RESOURCES = [
+	"package.json",
+	"tsconfig.json",
+	"node_modules/typescript",
+	".vscode/pnpify/typescript",
+	".yarn/sdks/typescript",
+	".pnpm/sdks/typescript",
+] as const
 
 describe("isProjectScopeAllowed", () => {
 	it("fails closed when no decision was recorded", () => {
@@ -47,8 +62,10 @@ describe("isProjectScopeAllowed", () => {
 
 	it("resolves relative and non-canonical cwds against recorded decisions", () => {
 		resetProjectScopeTrustForTests()
-		setProjectScopeTrusted(join(ROOT, "repo"), true)
-		expect(isProjectScopeAllowed(join(ROOT, "repo", "..", "repo", "nested"))).toBe(true)
+		const repo = join(ROOT, "repo")
+		setProjectScopeTrusted(repo, true)
+		expect(isProjectScopeAllowed(join(repo, "..", "repo", "nested"))).toBe(true)
+		expect(isProjectScopeAllowed(relative(process.cwd(), join(repo, "nested")))).toBe(true)
 	})
 
 	it("defaults to the process cwd when no cwd is given", () => {
@@ -76,6 +93,182 @@ describe("getProjectScopeTrustDecision", () => {
 		setProjectScopeTrusted(join(ROOT, "repo"), false)
 		expect(getProjectScopeTrustDecision(join(ROOT, "repo", "sub"))).toBe(false)
 		expect(getProjectScopeTrustDecision(join(ROOT, "other"))).toBe(true)
+	})
+})
+
+describe("isProjectWorkspaceCodeAllowed", () => {
+	it("fails workspace-code permission closed when no state exists", () => {
+		resetProjectScopeTrustForTests()
+		const unrecordedCwd = join(ROOT, "unrecorded-repo")
+		expect(isProjectWorkspaceCodeAllowed(unrecordedCwd)).toBe(false)
+
+		setProjectWorkspaceCodeAllowed(process.cwd(), true)
+		// @ts-expect-error workspace-code resolution requires an explicit cwd
+		expect(isProjectWorkspaceCodeAllowed()).toBe(false)
+	})
+
+	it("uses the nearest cwd-or-ancestor decision", () => {
+		resetProjectScopeTrustForTests()
+		setProjectWorkspaceCodeAllowed(ROOT, true)
+		expect(isProjectWorkspaceCodeAllowed(join(ROOT, "repo", "nested"))).toBe(true)
+
+		setProjectWorkspaceCodeAllowed(join(ROOT, "repo"), false)
+		expect(isProjectWorkspaceCodeAllowed(join(ROOT, "repo", "nested"))).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(join(ROOT, "sibling"))).toBe(true)
+	})
+
+	it("resolves relative and non-canonical cwds against recorded decisions", () => {
+		resetProjectScopeTrustForTests()
+		const repo = join(ROOT, "repo")
+		setProjectWorkspaceCodeAllowed(repo, true)
+		expect(isProjectWorkspaceCodeAllowed(join(repo, "..", "repo", "nested"))).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(relative(process.cwd(), join(repo, "nested")))).toBe(true)
+	})
+
+	it("clearProjectScopeTrust removes both capability decisions", () => {
+		resetProjectScopeTrustForTests()
+		const repo = join(ROOT, "repo")
+		setProjectScopeTrusted(repo, true)
+		setProjectWorkspaceCodeAllowed(repo, true)
+		clearProjectScopeTrust(repo)
+		expect(isProjectScopeAllowed(repo)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(false)
+	})
+
+	it("resetProjectScopeTrustForTests clears both capability maps", () => {
+		const repo = join(ROOT, "repo")
+		setProjectScopeTrusted(repo, true)
+		setProjectWorkspaceCodeAllowed(repo, true)
+		resetProjectScopeTrustForTests()
+		expect(isProjectScopeAllowed(repo)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(false)
+	})
+})
+
+describe("pinProjectTrustResolution", () => {
+	const repo = join(ROOT, "pinned-repo")
+
+	beforeEach(() => {
+		resetProjectScopeTrustForTests()
+	})
+
+	it("pins both gates and marks the automatic no-resource split", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+
+		expect(isProjectScopeAllowed(repo)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(true)
+	})
+
+	it.each([
+		[true, true],
+		[false, false],
+	])("does not mark an equal resolution (resources %s, code %s)", (projectScopeAllowed, workspaceCodeAllowed) => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed, workspaceCodeAllowed })
+
+		expect(isProjectScopeAllowed(repo)).toBe(projectScopeAllowed)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(workspaceCodeAllowed)
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("clears an earlier automatic mark when a later resolution is equal", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		pinProjectTrustResolution(repo, { projectScopeAllowed: false, workspaceCodeAllowed: false })
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("marks only the exact cwd, not its descendants or ancestors", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+
+		expect(isWorkspaceCodeDenialAutomatic(join(repo, "nested"))).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(ROOT)).toBe(false)
+		expect(isWorkspaceCodeDenialAutomatic(join(repo, "..", "pinned-repo"))).toBe(true)
+	})
+
+	it.each([true, false])("an intentional workspace-code decision (%s) clears the mark", (allowed) => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		setProjectWorkspaceCodeAllowed(repo, allowed)
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(repo)).toBe(allowed)
+	})
+
+	it("clearProjectScopeTrust clears the mark", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		clearProjectScopeTrust(repo)
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+
+	it("resetProjectScopeTrustForTests clears the mark", () => {
+		pinProjectTrustResolution(repo, { projectScopeAllowed: true, workspaceCodeAllowed: false })
+		resetProjectScopeTrustForTests()
+
+		expect(isWorkspaceCodeDenialAutomatic(repo)).toBe(false)
+	})
+})
+
+describe("patched TypeScript trust-resource detection", () => {
+	let project: string
+
+	beforeEach(() => {
+		project = mkdtempSync(join(tmpdir(), "typescript-project-trust-"))
+	})
+
+	afterEach(() => {
+		rmSync(project, { recursive: true, force: true })
+	})
+
+	it.each(TYPESCRIPT_TRUST_RESOURCES)("detects %s at the cwd and through an ancestor", (resource) => {
+		const resourcePath = join(project, resource)
+		if (resource.endsWith(".json")) {
+			writeFileSync(resourcePath, "{}\n")
+		} else {
+			mkdirSync(resourcePath, { recursive: true })
+		}
+		const nestedCwd = join(project, "nested", "session")
+		mkdirSync(nestedCwd, { recursive: true })
+
+		expect(hasTrustRequiringProjectResources(project)).toBe(true)
+		expect(hasTrustRequiringProjectResources(nestedCwd)).toBe(true)
+	})
+
+	it.each(["package.json", "tsconfig.json"])("detects nested %s markers at depths one and two only", (marker) => {
+		for (const relativeParent of ["one", join("one", "two")]) {
+			const fixture = mkdtempSync(join(tmpdir(), "typescript-nested-trust-"))
+			try {
+				mkdirSync(join(fixture, relativeParent), { recursive: true })
+				writeFileSync(join(fixture, relativeParent, marker), "{}\n")
+				expect(hasTrustRequiringProjectResources(fixture)).toBe(true)
+			} finally {
+				rmSync(fixture, { recursive: true, force: true })
+			}
+		}
+
+		const deepMarker = join(project, "one", "two", "three", marker)
+		mkdirSync(dirname(deepMarker), { recursive: true })
+		writeFileSync(deepMarker, "{}\n")
+		expect(hasTrustRequiringProjectResources(project)).toBe(false)
+	})
+
+	it.each([
+		"node_modules",
+		"vendor",
+		"dist",
+		"build",
+		"out",
+		"target",
+		".hidden",
+	])("does not discover nested TypeScript markers inside %s", (directory) => {
+		const marker = join(project, directory, "nested", "package.json")
+		mkdirSync(dirname(marker), { recursive: true })
+		writeFileSync(marker, "{}\n")
+		expect(hasTrustRequiringProjectResources(project)).toBe(false)
+	})
+
+	it("keeps projects without trust-requiring resources automatically trusted", () => {
+		expect(hasTrustRequiringProjectResources(project)).toBe(false)
 	})
 })
 
@@ -112,5 +305,6 @@ describe("TRUST_REQUIRING_PROJECT_RESOURCES stays in sync with the pi patch", ()
 		// stale scan entry for a removed reader — fails here instead of shipping
 		// as a silent auto-trust gap.
 		expect([...embedded].sort()).toEqual([...TRUST_REQUIRING_PROJECT_RESOURCES].sort())
+		expect(patch).toContain("Project-provided TypeScript language servers and compilers may execute code.")
 	})
 })

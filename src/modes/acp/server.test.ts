@@ -68,10 +68,13 @@ import {
 import { type BashSessionState, setSessionState } from "../../extensions/bash-background/session-registry.js"
 import { createTerminalDelivery } from "../../extensions/bash-background/terminal-delivery.js"
 import feedbackExtension from "../../extensions/feedback/index.js"
+import * as lspClient from "../../extensions/lsp/client.js"
 import {
 	isProjectScopeAllowed,
+	isProjectWorkspaceCodeAllowed,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
 } from "../../project-scope-trust.js"
 import { SUBAGENT_SESSION_ENTRY } from "../../session-visibility.js"
 import {
@@ -79,6 +82,7 @@ import {
 	type BashBackgroundSettleData,
 } from "../../shared/bash-background-settle.js"
 import { thinkingSelection } from "../../thinking-selection.js"
+import * as trustUpdates from "./trust-updates.js"
 
 // Palette tests can inject file-change notifications without OS startup races.
 // Other tests keep native watching; skill-watcher.test.ts covers disk events.
@@ -265,6 +269,7 @@ import {
 	type AcpSessionLister,
 	type AcpSessionLoader,
 	assertSessionHasModel,
+	defaultSessionFactory,
 	fileChangeToDiffContent,
 	initializeHeadlessTheme,
 	KimchiAcpAgent,
@@ -16011,7 +16016,7 @@ describe("extMethod dispatch", () => {
 	})
 })
 
-describe("KimchiAcpAgent set_project_trust pin sweep", () => {
+describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 	let agent: KimchiAcpAgent
 	let agentDir: string
 	let parentDir: string
@@ -16026,6 +16031,7 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 	})
 
 	afterEach(() => {
+		vi.restoreAllMocks()
 		resetProjectScopeTrustForTests()
 		rmSync(agentDir, { recursive: true, force: true })
 		rmSync(parentDir, { recursive: true, force: true })
@@ -16047,6 +16053,50 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		})
 		return { parent: parentFake, child: childFake }
 	}
+
+	it("creation applies a persisted trust decision to both gates", async () => {
+		new ProjectTrustStore(agentDir).set(parentDir, true)
+		const session = await defaultSessionFactory({ extensionFactories: [], agentDir })({
+			cwd: parentDir,
+			mcpServers: [],
+		})
+
+		try {
+			expect(isProjectScopeAllowed(parentDir)).toBe(true)
+			expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
+		} finally {
+			session.dispose()
+		}
+	})
+
+	it("creation keeps no-resource automatic trust out of the workspace gate", async () => {
+		const session = await defaultSessionFactory({ extensionFactories: [], agentDir })({
+			cwd: parentDir,
+			mcpServers: [],
+		})
+
+		try {
+			expect(isProjectScopeAllowed(parentDir)).toBe(true)
+			expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
+		} finally {
+			session.dispose()
+		}
+	})
+
+	it("trust persists the decision and opens both gates", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+
+		const result = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust",
+		})
+
+		expect(result).toMatchObject({ trusted: true })
+		expect(isProjectScopeAllowed(parentDir)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
+		expect(new ProjectTrustStore(agentDir).getEntry(parentDir)?.decision).toBe(true)
+	})
 
 	it("trust_parent flips a fail-closed pin at the affected root itself", async () => {
 		makeTrustAgent()
@@ -16071,6 +16121,8 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		expect(result).toMatchObject({ trusted: true })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectScopeAllowed(childDir)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(childDir)).toBe(true)
 		// The store now holds the pi-shaped pair: parent granted, cwd cleared.
 		const store = new ProjectTrustStore(agentDir)
 		expect(store.getEntry(parentDir)?.decision).toBe(true)
@@ -16093,6 +16145,8 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		// decision is not persisted (nothing to assert on disk beyond the
 		// absence of trust.json).
 		expect(result).toMatchObject({ trusted: true })
+		expect(isProjectScopeAllowed(parentDir)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
 	})
 
@@ -16100,6 +16154,7 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		makeTrustAgent()
 
 		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectWorkspaceCodeAllowed(parentDir, true)
 		const result = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
 			sessionId: res.sessionId,
 			decision: "deny_persist",
@@ -16109,6 +16164,7 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		// the live pin (this session).
 		expect(result).toMatchObject({ trusted: false })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		const store = new ProjectTrustStore(agentDir)
 		expect(store.getEntry(parentDir)?.decision).toBe(false)
 	})
@@ -16117,6 +16173,7 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		makeTrustAgent()
 
 		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectWorkspaceCodeAllowed(parentDir, true)
 		const result = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
 			sessionId: res.sessionId,
 			decision: "deny",
@@ -16126,7 +16183,100 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 		// but nothing is persisted — the next session still re-asks.
 		expect(result).toMatchObject({ trusted: false })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
+	})
+
+	it.each(["deny", "deny_persist"])("%s denies synchronously and awaits TypeScript termination", async (decision) => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectWorkspaceCodeAllowed(parentDir, true)
+		let finishTermination!: () => void
+		const termination = new Promise<void>((resolve) => {
+			finishTermination = resolve
+		})
+		const terminate = vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients").mockReturnValue(termination)
+
+		const request = agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision,
+		})
+
+		expect(isProjectScopeAllowed(parentDir)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
+		expect(terminate).toHaveBeenCalledTimes(1)
+		const pending = await Promise.race([
+			request.then(() => false),
+			new Promise<true>((resolve) => setTimeout(() => resolve(true), 10)),
+		])
+		expect(pending).toBe(true)
+		finishTermination()
+		await expect(request).resolves.toMatchObject({ trusted: false })
+	})
+
+	it("sessionless denial denies synchronously and awaits TypeScript termination", async () => {
+		makeTrustAgent()
+		await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectWorkspaceCodeAllowed(parentDir, true)
+		let finishTermination!: () => void
+		const termination = new Promise<void>((resolve) => {
+			finishTermination = resolve
+		})
+		const terminate = vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients").mockReturnValue(termination)
+
+		const request = agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
+
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
+		expect(terminate).toHaveBeenCalledTimes(1)
+		finishTermination()
+		await expect(request).resolves.toMatchObject({ trusted: false })
+	})
+
+	it("a failed TypeScript teardown still notifies clients and refreshes the palette", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectWorkspaceCodeAllowed(parentDir, true)
+		vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients").mockRejectedValue(new Error("teardown failed"))
+		const notify = vi.spyOn(trustUpdates, "notifyProjectTrustUpdate")
+		const { commandsRefresher } = agent as unknown as { commandsRefresher: { request(): void } }
+		const refresh = vi.spyOn(commandsRefresher, "request")
+
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision: "deny" }),
+		).rejects.toThrow("teardown failed")
+
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: res.sessionId, trusted: false }),
+		)
+		expect(refresh).toHaveBeenCalled()
+	})
+
+	it("grants do not terminate or eagerly reconcile TypeScript clients", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		const terminate = vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients")
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust",
+		})
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "trust" })
+
+		expect(terminate).not.toHaveBeenCalled()
+	})
+
+	it("sessionless trust and denial writes update both gates", async () => {
+		makeTrustAgent()
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "trust" })
+		expect(isProjectScopeAllowed(parentDir)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
+		expect(isProjectScopeAllowed(parentDir)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 	})
 })
 

@@ -120,7 +120,7 @@ export const defaultResolverIO: ResolverIO = {
 	 *  cycles. */
 	detectLspExtensions(cwd: string): ReadonlySet<string> {
 		if (!isResourceEnabled("extensions.lsp")) return new Set()
-		return new Set(detectServers(cwd)[0]?.extensions ?? [])
+		return new Set(detectServers(cwd, { sessionCwd: cwd })[0]?.extensions ?? [])
 	},
 }
 
