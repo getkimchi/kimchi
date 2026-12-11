@@ -544,7 +544,6 @@ interface ParentSessionLoadResult {
 
 export class KimchiAcpAgent {
 	private readonly transcriptReplayHost: TranscriptReplayHost = {
-		rootRecord: (sessionId) => this.sessions.get(sessionId),
 		send: (params) => this.send(params),
 		allocateAcpToolCallId: (record, piToolCallId, toolName) =>
 			this.getOrAllocateAcpToolCallId(record, piToolCallId, toolName),
@@ -1618,7 +1617,7 @@ export class KimchiAcpAgent {
 					existing.session.setActiveToolsByName(existing.session.getActiveToolNames())
 				}
 				await this.subagentRegistry.replay(existing.session, replayHistory)
-				if (replayHistory) this.replayTranscript(existing.session)
+				if (replayHistory) this.replayTranscript(existing.session, existing)
 				this.scheduleAvailableCommandsUpdate(sessionId)
 				this.scheduleProjectTrustUpdate(sessionId)
 
@@ -1754,7 +1753,7 @@ export class KimchiAcpAgent {
 			// Recover child associations first (as the attach path does) so replayed
 			// Agent rows can carry the same native session link a live turn did.
 			await this.subagentRegistry.replay(session, replayHistory)
-			if (replayHistory) this.replayTranscript(session)
+			if (replayHistory) this.replayTranscript(session, record)
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
 
@@ -3737,10 +3736,7 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private replayTranscript(
-		session: AgentSession,
-		record: SessionRecord | undefined = this.sessions.get(session.sessionId),
-	): void {
+	private replayTranscript(session: AgentSession, record: SessionRecord): void {
 		replayAcpTranscript(session, record, this.transcriptReplayHost)
 	}
 

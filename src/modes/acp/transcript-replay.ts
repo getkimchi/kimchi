@@ -23,7 +23,6 @@ import {
 
 /** Transport and presentation owned by the parent ACP adapter, without sharing process-global state. */
 export interface TranscriptReplayHost {
-	rootRecord(sessionId: string): SessionRecord | undefined
 	send(params: SessionNotification): void
 	allocateAcpToolCallId(record: SessionRecord, piToolCallId: string, toolName: string): string
 	displayText(sessionId: string, text: string): string
@@ -233,11 +232,7 @@ function collectBashBackgroundSettles(entries: BranchEntry[]): Map<string, Repla
 // Notifications go straight from this method to conn.sessionUpdate; we do
 // NOT replay through the AgentSession event emitter, so extensions like
 // telemetryExtension don't double-count historical turns.
-export function replayTranscript(
-	session: AgentSession,
-	record: SessionRecord | undefined,
-	host: TranscriptReplayHost,
-): void {
+export function replayTranscript(session: AgentSession, record: SessionRecord, host: TranscriptReplayHost): void {
 	const sessionId = session.sessionId
 	const entries = session.sessionManager.getBranch()
 	const toolResults = collectToolResults(entries)
@@ -252,19 +247,16 @@ export function replayTranscript(
 	const flushTurnArtifacts = () => {
 		// verifyExists:false: replayed artifacts keep pointing at files that may
 		// legitimately be gone (detection already skipped the on-disk check).
-		for (const update of artifactBuffer.flush(
-			record?.emittedModelMeta ?? host.rootRecord(sessionId)?.emittedModelMeta,
-			{
-				verifyExists: false,
-			},
-		)) {
+		for (const update of artifactBuffer.flush(record.emittedModelMeta, {
+			verifyExists: false,
+		})) {
 			host.send({ sessionId, update })
 		}
 	}
 
 	for (const entry of entries) {
 		if (host.clientSupportsCompaction()) {
-			const activeCompactionId = record?.activeCompactionId ?? host.rootRecord(sessionId)?.activeCompactionId
+			const activeCompactionId = record.activeCompactionId
 			if (replayNativeCompactionEntry(sessionId, entry, entries, host, activeCompactionId)) continue
 		}
 		if (entry && entry.type === "custom") {
@@ -392,18 +384,13 @@ function replayAssistantBlocks(
 	toolResults: Map<string, ReplayToolResult[]>,
 	replayWaitTargets: Map<string, BashControlBackgroundCommand[][]>,
 	settles: Map<string, ReplayToolResult[]>,
-	record: SessionRecord | undefined,
+	record: SessionRecord,
 	attribution: ModelAttribution,
 	host: TranscriptReplayHost,
 ): string | undefined {
 	if (!Array.isArray(content)) return
-	// Allocates a fresh session-unique messageId for every emitted chunk
-	// and leaves it off the wire if the SessionRecord isn't loaded (e.g.
-	// the unit-test harness wiring a partial replay path).
-	const nextMessageId = () => {
-		if (!record) return undefined
-		return `km.${record.nextBlockId++}`
-	}
+	// Allocates a fresh session-unique messageId for every emitted chunk.
+	const nextMessageId = () => `km.${record.nextBlockId++}`
 	// Last agent_message block id emitted for this message, returned so
 	// the caller can register it as the turn's artifact attachment point
 	// (thinking chunks are excluded).
@@ -419,14 +406,14 @@ function replayAssistantBlocks(
 	const flushText = () => {
 		if (textBuffer.length === 0) return
 		const messageId = nextMessageId()
-		lastTextMessageId = messageId ?? lastTextMessageId
-		const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+		lastTextMessageId = messageId
+		const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 		host.send({
 			sessionId,
 			update: {
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
-				...(messageId !== undefined ? { messageId } : {}),
+				messageId,
 				...spreadModelMeta(modelMeta),
 			},
 		})
@@ -444,13 +431,13 @@ function replayAssistantBlocks(
 				} else if (part.kind === "thinking") {
 					flushText()
 					const messageId = nextMessageId()
-					const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+					const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 					host.send({
 						sessionId,
 						update: {
 							sessionUpdate: "agent_thought_chunk",
 							content: { type: "text", text: host.displayText(sessionId, part.text) },
-							...(messageId !== undefined ? { messageId } : {}),
+							messageId,
 							...spreadModelMeta(modelMeta),
 						},
 					})
@@ -464,13 +451,13 @@ function replayAssistantBlocks(
 			// payload only matters for multi-turn provider continuity.
 			if (redacted || typeof thinking !== "string" || thinking.length === 0) continue
 			const messageId = nextMessageId()
-			const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+			const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 			host.send({
 				sessionId,
 				update: {
 					sessionUpdate: "agent_thought_chunk",
 					content: { type: "text", text: host.displayText(sessionId, host.stripAnsi(thinking)) },
-					...(messageId !== undefined ? { messageId } : {}),
+					messageId,
 					...spreadModelMeta(modelMeta),
 				},
 			})
@@ -497,7 +484,7 @@ function replayAssistantBlocks(
 			// reload, fresh record) falls back to the recorded terminal status, so
 			// its replayed details are normalized to not contradict that status.
 			const handoffHandle = result ? backgroundHandoffHandle(result) : undefined
-			const heldAcpId = handoffHandle !== undefined ? record?.heldBackgroundToolCalls.get(handoffHandle) : undefined
+			const heldAcpId = handoffHandle !== undefined ? record.heldBackgroundToolCalls.get(handoffHandle) : undefined
 			const replayResult =
 				result && handoffHandle !== undefined && heldAcpId === undefined ? normalizeUnheldHandoffResult(result) : result
 			// A persisted settle overrides the pre-exit handoff for a call replayed
@@ -519,19 +506,15 @@ function replayAssistantBlocks(
 			// duplicate under a fresh id. The numeric suffix must also stay
 			// ahead of record.nextToolCallId — a replay allocating counters
 			// from 0 could otherwise mint the same id for a LATER call.
-			if (record && heldAcpId === undefined && settleResult?.acpToolCallId !== undefined) {
+			if (heldAcpId === undefined && settleResult?.acpToolCallId !== undefined) {
 				record.toolCallIdMap.set(upstreamId, settleResult.acpToolCallId)
 				const seqN = parseToolCallId(settleResult.acpToolCallId)?.seq
 				if (seqN !== undefined && Number.isSafeInteger(seqN))
 					record.nextToolCallId = Math.max(record.nextToolCallId, seqN + 1)
 			}
-			const preservedToolId = record?.childToolIdHistory?.takeForReplay(upstreamId)
-			if (record && preservedToolId !== undefined) record.toolCallIdMap.set(upstreamId, preservedToolId)
-			const acpToolCallId = heldAcpId
-				? heldAcpId.acpToolCallId
-				: record
-					? host.allocateAcpToolCallId(record, upstreamId, name)
-					: upstreamId
+			const preservedToolId = record.childToolIdHistory?.takeForReplay(upstreamId)
+			if (preservedToolId !== undefined) record.toolCallIdMap.set(upstreamId, preservedToolId)
+			const acpToolCallId = heldAcpId ? heldAcpId.acpToolCallId : host.allocateAcpToolCallId(record, upstreamId, name)
 			// No persisted result → the call never finished (interrupted mid
 			// turn). "failed" is the closest terminal status; leaving the call
 			// in_progress would hang the client's spinner forever on replay —
@@ -560,7 +543,7 @@ function replayAssistantBlocks(
 						// The recorded cohort (if any) comes back via _meta below.
 						rawInput: host.displayArgs(sessionId, name, args),
 						_meta: waitTargets.length > 0 ? { [BASH_CONTROL_WAIT_META_KEY]: { commands: waitTargets } } : undefined,
-						cwd: record?.cwd,
+						cwd: record.cwd,
 					}),
 				),
 			})
@@ -588,7 +571,7 @@ function replayAssistantBlocks(
 			// The branch may contain multiple toolCalls with the same upstream id
 			// (e.g., across a compaction boundary). Drop the mapping after replaying
 			// each call so the next one with the same upstream id gets a fresh id.
-			record?.toolCallIdMap.delete(upstreamId)
+			record.toolCallIdMap.delete(upstreamId)
 		}
 	}
 	// Trailing text after the last structural block (or a text-only message)
