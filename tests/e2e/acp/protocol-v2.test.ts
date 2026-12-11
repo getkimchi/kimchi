@@ -53,4 +53,97 @@ describe("ACP integration — protocol v2", () => {
 		expect(states[0]).toBe("running")
 		expect(states.at(-1)).toBe("idle")
 	})
+
+	it("forks a persisted session", async () => {
+		fixture = await startAcpV2Fixture({
+			artifactName: "protocol-v2-fork",
+			responses: [{ stream: ["to be forked"] }],
+		})
+		const v2 = fixture
+		expect(v2.initializeResponse.capabilities?.session?.fork).toEqual({})
+		const { sessionId } = await v2.conn.request(acp.methods.agent.session.new, { cwd: v2.workDir })
+		await v2.conn.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: "hi" }] })
+		await waitFor(
+			() => v2.sessionUpdates.filter((n) => n.sessionId === sessionId).map((n) => n.update),
+			(all) => all.some((u) => u.sessionUpdate === "state_update" && u.state === "idle"),
+		)
+
+		const forked = await v2.conn.request(acp.methods.agent.session.fork, { sessionId, cwd: v2.workDir })
+
+		expect(forked.sessionId).toBeTruthy()
+		expect(forked.sessionId).not.toBe(sessionId)
+	})
+
+	it("exposes a delegated subagent as a child session without any client capability", async () => {
+		const parentRequest = "Delegate the investigation."
+		const childTask = "Report that the child finished."
+		const childFinal = "Child finished."
+		fixture = await startAcpV2Fixture({
+			artifactName: "protocol-v2-subagent",
+			responses: [
+				{
+					match: (request) => JSON.stringify(request.body ?? {}).includes(parentRequest),
+					stream: ["Delegating."],
+					toolCalls: [
+						{
+							id: "v2-parent-agent",
+							function: {
+								name: "Agent",
+								arguments: JSON.stringify({
+									prompt: childTask,
+									description: "Child investigation",
+									subagent_type: "general-purpose",
+								}),
+							},
+						},
+					],
+				},
+				{
+					forSubagent: true,
+					match: (request) => JSON.stringify(request.body ?? {}).includes(childTask),
+					stream: [childFinal],
+				},
+				{
+					match: (request) => JSON.stringify(request.body ?? {}).includes(childFinal),
+					stream: ["Parent done."],
+				},
+			],
+		})
+		const v2 = fixture
+		const { sessionId } = await v2.conn.request(acp.methods.agent.session.new, { cwd: v2.workDir })
+		await v2.conn.request(acp.methods.agent.session.prompt, {
+			sessionId,
+			prompt: [{ type: "text", text: parentRequest }],
+		})
+
+		const announcement = await waitFor(
+			() => v2.sessionUpdates,
+			(all) => all.some((n) => n.update.sessionUpdate === "subagent_update"),
+		).then(() => v2.sessionUpdates.find((n) => n.update.sessionUpdate === "subagent_update"))
+		if (announcement?.update.sessionUpdate !== "subagent_update") throw new Error("no subagent_update")
+		const childId = announcement.update.sessionId
+		expect(announcement.sessionId).toBe(sessionId)
+
+		// The child reports its own foreground state, and ends idle.
+		await waitFor(
+			() => v2.sessionUpdates.filter((n) => n.sessionId === childId).map((n) => n.update),
+			(all) => all.some((u) => u.sessionUpdate === "state_update" && u.state === "idle"),
+		)
+		// The announcement precedes every update that carries the child's id.
+		const firstChildIndex = v2.sessionUpdates.findIndex((n) => n.sessionId === childId)
+		expect(v2.sessionUpdates.findIndex((n) => n.update.sessionUpdate === "subagent_update")).toBeLessThan(
+			firstChildIndex,
+		)
+		// The parent's message to the child is a session_message, not a user message.
+		const childKinds = v2.sessionUpdates.filter((n) => n.sessionId === childId).map((n) => n.update.sessionUpdate)
+		expect(childKinds).toContain("session_message")
+		expect(childKinds).not.toContain("user_message")
+		// A client cannot give a child new work.
+		await expect(
+			v2.conn.request(acp.methods.agent.session.prompt, {
+				sessionId: childId,
+				prompt: [{ type: "text", text: "more" }],
+			}),
+		).rejects.toMatchObject({ code: -32602 })
+	})
 })
