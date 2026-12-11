@@ -150,6 +150,22 @@ describe("getFoldPlan", () => {
 		expect(getFoldPlan({ children }, "tools", closed, false, false)).not.toBe(first)
 	})
 
+	// Every component asks on every frame, so a scan here makes a frame O(n²).
+	it("does not read the transcript again when the plan is cached", () => {
+		let reads = 0
+		const children = new Proxy<object[]>([assistant([]), assistant([])], {
+			get(target, key, receiver) {
+				if (key !== "length") reads++
+				return Reflect.get(target, key, receiver)
+			},
+		})
+		getFoldPlan({ children }, "all", closed, true, true)
+		expect(reads).toBeGreaterThan(0)
+		reads = 0
+		getFoldPlan({ children }, "all", closed, true, true)
+		expect(reads).toBe(0)
+	})
+
 	it("recomputes when the mode or the child count changes", () => {
 		const children: object[] = [tool("a"), tool("b")]
 		const first = getFoldPlan({ children }, "tools", closed, false, false)
