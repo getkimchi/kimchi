@@ -84,6 +84,7 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 		description:
 			"Load the full instructions of an installed skill. Call this with the exact skill name from the available skills list " +
 			"before acting on a task that names or clearly matches that skill, then follow the loaded instructions. " +
+			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes. " +
 			"First call returns the skill's entry file (usually SKILL.md) and a linked_files map; call again with file_path to read a linked file.",
 		parameters: Type.Object({
 			name: Type.String({ description: "The exact skill name from the available skills list." }),
