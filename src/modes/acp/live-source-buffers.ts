@@ -26,9 +26,8 @@ export function publishMatchingUserSourceEcho(
 	message: UserMessage,
 	send: SendNotification,
 ): void {
-	const index = entry.pendingUserSourceEchoes.findIndex(
-		(pending) => pending.sourceText === userMessageText(message.content),
-	)
+	const sourceText = userMessageText(message.content)
+	const index = entry.pendingUserSourceEchoes.findIndex((pending) => pending.sourceText === sourceText)
 	if (index < 0) return
 	const [pending] = entry.pendingUserSourceEchoes.splice(index, 1)
 	for (const notification of pending.notifications) {
