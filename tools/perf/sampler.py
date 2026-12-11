@@ -709,16 +709,25 @@ def delta(a, b):
     if not a or not b:
         return {}
     ca, cb = a.get("cg") or {}, b.get("cg") or {}
+
+    def tree_delta(key):
+        return (b["main"].get(key, 0) + b["desc"].get(key, 0)
+                - a["main"].get(key, 0) - a["desc"].get(key, 0))
+
     if cb:
         d = {k: cb.get(k, 0) - ca.get(k, 0) for k in ("instr", "cycles", "cpu_ms")}
         d["disk_r"] = b["main"].get("disk_r", 0) - a["main"].get("disk_r", 0)
         d["disk_w"] = b["main"].get("disk_w", 0) - a["main"].get("disk_w", 0)
         d["footprint_end"] = b["main"].get("footprint", 0)
+        for key in ("disk_r", "disk_w", "logical_w"):
+            d["disk_tree_" + key.removeprefix("disk_")] = tree_delta(key)
         return d
     keys = ("cpu_ms", "instr", "cycles", "disk_r", "disk_w", "logical_w", "wakeups", "pageins")
     d = {k: b["main"].get(k, 0) - a["main"].get(k, 0) for k in keys if k in b["main"]}
     for k in ("cpu_ms", "instr", "cycles", "disk_r", "disk_w", "logical_w"):
         d["desc_" + k] = b["desc"][k] - a["desc"][k]
+    for key in ("disk_r", "disk_w", "logical_w"):
+        d["disk_tree_" + key.removeprefix("disk_")] = tree_delta(key)
     d["child_cpu_ms"] = b["main"].get("child_cpu_ms", 0) - a["main"].get("child_cpu_ms", 0)
     d["footprint_end"] = b["main"].get("footprint", 0)
     return d
