@@ -81,7 +81,12 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				})
 				const created = puts(fake)
 				expect(created).toHaveLength(1)
-				expect(created[0]?.body).toEqual({ description: "shop", options: {}, templateName: "node" })
+				expect(created[0]?.body).toEqual({
+					description: "shop",
+					options: {},
+					spec: { secretMappings: {} },
+					templateName: "node",
+				})
 				expect(fake.calls.some((c) => c.path.endsWith(":resume"))).toBe(false)
 				trace.step("Done stops after one PUT with the name and template")
 			},
@@ -273,6 +278,8 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				terminal.submit("")
 				// Continue on the Connections step, then on Credentials.
 				terminal.submit("")
+				// The request depends on the list, so it must be loaded.
+				await waitForText(terminal, "You have no credentials yet.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Template: Default", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
@@ -283,7 +290,11 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				)
 				expect(viewText(terminal)).toContain("Template: Default")
 				expect(puts(fake)).toHaveLength(1)
-				expect(puts(fake)[0]?.body).toEqual({ description: expect.any(String), options: {} })
+				expect(puts(fake)[0]?.body).toEqual({
+					description: expect.any(String),
+					options: {},
+					spec: { secretMappings: {} },
+				})
 				trace.step("the 403 reason shows on the Create tab with the answers kept")
 			},
 		)

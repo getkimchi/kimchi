@@ -431,10 +431,13 @@ describe("selectedSecretMappings", () => {
 		expect(select(credentials(AWS, GH), "s-aws", "s-gh")).toEqual({})
 	})
 
+	it("sends an empty map when the user has no credentials", () => {
+		expect(select(credentials())).toEqual({})
+	})
+
 	it.each<[string, CredentialsState]>([
 		["loading", { status: "loading" }],
 		["failed", { status: "failed", message: "x" }],
-		["empty", { status: "loaded", rows: [] }],
 	])("sends nothing while the list is %s", (_label, state) => {
 		expect(select(state, "s-gh")).toBeUndefined()
 	})

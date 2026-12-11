@@ -205,6 +205,18 @@ describe("openCreateWizard", () => {
 		expect(client.create).toHaveBeenCalledWith({ id: "ws-new", name: "proj", templateName: "python", secretMappings })
 	})
 
+	it("creates without credentials when the loaded list is empty", async () => {
+		const client = fakeClient()
+		const { showWizard } = scriptedWizard(submitWith({ credentials: { status: "loaded", rows: [] } }))
+		await run(makeCtx(), { client, showWizard })
+		expect(client.create).toHaveBeenCalledWith({
+			id: "ws-new",
+			name: "proj",
+			templateName: "python",
+			secretMappings: {},
+		})
+	})
+
 	it("a rejected credential shows the wizard again with the reason and the choices", async () => {
 		const client = fakeClient({
 			create: vi.fn(async () =>

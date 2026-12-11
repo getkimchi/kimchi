@@ -238,7 +238,8 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
    Credentials page (`<console>/secrets?org=<your org>`) and keeps the wizard open. `r` refreshes
    the list. A new sign-in on the Connections tab also adds its credential to the list. Your
    unchecked rows stay unchecked. Without credentials, or while they load, a `Continue` row takes
-   the place of the list. If the list does not load, the wizard says
+   the place of the list. If the loaded list is empty, the workspace gets no credentials. If the
+   list does not load, the wizard says
    `Could not load credentials: <reason>. All your credentials will be added.` If only a refresh
    fails, the older list and your choices stay. One thing is separate: starting a kimchi session
    or opening a shell still copies a git token you saved with kimchi for the repo's host, also when
@@ -262,6 +263,7 @@ After `Enter`, the "Remote workspace" progress overlay shows "Creating workspace
 | You press `Esc` in the wizard | `No workspace was created. Run /remote-workspace when you're ready.` |
 | Quota reached (HTTP 429) | `You've reached your workspace limit: <reason>.` on the Create tab. Your answers stay |
 | Not allowed, or the org requires a template (HTTP 403/409) | `<server reason> Ask an admin, or pick another template.` on the Create tab. Your answers stay |
+| A selected credential was deleted (HTTP 403) | `A selected credential is no longer available. Refresh the list on the Credentials step.` on the Create tab. Your answers stay |
 | Any other create error | `Could not create the workspace: <reason>` on the Create tab. Your answers stay |
 | The workspace does not start within 10 minutes | `The workspace did not start in time. Try again from /remote-workspace.` |
 | The workspace was created, but kimchi cannot reach it | `The workspace was created, but kimchi could not reach it: <reason>. Try again from /remote-workspace.` |

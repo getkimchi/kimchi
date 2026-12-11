@@ -127,8 +127,8 @@ export interface AuthenticateOptions {
 	 * Name of the organization workspace template to base the workspace on.
 	 * The server resolves it to a snapshot of the template's values at
 	 * creation time (workspaces_api.proto: template_name). Create-time-only
-	 * and immutable afterwards; mutually exclusive with `spec` on create —
-	 * the server rejects the conflict. Only pass when minting a new
+	 * and immutable afterwards; the server rejects it together with
+	 * `spec` on create, except for `spec.secretMappings`. Only pass when minting a new
 	 * workspace.
 	 */
 	templateName?: string

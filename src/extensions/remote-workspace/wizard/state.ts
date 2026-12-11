@@ -166,13 +166,14 @@ export function withCredentials(state: WizardState, next: CredentialsState): Wiz
 
 /**
  * What the create request sends. Undefined means every credential: the server
- * then also adds one that was created after the list loaded.
+ * then also adds one that was created after the list loaded. An empty list sends
+ * an empty map, because the Create tab shows "none".
  */
 export function selectedSecretMappings(state: WizardState): Record<string, string> | undefined {
 	if (state.credentials.status !== "loaded") return undefined
 	const { rows } = state.credentials
 	const checked = rows.filter((r) => !state.credentialsUnchecked.has(r.secretId))
-	if (checked.length === rows.length) return undefined
+	if (rows.length > 0 && checked.length === rows.length) return undefined
 	return Object.fromEntries(checked.map((r) => [r.env, r.secretId]))
 }
 
