@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
+import { lock } from "proper-lockfile"
 import { expect, it, vi } from "vitest"
 import { choosePreference, readRequestSettings, updateSettings, waitMs } from "./settings.js"
 
@@ -70,6 +71,44 @@ it("reads who answers a request's questions and approvals and how long they wait
 		writeFileSync(path, JSON.stringify({ questions: "everyone", approvals: 3, wait: "10", limit: 4 }))
 		expect(readRequestSettings(path)).toEqual({ questions: "agent", approvals: "me", wait: "2" })
 		expect([waitMs("1"), waitMs("2"), waitMs("5"), waitMs("never")]).toEqual([60_000, 120_000, 300_000, undefined])
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it("aborts waiting or open first-use questions without saving a preference or wedging the question lock", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-preference-abort-"))
+	const path = join(dir, "session-messages.json")
+	try {
+		// Abort while waiting on the .question lock held by another caller.
+		const release = await lock(`${path}.question`, { realpath: false, retries: 0 })
+		const waitingAbort = new AbortController()
+		const confirmWhileLocked = vi.fn(async () => true)
+		const waiting = choosePreference(path, confirmWhileLocked, waitingAbort.signal)
+		setTimeout(() => waitingAbort.abort(), 20)
+		expect(await waiting).toEqual({ enabled: false, asked: false, aborted: true })
+		expect(confirmWhileLocked).not.toHaveBeenCalled()
+		expect(existsSync(path)).toBe(false)
+		await release()
+
+		// Abort while confirm() is open (even if confirm resolves false or true on abort): must not write settings.
+		for (const lateAnswer of [false, true]) {
+			const dialogAbort = new AbortController()
+			const result = await choosePreference(
+				path,
+				async () => {
+					dialogAbort.abort()
+					return lateAnswer
+				},
+				dialogAbort.signal,
+			)
+			expect(result).toEqual({ enabled: false, asked: false, aborted: true })
+			expect(existsSync(path)).toBe(false)
+		}
+
+		// Question lock was released cleanly, so the next uncancelled choice saves normally.
+		expect(await choosePreference(path, async () => true)).toEqual({ enabled: true, asked: true })
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ enabled: true })
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}
