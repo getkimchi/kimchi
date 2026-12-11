@@ -1,7 +1,7 @@
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { fullText, STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { COOKING_PHRASE } from "./support/collapse-work-scenario.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, setCollapseWorkMode, setQuietWork, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
@@ -394,6 +394,88 @@ test("quiet work: think, one tool, answer is one row", async ({ terminal }) => {
 			expect(view).not.toContain("Read a.txt")
 			expect(view).not.toContain("Thought for")
 			trace.step("one row, no classic tool block, no Thought line")
+		},
+	)
+})
+
+test("quiet work: a single operation expands to its result before and after compaction", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-single-operation-result",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
+				const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
+				settings.compaction = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 }
+				writeFileSync(settingsPath, JSON.stringify(settings))
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_confirm_todos",
+							function: {
+								name: "confirm_todos",
+								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{
+					stream: ["The todo list is confirmed. Let me know if you want anything else."],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{
+					match: (request) => JSON.stringify(request.body).includes("context summarization assistant"),
+					stream: ["POST_COMPRESSION_SUMMARY"],
+				},
+				{
+					toolCalls: [
+						{
+							id: "call_confirm_todos_after_compaction",
+							function: {
+								name: "confirm_todos",
+								arguments: JSON.stringify({ inputRevision: 2, expected: [] }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{ stream: ["<done></done>"], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Confirm the empty todo list")
+			await waitForText(terminal, "ran 1 operation", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("Confirmed 0 todos in global")
+			trace.step("the generic operation folds into one row")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "for full output", { full: false })
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Confirmed 0 todos in global", { full: false })
+			trace.step("ordinary Ctrl+O full output includes the operation result")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "to expand)", { full: false })
+			terminal.submit("/compact")
+			await waitForText(terminal, "Compacted from", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the ordinary row folds again and real compaction completes")
+
+			terminal.submit("Confirm the empty todo list after compaction")
+			await waitForText(
+				terminal,
+				(text) => (text.match(/(?:Worked for|Done)[^\n]*ran 1 operation/g) ?? []).length === 2,
+				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
+			)
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "for full output", { full: false })
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Confirmed 0 todos in global", { full: false })
+			expect(fullText(terminal)).not.toContain("<done>")
+			trace.step("post-compaction full output includes the result and hides the done marker")
 		},
 	)
 })

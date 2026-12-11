@@ -418,6 +418,13 @@ describe("ContinuationNudge.isDoneSignalReceived", () => {
 		expect(guard.isDoneSignalReceived()).toBe(true)
 	})
 
+	it("returns true when accumulated text is an empty done element", () => {
+		const guard = new ContinuationNudge()
+		guard.accumulateResponse(DONE_SIGNAL)
+		guard.accumulateResponse("</done>")
+		expect(guard.isDoneSignalReceived()).toBe(true)
+	})
+
 	it("returns false when accumulated text is not the done signal", () => {
 		const guard = new ContinuationNudge()
 		guard.accumulateResponse("I am done.")

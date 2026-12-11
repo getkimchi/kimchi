@@ -2589,6 +2589,22 @@ describe("nudge response pending cleanup", () => {
 		expect(sentMessages()).toHaveLength(0)
 	})
 
+	it("consumes a non-pending empty done element at message_end without any nudge", async () => {
+		const { fire, sentMessages } = buildCleanupHandlers()
+		await fire("tool_execution_start", {})
+		await fire("input", { source: "user" })
+		await fire("agent_start", {})
+
+		const bare = makeAssistant([{ type: "text", text: "<done></done>" }])
+		const result = (await fire("message_end", { message: bare })) as { message: AssistantMessage }
+		expect(result?.message).toBeDefined()
+		expect((bare as unknown as Record<symbol, unknown>)[ASSISTANT_OUTPUT_WITHHELD]).toBe(true)
+		expect(bare.content).toEqual([])
+
+		await fire("turn_end", { message: bare })
+		expect(sentMessages()).toHaveLength(0)
+	})
+
 	it("message_end leaves ordinary non-pending text responses untouched", async () => {
 		const { fire, sentMessages } = buildCleanupHandlers()
 		await fire("tool_execution_start", {})
