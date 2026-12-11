@@ -164,8 +164,37 @@ interface TokenResponseBody {
 	expires_in?: number
 	token_type?: string
 	scope?: string
-	error?: string
-	error_description?: string
+}
+
+/** Fixed OAuth/OIDC codes are safe to expose and preserve exact, typed
+ * classification. Free-form provider codes/descriptions are never reflected:
+ * they can echo request or response credentials. */
+const SAFE_TOKEN_ERROR_CODES = new Set([
+	"invalid_request",
+	"invalid_client",
+	"invalid_grant",
+	"unauthorized_client",
+	"unsupported_grant_type",
+	"invalid_scope",
+	"access_denied",
+	"server_error",
+	"temporarily_unavailable",
+])
+
+function safeTokenErrorCode(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined
+	const normalized = value.trim().toLowerCase()
+	return SAFE_TOKEN_ERROR_CODES.has(normalized) ? normalized : undefined
+}
+
+/** Keep a useful endpoint label without persisting URL credentials or query */
+function safeTokenEndpointLabel(tokenUrl: string): string {
+	try {
+		const url = new URL(tokenUrl)
+		return `${url.origin}${url.pathname}`
+	} catch {
+		return "configured endpoint"
+	}
 }
 
 async function postTokenRequest(
@@ -186,31 +215,43 @@ async function postTokenRequest(
 		})
 	} catch (err) {
 		if (signal.aborted) throw new Error(LOGIN_CANCELLED_MESSAGE)
+		const endpoint = safeTokenEndpointLabel(tokenUrl)
 		if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-			throw new OAuthTokenError(`Token request to ${tokenUrl} timed out after ${TOKEN_REQUEST_TIMEOUT_MS / 1000}s`)
+			throw new OAuthTokenError(`Token request to ${endpoint} timed out after ${TOKEN_REQUEST_TIMEOUT_MS / 1000}s`)
 		}
-		const detail = err instanceof Error ? err.message : String(err)
-		throw new OAuthTokenError(`Token request to ${tokenUrl} failed: ${detail}`)
+		throw new OAuthTokenError(`Token request to ${endpoint} failed`)
 	}
 
-	if (!response.ok) {
-		const body = (await response.text().catch(() => "")) || response.statusText
-		let code: string | undefined
-		let description: string | undefined
-		try {
-			const parsed = JSON.parse(body) as TokenResponseBody
-			code = parsed.error
-			description = parsed.error_description
-		} catch {
-			// Non-JSON error body (e.g. proxy HTML) — fall through to the raw text below.
-		}
-		throw new OAuthTokenError(`Token request failed (${response.status}): ${description ?? code ?? body}`, {
+	// Parse from text so native JSON parser messages (which can include a body
+	// excerpt) never escape into login, ACP, logs, or telemetry.
+	const body = await response.text().catch(() => "")
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(body)
+	} catch {
+		parsed = undefined
+	}
+	const parsedObject =
+		typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: undefined
+
+	// Some providers and proxies return an OAuth error envelope with HTTP 200.
+	// Classify it as an error regardless of status, but expose only known codes.
+	if (!response.ok || parsedObject?.error !== undefined) {
+		const code = safeTokenErrorCode(parsedObject?.error)
+		throw new OAuthTokenError(`Token request failed (${response.status})${code ? `: ${code}` : ""}`, {
 			code,
 			status: response.status,
 		})
 	}
 
-	return (await response.json()) as TokenResponseBody
+	if (!parsedObject) {
+		throw new OAuthTokenError(`Token endpoint returned an invalid response (${response.status})`, {
+			status: response.status,
+		})
+	}
+	return parsedObject as TokenResponseBody
 }
 
 function requireTokenField(value: unknown, field: string): string {
@@ -522,6 +563,7 @@ export async function loginWithKimchiOauth(
 	const signal = callbacks.signal ?? new AbortController().signal
 	const verifier = generateCodeVerifier()
 	const state = generateOAuthState()
+	const codeChallenge = generateCodeChallenge(verifier)
 
 	const fixedPort = options.callbackPort ?? KIMCHI_SSO_CALLBACK_PORT
 	const callbackServer = await startCallbackServer(state, {
@@ -531,7 +573,7 @@ export async function loginWithKimchiOauth(
 		port: { kind: fixedPort === 0 ? "ephemeral" : "fixed", value: fixedPort },
 	})
 	const authorizeUrl = buildAuthorizeUrl(config, {
-		codeChallenge: generateCodeChallenge(verifier),
+		codeChallenge,
 		state,
 		redirectUri: callbackServer.url,
 	})

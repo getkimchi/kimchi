@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import type { OAuthLoginCallbacks } from "@earendil-works/pi-ai/oauth"
@@ -19,6 +20,15 @@ import {
 // ---------------------------------------------------------------------------
 // Mock authorization server (token endpoint), capturing requests for asserts.
 // ---------------------------------------------------------------------------
+
+vi.mock("node:crypto", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:crypto")>()
+	return {
+		...actual,
+		createHash: vi.fn(actual.createHash),
+		randomBytes: vi.fn(actual.randomBytes),
+	}
+})
 
 interface RecordedTokenRequest {
 	params: URLSearchParams
@@ -99,6 +109,11 @@ function startMockTokenServer(): Promise<MockTokenServer> {
 				const params = new URLSearchParams(body)
 				mock.requests?.push({ params })
 				const { status, body: responseBody } = (mock.respond ?? (() => ({ status: 500, body: {} })))(params)
+				if (typeof responseBody === "string") {
+					res.writeHead(status, { "content-type": "text/html" })
+					res.end(responseBody)
+					return
+				}
 				res.writeHead(status, { "content-type": "application/json" })
 				res.end(JSON.stringify(responseBody))
 			})
@@ -184,6 +199,9 @@ async function driveBrowserCallback(redirectUri: string, params: Record<string, 
 
 let mock: MockTokenServer
 beforeEach(async () => {
+	const actualCrypto = await vi.importActual<typeof import("node:crypto")>("node:crypto")
+	vi.mocked(randomBytes).mockReset().mockImplementation(actualCrypto.randomBytes)
+	vi.mocked(createHash).mockReset().mockImplementation(actualCrypto.createHash)
 	mock = await startMockTokenServer()
 })
 afterEach(async () => {
@@ -286,6 +304,46 @@ describe("authorizationCodeFromManualInput", () => {
 })
 
 describe("loginWithKimchiOauth", () => {
+	it("aborts before authorization or token exchange when verifier generation fails", async () => {
+		vi.mocked(randomBytes).mockImplementationOnce(() => {
+			throw new Error("synthetic verifier RNG failure")
+		})
+		const { callbacks, authUrls } = makeCallbacks()
+
+		await expect(login(configFor(mock.url), callbacks)).rejects.toThrow("synthetic verifier RNG failure")
+
+		expect(authUrls).toEqual([])
+		expect(mock.requests).toEqual([])
+	})
+
+	it("aborts before authorization or token exchange when state generation fails", async () => {
+		const actualCrypto = await vi.importActual<typeof import("node:crypto")>("node:crypto")
+		vi.mocked(randomBytes)
+			.mockImplementationOnce(actualCrypto.randomBytes)
+			.mockImplementationOnce(() => {
+				throw new Error("synthetic state RNG failure")
+			})
+		const { callbacks, authUrls } = makeCallbacks()
+
+		await expect(login(configFor(mock.url), callbacks)).rejects.toThrow("synthetic state RNG failure")
+
+		expect(randomBytes).toHaveBeenCalledTimes(2)
+		expect(authUrls).toEqual([])
+		expect(mock.requests).toEqual([])
+	})
+
+	it("aborts before authorization or token exchange when PKCE hashing fails", async () => {
+		vi.mocked(createHash).mockImplementationOnce(() => {
+			throw new Error("synthetic SHA-256 failure")
+		})
+		const { callbacks, authUrls } = makeCallbacks()
+
+		await expect(login(configFor(mock.url), callbacks)).rejects.toThrow("synthetic SHA-256 failure")
+
+		expect(authUrls).toEqual([])
+		expect(mock.requests).toEqual([])
+	})
+
 	it("fails with guidance when the chosen callback port is already in use", async () => {
 		// Bind a server on an ephemeral port, then point the login at that exact
 		// port so its callback server hits EADDRINUSE (the fixed production
@@ -579,9 +637,21 @@ describe("loginWithKimchiOauth", () => {
 		const { redirectUri } = authorizeUrlParts(authUrls[0])
 		await driveBrowserCallback(redirectUri, { code: "c", state: "wrong-state" })
 		await rejection
+		expect(mock.requests).toEqual([])
 	})
 
-	it("maps RFC 6749 token-endpoint errors (code + description)", async () => {
+	it("rejects a callback with missing state before exchanging its code", async () => {
+		const { callbacks, authUrls } = makeCallbacks()
+		const loginPromise = login(configFor(mock.url), callbacks)
+		const rejection = expect(loginPromise).rejects.toThrow(/state mismatch/)
+		await vi.waitFor(() => expect(authUrls).toHaveLength(1))
+		const { redirectUri } = authorizeUrlParts(authUrls[0])
+		await driveBrowserCallback(redirectUri, { code: "untrusted-code" })
+		await rejection
+		expect(mock.requests).toEqual([])
+	})
+
+	it("preserves RFC 6749 error codes without reflecting free-form descriptions", async () => {
 		mock.setResponder(() => ({ status: 400, body: { error: "invalid_grant", error_description: "expired code" } }))
 		const { callbacks, authUrls } = makeCallbacks()
 		const loginPromise = login(configFor(mock.url), callbacks)
@@ -591,8 +661,37 @@ describe("loginWithKimchiOauth", () => {
 		await driveBrowserCallback(redirectUri, { code: "dead-code", state })
 		const error = await rejection
 		expect(error).toBeInstanceOf(OAuthTokenError)
-		expect((error as OAuthTokenError).code).toBe("invalid_grant")
-		expect((error as OAuthTokenError).message).toContain("expired code")
+		expect(error).toMatchObject({ code: "invalid_grant", message: "Token request failed (400): invalid_grant" })
+		expect((error as OAuthTokenError).message).not.toContain("expired code")
+	})
+
+	it.each([
+		{ status: 502, expectedMessage: "Token request failed (502)" },
+		{ status: 200, expectedMessage: "Token endpoint returned an invalid response (200)" },
+	])("sanitizes a non-JSON authorization-code exchange response with status $status", async (testCase) => {
+		const proxyBody = "<html>callback-code-secret refresh-token-secret</html>"
+		mock.setResponder(() => ({ status: testCase.status, body: proxyBody }))
+		const { callbacks, authUrls } = makeCallbacks()
+		const loginPromise = login(configFor(mock.url), callbacks)
+		const rejection = loginPromise.catch((err: unknown) => err)
+		await vi.waitFor(() => expect(authUrls).toHaveLength(1))
+		const { state, redirectUri } = authorizeUrlParts(authUrls[0])
+		await driveBrowserCallback(redirectUri, { code: "callback-code-secret", state })
+
+		const error = await rejection
+
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect(error).toMatchObject({
+			code: undefined,
+			message: testCase.expectedMessage,
+			status: testCase.status,
+		})
+		const verifier = mock.requests[0]?.params.get("code_verifier") ?? "missing-verifier"
+		expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/)
+		const outward = JSON.stringify({ message: (error as OAuthTokenError).message, stack: (error as Error).stack })
+		for (const secret of [proxyBody, "callback-code-secret", "refresh-token-secret", verifier]) {
+			expect(outward).not.toContain(secret)
+		}
 	})
 
 	it("completes via the manual paste-back path (SSH/headless)", async () => {
@@ -743,15 +842,113 @@ describe("refreshKimchiOauth", () => {
 		expect(next.refresh).toBe("rt-1")
 	})
 
-	it("throws OAuthTokenError with code invalid_grant for a dead refresh token", async () => {
+	it("normalizes a safe invalid_grant code for a dead refresh token without reflecting its description", async () => {
 		mock.setResponder(() => ({
 			status: 400,
-			body: { error: "invalid_grant", error_description: "refresh token revoked" },
+			body: { error: " Invalid_Grant ", error_description: "refresh token revoked" },
 		}))
 		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
 		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
 		expect(isInvalidGrantError(error)).toBe(true)
-		expect((error as OAuthTokenError).message).toContain("refresh token revoked")
+		expect(error).toMatchObject({ message: "Token request failed (400): invalid_grant", status: 400 })
+		expect((error as OAuthTokenError).message).not.toContain("refresh token revoked")
+	})
+
+	it("classifies an OAuth error envelope returned with HTTP 200", async () => {
+		mock.setResponder(() => ({
+			status: 200,
+			body: { error: "invalid_grant", error_description: "revoked rt-1" },
+		}))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(isInvalidGrantError(error)).toBe(true)
+		expect(error).toMatchObject({ message: "Token request failed (200): invalid_grant", status: 200 })
+		expect((error as OAuthTokenError).message).not.toContain("rt-1")
+	})
+
+	it("redacts endpoint credentials, query data, and transport details from network errors", async () => {
+		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network failed with rt-1 and transport-secret"))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = {
+			...storedCredential,
+			tokenUrl: "https://oauth-user:oauth-password@example.test/token?client_secret=url-secret#fragment-secret",
+		}
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect((error as OAuthTokenError).message).toBe("Token request to https://example.test/token failed")
+		const outward = JSON.stringify({ message: (error as OAuthTokenError).message, stack: (error as Error).stack })
+		for (const secret of [
+			"oauth-user",
+			"oauth-password",
+			"client_secret",
+			"url-secret",
+			"fragment-secret",
+			"transport-secret",
+			"rt-1",
+		]) {
+			expect(outward).not.toContain(secret)
+		}
+	})
+
+	it("does not reflect a non-JSON proxy body into errors or refresh logs", async () => {
+		const proxyBody = "<html>502 proxy failed: rt-1 id-1 at-1 authorization-code-secret</html>"
+		mock.setResponder(() => ({ status: 502, body: proxyBody }))
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(error).toBeInstanceOf(OAuthTokenError)
+		expect(error).toMatchObject({ message: "Token request failed (502)", code: undefined, status: 502 })
+		expect(isInvalidGrantError(error)).toBe(false)
+		expect(errors).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "failed", category: "http_5xx" })
+		const outwardAndLogged = JSON.stringify({
+			message: (error as OAuthTokenError).message,
+			stack: (error as OAuthTokenError).stack,
+			log: errors.mock.calls,
+		})
+		for (const secret of [proxyBody, "proxy failed", "rt-1", "id-1", "at-1", "authorization-code-secret"]) {
+			expect(outwardAndLogged).not.toContain(secret)
+		}
+	})
+
+	it("retains invalid_grant while suppressing descriptions and response secrets", async () => {
+		mock.setResponder(() => ({
+			status: 400,
+			body: {
+				error: "invalid_grant",
+				error_description: "refresh token rt-1 and access token at-response-secret were revoked",
+				access_token: "at-response-secret",
+			},
+		}))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(isInvalidGrantError(error)).toBe(true)
+		expect(error).toMatchObject({ message: "Token request failed (400): invalid_grant", status: 400 })
+		expect((error as OAuthTokenError).message).not.toContain("rt-1")
+		expect((error as OAuthTokenError).message).not.toContain("at-response-secret")
+	})
+
+	it("suppresses unrecognized provider codes that may themselves be secrets", async () => {
+		mock.setResponder(() => ({
+			status: 400,
+			body: { error: "at-response-secret", error_description: "access token rejected" },
+		}))
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const credential = { ...storedCredential, tokenUrl: `${mock.url}/token` }
+
+		const error = await refreshKimchiOauth(credential, new AbortController().signal).catch((err: unknown) => err)
+
+		expect(error).toMatchObject({ message: "Token request failed (400)", code: undefined, status: 400 })
+		expect((error as OAuthTokenError).message).not.toContain("at-response-secret")
 	})
 
 	it("passes transient failures through without the invalid_grant classification", async () => {
