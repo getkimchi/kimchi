@@ -70,8 +70,10 @@ function createMockTheme(): Theme {
 interface MockContextOpts {
 	percent?: number
 	modelId?: string
+	modelName?: string
 	modelProvider?: string
 	modelReasoning?: boolean
+	noModel?: boolean
 	thinkingLevel?: ExtensionContext["thinkingLevel"]
 	/** Assistant messages to include in the session, for usage-segment tests. */
 	assistantMessages?: Array<{ input: number; output: number }>
@@ -85,12 +87,14 @@ function createMockContext(opts?: MockContextOpts): ExtensionContext {
 		message: { role: "assistant", usage: { input: u.input, output: u.output, cost: { total: 0 } } },
 	}))
 	return {
-		model: {
-			id: modelId,
-			name: modelId,
-			provider: opts?.modelProvider ?? "kimchi-dev",
-			reasoning: opts?.modelReasoning ?? true,
-		},
+		model: opts?.noModel
+			? undefined
+			: {
+					id: modelId,
+					name: opts && "modelName" in opts ? opts.modelName : modelId,
+					provider: opts?.modelProvider ?? "kimchi-dev",
+					reasoning: opts?.modelReasoning ?? true,
+				},
 		thinkingLevel: opts?.thinkingLevel,
 		cwd: "/test",
 		getContextUsage: vi.fn(() => ({ tokens: 0, percent, contextWindow: 100000 })),
@@ -1389,18 +1393,41 @@ describe("status line pinning", () => {
 		return new StatusLine(createMockContext(opts), theme, createMockStatusLineData())
 	}
 
-	it("shows only Auto before routing resolves", () => {
-		const visible = stripAnsi(makeStatusLine({ modelId: "auto" }).render(200)[0])
+	it("prefers the model display name in the standard and custom-script footers", () => {
+		const ctx = createMockContext({ modelId: "kimi-k2.6", modelName: "Kimi K2.6" })
+		const data = createMockStatusLineData()
+		const visible = stripAnsi(new StatusLine(ctx, theme, data).render(200)[0])
 
-		expect(visible).toContain("auto → ctrl+p")
+		expect(visible).toContain("Kimi K2.6 → ctrl+p")
+		expect(visible).not.toContain("kimi-k2.6")
+		const controls = buildControlsLineSegments({ ctx, theme, statusLineData: data })
+		expect(stripAnsi(renderFittedLine(controls, 200, theme))).toContain("Kimi K2.6 → ctrl+p")
+	})
+
+	it("falls back to the raw model id when no display name exists", () => {
+		const visible = stripAnsi(makeStatusLine({ modelId: "kimi-k2.6", modelName: undefined }).render(200)[0])
+
+		expect(visible).toContain("kimi-k2.6 → ctrl+p")
+	})
+
+	it("shows Auto when no model is selected", () => {
+		const visible = stripAnsi(makeStatusLine({ noModel: true }).render(200)[0])
+
+		expect(visible).toContain("Auto → ctrl+p")
+	})
+
+	it("shows only Auto before routing resolves", () => {
+		const visible = stripAnsi(makeStatusLine({ modelId: "auto", modelName: "Auto" }).render(200)[0])
+
+		expect(visible).toContain("Auto → ctrl+p")
 	})
 
 	it("keeps the plain Auto label even after routing resolves", () => {
 		setAutoRoutingState("test-session", { status: "resolved", model: concreteModel("kimi-k2.6"), requestedId: "auto" })
 
-		const visible = stripAnsi(makeStatusLine({ modelId: "auto" }).render(200)[0])
+		const visible = stripAnsi(makeStatusLine({ modelId: "auto", modelName: "Auto" }).render(200)[0])
 
-		expect(visible).toContain("auto → ctrl+p")
+		expect(visible).toContain("Auto → ctrl+p")
 		expect(visible).not.toContain("kimi-k2.6")
 	})
 

@@ -515,8 +515,8 @@ function fitWithBudgetStep(segments: Segment[], width: number, theme: Theme): Se
 }
 
 function buildModelSegment(ctx: ExtensionContext, theme: Theme): Segment {
-	const modelId = ctx.model?.id ?? "n/a"
-	const text = `${accentText(theme, modelId)} ${dimText(theme, "→ ctrl+p")}`
+	const modelLabel = ctx.model?.name ?? ctx.model?.id ?? "Auto"
+	const text = `${accentText(theme, modelLabel)} ${dimText(theme, "→ ctrl+p")}`
 	return { id: "model", text, width: visibleWidth(text) }
 }
 
