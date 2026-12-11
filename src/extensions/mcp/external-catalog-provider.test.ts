@@ -34,6 +34,8 @@ vi.mock("./gateway-oauth.js", () => ({
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createGatewayExternalCatalogProvider } from "./external-catalog.js"
 
+const CWD = "/project"
+
 const ctx: GatewayConnectorContext = {
 	apiBaseUrl: "https://api.example.com",
 	webAppUrl: "https://app.example.com",
@@ -72,8 +74,21 @@ describe("gateway external catalog provider", () => {
 		mocks.refreshCatalog.mockReset().mockResolvedValue(undefined)
 	})
 
+	it("resolves the connector credential from the session cwd for every action", async () => {
+		mocks.runOAuth.mockResolvedValue({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
+		mocks.disconnectOAuth.mockResolvedValue(undefined)
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
+		await provider.load()
+		await provider.refresh?.("conn-1")
+		await provider.authenticate?.("conn-1")
+		await provider.disconnect?.("conn-1")
+
+		expect(mocks.resolveContext.mock.calls.length).toBeGreaterThanOrEqual(4)
+		for (const [options] of mocks.resolveContext.mock.calls) expect(options).toMatchObject({ cwd: CWD })
+	})
+
 	it("shares one in-flight registry load and briefly caches the snapshot", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		await Promise.all([provider.load(), provider.load()])
 		expect(mocks.loadConnectors).toHaveBeenCalledTimes(1)
 		await provider.load()
@@ -81,7 +96,7 @@ describe("gateway external catalog provider", () => {
 	})
 
 	it("does not reuse cached connectors across credentials", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		await provider.load()
 		authState.token = "token-b"
 		await provider.load()
@@ -89,7 +104,7 @@ describe("gateway external catalog provider", () => {
 	})
 
 	it("does not share cached or in-flight connectors across organizations", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		await provider.load()
 		authState.org = "org-other"
 		await provider.load()
@@ -97,7 +112,7 @@ describe("gateway external catalog provider", () => {
 	})
 
 	it("surfaces OAuth status outages in the connector entries", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		mocks.loadConnectors.mockResolvedValue({
 			connectors: [connector()],
 			warning: "OAuth status unavailable: service unavailable",
@@ -108,7 +123,7 @@ describe("gateway external catalog provider", () => {
 	})
 
 	it("loads one connector's tools on expansion and never reuses another credential's entries", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		const refreshed = await provider.refresh?.("conn-1")
 		expect(refreshed).toHaveLength(1)
 		expect(refreshed?.[0]).toMatchObject({ id: "conn-1", tools: [{ name: "list_events" }] })
@@ -122,7 +137,7 @@ describe("gateway external catalog provider", () => {
 	})
 
 	it("clears a previous tool-loading error after a successful retry", async () => {
-		const provider = createGatewayExternalCatalogProvider()
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD })
 		mocks.loadTools.mockResolvedValueOnce({ tools: [], toolsError: "temporary failure" })
 		const failed = await provider.refresh?.("conn-1")
 		expect(failed?.[0]?.errorMessage).toBe("temporary failure")
@@ -135,6 +150,7 @@ describe("gateway external catalog provider", () => {
 		mocks.runOAuth.mockResolvedValue({ ok: true, callerState: "CONNECTION_STATE_CONNECTED" })
 		const api = createExtensionApi().api
 		const provider = createGatewayExternalCatalogProvider({
+			cwd: CWD,
 			pi: api,
 			serverNames: () => ["kimchi-mcp-gateway", "custom-gateway"],
 		})
@@ -154,7 +170,7 @@ describe("gateway external catalog provider", () => {
 	it("does not refresh when OAuth fails", async () => {
 		mocks.runOAuth.mockResolvedValue({ ok: false, error: "Timed out waiting for the browser sign-in." })
 		const api = createExtensionApi().api
-		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD, pi: api, serverNames: () => ["gateway"] })
 
 		const result = await provider.authenticate?.("conn-1")
 		expect(result?.ok).toBe(false)
@@ -166,7 +182,7 @@ describe("gateway external catalog provider", () => {
 		mocks.disconnectOAuth.mockResolvedValue(undefined)
 		mocks.refreshCatalog.mockRejectedValueOnce(new Error("aggregation failed"))
 		const api = createExtensionApi().api
-		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD, pi: api, serverNames: () => ["gateway"] })
 
 		const result = await provider.disconnect?.("conn-1")
 
@@ -192,6 +208,7 @@ describe("gateway external catalog provider", () => {
 			controller.signal.throwIfAborted()
 		})
 		const provider = createGatewayExternalCatalogProvider({
+			cwd: CWD,
 			pi: createExtensionApi().api,
 			serverNames: () => ["gateway-a", "gateway-b", "gateway-c"],
 		})
@@ -209,7 +226,7 @@ describe("gateway external catalog provider", () => {
 
 	it("keeps metadata-only expansion separate from an explicit runtime retry", async () => {
 		const api = createExtensionApi().api
-		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway"] })
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD, pi: api, serverNames: () => ["gateway"] })
 		await provider.refresh?.("conn-1")
 		await provider.refresh?.("conn-1", { intent: "metadata" })
 		expect(mocks.refreshCatalog).not.toHaveBeenCalled()
@@ -223,6 +240,7 @@ describe("gateway external catalog provider", () => {
 
 	it.each(["metadata", "runtime-retry"] as const)("refreshes each gateway once for entryless %s", async (intent) => {
 		const provider = createGatewayExternalCatalogProvider({
+			cwd: CWD,
 			pi: createExtensionApi().api,
 			serverNames: () => ["gateway-a", "gateway-b"],
 		})
@@ -235,6 +253,7 @@ describe("gateway external catalog provider", () => {
 		const controller = new AbortController()
 		const reason = new Error("retry cancelled")
 		const provider = createGatewayExternalCatalogProvider({
+			cwd: CWD,
 			pi: createExtensionApi().api,
 			serverNames: () => ["gateway-a", "gateway-b"],
 		})
@@ -253,7 +272,11 @@ describe("gateway external catalog provider", () => {
 		mocks.refreshCatalog.mockImplementation(({ serverName }: { serverName: string }) => {
 			throw new Error(`failure-${serverName}`)
 		})
-		const provider = createGatewayExternalCatalogProvider({ pi: api, serverNames: () => ["gateway-a", "gateway-b"] })
+		const provider = createGatewayExternalCatalogProvider({
+			cwd: CWD,
+			pi: api,
+			serverNames: () => ["gateway-a", "gateway-b"],
+		})
 
 		const result = await provider.disconnect?.("conn-1")
 
@@ -274,7 +297,7 @@ describe("gateway external catalog provider", () => {
 
 	it("reports neutral availability only while the runtime has no usable connectors", () => {
 		let available = false
-		const provider = createGatewayExternalCatalogProvider({ hasAvailableTools: () => available })
+		const provider = createGatewayExternalCatalogProvider({ cwd: CWD, hasAvailableTools: () => available })
 		expect(provider.emptyMessage?.()).toBe("No organization connector tools available")
 		available = true
 		expect(provider.emptyMessage?.()).toBeUndefined()

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { verifyApiKey } from "../../api/organizations.js"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
+import { resolveEffectiveApiKey, resolveEndpoints } from "../../config.js"
 import { boundedResponse, fetchWithRetry } from "../../utils/http.js"
 import { isSecureUrl } from "./gateway.js"
 
@@ -258,12 +258,12 @@ function parseTools(value: unknown): GatewayConnectorTool[] {
 	return tools
 }
 
-export async function resolveGatewayConnectorContext(
-	options: { signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch } = {},
-): Promise<GatewayConnectorContext | undefined> {
-	const credentials = resolveGatewayCredentials({
-		apiKey: getEnvironmentApiKey() ?? readApiKeyFromConfigFile() ?? "",
-	})
+export async function resolveGatewayConnectorContext(options: {
+	cwd: string
+	signal?: AbortSignal
+	fetchImpl?: typeof globalThis.fetch
+}): Promise<GatewayConnectorContext | undefined> {
+	const credentials = resolveGatewayCredentials({ apiKey: resolveEffectiveApiKey(options.cwd) ?? "" })
 	if (!credentials.token) return undefined
 	const endpoints = resolveEndpoints()
 	if (!isSecureUrl(endpoints.platformApiUrl)) {

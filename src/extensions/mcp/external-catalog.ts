@@ -24,6 +24,8 @@ const RETRY_GUIDANCE = "Retry later or contact your organization admin if the pr
 const CATALOG_CACHE_TTL_MS = 30_000
 
 export interface GatewayExternalCatalogOptions {
+	/** Session working directory; the gateway credential is resolved from it like the runtime's. */
+	cwd: string
 	pi?: ExtensionAPI
 	serverNames?: () => string[]
 	hasAvailableTools?: () => boolean
@@ -111,7 +113,7 @@ function messageOf(error: unknown): string {
 }
 
 export function createGatewayExternalCatalogProvider(
-	options: GatewayExternalCatalogOptions = {},
+	options: GatewayExternalCatalogOptions,
 ): McpExternalCatalogProvider {
 	let connectorsById = new Map<string, GatewayConnector>()
 	let connectorsKey: string | undefined
@@ -148,7 +150,7 @@ export function createGatewayExternalCatalogProvider(
 	}
 
 	const load = async (signal?: AbortSignal): Promise<McpExternalCatalogEntry[]> => {
-		const ctx = await resolveGatewayConnectorContext(signal ? { signal } : {})
+		const ctx = await resolveGatewayConnectorContext({ cwd: options.cwd, ...(signal ? { signal } : {}) })
 		if (!ctx) return []
 		const key = contextKey(ctx)
 		if (cachedEntries?.key === key && Date.now() - cachedEntries.at < CATALOG_CACHE_TTL_MS) {
@@ -224,9 +226,10 @@ export function createGatewayExternalCatalogProvider(
 				if (refreshError) throw new Error(`${refreshError} ${RETRY_GUIDANCE}`)
 			}
 			if (entryId) {
-				const ctx = await resolveGatewayConnectorContext(
-					refreshOptions?.signal ? { signal: refreshOptions.signal } : {},
-				)
+				const ctx = await resolveGatewayConnectorContext({
+					cwd: options.cwd,
+					...(refreshOptions?.signal ? { signal: refreshOptions.signal } : {}),
+				})
 				if (!ctx) return []
 				const connector = await resolveConnector(ctx, entryId, refreshOptions?.signal)
 				const loaded = await loadGatewayConnectorTools(
@@ -246,7 +249,10 @@ export function createGatewayExternalCatalogProvider(
 			return load(refreshOptions?.signal)
 		},
 		authenticate: async (entryId, actionOptions): Promise<McpExternalAuthResult> => {
-			const ctx = await resolveGatewayConnectorContext(actionOptions?.signal ? { signal: actionOptions.signal } : {})
+			const ctx = await resolveGatewayConnectorContext({
+				cwd: options.cwd,
+				...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
+			})
 			if (!ctx) return { ok: false, message: "No gateway credential is available." }
 			const connector = await resolveConnector(ctx, entryId, actionOptions?.signal)
 			if (!connector.oauthAppId) return { ok: false, message: "This connector does not use OAuth." }
@@ -255,7 +261,10 @@ export function createGatewayExternalCatalogProvider(
 			return finishAuthAction(actionOptions?.signal)
 		},
 		disconnect: async (entryId, actionOptions): Promise<McpExternalAuthResult> => {
-			const ctx = await resolveGatewayConnectorContext(actionOptions?.signal ? { signal: actionOptions.signal } : {})
+			const ctx = await resolveGatewayConnectorContext({
+				cwd: options.cwd,
+				...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
+			})
 			if (!ctx) return { ok: false, message: "No gateway credential is available." }
 			const connector = await resolveConnector(ctx, entryId, actionOptions?.signal)
 			if (!connector.oauthAppId) return { ok: false, message: "This connector does not use OAuth." }

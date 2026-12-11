@@ -691,6 +691,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			const adapterOptions: McpAdapterOptions = {
 				externalCatalogs: [
 					createGatewayExternalCatalogProvider({
+						cwd,
 						pi,
 						serverNames: () => [
 							...new Set([...activeGatewayServerNames, ...(gateway === undefined ? [] : [gateway.name])]),
