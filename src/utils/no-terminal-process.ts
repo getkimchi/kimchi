@@ -123,10 +123,14 @@ function execFileNoTerminalImpl(
 			failure.killed = true
 		} else if (!failure && (code !== 0 || signal !== null)) {
 			const stderrText = Buffer.concat(stderr).toString("utf8")
+			// The helper kills the child only on timeout, abort or maxBuffer, and each of those sets
+			// `failure` before close — so a signal here came from outside (OOM killer, operator
+			// SIGTERM). Native execFile reports those as killed: false; review-targets reads
+			// `killed` as a helper-initiated timeout.
 			failure = Object.assign(new Error(`Command failed: ${file} ${commandArgs.join(" ")}\n${stderrText}`), {
 				cmd: `${file} ${commandArgs.join(" ")}`,
 				code,
-				killed: signal !== null,
+				killed: false,
 				signal,
 			}) as ExecFileException // Node returns null for ordinary exits; ExecFileException omits null from signal.
 		}

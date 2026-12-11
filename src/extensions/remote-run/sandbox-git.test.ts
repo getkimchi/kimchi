@@ -601,6 +601,8 @@ describe("pullBranchLocally", () => {
 		}
 	})
 
+	// A wrong remote is not a credential problem: the fetch failure reports its stderr
+	// honestly, without the ssh-add retry hint.
 	it("reports fetch failures with manual commands", () => {
 		const execFile = vi.fn(() => {
 			throw Object.assign(new Error("fetch failed"), {
@@ -613,8 +615,48 @@ describe("pullBranchLocally", () => {
 		expect(result.kind).toBe("failed")
 		if (result.kind === "failed") {
 			expect(result.reason).toContain("does not appear to be a git repository")
+			expect(result.reason).not.toContain("ssh-add")
+			expect(result.reason).not.toContain("credential helper")
+		}
+	})
+
+	// The fetch is the only network command in this flow; an auth-style fetch failure means the
+	// user's non-interactive credentials are missing, so it keeps the retry hint like the push does.
+	it("keeps the credential hint for an auth-style fetch failure", () => {
+		const execFile = vi.fn(() => {
+			throw Object.assign(new Error("fetch failed"), {
+				stderr: Buffer.from(
+					"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+				),
+			})
+		}) as unknown as typeof execFileSync
+
+		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
+
+		expect(result.kind).toBe("failed")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("Permission denied")
 			expect(result.reason).toContain("ssh-add")
 			expect(result.reason).toContain("credential helper")
+		}
+	})
+
+	// A refused connection is a network problem, not a missing credential: suggesting ssh-add would
+	// hide the actionable reason.
+	it("reports network fetch failures without the credential hint", () => {
+		const execFile = vi.fn(() => {
+			throw Object.assign(new Error("fetch failed"), {
+				stderr: Buffer.from("ssh: connect to host github.com port 22: Connection refused"),
+			})
+		}) as unknown as typeof execFileSync
+
+		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
+
+		expect(result.kind).toBe("failed")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("Connection refused")
+			expect(result.reason).not.toContain("ssh-add")
+			expect(result.reason).not.toContain("credential helper")
 		}
 	})
 })
