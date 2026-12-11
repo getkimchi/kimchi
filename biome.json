@@ -24,6 +24,17 @@
 			"performance": {
 				"noDelete": "warn"
 			},
+			"style": {
+				"noRestrictedImports": {
+					"level": "error",
+					"options": {
+						"paths": {
+							"node:child_process": "Use execFileNoTerminal or execFileSyncNoTerminal from src/utils/no-terminal-process.ts for non-interactive child processes.",
+							"child_process": "Use execFileNoTerminal or execFileSyncNoTerminal from src/utils/no-terminal-process.ts for non-interactive child processes."
+						}
+					}
+				}
+			},
 			"suspicious": {
 				"noFocusedTests": "off"
 			}
@@ -83,6 +94,109 @@
 							"level": "error",
 							"options": { "maxLines": 5000 }
 						}
+					}
+				}
+			}
+		},
+		{
+			"includes": ["**/*.test.*", "tests/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"resources/skills/kimchi-tmux/scripts/harness-live.mjs",
+				"scripts/build-binary.js",
+				"scripts/build-proxy-helper.js",
+				"scripts/check-acp-wire.mjs",
+				"scripts/check-bridge-pin.js",
+				"scripts/ci/changes.js",
+				"scripts/commit-pi-patch.js",
+				"scripts/copy-resources.js",
+				"scripts/mcp-live-google-lifecycle.mjs",
+				"scripts/mcp-live-probe.mjs",
+				"scripts/mcp-live-public.mjs",
+				"scripts/package-release-asset.js",
+				"scripts/run-tui-e2e.js",
+				"scripts/tui-e2e/update-timings.js",
+				"scripts/verify-acp-load.mjs",
+				"scripts/verify-acp.mjs",
+				"src/cli-auth/index.ts",
+				"src/commands/bridge.ts",
+				"src/config/shell-profile.ts",
+				"src/extensions/behaviours/session-context.ts",
+				"src/extensions/bug-report.ts",
+				"src/extensions/build-info.ts",
+				"src/extensions/daemon/spawn.ts",
+				"src/extensions/dap/adapters.ts",
+				"src/extensions/dap/client.ts",
+				"src/extensions/documents/browser.ts",
+				"src/extensions/documents/docx-cli.ts",
+				"src/extensions/documents/pdf-lo-draw.ts",
+				"src/extensions/documents/pptx-render.ts",
+				"src/extensions/documents/soffice.ts",
+				"src/extensions/documents/xlsx-cli.ts",
+				"src/extensions/ferment-v2/workspace.ts",
+				"src/extensions/ferment-v3/git.ts",
+				"src/extensions/ferment/git-init.ts",
+				"src/extensions/ferment/phase-evidence.ts",
+				"src/extensions/ferment/project-tests.ts",
+				"src/extensions/ferment/worktree.ts",
+				"src/extensions/hook-adapters/adapter.ts",
+				"src/extensions/lsp/servers.ts",
+				"src/extensions/mcp/keyring-require-bridge.ts",
+				"src/extensions/mcp/probe.ts",
+				"src/extensions/memory/capture.ts",
+				"src/extensions/memory/dashboard.ts",
+				"src/extensions/memory/scope.ts",
+				"src/extensions/past-sessions/index.ts",
+				"src/extensions/prompt-construction/prompt-enrichment.ts",
+				"src/extensions/remote-run/git-workflow.ts",
+				"src/extensions/remote-run/sandbox-git.ts",
+				"src/extensions/review-command/owner-identity.ts",
+				"src/extensions/review-submit/process-test-utils.ts",
+				"src/extensions/review-targets/git.ts",
+				"src/extensions/review-targets/provider.ts",
+				"src/extensions/teleport/preflight/git.ts",
+				"src/extensions/teleport/preflight/rsync.ts",
+				"src/extensions/teleport/provisioning/clone-plan.ts",
+				"src/extensions/teleport/provisioning/include-list.ts",
+				"src/extensions/teleport/provisioning/rsync-runner.ts",
+				"src/extensions/teleport/ui/tty-handoff.ts",
+				"src/extensions/ui.ts",
+				"src/extensions/work-attribution/commits.ts",
+				"src/extensions/work-attribution/file-observations.ts",
+				"src/extensions/work-attribution/file-transitions.ts",
+				"src/ferment/store.ts",
+				"src/integrations/claude-code.ts",
+				"src/integrations/openclaw.ts",
+				"src/integrations/opencode.ts",
+				"src/integrations/spawn.ts",
+				"src/resources/bash-hooks.ts",
+				"src/sandbox/cloud/workspace-file.ts",
+				"src/sandbox/git-credentials.ts",
+				"src/shared/command-process-lifecycle.ts",
+				"src/ssh-proxy.ts",
+				"src/update/auth.ts",
+				"src/update/extract.ts",
+				"src/update/install.ts",
+				"src/utils.ts",
+				"src/utils/clipboard-image.ts",
+				"src/utils/clipboard-linux-subprocess.ts",
+				"src/utils/clipboard-read.ts",
+				"src/utils/export-worker.ts",
+				"src/utils/no-terminal-process.ts",
+				"src/utils/spawn-kimchi-subprocess.ts"
+			],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": "off"
 					}
 				}
 			}
