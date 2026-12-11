@@ -46,6 +46,7 @@ test("/ferment progress overlay shows ferment name, progress bar, phase list, an
 		{
 			artifactName: "ferment-progress-overlay",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			// Three WAITING pads absorb the resume-nudge LLM turn that fires
 			// when "Resume" is chosen, plus any continuation nudges afterward.
 			responses: [{ stream: ["Waiting."] }, { stream: ["Waiting."] }, { stream: ["Waiting."] }],

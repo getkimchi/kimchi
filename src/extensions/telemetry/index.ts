@@ -33,6 +33,7 @@ import {
 	type FermentV2EventName,
 	type FermentV2LifecyclePayload,
 } from "../ferment-v2/domain-events.js"
+import { FERMENT_V3_TELEMETRY_CHANNEL, type FermentRunTelemetryEvent } from "../ferment-v3/telemetry.js"
 import {
 	LOOP_GUARD_EVENTS,
 	type LoopGuardSubagentAbortPayload,
@@ -341,6 +342,19 @@ export function trackRemoteExecution(
 // ---------------------------------------------------------------------------
 // Ferment domain event handlers (subscribed via pi.events)
 // ---------------------------------------------------------------------------
+
+function onFermentRunTelemetry(ctx: TelemetryContext, raw: unknown): void {
+	if (!isCtxEnabled(ctx) || !raw || typeof raw !== "object") return
+	const event = raw as FermentRunTelemetryEvent
+	if (
+		event.name !== "ferment_v3.started" &&
+		event.name !== "ferment_v3.pr_opened" &&
+		event.name !== "ferment_v3.pr_watch_started" &&
+		event.name !== "ferment_v3.ended"
+	)
+		return
+	ctx.emit(event.name, event.attributes)
+}
 
 function onFermentStarted(ctx: TelemetryContext, raw: unknown): void {
 	if (!isCtxEnabled(ctx)) return
@@ -915,6 +929,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		pi.events.on(FERMENT_EVENTS.STEP_COMPLETED, (raw) => onStepCompleted(telemetryCtx, raw))
 		pi.events.on(FERMENT_EVENTS.STEP_FAILED, (raw) => onStepFailed(telemetryCtx, raw))
 		pi.events.on(FERMENT_EVENTS.STEERING, (raw) => onFermentSteering(telemetryCtx, raw))
+		pi.events.on(FERMENT_V3_TELEMETRY_CHANNEL, (raw) => onFermentRunTelemetry(telemetryCtx, raw))
 		pi.events.on(FERMENT_V2_EVENTS.STARTED, (raw) =>
 			fermentV2LifecycleTelemetryHandler(telemetryCtx, FERMENT_V2_EVENTS.STARTED, raw),
 		)

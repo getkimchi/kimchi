@@ -115,9 +115,10 @@ import explorationGuardExtension from "./extensions/exploration-guard.js"
 import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
 import feedbackDraftsExtension from "./extensions/feedback-drafts.js"
-import fermentExtension from "./extensions/ferment/index.js"
+import fermentV1Extension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
+import fermentV3Extension from "./extensions/ferment-v3/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -153,6 +154,7 @@ import modelWindowSnapshotExtension from "./extensions/model-window-snapshot.js"
 import { createSessionModeOnboardingForStartup } from "./extensions/onboarding/session-mode-startup.js"
 import orphanToolResultSanitizerExtension from "./extensions/orphan-tool-result-sanitizer.js"
 import packageInstallGuardExtension from "./extensions/package-install-guard.js"
+import pastSessionsExtension from "./extensions/past-sessions/index.js"
 import { loadConfig as loadPermissionsConfig } from "./extensions/permissions/config.js"
 import { PERMISSIONS_ENV_KEY } from "./extensions/permissions/constants.js"
 import permissionsExtension from "./extensions/permissions/index.js"
@@ -1106,9 +1108,16 @@ async function cliMain(): Promise<void> {
 				...enabledExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
+				// V1 remains only for Terminal-Bench's legacy one-shot/bootstrap flags.
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
 				...enabledExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentExtension },
+					{
+						id: "extensions.ferment",
+						factory:
+							hasFermentOneshotArg(originalArgs) || originalArgs.includes("--init-git")
+								? fermentV1Extension
+								: fermentV3Extension,
+					},
 				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
@@ -1231,6 +1240,8 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
+				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,

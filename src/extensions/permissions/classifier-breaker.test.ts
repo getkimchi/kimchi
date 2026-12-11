@@ -11,7 +11,7 @@ vi.mock("./classifier.js", () => ({
 
 const mockRegistry = createModelRegistry()
 
-const candidates = [createModel("deepseek-v4-flash-0731")]
+const candidates = [createModel("minimax-m3.1-flash")]
 const call = { toolName: "bash", input: { command: "touch x" }, cwd: "/test" }
 const options = { context: {} as never, timeoutMs: 8000, maxTotalMs: 25_000 }
 
@@ -20,7 +20,7 @@ function failure(failureCode: ClassifierFailureCode, reason = "classifier failed
 }
 
 function okResult(): ClassifierResult {
-	return { verdict: "safe", ok: true, reason: "fine", usedModelId: "deepseek-v4-flash-0731" }
+	return { verdict: "safe", ok: true, reason: "fine", usedModelId: "minimax-m3.1-flash" }
 }
 
 describe("classifier breaker", () => {

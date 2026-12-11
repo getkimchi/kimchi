@@ -310,7 +310,7 @@ describe("ACP integration — plan updates from todo writes", () => {
 		})
 		try {
 			const responses = fermentLifecycleResponses()
-			await startWith([{ ...responses[0], holdUntil: phaseResponseReady }, ...responses.slice(1)])
+			await startWith([{ ...responses[0], holdUntil: phaseResponseReady }, ...responses.slice(1)], ["--init-git"])
 			seedPlannedFerment(fixture.workDir)
 			fixture.client.answerNextElicitationWith({ action: "accept", content: { value: "Resume" } })
 

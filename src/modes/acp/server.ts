@@ -197,6 +197,7 @@ import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
 } from "../../shared/bash-background-settle.js"
+import { CommandTurnTracker } from "../../shared/command-turn-tracker.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../../shared/model-ref.js"
 import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
@@ -1147,6 +1148,7 @@ export class KimchiAcpAgent {
 			// legacy boolean keep working too.
 			mode: "rpc",
 			onError: (err) => {
+				this.sessions.get(session.sessionId)?.commandTurn?.markStarted()
 				process.stderr.write(`acp ext error [${err.extensionPath}] ${err.event}: ${err.error}\n`)
 			},
 		})
@@ -2032,8 +2034,26 @@ export class KimchiAcpAgent {
 		// paused on `await session.prompt()`. Instead, attach handlers that drive
 		// finalizeTurn/failTurn and return `result` directly; settling `result`
 		// propagates to the caller regardless of whether session.prompt ever resolves.
-		entry.session.prompt(text, { source: "rpc", images }).then(
-			() => {
+		const commandTurn = new CommandTurnTracker(params.sessionId)
+		entry.commandTurn = commandTurn
+		const prompt = commandTurn.run(() => entry.session.prompt(text, { source: "rpc", images }))
+		prompt.then(
+			async () => {
+				// An extension command can queue its own ordinary user turn (for example /ferment) and return.
+				// session.prompt() then resolves as "handled" before that turn has settled, or even started
+				// streaming. Keep the ACP prompt open until the queued turn starts, then until the session is
+				// idle, so the ordinary agent_settled finalizer drains it instead of returning an early end_turn
+				// and orphaning the run.
+				if (commandTurn.queued && entry.turn) {
+					await Promise.race([commandTurn.start, pending.released])
+					entry.commandTurn = undefined
+					if (commandTurn.hasStarted || entry.session.isStreaming) {
+						if (entry.session.isStreaming) await entry.session.waitForIdle()
+						if (entry.turn) this.finalizeHeldTurn(entry, entry.turn)
+						return
+					}
+				}
+				entry.commandTurn = undefined
 				// session.prompt() is the source of truth for "turn is done". We
 				// deliberately do NOT finalize on agent_end: pi-mono's _runAgentPrompt
 				// (agent-session.js) chains multiple agent.prompt / agent.continue
@@ -2045,15 +2065,19 @@ export class KimchiAcpAgent {
 				// running the chained continues. session.prompt() resolves only after
 				// ALL chained calls complete.
 				if (!entry.turn) return
-				// Held plan-review turn: the turn ended in submit_plan and its
-				// follow-up execution hasn't started — keep the prompt OPEN so the
-				// review's outcome lands inside this PromptRequest. Finalization is
-				// driven by agent_settled (execution drained), the plan-review-closed
+				// Held plan-review turn: the turn ended in submit_plan — keep the
+				// prompt OPEN so the review's outcome lands inside this PromptRequest,
+				// whether or not the follow-up execution already started. Finalization
+				// is driven by agent_settled (execution drained), the plan-review-closed
 				// notification (rework / dismissal), or cancel during the review
-				// pause — never here. If a decision raced in BEFORE prompt
-				// resolution, the follow-up chained into this same prompt run
-				// (planReviewExecuting already true) and finalization proceeds below.
-				if (entry.turn.planReviewHeld && !entry.turn.planReviewExecuting) return
+				// pause — never here. planReviewExecuting does NOT mean the execution
+				// drained: executePlan's pi.sendMessage(triggerTurn) can start an
+				// INDEPENDENT run whose agent_start races this resolution.
+				// Finalizing here would send end_turn mid-execution and orphan the
+				// run with no background_run_end. A follow-up that DID chain into
+				// this prompt run is already finalized by its agent_settled (which
+				// fires before prompt() resolves), so entry.turn is gone by then.
+				if (entry.turn.planReviewHeld) return
 				const terminalFailure = entry.turn.lastAssistantError && !entry.turn.cancelled
 				if (terminalFailure) getForegroundJoinGate(entry.session.sessionManager)?.cancel()
 				// A model can ignore the join reminder and end its chain. Owning the
@@ -3041,6 +3065,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "agent_start": {
+				entry.commandTurn?.markStarted()
 				// New turn → contentIndex restarts from 0 and any in-flight tool
 				// id mappings from the previous turn are stale (the calls either
 				// ended or were orphaned). Wipe both maps so fresh allocations
