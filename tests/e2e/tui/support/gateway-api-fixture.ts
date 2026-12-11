@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { join } from "node:path"
-import type { McpSettings } from "pi-mcp-adapter/types"
+import type { McpSettings, McpTool } from "pi-mcp-adapter/types"
 
 export const CONNECTIONS = [
 	{
@@ -49,12 +49,44 @@ const TOOLS: Record<string, unknown> = {
 	},
 }
 
+type GatewayConnectionFixture = Omit<(typeof CONNECTIONS)[number], "auth"> & { auth: Record<string, unknown> }
+
 export interface GatewayApiFixtureOptions {
 	onLoginStart?: (body: { organizationId: string; id: string; redirectUri: string }) => void
-	connections?: typeof CONNECTIONS
+	connections?: GatewayConnectionFixture[]
 	toolsErrorConnectionId?: string
 	gatewayToolName?: string
+	gatewayTools?: McpTool[]
+	gatewayStartEmpty?: boolean
+	gatewayInitializeErrorOnce?: string
+	gatewayInitializeError?: () => string | undefined
+	requireGatewayAuthorization?: boolean
+	onGatewayRequest?: (request: { method: string; authenticated: boolean }) => void
 }
+
+function lexicalSearchTool(name: string, description: string, readOnly: boolean): McpTool {
+	return {
+		name,
+		description,
+		inputSchema: { type: "object", properties: {}, additionalProperties: false },
+		annotations: { readOnlyHint: readOnly },
+	}
+}
+
+export const LEXICAL_SEARCH_GATEWAY_TOOLS: McpTool[] = [
+	lexicalSearchTool("Google_Calendar_list_events", "List events in a calendar within a time range.", true),
+	lexicalSearchTool("Google_Calendar_search_events", "Search for events in a calendar by text.", true),
+	lexicalSearchTool("Google_Calendar_get_event", "Get a calendar event by its unique identifier.", true),
+	lexicalSearchTool("Google_Calendar_create_event", "Create a new calendar event with attendees.", false),
+	lexicalSearchTool("Google_Calendar_update_event", "Update an existing calendar event.", false),
+	lexicalSearchTool("Google_Calendar_respond_to_event", "Respond to a calendar event invitation.", false),
+	lexicalSearchTool("Google_Calendar_delete_event", "Delete a calendar event permanently.", false),
+	lexicalSearchTool(
+		"getGraphContext",
+		"Find people, projects, calendar events, meetings and schedule context in the organizational knowledge graph.",
+		true,
+	),
+]
 
 export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) {
 	const oauthStates = new Map<string, string>([
@@ -63,6 +95,8 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 	])
 
 	const connections = options.connections ?? CONNECTIONS
+	let gatewayAvailable = options.gatewayStartEmpty !== true
+	let initializeError = options.gatewayInitializeErrorOnce
 
 	return (req: IncomingMessage, res: ServerResponse, body: unknown): boolean => {
 		const url = new URL(req.url ?? "/", "http://fake")
@@ -72,10 +106,27 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 		}
 		if (url.pathname === "/mcp" && req.method === "POST") {
 			const rpc = (body ?? {}) as { id?: unknown; method?: string; params?: { protocolVersion?: string } }
+			options.onGatewayRequest?.({
+				method: rpc.method ?? "POST",
+				authenticated: req.headers.authorization !== undefined,
+			})
+			if (options.requireGatewayAuthorization && req.headers.authorization === undefined) {
+				res.writeHead(401, { "content-type": "text/html" })
+				res.end("<html>Unauthorized</html>")
+				return true
+			}
 			if (rpc.method === "notifications/initialized") {
 				res.writeHead(202)
 				res.end()
 				return true
+			}
+			if (rpc.method === "initialize" || rpc.method === "server/discover") {
+				const message = options.gatewayInitializeError?.() ?? initializeError
+				if (message !== undefined) {
+					initializeError = undefined
+					send({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32603, message } })
+					return true
+				}
 			}
 			const result =
 				rpc.method === "initialize"
@@ -91,13 +142,15 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 									resultType: "complete",
 									ttlMs: 0,
 									cacheScope: "private",
-									tools: [
-										{
-											name: options.gatewayToolName ?? "gateway_echo",
-											description: "Echo through the fake gateway",
-											inputSchema: { type: "object", properties: { message: { type: "string" } } },
-										},
-									],
+									tools: gatewayAvailable
+										? (options.gatewayTools ?? [
+												{
+													name: options.gatewayToolName ?? "gateway_echo",
+													description: "Echo through the fake gateway",
+													inputSchema: { type: "object", properties: { message: { type: "string" } } },
+												},
+											])
+										: [],
 								}
 							: rpc.method === "tools/call"
 								? {
@@ -136,6 +189,7 @@ export function createGatewayApiHandler(options: GatewayApiFixtureOptions = {}) 
 			const payload = body as { organizationId: string; id: string; redirectUri: string }
 			options.onLoginStart?.(payload)
 			oauthStates.set(payload.id, "CONNECTION_STATE_CONNECTED")
+			gatewayAvailable = true
 			send({ authorizeUri: "https://auth.example.com/authorize?state=fixture-state", state: "fixture-state" })
 			return true
 		}

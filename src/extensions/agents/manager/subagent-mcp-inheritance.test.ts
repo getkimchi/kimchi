@@ -212,7 +212,7 @@ describe("subagent MCP tool inheritance — real extension", () => {
 		warn.mockRestore()
 	})
 
-	it("registers the lazy built-in gateway for initial runtime discovery", async () => {
+	it("discovers the lazy built-in gateway as an optional candidate", async () => {
 		const { harness, ctx } = createChildSessionHarness(childCwd)
 		const emitSpy = vi.spyOn(harness.api.events, "emit")
 		const extension = createKimchiMcpAdapterExtension({
@@ -229,12 +229,13 @@ describe("subagent MCP tool inheritance — real extension", () => {
 
 		expect(upstream.options).toMatchObject({
 			configPath: mcpConfigPath,
-			initialRuntimeServers: {
+			optionalRuntimeServers: {
 				"kimchi-mcp-gateway": {
 					url: "https://api.cast.ai/mcp",
 					headers: { Authorization: "Bearer t" },
 					directTools: false,
 					idleTimeout: 1,
+					lifecycle: undefined,
 				},
 			},
 			initialRuntimeDiscoveryTimeoutMs: 10_000,
@@ -242,6 +243,15 @@ describe("subagent MCP tool inheritance — real extension", () => {
 			createSessionMetadataObserver: expect.any(Function),
 		})
 		expect(upstream.options?.externalCatalogs).toHaveLength(1)
+		expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
+		upstream.options?.createOptionalRuntimeObserver?.()({
+			"kimchi-mcp-gateway": {
+				url: "https://api.cast.ai/mcp",
+				headers: { Authorization: "Bearer t" },
+				directTools: false,
+				idleTimeout: 1,
+			},
+		})
 		expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
 		expect(emitSpy.mock.calls.find(([event]) => event === "pi-mcp-adapter:runtime-register:v1")).toBeUndefined()
 	})

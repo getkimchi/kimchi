@@ -188,6 +188,23 @@ describe("MCP OAuth callback branding", () => {
 		expect(component.render()).toEqual(["Kimchi found setup; return to Kimchi"])
 	})
 
+	it("drops routine MCP lifecycle notices without hiding other notifications", () => {
+		const notify = vi.fn()
+		const branded = createBrandedMcpContext(createContext({ ui: { notify } }))
+
+		branded.ui.notify("MCP: direct tools refreshed (+4, ~0, -0)", "info")
+		branded.ui.notify("MCP: 2 servers connected (12 tools)", "info")
+		branded.ui.notify("MCP: 1/2 servers connected (12 tools)", "info")
+		branded.ui.notify("MCP: All 3 server(s) are disabled", "info")
+		branded.ui.notify("Turned off Pi's built-in MCP so it doesn't run next to pi-mcp-adapter.", "info")
+		branded.ui.notify("MCP: direct tools for atlassian will be available after restart", "info")
+		branded.ui.notify("MCP: Failed to connect to Linear: unavailable", "error")
+
+		expect(notify).toHaveBeenCalledTimes(2)
+		expect(notify).toHaveBeenNthCalledWith(1, "MCP: direct tools for atlassian will be available after restart", "info")
+		expect(notify).toHaveBeenNthCalledWith(2, "MCP: Failed to connect to Linear: unavailable", "error")
+	})
+
 	it("decorates an adapter response after it has sent its HTTP headers", async () => {
 		installMcpOAuthCallbackBranding()
 		const server = createServer((_request, response) => {

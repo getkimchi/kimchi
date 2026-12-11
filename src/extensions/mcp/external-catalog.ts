@@ -19,11 +19,16 @@ import {
 import { disconnectGatewayOAuth, runGatewayOAuth } from "./gateway-oauth.js"
 
 const CATALOG_TITLE = "Connectors in Your Organization"
+const NO_ORGANIZATION_TOOLS = "No organization connector tools available"
+const RETRY_GUIDANCE = "Retry later or contact your organization admin if the problem continues."
 const CATALOG_CACHE_TTL_MS = 30_000
 
 export interface GatewayExternalCatalogOptions {
+	/** Session working directory; the gateway credential is resolved from it like the runtime's. */
+	cwd: string
 	pi?: ExtensionAPI
 	serverNames?: () => string[]
+	hasAvailableTools?: () => boolean
 }
 
 function externalStatus(status: GatewayConnectorAuthStatus): McpExternalCatalogEntry["status"] {
@@ -108,7 +113,7 @@ function messageOf(error: unknown): string {
 }
 
 export function createGatewayExternalCatalogProvider(
-	options: GatewayExternalCatalogOptions = {},
+	options: GatewayExternalCatalogOptions,
 ): McpExternalCatalogProvider {
 	let connectorsById = new Map<string, GatewayConnector>()
 	let connectorsKey: string | undefined
@@ -124,25 +129,28 @@ export function createGatewayExternalCatalogProvider(
 		return `${ctx.organizationId}:${createHash("sha256").update(token).digest("hex")}`
 	}
 
-	const refreshRuntime = async (signal?: AbortSignal): Promise<string | undefined> => {
-		if (!options.pi) return undefined
+	const refreshRuntime = async (signal?: AbortSignal, invalidateOnError = false): Promise<string | undefined> => {
 		const names = options.serverNames?.() ?? []
-		try {
-			for (const serverName of names) {
+		const errors: string[] = []
+		for (const serverName of names) {
+			if (signal?.aborted || !options.pi) break
+			try {
 				await refreshMcpServerCatalog({
 					pi: options.pi,
 					serverName,
 					...(signal ? { signal } : {}),
+					...(invalidateOnError ? { invalidateOnError: true } : {}),
 				})
+			} catch (error) {
+				if (!signal?.aborted) errors.push(`${serverName}: ${messageOf(error)}`)
 			}
-			return undefined
-		} catch (error) {
-			return messageOf(error)
 		}
+		if (signal?.aborted) errors.push("gateway tool refresh was cancelled.")
+		return errors.length > 0 ? errors.join("; ") : undefined
 	}
 
 	const load = async (signal?: AbortSignal): Promise<McpExternalCatalogEntry[]> => {
-		const ctx = await resolveGatewayConnectorContext(signal ? { signal } : {})
+		const ctx = await resolveGatewayConnectorContext({ cwd: options.cwd, ...(signal ? { signal } : {}) })
 		if (!ctx) return []
 		const key = contextKey(ctx)
 		if (cachedEntries?.key === key && Date.now() - cachedEntries.at < CATALOG_CACHE_TTL_MS) {
@@ -181,6 +189,22 @@ export function createGatewayExternalCatalogProvider(
 		return connector
 	}
 
+	const finishAuthAction = async (signal?: AbortSignal, invalidateOnError = false): Promise<McpExternalAuthResult> => {
+		const refreshError = await refreshRuntime(signal, invalidateOnError)
+		invalidateCache()
+		const notices = refreshError ? [`Tools may be stale: ${refreshError}`] : []
+		let entries: McpExternalCatalogEntry[] | undefined
+		if (!signal?.aborted) {
+			try {
+				entries = await load(signal)
+			} catch (error) {
+				const reason = signal?.aborted ? "cancelled" : messageOf(error)
+				notices.push(`Reloading connectors failed: ${reason}`)
+			}
+		}
+		return { ok: true, ...(entries ? { entries } : {}), ...(notices.length ? { notice: notices.join(" ") } : {}) }
+	}
+
 	const authOptions = (signal: AbortSignal | undefined) => ({
 		...(options.pi
 			? { openUrl: (url: string) => openUrl(options.pi as ExtensionAPI, url, process.env.BROWSER, signal) }
@@ -191,12 +215,21 @@ export function createGatewayExternalCatalogProvider(
 	return {
 		id: GATEWAY_SERVER_NAME,
 		title: CATALOG_TITLE,
+		emptyMessage: () => (options.hasAvailableTools?.() === false ? NO_ORGANIZATION_TOOLS : undefined),
 		load,
 		refresh: async (entryId, refreshOptions) => {
+			const signal = refreshOptions?.signal
+			signal?.throwIfAborted()
+			if (!entryId || refreshOptions?.intent === "runtime-retry") {
+				const refreshError = await refreshRuntime(signal)
+				signal?.throwIfAborted()
+				if (refreshError) throw new Error(`${refreshError} ${RETRY_GUIDANCE}`)
+			}
 			if (entryId) {
-				const ctx = await resolveGatewayConnectorContext(
-					refreshOptions?.signal ? { signal: refreshOptions.signal } : {},
-				)
+				const ctx = await resolveGatewayConnectorContext({
+					cwd: options.cwd,
+					...(refreshOptions?.signal ? { signal: refreshOptions.signal } : {}),
+				})
 				if (!ctx) return []
 				const connector = await resolveConnector(ctx, entryId, refreshOptions?.signal)
 				const loaded = await loadGatewayConnectorTools(
@@ -212,67 +245,33 @@ export function createGatewayExternalCatalogProvider(
 				cachedEntries = { key: contextKey(ctx), at: Date.now(), entries }
 				return entries
 			}
-			const refreshError = await refreshRuntime(refreshOptions?.signal)
-			if (refreshError) throw new Error(refreshError)
 			invalidateCache()
 			return load(refreshOptions?.signal)
 		},
 		authenticate: async (entryId, actionOptions): Promise<McpExternalAuthResult> => {
-			const ctx = await resolveGatewayConnectorContext(actionOptions?.signal ? { signal: actionOptions.signal } : {})
+			const ctx = await resolveGatewayConnectorContext({
+				cwd: options.cwd,
+				...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
+			})
 			if (!ctx) return { ok: false, message: "No gateway credential is available." }
 			const connector = await resolveConnector(ctx, entryId, actionOptions?.signal)
 			if (!connector.oauthAppId) return { ok: false, message: "This connector does not use OAuth." }
 			const result = await runGatewayOAuth(ctx, connector.oauthAppId, authOptions(actionOptions?.signal))
 			if (!result.ok) return { ok: false, message: result.error ?? "OAuth did not complete." }
-			const refreshError = await refreshRuntime(actionOptions?.signal)
-			invalidateCache()
-			let entries: McpExternalCatalogEntry[] | undefined
-			let loadError: string | undefined
-			try {
-				entries = await load(actionOptions?.signal)
-			} catch (error) {
-				loadError = messageOf(error)
-			}
-			const notice = [
-				refreshError ? `Tools may be stale: ${refreshError}` : "",
-				loadError ? `Reloading connectors failed: ${loadError}` : "",
-			]
-				.filter(Boolean)
-				.join(" ")
-			return {
-				ok: true,
-				...(entries ? { entries } : {}),
-				...(notice ? { notice } : {}),
-			}
+			return finishAuthAction(actionOptions?.signal)
 		},
 		disconnect: async (entryId, actionOptions): Promise<McpExternalAuthResult> => {
-			const ctx = await resolveGatewayConnectorContext(actionOptions?.signal ? { signal: actionOptions.signal } : {})
+			const ctx = await resolveGatewayConnectorContext({
+				cwd: options.cwd,
+				...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
+			})
 			if (!ctx) return { ok: false, message: "No gateway credential is available." }
 			const connector = await resolveConnector(ctx, entryId, actionOptions?.signal)
 			if (!connector.oauthAppId) return { ok: false, message: "This connector does not use OAuth." }
 			await disconnectGatewayOAuth(ctx, connector.oauthAppId, {
 				...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
 			})
-			const refreshError = await refreshRuntime(actionOptions?.signal)
-			invalidateCache()
-			let entries: McpExternalCatalogEntry[] | undefined
-			let loadError: string | undefined
-			try {
-				entries = await load(actionOptions?.signal)
-			} catch (error) {
-				loadError = messageOf(error)
-			}
-			const notice = [
-				refreshError ? `Tools may be stale: ${refreshError}` : "",
-				loadError ? `Reloading connectors failed: ${loadError}` : "",
-			]
-				.filter(Boolean)
-				.join(" ")
-			return {
-				ok: true,
-				...(entries ? { entries } : {}),
-				...(notice ? { notice } : {}),
-			}
+			return finishAuthAction(actionOptions?.signal, true)
 		},
 	}
 }
