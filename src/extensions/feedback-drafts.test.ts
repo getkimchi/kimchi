@@ -2,8 +2,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { getKeybindings, ProcessTerminal, stripTerminalSequences, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createCommandContext, createContext, createToolContext } from "./__mocks__/context.js"
+import {
+	createCommandContext as createBaseCommandContext,
+	createContext,
+	createToolContext,
+} from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { deliveryDeps } from "./bug-report.js"
 import installFeedbackDraftsExtension, { createFeedbackDraftStore } from "./feedback-drafts.js"
@@ -18,6 +23,36 @@ function feedbackDraftsExtension(...args: Parameters<typeof installFeedbackDraft
 }
 
 const environment = { version: "dev", os: "darwin arm64" }
+
+/** Drive command-level actions through the real rendered dossier; native input is tested separately. */
+function createCommandContext(): ReturnType<typeof createBaseCommandContext> {
+	const ctx = createBaseCommandContext()
+	const select = ctx.ui.select
+	vi.mocked(ctx.ui.custom).mockImplementation(async (factory) => {
+		const screen = new TuiMainScreen(new ProcessTerminal())
+		vi.spyOn(screen, "requestRender").mockImplementation(() => {})
+		vi.spyOn(screen.terminal, "rows", "get").mockReturnValue(80)
+		const component = await factory(screen, ctx.ui.theme, getKeybindings() as Parameters<typeof factory>[2], vi.fn())
+		const preview = component
+			.render(60)
+			.map((line) => stripTerminalSequences(line))
+			.map((line) => (line.startsWith("│") ? line.slice(2, -1) : line))
+			.join("\n")
+		const selected = await select(preview, ["Review / edit", "Open GitHub issue", "Discard", "Keep"])
+		const action =
+			selected === "Review / edit"
+				? "edit"
+				: selected === "Open GitHub issue"
+					? "github"
+					: selected === "Discard"
+						? "discard"
+						: selected === "Keep"
+							? "keep"
+							: undefined
+		return action as never
+	})
+	return ctx
+}
 
 function session(id: string) {
 	return createContext({ sessionManager: { getSessionId: () => id } as never })
@@ -543,7 +578,7 @@ describe("feedback drafts extension", () => {
 		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
 		await harness.getRegisteredCommand("feedback").handler("", ctx)
 		expect(vi.mocked(ctx.ui.select).mock.calls[1]?.[0]).toContain("Failure")
-		expect(vi.mocked(ctx.ui.select).mock.calls[1]?.[0]).toContain("Area: ui · Source: agent")
+		expect(vi.mocked(ctx.ui.select).mock.calls[1]?.[0]).toContain("ui · Agent draft")
 		expect(store.list()).toEqual([])
 		expect(draft.title).toBe("Broken UI")
 	})
@@ -668,9 +703,10 @@ describe("feedback drafts extension", () => {
 		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
 		await harness.getRegisteredCommand("feedback").handler("", ctx)
 		for (const call of [vi.mocked(ctx.ui.select).mock.calls[1]?.[0], vi.mocked(ctx.ui.confirm).mock.calls[0]?.[1]]) {
-			expect(call).toContain(details)
-			expect(call).toContain(evidence)
-			expect(call).toContain(secondThoughts)
+			const normalized = call?.replace(/\s+/g, "")
+			expect(normalized).toContain(details.replace(/\s+/g, ""))
+			expect(normalized).toContain(evidence.replace(/\s+/g, ""))
+			expect(normalized).toContain(secondThoughts.replace(/\s+/g, ""))
 		}
 		expect(openUrl).toHaveBeenCalledOnce()
 	})

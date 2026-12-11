@@ -10,6 +10,7 @@ import { isTerminalUiMode } from "../cli-args.js"
 import { acquireUpdaterLock } from "../update/lock.js"
 import { getDetectedVersion } from "../utils.js"
 import { deliveryDeps, GITHUB_ISSUES_BASE } from "./bug-report.js"
+import { showFeedbackReview } from "./feedback-review-panel.js"
 import { redactObjectStringsStrict } from "./pii-redaction/redactor.js"
 import { classifyToolError } from "./telemetry/handlers/tool-error-classification.js"
 
@@ -412,13 +413,11 @@ export default function feedbackDraftsExtension(
 			if (!draft) return
 
 			for (;;) {
-				const action = await ctx.ui.select(reviewPrompt(draft), [
-					"Review / edit",
-					"Open GitHub issue",
-					"Discard",
-					"Keep",
-				])
-				if (action === "Review / edit") {
+				const action =
+					ctx.mode === "tui"
+						? await showFeedbackReview(ctx, draft)
+						: await ctx.ui.select(reviewPrompt(draft), ["Review / edit", "Open GitHub issue", "Discard", "Keep"])
+				if (action === "edit" || action === "Review / edit") {
 					const title = await ctx.ui.editor("Feedback title", draft.title)
 					if (title === undefined) continue
 					const area = await ctx.ui.editor("Feedback area", draft.area)
@@ -443,7 +442,7 @@ export default function feedbackDraftsExtension(
 					}
 					continue
 				}
-				if (action === "Open GitHub issue") {
+				if (action === "github" || action === "Open GitHub issue") {
 					try {
 						// Capture all current fields, then require an explicit handoff approval.
 						const url = issueUrl(draft)
@@ -457,7 +456,7 @@ export default function feedbackDraftsExtension(
 					}
 					return
 				}
-				if (action === "Discard") {
+				if (action === "discard" || action === "Discard") {
 					if (await ctx.ui.confirm("Discard feedback draft?", draft.title)) {
 						await store.discard(draft.id)
 						ctx.ui.notify("Feedback draft discarded.", "info")
