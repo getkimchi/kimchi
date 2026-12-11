@@ -1,6 +1,5 @@
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
 import { lock } from "proper-lockfile"
 import { readJson, readJsonCached, writeJson } from "../../config/json.js"
 
@@ -54,62 +53,14 @@ export const waitMs = (wait: RequestSettings["wait"]) => (wait === "never" ? und
 
 export async function updateSettings(
 	path: string,
-	values: { enabled?: boolean; limit?: number | "off" } & Partial<RequestSettings>,
-	onlyIfUndecided = false,
+	values: { disabled?: boolean; limit?: number | "off" } & Partial<RequestSettings>,
 ) {
 	mkdirSync(dirname(path), { recursive: true })
 	const release = await lock(path, { realpath: false, retries: { retries: 20, minTimeout: 10, maxTimeout: 100 } })
 	try {
 		const settings = readJson(path)
-		if (onlyIfUndecided && typeof settings.enabled === "boolean") return settings.enabled
 		writeJson(path, { ...settings, ...values })
-		return values.enabled
 	} finally {
 		await release()
-	}
-}
-
-/** Serialize first-use questions across processes without holding the settings write lock during a dialog. */
-export async function choosePreference(
-	path: string,
-	confirm: () => Promise<boolean>,
-	signal?: AbortSignal,
-): Promise<{ enabled: boolean; asked: boolean; aborted?: boolean }> {
-	if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-	mkdirSync(dirname(path), { recursive: true })
-	for (;;) {
-		if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-		const { enabled } = readJson(path)
-		if (typeof enabled === "boolean") return { enabled, asked: false }
-		let release: () => Promise<void>
-		try {
-			release = await lock(`${path}.question`, { realpath: false, retries: 0 })
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error
-			try {
-				await delay(100, undefined, { signal })
-			} catch (waitError) {
-				if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-				throw waitError
-			}
-			continue
-		}
-		try {
-			const current = readJson(path).enabled
-			if (typeof current === "boolean") return { enabled: current, asked: false }
-			if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-			let answer: boolean
-			try {
-				answer = await confirm()
-			} catch (error) {
-				if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-				throw error
-			}
-			if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
-			const choice = await updateSettings(path, { enabled: answer }, true)
-			return { enabled: choice === true, asked: true }
-		} finally {
-			await release()
-		}
 	}
 }

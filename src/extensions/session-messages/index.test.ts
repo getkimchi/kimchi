@@ -38,7 +38,6 @@ import {
 	ENABLED_NOTICE,
 	limitNotice,
 	liveSessions,
-	REMEMBERED,
 	readHopLimit,
 	replyHint,
 	tagOf,
@@ -93,10 +92,9 @@ function tempDir(): string {
 
 /** The saved choice beside the sockets' temp folder. */
 const preferenceFile = (dir: string) => join(dirname(dir), "session-messages.json")
-const savedPreference = (dir: string) => JSON.parse(readFileSync(preferenceFile(dir), "utf8")).enabled
 /** Saves request settings for every session of the profile, as /session-messages does. */
 const choose = (dir: string, settings: Record<string, string>) =>
-	writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, ...settings }))
+	writeFileSync(preferenceFile(dir), JSON.stringify(settings))
 /** Lets pending socket and promise callbacks run. */
 const settle = () => new Promise((resolve) => setImmediate(resolve))
 
@@ -109,23 +107,14 @@ async function startSession(
 		mode?: "tui" | "rpc"
 		/** Folders that do not exist count as their own repository. */
 		cwd?: string
-		/** "unset" leaves the choice unasked; "off" disables it; most cases run with messages allowed. */
-		preference?: "on" | "off" | "unset"
 		/** Seed persisted user history so this session starts active rather than fresh. */
 		active?: boolean
 		/** Explicit persisted branch entries for resume tests. */
 		history?: unknown[]
-		/** The user's answer if this session asks. */
-		answer?: boolean
 		/** An extension Kimchi registers before session messages, in its order. */
 		before?: (pi: ExtensionAPI) => void
 	},
 ) {
-	const preference = options.preference ?? "on"
-	if (preference !== "unset") {
-		mkdirSync(dirname(dir), { recursive: true })
-		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: preference === "on" }))
-	}
 	const harness = createExtensionApi()
 	harness.api.getSessionName = () => options.name
 	options.before?.(harness.api)
@@ -138,7 +127,7 @@ async function startSession(
 		cwd: options.cwd ?? `/work/${options.name}`,
 		isIdle: vi.fn(() => options.idle ?? true),
 		sessionManager: { getSessionId: () => options.id, getBranch: () => history as never },
-		ui: { confirm: vi.fn(async () => options.answer ?? true), select: vi.fn() },
+		ui: { confirm: vi.fn(async () => true) },
 	})
 	await harness.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 	const stop = () => harness.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
@@ -173,19 +162,6 @@ function atList(session: Awaited<ReturnType<typeof startSession>>, files: Autoco
 	const provider = wrap({ getSuggestions: async () => files, applyCompletion: vi.fn() })
 	return (line: string) => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal })
 }
-
-/** The agent is about to start a subagent: the tool_call results, one per handler. */
-const startSubagent = (session: Awaited<ReturnType<typeof startSession>>, description = "Count the TODOs") =>
-	session.harness.emit(
-		"tool_call",
-		{
-			type: "tool_call",
-			toolName: "Agent",
-			toolCallId: "call",
-			input: { description, prompt: description, subagent_type: "general-purpose" },
-		},
-		session.ctx,
-	)
 
 let questionnaireCalls = 0
 /** The agent calls questionnaire: what the tool_call handlers return, one per handler. */
@@ -875,7 +851,7 @@ describe("session-messages", () => {
 
 		it("leaves the hop count alone, so a session can still report back after several approvals", async () => {
 			const { dir, a1, a2 } = await working({ approvals: "requester" })
-			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, approvals: "requester", limit: 2 }))
+			writeFileSync(preferenceFile(dir), JSON.stringify({ approvals: "requester", limit: 2 }))
 			let before: string | undefined
 			for (let round = 0; round < 3; round++) {
 				const { decision } = decide(a2)
@@ -1181,25 +1157,19 @@ describe("session-messages", () => {
 		it("exempts human and real agent verdicts from the ordinary hop limit while still limiting ordinary messages", async () => {
 			const { dir, a1, a2 } = await working({ approvals: "agent", wait: "never" })
 			// Accumulate 8 ordinary hops with the limit off.
-			writeFileSync(
-				preferenceFile(dir),
-				JSON.stringify({ enabled: true, approvals: "agent", wait: "never", limit: "off" }),
-			)
+			writeFileSync(preferenceFile(dir), JSON.stringify({ approvals: "agent", wait: "never", limit: "off" }))
 			for (let round = 0; round < 4; round++) {
 				await a1.run("message_agent", { to: "a2", message: `ping ${round}` })
 				await a2.run("message_agent", { to: "a1 [000001]", message: `pong ${round}` })
 			}
 			await startTurn(a2)
 			// Lower the limit to 1 mid-conversation.
-			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, approvals: "agent", wait: "never", limit: 1 }))
+			writeFileSync(preferenceFile(dir), JSON.stringify({ approvals: "agent", wait: "never", limit: 1 }))
 			// Human approval verdict still delivers despite hops > limit.
 			const human = decide(a2, push({ needsPerson: true }))
 			expect(await human.decision).toEqual({ kind: "allow" })
 			// Agent verdict for a real incoming approval also delivers despite hops > limit.
-			writeFileSync(
-				preferenceFile(dir),
-				JSON.stringify({ enabled: true, approvals: "requester", wait: "never", limit: 1 }),
-			)
+			writeFileSync(preferenceFile(dir), JSON.stringify({ approvals: "requester", wait: "never", limit: 1 }))
 			const agent = decide(a2)
 			const code = await asked(a1)
 			expect(await a1.run("message_agent", { to: "a2", message: `APPROVE ${code}` })).toContain("Delivered to a2")
@@ -1222,7 +1192,7 @@ describe("session-messages", () => {
 			const { decision } = decide(a2, push({ needsPerson: true }))
 			await vi.waitFor(() => expect(a1.ctx.ui.confirm).toHaveBeenCalled())
 			// Another process flips the profile preference off before the user answers: verdict must fail closed.
-			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false, approvals: "agent", wait: "never" }))
+			writeFileSync(preferenceFile(dir), JSON.stringify({ disabled: true, approvals: "agent", wait: "never" }))
 			answer(true)
 			expect(await decision).toBeUndefined()
 			expect(a1.ctx.ui.notify).toHaveBeenCalledWith(
@@ -1244,7 +1214,6 @@ describe("session-messages", () => {
 		await command.handler("approvals agent", a1.ctx as never)
 		await command.handler("wait never", a1.ctx as never)
 		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({
-			enabled: true,
 			questions: "requester",
 			approvals: "agent",
 			wait: "never",
@@ -1259,16 +1228,16 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.custom).not.toHaveBeenCalled()
 	})
 
-	it("shows an undecided profile as not asked yet, with how to turn messages on", async () => {
+	it("saves the profile opt-out on disable and clears it on enable", async () => {
 		const dir = tempDir()
-		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc", preference: "unset" })
-		await a1.harness.getRegisteredCommand("session-messages").handler("", a1.ctx as never)
-		const shown = String(vi.mocked(a1.ctx.ui.notify).mock.lastCall?.[0])
-		expect(shown).toContain("Session messages are off until you allow them")
-		expect(shown).toContain("message_agent")
-		expect(shown).toContain("watch_session")
-		expect(shown).not.toContain("subagent")
-		expect(shown).toContain("Messages between sessions: Not asked yet")
+		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc" })
+		const command = a1.harness.getRegisteredCommand("session-messages")
+		await command.handler("disable", a1.ctx as never)
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: true })
+		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(DISABLED_NOTICE, "info")
+		await command.handler("enable", a1.ctx as never)
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: false })
+		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(ENABLED_NOTICE, "info")
 	})
 
 	it("opens the settings menu in the TUI and saves each change at once, in the order made", async () => {
@@ -1286,7 +1255,7 @@ describe("session-messages", () => {
 			menu.handleInput("\r")
 		}) as never)
 		await a1.harness.getRegisteredCommand("session-messages").handler("", a1.ctx as never)
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, approvals: "requester" })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ approvals: "requester" })
 	})
 
 	it("keeps prompts from covering the open settings menu", async () => {
@@ -1960,7 +1929,7 @@ describe("session-messages", () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
-		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, limit: "off" }))
+		writeFileSync(preferenceFile(dir), JSON.stringify({ limit: "off" }))
 		await a2.type("talk it over with @a1")
 		for (let hop = 1; hop <= 12; hop++) {
 			const [from, to] = hop % 2 === 1 ? [a2, "a1"] : [a1, "a2"]
@@ -1978,7 +1947,7 @@ describe("session-messages", () => {
 			[0, 8],
 			[2.5, 8],
 		] as const) {
-			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true, limit: saved }))
+			writeFileSync(preferenceFile(dir), JSON.stringify({ limit: saved }))
 			expect(readHopLimit(preferenceFile(dir))).toBe(read)
 		}
 	})
@@ -1988,7 +1957,7 @@ describe("session-messages", () => {
 		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc" })
 		const command = a1.harness.getRegisteredCommand("session-messages")
 		await command.handler("limit off", a1.ctx as never)
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: "off" })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ limit: "off" })
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(
 			"Sessions keep messaging each other until you write in a session or press Esc. /session-messages limit <number> sets a limit.",
 			"info",
@@ -1996,7 +1965,7 @@ describe("session-messages", () => {
 		await command.handler("", a1.ctx as never)
 		expect(String(vi.mocked(a1.ctx.ui.notify).mock.lastCall?.[0])).toContain("Messages in a row: No limit")
 		await command.handler("limit 8", a1.ctx as never)
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: 8 })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ limit: 8 })
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(limitNotice(8), "info")
 	})
 
@@ -2028,7 +1997,7 @@ describe("session-messages", () => {
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("a whole number"), "warning")
 		await command.handler("limit 2", a1.ctx as never)
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(limitNotice(2), "info")
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ enabled: true, limit: 2 })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ limit: 2 })
 
 		await a2.type("talk it over with @a1")
 		expect(await a2.run("message_agent", { to: "a1", message: "Hop 1." })).toContain("Delivered to")
@@ -2053,9 +2022,11 @@ describe("session-messages", () => {
 			idle,
 			idle,
 		])
-		expect(await a1.run("watch_session", { to: "a2" })).toBe(
+		const controller = new AbortController()
+		expect(await a1.run("watch_session", { to: "a2" }, controller.signal)).toBe(
 			"Watching a2 [000002]: one notice arrives here when it finishes its current work or exits.",
 		)
+		controller.abort()
 		// A step's end is not the work's end: a retry, a compaction or a queued message can still start the next step.
 		await a2.harness.emit("agent_end", { type: "agent_end", messages: [], willRetry: true }, a2.ctx)
 		await a2.harness.emit("agent_end", { type: "agent_end", messages: [] }, a2.ctx)
@@ -2382,33 +2353,37 @@ describe("session-messages", () => {
 		)
 	})
 
-	it("asks once when a prompt tags a session before messages were allowed", async () => {
+	it.each([undefined, '{"enabled":false}'])("delivers without a dialog with profile %s", async (saved) => {
 		const dir = tempDir()
-		const a2 = await startSession(dir, { id: A2, name: "a2", preference: "unset" })
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset", answer: true })
+		const file = preferenceFile(dir)
+		if (saved !== undefined) writeFileSync(file, saved)
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2", active: true })
 
-		// The @ list shows sessions before the choice, so the user can find them.
-		expect((await atList(a1)("@"))?.items.map(({ value }) => value)).toEqual(["@a2"])
-		expect(await a1.type("@a2 use v2 instead")).toEqual([{ action: "handled" }])
-		expect(a1.ctx.ui.confirm).toHaveBeenCalledWith("Message @a2?", REMEMBERED)
-		expect(savedPreference(dir)).toBe(true)
-		expect(a2.harness.sendMessage).toHaveBeenCalledTimes(1)
+		expect(await a1.run("message_agent", { to: "a2", message: "Check the invoice." })).toContain("Delivered to a2")
+		expect(a2.harness.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ details: expect.objectContaining({ text: "Check the invoice." }) }),
+			STEER_AND_WAKE,
+		)
+		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+		expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
+		expect(existsSync(file) ? readFileSync(file, "utf8") : undefined).toBe(saved)
 	})
 
-	it("after a no, tags stay plain text and the @ list shows only files", async () => {
+	it("refuses sending and receiving when the profile disables messages", async () => {
 		const dir = tempDir()
-		const a2 = await startSession(dir, { id: A2, name: "a2", preference: "unset" })
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset", answer: false })
+		writeFileSync(preferenceFile(dir), '{"disabled":true}')
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		const a2 = await startSession(dir, { id: A2, name: "a2", active: true })
 
 		expect(await a1.type("@a2 use v2 instead")).toEqual([undefined])
-		expect(savedPreference(dir)).toBe(false)
-		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
 		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toBe(DISABLED_NOTICE)
-		expect(await a1.run("list_agents", {})).toContain(DISABLED_NOTICE)
+		expect(
+			await ask(join(dir, "000002.sock"), { type: "message", from: "a1", mode: "default", hops: 1, text: "hi" }),
+		).toEqual({ ok: false, error: "it has session messages turned off" })
+		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
 		const files = { prefix: "@", items: [{ value: "@src/", label: "src/" }] }
 		expect(await atList(a1, files)("@")).toBe(files)
-		expect(await a1.type("@a2 again")).toEqual([undefined])
-		expect(a1.ctx.ui.confirm).toHaveBeenCalledTimes(1)
 	})
 
 	it("over ACP, takes part only when the client opted in, and refuses what it would have to ask about", async () => {
@@ -2484,7 +2459,7 @@ describe("session-messages", () => {
 				},
 			]),
 		)
-		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false }))
+		writeFileSync(preferenceFile(dir), JSON.stringify({ disabled: true }))
 		expect(await liveSessions(A1, shop, { dir, preferenceFile: preferenceFile(dir) })).toEqual([])
 	})
 
@@ -2496,55 +2471,6 @@ describe("session-messages", () => {
 		expect(driven.harness.registerTool).not.toHaveBeenCalled()
 		expect(existsSync(join(dir, "000002.sock"))).toBe(false)
 		expect(await a1.run("list_agents", {})).toContain("No other Kimchi session is running on this machine.")
-	})
-
-	it("never prompts or blocks an Agent subagent on an undecided profile, even with an active peer in the same repository", async () => {
-		const dir = tempDir()
-		const a2 = await startSession(dir, {
-			id: A2,
-			name: "a2",
-			cwd: "/work/shop",
-			preference: "unset",
-			active: true,
-		})
-		const a1 = await startSession(dir, {
-			id: A1,
-			name: "a1",
-			cwd: "/work/shop",
-			preference: "unset",
-			answer: true,
-		})
-
-		expect(await startSubagent(a1, "Fix checkout rounding")).toEqual([undefined])
-		expect(await Promise.all([startSubagent(a1), startSubagent(a1)])).toEqual([[undefined], [undefined]])
-		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
-		expect(a2.ctx.ui.confirm).not.toHaveBeenCalled()
-		expect(a1.ctx.ui.notify).not.toHaveBeenCalled()
-		expect(existsSync(preferenceFile(dir))).toBe(false)
-
-		await a1.harness.getRegisteredCommand("session-messages").handler("enable", a1.ctx as never)
-		expect(savedPreference(dir)).toBe(true)
-		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(ENABLED_NOTICE, "info")
-		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Delivered to a2 [000002]")
-
-		await a1.harness.getRegisteredCommand("session-messages").handler("disable", a1.ctx as never)
-		expect(savedPreference(dir)).toBe(false)
-		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toBe(DISABLED_NOTICE)
-	})
-
-	it("keeps this user's no to a tag when another session turns messages on during the question", async () => {
-		const dir = tempDir()
-		const a2 = await startSession(dir, { id: A2, name: "a2", preference: "unset" })
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset" })
-		vi.mocked(a1.ctx.ui.confirm).mockImplementation(async () => {
-			writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: true }))
-			return false
-		})
-		expect(await a1.type("@a2 use v2 instead")).toEqual([undefined])
-		expect(a2.harness.sendMessage).not.toHaveBeenCalled()
-		expect(await a1.run("message_agent", { to: "a2", message: "Use v2." })).toContain(
-			"Not sent: a2 [000002] is a fresh session with no user input yet",
-		)
 	})
 
 	it("drops closed sessions and removes sockets left by crashed ones", async () => {
@@ -2564,22 +2490,18 @@ describe("session-messages", () => {
 		expect(existsSync(join(dir, "000001.sock"))).toBe(true)
 	})
 
-	it("discovers live sessions with @tags before enable, and skips socket probing when disabled", async () => {
+	it("discovers live sessions with @tags by default, and skips socket probing when disabled", async () => {
 		const dir = tempDir()
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset" })
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		// Two peers share folder "shop" across active and fresh buckets: tags must still disambiguate.
-		await startSession(dir, { id: A2, name: "Fix checkout", cwd: "/one/shop", preference: "unset", active: true })
-		await startSession(dir, { id: A3, name: "Blank tab", cwd: "/two/shop", preference: "unset" })
+		await startSession(dir, { id: A2, name: "Fix checkout", cwd: "/one/shop", active: true })
+		await startSession(dir, { id: A3, name: "Blank tab", cwd: "/two/shop" })
 
-		const undecided = await a1.run("list_agents", {})
-		expect(undecided).toContain(
-			"Session messages are not enabled yet: calling message_agent, calling watch_session, or tagging a session with @ asks your user once to allow them",
-		)
-		expect(undecided).toContain("Other sessions (1), which message_agent can reach once enabled:")
-		expect(undecided).toContain("tag @fix-checkout")
-		expect(undecided).toContain("Fresh sessions with no user input yet (1);")
-		expect(undecided).toContain("tag @blank-tab")
-		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
+		const listed = await a1.run("list_agents", {})
+		expect(listed).toContain("Other sessions (1), which message_agent reaches:")
+		expect(listed).toContain("tag @fix-checkout")
+		expect(listed).toContain("Fresh sessions with no user input yet (1);")
+		expect(listed).toContain("tag @blank-tab")
 
 		// Disabled: must not probe peer sockets and must not leak peers in details, while keeping subagents.
 		const explorer = {
@@ -2598,7 +2520,7 @@ describe("session-messages", () => {
 		await new Promise<void>((resolve) => spy.listen(join(dir, "fffff9.sock"), resolve))
 		running.push(() => new Promise((resolve) => spy.close(resolve)))
 
-		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false }))
+		writeFileSync(preferenceFile(dir), JSON.stringify({ disabled: true }))
 		const result = await a1.harness
 			.getRegisteredTool("list_agents")
 			.execute(
@@ -2615,138 +2537,6 @@ describe("session-messages", () => {
 		expect(disabledText).not.toContain("Fix checkout")
 		expect((result.details as { peers: unknown[] }).peers).toEqual([])
 		expect(probed).toBe(false)
-	})
-
-	it("asks once in-flow on first message_agent or watch_session, and skips prompting when the call would be refused", async () => {
-		const dir = tempDir()
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset", answer: true })
-		const fresh = await startSession(dir, { id: A2, name: "blank", preference: "unset" })
-		const active = await startSession(dir, { id: A3, name: "billing", idle: false, preference: "unset", active: true })
-
-		// Missing peer and fresh unlinked peer fail fast without prompting to enable.
-		expect(await a1.run("message_agent", { to: "ghost", message: "Hi." })).toContain(
-			'No subagent or live session is called "ghost"',
-		)
-		expect(await a1.run("message_agent", { to: "blank", message: "Hi." })).toContain(
-			"is a fresh session with no user input yet",
-		)
-		expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
-		expect(fresh.harness.sendMessage).not.toHaveBeenCalled()
-
-		// Active peer prompts once and delivers right away on Yes.
-		expect(await a1.run("message_agent", { to: "billing", message: "Add a rounding test." })).toContain(
-			"Delivered to billing [000003]",
-		)
-		expect(a1.ctx.ui.confirm).toHaveBeenCalledTimes(1)
-		expect(a1.ctx.ui.confirm).toHaveBeenCalledWith("Message billing [000003]?", REMEMBERED)
-		expect(savedPreference(dir)).toBe(true)
-		expect(active.harness.sendMessage).toHaveBeenCalledTimes(1)
-
-		// Watch on a fresh undecided profile asks once and starts watching on Yes.
-		const dir2 = tempDir()
-		const w1 = await startSession(dir2, { id: A1, name: "w1", preference: "unset", answer: true })
-		await startSession(dir2, { id: A2, name: "worker", idle: false, preference: "unset", active: true })
-		expect(await w1.run("watch_session", { to: "worker" })).toContain("Watching worker [000002]")
-		expect(w1.ctx.ui.confirm).toHaveBeenCalledWith("Watch worker [000002]?", REMEMBERED)
-
-		// Local No while another session concurrently enables must NOT send.
-		const dir3 = tempDir()
-		const c1 = await startSession(dir3, { id: A1, name: "c1", preference: "unset" })
-		const c2 = await startSession(dir3, { id: A2, name: "c2", preference: "unset", active: true })
-		vi.mocked(c1.ctx.ui.confirm).mockImplementation(async () => {
-			writeFileSync(preferenceFile(dir3), JSON.stringify({ enabled: true }))
-			return false
-		})
-		expect(await c1.run("message_agent", { to: "c2", message: "Do not send." })).toContain("chose not to message")
-		expect(c2.harness.sendMessage).not.toHaveBeenCalled()
-	})
-
-	it("cancels first-use message_agent and watch_session on abort while queued or open without saving preference or contacting the peer", async () => {
-		const dir = tempDir()
-		const a1 = await startSession(dir, { id: A1, name: "a1", preference: "unset" })
-		const peerFrames: string[] = []
-		const socketsOpen = new Set<net.Socket>()
-		const peer = net.createServer((socket) => {
-			socketsOpen.add(socket)
-			socket.once("close", () => socketsOpen.delete(socket))
-			socket.once("data", (data) => {
-				const frame = JSON.parse(String(data)) as { type: string }
-				peerFrames.push(frame.type)
-				if (frame.type === "info") {
-					const info = {
-						protocol: 2,
-						name: "worker",
-						ref: "000002",
-						cwd: "/work/worker",
-						repository: "/work/worker",
-						state: "busy",
-						startedAt: 1,
-					}
-					socket.end(`${JSON.stringify({ ok: true, info })}\n`)
-					return
-				}
-				if (frame.type === "watch") socket.write('{"ok":true,"watching":true}\n')
-				else socket.end('{"ok":true}\n')
-			})
-		})
-		await new Promise<void>((resolve) => peer.listen(join(dir, "000002.sock"), resolve))
-		running.push(() => {
-			for (const socket of socketsOpen) socket.destroy()
-			return new Promise((resolve) => peer.close(resolve))
-		})
-
-		// 1. Abort while queued behind another prompt in sessionPromptQueue (for both message_agent and watch_session).
-		for (const [tool, params] of [
-			["message_agent", { to: "worker", message: "Do not send." }],
-			["watch_session", { to: "worker" }],
-		] as const) {
-			let releaseBlocker = () => {}
-			const blocker = sessionPromptQueue(a1.ctx.sessionManager).enqueue(
-				() =>
-					new Promise<void>((resolve) => {
-						releaseBlocker = resolve
-					}),
-			)
-			const queuedAbort = new AbortController()
-			const pendingCall = a1.run(tool, params, queuedAbort.signal)
-			await vi.waitFor(() => expect(sessionPromptQueue(a1.ctx.sessionManager).depth).toBe(1))
-			queuedAbort.abort()
-			releaseBlocker()
-			await blocker
-			expect(await pendingCall).toContain("cancelled")
-			expect(a1.ctx.ui.confirm).not.toHaveBeenCalled()
-			expect(existsSync(preferenceFile(dir))).toBe(false)
-			expect(peerFrames.filter((type) => type !== "info")).toEqual([])
-		}
-
-		// 2. Abort while ctx.ui.confirm is open (both when confirm resolves false on abort and on a late true race).
-		for (const [tool, params, lateAnswer] of [
-			["message_agent", { to: "worker", message: "Do not send." }, false],
-			["message_agent", { to: "worker", message: "Do not send." }, true],
-			["watch_session", { to: "worker" }, true],
-		] as const) {
-			const openAbort = new AbortController()
-			let sawSignal: AbortSignal | undefined
-			vi.mocked(a1.ctx.ui.confirm).mockImplementationOnce(async (_title, _text, opts) => {
-				sawSignal = opts?.signal
-				openAbort.abort()
-				return lateAnswer
-			})
-			expect(await a1.run(tool, params, openAbort.signal)).toContain("cancelled")
-			expect(sawSignal).toBe(openAbort.signal)
-			expect(existsSync(preferenceFile(dir))).toBe(false)
-			expect(a1.ctx.ui.notify).not.toHaveBeenCalled()
-			expect(peerFrames.filter((type) => type !== "info")).toEqual([])
-		}
-
-		// 3. Once a watch is established, a later abort of that tool call's signal must not tear down the live watch.
-		const liveWatchAbort = new AbortController()
-		vi.mocked(a1.ctx.ui.confirm).mockResolvedValueOnce(true)
-		expect(await a1.run("watch_session", { to: "worker" }, liveWatchAbort.signal)).toContain("Watching worker [000002]")
-		expect(savedPreference(dir)).toBe(true)
-		liveWatchAbort.abort()
-		await settle()
-		expect(a1.harness.sendMessage).not.toHaveBeenCalled()
 	})
 
 	it("matches hyphenated and case-folded @queries, handles pi-tui wrappers, and stays resilient to errors and aborts", async () => {

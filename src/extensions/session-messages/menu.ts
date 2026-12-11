@@ -4,8 +4,6 @@ import { REQUEST_CHOICES, type RequestSettings, type updateSettings } from "./se
 
 const ON = "On"
 const OFF = "Off"
-/** Before the one question about messages between sessions was answered. */
-const NOT_ASKED = "Not asked yet"
 /** A few steps around the default of 8: fewer for sessions that should check in often, more for long hand-offs. */
 const LIMIT_PRESETS = [4, 8, 16, 32]
 /** The limit saved as "off". */
@@ -29,8 +27,7 @@ const CHOICE_ROWS = {
 
 /** The settings the menu shows, as saved for every session of the profile. */
 export interface MenuValues {
-	/** Undefined until the user is asked or chooses. */
-	enabled: boolean | undefined
+	enabled: boolean
 	limit: number | "off"
 	settings: RequestSettings
 }
@@ -42,7 +39,7 @@ export function menuItems({ enabled, limit, settings }: MenuValues): SettingItem
 			id: "enabled",
 			label: "Messages between sessions",
 			description: "Whether Kimchi sessions on this machine can message each other.",
-			currentValue: enabled === undefined ? NOT_ASKED : enabled ? ON : OFF,
+			currentValue: enabled ? ON : OFF,
 			values: [ON, OFF],
 		},
 		...(["questions", "approvals", "wait"] as const).map((id) => ({
@@ -68,7 +65,7 @@ export function menuItems({ enabled, limit, settings }: MenuValues): SettingItem
 
 /** What a changed row saves in the settings file. */
 export function savedChange(id: string, value: string): Parameters<typeof updateSettings>[1] {
-	if (id === "enabled") return { enabled: value === ON }
+	if (id === "enabled") return { disabled: value === OFF }
 	if (id === "limit") return { limit: value === NO_LIMIT ? "off" : Number(value) }
 	const choices: Record<string, string> = REQUEST_CHOICES[id as keyof typeof REQUEST_CHOICES]
 	return { [id]: Object.keys(choices).find((key) => choices[key] === value) }
