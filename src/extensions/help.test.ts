@@ -125,6 +125,26 @@ describe("help — slash command list", () => {
 		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).not.toContain("/factories")
 	})
 
+	it("lists /feedback in terminal help only when extensions.feedback-drafts is enabled", async () => {
+		const prev = process.env.KIMCHI_ENABLE_RESOURCES
+		onTestFinished(() => {
+			if (prev === undefined) delete process.env.KIMCHI_ENABLE_RESOURCES
+			else process.env.KIMCHI_ENABLE_RESOURCES = prev
+		})
+		delete process.env.KIMCHI_ENABLE_RESOURCES
+		const disabled = await mountHelpOverlay()
+		for (let i = 0; i < 80; i++) disabled.handleInput?.("\x1b[B")
+		expect(disabled.render(80).join("\n")).not.toContain("/feedback")
+
+		process.env.KIMCHI_ENABLE_RESOURCES = "extensions.feedback-drafts"
+		const enabled = await mountHelpOverlay()
+		for (let i = 0; i < 80; i++) enabled.handleInput?.("\x1b[B")
+		expect(enabled.render(80).join("\n")).toContain("/feedback")
+		const ctx = createCommandContext()
+		await registerHelp()("", { ...ctx, mode: "rpc" })
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).not.toContain("/feedback")
+	})
+
 	it("lists /review only when experimental features are enabled", async () => {
 		await withExperimentalFeatures(false, async () => {
 			const component = await mountHelpOverlay()

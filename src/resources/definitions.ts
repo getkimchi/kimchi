@@ -292,6 +292,15 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		restartRequired: true,
 	},
 	{
+		id: "extensions.feedback-drafts",
+		kind: "extensions",
+		label: "Feedback drafts",
+		description: "Let the agent and repeated tool failures draft local Kimchi bug reports for /feedback review.",
+		experimental: true,
+		defaultEnabled: false,
+		restartRequired: true,
+	},
+	{
 		id: MEMORY_RESOURCE_ID,
 		kind: "extensions",
 		experimental: true,

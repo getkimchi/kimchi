@@ -45,6 +45,7 @@ export const SLASH_COMMANDS = {
 	budget: { hint: "Show current budget and usage" },
 	"memory-residency": { hint: "Show how much session content is in RAM vs mirrored to disk" },
 	bug: { hint: "Report a bug — opens GitHub issue form" },
+	feedback: { hint: "Review local feedback drafts before opening a GitHub issue" },
 	tips: { hint: "Show all tips" },
 	help: { hint: "Show this help" },
 	exit: { hint: "Exit the application" },
