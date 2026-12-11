@@ -31,7 +31,10 @@ export interface EgressProxyRegistration {
 	proxyErrorFor(host: string): string | undefined
 	/** Why the last dial to the host failed, until release(). Undefined after a dial that connected. */
 	dialFailureFor(host: string): DialFailure | undefined
-	/** Hosts an upstream proxy resolved without a local address check, in first-seen order, until release(). */
+	/**
+	 * @deprecated Legacy result compatibility only; always empty because local DNS failures are
+	 * rejected before forwarding. Remove the compatibility pipeline in a follow-up.
+	 */
 	uncheckedHosts(): string[]
 	release(): void
 }
@@ -61,8 +64,6 @@ interface Registration {
 	readonly proxyErrors: Map<string, string>
 	/** Keyed by normalized host, with the same capacity limit as blocks. */
 	readonly dialFailures: Map<string, DialFailure>
-	/** Normalized hosts, with the same capacity limit as blocks. */
-	readonly uncheckedHosts: Set<string>
 }
 
 export async function startEgressProxy(options: EgressProxyOptions = {}): Promise<EgressProxy> {
@@ -112,7 +113,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			blocks: new Map(),
 			proxyErrors: new Map(),
 			dialFailures: new Map(),
-			uncheckedHosts: new Set(),
 		}
 		registrations.add(registration)
 		return {
@@ -128,7 +128,7 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				return registration.dialFailures.get(normalizeHost(host))
 			},
 			uncheckedHosts() {
-				return [...registration.uncheckedHosts]
+				return []
 			},
 			release() {
 				registrations.delete(registration)
@@ -136,7 +136,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 				registration.blocks.clear()
 				registration.proxyErrors.clear()
 				registration.dialFailures.clear()
-				registration.uncheckedHosts.clear()
 				// Traffic started before release would otherwise keep the policy alive.
 				for (const stream of registration.inFlight) stream.destroy()
 				registration.inFlight.clear()
@@ -192,11 +191,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 	/** A later dial that connects makes an old failure stale, so a 502 from the site is reported as the site's. */
 	function recordDialSuccess(registration: Registration, host: string): void {
 		registration.dialFailures.delete(normalizeHost(host))
-	}
-
-	function recordUncheckedHost(registration: Registration, host: string): void {
-		const key = recordKey(registration, registration.uncheckedHosts, host)
-		if (key !== undefined) registration.uncheckedHosts.add(key)
 	}
 
 	/** Without the registration's signal, a released page's dials to blackholed addresses would wait for the OS connect timeout. */
@@ -264,7 +258,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			return
 		}
 		recordDialSuccess(registration, target.host)
-		if (dialed.addressUnchecked) recordUncheckedHost(registration, target.host)
 		upstream.once("error", () => client.destroy())
 		client.once("error", () => upstream.destroy())
 		client.once("close", () => upstream.destroy())
@@ -330,7 +323,6 @@ export async function startEgressProxy(options: EgressProxyOptions = {}): Promis
 			return
 		}
 		recordDialSuccess(registration, host)
-		if (dialed.addressUnchecked) recordUncheckedHost(registration, host)
 		registration.inFlight.add(response)
 		response.once("close", () => registration.inFlight.delete(response))
 

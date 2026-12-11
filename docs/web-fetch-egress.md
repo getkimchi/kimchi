@@ -297,48 +297,37 @@ traffic](#differences-from-other-kimchi-traffic).
 When a proxy applies to the target, `dial()`:
 
 1. Checks a literal IP host, or applies the hostname rules, as usual.
-2. Tries to resolve the name locally. If local DNS answers, every answer is
-   checked, and any blocked answer blocks the fetch.
-3. If local DNS fails, the fetch goes on with only the hostname rules. This
-   supports networks where only the proxy can resolve names. The result
-   then names each such host in a warning line (see below).
-4. Connects to the proxy, over TLS for an `https://` proxy. https targets
-   use a `CONNECT` tunnel. http targets use an absolute-form request,
-   because many proxies (Squid by default) refuse `CONNECT` to ports other
-   than 443.
+2. Resolves a hostname locally and checks **every** answer. Any blocked answer
+   blocks the whole fetch; kimchi does not discard a blocked answer and select
+   a different public one. A DNS failure or an empty answer also fails the
+   fetch before it connects to the proxy.
+3. Selects the first validated address only after every answer has passed.
+   A literal target uses its canonical validated address.
+4. Connects to the proxy, over TLS for an `https://` proxy. An https target
+   uses `CONNECT` with the validated numeric address and port. An http target
+   uses an absolute-form request whose URL authority is the validated numeric
+   address, because many proxies (Squid by default) refuse `CONNECT` to ports
+   other than 443.
 
-Limits of this mode:
+The original hostname remains in the HTTP `Host` header and in TLS
+`servername`/certificate verification. The upstream proxy therefore routes to
+the address kimchi checked, but the origin still sees the logical host and the
+browser/native client still authenticates the expected certificate name. A
+failed numeric route is not retried with the original hostname.
 
-- There is no DNS pinning through a proxy. The proxy resolves the name again
-  and may get a different answer than the local check.
-- A name that the proxy can resolve but local DNS cannot is only checked by
-  the hostname rules. Its real address is not checked.
-- What the proxy itself can reach is decided by the proxy, not by kimchi.
-  Proxy operators should block loopback, link-local (including cloud
-  metadata) and private network ranges at the proxy. Only the proxy sees
-  the address it finally connects to.
+This mode requires working local DNS and a proxy that can route numeric IPv4
+or IPv6 destinations. Selecting the first validated answer can reduce
+availability when that address is unreachable through the proxy even though a
+later answer would work. These constraints fail closed rather than restoring
+an unchecked hostname request.
 
-Local DNS failure does not block the fetch. Failing closed would break
-networks where only the proxy can resolve names. It would also not close
-the gap above, because the proxy resolves the name again even when local
-DNS answers.
-
-So that this case is visible, a successful fetch that reached such a host
-gets a warning line in its metadata header:
-
-```
-Warning: The address of intranet.corp was not checked. Local DNS could not resolve it, so the upstream proxy resolved it.
-```
-
-The line covers every host of the fetch: redirect hops on the HTTP path, and
-on the browser path every request of the page, subresources included. It
-names up to three hosts and counts the rest. The TUI shows the line under
-the tool call, so the user sees it without ctrl+o. The TUI reads it only from
-the metadata header, so a page body cannot fake it. The browser path records
-at most 256 such hosts per page, like blocks.
+There is no separate "trust the proxy's DNS" mode. Setting an ordinary
+`HTTP_PROXY`/`HTTPS_PROXY` variable selects forwarding; it is not operator
+evidence that the proxy enforces kimchi's destination-address policy and does
+not relax that policy.
 
 Use `NO_PROXY` for targets that should be dialed directly. Direct targets get
-the full check and DNS pinning.
+the full check, DNS pinning and Happy Eyeballs address racing.
 
 ### NO_PROXY forms
 
@@ -379,33 +368,38 @@ There is no new ACP notification, ext method or capability. A failed
 tool call with status `completed` and the `Error: ...` text as its content.
 That was already true before this guard. The red first line is TUI-only.
 
-What a client that opts into nothing sees change: the text of a blocked
-`web_fetch` result, and a warning line in the metadata header when an
-upstream proxy reached a host without an address check. Nothing changes
-between turns or on replay.
+What a client that opts into nothing sees change: the text of a blocked or
+failed `web_fetch` result. Nothing changes between turns or on replay.
 
 ## Tests
 
 - `egress/policy.test.ts`: every address table row, with and without the
   opt-in.
 - `egress/dialer.test.ts`: the same table through the real dialer, DNS
-  pinning, mixed DNS answers, the IPv4/IPv6 connection race, and upstream
-  proxy cases, including the marker for an unchecked address.
+  pinning, mixed DNS answers, the IPv4/IPv6 connection race, and numeric
+  upstream-proxy binding, including DNS-failure and divergent-resolution
+  cases with zero private-sink connections.
 - `egress/http-client.test.ts`: redirects to blocked targets, with a check
   that the internal test server gets zero requests. Also https to an IP
-  address, unchecked hosts across redirect hops, and bodies that are cut
-  short.
+  address, numeric proxy forwarding with original Host/SNI, and bodies that
+  are cut short.
 - `egress/proxy.test.ts`: proxy credentials, blocked `CONNECT` and
-  absolute-form requests, per-page recording of blocks, proxy config errors
-  and unchecked hosts, a client that leaves during the dial, and an upstream
-  FIN or RST after a short body.
+  absolute-form requests, per-page recording of blocks, proxy config errors,
+  numeric upstream forwarding and DNS-failure refusal, a client that leaves
+  during the dial, and an upstream FIN or RST after a short body.
 - `browser-pool.test.ts`: the pinned launch flags and context options, and
   the idle timer while pages are open.
 - `page-fetcher.test.ts`, `execute-handler.test.ts` and
-  `tool-rendering.test.ts`: block and proxy error messages, the unchecked
-  address warning line, and the red error line in the TUI.
+  `tool-rendering.test.ts`: block and proxy error messages, and the red
+  error line in the TUI.
+- `fetch-error.test.ts`, `page-fetcher.test.ts`, `execute-handler.test.ts`
+  and `tool-rendering.test.ts` also retain legacy synthetic unchecked-host
+  warning fixtures for compatibility, and those tests still pass. New
+  production fetches never populate `uncheckedHosts`: local DNS failures and
+  non-canonical resolver answers are rejected before forwarding.
 - `integration.test.ts`: the browser path with a real Chromium, including
-  subresources, script navigations and
+  subresources, script navigations, numeric upstream `CONNECT`/absolute-form
+  forwarding with zero divergent-hostname sink connections, and
   `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK`. It skips when no
   Playwright browser is installed.
 - `src/config.test.ts` and `src/commands/config.test.ts`: the global-only
@@ -414,5 +408,5 @@ between turns or on replay.
   including `*.example.com` and `*:port` entries.
 - `tests/e2e/tui/web-fetch-egress.test.ts`: the guard in the built binary.
   A blocked loopback fetch, a redirect to `0.0.0.0` that stays blocked with
-  the opt-in, a loopback fetch that works after the opt-in, and the unchecked
-  address warning behind an upstream proxy.
+  the opt-in, a loopback fetch that works after the opt-in, and fail-closed
+  local DNS resolution behind an upstream proxy.
