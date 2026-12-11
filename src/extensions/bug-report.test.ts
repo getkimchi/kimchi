@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { BugReportBundle } from "./bug-report.js"
+import type { BugReportBundle, FeedbackReportContent } from "./bug-report.js"
+import { githubHandoffPrompt } from "./bug-report.js"
 
 const {
 	default: bugReportDestinationExtension,
@@ -129,5 +130,52 @@ describe("bug-report kimchi destination", () => {
 		vi.spyOn(deliveryDeps, "openUrl").mockRejectedValue(new Error("no display"))
 		const delivery = await _internal.deliverToKimchi(makeBundle())
 		expect(delivery.failure).toContain("Failed to open browser")
+	})
+
+	it("builds the same report-only payload for preview and direct submission", () => {
+		const draft: FeedbackReportContent = {
+			title: "Tool failure",
+			area: "tools",
+			details: "Tool timed out",
+			evidence: "Three consecutive attempts",
+			secondThoughts: "Likely a transport timeout",
+			source: "failures",
+			environment: { version: "dev", os: "linux x64", model: "test" },
+		}
+		const body = githubHandoffPrompt(draft)
+		expect(body).toContain("Tool timed out")
+		expect(body).toContain("Three consecutive attempts")
+		expect(body).toContain("Likely a transport timeout")
+		expect(body).toContain("test")
+		expect(vi.spyOn(deliveryDeps, "createGist")).not.toHaveBeenCalled()
+		expect(vi.spyOn(deliveryDeps, "openUrl")).not.toHaveBeenCalled()
+	})
+
+	it("passes report fields as direct gh arguments, not shell input", async () => {
+		const runGhIssue = vi
+			.spyOn(deliveryDeps, "runGhIssue")
+			.mockResolvedValue("https://github.com/getkimchi/kimchi/issues/2044")
+		const title = 'Failure: "quoted" $(not-a-shell-command)'
+		const body = "Details; report-only."
+		await expect(deliveryDeps.submitIssue({ title, body })).resolves.toEqual({
+			url: "https://github.com/getkimchi/kimchi/issues/2044",
+		})
+		expect(runGhIssue).toHaveBeenCalledWith([
+			"issue",
+			"create",
+			"--repo",
+			"getkimchi/kimchi",
+			"--title",
+			title,
+			"--body",
+			body,
+		])
+		expect(vi.spyOn(deliveryDeps, "openUrl")).not.toHaveBeenCalled()
+		expect(vi.spyOn(deliveryDeps, "createGist")).not.toHaveBeenCalled()
+	})
+
+	it("rejects unrelated output rather than reporting an issue created", async () => {
+		vi.spyOn(deliveryDeps, "runGhIssue").mockResolvedValue("garbage output")
+		await expect(deliveryDeps.submitIssue({ title: "Report", body: "Details" })).rejects.toThrow("invalid issue URL")
 	})
 })

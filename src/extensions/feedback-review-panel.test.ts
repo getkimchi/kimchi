@@ -19,14 +19,19 @@ const baseDraft: FeedbackDraft = {
 	environment: { version: "development", os: "darwin arm64", model: "test-model" },
 }
 
-function panel(rows = 30, draft = baseDraft, theme: Theme = createCommandContext().ui.theme) {
+function panel(
+	rows = 30,
+	draft = baseDraft,
+	theme: Theme = createCommandContext().ui.theme,
+	options: { readOnly?: boolean } = {},
+) {
 	const done = vi.fn<(action: FeedbackReviewAction | undefined) => void>()
 	const tui = {
 		terminal: { rows },
 		altScreen: { isActive: vi.fn(() => false) },
 		requestRender: vi.fn(),
 	} as unknown as TUI
-	const component = createFeedbackReviewComponent(tui, theme, draft, done)
+	const component = createFeedbackReviewComponent(tui, theme, draft, done, options)
 	return {
 		component,
 		done,
@@ -146,6 +151,23 @@ describe("feedback review dossier", () => {
 		narrow.component.handleMouse({ ...event, button: "left", x: 6, y: 4, width: 52, type: "press" })
 		narrow.component.handleMouse({ ...event, button: "left", x: 6, y: 4, width: 52, type: "click" })
 		expect(narrow.done).toHaveBeenCalledWith("github")
+	})
+
+	it("limits read-only review to Keep and Escape in wide and narrow layouts", () => {
+		const before = JSON.stringify(baseDraft)
+		for (const width of [52, 100]) {
+			const current = panel(30, baseDraft, createCommandContext().ui.theme, { readOnly: true })
+			const frame = current.text(width)
+			expect(frame).toContain("Keep")
+			expect(frame).not.toContain("Open GitHub issue")
+			expect(frame).not.toContain("Review / edit")
+			expect(frame).not.toContain("Discard")
+			current.component.handleInput("\r")
+			expect(current.done).toHaveBeenLastCalledWith("keep")
+			current.component.handleInput("\x1b")
+			expect(current.done).toHaveBeenLastCalledWith(undefined)
+		}
+		expect(JSON.stringify(baseDraft)).toBe(before)
 	})
 
 	it("uses the active light and dark theme palettes and does not render report escape codes", () => {

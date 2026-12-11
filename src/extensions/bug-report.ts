@@ -30,6 +30,31 @@ import { redactObjectStrings } from "./pii-redaction/redactor.js"
 
 export const GITHUB_ISSUES_BASE = "https://github.com/getkimchi/kimchi/issues/new"
 
+export interface FeedbackReportContent {
+	title: string
+	area: string
+	details: string
+	evidence?: string
+	secondThoughts?: string
+	source: string
+	environment: { version: string; os: string; model?: string }
+}
+
+export function reportDetails(draft: FeedbackReportContent): string {
+	return [
+		draft.details,
+		draft.evidence ? `**Evidence:**\n${draft.evidence}` : undefined,
+		draft.secondThoughts ? `**Second thoughts:**\n${draft.secondThoughts}` : undefined,
+	]
+		.filter((section) => section !== undefined)
+		.join("\n\n")
+}
+
+/** The exact report-only body previewed before an explicit direct submission. */
+export function githubHandoffPrompt(draft: FeedbackReportContent): string {
+	return `Title: ${draft.title}\nArea: ${draft.area} · Source: ${draft.source}\n\n${reportDetails(draft)}\n\nKimchi ${draft.environment.version} · ${draft.environment.os}${draft.environment.model ? ` · ${draft.environment.model}` : ""}\n\nNo transcript or local paths are included.`
+}
+
 /** Shape of the upstream bundle at the scrub/deliver seam (1.3.0). */
 export interface BugReportBundle {
 	metadata: Record<string, unknown>
@@ -145,10 +170,46 @@ async function createReportGist(bundle: BugReportBundle): Promise<string | undef
 	}
 }
 
+/** Run the actual gh process asynchronously, never interpolating report text into a shell. */
+async function runGhIssue(args: readonly string[]): Promise<string> {
+	const { execFile } = await import("node:child_process")
+	return new Promise((resolve, reject) => {
+		execFile("gh", [...args], { encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
+			// CLI stderr may echo report content or local paths; don't expose it in the UI.
+			if (error) reject(new Error("Could not create the GitHub issue; the local draft is kept."))
+			else resolve(stdout)
+		})
+	})
+}
+
+/** Accept only a canonical issue URL, with nothing trailingly ambiguous. */
+export function isKimchiIssueUrl(value: string): boolean {
+	return /^https:\/\/github\.com\/getkimchi\/kimchi\/issues\/[1-9]\d*\/?$/.test(value.trim())
+}
+
+export async function submitGithubIssue(input: { title: string; body: string }): Promise<{ url: string }> {
+	const stdout = await deliveryDeps.runGhIssue([
+		"issue",
+		"create",
+		"--repo",
+		"getkimchi/kimchi",
+		"--title",
+		input.title,
+		"--body",
+		input.body,
+	])
+	if (!isKimchiIssueUrl(stdout)) {
+		throw new Error("GitHub returned an invalid issue URL; the local draft is kept.")
+	}
+	return { url: stdout.trim() }
+}
+
 /** Injectable seam for tests. */
 export const deliveryDeps = {
 	createGist: createReportGist,
 	runGh: runGhGist,
+	runGhIssue,
+	submitIssue: submitGithubIssue,
 	openUrl: open as (url: string) => Promise<unknown>,
 }
 

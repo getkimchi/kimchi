@@ -4,20 +4,40 @@ import { arch, platform } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
+import { type Component, isKeyRelease, Key, matchesKey, type TUI } from "@earendil-works/pi-tui"
 import { type Static, Type } from "typebox"
 import { Value } from "typebox/value"
 import { isTerminalUiMode } from "../cli-args.js"
 import { acquireUpdaterLock } from "../update/lock.js"
 import { getDetectedVersion } from "../utils.js"
-import { deliveryDeps, GITHUB_ISSUES_BASE } from "./bug-report.js"
-import { type FeedbackReviewAction, showFeedbackDraftCard, showFeedbackReview } from "./feedback-review-panel.js"
+import { deliveryDeps, GITHUB_ISSUES_BASE, githubHandoffPrompt, isKimchiIssueUrl, reportDetails } from "./bug-report.js"
+import {
+	createFeedbackCard,
+	type FeedbackCardAction,
+	type FeedbackInlineCardState,
+	type FeedbackReviewAction,
+	showFeedbackReview,
+} from "./feedback-review-panel.js"
 import { redactObjectStringsStrict } from "./pii-redaction/redactor.js"
 import { classifyToolError } from "./telemetry/handlers/tool-error-classification.js"
 
 const DRAFT_LIMIT = 10
 const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const FAILURE_THRESHOLD = 3
-const SETTLED_NOTICE_LIMIT = 3
+const INLINE_CARD_LIMIT = 3
+const FEEDBACK_WIDGET_KEY = "feedback-inline-card"
+let reportSubmission: Promise<unknown> = Promise.resolve()
+
+/** Serialize review reads and direct sends within this process; file locks protect separate processes. */
+function withReportSubmissionLock<T>(task: () => Promise<T>): Promise<T> {
+	const next = reportSubmission.then(task, task)
+	reportSubmission = next.then(
+		() => undefined,
+		() => undefined,
+	)
+	return next
+}
+const FEEDBACK_STATUS_KEY = "feedback-drafts"
 const TITLE_LIMIT = 120
 const AREA_LIMIT = 40
 const DETAILS_LIMIT = 6000
@@ -189,7 +209,10 @@ export function createFeedbackDraftStore(
 			}
 		},
 		async update(draft: FeedbackDraft): Promise<FeedbackDraft> {
-			const sanitized = await sanitize(draft)
+			const [sanitized, environment] = await Promise.all([
+				sanitize(draft),
+				redactObjectStringsStrict(draft.environment),
+			])
 			if (!sanitized.title || !sanitized.area || !sanitized.details) throw new Error("Feedback fields cannot be empty")
 			const updated: FeedbackDraft = {
 				id: draft.id,
@@ -197,7 +220,11 @@ export function createFeedbackDraftStore(
 				...sanitized,
 				source: draft.source,
 				trigger: draft.trigger,
-				environment: draft.environment,
+				environment: {
+					version: sanitizeFeedbackText(environment.version),
+					os: sanitizeFeedbackText(environment.os),
+					model: environment.model === undefined ? undefined : sanitizeFeedbackText(environment.model),
+				},
 			}
 			const release = await acquireLock()
 			try {
@@ -227,11 +254,22 @@ interface FailureEvidence {
 	excerpt: string
 }
 
+interface InlineCard extends FeedbackInlineCardState {
+	component?: Component
+	tui?: TUI
+	busy: boolean
+	outcome?: "sending" | "unknown"
+}
+
 interface SessionState {
 	failures: FailureEvidence[]
 	pendingIds: string[]
-	settledNotices: number
-	showingCard: boolean
+	shownIds: string[]
+	card?: InlineCard
+	preparingCard?: boolean
+	inputUnsubscribe?: () => void
+	sendingDraftId?: string
+	disposed: boolean
 }
 
 function environment(ctx: ExtensionContext): DraftEnvironment {
@@ -247,20 +285,6 @@ function toolResultText(content: Array<{ type: string }>): string {
 		.flatMap((part) => ("text" in part && typeof part.text === "string" ? [part.text] : []))
 		.join("\n")
 		.trim()
-}
-
-function reportDetails(draft: FeedbackDraft): string {
-	return [
-		draft.details,
-		draft.evidence ? `**Evidence:**\n${draft.evidence}` : undefined,
-		draft.secondThoughts ? `**Second thoughts:**\n${draft.secondThoughts}` : undefined,
-	]
-		.filter((section) => section !== undefined)
-		.join("\n\n")
-}
-
-function githubHandoffPrompt(draft: FeedbackDraft): string {
-	return `Title: ${draft.title}\nArea: ${draft.area} · Source: ${draft.source}\n\n${reportDetails(draft)}\n\nKimchi ${draft.environment.version} · ${draft.environment.os}${draft.environment.model ? ` · ${draft.environment.model}` : ""}\n\nNo transcript or local paths are included.`
 }
 
 function reviewPrompt(draft: FeedbackDraft): string {
@@ -306,10 +330,296 @@ export default function feedbackDraftsExtension(
 		const id = ctx.sessionManager.getSessionId()
 		let state = sessions.get(id)
 		if (!state) {
-			state = { failures: [], pendingIds: [], settledNotices: 0, showingCard: false }
+			state = { failures: [], pendingIds: [], shownIds: [], disposed: false }
 			sessions.set(id, state)
 		}
 		return state
+	}
+
+	const isActive = (ctx: ExtensionContext, state: SessionState) =>
+		!state.disposed && sessions.get(ctx.sessionManager.getSessionId()) === state
+
+	const isCurrentCard = (ctx: ExtensionContext, state: SessionState, card: InlineCard) =>
+		isActive(ctx, state) && state.card === card
+
+	function createCard(draft: FeedbackDraft): InlineCard {
+		return { draft, armed: false, scrollOffset: 0, busy: false }
+	}
+
+	function updateFooter(ctx: ExtensionContext, state: SessionState): void {
+		const text = state.sendingDraftId
+			? "Submitting feedback · local draft retained until GitHub confirms"
+			: state.pendingIds.length > 0
+				? `⚑ ${state.pendingIds.length} feedback draft(s) · /feedback`
+				: undefined
+		ctx.ui.setStatus(FEEDBACK_STATUS_KEY, text)
+	}
+
+	function closeCard(ctx: ExtensionContext, state: SessionState): void {
+		const card = state.card
+		state.card = undefined
+		if (!card) return
+		const component = card.component as { dispose?: () => void } | undefined
+		component?.dispose?.()
+		card.component = undefined
+		card.tui = undefined
+		ctx.ui.setWidget(FEEDBACK_WIDGET_KEY, undefined, { placement: "aboveEditor" })
+	}
+
+	function mountCard(ctx: ExtensionContext, state: SessionState, card: InlineCard): void {
+		ctx.ui.setWidget(
+			FEEDBACK_WIDGET_KEY,
+			(tui, theme) => {
+				card.tui = tui
+				card.component = createFeedbackCard(tui, theme, card, (action) => {
+					handleCardAction(ctx, state, card, action)
+				})
+				return card.component
+			},
+			{ placement: "aboveEditor" },
+		)
+	}
+
+	function ensureCardInput(ctx: ExtensionContext, state: SessionState): void {
+		if (state.inputUnsubscribe) return
+		state.inputUnsubscribe = ctx.ui.onTerminalInput?.((data) => {
+			// Keep one subscription per session: replacing it here would mutate a live input dispatch.
+			// This runs before the focused editor. Release and multi-key chunks are never undoable consent.
+			const card = state.card
+			if (!card || isKeyRelease(data)) return undefined
+			if (!isCurrentCard(ctx, state, card) || !card.tui || card.tui.hasOverlay()) return undefined
+			if (data === "0" || matchesKey(data, Key.escape)) {
+				handleCardAction(ctx, state, card, "dismiss")
+				return { consume: true }
+			}
+			if (data === "1" || data === "2") {
+				handleCardAction(ctx, state, card, data === "1" ? "review" : "send")
+				return { consume: true }
+			}
+			if (
+				card.armed &&
+				(matchesKey(data, Key.up) ||
+					matchesKey(data, Key.down) ||
+					matchesKey(data, Key.pageUp) ||
+					matchesKey(data, Key.pageDown) ||
+					matchesKey(data, Key.home) ||
+					matchesKey(data, Key.end))
+			) {
+				card.component?.handleInput?.(data)
+				return { consume: true }
+			}
+			return undefined
+		})
+	}
+
+	async function presentNextCard(ctx: ExtensionContext, state: SessionState): Promise<void> {
+		if (!isActive(ctx, state) || state.card || state.preparingCard || state.sendingDraftId) return
+		const id = state.pendingIds.find((candidate) => !state.shownIds.includes(candidate))
+		if (!id || state.shownIds.length >= INLINE_CARD_LIMIT) {
+			updateFooter(ctx, state)
+			return
+		}
+		const stored = store.list().find((candidate) => candidate.id === id)
+		if (!stored) {
+			dropMissingDraft(ctx, state, id)
+			return
+		}
+		state.preparingCard = true
+		try {
+			const draft = await store.update(stored)
+			if (!isActive(ctx, state) || state.card || state.sendingDraftId || !state.pendingIds.includes(id)) return
+			const card = createCard(draft)
+			state.shownIds.push(id)
+			mountCard(ctx, state, card)
+			state.card = card
+			ensureCardInput(ctx, state)
+		} catch {
+			if (isActive(ctx, state)) {
+				// Degraded inline preparation leaves the local record available in /feedback, without a retry loop.
+				state.pendingIds = state.pendingIds.filter((candidate) => candidate !== id)
+				ctx.ui.notify("Could not prepare the feedback card. The local draft is kept in /feedback.", "error")
+			}
+		} finally {
+			state.preparingCard = false
+			if (isActive(ctx, state)) {
+				updateFooter(ctx, state)
+				if (!state.card) void presentNextCard(ctx, state)
+			}
+		}
+	}
+
+	/** Re-read the pinned record; external edits must replace both image and payload. */
+	async function reloadPinnedDraft(id: string): Promise<FeedbackDraft | undefined> {
+		const stored = store.list().find((draft) => draft.id === id)
+		return stored ? store.update(stored) : undefined
+	}
+
+	function dropMissingDraft(ctx: ExtensionContext, state: SessionState, id: string): void {
+		state.pendingIds = state.pendingIds.filter((candidate) => candidate !== id)
+		if (state.card?.draft.id === id) closeCard(ctx, state)
+		if (!isActive(ctx, state)) return
+		ctx.ui.notify("The local draft no longer exists. Nothing was submitted.", "warning")
+		updateFooter(ctx, state)
+		presentNextCard(ctx, state)
+	}
+
+	async function openReadonlyReview(ctx: ExtensionContext, state: SessionState, card: InlineCard): Promise<void> {
+		if (card.busy) return
+		card.busy = true
+		try {
+			await withReportSubmissionLock(async () => {
+				if (!isCurrentCard(ctx, state, card)) return
+				const draft = await reloadPinnedDraft(card.draft.id)
+				if (!draft) {
+					dropMissingDraft(ctx, state, card.draft.id)
+					return
+				}
+				if (!isCurrentCard(ctx, state, card)) return
+				card.draft = draft
+				await showFeedbackReview(ctx, draft, { readOnly: true })
+			})
+		} catch {
+			if (isCurrentCard(ctx, state, card)) {
+				ctx.ui.notify("Could not open the feedback report. The local draft is kept.", "error")
+			}
+		} finally {
+			if (isCurrentCard(ctx, state, card)) {
+				card.busy = false
+				mountCard(ctx, state, card)
+			}
+			if (isActive(ctx, state)) {
+				updateFooter(ctx, state)
+				presentNextCard(ctx, state)
+			}
+		}
+	}
+
+	async function submitCard(ctx: ExtensionContext, state: SessionState, card: InlineCard, id: string): Promise<void> {
+		if (!isCurrentCard(ctx, state, card) || !state.pendingIds.includes(id)) return
+		const draft = card.draft
+		const body = githubHandoffPrompt(draft)
+		// Keep this marked busy through delivery; the caller marks queue acquisition too.
+		mountCard(ctx, state, card)
+		updateFooter(ctx, state)
+		let url: string
+		try {
+			const result = await deliveryDeps.submitIssue({ title: draft.title, body })
+			if (!isKimchiIssueUrl(result.url)) throw new Error("Submission returned an unrecognized result.")
+			url = result.url.trim()
+		} catch {
+			// Timeout or unreadable output may follow creation. Never auto-retry this draft.
+			if (!isActive(ctx, state)) return
+			card.outcome = "unknown"
+			state.sendingDraftId = undefined
+			if (state.card === card) mountCard(ctx, state, card)
+			updateFooter(ctx, state)
+			ctx.ui.notify(
+				"Submission outcome unknown. Check GitHub Issues; this card will not retry. The local draft is kept.",
+				"error",
+			)
+			if (state.card !== card) presentNextCard(ctx, state)
+			return
+		}
+		if (!isActive(ctx, state)) return
+		// The confirmed report is retired before any potentially failing local cleanup.
+		state.pendingIds = state.pendingIds.filter((candidate) => candidate !== id)
+		if (state.card === card) closeCard(ctx, state)
+		ctx.ui.notify(`GitHub issue created: ${url}`, "info")
+		try {
+			await store.discard(id)
+		} catch {
+			if (isActive(ctx, state)) {
+				ctx.ui.notify(`Issue created: ${url}. Local cleanup failed; check /feedback before resubmitting.`, "warning")
+			}
+		} finally {
+			if (isActive(ctx, state)) {
+				state.sendingDraftId = undefined
+				updateFooter(ctx, state)
+				presentNextCard(ctx, state)
+			}
+		}
+	}
+
+	function handleCardAction(
+		ctx: ExtensionContext,
+		state: SessionState,
+		card: InlineCard,
+		action: FeedbackCardAction,
+	): void {
+		if (!isCurrentCard(ctx, state, card)) return
+		if (action === "dismiss") {
+			closeCard(ctx, state)
+			presentNextCard(ctx, state)
+			return
+		}
+		if (action === "review") {
+			void openReadonlyReview(ctx, state, card)
+			return
+		}
+		if (card.outcome === "unknown") {
+			ctx.ui.notify("Submission outcome is unknown. Inspect GitHub and /feedback before sending again.", "warning")
+			return
+		}
+		if (card.busy || card.outcome === "sending" || state.sendingDraftId) return
+		const id = card.draft.id
+		if (!state.pendingIds.includes(id)) return
+		card.busy = true
+		void (async () => {
+			const draft = await reloadPinnedDraft(id)
+			if (!draft) {
+				dropMissingDraft(ctx, state, id)
+				return
+			}
+			// A dismissal or replacement is not evidence that an unsent local draft vanished.
+			if (!isCurrentCard(ctx, state, card) || !state.pendingIds.includes(id)) return
+			const preview = githubHandoffPrompt(card.draft)
+			card.draft = draft
+			if (!card.armed || preview !== githubHandoffPrompt(draft)) {
+				card.busy = false
+				card.armed = true
+				card.scrollOffset = 0
+				mountCard(ctx, state, card)
+				if (preview !== githubHandoffPrompt(draft)) {
+					ctx.ui.notify("Draft changed. Review the updated report and press 2 again.", "warning")
+				}
+				return
+			}
+			// A queued approval is already committed to this operation, not an idle confirmation.
+			state.sendingDraftId = id
+			card.outcome = "sending"
+			mountCard(ctx, state, card)
+			updateFooter(ctx, state)
+			await withReportSubmissionLock(async () => {
+				// Dismissal before acquisition cancels this unfired queued approval.
+				if (!isCurrentCard(ctx, state, card) || !state.pendingIds.includes(id)) return
+				await submitCard(ctx, state, card, id)
+			})
+		})()
+			.catch(() => {
+				if (isActive(ctx, state)) {
+					state.sendingDraftId = undefined
+					updateFooter(ctx, state)
+				}
+				if (isCurrentCard(ctx, state, card)) {
+					card.busy = false
+					card.armed = false
+					card.outcome = undefined
+					ctx.ui.notify("Could not prepare the report. Nothing was submitted; the local draft is kept.", "error")
+				}
+			})
+			.finally(() => {
+				if (!isActive(ctx, state) || state.sendingDraftId !== id) return
+				state.sendingDraftId = undefined
+				updateFooter(ctx, state)
+				presentNextCard(ctx, state)
+			})
+	}
+
+	function queueDraft(ctx: ExtensionContext, state: SessionState, draft: FeedbackDraft): void {
+		if (!isActive(ctx, state) || state.pendingIds.includes(draft.id)) return
+		state.pendingIds.push(draft.id)
+		updateFooter(ctx, state)
+		// Present from agent_settled: tools run in the active turn's UI context.
 	}
 
 	pi.registerTool({
@@ -323,13 +633,15 @@ export default function feedbackDraftsExtension(
 			additionalProperties: false,
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			// Preserve the originating identity across disk/redactor waits, including same-ID restarts.
+			const state = stateFor(ctx)
 			const draft = await store.create({ ...params, source: "agent", trigger: { kind: "agent" } }, environment(ctx))
-			stateFor(ctx).pendingIds.push(draft.id)
+			queueDraft(ctx, state, draft)
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Draft saved locally. Review, edit, or open it in GitHub with /feedback. Draft ID: ${draft.id}`,
+						text: `Draft saved locally. 1 opens read-only review; 2 previews the exact report; 2 again sends it; 0 keeps it for later. /feedback edits or discards it. Draft ID: ${draft.id}`,
 					},
 				],
 				details: { draftId: draft.id },
@@ -338,16 +650,29 @@ export default function feedbackDraftsExtension(
 	})
 
 	pi.on("session_start", async (_event, ctx) => {
-		sessions.set(ctx.sessionManager.getSessionId(), {
-			failures: [],
-			pendingIds: [],
-			settledNotices: 0,
-			showingCard: false,
-		})
+		const id = ctx.sessionManager.getSessionId()
+		const previous = sessions.get(id)
+		if (previous) {
+			previous.disposed = true
+			previous.inputUnsubscribe?.()
+			previous.inputUnsubscribe = undefined
+			closeCard(ctx, previous)
+		}
+		sessions.set(id, { failures: [], pendingIds: [], shownIds: [], disposed: false })
+		ctx.ui.setStatus(FEEDBACK_STATUS_KEY, undefined)
 	})
 
 	pi.on("session_shutdown", async (_event, ctx) => {
-		sessions.delete(ctx.sessionManager.getSessionId())
+		const id = ctx.sessionManager.getSessionId()
+		const state = sessions.get(id)
+		if (state) {
+			state.disposed = true
+			state.inputUnsubscribe?.()
+			state.inputUnsubscribe = undefined
+			closeCard(ctx, state)
+		}
+		sessions.delete(id)
+		ctx.ui.setStatus(FEEDBACK_STATUS_KEY, undefined)
 	})
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -386,7 +711,7 @@ export default function feedbackDraftsExtension(
 				},
 				environment(ctx),
 			)
-			state.pendingIds.push(draft.id)
+			queueDraft(ctx, state, draft)
 		} catch {
 			// Feedback capture must never break the agent loop.
 		}
@@ -457,37 +782,8 @@ export default function feedbackDraftsExtension(
 		}
 	}
 
-	const handleSettled = async (ctx: ExtensionContext) => {
-		const state = stateFor(ctx)
-		if (state.pendingIds.length === 0 || state.showingCard) return
-		if (state.settledNotices >= SETTLED_NOTICE_LIMIT) {
-			ctx.ui.setStatus("feedback-drafts", `⚑ ${state.pendingIds.length} feedback draft(s) · /feedback`)
-			return
-		}
-		const count = state.pendingIds.length
-		const latest = state.pendingIds.splice(0).at(-1)
-		state.settledNotices++
-		if (ctx.mode !== "tui") {
-			ctx.ui.notify(
-				`${count} feedback draft${count === 1 ? "" : "s"} queued. Review with /feedback; nothing has been sent.`,
-				"info",
-			)
-			return
-		}
-		const draft = store.list().find(({ id }) => id === latest)
-		if (!draft) return
-		state.showingCard = true
-		try {
-			const action = await showFeedbackDraftCard(ctx, draft)
-			if (action !== undefined) await reviewDraft(ctx, draft, action, action === "github")
-		} finally {
-			state.showingCard = false
-		}
-		if (state.pendingIds.length > 0) await handleSettled(ctx)
-	}
-
 	pi.on("agent_settled", async (_event, ctx) => {
-		await handleSettled(ctx)
+		await presentNextCard(ctx, stateFor(ctx))
 	})
 
 	pi.registerCommand("feedback", {

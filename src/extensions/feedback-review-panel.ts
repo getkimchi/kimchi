@@ -13,6 +13,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
 import { truncateLinesToWidth } from "../truncate-lines.js"
+import { githubHandoffPrompt } from "./bug-report.js"
 import type { FeedbackDraft } from "./feedback-drafts.js"
 
 export type FeedbackReviewAction = "edit" | "github" | "discard" | "keep"
@@ -59,13 +60,15 @@ export function createFeedbackReviewComponent(
 	theme: Theme,
 	draft: FeedbackDraft,
 	done: (action: FeedbackReviewAction | undefined) => void,
+	options: { readOnly?: boolean } = {},
 ): Component & Required<Pick<Component, "handleInput" | "handleMouse">> {
+	const availableActions = options.readOnly ? ACTIONS.filter(({ value }) => value === "keep") : ACTIONS
 	let scrollOffset = 0
 	let lastWidth = 0
 	let cache: { width: number; rows: number; scroll: number; lines: string[] } | undefined
 	const actions = new SelectList(
-		ACTIONS.map(({ value, label }) => ({ value, label })),
-		ACTIONS.length,
+		availableActions.map(({ value, label }) => ({ value, label })),
+		availableActions.length,
 		{
 			selectedPrefix: (text) => theme.fg("accent", text),
 			selectedText: (text) => theme.bold(theme.fg("accent", text)),
@@ -74,11 +77,11 @@ export function createFeedbackReviewComponent(
 			noMatch: (text) => theme.fg("muted", text),
 		},
 	)
-	actions.onSelect = (item) => done(ACTIONS.find((action) => action.value === item.value)?.value)
+	actions.onSelect = (item) => done(availableActions.find((action) => action.value === item.value)?.value)
 	actions.onCancel = () => done(undefined)
 
 	function viewportHeight(width: number): number {
-		const chrome = width >= 92 ? 4 : 4 + ACTIONS.length + 1
+		const chrome = width >= 92 ? 4 : 4 + availableActions.length + 1
 		return Math.max(1, Math.floor(tui.terminal.rows * 0.9) - chrome)
 	}
 
@@ -90,7 +93,7 @@ export function createFeedbackReviewComponent(
 			const mainWidth = Math.max(1, lastWidth - (aside ? ASIDE_WIDTH + 7 : 4))
 			const x = aside ? event.x - (mainWidth + 4) : event.x - 2
 			const y = aside ? event.y - 2 : event.y - viewportHeight(lastWidth) - 2
-			const overActions = x >= 0 && x < (aside ? ASIDE_WIDTH : mainWidth) && y >= 0 && y < ACTIONS.length
+			const overActions = x >= 0 && x < (aside ? ASIDE_WIDTH : mainWidth) && y >= 0 && y < availableActions.length
 			if (!overActions && event.type === "wheel") {
 				scrollOffset = Math.max(0, scrollOffset + (event.wheelDelta ?? 0))
 				cache = undefined
@@ -171,83 +174,83 @@ export function createFeedbackReviewComponent(
 	}
 }
 
-/** Compact, prompt-sized approval card; full report stays behind explicit review. */
-export function createFeedbackCard(
-	theme: Theme,
-	draft: FeedbackDraft,
-	done: (action: FeedbackReviewAction | undefined) => void,
-): Component & Required<Pick<Component, "handleInput">> {
-	const items = [
-		{ value: "edit", label: "Review / edit" },
-		{ value: "github", label: "Open GitHub issue · no transcript" },
-		{ value: "keep", label: "Dismiss to /feedback" },
-	]
-	const actions = new SelectList(items, items.length, {
-		selectedPrefix: (text) => theme.fg("accent", text),
-		selectedText: (text) => theme.bold(theme.fg("accent", text)),
-		description: (text) => theme.fg("muted", text),
-		scrollInfo: (text) => theme.fg("muted", text),
-		noMatch: (text) => theme.fg("muted", text),
-	})
-	let handoffArmed = false
-	const activate = (value: FeedbackReviewAction) => {
-		if (value !== "github") {
-			done(value)
-			return
-		}
-		if (handoffArmed) done("github")
-		else {
-			handoffArmed = true
-			actions.setSelectedIndex(1)
-		}
-	}
-	actions.onSelect = (item) => activate(item.value as FeedbackReviewAction)
-	actions.onSelectionChange = () => {
-		handoffArmed = false
-	}
-	actions.onCancel = () => done(undefined)
+export type FeedbackCardAction = "review" | "send" | "dismiss"
 
+/** Owned outside the widget factory, so resize/theme changes preserve the exact armed report. */
+export interface FeedbackInlineCardState {
+	draft: FeedbackDraft
+	armed: boolean
+	scrollOffset: number
+	outcome?: "sending" | "unknown"
+}
+
+/** Flat inline controls; this component never opens a dialog or sends a report itself. */
+export function createFeedbackCard(
+	tui: TUI,
+	theme: Theme,
+	state: FeedbackInlineCardState,
+	done: (action: FeedbackCardAction) => void,
+): Component & Required<Pick<Component, "handleInput">> {
+	const contents = (width: number) => wrapTextWithAnsi(displayText(githubHandoffPrompt(state.draft)), width)
 	return {
 		handleInput(data) {
 			if (isKeyRelease(data)) return
-			if (data === "0") done(undefined)
-			else if (data === "1") done("edit")
-			else if (data === "2") activate("github")
-			else actions.handleInput(data)
+			if (data === "0" || matchesKey(data, Key.escape)) done("dismiss")
+			else if (data === "1") done("review")
+			else if (data === "2") {
+				if (state.armed) done("send")
+				else {
+					state.armed = true
+					state.scrollOffset = 0
+				}
+			} else if (state.armed) {
+				const page = Math.max(1, tui.terminal.rows - 12)
+				if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.up)) {
+					state.scrollOffset = Math.max(0, state.scrollOffset - (matchesKey(data, Key.up) ? 1 : page))
+				} else if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.down)) {
+					state.scrollOffset += matchesKey(data, Key.down) ? 1 : page
+				} else if (matchesKey(data, Key.home)) state.scrollOffset = 0
+				else if (matchesKey(data, Key.end)) state.scrollOffset = Number.MAX_SAFE_INTEGER
+			}
+			tui.requestRender()
 		},
-		invalidate() {
-			actions.invalidate()
-		},
+		invalidate() {},
 		render(width) {
 			const contentWidth = Math.min(72, Math.max(1, width))
-			const title = wrapTextWithAnsi(`Send feedback? ${displayText(draft.title)}`, contentWidth)
+			const title = wrapTextWithAnsi(`Feedback draft: ${displayText(state.draft.title)}`, contentWidth)
+			if (!state.armed) {
+				return [
+					...title.map((line) => theme.bold(theme.fg("accent", line))),
+					theme.fg("muted", "Local draft. Nothing sent automatically."),
+					theme.fg("muted", "1 review · 2 show report · 0 dismiss"),
+				].map((line) => truncateToWidth(line, contentWidth, ""))
+			}
+			const body = contents(contentWidth)
+			const viewport = Math.max(1, tui.terminal.rows - 12)
+			state.scrollOffset = Math.min(state.scrollOffset, Math.max(0, body.length - viewport))
+			const controls =
+				state.outcome === "unknown"
+					? "Outcome unknown · 1 review · 0 dismiss · retry disabled"
+					: state.outcome === "sending"
+						? "Creating issue · local draft kept during submission"
+						: "2 again create issue · 1 review · 0 dismiss · PgUp/PgDn read"
 			return [
-				...title.map((line) => theme.bold(theme.fg("accent", line))),
-				theme.fg("muted", "Local draft. Nothing sent automatically."),
-				"",
-				...actions.render(contentWidth),
-				"",
-				theme.fg("muted", "↑↓ choose · Enter select · 1 review · 2 twice open issue · 0 later"),
+				theme.bold(theme.fg("accent", "Review the exact report before sending")),
+				...body.slice(state.scrollOffset, state.scrollOffset + viewport).map((line) => theme.fg("text", line)),
+				theme.fg("muted", `${Math.min(body.length, state.scrollOffset + viewport)}/${body.length} lines`),
+				theme.fg("accent", controls),
 			].map((line) => truncateToWidth(line, contentWidth, ""))
 		},
 	}
 }
 
-export async function showFeedbackDraftCard(
-	ctx: ExtensionContext,
-	draft: FeedbackDraft,
-): Promise<FeedbackReviewAction | undefined> {
-	return ctx.ui.custom<FeedbackReviewAction | undefined>((_tui, theme, _keybindings, done) =>
-		createFeedbackCard(theme, draft, done),
-	)
-}
-
 export async function showFeedbackReview(
 	ctx: ExtensionContext,
 	draft: FeedbackDraft,
+	options: { readOnly?: boolean } = {},
 ): Promise<FeedbackReviewAction | undefined> {
 	return ctx.ui.custom<FeedbackReviewAction | undefined>(
-		(tui, theme, _keybindings, done) => createFeedbackReviewComponent(tui, theme, draft, done),
+		(tui, theme, _keybindings, done) => createFeedbackReviewComponent(tui, theme, draft, done, options),
 		{ overlay: true, overlayOptions: { anchor: "center", width: "85%", maxHeight: "90%" } },
 	)
 }

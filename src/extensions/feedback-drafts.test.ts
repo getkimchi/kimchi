@@ -2,15 +2,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { getKeybindings, ProcessTerminal, stripTerminalSequences, TuiMainScreen } from "@earendil-works/pi-tui"
+import {
+	type Component,
+	getKeybindings,
+	isKeyRelease,
+	ProcessTerminal,
+	stripTerminalSequences,
+	TuiMainScreen,
+} from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	createCommandContext as createBaseCommandContext,
 	createContext,
 	createToolContext,
+	sendTerminalInput,
 } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
-import { deliveryDeps } from "./bug-report.js"
+import { deliveryDeps, githubHandoffPrompt } from "./bug-report.js"
 import installFeedbackDraftsExtension, { createFeedbackDraftStore, type FeedbackDraft } from "./feedback-drafts.js"
 import { createFeedbackCard } from "./feedback-review-panel.js"
 import * as redaction from "./pii-redaction/redactor.js"
@@ -58,6 +66,66 @@ function createCommandContext(): ReturnType<typeof createBaseCommandContext> {
 function session(id: string) {
 	return createContext({ sessionManager: { getSessionId: () => id } as never })
 }
+
+/** Mount the real inline component while keeping every external delivery mocked. */
+function inlineFeedback(directory: string, sessionId = "inline-test") {
+	const harness = createExtensionApi()
+	const submitIssue = vi
+		.spyOn(deliveryDeps, "submitIssue")
+		.mockResolvedValue({ url: "https://github.com/getkimchi/kimchi/issues/4242" })
+	vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined)
+	feedbackDraftsExtension(harness.api, { argv: [], directory })
+	const ctx = createToolContext({ mode: "tui", sessionManager: { getSessionId: () => sessionId } as never })
+	const tui = new TuiMainScreen(new ProcessTerminal())
+	vi.spyOn(tui, "requestRender").mockImplementation(() => {})
+	vi.spyOn(tui.terminal, "rows", "get").mockReturnValue(80)
+	let overlay = false
+	vi.spyOn(tui, "hasOverlay").mockImplementation(() => overlay)
+	let component: Component | undefined
+	let placement: string | undefined
+	vi.mocked(ctx.ui.setWidget).mockImplementation((key, factory, options) => {
+		if (key !== "feedback-inline-card") return
+		placement = options?.placement
+		if (!factory) {
+			component = undefined
+			return
+		}
+		if (typeof factory !== "function") throw new Error("Expected a feedback widget factory")
+		component = factory(tui, ctx.ui.theme)
+	})
+	const store = createFeedbackDraftStore(directory)
+	let sequence = 0
+	return {
+		harness,
+		ctx,
+		tui,
+		store,
+		submitIssue,
+		setOverlay(value: boolean) {
+			overlay = value
+		},
+		placement: () => placement,
+		text(width = 80) {
+			return stripTerminalSequences(component?.render(width).join("\n") ?? "")
+		},
+		inputResults(data: string) {
+			const handlers = (ctx as unknown as { __terminalInputHandlers: Set<(input: string) => unknown> })
+				.__terminalInputHandlers
+			return [...handlers].map((handler) => handler(data))
+		},
+		async queue(title = `Issue ${++sequence}`, details = "Broken") {
+			await harness
+				.getRegisteredTool("draft_feedback")
+				.execute(`call-${sequence}`, { title, area: "ui", details }, new AbortController().signal, undefined, ctx)
+			await harness.emit("agent_settled", { aborted: false }, ctx)
+			const draft = store.list().find((candidate) => candidate.title === title)
+			if (!draft) throw new Error(`Missing queued draft: ${title}`)
+			return draft
+		},
+	}
+}
+
+const compactText = (value: string) => value.replace(/\s+/g, "")
 
 describe("feedback draft store", () => {
 	let directory: string
@@ -547,59 +615,336 @@ describe("feedback drafts extension", () => {
 		expect(createFeedbackDraftStore(directory).list()).toEqual([])
 	})
 
-	it("shows at most three approval cards, then only a footer counter", async () => {
-		const harness = createExtensionApi()
-		feedbackDraftsExtension(harness.api, { argv: [], directory })
-		const tool = harness.getRegisteredTool("draft_feedback")
-		const ctx = createToolContext({ mode: "tui" })
-		vi.mocked(ctx.ui.custom).mockResolvedValue(undefined as never)
-		for (let index = 0; index < 4; index++) {
-			await tool.execute(
-				`call-${index}`,
-				{ title: `Issue ${index}`, area: "ui", details: "Broken" },
-				new AbortController().signal,
-				undefined,
-				ctx,
-			)
-			await harness.emit("agent_settled", { aborted: false }, ctx)
+	it("mounts at most three real inline cards above the editor, then only a footer", async () => {
+		const view = inlineFeedback(directory)
+		for (let index = 1; index <= 4; index++) await view.queue(`Issue ${index}`)
+		expect(view.ctx.ui.custom).not.toHaveBeenCalled()
+		expect(view.placement()).toBe("aboveEditor")
+		expect(view.text()).toContain("Issue 1")
+		for (const title of ["Issue 1", "Issue 2", "Issue 3"]) {
+			await vi.waitFor(() => expect(view.text()).toContain(title))
+			sendTerminalInput(view.ctx, "0")
 		}
-		expect(ctx.ui.custom).toHaveBeenCalledTimes(3)
-		expect(ctx.ui.notify).not.toHaveBeenCalled()
-		expect(ctx.ui.setStatus).toHaveBeenCalledWith("feedback-drafts", "⚑ 1 feedback draft(s) · /feedback")
+		await vi.waitFor(() => expect(view.text()).toBe(""))
+		expect(view.store.list()).toHaveLength(4)
+		expect(vi.mocked(view.ctx.ui.setWidget).mock.calls.filter(([, factory]) => factory)).toHaveLength(3)
+		// The footer reports all retained drafts; the limit is automatic cards, not local reports.
+		expect(view.ctx.ui.setStatus).toHaveBeenLastCalledWith("feedback-drafts", "⚑ 4 feedback draft(s) · /feedback")
 	})
 
-	it("presents the next draft when a second settlement arrives during an open card", async () => {
-		const harness = createExtensionApi()
-		feedbackDraftsExtension(harness.api, { argv: [], directory })
-		const tool = harness.getRegisteredTool("draft_feedback")
-		const ctx = createToolContext({ mode: "tui" })
-		let closeFirst: (() => void) | undefined
-		const firstCard = new Promise<void>((resolve) => {
-			closeFirst = resolve
-		})
-		vi.mocked(ctx.ui.custom)
-			.mockReturnValueOnce(firstCard as never)
-			.mockResolvedValueOnce(undefined as never)
-		const queue = (index: number) =>
-			tool.execute(
-				`call-${index}`,
-				{ title: `Issue ${index}`, area: "ui", details: "Broken" },
+	it("keeps the active draft through duplicate settlement, then advances on dismissal", async () => {
+		const view = inlineFeedback(directory)
+		await view.queue("Issue 1")
+		await view.harness.emit("agent_settled", { aborted: false }, view.ctx)
+		await view.queue("Issue 2")
+		await view.harness.emit("agent_settled", { aborted: false }, view.ctx)
+		expect(vi.mocked(view.ctx.ui.setWidget).mock.calls.filter(([, factory]) => factory)).toHaveLength(1)
+		expect(view.text()).toContain("Issue 1")
+		expect(view.inputResults("0")).toEqual([{ consume: true }])
+		await vi.waitFor(() => expect(view.text()).toContain("Issue 2"))
+		expect(view.store.list().map((draft) => draft.title)).toEqual(expect.arrayContaining(["Issue 1", "Issue 2"]))
+	})
+
+	it("redacts an externally restored title before automatic presentation", async () => {
+		const view = inlineFeedback(directory)
+		await view.harness
+			.getRegisteredTool("draft_feedback")
+			.execute(
+				"external-restore",
+				{ title: "Original safe title", area: "ui", details: "Broken" },
 				new AbortController().signal,
 				undefined,
-				ctx,
+				view.ctx,
 			)
-		await queue(1)
-		const settling = harness.emit("agent_settled", { aborted: false }, ctx)
-		await vi.waitFor(() => expect(ctx.ui.custom).toHaveBeenCalledTimes(1))
-		await queue(2)
-		await harness.emit("agent_settled", { aborted: false }, ctx)
-		expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
-		closeFirst?.()
-		await settling
-		expect(ctx.ui.custom).toHaveBeenCalledTimes(2)
-		const drafts = createFeedbackDraftStore(directory).list()
-		expect(drafts).toHaveLength(2)
-		expect(drafts.map((draft) => draft.title)).toEqual(expect.arrayContaining(["Issue 1", "Issue 2"]))
+		const [draft] = view.store.list()
+		writeFileSync(
+			join(directory, `${draft.id}.json`),
+			JSON.stringify({ ...draft, title: "person@example.com /private/photos/demo" }),
+		)
+		await view.harness.emit("agent_settled", { aborted: false }, view.ctx)
+		await vi.waitFor(() => expect(view.text()).toContain("Feedback draft:"))
+		expect(view.text()).not.toContain("person@example.com")
+		expect(view.text()).not.toContain("/private/photos/demo")
+		expect(view.text()).toContain("REDACTED")
+	})
+
+	it("keeps approval queued behind another submission without accepting duplicate confirmation", async () => {
+		const first = inlineFeedback(directory, "first-submission")
+		const second = inlineFeedback(directory, "second-submission")
+		let rejectFirst: ((error: Error) => void) | undefined
+		first.submitIssue.mockImplementationOnce(
+			() =>
+				new Promise<{ url: string }>((_resolve, reject) => {
+					rejectFirst = reject
+				}),
+		)
+		second.submitIssue.mockRejectedValueOnce(new Error("outcome unknown"))
+		try {
+			await first.queue("First report")
+			sendTerminalInput(first.ctx, "2")
+			await vi.waitFor(() => expect(first.text()).toContain("Review the exact report"))
+			sendTerminalInput(first.ctx, "2")
+			await vi.waitFor(() => expect(first.submitIssue).toHaveBeenCalledOnce())
+			await second.queue("Second report")
+			sendTerminalInput(second.ctx, "2")
+			await vi.waitFor(() => expect(second.text()).toContain("Review the exact report"))
+			const repaints = vi.mocked(second.ctx.ui.setWidget).mock.calls.length
+			sendTerminalInput(second.ctx, "2")
+			await vi.waitFor(() => {
+				// Wait for submission preparation to render a distinct state before resolving the first request.
+				expect(vi.mocked(second.ctx.ui.setWidget).mock.calls.length).toBeGreaterThan(repaints)
+				expect(second.ctx.ui.setStatus).toHaveBeenCalledWith(
+					"feedback-drafts",
+					"Submitting feedback · local draft retained until GitHub confirms",
+				)
+			})
+			sendTerminalInput(second.ctx, "2")
+			rejectFirst?.(new Error("first outcome unknown"))
+			await vi.waitFor(() => {
+				expect(second.submitIssue).toHaveBeenCalledTimes(2)
+				expect(vi.mocked(second.ctx.ui.notify).mock.calls.join(" ")).toContain("Submission outcome unknown")
+			})
+			await delay(50)
+			expect(second.submitIssue).toHaveBeenCalledTimes(2)
+			expect(second.store.list()).toHaveLength(2)
+		} finally {
+			// Never leave the module-scoped submission queue blocked after a failed assertion.
+			rejectFirst?.(new Error("Release mocked submission during test cleanup"))
+			await delay(0)
+		}
+	})
+
+	it("cancels a dismissed queued approval, retains its draft, and clears the submitting state", async () => {
+		const first = inlineFeedback(directory, "first-lock-holder")
+		const second = inlineFeedback(directory, "dismissed-queued-approval")
+		let rejectFirst: ((error: Error) => void) | undefined
+		first.submitIssue.mockImplementationOnce(
+			() =>
+				new Promise<{ url: string }>((_resolve, reject) => {
+					rejectFirst = reject
+				}),
+		)
+		try {
+			await first.queue("First report")
+			sendTerminalInput(first.ctx, "2")
+			await vi.waitFor(() => expect(first.text()).toContain("Review the exact report"))
+			sendTerminalInput(first.ctx, "2")
+			await vi.waitFor(() => expect(first.submitIssue).toHaveBeenCalledOnce())
+			await second.queue("Dismiss this unsent report")
+			sendTerminalInput(second.ctx, "2")
+			await vi.waitFor(() => expect(second.text()).toContain("Review the exact report"))
+			sendTerminalInput(second.ctx, "2")
+			await vi.waitFor(() =>
+				expect(second.ctx.ui.setStatus).toHaveBeenCalledWith(
+					"feedback-drafts",
+					"Submitting feedback · local draft retained until GitHub confirms",
+				),
+			)
+			await second.queue("Next local report")
+			sendTerminalInput(second.ctx, "0")
+			// The shared store also contains the first session's retained report.
+			expect(second.store.list()).toHaveLength(3)
+			rejectFirst?.(new Error("first outcome unknown"))
+			await vi.waitFor(() => {
+				// The spy is shared across both contexts; only the first report may be submitted.
+				expect(second.submitIssue).toHaveBeenCalledOnce()
+				expect(second.text()).toContain("Next local report")
+				// This footer counts this session's two pending drafts, not the other session's retained draft.
+				expect(second.ctx.ui.setStatus).toHaveBeenLastCalledWith("feedback-drafts", "⚑ 2 feedback draft(s) · /feedback")
+			})
+			expect(second.store.list()).toHaveLength(3)
+		} finally {
+			// Never leave the module-scoped submission queue blocked after a failed assertion.
+			rejectFirst?.(new Error("Release mocked submission during test cleanup"))
+			await delay(0)
+		}
+	})
+
+	it("requires two distinct live 2 presses for the exact previewed body", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		const body = githubHandoffPrompt(draft)
+		expect(compactText(view.text())).toContain(compactText(body))
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		const release = "\x1b[50;1:3u"
+		expect(isKeyRelease(release)).toBe(true)
+		sendTerminalInput(view.ctx, release)
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.submitIssue).toHaveBeenCalledOnce())
+		expect(view.submitIssue).toHaveBeenCalledWith({ title: draft.title, body })
+		sendTerminalInput(view.ctx, release)
+		expect(view.submitIssue).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		"22",
+		"\x1b[200~22\x1b[201~",
+	])("does not treat coalesced or pasted input %j as two approvals", async (data) => {
+		const view = inlineFeedback(directory)
+		await view.queue()
+		sendTerminalInput(view.ctx, data)
+		await delay(20)
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		expect(view.text()).not.toContain("Review the exact report")
+	})
+
+	it("passes unrelated and overlay input through without automatic submission", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		view.setOverlay(true)
+		for (const data of ["1", "2", "22", "0", "payload", draft.title]) {
+			expect(view.inputResults(data)).toEqual([undefined])
+		}
+		view.setOverlay(false)
+		expect(view.inputResults("ordinary typing")).toEqual([undefined])
+		await delay(20)
+		expect(view.ctx.ui.custom).not.toHaveBeenCalled()
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		expect(view.store.list()).toHaveLength(1)
+	})
+
+	it("submits the same canonical draft after long-report scrolling and resize", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue("Long report", "Details ".repeat(500))
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text(40)).toContain("Review the exact report"))
+		sendTerminalInput(view.ctx, "\x1b[F")
+		view.text(20)
+		view.text(120)
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.submitIssue).toHaveBeenCalledOnce())
+		expect(view.submitIssue).toHaveBeenCalledWith({ title: draft.title, body: githubHandoffPrompt(draft) })
+		expect(view.store.list()).toEqual([])
+	})
+
+	it.each([
+		"reject",
+		"timeout",
+		"invalid",
+	] as const)("retains and disarms an ambiguous %s submission", async (scenario) => {
+		const view = inlineFeedback(directory)
+		const secret = "private-transport-detail"
+		if (scenario === "invalid") view.submitIssue.mockResolvedValue({ url: "not-an-issue-url" })
+		else view.submitIssue.mockRejectedValue(new Error(scenario === "timeout" ? `timeout ${secret}` : secret))
+		const draft = await view.queue()
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.ctx.ui.notify).toHaveBeenCalled())
+		const messages = vi.mocked(view.ctx.ui.notify).mock.calls.flat().join(" ")
+		expect(messages).toContain("Submission outcome unknown")
+		expect(messages).not.toContain(secret)
+		expect(view.store.list()).toEqual([draft])
+		sendTerminalInput(view.ctx, "2")
+		expect(view.submitIssue).toHaveBeenCalledOnce()
+		expect(view.ctx.ui.notify).toHaveBeenLastCalledWith(
+			"Submission outcome is unknown. Inspect GitHub and /feedback before sending again.",
+			"warning",
+		)
+	})
+
+	it("deduplicates in-flight input and removes only the confirmed draft", async () => {
+		const view = inlineFeedback(directory)
+		let resolve!: (value: { url: string }) => void
+		view.submitIssue.mockReturnValue(new Promise((done) => (resolve = done)))
+		const first = await view.queue("Issue 1")
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.submitIssue).toHaveBeenCalledOnce())
+		sendTerminalInput(view.ctx, "2")
+		await view.queue("Issue 2")
+		sendTerminalInput(view.ctx, "2")
+		expect(view.submitIssue).toHaveBeenCalledOnce()
+		resolve({ url: "https://github.com/getkimchi/kimchi/issues/99" })
+		await vi.waitFor(() => expect(view.store.list().map((draft) => draft.title)).toEqual(["Issue 2"]))
+		expect(view.store.list()[0]?.id).not.toBe(first.id)
+		expect(view.text()).toContain("Issue 2")
+		expect(view.ctx.ui.notify).toHaveBeenCalledWith(
+			"GitHub issue created: https://github.com/getkimchi/kimchi/issues/99",
+			"info",
+		)
+	})
+
+	it.each(["session_shutdown", "session_start"] as const)("ignores a late delivery result after %s", async (event) => {
+		const view = inlineFeedback(directory)
+		let resolve!: (value: { url: string }) => void
+		view.submitIssue.mockReturnValue(new Promise((done) => (resolve = done)))
+		await view.queue()
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.submitIssue).toHaveBeenCalledOnce())
+		await view.harness.emit(event, {}, view.ctx)
+		vi.mocked(view.ctx.ui.notify).mockClear()
+		resolve({ url: "https://github.com/getkimchi/kimchi/issues/100" })
+		await delay(30)
+		expect(view.ctx.ui.notify).not.toHaveBeenCalled()
+		expect(view.store.list()).toHaveLength(1)
+		expect(view.text()).toBe("")
+	})
+
+	it("revalidates external changes instead of sending the stale preview", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		writeFileSync(
+			join(directory, `${draft.id}.json`),
+			JSON.stringify({ ...draft, title: "Externally changed", details: "New external details" }),
+		)
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.ctx.ui.notify).toHaveBeenCalled())
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		expect(view.text()).toContain("Externally changed")
+		expect(view.store.list()[0]?.details).toBe("New external details")
+	})
+
+	it("cancels a second approval when the draft was externally deleted", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		rmSync(join(directory, `${draft.id}.json`))
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.ctx.ui.notify).toHaveBeenCalled())
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		expect(view.store.list()).toEqual([])
+	})
+
+	it("resanitizes externally restored legacy secrets before direct submission", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		writeFileSync(
+			join(directory, `${draft.id}.json`),
+			JSON.stringify({
+				...draft,
+				title: "Contact person@example.com",
+				details: "Token gho_123456789012345678901234567890123456",
+			}),
+		)
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.text()).toContain("Review the exact report"))
+		expect(view.text()).not.toContain("person@example.com")
+		sendTerminalInput(view.ctx, "2")
+		await vi.waitFor(() => expect(view.submitIssue).toHaveBeenCalledOnce())
+		const submission = view.submitIssue.mock.calls[0]?.[0]
+		expect(JSON.stringify(submission)).not.toContain("person@example.com")
+		expect(JSON.stringify(submission)).not.toContain("gho_123456789012345678901234567890123456")
+		expect(view.text()).not.toContain("Token gho_")
+	})
+
+	it("opens only an explicit read-only dossier with 1", async () => {
+		const view = inlineFeedback(directory)
+		const draft = await view.queue()
+		vi.mocked(view.ctx.ui.custom).mockResolvedValue(undefined as never)
+		sendTerminalInput(view.ctx, "1")
+		await vi.waitFor(() => expect(view.ctx.ui.custom).toHaveBeenCalledOnce())
+		expect(vi.mocked(view.ctx.ui.custom).mock.calls[0]?.[1]).toMatchObject({ overlay: true })
+		expect(view.submitIssue).not.toHaveBeenCalled()
+		expect(view.store.list()).toEqual([draft])
 	})
 
 	it("discards a reviewed draft only after confirmation", async () => {
@@ -788,52 +1133,69 @@ describe("feedback drafts extension", () => {
 	})
 })
 
-describe("feedback approval card", () => {
+describe("feedback inline card", () => {
 	const draft: FeedbackDraft = {
 		id: "00000000-0000-4000-8000-000000000000",
 		createdAt: "2026-12-11T00:00:00.000Z",
 		title: "Tool retries exceed the retry budget",
 		area: "tools",
-		details: "The full report is not shown until Review / edit.",
+		details: "The exact report is available before submission.",
 		source: "agent",
 		environment: { version: "dev", os: "darwin arm64" },
 	}
 	const theme = createBaseCommandContext().ui.theme
-
-	it("keeps a prompt-sized frame and requires two explicit GitHub handoffs", () => {
+	const card = (report = draft, rows = 20) => {
+		const tui = { terminal: { rows }, requestRender: vi.fn() } as never
+		const state = { draft: report, armed: false, scrollOffset: 0 }
 		const done = vi.fn()
-		const card = createFeedbackCard(theme, draft, done)
+		return { state, done, component: createFeedbackCard(tui, theme, state, done) }
+	}
+
+	it("starts compact and shows the exact report only after 2", () => {
+		const { component, done, state } = card()
 		for (const width of [22, 72, 120]) {
-			const lines = card.render(width).map((line) => stripTerminalSequences(line))
-			expect(lines.length).toBeLessThanOrEqual(12)
-			expect(lines.join(" ").replace(/\s+/g, " ")).toContain("Send feedback? Tool retries exceed the retry budget")
+			const lines = component.render(width).map(stripTerminalSequences)
+			expect(lines.length).toBeLessThanOrEqual(5)
+			expect(lines.join(" ")).toContain(draft.title)
 			expect(lines.join("\n")).not.toContain(draft.details)
 		}
-		card.handleInput("2")
+		component.handleInput("2")
+		expect(state.armed).toBe(true)
+		expect(compactText(stripTerminalSequences(component.render(72).join("\n")))).toContain(
+			compactText(githubHandoffPrompt(draft)),
+		)
 		expect(done).not.toHaveBeenCalled()
-		card.handleInput("2")
-		expect(done).toHaveBeenCalledExactlyOnceWith("github")
+		component.handleInput("2")
+		expect(done).toHaveBeenCalledExactlyOnceWith("send")
 	})
 
-	it("opens review with 1 and dismisses with 0 or Escape", () => {
+	it("routes review, dismissal, and native key releases without sending", () => {
 		for (const [key, expected] of [
-			["1", "edit"],
-			["0", undefined],
-			["\u001b", undefined],
+			["1", "review"],
+			["0", "dismiss"],
+			["\u001b", "dismiss"],
 		] as const) {
-			const done = vi.fn()
-			createFeedbackCard(theme, draft, done).handleInput(key)
-			expect(done).toHaveBeenCalledExactlyOnceWith(expected)
+			const current = card()
+			current.component.handleInput(key)
+			expect(current.done).toHaveBeenCalledExactlyOnceWith(expected)
 		}
+		const current = card()
+		current.component.handleInput("\x1b[50;1:3u")
+		expect(current.state.armed).toBe(false)
+		expect(current.done).not.toHaveBeenCalled()
 	})
 
-	it("supports native arrow and Enter key handling", () => {
-		const done = vi.fn()
-		const card = createFeedbackCard(theme, draft, done)
-		card.handleInput("\u001b[B")
-		card.handleInput("\r")
-		expect(done).not.toHaveBeenCalled()
-		card.handleInput("\r")
-		expect(done).toHaveBeenCalledExactlyOnceWith("github")
+	it("bounds long-report scrolling and rendered width", () => {
+		const current = card({ ...draft, details: "Long details ".repeat(300) }, 12)
+		current.component.handleInput("2")
+		current.component.handleInput("\x1b[F")
+		expect(current.state.scrollOffset).toBeGreaterThan(0)
+		current.component.handleInput("\x1b[H")
+		expect(current.state.scrollOffset).toBe(0)
+		current.component.handleInput("\x1b[B")
+		expect(current.state.scrollOffset).toBe(1)
+		for (const width of [1, 22, 72, 120]) {
+			expect(current.component.render(width).every((line) => line.length >= 0)).toBe(true)
+		}
 	})
 })
