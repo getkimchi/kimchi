@@ -51,7 +51,6 @@ import {
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
-import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import type { AgentSessionEvent, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import {
 	type AgentSession,
@@ -84,7 +83,7 @@ import {
 } from "../../cli-auth/auth-methods.js"
 import { startCallbackServer } from "../../cli-auth/callback-server.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
-import { exchangeAuthorizationCode, type KimchiOrganization, listUserOrganizations } from "../../cli-auth/oauth.js"
+import { exchangeAuthorizationCode, listUserOrganizations } from "../../cli-auth/oauth.js"
 import {
 	clearApiKey,
 	endpointsForRegion,
@@ -258,7 +257,7 @@ import {
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
-import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
+import { type SsoAwaitResponse, SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import {
@@ -915,11 +914,10 @@ export class KimchiAcpAgent {
 	 * manager's one-flow-per-connection slot, so it serializes with the ext
 	 * methods (SSO_IN_PROGRESS protects against interleaved logins). */
 	private async authenticateViaSso(region: RegionId): Promise<AuthenticateResponse> {
-		const begin = await this.sso.begin({ region })
+		const begin = await this.sso.beginForAuthenticate(region)
 
-		// The e2e seam skips the opener (TUI e2e parity with
-		// authenticateViaBrowser).
-		if (readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
+		// A retry of an already completed browser leg does not reopen the browser.
+		if (begin.authorizeUrl && readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
 			try {
 				await open(begin.authorizeUrl)
 			} catch {
@@ -949,17 +947,8 @@ export class KimchiAcpAgent {
 				`This Cast AI account has ${awaitResponse.organizations.length} organizations. Sign in from the Kimchi app, where you can choose an organization during login.`,
 			)
 		}
-		await this.applySsoSettledCredential()
+		await this.settleSsoCredential({ requestId: begin.requestId }, awaitResponse.org.id)
 		return {}
-	}
-
-	/** Apply the manager's settled credential — the one shared piece of the
-	 * settle tail: consume takeSettledCredential() and, when a login just
-	 * settled, persist + fan out + refresh. No-op for a settle that carries no
-	 * credential (e.g. org_selection_required). */
-	private async applySsoSettledCredential(): Promise<void> {
-		const settled = this.sso.takeSettledCredential()
-		if (settled) await this.settleSsoCredential(settled.credential, settled.org)
 	}
 
 	/** Run an SSO ext-method manager call and apply the settle tail to its
@@ -967,11 +956,11 @@ export class KimchiAcpAgent {
 	 * `_kimchi.dev/sso_select_org` reach the manager, so the tail cannot drift
 	 * between the two arms. */
 	private async settleSsoExtMethod(
-		call: (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+		call: (params: Record<string, unknown>) => Promise<SsoAwaitResponse>,
 		params: Record<string, unknown>,
 	): Promise<Record<string, unknown>> {
 		const response = await call(params)
-		await this.applySsoSettledCredential()
+		if (response.status === "authenticated") await this.settleSsoCredential(params, response.org.id)
 		return response
 	}
 
@@ -996,8 +985,10 @@ export class KimchiAcpAgent {
 	 *    authenticate()). updateModelsConfig already clears stale marks only
 	 *    after an authenticated fetch; the settle tail must not clear a cached-401 fallback.
 	 */
-	private async settleSsoCredential(credential: OAuthCredentials, org: KimchiOrganization): Promise<void> {
+	private async settleSsoCredential(params: Record<string, unknown>, orgId: string): Promise<void> {
 		await this.policyAdmission.commit(this.hasActiveWork, async () => {
+			// Busy admission must not consume the request or its credential.
+			const { credential, org } = this.sso.takeSettledCredential(params, orgId)
 			clearApiKey()
 			// `region` rides the credential extras (untyped in pi-ai's OAuthCredentials,
 			// same access pattern as the login extension's completeKimchiSsoLogin).

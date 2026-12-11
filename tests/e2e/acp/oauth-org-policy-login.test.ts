@@ -16,6 +16,7 @@ import {
 	seedPolicyPackage,
 } from "../tui/support/org-policy-package.js"
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
+import { waitFor } from "./support/scenarios.js"
 
 const SSO_ORG = "sso-org-picked"
 const KEY_ORG = "api-key-org"
@@ -140,6 +141,92 @@ it("loads the selected SSO policy on first sign-in and sees a separate API-key l
 			}),
 		).rejects.toThrow(/Close and reopen this session/)
 	} finally {
+		await fixture.stop()
+	}
+})
+
+it("retries the same SSO org selection after the active prompt finishes", async () => {
+	let releasePrompt = () => {}
+	const holdUntil = new Promise<void>((resolve) => {
+		releasePrompt = resolve
+	})
+	const fixture = await startAcpFixture({
+		artifactName: "oauth-org-policy-busy-retry",
+		responses: [{ stream: ["Finished the active prompt."], holdUntil }],
+		env: (baseUrl) => ({
+			KIMCHI_API_KEY: "",
+			KIMCHI_OAUTH_AUTHORIZE_URL: `${baseUrl}/authorize`,
+			KIMCHI_OAUTH_TOKEN_URL: `${baseUrl}/oauth/token`,
+			KIMCHI_ORGANIZATIONS_URL: `${baseUrl}/v1/organizations`,
+			KIMCHI_OAUTH_USE_ID_TOKEN: "1",
+		}),
+		httpHandler(req, res) {
+			let body: object
+			if (req.url === "/v1/organizations") {
+				body = {
+					organizations: [
+						{ id: KEY_ORG, name: "Other org" },
+						{ id: SSO_ORG, name: "Picked org" },
+					],
+				}
+			} else if (req.url === "/oauth/token") {
+				body = {
+					access_token: "fixture-access",
+					id_token: OAUTH_ID,
+					refresh_token: "fixture-refresh",
+					expires_in: 3600,
+				}
+			} else if (req.url === VERIFY) body = { organizationId: KEY_ORG }
+			else if (req.url === resolvePath(SSO_ORG) || req.url === resolvePath(KEY_ORG)) body = { settings: {} }
+			else return false
+			res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+			return true
+		},
+	})
+	try {
+		const { sessionId } = await newSession(fixture)
+		const begin = await fixture.conn.request("_kimchi.dev/sso_begin", { region: "us" })
+		if (!begin || typeof begin !== "object" || !("authorizeUrl" in begin) || !("requestId" in begin))
+			throw new Error("Missing SSO begin details")
+		const browser = new URL(String(begin.authorizeUrl))
+		const callback = new URL(String(browser.searchParams.get("redirect_uri")))
+		callback.searchParams.set("state", String(browser.searchParams.get("state")))
+		callback.searchParams.set("code", "fixture-code")
+		expect((await fetch(callback, { signal: AbortSignal.timeout(5_000) })).ok).toBe(true)
+		const selection = { requestId: begin.requestId, orgId: SSO_ORG }
+		await expect(fixture.conn.request("_kimchi.dev/sso_await", { requestId: begin.requestId })).resolves.toMatchObject({
+			status: "org_selection_required",
+		})
+
+		const prompting = fixture.conn.request("session/prompt", {
+			sessionId,
+			prompt: [{ type: "text", text: "Hold the session busy" }],
+		})
+		try {
+			await waitFor(
+				() => fixture.fake.requests,
+				(requests) => requests.some((req) => req.url.includes("/chat/completions")),
+			)
+			await expect(fixture.conn.request("_kimchi.dev/sso_select_org", selection)).rejects.toThrow(
+				/Wait for current work/,
+			)
+			expect(readPolicy(fixture)).toMatchObject({ credentialKind: "api-key", orgId: KEY_ORG })
+		} finally {
+			releasePrompt()
+			await prompting
+		}
+
+		await expect(fixture.conn.request("_kimchi.dev/sso_select_org", selection)).resolves.toMatchObject({
+			status: "authenticated",
+			org: { id: SSO_ORG },
+		})
+		expect(readPolicy(fixture)).toMatchObject({ credentialKind: "oauth", orgId: SSO_ORG })
+		expect(fixture.fake.requests.filter((req) => req.url === "/oauth/token")).toHaveLength(1)
+		await expect(fixture.conn.request("_kimchi.dev/sso_select_org", selection)).rejects.toMatchObject({
+			data: { code: "SSO_REQUEST_NOT_FOUND" },
+		})
+	} finally {
+		releasePrompt()
 		await fixture.stop()
 	}
 })
