@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
-import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
 
@@ -44,16 +44,14 @@ function seedClosedSession(homeDir: string, workDir: string, name: string, answe
 	return filePath
 }
 
-test("autocompletes a closed session with closed badge on an undecided profile and reads it via read_session", async ({
-	terminal,
-}) => {
+test("autocompletes a closed session with closed badge and reads it via read_session", async ({ terminal }) => {
 	let seededPath = ""
 	let seededContent = ""
 
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "past-sessions-tui-undecided",
+			artifactName: "past-sessions-tui-default-profile",
 			gitInit: true,
 			seedHome: (homeDir, workDir) => {
 				seededPath = seedClosedSession(homeDir, workDir, "Checkout rounding", "Fixed decimal rounding in cart.ts.")
@@ -88,9 +86,8 @@ test("autocompletes a closed session with closed badge on an undecided profile a
 			terminal.submit("what did it fix?")
 
 			await waitForText(terminal, "Cart decimal rounding was fixed.")
-			trace.step("agent read closed session without session-messages prompt")
+			trace.step("agent read closed session")
 
-			expect(viewText(terminal)).not.toContain("Message @checkout-rounding?")
 			const requests = chatRequests(fixture).map((r) => JSON.stringify(r.body))
 			expect(requests).toHaveLength(2)
 			expect(requests[0]).toContain("@checkout-rounding what did it fix?")
@@ -110,7 +107,7 @@ test("still offers closed sessions above files in @ autocomplete when session-me
 			artifactName: "past-sessions-tui-disabled-profile",
 			// Deliberately omit gitInit as well to exercise non-git macOS /var <-> /private/var cwd canonicalization.
 			seedHome: (homeDir, workDir) => {
-				writeFileSync(join(homeDir, ".config", "kimchi", "harness", "session-messages.json"), '{"enabled":false}')
+				writeFileSync(join(homeDir, ".config", "kimchi", "harness", "session-messages.json"), '{"disabled":true}')
 				writeFileSync(join(workDir, "billing-notes.md"), "# Billing\n", "utf8")
 				seedClosedSession(homeDir, workDir, "Billing retry", "Added jittered exponential backoff.")
 			},
