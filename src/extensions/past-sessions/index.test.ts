@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process"
 import { once } from "node:events"
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -22,7 +24,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { runAsAgentWorker } from "../agent-worker-context.js"
 import { createSessionMessagesExtension } from "../session-messages/index.js"
 import { markHarnessSteer } from "../steer-marker.js"
-import { createPastSessionsExtension, type PastSessionsOptions, slugOf } from "./index.js"
+import { createPastSessionsExtension, encodeCwdDir, type PastSessionsOptions, slugOf } from "./index.js"
 
 const tempDirs: string[] = []
 const closeables: Array<() => Promise<void>> = []
@@ -134,6 +136,7 @@ function simpleConversation(
 async function listenSocket(sockPath: string): Promise<net.Server> {
 	const server = net.createServer((socket) => {
 		socket.on("error", () => {})
+		socket.resume()
 	})
 	server.listen(sockPath)
 	await once(server, "listening")
@@ -185,6 +188,9 @@ function setupExtension(
 		},
 	})
 	createPastSessionsExtension(extOptions)(harness.api)
+	closeables.push(async () => {
+		await harness.emit("session_shutdown", {}, ctx)
+	})
 	return { harness, ctx, wrappers }
 }
 
@@ -279,6 +285,108 @@ describe("past-sessions extension", () => {
 			expect(wrappers).toHaveLength(2)
 			expect(harness.registerTool).toHaveBeenCalledTimes(2)
 		})
+
+		it("registers tools independently per ExtensionAPI on the same extension instance", async () => {
+			const ws = makeWorkspace()
+			const ext = createPastSessionsExtension({
+				sessionsDir: ws.sessionsDir,
+				liveDir: ws.liveDir,
+				isAcpMode: () => true,
+			})
+			const harness1 = createExtensionApi()
+			const harness2 = createExtensionApi()
+			const ctx1 = createToolContext({
+				mode: "rpc",
+				cwd: ws.repoA,
+				sessionManager: { getSessionId: vi.fn(() => ID_1), getSessionFile: vi.fn(() => undefined) },
+			})
+			const ctx2 = createToolContext({
+				mode: "rpc",
+				cwd: ws.repoA,
+				sessionManager: { getSessionId: vi.fn(() => ID_2), getSessionFile: vi.fn(() => undefined) },
+			})
+			ext(harness1.api)
+			ext(harness2.api)
+			closeables.push(async () => {
+				await harness1.emit("session_shutdown", {}, ctx1)
+				await harness2.emit("session_shutdown", {}, ctx2)
+			})
+
+			await harness1.emit("session_start", {}, ctx1)
+			await harness2.emit("session_start", {}, ctx2)
+			await harness1.emit("session_start", {}, ctx1)
+
+			expect(harness1.getRegisteredTools().map((t) => t.name)).toEqual(["list_past_sessions", "read_session"])
+			expect(harness2.getRegisteredTools().map((t) => t.name)).toEqual(["list_past_sessions", "read_session"])
+			expect(harness1.registerTool).toHaveBeenCalledTimes(2)
+			expect(harness2.registerTool).toHaveBeenCalledTimes(2)
+		})
+
+		it("tracks concurrent in-process plain ACP sessions as live until session_shutdown", async () => {
+			const ws = makeWorkspace()
+			const ext = createPastSessionsExtension({
+				sessionsDir: ws.sessionsDir,
+				liveDir: ws.liveDir,
+				isAcpMode: () => true,
+				workRepository: async (cwd) => cwd,
+			})
+
+			const sessionBFile = writeSessionFile(ws.sessionsDir, {
+				id: ID_2,
+				cwd: ws.repoA,
+				entries: simpleConversation("Concurrent ACP work", "Still running in B", { name: "Plain ACP Peer" }),
+			})
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: ws.repoA,
+				entries: simpleConversation("Already finished", "Closed earlier", { name: "Closed Baseline" }),
+			})
+
+			const harnessA = createExtensionApi()
+			const harnessB = createExtensionApi()
+			const ctxA = createToolContext({
+				mode: "rpc",
+				cwd: ws.repoA,
+				sessionManager: { getSessionId: vi.fn(() => ID_CURRENT), getSessionFile: vi.fn(() => undefined) },
+			})
+			const ctxB = createToolContext({
+				mode: "rpc",
+				cwd: ws.repoA,
+				sessionManager: { getSessionId: vi.fn(() => ID_2), getSessionFile: vi.fn(() => sessionBFile) },
+			})
+			ext(harnessA.api)
+			ext(harnessB.api)
+			closeables.push(async () => {
+				await harnessA.emit("session_shutdown", {}, ctxA)
+				await harnessB.emit("session_shutdown", {}, ctxB)
+			})
+
+			await harnessA.emit("session_start", {}, ctxA)
+			await harnessB.emit("session_start", {}, ctxB)
+
+			const listA = harnessA.getRegisteredTool("list_past_sessions")
+			const readA = harnessA.getRegisteredTool("read_session")
+
+			// While B is open (with zero sockets in liveDir), A must NOT list or read B as closed.
+			const whileOpenList = await listA.execute("l-open", {}, undefined, undefined, ctxA)
+			expect((whileOpenList.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)).toEqual([ID_1])
+
+			for (const selector of [ID_2, "222222", "Plain ACP Peer"]) {
+				const whileOpenRead = await readA.execute("r-open", { session: selector }, undefined, undefined, ctxA)
+				expect((whileOpenRead.details as { status?: string }).status, `selector=${selector}`).toBe("live")
+			}
+
+			// Once B shuts down, A immediately lists and reads B's saved transcript.
+			await harnessB.emit("session_shutdown", {}, ctxB)
+
+			const afterCloseList = await listA.execute("l-closed", {}, undefined, undefined, ctxA)
+			expect((afterCloseList.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)).toContain(ID_2)
+
+			const afterCloseRead = await readA.execute("r-closed", { session: ID_2 }, undefined, undefined, ctxA)
+			const afterText = afterCloseRead.content[0].type === "text" ? afterCloseRead.content[0].text : ""
+			expect((afterCloseRead.details as { id?: string }).id).toBe(ID_2)
+			expect(afterText).toContain("Still running in B")
+		})
 	})
 
 	describe("list_past_sessions scanning, filtering & caching", () => {
@@ -357,12 +465,15 @@ describe("past-sessions extension", () => {
 				entries: simpleConversation("Other repo work", "Done", { name: "Other Repo", ts: now - 50_000 }),
 			})
 
-			// Subagent via parentSession -> excluded
+			// Subagent with parentSession + SUBAGENT_SESSION_ENTRY marker -> excluded
 			writeSessionFile(ws.sessionsDir, {
 				id: ID_6,
 				cwd: ws.repoA,
 				parentSession: currentFile,
-				entries: simpleConversation("Child task", "Done", { name: "Child Subagent", ts: now - 20_000 }),
+				entries: [
+					{ type: "custom", id: "m0", parentId: null, customType: SUBAGENT_SESSION_ENTRY, data: { type: "worker" } },
+					...simpleConversation("Child task", "Done", { name: "Child Subagent", ts: now - 20_000 }),
+				],
 			})
 
 			// Detached subagent via custom marker -> excluded
@@ -445,15 +556,16 @@ describe("past-sessions extension", () => {
 			expect(filteredSessions.map((s) => s.id)).toEqual([ID_2])
 		})
 
-		it("caches scan results by (filePath, mtimeMs, size) and caches workRepository results including failures", async () => {
+		it("caches scan results by (filePath, mtimeMs, size) and caches successful workRepository results without caching failures", async () => {
 			const ws = makeWorkspace()
 			const filePath = writeSessionFile(ws.sessionsDir, {
 				id: ID_1,
 				cwd: ws.repoA,
 				entries: simpleConversation("Initial", "Reply", { name: "Before Rename" }),
 			})
+			let failRepoB = true
 			const workRepoMock = vi.fn(async (cwd: string) => {
-				if (cwd === ws.repoB) throw new Error("not a git repo")
+				if (cwd === ws.repoB && failRepoB) throw new Error("transient git lock")
 				return cwd
 			})
 			writeSessionFile(ws.sessionsDir, {
@@ -478,12 +590,17 @@ describe("past-sessions extension", () => {
 			expect((first.details as { sessions: Array<{ name: string }> }).sessions.map((s) => s.name)).toContain(
 				"Before Rename",
 			)
-			// repoA + repoB each called once
+			// repoA (cached) + repoB (failed, NOT cached)
 			expect(workRepoMock).toHaveBeenCalledTimes(2)
 
-			// Second call hits repoCache (even for failing repoB)
+			// Second call hits repoCache for repoA, retries failed repoB, and now caches repoB on success
+			failRepoB = false
 			await listTool.execute("c2", { allRepositories: true }, undefined, undefined, ctx)
-			expect(workRepoMock).toHaveBeenCalledTimes(2)
+			expect(workRepoMock).toHaveBeenCalledTimes(3)
+
+			// Third call hits repoCache for both repoA and repoB
+			await listTool.execute("c2b", { allRepositories: true }, undefined, undefined, ctx)
+			expect(workRepoMock).toHaveBeenCalledTimes(3)
 
 			// Mutate file content & bump mtime -> cache invalidates and picks up new session_info name
 			writeSessionFile(ws.sessionsDir, {
@@ -496,6 +613,75 @@ describe("past-sessions extension", () => {
 
 			const after = await listTool.execute("c3", {}, undefined, undefined, ctx)
 			expect((after.details as { sessions: Array<{ name: string }> }).sessions[0].name).toBe("After Rename")
+		})
+
+		it("keeps ordinary forked sessions visible in list, @, and read_session while excluding legacy Ferment V2 evaluators", async () => {
+			const ws = makeWorkspace()
+			const parentFile = writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: ws.repoA,
+				entries: simpleConversation("Parent root", "Parent reply", { name: "Parent Session" }),
+			})
+			// Ordinary fork (persistAcpFork / TUI fork): parentSession set, no subagent/internal marker
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_2,
+				cwd: ws.repoA,
+				parentSession: parentFile,
+				entries: simpleConversation("Forked exploration", "Forked conclusion", { name: "Forked Exploration" }),
+			})
+			// Legacy Ferment V2 evaluator (predating INTERNAL_SESSION_ENTRY marker) -> excluded
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_3,
+				cwd: ws.repoA,
+				parentSession: parentFile,
+				entries: simpleConversation(
+					"Objective:\nShip it\n\nCurrent Todo state:\n[]\n\nDurable Ferment V2 lessons:\n(none)",
+					"Verdict: incomplete",
+					{ name: "Ferment V2 evaluator" },
+				),
+			})
+			// Ordinary forked branch that happens to have the name "Ferment V2 evaluator" without evaluator prompt shape -> visible
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_4,
+				cwd: ws.repoA,
+				parentSession: parentFile,
+				entries: simpleConversation("Normal user question about ferment", "Normal answer", {
+					name: "Ferment V2 evaluator",
+				}),
+			})
+
+			const { harness, ctx, wrappers } = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: ws.liveDir,
+					isAcpMode: () => false,
+					workRepository: async (cwd) => cwd,
+				},
+				{ mode: "tui", cwd: ws.repoA },
+			)
+			await harness.emit("session_start", {}, ctx)
+
+			const listRes = await harness
+				.getRegisteredTool("list_past_sessions")
+				.execute("l-fork", {}, undefined, undefined, ctx)
+			const listedIds = (listRes.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)
+			expect(listedIds).toContain(ID_2)
+			expect(listedIds).toContain(ID_4)
+			expect(listedIds).not.toContain(ID_3)
+
+			const provider = wrappers[0](makeBaseProvider())
+			const suggestions = await provider.getSuggestions(["@forked"], 0, 7, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			expect(suggestions?.items.map((i) => i.label)).toEqual(["@forked-exploration"])
+
+			const readRes = await harness
+				.getRegisteredTool("read_session")
+				.execute("r-fork", { session: "@forked-exploration" }, undefined, undefined, ctx)
+			const readText = readRes.content[0].type === "text" ? readRes.content[0].text : ""
+			expect((readRes.details as { id?: string }).id).toBe(ID_2)
+			expect(readText).toContain("Forked conclusion")
 		})
 	})
 
@@ -1234,6 +1420,413 @@ describe("past-sessions extension", () => {
 				expect((listRes.details as { sessions: unknown[] }).sessions).toHaveLength(0)
 			} finally {
 				process.env.HOME = prevHome
+			}
+		})
+
+		it("appends -ref to closed @tag when base slug collides with a live peer branch/alias so session-messages never wakes the live peer", async () => {
+			const ws = makeWorkspace()
+			const prefFile = join(ws.root, "session-messages.json")
+			writeFileSync(prefFile, JSON.stringify({ enabled: true }))
+
+			// Initialize ws.repoB as a real git repo on branch `fix-auth` for the live peer
+			execFileSync("git", ["init"], { cwd: ws.repoB, stdio: "ignore" })
+			execFileSync("git", ["checkout", "-b", "fix-auth"], { cwd: ws.repoB, stdio: "ignore" })
+
+			const closedAuthId = "01950000-0000-7000-8000-0000004cee5e"
+			writeSessionFile(ws.sessionsDir, {
+				id: closedAuthId,
+				cwd: ws.repoA,
+				entries: simpleConversation("Closed auth fix", "Patched JWT validation", {
+					name: "Fix auth",
+					ts: Date.now() - 60_000,
+				}),
+			})
+
+			// Start real live peer on branch `fix-auth`
+			const peerSendMessage = vi.fn()
+			const peerApi = createExtensionApi()
+			peerApi.api.getSessionName = vi.fn(() => "Active Worker")
+			peerApi.api.sendMessage = peerSendMessage
+			const peerCtx = createContext({
+				mode: "tui",
+				cwd: ws.repoB,
+				isIdle: vi.fn(() => true),
+				sessionManager: { getSessionId: vi.fn(() => ID_2) },
+			})
+			createSessionMessagesExtension({ dir: ws.liveDir, preferenceFile: prefFile })(peerApi.api)
+			await peerApi.emit("session_start", {}, peerCtx)
+			closeables.push(async () => {
+				await peerApi.emit("session_shutdown", {}, peerCtx)
+			})
+
+			const mainApi = createExtensionApi()
+			mainApi.api.getSessionName = vi.fn(() => "Main")
+			const wrappers: Array<(p: AutocompleteProvider) => AutocompleteProvider> = []
+			const confirmSpy = vi.fn(async () => true)
+			const mainCtx = createToolContext({
+				mode: "tui",
+				cwd: ws.repoA,
+				ui: {
+					addAutocompleteProvider: vi.fn((w) => wrappers.push(w)),
+					confirm: confirmSpy,
+				},
+				sessionManager: { getSessionId: vi.fn(() => ID_CURRENT), getSessionFile: vi.fn(() => undefined) },
+			})
+			createPastSessionsExtension({
+				sessionsDir: ws.sessionsDir,
+				liveDir: ws.liveDir,
+				isAcpMode: () => false,
+				workRepository: async (cwd) => cwd,
+			})(mainApi.api)
+			createSessionMessagesExtension({ dir: ws.liveDir, preferenceFile: prefFile })(mainApi.api)
+			await mainApi.emit("session_start", {}, mainCtx)
+			closeables.push(async () => {
+				await mainApi.emit("session_shutdown", {}, mainCtx)
+			})
+
+			const stacked = wrappers.reduce<AutocompleteProvider>((provider, wrap) => wrap(provider), makeBaseProvider())
+			const suggestions = await stacked.getSuggestions(["@fix"], 0, 4, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			const labels = suggestions?.items.map((i) => i.label) ?? []
+			expect(labels).toContain("@fix-auth-4cee5e")
+			expect(labels).not.toContain("@fix-auth")
+
+			// Typing the closed tag in session-messages triggers zero direct send, zero prompt, and zero peer delivery
+			const inputResults = await mainApi.emit("input", { text: "@fix-auth-4cee5e what changed?" }, mainCtx)
+			expect(inputResults.every((r) => r === undefined)).toBe(true)
+			expect(confirmSpy).not.toHaveBeenCalled()
+			expect(peerSendMessage).not.toHaveBeenCalled()
+
+			// And read_session resolves @fix-auth-4cee5e directly to the closed session
+			const readRes = await mainApi
+				.getRegisteredTool("read_session")
+				.execute("r-col", { session: "@fix-auth-4cee5e" }, undefined, undefined, mainCtx)
+			expect((readRes.details as { id?: string }).id).toBe(closedAuthId)
+		})
+
+		it("emits ref-suffixed @tags when autocomplete stops early on >15 sessions with a duplicate title beyond the cutoff", async () => {
+			const ws = makeWorkspace()
+			const now = Date.now()
+			const newestId = "01950000-0000-7000-8000-000000000020"
+			const olderDupeId = "01950000-0000-7000-8000-000000000003"
+
+			for (let i = 1; i <= 20; i++) {
+				const id = `01950000-0000-7000-8000-0000000000${String(i).padStart(2, "0")}`
+				const isDupe = i === 20 || i === 3
+				const filePath = writeSessionFile(ws.sessionsDir, {
+					id,
+					cwd: ws.repoA,
+					entries: simpleConversation(`Prompt ${i}`, `Answer ${i}`, {
+						name: isDupe ? "Fix auth" : `Task ${i}`,
+						ts: now - (21 - i) * 60_000,
+					}),
+				})
+				const mtime = new Date(now - (21 - i) * 60_000)
+				utimesSync(filePath, mtime, mtime)
+			}
+
+			const { harness, ctx, wrappers } = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: ws.liveDir,
+					isAcpMode: () => false,
+					workRepository: async (cwd) => cwd,
+				},
+				{ mode: "tui", cwd: ws.repoA },
+			)
+			await harness.emit("session_start", {}, ctx)
+
+			const provider = wrappers[0](makeBaseProvider())
+			const suggestions = await provider.getSuggestions(["@"], 0, 1, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			// Newest session is "Fix auth" (000020); 18th file (beyond 15-file cutoff) is also "Fix auth" (000003).
+			// Because the pool stopped at 15 files (!exhausted), the emitted tag MUST carry -000020.
+			expect(suggestions?.items[0].label).toBe("@fix-auth-000020")
+
+			const readTool = harness.getRegisteredTool("read_session")
+			const resolved = await readTool.execute("r-trunc", { session: "@fix-auth-000020" }, undefined, undefined, ctx)
+			expect((resolved.details as { id?: string }).id).toBe(newestId)
+			expect(newestId).not.toBe(olderDupeId)
+		})
+
+		it("encodes Windows UNC paths with a single stripped leading slash and matches UNC root + nested subfolders", async () => {
+			const ws = makeWorkspace()
+			const uncRoot = "\\\\server\\share\\repo"
+			const uncNested = "\\\\server\\share\\repo\\packages\\api"
+			const uncSibling = "\\\\server\\share\\repo-other"
+
+			expect(encodeCwdDir(uncRoot)).toBe("---server-share-repo--")
+			expect(encodeCwdDir(uncNested)).toBe("---server-share-repo-packages-api--")
+
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: uncRoot,
+				subdirName: encodeCwdDir(uncRoot),
+				entries: simpleConversation("UNC root task", "Root done", { name: "UNC Root" }),
+			})
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_2,
+				cwd: uncNested,
+				subdirName: encodeCwdDir(uncNested),
+				entries: simpleConversation("UNC nested task", "Nested done", { name: "UNC Nested" }),
+			})
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_3,
+				cwd: uncSibling,
+				subdirName: encodeCwdDir(uncSibling),
+				entries: simpleConversation("UNC sibling task", "Sibling done", { name: "UNC Sibling" }),
+			})
+
+			const { harness, ctx, wrappers } = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: ws.liveDir,
+					isAcpMode: () => false,
+					worktreeDirs: async () => [uncRoot],
+				},
+				{ mode: "tui", cwd: uncRoot },
+			)
+			await harness.emit("session_start", {}, ctx)
+
+			const listRes = await harness
+				.getRegisteredTool("list_past_sessions")
+				.execute("l-unc", {}, undefined, undefined, ctx)
+			const listedIds = (listRes.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)
+			expect(listedIds.sort()).toEqual([ID_1, ID_2].sort())
+
+			const provider = wrappers[0](makeBaseProvider())
+			const suggestions = await provider.getSuggestions(["@unc"], 0, 4, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			expect(suggestions?.items.map((i) => i.label).sort()).toEqual(["@unc-nested", "@unc-root"])
+		})
+
+		it("includes deleted nested historical subfolders in a git repo while excluding hyphenated sibling repos, and recovers after failed git worktree list", async () => {
+			const ws = makeWorkspace()
+			const repoMain = join(ws.root, "repo")
+			const repoOther = join(ws.root, "repo-other")
+			const repoWorktree2 = join(ws.root, "repo-wt2")
+			const deletedNested = join(repoMain, "packages", "legacy", "service")
+			mkdirSync(deletedNested, { recursive: true })
+			mkdirSync(repoOther, { recursive: true })
+			mkdirSync(repoWorktree2, { recursive: true })
+
+			execFileSync("git", ["init"], { cwd: repoMain, stdio: "ignore" })
+			execFileSync("git", ["init"], { cwd: repoOther, stdio: "ignore" })
+
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: deletedNested,
+				entries: simpleConversation("Legacy package work", "Done", { name: "Deleted Subfolder Session" }),
+			})
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_2,
+				cwd: repoOther,
+				entries: simpleConversation("Sibling repo work", "Done", { name: "Hyphen Sibling Repo" }),
+			})
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_3,
+				cwd: repoWorktree2,
+				entries: simpleConversation("Second worktree work", "Done", { name: "Second Worktree" }),
+			})
+
+			// Delete the nested subfolder tree from disk BEFORE starting the extension!
+			rmSync(join(repoMain, "packages"), { recursive: true, force: true })
+			expect(existsSync(deletedNested)).toBe(false)
+
+			let failWorktreeList = true
+			const worktreeDirsSpy = vi.fn(async () => {
+				if (failWorktreeList) throw new Error("git worktree list timed out")
+				return [repoMain, repoWorktree2]
+			})
+
+			const { harness, ctx, wrappers } = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: ws.liveDir,
+					isAcpMode: () => false,
+					worktreeDirs: worktreeDirsSpy,
+				},
+				{ mode: "tui", cwd: repoMain },
+			)
+			await harness.emit("session_start", {}, ctx)
+			const listTool = harness.getRegisteredTool("list_past_sessions")
+
+			// Call 1: worktreeDirs fails -> must NOT hide deleted nested subfolder and must NOT cache failure
+			const duringFailure = await listTool.execute("l-fail", {}, undefined, undefined, ctx)
+			const duringIds = (duringFailure.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)
+			expect(duringIds).toContain(ID_1)
+			expect(duringIds).not.toContain(ID_2)
+
+			// Call 2: worktreeDirs recovers -> because failure was not cached, worktreeDirsSpy runs again
+			failWorktreeList = false
+			const afterRecovery = await listTool.execute("l-rec", {}, undefined, undefined, ctx)
+			const recoveredIds = (afterRecovery.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)
+			expect(worktreeDirsSpy).toHaveBeenCalledTimes(2)
+			expect(recoveredIds.sort()).toEqual([ID_1, ID_3].sort())
+			expect(recoveredIds).not.toContain(ID_2)
+
+			const provider = wrappers[0](makeBaseProvider())
+			const suggestions = await provider.getSuggestions(["@"], 0, 1, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			expect(suggestions?.items.map((i) => i.label).sort()).toEqual(["@deleted-subfolder-session", "@second-worktree"])
+		})
+
+		it("uses direct UUID fast-path in read_session, enforces scan budgets with partial-scan notes, and enforces maxTranscriptBytes", async () => {
+			const ws = makeWorkspace()
+			const now = Date.now()
+			const oldestUuid = "01950000-0000-7000-8000-000000000001"
+
+			for (let i = 1; i <= 8; i++) {
+				const id = `01950000-0000-7000-8000-00000000000${i}`
+				const path = writeSessionFile(ws.sessionsDir, {
+					id,
+					cwd: ws.repoA,
+					entries: simpleConversation(`Question ${i}`, i === 8 ? "Large answer ".repeat(400) : `Short answer ${i}`, {
+						name: `Budget Session ${i}`,
+						ts: now - (9 - i) * 60_000,
+					}),
+				})
+				const mtime = new Date(now - (9 - i) * 60_000)
+				utimesSync(path, mtime, mtime)
+			}
+
+			const { harness, ctx } = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: ws.liveDir,
+					isAcpMode: () => false,
+					workRepository: async (cwd) => cwd,
+					toolScanMaxUncachedFiles: 2,
+					maxTranscriptBytes: 2_048,
+				},
+				{ mode: "tui", cwd: ws.repoA },
+			)
+			await harness.emit("session_start", {}, ctx)
+			const listTool = harness.getRegisteredTool("list_past_sessions")
+			const readTool = harness.getRegisteredTool("read_session")
+
+			// Direct UUID fast-path resolves the OLDEST file directly without hitting the 2-file store scan budget!
+			const fastUuidRead = await readTool.execute("r-uuid", { session: oldestUuid }, undefined, undefined, ctx)
+			const fastText = fastUuidRead.content[0].type === "text" ? fastUuidRead.content[0].text : ""
+			expect((fastUuidRead.details as { id?: string; partialScan?: boolean }).id).toBe(oldestUuid)
+			expect((fastUuidRead.details as { partialScan?: boolean }).partialScan).toBe(false)
+			expect(fastText).toContain("Short answer 1")
+
+			// Oversized transcript file (> 2048 bytes configured budget) fails cleanly with status: "too_large"
+			const tooLarge = await readTool.execute(
+				"r-big",
+				{ session: "01950000-0000-7000-8000-000000000008" },
+				undefined,
+				undefined,
+				ctx,
+			)
+			expect((tooLarge.details as { status?: string }).status).toBe("too_large")
+
+			// Store scan respects toolScanMaxUncachedFiles: 2 and surfaces clear partial-scan note
+			const partialList = await listTool.execute("l-budget", {}, undefined, undefined, ctx)
+			const partialListText = partialList.content[0].type === "text" ? partialList.content[0].text : ""
+			expect((partialList.details as { partialScan?: boolean }).partialScan).toBe(true)
+			expect(partialListText).toContain("Partial scan:")
+
+			const partialMiss = await readTool.execute(
+				"r-miss-budget",
+				{ session: "Nonexistent Session Title" },
+				undefined,
+				undefined,
+				ctx,
+			)
+			const partialMissText = partialMiss.content[0].type === "text" ? partialMiss.content[0].text : ""
+			expect((partialMiss.details as { status?: string; partialScan?: boolean }).status).toBe("not_found")
+			expect((partialMiss.details as { partialScan?: boolean }).partialScan).toBe(true)
+			expect(partialMissText).toContain("Partial scan:")
+		})
+
+		it("treats ENOENT liveDir as empty, but fails closed on non-ENOENT directory read errors in tools and @", async () => {
+			const ws = makeWorkspace()
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: ws.repoA,
+				entries: simpleConversation("Saved session", "Saved answer", { name: "Saved Session" }),
+			})
+
+			// 1. Missing liveDir (ENOENT) -> treated as empty live set
+			const missingLive = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: join(ws.root, "does-not-exist"),
+					isAcpMode: () => false,
+					workRepository: async (cwd) => cwd,
+				},
+				{ mode: "tui", cwd: ws.repoA },
+			)
+			await missingLive.harness.emit("session_start", {}, missingLive.ctx)
+			const okList = await missingLive.harness
+				.getRegisteredTool("list_past_sessions")
+				.execute("l-enoent", {}, undefined, undefined, missingLive.ctx)
+			expect((okList.details as { sessions: Array<{ id: string }> }).sessions.map((s) => s.id)).toEqual([ID_1])
+
+			// 2. Non-ENOENT error (ENOTDIR via regular file path — deterministic across all platforms/UIDs)
+			const liveAsFile = join(ws.root, "live-not-a-dir")
+			writeFileSync(liveAsFile, "not a directory")
+			const brokenLive = setupExtension(
+				{
+					sessionsDir: ws.sessionsDir,
+					liveDir: liveAsFile,
+					isAcpMode: () => false,
+					workRepository: async (cwd) => cwd,
+				},
+				{ mode: "tui", cwd: ws.repoA },
+			)
+			await brokenLive.harness.emit("session_start", {}, brokenLive.ctx)
+
+			const failList = await brokenLive.harness
+				.getRegisteredTool("list_past_sessions")
+				.execute("l-err", {}, undefined, undefined, brokenLive.ctx)
+			expect((failList.details as { status?: string; retryable?: boolean }).status).toBe("liveness_unavailable")
+			expect((failList.details as { retryable?: boolean }).retryable).toBe(true)
+
+			const failRead = await brokenLive.harness
+				.getRegisteredTool("read_session")
+				.execute("r-err", { session: ID_1 }, undefined, undefined, brokenLive.ctx)
+			expect((failRead.details as { status?: string; retryable?: boolean }).status).toBe("liveness_unavailable")
+
+			const provider = brokenLive.wrappers[0](makeBaseProvider([{ value: "@README.md", label: "README.md" }]))
+			const suggestions = await provider.getSuggestions(["@"], 0, 1, {
+				signal: new AbortController().signal,
+				force: false,
+			})
+			expect(suggestions?.items.map((i) => i.label)).toEqual(["README.md"])
+
+			// 3. Real EACCES on unreadable liveDir (when not running as root)
+			if (process.platform !== "win32" && process.getuid?.() !== 0) {
+				chmodSync(ws.liveDir, 0o000)
+				try {
+					const eaccesExt = setupExtension(
+						{
+							sessionsDir: ws.sessionsDir,
+							liveDir: ws.liveDir,
+							isAcpMode: () => false,
+							workRepository: async (cwd) => cwd,
+						},
+						{ mode: "tui", cwd: ws.repoA },
+					)
+					await eaccesExt.harness.emit("session_start", {}, eaccesExt.ctx)
+					const eaccesList = await eaccesExt.harness
+						.getRegisteredTool("list_past_sessions")
+						.execute("l-eacces", {}, undefined, undefined, eaccesExt.ctx)
+					expect((eaccesList.details as { status?: string; errorCode?: string }).status).toBe("liveness_unavailable")
+					expect((eaccesList.details as { errorCode?: string }).errorCode).toBe("EACCES")
+				} finally {
+					chmodSync(ws.liveDir, 0o700)
+				}
 			}
 		})
 	})
