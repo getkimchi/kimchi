@@ -130,6 +130,10 @@ export class ReconcileWorker {
 		return this.isAlive
 	}
 
+	get build(): string {
+		return this.options.launch.build
+	}
+
 	get pid(): number | undefined {
 		return this.isAlive ? this.child?.pid : undefined
 	}
