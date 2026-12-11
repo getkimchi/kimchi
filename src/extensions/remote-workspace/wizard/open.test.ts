@@ -294,6 +294,9 @@ describe("openCreateWizard", () => {
 			press(RIGHT, RIGHT, RIGHT)
 			await vi.waitFor(() => expect(text()).toContain("> [x] NPM_TOKEN"))
 			press(" ", "\x1b[D")
+			// Connections starts on Continue; the app is the row above.
+			await vi.waitFor(() => expect(text()).toContain("> Continue"))
+			press("\x1b[A")
 			await vi.waitFor(() => expect(text()).toContain("> Github · github.com"))
 			press("\r")
 			await vi.waitFor(() => expect(text()).toContain("✓ connected"))
