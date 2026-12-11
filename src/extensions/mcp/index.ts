@@ -634,7 +634,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			})
 			// The built-in gateway is a user-level server: registered after the
 			// trust-based selection, so it is present in untrusted projects too.
-			const gatewayServer = options.builtinGateway ?? buildBuiltinGatewayServer()
+			const gatewayServer = options.builtinGateway ?? buildBuiltinGatewayServer(cwd)
 			// Children use startup metadata discovery without keep-alive; the
 			// discovery connection closes, and first tool use reconnects.
 			const adjustedGatewayServer =

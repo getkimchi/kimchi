@@ -1,6 +1,6 @@
 import type { McpConfig, ServerEntry } from "pi-mcp-adapter/types"
 import { gatewayAuthHeaders, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { getEnvironmentApiKey, readApiKeyFromConfigFile, resolveEndpoints } from "../../config.js"
+import { resolveEffectiveApiKey, resolveEndpoints } from "../../config.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { REGIONS } from "../../regions.js"
@@ -96,11 +96,11 @@ export function getGatewayAddresses(): string[] {
  * user-configured MCP server. TUI e2e runs that do not exercise the gateway
  * disable it through a test-only seam so their fixture server stays isolated.
  */
-export function buildBuiltinGatewayServer(): BuiltInGatewayServer | undefined {
+export function buildBuiltinGatewayServer(cwd: string): BuiltInGatewayServer | undefined {
 	if (readE2eSeam("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY") === "1") return undefined
 	const url = gatewayUrlForCastApi(resolveEndpoints().castApiUrl)
 	if (url === undefined || !isSecureUrl(url)) return undefined
-	const credentials = resolveGatewayCredentials({ apiKey: getEnvironmentApiKey() ?? readApiKeyFromConfigFile() ?? "" })
+	const credentials = resolveGatewayCredentials({ apiKey: resolveEffectiveApiKey(cwd) ?? "" })
 	if (!credentials.token) return undefined
 	// API keys stay in static headers. For SSO, the adapter resolves the
 	// current provider token before every request, so expiry uses the
