@@ -630,18 +630,12 @@ describe("upstream MCP adapter facade", () => {
 			mcpAdapterExtension(harness.api)
 			await start(harness)
 
-			expect(upstream.options).toMatchObject({
-				config: {
-					mcpServers: {
-						"kimchi-mcp-gateway": {
-							url: "https://api.cast.ai/mcp",
-							headers: { Authorization: "Bearer test", "X-Custom": "preserved" },
-							lifecycle: "lazy",
-						},
-					},
-				},
+			expect(upstream.options?.configPath).toBe("/tmp/mcp.json")
+			expect(upstream.options?.transformConfig?.(configState.config).mcpServers["kimchi-mcp-gateway"]).toEqual({
+				url: "https://api.cast.ai/mcp",
+				headers: { Authorization: "Bearer test", "X-Custom": "preserved" },
+				lifecycle: "lazy",
 			})
-			expect(upstream.options?.configPath).toBeUndefined()
 			expect(configState.config.mcpServers["kimchi-mcp-gateway"].headers?.Authorization).toBe("Bearer stale")
 		})
 

@@ -10,6 +10,7 @@ import {
 	gatewayMcpCall,
 	modelReply,
 	searchMcpTools,
+	semanticResourceToolName,
 	toolResultText,
 } from "./support/mcp-model-script.js"
 
@@ -75,8 +76,14 @@ test("uses cached MCP metadata to call a direct tool after restart", async ({ te
 })
 
 test("preserves semantic resource aliases and routes across restart", async ({ terminal }) => {
-	const first = directMcpCall("read_php_error_tracking", {})
-	const second = directMcpCall("read_php_integration", {})
+	const first = directMcpCall(
+		semanticResourceToolName("read_php", "fixture", "posthog://skills/error-tracking/php", "error_tracking"),
+		{},
+	)
+	const second = directMcpCall(
+		semanticResourceToolName("read_php", "fixture", "posthog://skills/integration/php", "integration"),
+		{},
+	)
 	const resources = [
 		{ name: "PHP", uri: "posthog://skills/error-tracking/php", description: "PostHog error tracking for PHP" },
 		{ name: "PHP", uri: "posthog://skills/integration/php", description: "PostHog integration for PHP" },

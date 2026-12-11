@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { directMcpCall, modelReply, toolResultText } from "../tui/support/mcp-model-script.js"
+import { directMcpCall, modelReply, semanticResourceToolName, toolResultText } from "../tui/support/mcp-model-script.js"
 import { type AcpMcpFixture, startAcpMcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
 
@@ -16,7 +16,14 @@ describe("ACP integration — same-named MCP resources", () => {
 			{ name: "PHP", uri: "posthog://skills/error-tracking/php", description: "PostHog error tracking for PHP" },
 			{ name: "PHP", uri: "posthog://skills/integration/php", description: "PostHog integration for PHP" },
 		]
-		const aliases = ["gateway_read_php_error_tracking", "gateway_read_php_integration"] as const
+		const aliases = ["error_tracking", "integration"].map((category) =>
+			semanticResourceToolName(
+				"read_php",
+				"gateway",
+				`posthog://skills/${category.replaceAll("_", "-")}/php`,
+				category,
+			),
+		)
 		const calls = aliases.map((alias) => directMcpCall(alias.replace("gateway_", ""), {}, { serverName: "gateway" }))
 		fixture = await startAcpMcpFixture({
 			artifactName: "acp-mcp-resource-aliases",
@@ -51,8 +58,8 @@ describe("ACP integration — same-named MCP resources", () => {
 		expect(toolCalls).toHaveLength(2)
 		for (const [index, update] of toolCalls.entries()) {
 			if (update.update.sessionUpdate !== "tool_call") throw new Error("Expected a tool_call update")
-			expect(update.update).toMatchObject({ title: aliases[index], rawInput: {} })
-			expect(update.update.toolCallId).toContain(aliases[index])
+			expect(update.update).toMatchObject({ title: calls[index].modelToolName, rawInput: {} })
+			expect(update.update.toolCallId).toContain(calls[index].modelToolName)
 		}
 		const advertisedTools = JSON.stringify(fixture.fake.requests.map((request) => request.body))
 		expect(advertisedTools).toContain("gateway_read_php_error_tracking")

@@ -142,10 +142,7 @@ function resolveEffectiveMcpConfig(input: EffectiveMcpConfigInput): EffectiveMcp
 		config,
 		selectedResult,
 		gateway,
-		source:
-			refreshedConfig === selectedResult.config
-				? adapterConfigSource(selectedResult, callerServers)
-				: { kind: "programmatic" },
+		source: adapterConfigSource(selectedResult, callerServers),
 	}
 }
 
@@ -742,6 +739,9 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 								timeoutMs: LAZY_GATEWAY_REQUEST_TIMEOUT_MS,
 							},
 						}
+					: {}),
+				...(options.callerServers === undefined && adjustedGatewayServer !== undefined
+					? { transformConfig: (candidate: McpConfig) => refreshPersistedGatewayCredentials(candidate, adjustedGatewayServer) }
 					: {}),
 				...(source.kind === "programmatic"
 					? { config, defaultProtocolVersion: DEFAULT_MCP_PROTOCOL_VERSION }

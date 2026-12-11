@@ -48,12 +48,21 @@ const phpResources = [
 	{ ...resource("PHP", "posthog://skills/integration/php"), description: "PostHog integration for PHP" },
 	{ ...resource("PHP", "posthog://skills/tracing/php"), description: "PostHog distributed tracing for PHP" },
 ]
+function expectedRouteAlias(canonical: string, uri: string): string {
+	const route = `${serverName}\0${uri}`
+	const hash = createHash("sha256").update(route, "utf8").digest("hex").slice(0, 8)
+	return `${canonical}_${hash}`
+}
+
 const expectedPhpNames = [
-	"gateway_read_php_error_tracking",
-	"gateway_read_php_error_tracking_link_releases",
-	"gateway_read_php_feature_flags",
-	"gateway_read_php_integration",
-	"gateway_read_php_tracing",
+	expectedRouteAlias("gateway_read_php_error_tracking", "posthog://skills/error-tracking/php"),
+	expectedRouteAlias(
+		"gateway_read_php_error_tracking_link_releases",
+		"posthog://skills/error-tracking-link-releases/php",
+	),
+	expectedRouteAlias("gateway_read_php_feature_flags", "posthog://skills/feature-flags/php"),
+	expectedRouteAlias("gateway_read_php_integration", "posthog://skills/integration/php"),
+	expectedRouteAlias("gateway_read_php_tracing", "posthog://skills/tracing/php"),
 ]
 
 function directResources(resources: McpResource[], selection: true | string[] = true) {
@@ -160,13 +169,49 @@ describe("resource-name disambiguation", () => {
 		).toEqual([...names].sort())
 	})
 
-	it("keeps resources with empty or missing URIs out of disambiguation", () => {
+	it("skips empty or missing resource URIs consistently in live and cached metadata", () => {
 		const resources = [resource("docs", ""), resource("docs", "file://one")]
 		const live = build([], resources)
 
-		expect(live.metadata).toEqual([])
-		expect(live.failedTools).toEqual(["read_docs", "read_docs"])
+		expect(live.metadata.map((entry) => entry.name)).toEqual(["gateway_read_docs"])
+		expect(live.failedTools).toEqual([])
 		expect(reconstruct([], resources).map((entry) => entry.name)).toEqual(["gateway_read_docs"])
+	})
+
+	it("does not rename existing resources when a semantic sibling is added", () => {
+		const initial = [
+			resource("PHP", "posthog://skills/error-tracking/php"),
+			resource("PHP", "posthog://skills/integration/php"),
+		]
+		const before = build([], initial)
+		const cached = reconstruct([], initial)
+		const after = build([], [...initial, resource("PHP", "posthog://skills/error-tracking-link-releases/php")])
+		const namesBefore = new Map(before.metadata.map((entry) => [entry.resourceUri, entry.name]))
+		const namesAfter = new Map(after.metadata.map((entry) => [entry.resourceUri, entry.name]))
+
+		expect(cached.map((entry) => entry.name)).toEqual(before.metadata.map((entry) => entry.name))
+		for (const [uri, name] of namesBefore) expect(namesAfter.get(uri)).toBe(name)
+		expect(after.metadata).toHaveLength(3)
+		expect(after.failedTools).toEqual([])
+	})
+
+	it("sanitizes and bounds non-ASCII, encoded, invalid-escape, and long URI qualifiers", () => {
+		const resources = [
+			resource("docs", "posthog://skills/unicodé%20space/one"),
+			resource("docs", "posthog://skills/bad%zz/two"),
+			resource("docs", `posthog://skills/${"x".repeat(300)}/three`),
+		]
+		const live = build([], resources)
+		const direct = directResources(resources)
+		const names = live.metadata.map((entry) => entry.name)
+
+		expect(live.failedTools).toEqual([])
+		expect(names).toHaveLength(3)
+		expect(new Set(names).size).toBe(3)
+		expect(names.every((name) => name.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(name))).toBe(true)
+		expect(names.every((name) => !name.includes("%"))).toBe(true)
+		expect(direct.map((entry) => entry.prefixedName)).toEqual(names)
+		expect(direct.map((entry) => entry.resourceUri)).toEqual(resources.map((entry) => entry.uri))
 	})
 
 	it("never exposes URI credentials in aliases", () => {
@@ -177,8 +222,8 @@ describe("resource-name disambiguation", () => {
 		const result = build([], resources)
 
 		expect(result.metadata.map((entry) => entry.name)).toEqual([
-			"gateway_read_docs_example_com",
-			"gateway_read_docs_example_org",
+			expectedRouteAlias("gateway_read_docs_example_com", "https://user:secret@example.com"),
+			expectedRouteAlias("gateway_read_docs_example_org", "https://other:second-secret@example.org"),
 		])
 		expect(result.metadata.map((entry) => entry.name).join(" ")).not.toContain("secret")
 		expect(result.metadata.map((entry) => entry.resourceUri)).toEqual(resources.map((entry) => entry.uri))
@@ -258,13 +303,13 @@ describe("buildToolMetadata duplicate ownership", () => {
 
 		const different = [resource("docs", "file://one"), resource("docs", "file://two")]
 		expect(build([], different).metadata.map((entry) => entry.name)).toEqual([
-			"gateway_read_docs_one",
-			"gateway_read_docs_two",
+			expectedRouteAlias("gateway_read_docs_one", "file://one"),
+			expectedRouteAlias("gateway_read_docs_two", "file://two"),
 		])
 		expect(build([], different).failedTools).toEqual([])
 		expect(reconstruct([], different).map((entry) => entry.name)).toEqual([
-			"gateway_read_docs_one",
-			"gateway_read_docs_two",
+			expectedRouteAlias("gateway_read_docs_one", "file://one"),
+			expectedRouteAlias("gateway_read_docs_two", "file://two"),
 		])
 	})
 })
@@ -380,6 +425,33 @@ describe("direct-tool routes", () => {
 
 		expect(warnings.some((message) => message.includes('colliding direct name "echo"'))).toBe(true)
 		expect(warnings.some((message) => message.includes('"alpha"') && message.includes('"beta"'))).toBe(true)
+	})
+
+	it("keeps same-named resources distinct across unprefixed servers", () => {
+		const input = [
+			["alpha", "posthog://skills/shared/guide-alpha"],
+			["beta", "posthog://skills/shared/guide-beta"],
+		] as const
+		const config = {
+			mcpServers: Object.fromEntries(
+				input.map(([name]) => [name, { url: "https://example.test/mcp", ...unprefixed, exposeResources: true }]),
+			),
+		}
+		const servers = Object.fromEntries(
+			input.map(([name, uri]) => {
+				const definition: ServerEntry = { url: "https://example.test/mcp", ...unprefixed, exposeResources: true }
+				return [name, { ...cacheEntry([], [resource("guide", uri)]), configHash: computeServerHash(definition) }]
+			}),
+		)
+		const specs = resolveDirectTools(config, { version: 1, servers }, "server")
+		const expectedNames = input.map(([server, uri]) => {
+			const hash = createHash("sha256").update(`${server}\0${uri}`, "utf8").digest("hex").slice(0, 8)
+			return `read_guide_shared_${hash}`
+		})
+
+		expect(specs.map((spec) => spec.prefixedName)).toEqual(expectedNames)
+		expect(specs.map((spec) => spec.serverName)).toEqual(["alpha", "beta"])
+		expect(specs.map((spec) => spec.resourceUri)).toEqual(input.map(([, uri]) => uri))
 	})
 })
 

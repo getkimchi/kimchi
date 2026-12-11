@@ -2,7 +2,13 @@ import { createHash } from "node:crypto"
 import { expect, test } from "@microsoft/tui-test"
 import { fullText, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
-import { directMcpCall, gatewayMcpCall, modelReply, toolResultText } from "./support/mcp-model-script.js"
+import {
+	directMcpCall,
+	gatewayMcpCall,
+	modelReply,
+	semanticResourceToolName,
+	toolResultText,
+} from "./support/mcp-model-script.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -330,7 +336,16 @@ test("routes same-named PHP resources through semantic aliases", async ({ termin
 		{ name: "PHP", uri: "posthog://skills/integration/php", description: "PostHog integration for PHP" },
 	]
 	const calls = ["error_tracking", "integration"].map((category) =>
-		directMcpCall(`read_php_${category}`, {}, { serverName: "gateway" }),
+		directMcpCall(
+			semanticResourceToolName(
+				"read_php",
+				"gateway",
+				`posthog://skills/${category.replaceAll("_", "-")}/php`,
+				category,
+			),
+			{},
+			{ serverName: "gateway" },
+		),
 	)
 	await runMcpKimchiSession(
 		terminal,

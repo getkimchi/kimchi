@@ -211,6 +211,42 @@ describe("refreshPersistedGatewayCredentials", () => {
 		})
 	})
 
+	it("uses the resolved organization instead of a persisted organization header", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = {
+			Authorization: "Bearer stale",
+			"X-CastAi-Organization-Id": "org-stale",
+			"X-Custom": "preserved",
+		}
+		const current = {
+			...gateway,
+			entry: {
+				url: "https://api.cast.ai/mcp",
+				auth: { provider: "kimchi-dev" },
+				headers: { "X-CastAi-Organization-Id": "org-current" },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, current)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			auth: { provider: "kimchi-dev" },
+			headers: { "X-CastAi-Organization-Id": "org-current", "X-Custom": "preserved" },
+		})
+	})
+
+	it("removes previous provider auth and organization when the resolved credential is an API key", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].auth = { provider: "kimchi-dev" }
+		config.mcpServers["server-0"].headers = {
+			Authorization: "Bearer stale",
+			"X-CastAi-Organization-Id": "org-stale",
+			"X-Custom": "preserved",
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+		})
+	})
+
 	it.each([
 		["a custom endpoint", "https://attacker.example/mcp"],
 		["an insecure gateway address", "http://api.cast.ai/mcp"],
