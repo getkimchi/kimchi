@@ -127,6 +127,7 @@ import {
 	PERMISSION_EVENTS,
 	type PermissionDecision,
 	type PermissionDecisionSourceDetail,
+	type PermissionToolDecisionPayload,
 } from "./permissions-events.js"
 import {
 	clampMode,
@@ -309,6 +310,12 @@ function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailabl
 function classifierAnswerRunsUnprompted(verdict: ClassifierResult): boolean {
 	if (!verdict.ok) return false
 	return verdict.verdict === "safe" || verdict.riskScore === "low" || verdict.riskScore === "medium"
+}
+
+/** What a successful classification answered, for the decision event. Enums only. */
+function classifierDecisionFacts(verdict: ClassifierResult): PermissionToolDecisionPayload["classifier"] {
+	if (!verdict.ok) return undefined
+	return { verdict: verdict.verdict, ...(verdict.riskScore ? { riskScore: verdict.riskScore } : {}) }
 }
 
 function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
@@ -2565,7 +2572,15 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						classifierAnswerRunsUnprompted(verdict) &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
 					) {
-						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
+						emitToolDecision(
+							pi,
+							event,
+							mode,
+							"accept",
+							consentAccepted ? "user_approval" : "classifier",
+							undefined,
+							classifierDecisionFacts(verdict),
+						)
 						return undefined
 					}
 					if (!promptAvailable) {
@@ -2583,7 +2598,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 							return settledOutcome
 						}
-						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui")
+						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui", undefined, classifierDecisionFacts(verdict))
 						return {
 							block: true,
 							reason: `Classifier: ${verdict.reason}${

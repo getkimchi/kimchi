@@ -506,6 +506,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	}
@@ -537,6 +538,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	}
@@ -706,6 +708,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -783,6 +786,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "default",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -839,6 +843,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -1605,7 +1610,12 @@ describe("classifier outage escalation to the parent session", () => {
 			expect(seen).toHaveLength(0)
 			expect(decisions).toHaveBeenCalledTimes(1)
 			expect(decisions).toHaveBeenCalledWith(
-				expect.objectContaining({ decision: "accept", sourceDetail: "classifier", permissionMode: "default" }),
+				expect.objectContaining({
+					decision: "accept",
+					sourceDetail: "classifier",
+					permissionMode: "default",
+					classifier: { verdict: "requires-confirmation", riskScore },
+				}),
 			)
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
@@ -7699,6 +7709,7 @@ describe("permissions:tool_decision emissions", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "requires-confirmation", riskScore },
 			}),
 		])
 	})
@@ -7748,7 +7759,12 @@ describe("permissions:tool_decision emissions", () => {
 		).toBeUndefined()
 
 		expect(decisions).toEqual([
-			expect.objectContaining({ toolCallId: "tc-headless", decision: "accept", sourceDetail: "classifier" }),
+			expect.objectContaining({
+				toolCallId: "tc-headless",
+				decision: "accept",
+				sourceDetail: "classifier",
+				classifier: { verdict: "requires-confirmation", riskScore },
+			}),
 		])
 	})
 

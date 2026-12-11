@@ -24,6 +24,7 @@ export function emitToolDecision(
 	decision: "accept" | "reject",
 	sourceDetail: PermissionDecisionSourceDetail,
 	modeFlap?: PermissionToolDecisionPayload["modeFlap"],
+	classifier?: PermissionToolDecisionPayload["classifier"],
 ): void {
 	const payload: PermissionToolDecisionPayload = {
 		toolCallId: event.toolCallId,
@@ -33,6 +34,7 @@ export function emitToolDecision(
 		permissionMode,
 		...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
 		...(modeFlap ? { modeFlap } : {}),
+		...(classifier ? { classifier } : {}),
 	}
 	pi.events.emit(PERMISSION_EVENTS.TOOL_DECISION, payload)
 }

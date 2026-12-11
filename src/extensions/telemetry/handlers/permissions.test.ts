@@ -246,6 +246,107 @@ describe("handleToolDecision", () => {
 		expect(other?.attrs.mode_change_sources).toBeUndefined()
 	})
 
+	it("forwards the classifier's verdict and risk score on classifier decisions", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleToolDecision(ctx, {
+			toolCallId: "tc-safe",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "classifier",
+			permissionMode: "auto",
+			classifier: { verdict: "safe", riskScore: "low" },
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-medium",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "classifier",
+			permissionMode: "auto",
+			classifier: { verdict: "requires-confirmation", riskScore: "medium" },
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-blocked",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "classifier_no_ui",
+			permissionMode: "auto",
+			classifier: { verdict: "requires-confirmation" },
+		})
+
+		ctx.flushLogBuffer()
+
+		await vi.waitFor(() => {
+			const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+				(e) => e.eventName === TOOL_DECISION_EVENT,
+			)
+			expect(events).toHaveLength(3)
+		})
+		const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+			(e) => e.eventName === TOOL_DECISION_EVENT,
+		)
+		const safe = events.find((e) => e.attrs.tool_use_id === "tc-safe")
+		expect(safe?.attrs.source_detail).toBe("classifier")
+		expect(safe?.attrs.classifier_verdict).toBe("safe")
+		expect(safe?.attrs.classifier_risk_score).toBe("low")
+		const medium = events.find((e) => e.attrs.tool_use_id === "tc-medium")
+		expect(medium?.attrs.source_detail).toBe("classifier")
+		expect(medium?.attrs.classifier_verdict).toBe("requires-confirmation")
+		expect(medium?.attrs.classifier_risk_score).toBe("medium")
+		const blocked = events.find((e) => e.attrs.tool_use_id === "tc-blocked")
+		expect(blocked?.attrs.source_detail).toBe("classifier_no_ui")
+		expect(blocked?.attrs.classifier_verdict).toBe("requires-confirmation")
+		expect(blocked?.attrs.classifier_risk_score).toBeUndefined()
+	})
+
+	it("drops out-of-contract classifier facts instead of exporting them", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleToolDecision(ctx, {
+			toolCallId: "tc-bad-score",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "classifier",
+			permissionMode: "auto",
+			classifier: { verdict: "safe", riskScore: "critical" },
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-bad-verdict",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "classifier",
+			permissionMode: "auto",
+			classifier: { verdict: "maybe", riskScore: "low" },
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-other-source",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "readonly",
+			permissionMode: "default",
+			classifier: { verdict: "safe", riskScore: "low" },
+		})
+
+		ctx.flushLogBuffer()
+
+		await vi.waitFor(() => {
+			const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+				(e) => e.eventName === TOOL_DECISION_EVENT,
+			)
+			expect(events).toHaveLength(3)
+		})
+		const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+			(e) => e.eventName === TOOL_DECISION_EVENT,
+		)
+		const badScore = events.find((e) => e.attrs.tool_use_id === "tc-bad-score")
+		expect(badScore?.attrs.classifier_verdict).toBe("safe")
+		expect(badScore?.attrs.classifier_risk_score).toBeUndefined()
+		const badVerdict = events.find((e) => e.attrs.tool_use_id === "tc-bad-verdict")
+		expect(badVerdict?.attrs.classifier_verdict).toBeUndefined()
+		expect(badVerdict?.attrs.classifier_risk_score).toBeUndefined()
+		const otherSource = events.find((e) => e.attrs.tool_use_id === "tc-other-source")
+		expect(otherSource?.attrs.classifier_verdict).toBeUndefined()
+		expect(otherSource?.attrs.classifier_risk_score).toBeUndefined()
+	})
+
 	it("marks nested decisions with nested=true and parent_tool_use_id", async () => {
 		const ctx = new TelemetryContext(makeConfig())
 		handleToolDecision(ctx, {
