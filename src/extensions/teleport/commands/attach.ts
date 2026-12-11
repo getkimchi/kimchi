@@ -7,7 +7,7 @@ import { listSessions } from "../../../sandbox/worker/sessions.js"
 import type { Session } from "../../../sandbox/worker/types.js"
 import { createTabsOverlay } from "../overlay/overlay-component.js"
 import type { TeleportContext } from "../types.js"
-import { createTeleportProgress } from "../ui/progress.js"
+import { type CreateTeleportProgressOptions, createTeleportProgress } from "../ui/progress.js"
 import { authFailureMessage, refuse } from "./errors.js"
 
 export interface AttachArgs {
@@ -16,6 +16,8 @@ export interface AttachArgs {
 	/** The workspace's current server-stored name. Passed through to
 	 *  authenticateWorkspace so we don't clobber it on the auth PUT. */
 	workspaceName?: string
+	/** Progress overlay title and wait copy. Defaults to the "Teleport" overlay. */
+	progress?: CreateTeleportProgressOptions
 }
 
 export async function runAttachSession(args: AttachArgs, ctx: TeleportContext): Promise<void> {
@@ -26,7 +28,7 @@ export async function runAttachSession(args: AttachArgs, ctx: TeleportContext): 
 	const { workspaceId, sessionName } = args
 	const description = args.workspaceName ?? (basename(ctx.cwd) || "kimchi")
 
-	const progress = createTeleportProgress(ctx.ui)
+	const progress = createTeleportProgress(ctx.ui, args.progress)
 	let creds: WorkspaceCredentials
 	let session: Session
 	try {

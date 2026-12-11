@@ -1,4 +1,11 @@
-import { type Component, visibleWidth } from "@earendil-works/pi-tui"
+import type { Theme } from "@earendil-works/pi-coding-agent"
+import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
+import {
+	REMOTE_COLORS_CLOSE,
+	REMOTE_LABEL,
+	REMOTE_LABEL_SHORT,
+	remoteColors,
+} from "../../../components/remote-badge.js"
 import type { Tab } from "./tab-manager.js"
 
 export interface TabBarState {
@@ -6,57 +13,106 @@ export interface TabBarState {
 	activeIndex: number
 }
 
+export interface TabBarOptions {
+	theme: Theme
+	/** Shown after the REMOTE label. Empty or missing shows no name. */
+	workspaceName?: string
+}
+
 const SEP = "\x1b[2m │ \x1b[22m"
 const SEP_PLAIN = " │ "
+// Between the label (which ends in a space) and the tabs when there is no name.
+const LEAD_SEP_NO_NAME = "\x1b[2m│ \x1b[22m"
 const INV_OPEN = "\x1b[7m"
 const INV_CLOSE = "\x1b[27m"
 const DIM_OPEN = "\x1b[2m"
 const DIM_CLOSE = "\x1b[22m"
+const BOLD_OPEN = "\x1b[1m"
+const BOLD_CLOSE = "\x1b[22m"
 const WARN_OPEN = "\x1b[33m"
-const WARN_CLOSE = "\x1b[39m"
 const NAME_MAX = 16
+const LEAVE_HINT = "ctrl+d: leave "
+const HINT_GAP = 2
 
+interface Piece {
+	text: string
+	width: number
+}
+
+/**
+ * The overlay's first line: a full-width bar that says the screen below is a
+ * remote workspace. When space runs out it drops, in order: the leave hint,
+ * the WORKSPACE word, part of the name, then tabs (the name gets back the
+ * space the collapsed tabs free). REMOTE and the active tab stay.
+ */
 export class TabBar implements Component {
-	constructor(private readonly getState: () => TabBarState) {}
+	constructor(
+		private readonly getState: () => TabBarState,
+		private readonly opts: TabBarOptions,
+	) {}
 
 	render(width: number): string[] {
+		const w = Math.max(1, width)
 		const { tabs, activeIndex } = this.getState()
-		if (tabs.length === 0) return [pad("", width)]
+		const { bg, fg } = remoteColors(this.opts.theme)
+		const name = (this.opts.workspaceName ?? "").trim()
 
-		const labels = tabs.map((tab, i) => formatLabel(i, tab))
+		const labels = tabs.map((tab, i) => formatLabel(i, tab, fg))
 		const widths = labels.map((l) => visibleWidth(l.plain))
 		const sepWidth = visibleWidth(SEP_PLAIN)
-
-		const { start, end } = computeWindow(widths, sepWidth, activeIndex, width)
-
-		let line = ""
-		let usedWidth = 0
-		if (start > 0) {
-			const prefix = `${DIM_OPEN}…${DIM_CLOSE}`
-			line += prefix
-			usedWidth += 1
+		const allTabs = renderTabs(labels, widths, activeIndex, 0, tabs.length)
+		const windowed = (budget: number): Piece => {
+			const { start, end } = computeWindow(widths, sepWidth, activeIndex, budget)
+			return renderTabs(labels, widths, activeIndex, start, end)
 		}
-		for (let i = start; i < end; i++) {
-			if (i > start) {
-				line += SEP
-				usedWidth += sepWidth
+
+		const layout = (label: string, shownName: string, tabsPiece: Piece): Piece => {
+			const parts: Piece[] = [{ text: `${BOLD_OPEN} ${label} ${BOLD_CLOSE}`, width: label.length + 2 }]
+			if (shownName) parts.push({ text: ` ${shownName}`, width: 1 + visibleWidth(shownName) })
+			if (tabsPiece.width > 0) {
+				parts.push(shownName ? { text: SEP, width: sepWidth } : { text: LEAD_SEP_NO_NAME, width: 2 })
+				parts.push(tabsPiece)
 			}
-			const label = labels[i]
-			if (i === activeIndex) {
-				line += `${INV_OPEN}${label.styled}${INV_CLOSE}`
-			} else {
-				line += label.styled
-			}
-			usedWidth += widths[i]
-		}
-		if (end < tabs.length) {
-			const suffix = `${DIM_OPEN}…${DIM_CLOSE}`
-			line += suffix
-			usedWidth += 1
+			return { text: parts.map((p) => p.text).join(""), width: parts.reduce((n, p) => n + p.width, 0) }
 		}
 
-		const padCount = Math.max(0, width - usedWidth)
-		return [line + " ".repeat(padCount)]
+		const paint = (left: Piece, hint: boolean): string[] => {
+			let content = left.text
+			let used = left.width
+			if (hint) {
+				const gap = w - used - LEAVE_HINT.length
+				content += " ".repeat(gap) + LEAVE_HINT
+				used = w
+			}
+			if (used > w) return [`${bg}${fg}${truncateToWidth(content, w, "", true)}${REMOTE_COLORS_CLOSE}`]
+			return [`${bg}${fg}${content}${" ".repeat(w - used)}${REMOTE_COLORS_CLOSE}`]
+		}
+
+		const full = layout(REMOTE_LABEL, name, allTabs)
+		if (full.width + HINT_GAP + LEAVE_HINT.length <= w) return paint(full, true)
+		if (full.width <= w) return paint(full, false)
+
+		const short = layout(REMOTE_LABEL_SHORT, name, allTabs)
+		if (short.width <= w) return paint(short, false)
+
+		const noName = layout(REMOTE_LABEL_SHORT, "", allTabs)
+		if (name) {
+			// Room for " " + the cut name, with the separator that a name brings.
+			const room = w - noName.width - 1 - (sepWidth - 2)
+			if (room >= 2) return paint(layout(REMOTE_LABEL_SHORT, cutName(name, room), allTabs), false)
+		}
+
+		// Collapse the tabs. Keep a little room for the name, then give it back what is left.
+		const labelWidth = REMOTE_LABEL_SHORT.length + 2
+		if (name) {
+			const reserve = 1 + Math.min(name.length, 2)
+			const tabsPiece = windowed(w - labelWidth - sepWidth - reserve)
+			const room = w - labelWidth - sepWidth - tabsPiece.width - 1
+			if (room >= Math.min(name.length, 2)) {
+				return paint(layout(REMOTE_LABEL_SHORT, cutName(name, room), tabsPiece), false)
+			}
+		}
+		return paint(layout(REMOTE_LABEL_SHORT, "", windowed(w - labelWidth - 2)), false)
 	}
 
 	invalidate(): void {
@@ -64,7 +120,43 @@ export class TabBar implements Component {
 	}
 }
 
-function formatLabel(index: number, tab: Tab): { styled: string; plain: string } {
+function renderTabs(
+	labels: { styled: string; plain: string }[],
+	widths: number[],
+	activeIndex: number,
+	start: number,
+	end: number,
+): Piece {
+	if (labels.length === 0) return { text: "", width: 0 }
+	let text = ""
+	let width = 0
+	if (start > 0) {
+		text += `${DIM_OPEN}…${DIM_CLOSE}`
+		width += 1
+	}
+	for (let i = start; i < end; i++) {
+		if (i > start) {
+			text += SEP
+			width += visibleWidth(SEP_PLAIN)
+		}
+		text += i === activeIndex ? `${INV_OPEN}${labels[i].styled}${INV_CLOSE}` : labels[i].styled
+		width += widths[i]
+	}
+	if (end < labels.length) {
+		text += `${DIM_OPEN}…${DIM_CLOSE}`
+		width += 1
+	}
+	return { text, width }
+}
+
+/** Cut to `room` columns with "…", without a space before the "…". */
+function cutName(name: string, room: number): string {
+	if (name.length <= room) return name
+	return `${name.slice(0, Math.max(1, room - 1)).trimEnd()}…`
+}
+
+// `restoreFg` brings back the bar text color after the warning glyph.
+function formatLabel(index: number, tab: Tab, restoreFg: string): { styled: string; plain: string } {
 	const num = `${index + 1}`
 	const name = truncate(tab.session.name, NAME_MAX)
 	// Glyph precedence: degraded ⚠ > disconnected ○ > dirty • > clean.
@@ -76,7 +168,7 @@ function formatLabel(index: number, tab: Tab): { styled: string; plain: string }
 		tab.connectionStatus !== "open" && tab.connectionStatus !== "connecting" && tab.connectionStatus !== "disconnected"
 	if (degraded) {
 		const plain = `⚠${num}:${name}`
-		const styled = `${WARN_OPEN}⚠${WARN_CLOSE}${num}:${name}`
+		const styled = `${WARN_OPEN}⚠${restoreFg}${num}:${name}`
 		return { styled, plain }
 	}
 	if (tab.connectionStatus === "disconnected") {
@@ -94,12 +186,6 @@ function truncate(s: string, max: number): string {
 	if (s.length <= max) return s
 	if (max <= 1) return s.slice(0, max)
 	return `${s.slice(0, max - 1)}…`
-}
-
-function pad(s: string, width: number): string {
-	const len = visibleWidth(s)
-	if (len >= width) return s
-	return s + " ".repeat(width - len)
 }
 
 function computeWindow(

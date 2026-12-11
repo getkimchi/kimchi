@@ -73,6 +73,7 @@ import {
 } from "../prompt-construction/tool-visibility.js"
 import { buildRemotePlanPromptWithIntent } from "../remote-run/prompt-builder.js"
 import { isRemoteRunEnabled, runCloudAgent } from "../remote-run/runner.js"
+import { getYoloWarning } from "../remote-workspace/promo.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
@@ -1053,16 +1054,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// instead of the yolo-mode wording, which is only true without it.
 			// LENGTH CONSTRAINT: the yolo wording shares the TUI info line with
 			// the update-restart notice ("Update installed · Restart to update");
-			// the e2e test renders both at 160 columns, so keep this string short
-			// enough for the notice to fit beside it (see
+			// the e2e test renders both at 160 columns, so the yolo string must
+			// stay at 122 characters or less for the notice to fit beside it (see
 			// tests/e2e/tui/update-restart-notice.test.ts).
-			const dangerBypass = isDangerBypass()
-			ctx.ui.setStatus(
-				"permissions-warning",
-				dangerBypass
-					? "WARNING: ALL permission checks disabled, including your deny rules. Use only in throwaway/sandbox environments."
-					: "WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
-			)
+			ctx.ui.setStatus("permissions-warning", getYoloWarning(isDangerBypass(), ctx.mode))
 		} else if (!hasExecutableMode()) {
 			// Org policy is plan-only: no approved plan can ever proceed to
 			// execution and shift+tab has nowhere to go. Surface that from session

@@ -1,4 +1,14 @@
-export type WorkspaceStatus = "active" | "idle" | "hibernated" | "archived" | "completed"
+/** `archived` is a deleted workspace (restorable in the console); only unfiltered listings return it. */
+export type WorkspaceStatus =
+	| "active"
+	| "starting"
+	| "idle"
+	| "hibernated"
+	| "archived"
+	| "completed"
+	| "deleting"
+	| "failed"
+	| "terminated"
 
 export interface Workspace {
 	id: string
@@ -148,6 +158,8 @@ export interface ListWorkspacesOptions extends AuthenticateOptions {
 	orgId?: string
 	/** Pre-resolved user id — the listing is creator-filtered to this workspace owner. See orgId. */
 	userId?: string
+	/** Server-side status filter, one `statuses` param per value. Unset or empty lists every status. */
+	statuses?: readonly string[]
 }
 
 export interface GetQuotaUsageOptions extends AuthenticateOptions {
@@ -207,6 +219,8 @@ export class RemoteAuthError extends Error {
 	constructor(
 		message: string,
 		public readonly statusCode: number,
+		/** The server's own `message` from a JSON error body, when it sent one. */
+		public readonly serverMessage?: string,
 	) {
 		super(message)
 		this.name = "RemoteAuthError"

@@ -165,6 +165,9 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_WEB_APP_URL",
 	// sentinel set by the container orchestrator, not by users
 	"KIMCHI_SANDBOX",
+	// set by kimchi's own tmux in a remote workspace (remote-workspace/sessions)
+	"KIMCHI_TMUX",
+	"KIMCHI_WORKSPACE_NAME",
 	// debugging (set by kimchi itself when prompt debugging starts)
 	"KIMCHI_DEBUG_PROMPTS",
 	// internal binary / install plumbing

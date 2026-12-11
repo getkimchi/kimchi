@@ -229,14 +229,16 @@ describe("help — slash command list", () => {
 		}
 	})
 
-	it("removes only teleport while preserving the remote workspace commands", () => {
+	it("removes teleport and remote-sessions while preserving the remote workspace commands", () => {
 		const registered = registeredCommandNames()
-		expect(registered.has("teleport")).toBe(false)
-		expect(SLASH_COMMANDS).not.toHaveProperty("teleport")
-		for (const name of ["terminal", "sync", "remote-sessions", "ssh-config", "remote-run"]) {
+		for (const name of ["teleport", "remote-sessions"]) {
+			expect(registered.has(name), `/${name} must stay removed`).toBe(false)
+			expect(SLASH_COMMANDS).not.toHaveProperty(name)
+		}
+		for (const name of ["terminal", "sync", "remote-workspace", "ssh-config", "remote-run"]) {
 			expect(registered.has(name), `/${name} must remain registered`).toBe(true)
 		}
-		for (const name of ["terminal", "sync", "remote-sessions"]) {
+		for (const name of ["terminal", "sync", "remote-workspace"]) {
 			expect(SLASH_COMMANDS, `/${name} must remain advertised`).toHaveProperty(name)
 		}
 	})

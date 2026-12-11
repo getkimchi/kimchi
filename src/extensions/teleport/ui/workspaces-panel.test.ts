@@ -95,6 +95,48 @@ describe("WorkspacesPanel", () => {
 			expect(text).toContain("?")
 		})
 
+		it("renders a starting workspace dimmed with the console word 'Starting'", () => {
+			// Second row, so the selection highlight does not restyle it.
+			const { panel } = makePanel([
+				makeRow({ name: "alpha" }),
+				makeRow({ id: "ws-dddddddd-4", name: "delta", status: "starting", sessionCount: "?" }),
+			])
+			const lines = panel.render(120)
+			const row = lines.find((l) => stripAnsi(l).includes("delta")) ?? ""
+			expect(stripAnsi(row)).toContain("Starting")
+			expect(row).toContain("\x1b[2mStarting")
+		})
+
+		it.each([
+			["active", "Active"],
+			["idle", "Idle"],
+			["hibernated", "Hibernated"],
+			["archived", "Archived"],
+			["completed", "Completed"],
+			["deleting", "Deleting"],
+			["failed", "Failed"],
+			["terminated", "Terminated"],
+		] as const)("renders %s with the console word %s", (status, label) => {
+			const { panel } = makePanel([makeRow({ name: "alpha" }), makeRow({ id: "ws-e", name: "echo", status })])
+			const row =
+				panel
+					.render(120)
+					.map(stripAnsi)
+					.find((l) => l.includes("echo")) ?? ""
+			expect(row).toContain(label)
+			expect(row).not.toContain(` ${status} `)
+		})
+
+		it("renders '-' for a workspace without tmux", () => {
+			const { panel } = makePanel([makeRow({ name: "plainbox", sessionCount: "-" })])
+			const lines = panel.render(120).map(stripAnsi)
+			const header = lines.find((l) => l.includes("SESSIONS")) ?? ""
+			const row = lines.find((l) => l.includes("plainbox")) ?? ""
+			const at = header.indexOf("SESSIONS")
+			expect(at).toBeGreaterThan(0)
+			expect(row.slice(at, at + "SESSIONS".length).trim()).toBe("-")
+		})
+
 		it("renders a numeric session count when known", () => {
 			const { panel } = makePanel([makeRow({ name: "alpha", sessionCount: 7 })])
 			const text = panel.render(120).map(stripAnsi).join("\n")

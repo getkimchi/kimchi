@@ -4,7 +4,6 @@ import { loadConfig } from "../../config.js"
 import { isWindows } from "../../utils/os-metadata.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
 import { TeleportRefusal } from "./commands/errors.js"
-import { runRemoteSessions } from "./commands/remote-sessions.js"
 import { runSshConfig } from "./commands/ssh-config.js"
 import { runSync } from "./commands/sync.js"
 import { runTerminal } from "./commands/terminal.js"
@@ -50,10 +49,6 @@ export default function teleportExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("sync", {
 		description: "Sync files between local and sandbox workspace",
 		handler: makeHandler(runSync),
-	})
-	pi.registerCommand("remote-sessions", {
-		description: "Browse workspaces and their kimchi sessions",
-		handler: makeHandler(runRemoteSessions),
 	})
 	pi.registerCommand("ssh-config", {
 		description: "Refresh ~/.config/kimchi/ssh_config from your workspaces",

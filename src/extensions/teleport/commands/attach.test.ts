@@ -152,6 +152,25 @@ describe("runAttachSession", () => {
 		expect(ui.custom).toHaveBeenCalledOnce()
 	})
 
+	it("uses the default progress overlay when no progress copy is passed", async () => {
+		listSessionsMock.mockResolvedValue([{ name: "pick-me", agentMode: "PTY" }])
+		const { ctx, ui } = makeCtx()
+
+		await runAttachSession({ workspaceId: "w-1", sessionName: "pick-me" }, ctx)
+
+		expect(progressMock).toHaveBeenCalledWith(ui, undefined)
+	})
+
+	it("passes the caller's progress title and wait copy to the overlay", async () => {
+		listSessionsMock.mockResolvedValue([{ name: "pick-me", agentMode: "PTY" }])
+		const { ctx, ui } = makeCtx()
+		const progress = { title: "Remote workspace", activityLabel: "Restoring workspace" }
+
+		await runAttachSession({ workspaceId: "w-1", sessionName: "pick-me", progress }, ctx)
+
+		expect(progressMock).toHaveBeenCalledWith(ui, progress)
+	})
+
 	it("refuses when the named session no longer exists", async () => {
 		listSessionsMock.mockResolvedValue([{ name: "someone-else", agentMode: "PTY" }])
 		const { ctx, ui } = makeCtx()

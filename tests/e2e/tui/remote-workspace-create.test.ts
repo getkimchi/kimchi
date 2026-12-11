@@ -1,0 +1,196 @@
+import { expect, test } from "@microsoft/tui-test"
+import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import {
+	type FakeRemoteWorkspace,
+	MIXED_OAUTH_APPS,
+	startFakeRemoteWorkspace,
+} from "./support/fake-remote-workspace.js"
+import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+
+test.use(TUI_TEST_CONFIG)
+
+const TEMPLATES = [
+	{
+		id: "t-py",
+		name: "python",
+		description: "Python 3.12",
+		spec: { resources: { cpu: "2", memory: "4Gi" } },
+	},
+	{ id: "t-node", name: "node", description: "Node and pnpm", spec: { resources: { cpu: "4", memory: "8Gi" } } },
+]
+
+function puts(fake: FakeRemoteWorkspace) {
+	return fake.calls.filter((c) => c.method === "PUT")
+}
+
+test("a user with no workspace creates one and stops", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspace")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Workspace name", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("no workspaces opens the wizard on the Name tab")
+
+				// The name starts as the folder name; replace it.
+				terminal.write("\x7f".repeat(60))
+				terminal.write("shop")
+				await waitForText(terminal, "> shop█", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "4 vCPU · 8Gi", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).toContain("+ Create new template…")
+				trace.step("the template step lists templates with their size")
+
+				terminal.write("pnpm")
+				await waitForText(terminal, (text) => text.includes("Filter: pnpm") && !text.includes("Python 3.12"), {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				terminal.submit("")
+				await waitForText(terminal, "Your organization has no OAuth apps yet", {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				trace.step("filtering picks the node template")
+
+				expect(viewText(terminal)).toContain("□ Connections")
+				// The Connections step is optional: Continue goes on.
+				terminal.submit("")
+				await waitForText(terminal, "Open credentials in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+
+				terminal.keyDown()
+				terminal.submit("")
+				await waitForText(terminal, "Press Enter to create workspace", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).toContain("Template: node")
+				terminal.submit("")
+				await waitForText(terminal, 'Workspace "shop" is ready', { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				trace.step("create runs and the ready choice shows")
+
+				terminal.keyDown()
+				terminal.keyDown()
+				terminal.submit("")
+				await waitForText(terminal, (text) => !text.includes("is ready"), {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				const created = puts(fake)
+				expect(created).toHaveLength(1)
+				expect(created[0]?.body).toEqual({ description: "shop", options: {}, templateName: "node" })
+				expect(fake.calls.some((c) => c.path.endsWith(":resume"))).toBe(false)
+				trace.step("Done stops after one PUT with the name and template")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("the Connections step lists every manually added OAuth app", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES, oauthApps: MIXED_OAUTH_APPS })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-connections",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspace")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Sentry · sentry.io  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				const view = viewText(terminal)
+				expect(view).toContain("Connect your accounts before you create the workspace.")
+				const rows = ["Github · github.com", "Gitlab · gitlab.com", "Sentry · sentry.io"].map((r) => view.indexOf(r))
+				expect(rows.every((i) => i >= 0)).toBe(true)
+				expect(rows).toEqual([...rows].sort((a, b) => a - b))
+				expect(view).not.toContain("Sentry MCP server")
+				trace.step("GitHub and GitLab come first, then Sentry; the MCP-only app is hidden")
+
+				terminal.keyEscape()
+				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
+				expect(puts(fake)).toEqual([])
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("cancelling the wizard creates nothing", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-cancel",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspace")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.keyEscape()
+				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
+				expect(puts(fake)).toEqual([])
+				trace.step("Esc says nothing was created and makes no PUT")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("a failed create keeps the answers and shows the server's reason", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({
+		workspaces: [],
+		templates: [],
+		createFailure: { status: 403, body: { message: "workspace creation is disabled for this organization" } },
+	})
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-forbidden",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspace")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "server defaults", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("an org without templates offers Default")
+
+				terminal.submit("")
+				// Continue on the Connections step, then Skip on Credentials.
+				terminal.submit("")
+				terminal.keyDown()
+				terminal.submit("")
+				await waitForText(terminal, "Template: Default", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(
+					terminal,
+					"Workspace creation is disabled for this organization. Ask an admin, or pick another template.",
+					{ timeoutMs: STARTUP_TIMEOUT_MS, full: false },
+				)
+				expect(viewText(terminal)).toContain("Template: Default")
+				expect(puts(fake)).toHaveLength(1)
+				expect(puts(fake)[0]?.body).toEqual({ description: expect.any(String), options: {} })
+				trace.step("the 403 reason shows on the Create tab with the answers kept")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})

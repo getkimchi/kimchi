@@ -1,0 +1,149 @@
+import { expect, test } from "@microsoft/tui-test"
+import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { startFakeRemoteWorkspace } from "./support/fake-remote-workspace.js"
+import { type FakeSsh, type FakeSshState, installFakeSsh } from "./support/fake-ssh.js"
+import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+
+test.use(TUI_TEST_CONFIG)
+
+const LIST_HINT = "→: sessions"
+const REMOTE_SCREEN = "FAKE REMOTE KIMCHI"
+const CTRL_BACKSLASH = "\x1c"
+
+async function withWorkspace(
+	terminal: Parameters<typeof runKimchiSession>[0],
+	artifactName: string,
+	state: FakeSshState,
+	body: (ssh: () => FakeSsh, trace: { step(name: string): void }) => Promise<void>,
+): Promise<void> {
+	const fake = await startFakeRemoteWorkspace({
+		workspaces: [{ id: "ws-qa", description: "QA Fix 1", status: "ACTIVE" }],
+	})
+	let ssh: FakeSsh | undefined
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName,
+				responses: [],
+				seedHome: (homeDir) => {
+					ssh = installFakeSsh(homeDir, state)
+					return { env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...ssh.env } }
+				},
+			},
+			async (_fixture, trace) => {
+				if (!ssh) throw new Error("fake ssh was not installed")
+				const installed = ssh
+				await body(() => installed, trace)
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+}
+
+test("d stops a running session after a confirm that starts on Cancel", async ({ terminal }) => {
+	await withWorkspace(
+		terminal,
+		"remote-workspace-ssh-stop",
+		{ tmux: "tmux 3.4", sessions: [{ name: "fix-login" }] },
+		async (ssh, trace) => {
+			terminal.submit("/remote-workspace")
+			await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+			terminal.keyRight()
+			await waitForText(terminal, /fix-login\s+Disconnected/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			terminal.keyPress("d")
+			await waitForText(
+				terminal,
+				"Stop session fix-login in QA Fix 1? kimchi exits. Saved chats stay in the workspace.",
+				{
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				},
+			)
+			expect(viewText(terminal)).toMatch(/→ Cancel/)
+			expect(viewText(terminal)).toContain("Stop fix-login")
+			trace.step("d asks first, with Cancel selected")
+
+			terminal.keyDown()
+			terminal.submit("")
+			await waitForText(terminal, /QA Fix 1\s+0\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+			const remote = ssh().read()
+			expect(remote.log.some((c) => c.includes("kill-session -t '=fix-login'"))).toBe(true)
+			expect(remote.sessions).toEqual([])
+			trace.step("Stop ends the tmux session and the refreshed list counts none")
+
+			expect(viewText(terminal)).toMatch(/│\s+Stopped fix-login\s+│/)
+			trace.step("the browser says what was stopped")
+
+			// The browser covers the same notice in the chat; close it to read that one.
+			terminal.keyEscape()
+			await waitForText(terminal, (text) => !text.includes(LIST_HINT) && text.includes("Stopped fix-login"), {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("closing the browser shows the stop notice")
+		},
+	)
+})
+
+test("without tmux the session runs over plain ssh and ends when you leave", async ({ terminal }) => {
+	await withWorkspace(terminal, "remote-workspace-ssh-plain", { tmux: null }, async (ssh, trace) => {
+		terminal.submit("/remote-workspace")
+		await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		expect(viewText(terminal)).toMatch(/QA Fix 1\s+-\s+Active/)
+		terminal.keyRight()
+		await waitForText(terminal, "Running sessions need tmux in the workspace.", {
+			timeoutMs: INPUT_TIMEOUT_MS,
+			full: false,
+		})
+		trace.step("a workspace without tmux shows '-' and explains its empty sessions level")
+
+		terminal.keyPress("n")
+		await waitForText(terminal, REMOTE_SCREEN, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		const log = ssh().read().log
+		expect(log.some((c) => c.includes(" new-session "))).toBe(false)
+		expect(log.at(-1)).toBe(
+			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && exec bash -lc 'exec kimchi'",
+		)
+		await waitForText(terminal, "FAKE NOTICE This workspace has no tmux 3.2+", {
+			timeoutMs: INPUT_TIMEOUT_MS,
+			full: false,
+		})
+		trace.step("n runs kimchi over plain ssh without tmux, and the remote screen says why it ends on leave")
+
+		terminal.write(CTRL_BACKSLASH)
+		await waitForText(terminal, "To continue a saved chat, use + Resume a saved chat in /remote-workspace.", {
+			timeoutMs: INPUT_TIMEOUT_MS,
+			full: false,
+		})
+		const view = viewText(terminal)
+		expect(view).toContain("This workspace has no tmux 3.2+, so the session stops when you disconnect.")
+		expect(view).toMatch(/Session [a-z0-9-]+ in QA Fix 1 ended\./)
+		trace.step("after leaving, the no-tmux warning and the ended notice both show")
+	})
+})
+
+test("the resume row starts the remote kimchi's saved-chat picker", async ({ terminal }) => {
+	await withWorkspace(terminal, "remote-workspace-ssh-resume", { tmux: "tmux 3.4" }, async (ssh, trace) => {
+		terminal.submit("/remote-workspace")
+		await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		terminal.keyRight()
+		await waitForText(terminal, /> \+ Resume a saved chat/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+		terminal.submit("")
+		await waitForText(terminal, REMOTE_SCREEN, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		const created = ssh()
+			.read()
+			.log.find((c) => c.includes(" new-session "))
+		expect(created).toContain("bash -lc 'exec kimchi --resume'")
+		expect(created).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox'/)
+		trace.step("Enter on the resume row starts kimchi --resume in tmux")
+
+		terminal.write(CTRL_BACKSLASH)
+		await waitForText(terminal, /Left resume-[a-z0-9]{6} in QA Fix 1\. It keeps running\./, {
+			timeoutMs: INPUT_TIMEOUT_MS,
+			full: false,
+		})
+		trace.step("leaving says the resumed chat keeps running")
+	})
+})

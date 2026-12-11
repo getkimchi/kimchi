@@ -627,7 +627,7 @@ async function handlePrCompletion(
 	const doRequestChanges = async (feedback: string): Promise<boolean> => {
 		if (!opts.acpSessionId) {
 			ctx.ui.notify(
-				"Cannot steer: this run's ACP session id was not captured, so the kept session cannot be steered. The session stays alive — use the remote-sessions panel.",
+				"Cannot steer: this run's ACP session id was not captured, so the kept session cannot be steered. The session stays alive — use /remote-workspace.",
 				"error",
 			)
 			return false

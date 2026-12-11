@@ -1,5 +1,6 @@
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
 import type { TUI } from "@earendil-works/pi-tui"
+import { getSideChatHost } from "../../side-chat/harness.js"
 
 export type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
@@ -99,6 +100,12 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 			// best-effort
 		}
 		resumeTui(opts.tui)
+		// The child may have set the terminal title, and nothing else resets it.
+		try {
+			getSideChatHost()?.restoreTerminalTitle()
+		} catch {
+			// best-effort
+		}
 	}
 }
 

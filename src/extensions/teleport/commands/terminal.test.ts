@@ -174,6 +174,24 @@ describe("runTerminal", () => {
 		expect(runChild.mock.calls[0][0].env.KIMCHI_ORGANIZATION_ID).toBeUndefined()
 	})
 
+	it("names the workspace by a short ID in the connecting line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to 33333333…", "info")
+	})
+
+	it("names the workspace by the name the caller passes in the connecting line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to QA Ssh 1…", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("Connecting to 33333333…", "info")
+	})
+
 	it("builds the expected ssh argv and env, returning on exit 0", async () => {
 		const { ctx } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
@@ -242,6 +260,22 @@ describe("runTerminal", () => {
 		expect(progressController.step.mock.calls.map(([label]) => label)).toEqual(["Authenticating", "Preparing sandbox"])
 		expect(progressController.complete.mock.calls.map(([label]) => label)).toEqual(["Authenticated", "Sandbox ready"])
 		expect(progressController.stop).toHaveBeenCalledOnce()
+	})
+
+	it("uses the progress title the caller gives", async () => {
+		const { ctx } = makeCtx()
+		const runChild = vi.fn().mockResolvedValue(0)
+
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: runChild,
+			progressTitle: "Remote workspace",
+		})
+
+		expect(progressMock).toHaveBeenCalledWith(ctx.ui, {
+			title: "Remote workspace",
+			activityLabel: "Resuming remote workspace",
+		})
+		expect(runChild).toHaveBeenCalledOnce()
 	})
 
 	it("does not provision credentials or start SSH when workspace readiness fails", async () => {

@@ -2,6 +2,11 @@ import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { type Terminal, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const m = vi.hoisted(() => ({ getSideChatHost: vi.fn() }))
+vi.mock("../../side-chat/harness.js", () => ({ getSideChatHost: m.getSideChatHost }))
+
+import { createSideChatHost } from "../../__mocks__/side-chat-host.js"
 import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
 const CHILD_ENTRY = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
@@ -24,6 +29,7 @@ const stderrWrites: string[] = []
 let failNextStdoutWrite = false
 
 beforeEach(() => {
+	m.getSideChatHost.mockReset()
 	log.length = 0
 	stderrWrites.length = 0
 	failNextStdoutWrite = false
@@ -103,6 +109,41 @@ function expectWritersRestored() {
 	expect(log.at(-1)).toBe("write:stdout-after")
 	expect(stderrWrites).toEqual(["stderr-after"])
 }
+
+describe("runChildWithTTYHandoff: terminal title", () => {
+	function titleHost(setTitle: () => void) {
+		const { host } = createSideChatHost()
+		vi.mocked(host.restoreTerminalTitle).mockImplementation(setTitle)
+		m.getSideChatHost.mockReturnValue(host)
+	}
+	const failingTitle = () => {
+		throw new Error("no terminal")
+	}
+
+	it.each(CHILD_ENDINGS)("sets kimchi's own title again after the repaint when %s", async (_label, end) => {
+		titleHost(() => {
+			log.push("title")
+		})
+		const { child, result } = startHandoff()
+		end(child as EventEmitter)
+		await result.catch(() => {})
+		expect(log.slice(-2)).toEqual(["render", "title"])
+	})
+
+	it("keeps the exit code when the title cannot be set", async () => {
+		titleHost(failingTitle)
+		const { child, result } = startHandoff()
+		child.emit("exit", 3, null)
+		await expect(result).resolves.toBe(3)
+	})
+
+	it("keeps the spawn error when the title cannot be set", async () => {
+		titleHost(failingTitle)
+		const { child, result } = startHandoff()
+		child.emit("error", new Error("spawn failed"))
+		await expect(result).rejects.toThrow("spawn failed")
+	})
+})
 
 describe("runChildWithTTYHandoff", () => {
 	it("stops the TUI and gives the child a clean screen, then restarts and repaints the TUI", async () => {

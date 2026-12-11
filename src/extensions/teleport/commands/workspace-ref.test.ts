@@ -240,7 +240,10 @@ describe("resolveWorkspaceRef", () => {
 		await expect(resolveWorkspaceRef(ctx, "bogus", { onEmpty: { kind: "mint" } })).rejects.toBeInstanceOf(
 			TeleportRefusal,
 		)
-		expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/No workspace matching "bogus"/), "error")
+		expect(ui.notify).toHaveBeenCalledWith(
+			'No workspace matching "bogus". Try /remote-workspace to see the available ones.',
+			"error",
+		)
 	})
 
 	it("mints a new id (no name, isNew:true) when no ref, no workspaces (onEmpty=mint)", async () => {

@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest"
-import { formatBytes, formatK8sBytes, formatK8sBytesPair, formatMillicores } from "./format-bytes.js"
+import { formatBytes, formatK8sBytes, formatK8sBytesPair, formatMillicores, formatVcpu } from "./format-bytes.js"
+
+describe("formatVcpu", () => {
+	it.each([
+		[4000, "4 vCPU"],
+		[250, "0.25 vCPU"],
+		[2500, "2.5 vCPU"],
+		[100000, "100 vCPU"],
+		[500, "0.5 vCPU"],
+		[333, "0.33 vCPU"],
+		[0, "0 vCPU"],
+	])("%i millicores → %s", (millicores, expected) => {
+		expect(formatVcpu(millicores)).toBe(expected)
+	})
+})
 
 describe("formatMillicores", () => {
 	it.each<[number, string]>([

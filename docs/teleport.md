@@ -1,6 +1,6 @@
 # Remote workspace commands
 
-Kimchi can connect to cloud sandboxes (workspaces) and run interactive PTY sessions inside them. You can open multiple sessions per workspace, sync files between your local machine and a sandbox, and switch between sessions with a tabbed terminal overlay.
+Kimchi can connect to cloud sandboxes (workspaces). You can open a shell in a workspace, run kimchi sessions there, and sync files between your local machine and a workspace.
 
 ## Availability
 
@@ -34,14 +34,7 @@ You reference a workspace by:
 
 ### Session
 
-A **session** is a named PTY terminal session running inside a workspace. Each session has its own shell, working directory, and message history. Sessions are long-lived — they keep running on the server after you disconnect.
-
-### Tab
-
-When you open a session through the PTY overlay, it appears as a **tab** in the tab bar at the top of the screen. Tabs can be:
-
-- **Eager** — actively connected via WebSocket.
-- **Lazy** — present in the tab bar but disconnected. The WebSocket opens only when you switch to the tab. This keeps socket usage low.
+A **session** is a kimchi that runs in tmux inside a workspace. It keeps running after you disconnect. Without tmux 3.2 or newer in the workspace, the session stops when you disconnect.
 
 ---
 
@@ -49,7 +42,7 @@ When you open a session through the PTY overlay, it appears as a **tab** in the 
 
 ### `/terminal`
 
-Open a raw SSH shell into a workspace. This bypasses the PTY overlay and gives you a plain SSH session, useful for debugging or running one-off commands.
+Open a raw SSH shell into a workspace. This gives you a plain SSH session, useful for debugging or running one-off commands.
 
 ```
 /terminal [workspace]
@@ -147,104 +140,19 @@ On completion, a summary shows the number of files and bytes transferred.
 
 ---
 
-### `/remote-sessions`
+### `/remote-workspace`
 
-Browse and manage all workspaces and their sessions through a single interactive TUI panel. This replaces the former `/sessions` and `/workspaces` commands.
-
-```
-/remote-sessions
-```
-
-This opens a full-screen **tree** panel: each workspace is a top-level row, with its sessions nested beneath it (drawn with `├─` / `└─` connectors). Columns are `NAME / SESSION`, `STATUS`, and `LAST ACTIVITY`.
-
-Opening the panel is read-only and does not resume hibernated workspaces or restore archived workspaces. Inactive workspaces remain visible with an unknown session count; selecting a hibernated workspace and pressing Enter opens a terminal and resumes it explicitly.
-
-**Status:**
-
-| Status | Meaning |
-|---|---|
-| **active** | Session is alive and has a client connected. |
-| **disconnected** | Session is alive but no client is connected. |
-| **idle** | Session exists on the server but is not alive (e.g. process exited). |
-| **hibernated** | Workspace is suspended. Its sessions are not queried until you explicitly resume it. |
-| **archived** | Workspace is archived and inactive. Its sessions are not queried while browsing. |
-| **completed** | Session has finished and been cleaned up. |
-| **unreachable** | Could not reach the workspace to list its sessions — shown on the workspace row, which then has no nested sessions. |
-
-**Panel keybindings:**
-
-The action keys are context-aware — they apply to whichever kind of row (workspace or session) is selected.
-
-| Key | Action |
-|---|---|
-| `↑` / `↓` or `j` / `k` | Navigate across workspaces and sessions |
-| `Enter` | On a workspace: open a raw SSH terminal (`/terminal`). On a session: attach to it (opens the PTY overlay) |
-| `d` | Delete the selected workspace (and all its sessions) or the selected session — with confirmation |
-| `r` | Rename the selected workspace (no-op on a session — session renaming isn't supported) |
-| `Esc` or `q` or `x` | Close the panel |
+`/remote-workspace` replaces `/remote-sessions`. It lists your workspaces and their sessions
+without waking any of them, and lets you open a shell, reattach, start a new session, rename
+and delete. See [remote-workspace.md](remote-workspace.md).
 
 ---
 
-## The PTY overlay
+## Attached to a session
 
-When you attach to a session with `/remote-sessions`, you enter the **tabbed PTY overlay**. This is a fullscreen TUI that hosts one or more terminal sessions as tabs.
-
-### Tab bar
-
-A tab bar appears at the top of the screen. Each tab shows its index and session name:
-
-```
- 1:my-task │ 2:shell │⚠3:logs │ 4:server
-```
-
-**Tab indicators:**
-
-| Indicator | Meaning |
-|---|---|
-| **Inverted background** | Active tab |
-| `•` (dot) | Dirty — the tab received new output while it was inactive |
-| `○` (circle) | Disconnected — lazy tab, WebSocket not yet opened |
-| `⚠` (warning) | Degraded — reconnecting or fatal error |
-| `…` (ellipsis) | Tab bar is truncated; more tabs exist off-screen |
-
-### Tab navigation
-
-The overlay uses a **Ctrl+B chord** system for switching tabs. Press `Ctrl+B`, release, then press the operand key:
-
-| Chord | Action |
-|---|---|
-| `Ctrl+B` `n` | Next tab |
-| `Ctrl+B` `p` | Previous tab |
-| `Ctrl+B` `1`–`9` | Jump directly to tab 1–9 |
-| `Ctrl+B` `Esc` | Cancel the chord |
-| `Ctrl+D` | Exit the overlay entirely and return to local kimchi |
-
-The chord state resets after one operand. Unknown operands are silently consumed so they don't leak into the active shell.
-
-When you switch to a lazy tab, the WebSocket connects on demand and the session becomes active.
-
-### Scrollback and selection
-
-- **Scrollback** is handled natively by the terminal emulator. Mouse scroll events are forwarded to the remote session.
-- **Mouse selection**: Click and drag to select text. Holding `Shift` or `Option` while selecting copies the selection directly to your **local clipboard** (bypassing the terminal's mouse protocol and any remote clipboard). This is the recommended way to copy from the remote sandbox to your local machine.
-- **OSC 52 clipboard sync**: Remote programs that emit OSC 52 escape sequences (e.g. tmux with `set -g set-clipboard on`) automatically sync their clipboard to your local machine.
-
-### Reconnection
-
-If the WebSocket connection drops, the overlay shows a status banner and attempts automatic reconnection:
-
-| Banner | Meaning | User action |
-|---|---|---|
-| `connecting…` | Initial connection in progress | Wait |
-| `reconnecting in Ns (attempt M)…` | Transient disconnect, auto-retrying | Wait |
-| `connection lost — ctrl+r retry · ctrl+d exit` | Recoverable fatal error | Press `Ctrl+R` to force a manual retry, or `Ctrl+D` to exit |
-| `fatal: <reason> (<code>) — ctrl+d exit` | Non-recoverable fatal error (session terminated) | Press `Ctrl+D` to exit |
-
-The overlay automatically refreshes the authentication token when it nears expiry, so long-running sessions stay connected.
-
-### Closing tabs
-
-When a session terminates normally (e.g. you type `exit` in the shell), its tab closes. If that was the last tab, the overlay exits and you return to local kimchi. A tab closed by a fatal error stays in the tab bar so you can see the banner and decide whether to retry or exit.
+When you attach to a session with `/remote-workspace`, kimchi gives your terminal to `ssh`. The
+screen then belongs to the kimchi in the workspace. `Ctrl+\` leaves and the session keeps
+running. See [remote-workspace.md](remote-workspace.md#attached-to-a-session).
 
 ---
 
@@ -253,25 +161,24 @@ When a session terminates normally (e.g. you type `exit` in the shell), its tab 
 ### Re-enter a workspace later
 
 ```
-/remote-sessions             # find your session under its workspace, press Enter to attach
+/remote-workspace  # → shows the sessions of a workspace, Enter attaches
 ```
 
 ### Multiple sessions in one workspace
 
 ```
-/remote-sessions             # attach to a session
-# (in overlay)
-# Ctrl+B n  to cycle to other sessions in the same workspace
-# Ctrl+B 2  to jump directly to tab 2
+/remote-workspace  # n on a workspace starts another session
+# in the session
+Ctrl+\             # leave it running, then open /remote-workspace to pick another
 ```
 
-Sessions share the same workspace filesystem but have independent shells and histories.
+Sessions share the same workspace filesystem but have independent chats.
 
 ### Raw SSH for debugging
 
 ```
 /terminal mybox
-# run commands, inspect files outside the PTY overlay
+# run commands, inspect files
 exit                         # return to kimchi
 ```
 
@@ -291,18 +198,18 @@ exit                         # return to kimchi
 ### Manage sessions and workspaces
 
 ```
-/remote-sessions   # tree of all workspaces and their sessions:
-                   #   Enter on a workspace → SSH terminal; on a session → attach
-                   #   d → delete workspace or session; r → rename workspace
+/remote-workspace  # two levels: workspaces, then the sessions of one workspace
+                   #   → shows the sessions of a workspace; ← goes back
+                   #   Enter on a workspace → shell; on a session → attach
+                   #   n → new session; d → delete workspace or stop session; r → rename workspace
 ```
 
 ### Recover from a lost connection
 
+With tmux in the workspace, the session keeps running. Reattach to it:
+
 ```
-# overlay shows: "connection lost — ctrl+r retry · ctrl+d exit"
-Ctrl+R           # force reconnect with fresh token
-# or
-Ctrl+D           # exit overlay, then /remote-sessions to reattach later
+/remote-workspace  # → on the workspace, then Enter on the session
 ```
 
 ---
@@ -315,11 +222,11 @@ If `rsync` is not on your `PATH`, `/sync` will fail with an install hint. On mac
 
 ### Session not found
 
-If you reference a session that no longer exists, kimchi will suggest using `/remote-sessions` to browse available sessions. Sessions that have finished and been cleaned up server-side cannot be reattached.
+If you reference a session that no longer exists, kimchi will suggest using `/remote-workspace` to browse available sessions. Sessions that have finished and been cleaned up server-side cannot be reattached.
 
 ### Workspace not found
 
-If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-sessions` to list your available workspaces.
+If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-workspace` to list your available workspaces.
 
 With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
 

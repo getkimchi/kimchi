@@ -1,3 +1,4 @@
+import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it } from "vitest"
 import { frameBox, frameOf } from "../__mocks__/side-chat-host.js"
@@ -34,6 +35,10 @@ describe("upstream compatibility", () => {
 	it("finds every private member it patches in the pinned upstream", () => {
 		expect(missingHarnessMembers()).toEqual([])
 		expect(installSideChatHarnessPatch()).toBe(true)
+	})
+
+	it("finds the method that sets the terminal title", () => {
+		expect(typeof Reflect.get(InteractiveMode.prototype, "updateTerminalTitle")).toBe("function")
 	})
 
 	it("installs once", () => {
