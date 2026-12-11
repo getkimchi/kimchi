@@ -51,9 +51,9 @@ describe("default agents — subagent system prompt snapshot", () => {
 		expect(output).toContain("You are a general-purpose coding agent for complex, multi-step tasks.")
 		expect(output).toContain("## Working Style")
 		// Core guidelines are injected (includeCoreGuidelines: true)
-		expect(output).toContain("Be concise; act and move on without restating completed steps")
-		expect(output).toContain("Never guess, assume, or fabricate")
-		expect(output).toContain("Documents directory")
+		expect(output).toContain("## Doing the task")
+		expect(output).toContain("## Done means the task's criteria pass")
+		expect(output).toContain("Failing tests block completion")
 		// Available tools are listed
 		expect(output).toContain("## Available Tools")
 		expect(output).toContain("- read")
@@ -93,7 +93,7 @@ Keep these parent rules.`
 		expect(output).not.toContain("list_models")
 	})
 
-	it("regenerates inherited tool guidance from append-mode agent tools", () => {
+	it("strips the parent's tool sections and keeps its rules in append mode", () => {
 		const appendAgent: AgentConfig = {
 			name: "Test-Restricted-Append",
 			description: "Test restricted append agent",
@@ -126,12 +126,10 @@ Keep these parent rules.`
 			activeToolNames: ["read"],
 		})
 
-		expect(output).toContain("## Output & Truncation")
-		expect(output).toContain("File reads:")
+		// The parent's tool sections are stripped and not regenerated: the
+		// subagent gets its own tool list and the task rules from its persona.
 		expect(output).not.toContain("Bash guidance from parent")
 		expect(output).not.toContain("Content search guidance from parent")
-		expect(output).toContain("## Tool Selection")
-		expect(output).toContain("Reading a file → use `read`")
 		expect(output).not.toContain("Editing a file → use `edit`")
 		expect(output).not.toContain("Use `mcp` for authenticated services")
 		expect(output).toContain("## Available Tools\n- read")
@@ -437,15 +435,10 @@ describe("includeCoreGuidelines", () => {
 			includeCoreGuidelines: true,
 		}
 		const output = buildAgentPrompt(agent, FIXED_CWD, FIXED_ENV, PARENT_SYSTEM_PROMPT)
-		expect(output).toContain("Be concise; act and move on without restating completed steps")
-		expect(output).toContain("Never guess, assume, or fabricate")
-		expect(output).toContain("Documents directory")
-		// Consolidated sections that subagents need: tool substitution,
-		// output capping, and consent. Working Practices is deliberately
-		// omitted — the persona role selects role guidelines instead.
-		expect(output).toContain("## Tool Selection")
-		expect(output).toContain("## Output & Truncation")
-		expect(output).toContain("## Consent & Irreversible Actions")
+		expect(output).toContain("## Doing the task")
+		expect(output).toContain("## Done means the task's criteria pass")
+		// The user-facing section depends on whether a human is reachable.
+		expect(output).toContain("## Working with the user")
 		expect(output).not.toContain("## Working Practices")
 	})
 
@@ -481,8 +474,8 @@ describe("includeCoreGuidelines", () => {
 			activeToolNames: ["read", "bash"],
 		})
 
-		expect(output).toContain("Reading a file → use `read`")
-		expect(output).toContain("Use bash only for")
+		expect(output).toContain("## Doing the task")
+		expect(output).toContain("## Done means the task's criteria pass")
 		expect(output).not.toContain("Editing a file → use `edit`")
 		expect(output).not.toContain("Writing a file → use `write`")
 		expect(output).not.toContain("Searching file contents → use `grep`")
@@ -504,8 +497,8 @@ describe("includeCoreGuidelines", () => {
 			includeCoreGuidelines: true,
 		}
 		const output = buildAgentPrompt(agent, FIXED_CWD, FIXED_ENV, PARENT_SYSTEM_PROMPT)
-		expect(output).not.toContain("## Consent & Irreversible Actions")
-		expect(output).toContain("## Autonomous Session")
+		expect(output).not.toContain("## Working with the user")
+		expect(output).toContain("## Autonomous session")
 	})
 
 	it("does not include core guidelines when includeCoreGuidelines is absent (replace mode)", () => {

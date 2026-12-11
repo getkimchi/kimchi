@@ -36,7 +36,6 @@ import type {
 	WorkspaceEdit,
 } from "./lsp/types.js"
 import { fileToUri, formatDiagnostic, isPathWithin, normalizePath, uriToFile } from "./lsp/utils.js"
-import { createSystemPromptBlocks } from "./prompt-construction/index.js"
 import { createToolVisibility } from "./prompt-construction/tool-visibility.js"
 import { markHarnessSteer } from "./steer-marker.js"
 
@@ -70,34 +69,6 @@ export const LSP_TOOL_NAMES = [
 	"lsp_references",
 	"lsp_rename",
 ] as const
-
-const LSP_SYSTEM_PROMPT_BODY = `## Language Server Protocol (LSP)
-
-LSP tools provide type-aware code intelligence. Prefer them over text-based alternatives:
-- Use \`lsp_diagnostics\` after editing a file to check for type errors — more precise than running the compiler manually.
-- Use \`lsp_hover\` to inspect types and documentation — faster than reading source.
-- Use \`lsp_definition\` to navigate to symbol definitions — more accurate than grep.
-- Use \`lsp_references\` before renaming or deleting a symbol to understand full impact.
-- Use \`lsp_rename\` for atomic cross-file renames — safer than find-and-replace.`
-
-/** The block's availability line, derived from the session's active servers.
- *  Hardcoding the language list drifted once already (pyright shipped in
- *  #1385 while the prompt still said "currently TypeScript and Go"), so the
- *  languages are computed from each ServerConfig.language — the required
- *  field makes the compiler force a label for every future server entry.
- *  Detection activates at most one server per session, so this names
- *  exactly the languages the five lsp_* tools can act on now.
- *  Runtime fallback: every current ServerConfig is an in-repo literal so the
- *  compiler guarantees `language` today, but a future config built from
- *  parsed input (user settings, plugins) would ship `undefined` to the
- *  model. `s.name` is always present, so it keeps the prompt truthful when
- *  the new field hasn't been plumbed through yet. */
-function lspSystemPrompt(servers: ServerConfig[]): string {
-	const languages = servers.map((s) => s.language || s.name).join(", ")
-	return `${LSP_SYSTEM_PROMPT_BODY}
-
-LSP tools are available when a language server is detected on PATH (this session: ${languages}).`
-}
 
 export default function (pi: ExtensionAPI) {
 	let cwd = ""
@@ -305,11 +276,6 @@ export default function (pi: ExtensionAPI) {
 		pendingRefresh = undefined
 	}
 
-	createSystemPromptBlocks(pi, "lsp").register({
-		id: "lsp-tools",
-		render: () => (activeServers.length > 0 ? lspSystemPrompt(activeServers) : undefined),
-	})
-
 	// ── Session start: detect servers, hook file sync, shutdown on exit ─────────
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -509,7 +475,7 @@ export default function (pi: ExtensionAPI) {
 		name: "lsp_diagnostics",
 		label: "LSP: Get Diagnostics",
 		description:
-			"Get type errors, warnings, and linter diagnostics for a file from the language server. Call after editing a file to check for errors. Returns empty list if no issues found.",
+			"Get type errors, warnings, and linter diagnostics for a file from the language server. Call after editing a file to check for errors — more precise than running the compiler manually. Returns empty list if no issues found.",
 		promptSnippet: "Get LSP diagnostics (type errors, warnings) for a file",
 		parameters: Type.Object({
 			file_path: Type.String({ description: "Absolute or cwd-relative path to the file to check" }),
@@ -574,7 +540,7 @@ export default function (pi: ExtensionAPI) {
 		name: "lsp_hover",
 		label: "LSP: Hover Info",
 		description:
-			"Get type information and documentation for a symbol at a specific position. Useful for understanding types before making changes.",
+			"Get type information and documentation for a symbol at a specific position. Faster than reading source. Useful for understanding types before making changes.",
 		promptSnippet: "Get LSP hover info (type, docs) at a file position",
 		parameters: Type.Object({
 			file_path: Type.String({ description: "Absolute or cwd-relative path to the file" }),
@@ -616,7 +582,7 @@ export default function (pi: ExtensionAPI) {
 		name: "lsp_definition",
 		label: "LSP: Go to Definition",
 		description:
-			"Find the definition of a symbol at a position. Returns file path and line number. Pass method='typeDefinition' or method='implementation' for variants.",
+			"Find the definition of a symbol at a position. Returns file path and line number. More accurate than grep. Pass method='typeDefinition' or method='implementation' for variants.",
 		promptSnippet: "Navigate to definition/type-definition/implementation of a symbol",
 		parameters: Type.Object({
 			file_path: Type.String({ description: "Absolute or cwd-relative path to the file" }),
@@ -717,7 +683,7 @@ export default function (pi: ExtensionAPI) {
 		name: "lsp_rename",
 		label: "LSP: Rename Symbol",
 		description:
-			"Atomically rename a symbol across all files. The language server computes all affected locations and the extension applies the edits. Returns a summary of changed files.",
+			"Atomically rename a symbol across all files. The language server computes all affected locations and the extension applies the edits. Safer than find-and-replace. Returns a summary of changed files.",
 		promptSnippet: "Rename a symbol across all files using the language server",
 		parameters: Type.Object({
 			file_path: Type.String({ description: "Absolute or cwd-relative path to the file containing the symbol" }),

@@ -20,7 +20,7 @@ test.use(TUI_TEST_CONFIG)
 
 /** Phrase from LSP_SYSTEM_PROMPT that appears in provider requests when the
  *  lsp-tools prompt block is active (i.e. at least one server activated). */
-const LSP_PROMPT_PHRASE = "Prefer them over text-based alternatives"
+const LSP_PROMPT_PHRASE = "more precise than running the compiler manually"
 
 /** Phrase from the one-time activation steer sent by maybeActivateForPath
  *  when a language server activates mid-session. */

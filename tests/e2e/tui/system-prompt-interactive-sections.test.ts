@@ -5,7 +5,9 @@ import { chatRequests, systemPromptOf, toolDescriptionOf } from "./support/wire-
 
 test.use(TUI_TEST_CONFIG)
 
-test("interactive TUI sessions keep Consent, Harness Notes, Documents and the orient ritual", async ({ terminal }) => {
+test("interactive TUI sessions carry the task and done rules, and none of the removed sections", async ({
+	terminal,
+}) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -26,25 +28,41 @@ test("interactive TUI sessions keep Consent, Harness Notes, Documents and the or
 			expect(chat.length).toBeGreaterThan(0)
 			const prompt = systemPromptOf(chat[0])
 
-			// Interactive (user-loop) sections present.
-			expect(prompt).toContain("## Consent & Irreversible Actions")
-			expect(prompt).toContain("## Harness Notes and Approval")
-			expect(prompt).toContain("## Documents")
-			expect(prompt).toContain("orients the user")
-			expect(prompt).toContain("## Working Practices")
+			// The sections that survived: identity, the task rules, the done
+			// rules, and the interactive user section.
+			expect(prompt).toContain("You are Kimchi")
+			expect(prompt).toContain("## Doing the task")
+			expect(prompt).toContain("## Done means the task's criteria pass")
+			expect(prompt).toContain("## Working with the user")
+			expect(prompt).toContain("## Environment")
 
-			// Codemode's selection rule reaches the model through both Tool
-			// Selection and the dynamic function declaration.
-			expect(prompt).toContain("Use `codemode` when intermediate output can be filtered before it reaches you")
+			// The sections that were removed: every one of them was either
+			// replaced by the two rules above or had no runtime dependency.
+			for (const removed of [
+				"## Consent & Irreversible Actions",
+				"## Harness Notes and Approval",
+				"## Documents",
+				"## Working Practices",
+				"## Guidelines",
+				"## Factual Accuracy",
+				"## Tool Selection",
+				"## Output & Truncation",
+				"## Available Tools",
+				"## Single-Model Mode",
+			]) {
+				expect(prompt.includes(removed)).toBe(false)
+			}
+
+			// Codemode's own guidance reaches the model through the tool
+			// description, not through a system-prompt section.
 			const codemodeDescription = toolDescriptionOf(chat[0], "codemode")
-			// Exactly once: pi's built-in codemode is replaced, not stacked.
 			expect(codemodeDescription?.split("Use to filter large results before they reach you")).toHaveLength(2)
 			expect(codemodeDescription).not.toContain("const hits")
 			expect(prompt).not.toContain("Use read to examine files instead of cat or sed.")
 			expect(prompt).not.toContain("Use codemode to batch independent tool calls (Promise.allSettled),")
 
 			// The headless replacement never appears in an interactive session.
-			expect(prompt).not.toContain("## Autonomous Session")
+			expect(prompt).not.toContain("## Autonomous session")
 		},
 	)
 })

@@ -86,8 +86,10 @@ describe("tool guidelines contract (pi guidelines stay curated out)", () => {
 		// The default pi tool set carries no kimchi-authored guidelines, so the
 		// section must be absent entirely.
 		expect(prompt).not.toContain("## Tool Guidelines")
-		// Kimchi's codemode rule lives in Tool Selection instead:
-		expect(prompt).toContain("Use `codemode` when intermediate output can be filtered before it reaches you")
-		expect(prompt).toContain("- Independent calls whose full results you need → issue them together in one turn.")
+		// No pi-authored guideline leaks into the prompt — the curated-out set
+		// stays curated out.
+		for (const bullet of piGuidelineBullets) {
+			expect(prompt).not.toContain(bullet)
+		}
 	})
 })

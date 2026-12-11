@@ -604,7 +604,7 @@ describe("parseBash split words", () => {
 	it.each([
 		[String.raw`echo 'it'\''s'`, ["echo", "it's"]],
 		[String.raw`git commit -m 'it'\''s done'`, ["git", "commit", "-m", "it's done"]],
-		[String.raw`echo a'b'c`, ["echo", "abc"]],
+		["echo a'b'c", ["echo", "abc"]],
 		[String.raw`echo "$a$b" \${x}y`, ["echo", "$a$b", "${x}y"]],
 		[String.raw`echo 'a'\\`, ["echo", "a\\"]],
 		["x='a' ls", ["ls"]],

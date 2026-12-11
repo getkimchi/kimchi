@@ -4,11 +4,7 @@
 
 import type { ContextFile } from "../../prompt-construction/context-files.js"
 import { hasUserLoop } from "../../prompt-construction/session-user-loop.js"
-import {
-	buildCoreGuidelinesSections,
-	buildOutputAndTruncationSection,
-	buildToolSelectionSection,
-} from "../../prompt-construction/system-prompt.js"
+import { buildCoreGuidelinesSections } from "../../prompt-construction/system-prompt.js"
 import type { AgentConfig, EnvInfo } from "../personas/types.js"
 
 /** Budget limits communicated to the agent so it can plan its work. */
@@ -86,10 +82,6 @@ Platform: ${env.platform}`
 		const identity = activeToolNames
 			? stripInheritedContextSections(parentPrompt)
 			: stripAvailableToolsSection(parentPrompt)
-		const toolNames = activeToolNames ? new Set(uniqueToolNames(activeToolNames)) : undefined
-		const localToolSections = toolNames
-			? [buildOutputAndTruncationSection(toolNames), buildToolSelectionSection(toolNames)].filter(Boolean).join("\n\n")
-			: ""
 
 		const bridge = `<sub_agent_context>
 You are operating as a sub-agent invoked to handle a specific task.
@@ -105,9 +97,8 @@ ${toolGuidance}
 			? `\n\n<agent_instructions>\n${config.systemPrompt}\n</agent_instructions>`
 			: ""
 
-		const guidanceSection = localToolSections ? `\n\n${localToolSections}` : ""
 		const toolSection = availableToolsBlock ? `\n\n${availableToolsBlock}` : ""
-		return `${envBlock}\n\n<inherited_system_prompt>\n${identity}\n</inherited_system_prompt>${guidanceSection}${toolSection}\n\n${bridge}${customSection}${extrasSuffix}`
+		return `${envBlock}\n\n<inherited_system_prompt>\n${identity}\n</inherited_system_prompt>${toolSection}\n\n${bridge}${customSection}${extrasSuffix}`
 	}
 
 	// "replace" mode — env header + the config's full system prompt
@@ -117,9 +108,7 @@ You have been invoked to handle a specific task autonomously.
 ${envBlock}`
 
 	const toolSection = availableToolsBlock ? `\n\n${availableToolsBlock}` : ""
-	const coreGuidelines = config.includeCoreGuidelines
-		? `\n\n${buildCoreGuidelinesSections(extras?.activeToolNames, hasUserLoop())}`
-		: ""
+	const coreGuidelines = config.includeCoreGuidelines ? `\n\n${buildCoreGuidelinesSections(hasUserLoop())}` : ""
 	const languageSection = extras?.languageBlock ? `\n\n${extras.languageBlock}` : ""
 	return `${replaceHeader}${toolSection}\n\n${config.systemPrompt}${coreGuidelines}${languageSection}${extrasSuffix}`
 }

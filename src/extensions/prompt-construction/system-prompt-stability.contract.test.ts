@@ -33,16 +33,6 @@ interface BlockRegistrar {
  */
 const KNOWN_REGISTRARS: BlockRegistrar[] = [
 	{
-		file: "src/extensions/todos/prompt-block.ts",
-		owner: "todos",
-		blockId: "todo-guidance",
-		expectedStability: "static",
-		reason:
-			"todo guidance is constant; live todo state lives in the transient context event " +
-			"(state-markdown.ts, non-registrar) and the ferment supplement is split out into " +
-			"its own dynamic block, so this file carries zero volatile imports",
-	},
-	{
 		file: "src/extensions/todos/ferment-prompt-block.ts",
 		owner: "todos",
 		blockId: "todo-guidance-ferment",
@@ -105,24 +95,14 @@ const KNOWN_REGISTRARS: BlockRegistrar[] = [
 			"(steer-delivered, re-steered after compaction) so they cannot invalidate the prompt cache",
 	},
 	{
-		file: "src/extensions/lsp.ts",
-		owner: "lsp",
-		blockId: "lsp-tools",
-		expectedStability: "dynamic",
-		reason:
-			"LSP block reflects the detected servers for the current working directory; it can " +
-			"also appear mid-session on lazy activation (a project materializing after session start) — " +
-			"still dynamic, causing the accepted one-time cache re-miss at the next prompt rebuild",
-	},
-	{
 		file: "src/extensions/dap.ts",
 		owner: "dap",
 		blockId: "dap-*",
 		expectedStability: "dynamic",
 		reason:
-			"dap-tools + 6 language skill blocks are detection- and state-gated: the tools block appears " +
-			"when a debug adapter is discovered in cwd, language skills appear once their adapter is " +
-			"activated at session start, so visibility legitimately changes during a session",
+			"dap language skill blocks are detection- and state-gated: a language skill appears " +
+			"once its adapter is activated at session start, so visibility legitimately changes " +
+			"during a session",
 	},
 ]
 
@@ -246,12 +226,15 @@ describe("system-prompt block cache contract (source)", () => {
 		})
 	}
 
-	it("keeps the todos system-prompt block static and reintroducing todo-state impossible by omission", () => {
+	it("keeps the todos guidance out of the system prompt and reintroducing todo-state impossible by omission", () => {
 		const promptBlock = readSource("src/extensions/todos/prompt-block.ts")
 		const fermentBlock = readSource("src/extensions/todos/ferment-prompt-block.ts")
 		const index = readSource("src/extensions/todos/index.ts")
+		const tool = readSource("src/extensions/todos/tool.ts")
 
-		expect(promptBlock).toContain('id: "todo-guidance"')
+		// The todo guidance is no longer a system-prompt block: it rides on the
+		// todo tool descriptions, where the model acts on it.
+		expect(promptBlock).not.toContain('id: "todo-guidance"')
 		expect(promptBlock).not.toContain('id: "todo-state"')
 		expect(promptBlock).not.toContain("registerTodoStateBlock")
 		// The static block must not re-grow a ferment-state branch — that is
@@ -261,6 +244,10 @@ describe("system-prompt block cache contract (source)", () => {
 		// patch would mask block-pipeline regressions these tests exist to catch.
 		expect(promptBlock).not.toContain("appendTodoPromptBlockIfMissing")
 		expect(index).not.toContain("appendTodoPromptBlockIfMissing")
+
+		// The usage rules moved into the tool descriptions — keep them there.
+		expect(tool).toContain("Start short (2-3 items)")
+		expect(tool).toContain("Keep at most one item in_progress")
 
 		expect(fermentBlock).toContain('id: "todo-guidance-ferment"')
 

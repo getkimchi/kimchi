@@ -807,8 +807,6 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				env,
 				contextFiles: cachedContextFiles,
 				skills: skills,
-				currentModelId: effectiveModel?.id,
-				registry: registry,
 				// Auto-routed sessions resolve to the concrete pick's descriptor once a
 				// request has been routed; until then the virtual model's advertised
 				// window may not reflect the routed pool, so keep the floor budget.

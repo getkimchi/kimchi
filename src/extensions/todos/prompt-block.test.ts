@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Ferment, Phase } from "../../ferment/types.js"
 import { createContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { FERMENT_EVENTS } from "../ferment/domain-events.js"
 import { setActive } from "../ferment/state.js"
 import {
@@ -10,13 +11,40 @@ import {
 	fireStepStallSteerIfStalled,
 	registerFermentTodoSync,
 } from "../ferment/todo-sync.js"
+import { buildSystemPrompt, type EnvironmentInfo } from "../prompt-construction/system-prompt.js"
 import { FERMENT_TODO_GUIDANCE, renderFermentTodoPromptBlock } from "./ferment-prompt-block.js"
-import { __test_renderTodoPromptBlock } from "./prompt-block.js"
 import { __test_renderTodoStateMarkdown, renderTodoStateBlock } from "./state-markdown.js"
 import { __resetTodoStore, applyWriteTodos, bumpToolCallsSinceTodoWrite, GLOBAL_TODO_SCOPE } from "./store.js"
+import { registerTodosTool } from "./tool.js"
 import type { TodoStatus } from "./types.js"
 
 const TEST_SESSION_ID = "test-session"
+
+const testEnv: EnvironmentInfo = {
+	os: "Linux",
+	rawPlatform: "linux",
+	cpuArchitecture: "x64",
+	shell: "/bin/bash",
+	osVersion: "test",
+	username: "testuser",
+	homeDir: "/home/testuser",
+	cwd: "/home/testuser/project",
+	documentsDir: "/home/testuser/project/.kimchi/docs",
+	localDate: "2026-01-01",
+	isGitRepo: false,
+}
+
+/** The todo guidance now lives in the tool descriptions. Collect them the way
+ *  the model sees them: every registered todo tool's description, joined. */
+function collectTodoToolDescriptions(): string {
+	const pi = createExtensionApi()
+	registerTodosTool(pi.api)
+	return pi
+		.getRegisteredTools()
+		.map((tool) => tool.description)
+		.filter((description): description is string => typeof description === "string")
+		.join("\n")
+}
 
 // ─── Test helpers ───────────────────────────────────────────────────────────
 
@@ -120,43 +148,31 @@ function createTestFerment(phaseId: string, stepCount: number): Ferment {
 
 // ─── Test suites ────────────────────────────────────────────────────────────
 
-describe("todo prompt block", () => {
+describe("todo guidance lives in the tool descriptions", () => {
 	beforeEach(() => {
 		__resetTodoStore()
 	})
 
-	it("renders guidance without a current list", () => {
-		const block = __test_renderTodoPromptBlock()
-		expect(block).toContain("## Todos")
-		expect(block).toContain("contract with the user")
-		expect(block).toContain("code changes, debugging, reviews, investigations")
-		expect(block).toContain("start short (2-3 items)")
-		expect(block).toContain("Skip it for single-step answers")
-		expect(block).toContain("Do not leave TODO placeholders in code")
-		expect(block).toContain("pair todo updates with work tool calls when possible")
-		expect(block).toContain("At wrap-up, todo-only updates are appropriate")
-		expect(block).toContain("preserve deferred, blocked, uncertain, and awaiting-approval work")
-		expect(block).toContain("natural breakpoint")
-		expect(block).toContain("staleness warning")
-		expect(block).toContain("never authorize")
-		expect(block).toContain("explicit user approval")
-		expect(block).not.toContain("before your final response")
+	it("no longer registers a system-prompt block", () => {
+		// The guidance used to be a ~1.6k-char system-prompt block in every
+		// session. It now rides on the tool descriptions, where the model acts
+		// on it — see src/extensions/todos/tool.ts.
+		const prompt = buildSystemPrompt({
+			tools: [],
+			env: testEnv,
+			mode: "single",
+		})
+		expect(prompt).not.toContain("## Todos")
+		expect(prompt).not.toContain("contract with the user")
 	})
 
-	it("keeps guidance stable when todos exist", () => {
-		applyWriteTodos(
-			{
-				todos: [
-					{ content: "alpha", status: "in_progress" },
-					{ content: "bravo", status: "pending" },
-				],
-			},
-			TEST_SESSION_ID,
-		)
+	it("carries the usage rules on the todo tool descriptions", () => {
+		const descriptions = collectTodoToolDescriptions()
 
-		expect(__test_renderTodoPromptBlock()).not.toContain("Current global todos:")
-		expect(__test_renderTodoPromptBlock()).not.toContain("alpha")
-		expect(__test_renderTodoPromptBlock()).not.toContain("bravo")
+		expect(descriptions).toContain("Start short (2-3 items)")
+		expect(descriptions).toContain("skip it for single-step answers")
+		expect(descriptions).toContain("Keep at most one item in_progress")
+		expect(descriptions).toContain("preserve deferred, blocked, uncertain, and awaiting-approval work")
 	})
 })
 
@@ -451,10 +467,10 @@ describe("ferment-conditional todo guidance", () => {
 		setActive(undefined)
 	})
 
-	it("renderTodoPromptBlock is independent of ferment state", () => {
-		const withoutFerment = __test_renderTodoPromptBlock()
+	it("the ferment supplement stays independent of the todo tool descriptions", () => {
+		const withoutFerment = collectTodoToolDescriptions()
 		setActive(makeFerment())
-		const withFerment = __test_renderTodoPromptBlock()
+		const withFerment = collectTodoToolDescriptions()
 		expect(withFerment).toBe(withoutFerment)
 		expect(withFerment).not.toContain("When working inside a ferment step")
 	})
