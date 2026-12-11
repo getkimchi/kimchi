@@ -59,6 +59,8 @@ export async function updateSettings(
 	const release = await lock(path, { realpath: false, retries: { retries: 20, minTimeout: 10, maxTimeout: 100 } })
 	try {
 		const settings = readJson(path)
+		// Sessions still running an older build read only `enabled`.
+		if (values.disabled !== undefined) settings.enabled = !values.disabled
 		writeJson(path, { ...settings, ...values })
 	} finally {
 		await release()
