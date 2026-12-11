@@ -883,6 +883,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     tp, sampler, cg = launch(env, cwd, argv, "ledger")
     pid = tp.proc.pid
     res = {"ok": False, "buckets": [], "keylat_ms": [], "keylat_slow": [], "appended": 0,
+           "appended_hashes": set(),
            "warm_up": json.loads(env["KIMCHI_PERF_WARM"]),
            "projection_health_at_start": fixtures.ledger_projection_health(env["HOME"]),
            "fixture_generation": env.get("KIMCHI_PERF_FIXTURE_GENERATION"),
@@ -904,7 +905,9 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
                 with open(live, "a") as f:
                     for _ in range(30):
                         n += 1
-                        f.write(fixtures.js(fixtures._work_receipt_body(cwd, 10_000_000 + n, now_ms)) + "\n")
+                        body = fixtures.js(fixtures._work_receipt_body(cwd, 10_000_000 + n, now_ms))
+                        f.write(body + "\n")
+                        res["appended_hashes"].add(hashlib.sha256(body.encode()).hexdigest())
                 res["appended"] = n
             except OSError as error:
                 res["error"] = f"live journal append failed: {error}"
@@ -972,6 +975,18 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
         res["ledger_shape"] = fixtures.ledger_shape(env["HOME"])
         if res["appended"] == 0:
             res["error"] = "live journal appender did not engage"
+        expected_hashes = res["appended_hashes"]
+        if len(expected_hashes) != res["appended"]:
+            res["error"] = "live journal append identities were not unique"
+        con = sqlite3.connect(f"file:{env['HOME']}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
+        try:
+            imported_hashes = {row[0] for row in con.execute("SELECT record_hash FROM work_records")}
+        finally:
+            con.close()
+        missing = len(expected_hashes - imported_hashes)
+        if missing:
+            res["error"] = f"live journal import missed {missing} receipts"
+        res["appended_hashes"] = sorted(expected_hashes)
         res["ok"] = res.get("error") is None
     finally:
         stop_append.set()
@@ -1638,22 +1653,20 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                             if field not in r:
                                 failures.append(f"cold: record lacks {field}")
 
-                    if sc == "ledger":
-                        if "ledger_indexes" not in r:
-                            failures.append("ledger: record lacks ledger_indexes")
-                        else:
-                            required = {"work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"}
-                            if not required.issubset(set(r["ledger_indexes"] or [])):
-                                failures.append("ledger: additive indexes did not engage")
-                        if "keylat_p95_ms" not in r:
-                            failures.append("ledger: no keystroke samples parsed")
-                        if not r.get("appended", 0):
-                            failures.append("ledger: live journal appender did not engage")
-                        shape = r.get("ledger_shape") or {}
-                        if shape.get("work_records", 0) <= seeded_ledger_shape["work_records"]:
-                            failures.append("ledger: live appends did not import new work records")
-                        if not shape.get("outbox_pending"):
-                            failures.append("ledger: retained outbox history drained unexpectedly")
+                if sc == "ledger":
+                    if "ledger_indexes" not in r:
+                        failures.append("ledger: record lacks ledger_indexes")
+                    else:
+                        required = {"work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"}
+                        if not required.issubset(set(r["ledger_indexes"] or [])):
+                            failures.append("ledger: additive indexes did not engage")
+                    if "keylat_p95_ms" not in r:
+                        failures.append("ledger: no keystroke samples parsed")
+                    if not r.get("appended", 0):
+                        failures.append("ledger: live journal appender did not engage")
+                    shape = r.get("ledger_shape") or {}
+                    if not shape.get("outbox_pending"):
+                        failures.append("ledger: retained outbox history drained unexpectedly")
                 # engagement: the aged reporting queue must actually run — its
                 # state file is rewritten (upload-refusal backoff) when the pass
                 # engages. Compare against the state captured BEFORE the retire

@@ -84,7 +84,7 @@ function repositoriesFor(records: readonly WorkRecord[]): Map<string, ReportingR
 async function seedClaimHistory(
 	agentDir: string,
 	controller: AbortController,
-): Promise<{ history: ExpectedHistory; translated: number }> {
+): Promise<{ history: ExpectedHistory; translated: number; workCount: number }> {
 	const reporting = JSON.parse(readFileSync(join(agentDir, "pr-cost-reporting", "state.json"), "utf8")) as {
 		producerId: string
 	}
@@ -136,7 +136,7 @@ async function seedClaimHistory(
 	}
 	if (producedRequests.size !== expected)
 		throw new Error(`Expected ${expected} translated requests, found ${producedRequests.size}`)
-	return { history, translated }
+	return { history, translated, workCount: works.size }
 }
 
 function identity(request: WorkRecord | undefined, producerId: string) {
@@ -323,7 +323,7 @@ try {
 		acknowledged: status.acknowledged,
 		batches: status.batches,
 	}))
-	const { history, translated } = await seedClaimHistory(agentDir, controller)
+	const { history, translated, workCount } = await seedClaimHistory(agentDir, controller)
 	const claimsVerified = verifyLinkedClaims(agentDir)
 	const next = await verifyNextRevision(agentDir, controller)
 	const ids = history.get(next.key)
@@ -337,6 +337,7 @@ try {
 		JSON.stringify({
 			fixture_generation: process.env.KIMCHI_PERF_FIXTURE_GENERATION,
 			expected_requests: Number(process.env.KIMCHI_PERF_EXPECTED_REQUEST_COUNT),
+			works: workCount,
 			requests: readRecords(agentDir, { type: "request" }).length,
 			outbox_events: [...acknowledgements.expectedByAccount.values()].reduce(
 				(total, account) => total + account.events,
