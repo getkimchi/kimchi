@@ -34,6 +34,7 @@ describe("constants", () => {
 		expect(TMUX_SOCKET).toBe("kimchi")
 		expect(TMUX_CONFIG_PATH).toBe("$HOME/.config/kimchi/tmux.conf")
 		expect(MIN_TMUX).toEqual({ major: 3, minor: 2 })
+		expect(NOTICE_DISPLAY_MS).toBe(4000)
 		expect(DETACH_HINT).toBe("Ctrl+\\ leaves · kimchi keeps running")
 		expect(tmuxPrefix()).toBe(T)
 	})
@@ -134,34 +135,34 @@ describe("command strings", () => {
 		expect(attachCommand({ ...SPEC, resume: true }, NO_FEATURES)).toBe(attachCommand(SPEC, NO_FEATURES))
 	})
 
-	it("attach with a notice shows it after attach, then the detach hint", () => {
+	it("attach with a notice shows it after attach", () => {
 		expect(attachCommand(SPEC, NO_FEATURES, "Could not clone acme/widgets.")).toBe(
-			`exec ${T} attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Could not clone acme/widgets. · ${DETACH_HINT}'`,
+			`exec ${T} attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Could not clone acme/widgets.'`,
 		)
 	})
 
 	it("attach with a notice keeps the features flag", () => {
 		expect(attachCommand(SPEC, ALL_FEATURES, "Note.")).toBe(
-			`exec ${T} -T 'RGB,extkeys,clipboard' attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Note. · ${DETACH_HINT}'`,
+			`exec ${T} -T 'RGB,extkeys,clipboard' attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Note.'`,
 		)
 	})
 
 	it("attach doubles # so tmux shows it and does not expand it", () => {
 		expect(attachCommand(SPEC, NO_FEATURES, "fatal: issue #12 #{session_name}")).toContain(
-			"'fatal: issue ##12 ##{session_name} · ",
+			"'fatal: issue ##12 ##{session_name}'",
 		)
 	})
 
 	it("attach doubles % so tmux shows it and does not read a time code", () => {
-		expect(attachCommand(SPEC, NO_FEATURES, "disk 100% full, %H")).toContain("'disk 100%% full, %%H · ")
+		expect(attachCommand(SPEC, NO_FEATURES, "disk 100% full, %H")).toContain("'disk 100%% full, %%H'")
 	})
 
 	it("attach quotes a notice with a single quote", () => {
-		expect(attachCommand(SPEC, NO_FEATURES, "can't clone")).toContain(`'can'\\''t clone · `)
+		expect(attachCommand(SPEC, NO_FEATURES, "can't clone")).toContain(`'can'\\''t clone'`)
 	})
 
 	it("attach puts a multi-line notice on one line", () => {
-		expect(attachCommand(SPEC, NO_FEATURES, "first\n  second\n")).toContain(`'first second · ${DETACH_HINT}'`)
+		expect(attachCommand(SPEC, NO_FEATURES, "first\n  second\n")).toContain(`'first second'`)
 	})
 
 	it.each([
@@ -338,7 +339,19 @@ describe("tmuxConfigText", () => {
 		"set -s set-clipboard on",
 		"set -s focus-events on",
 		"set -s extended-keys on",
-		"set -g status off",
+		"set -g status on",
+		"set -g status-position bottom",
+		"set -g status-style 'bg=colour236,fg=colour252'",
+		"set -g status-left-length 60",
+		"set -g status-right-length 80",
+		"set -g status-left 'Ctrl+\\ leaves · kimchi keeps running'",
+		"set -g status-right 'REMOTE WORKSPACE · #{@kimchi_workspace}'",
+		"set -g window-status-format ''",
+		"set -g window-status-current-format ''",
+		"unbind -n MouseDown3Status",
+		"unbind -n MouseDown3StatusLeft",
+		"unbind -n M-MouseDown3Status",
+		"unbind -n M-MouseDown3StatusLeft",
 		"set -g mouse on",
 		"set -g history-limit 50000",
 		"set -g prefix None",
@@ -349,12 +362,15 @@ describe("tmuxConfigText", () => {
 		"set-environment -g COLORTERM truecolor",
 		"set-environment -g KIMCHI_TMUX 1",
 		"bind -n 'C-\\' detach-client",
-		`set-hook -g client-attached 'display-message -d 4000 "Ctrl+\\\\ leaves · kimchi keeps running"'`,
 	]
 
 	it("contains every unconditional line, one per line", () => {
 		const lines = tmuxConfigText().split("\n")
 		for (const line of UNCONDITIONAL) expect(lines).toContain(line)
+	})
+
+	it("has no attach hook, which would hide the notice", () => {
+		expect(tmuxConfigText()).not.toContain("set-hook")
 	})
 
 	it("has no version-gated line", () => {

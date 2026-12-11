@@ -24,7 +24,7 @@ import {
 	planClone,
 	provisionWorkspace,
 } from "./sessions/connect.js"
-import { type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
+import { type KeeperKind, type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
 import { type PrepareResult, runPrepare } from "./sessions/prepare.js"
 import { createRemoteSsh, type RemoteSsh, RemoteSshError, type RemoteTarget } from "./sessions/remote-ssh.js"
 import type { ClientFeatures, StartSpec } from "./sessions/tmux.js"
@@ -93,9 +93,15 @@ function lastLine(text: string): string {
 	return lines[lines.length - 1] ?? ""
 }
 
-/** The remote screen shows one message line, so the notices share it. */
-function sessionNotice(lines: string[]): string | undefined {
-	return lines.length > 0 ? lines.join(" · ") : undefined
+/** Short: tmux shows one line. The full reason shows after leaving. */
+export function cloneFailedInSession(repo: string): string {
+	return `Could not clone ${repo}. Started in home. Leave to see why.`
+}
+
+/** Plain ssh prints every notice; tmux has room for one, so the first wins. */
+function sessionNotice(kind: KeeperKind, lines: string[]): string | undefined {
+	if (lines.length === 0) return undefined
+	return kind === "plain" ? lines.join(" · ") : lines[0]
 }
 
 // Once per kimchi process: the hint does not change between sessions.
@@ -309,7 +315,7 @@ export async function startNewSession(
 		const reason = lastLine(prepared.cloneError ?? "") || "unknown error"
 		const cloneFailed = `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`
 		warn(ctx, cloneFailed)
-		inSession.push(cloneFailed)
+		inSession.push(keeper.kind === "plain" ? cloneFailed : cloneFailedInSession(plan.repo ?? plan.clone.dir))
 	} else if (plan?.clone && prepared.clone === "existing") {
 		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
 	}
@@ -322,7 +328,7 @@ export async function startNewSession(
 	notes.push(...hint)
 	inSession.push(...hint)
 
-	const attach = keeper.attachCommand(spec, localClientFeatures(), sessionNotice(inSession))
+	const attach = keeper.attachCommand(spec, localClientFeatures(), sessionNotice(keeper.kind, inSession))
 	await handOver(ctx, tui, ssh, remote, attach)
 	await afterLeave(ctx, keeper, remote, spec.name, notes)
 }
@@ -370,7 +376,13 @@ export async function attachSession(
 		workspaceName: target.name,
 	}
 	const notes = takeLocalTmuxHint()
-	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures(), sessionNotice(notes)))
+	await handOver(
+		ctx,
+		tui,
+		ssh,
+		remote,
+		keeper.attachCommand(spec, localClientFeatures(), sessionNotice(keeper.kind, notes)),
+	)
 	await afterLeave(ctx, keeper, remote, session.sessionName, notes)
 	return "attached"
 }

@@ -45,6 +45,7 @@ import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
 	attachSession,
+	cloneFailedInSession,
 	endedNotice,
 	LOCAL_TMUX_HINT,
 	leftNotice,
@@ -382,8 +383,18 @@ describe("startNewSession: prepare results", () => {
 		const { ctx } = makeCtx()
 		await startNewSession(ctx, TARGET)
 		expect(attachedCommand()).toMatch(
-			/attach-session -t '=sandbox-[a-z0-9]{6}' \\; display-message -d 8000 'Could not clone acme\/widgets: fatal: repository not found\. The session started in the workspace home\. · Ctrl\+\\ leaves · kimchi keeps running'$/,
+			/attach-session -t '=sandbox-[a-z0-9]{6}' \\; display-message -d 4000 'Could not clone acme\/widgets\. Started in home\. Leave to see why\.'$/,
 		)
+	})
+
+	it("shows only the clone failure inside the session when the local tmux hint is due too", async () => {
+		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
+		state.prepare = prepareOutput({ clone: "failed", cwd: "/home/sandbox", extra: "clone_error=fatal: no" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(cloneFailedInSession("acme/widgets"))
+		expect(attachedCommand()).not.toContain(LOCAL_TMUX_HINT)
+		expect(notices(ui, "info").at(-1)).toContain(LOCAL_TMUX_HINT)
 	})
 
 	it("joins the clone failure and the no-tmux notice into one line before kimchi starts", async () => {
@@ -496,7 +507,7 @@ describe("startNewSession: local tmux hint", () => {
 		const first = makeCtx()
 		await startNewSession(first.ctx, TARGET)
 		expect(notices(first.ui, "info").at(-1)?.split("\n").at(-1)).toBe(LOCAL_TMUX_HINT)
-		expect(attachedCommand()).toContain(`display-message -d 8000 '${LOCAL_TMUX_HINT} · `)
+		expect(attachedCommand()).toContain(`display-message -d 4000 '${LOCAL_TMUX_HINT}'`)
 
 		const second = makeCtx()
 		await startNewSession(second.ctx, TARGET)
@@ -673,6 +684,6 @@ describe("attachSession", () => {
 		const { ctx, ui } = makeCtx()
 		await attachSession(ctx, TARGET, SESSION)
 		expect(notices(ui, "info")).toEqual([`${leftRunningNotice("fix-login", "alpha")}\n${LOCAL_TMUX_HINT}`])
-		expect(attachedCommand()).toContain(`display-message -d 8000 '${LOCAL_TMUX_HINT} · `)
+		expect(attachedCommand()).toContain(`display-message -d 4000 '${LOCAL_TMUX_HINT}'`)
 	})
 })

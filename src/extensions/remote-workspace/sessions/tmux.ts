@@ -102,8 +102,8 @@ export function featuresFlag(features: ClientFeatures): string | undefined {
 	return names.length > 0 ? names.join(",") : undefined
 }
 
-/** How long a notice stays on the remote screen after attach. */
-export const NOTICE_DISPLAY_MS = 8000
+/** How long a notice stays after attach, unless a key hides it. tmux freezes the screen meanwhile, so keep it short. */
+export const NOTICE_DISPLAY_MS = 4000
 
 /** One line: tmux shows a message on a single status line. */
 function oneLine(text: string): string {
@@ -112,8 +112,7 @@ function oneLine(text: string): string {
 
 /**
  * `notice` is something the user must see inside the session (the local TUI
- * is hidden while attached). It replaces the attach hook's detach hint, so the
- * hint is repeated after it.
+ * is hidden while attached). tmux cuts it at the terminal width, so it must be short.
  */
 export function attachCommand(spec: StartSpec, features: ClientFeatures, notice?: string): string {
 	assertSessionName(spec.name)
@@ -123,7 +122,7 @@ export function attachCommand(spec: StartSpec, features: ClientFeatures, notice?
 	const text = notice === undefined ? "" : oneLine(notice)
 	if (!text) return attach
 	// tmux expands `#` formats and `%` time codes in a message, so literal ones are doubled.
-	const message = `${text} · ${DETACH_HINT}`.replace(/[#%]/g, "$&$&")
+	const message = text.replace(/[#%]/g, "$&$&")
 	return `${attach} \\; display-message -d ${NOTICE_DISPLAY_MS} ${shellQuote(message)}`
 }
 
@@ -195,7 +194,21 @@ export function tmuxConfigText(): string {
 		"set -s set-clipboard on",
 		"set -s focus-events on",
 		"set -s extended-keys on",
-		"set -g status off",
+		"set -g status on",
+		"set -g status-position bottom",
+		"set -g status-style 'bg=colour236,fg=colour252'",
+		"set -g status-left-length 60",
+		"set -g status-right-length 80",
+		// On the left: a narrow terminal cuts the right part first.
+		`set -g status-left '${DETACH_HINT}'`,
+		"set -g status-right 'REMOTE WORKSPACE · #{@kimchi_workspace}'",
+		"set -g window-status-format ''",
+		"set -g window-status-current-format ''",
+		// tmux's own right-click menus on the bar can open and kill windows.
+		"unbind -n MouseDown3Status",
+		"unbind -n MouseDown3StatusLeft",
+		"unbind -n M-MouseDown3Status",
+		"unbind -n M-MouseDown3StatusLeft",
 		"set -g mouse on",
 		"set -g history-limit 50000",
 		"set -g prefix None",
@@ -206,7 +219,6 @@ export function tmuxConfigText(): string {
 		"set-environment -g COLORTERM truecolor",
 		"set-environment -g KIMCHI_TMUX 1",
 		String.raw`bind -n 'C-\' detach-client`,
-		String.raw`set-hook -g client-attached 'display-message -d 4000 "Ctrl+\\ leaves · kimchi keeps running"'`,
 		"",
 	].join("\n")
 }
