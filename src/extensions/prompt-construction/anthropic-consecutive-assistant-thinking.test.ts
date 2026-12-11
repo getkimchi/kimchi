@@ -43,7 +43,7 @@ function assistantStopTurn(text: string, n: string): AgentMessage {
 	} as unknown as AgentMessage
 }
 
-function assistantToolTurn(n: string): AgentMessage {
+function assistantToolTurn(n: string, providerThinkingLevel?: string): AgentMessage {
 	return {
 		role: "assistant",
 		api: "anthropic-messages",
@@ -51,6 +51,7 @@ function assistantToolTurn(n: string): AgentMessage {
 		model: "claude-opus-5-5",
 		content: [thinkingBlock(n), { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "true" } }],
 		stopReason: "toolUse",
+		providerThinkingLevel,
 		timestamp: 3,
 	} as unknown as AgentMessage
 }
@@ -213,7 +214,7 @@ describe("anthropic serializer: consecutive assistant turns with thinking", () =
 			timestamp: 7,
 		} as unknown as AgentMessage
 		const messages = await captureMessages(
-			[userMessage("hi"), thinkingOnlyTurn, { ...assistantToolTurn("1"), providerThinkingLevel: "high" }, toolResult()],
+			[userMessage("hi"), thinkingOnlyTurn, assistantToolTurn("1", "high"), toolResult()],
 			effortModel,
 		)
 		const assistants = messages.filter((m) => m.role === "assistant")
