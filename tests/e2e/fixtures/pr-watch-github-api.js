@@ -87,7 +87,18 @@ export default function prWatchGitHubFixture() {
 				],
 			})
 		if (url.pathname.endsWith("/status")) return Response.json({ total_count: 0, statuses: [] })
-		if (url.pathname.endsWith("/comments")) return Response.json([])
+		if (url.pathname.endsWith("/comments"))
+			return Response.json(
+				initial && seed.kind === "review"
+					? [
+							{
+								id: 1,
+								performed_via_github_app: null,
+								user: { login: "kimchi-review[bot]", type: "Bot" },
+							},
+						]
+					: [],
+			)
 		if (url.pathname === "/graphql") {
 			if (options?.method !== "POST") throw new Error("Review query must use POST")
 			const body = JSON.parse(options.body)
@@ -117,8 +128,8 @@ export default function prWatchGitHubFixture() {
 																updatedAt: "2026-11-12T12:00:00Z",
 																path: "answer.txt",
 																line: 1,
-																author: { login: "reviewer" },
-																authorAssociation: "MEMBER",
+																author: { login: "kimchi-review" },
+																authorAssociation: "NONE",
 															},
 														],
 													},

@@ -48,6 +48,7 @@ test("ferment status-line segment updates after activate_ferment_phase tool call
 		{
 			artifactName: "ferment-status-line-updates-on-mutation",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			responses: [
 				// Turn 1: orientation text then propose_ferment_scoping.
 				{

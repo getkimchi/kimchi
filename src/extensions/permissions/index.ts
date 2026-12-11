@@ -5,13 +5,11 @@ import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
-import { FermentEventStore } from "../../ferment/event-store.js"
-import { resolveFermentsDir } from "../../ferment/store.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { isResourceEnabled } from "../../resources/store.js"
+import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
 import * as EntryTriggerRegistry from "../../shared/planning/entry-trigger-registry.js"
-import { parseSharedPlan } from "../../shared/planning/plan-decomposition.js"
 import { derivePlanTitle, slugifyPlanName } from "../../shared/planning/plan-markdown.js"
 import {
 	consumePlanReviewContext,
@@ -46,19 +44,8 @@ import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
 import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
-import { createFerment } from "../ferment/create.js"
-import { emitFermentCreated } from "../ferment/domain-events-emitter.js"
-import {
-	applyDegradedFermentStart,
-	clearFermentGateDecision,
-	deactivateIfStillActive,
-	FERMENT_PLAN_ONLY_MESSAGE,
-	gateFermentElevation,
-	getFermentGateDecision,
-} from "../ferment/elevation-gate.js"
-import { appendRefEntry } from "../ferment/nudge.js"
+import { clearFermentGateDecision, getFermentGateDecision } from "../ferment/elevation-gate.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { defaultFermentRuntime } from "../ferment/runtime.js"
 import { safeSendMessage } from "../ferment/safe-send.js"
 import {
 	getActive,
@@ -66,13 +53,12 @@ import {
 	hasActiveFerment,
 	notifyFermentActive,
 	onActiveFermentChange,
-	setFermentWorkId,
 } from "../ferment/state.js"
-import { createApplyAndPersist, formatNextActionHint, formatNoReplanningGuidance } from "../ferment/tool-helpers.js"
 import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-names.js"
-import { setActiveFermentAndApplyProfile } from "../ferment/tool-scope.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
+import { startFermentRun } from "../ferment-v3/command.js"
+import { isFermentRunPublish } from "../ferment-v3/publish-permission.js"
 import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { isPathWithin } from "../lsp/utils.js"
@@ -91,7 +77,7 @@ import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
 import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
-import { getWorkId, saveToolPlan, tryWorkAttribution } from "../work-attribution.js"
+import { saveToolPlan } from "../work-attribution.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
@@ -748,16 +734,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			const health = classifierHealth(result, candidates, missingRefs, ctx.signal)
 			if (health) {
 				pi.events.emit(health.channel, health.payload)
-				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_DEGRADED) {
-					// A fallback model answered: informational, and it recurs on
-					// every call while a model ref is missing. Only the session
-					// that owns a UI shows it, once — a worker forwarding it would
-					// toast the parent on every subagent run.
-					if (ctx.hasUI && !classifierWarnings.has(health.notifyKey)) {
-						classifierWarnings.add(health.notifyKey)
-						reportClassifierNotice(ctx, health.message, "warning")
-					}
-				} else if (promptAvailable) {
+				// A degraded result (a fallback model answered, or a model ref is
+				// missing) is an event only: the call was classified and the user
+				// can do nothing about it, so nothing is shown.
+				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE && promptAvailable) {
 					// The health line is for the prompt path only: without a
 					// prompt the call is blocked below, and that notice names the
 					// cause — sending both would warn twice for one call. A trip
@@ -2089,202 +2069,29 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				await executeLocally()
 			} else if (payload.decision === "start_ferment") {
-				// Converted into a ferment — same release as the execute path.
-				activePlanSlug = undefined
-				// ── Tool-swap contract ────────────────────────────────────────────────
-				// This is a SNAPSHOT SWAP that takes effect at the next turn boundary —
-				// there is no explicit handoff message and no model-visible notification.
-				// `ToolProfileManager.apply("implementation-ferment", "ferment", pi)`
-				// calls `pi.setActiveTools(...)` with the catalog-derived set for that
-				// profile (see `src/shared/planning/tool-catalog.ts`). The model sees the
-				// swap on its next invocation; nothing is queued or deferred.
-				//
-				// Tools REMOVED (adhoc / planning-only, no longer visible):
-				//   - questionnaire          (adhoc-only; superseded by ask_user)
-				//
-				// Note: todo lifecycle tools (create_todos, update_todos, add_todo,
-				// mark_todo, clear_todos) are shared core — they remain visible in
-				// all modes including ferment.
-				//
-				// Tools ADDED (ferment-mode, newly visible):
-				//   - ask_user               (interactive routing — TUI in interactive mode,
-				//                              judge model in oneshot via ferment/ask-user.ts)
-				//   - confirm_ferment_completion_criteria (interactive routing, planning)
-				//   - propose_ferment_scoping / scope_ferment / update_ferment_scope_field
-				//                            (planning — scoping surface)
-				//   - list_ferments          (always-both discovery)
-				//   - activate_ferment_phase (planning → implementation transition)
-				//   - refine/complete/skip/fail/start/complete/verify/skip/fail_ferment_step
-				//                            (implementation — step lifecycle)
-				//   - add_ferment_decision / add_ferment_memory
-				//                            (implementation — knowledge capture)
-				//   - complete_ferment       (implementation — termination)
-				//   - edit / write / Agent / get_subagent_result (implementation write set)
-				//
-				// Tools UNCHANGED (shared core, visible in both modes):
-				//   - read, grep, find, ls, web_fetch, web_search
-				//   - bash (read-only gate still applies — same per-call enforcement)
-				try {
-					// Parse the plan against the shared planning process structure first.
-					// Goal / Constraints / Chunks become structured ferment fields;
-					// Verification Strategy / Decision Log / Risks are metadata and must
-					// not become implementation steps. (PR #683 review nit 3473746281.)
-					const parsed = parseSharedPlan(rawText ?? planText)
-					// Create a storage instance scoped to ctx.cwd so the ferment artifact
-					// lands in the project's .kimchi/ferments/ directory, not process.cwd().
-					// defaultFermentRuntime.getStorage() always uses process.cwd(); in
-					// production these are the same, but tests (and future multi-root setups)
-					// need the explicit scoping.
-					const fermentDir = resolveFermentsDir(ctx.cwd)
-					const storage = new FermentEventStore(fermentDir)
-					const runtime = { ...defaultFermentRuntime, getStorage: () => storage }
-
-					// If the plan doesn't follow the shared structure (no `## Chunks`
-					// section), fall back to draft-only: persist the ferment but do NOT
-					// activate a phase or swap to implementation tools. Lossy section
-					// splitting would produce steps named "Goal", "Constraints", "Risks",
-					// etc., which silently misrepresent the plan. The user can resume
-					// the draft via /ferment list when they want to implement it.
-					if (parsed.chunks.length === 0) {
-						const draftName = parsed.goal.split("\n")[0] || "Plan from --plan mode"
-						const draft = createFerment(runtime, {
-							name: draftName,
-							goal: parsed.goal || (rawText ?? planText).trim(),
-							hasUI: ctx.hasUI,
-							isOneShot: pi.getFlag("ferment-oneshot") === true,
-							cwd: ctx.cwd,
-						})
-						tryWorkAttribution(() => setFermentWorkId(draft.id, getWorkId(ctx), fermentDir))
-						defaultFermentRuntime.setActive(draft)
-						if (pi.events) emitFermentCreated(pi.events, draft)
-						appendRefEntry(pi, draft.id)
-						ctx.ui?.notify?.(
-							`Saved draft ferment "${draft.name}". The plan didn't include a "## Chunks" section, so it wasn't auto-scoped. Use /ferment list to resume and scope it interactively.`,
-						)
-						// A blocked release already warned and closed the review — done.
-						if (getRuntimePermissionMode().mode === "plan" && !releaseFromPlanForApproval(ctx)) return
-						// Draft-only conversion dispatches no follow-up turn: notify.
-						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-						return
+				const objective = (rawText ?? planText).trim() || (planPath ? `Implement the approved plan at ${planPath}` : "")
+				await withCommandReplyScope(ctx.sessionManager.getSessionId(), async () => {
+					if (!releaseFromPlanForApproval(ctx)) return
+					const restorePlan = () => {
+						const current = getRuntimePermissionMode().mode
+						if (current !== "plan") {
+							changeMode(ctx, current, { mode: "plan", initiatedBy: "user", source: "runtime" }, "ferment_restore")
+						}
 					}
-
-					// Create the ferment through the normal storage API so it gets a
-					// proper ID, is visible to runtime.getActive(), the scheduler, and
-					// the compaction / resume paths.
-					const fermentName = parsed.goal.split("\n")[0].slice(0, 80) || "Plan from --plan mode"
-					const draft = createFerment(runtime, {
-						name: fermentName,
-						goal: parsed.goal,
-						hasUI: ctx.hasUI,
-						isOneShot: pi.getFlag("ferment-oneshot") === true,
-						cwd: ctx.cwd,
-					})
-					// Set the draft active before emitting STARTED so telemetry can capture
-					// the scoping baseline. Keep planning tools until activation succeeds.
-					tryWorkAttribution(() => setFermentWorkId(draft.id, getWorkId(ctx), fermentDir))
-					defaultFermentRuntime.setActive(draft)
-					if (pi.events) emitFermentCreated(pi.events, draft)
-					// Scope it using the structured fields from the shared plan.
-					const applyAndPersist = createApplyAndPersist(runtime)
-					const scoped = applyAndPersist(draft.id, {
-						type: "scope",
-						goal: parsed.goal,
-						successCriteria: parsed.successCriteria,
-						constraints: parsed.constraints,
-						phases: [
-							{
-								name: fermentName,
-								goal: parsed.goal,
-								// Each chunk becomes one implementation step. Title and body
-								// are joined so the engineer sees the full chunk context.
-								steps: parsed.chunks.map((chunk) => ({
-									description: chunk.body ? `${chunk.title}\n${chunk.body}` : chunk.title,
-								})),
-							},
-						],
-					})
-					if (!scoped.ok) throw new Error(scoped.error.message)
-					// Activate the first phase so the ferment enters implementation mode.
-					const activated = applyAndPersist(draft.id, {
-						type: "activate_phase",
-						phaseId: scoped.ferment.phases[0]?.id ?? "phase-1",
-					})
-					if (!activated.ok) throw new Error(activated.error.message)
-					// Elevation gate: ask before the scoped ferment activates (ladder in
-					// elevation-gate.ts); cancelled/blocked leaves the scoped ferment
-					// inactive for a later /ferment resume.
-					const gate = ctx
-						? await gateFermentElevation(ctx, activated.ferment.id, activated.ferment.name)
-						: ({ kind: "stayed" } as const)
-					if (gate.kind === "cancelled" || gate.kind === "blocked") {
-						// Deactivate only the draft this flow activated: while the gate was
-						// open, another ferment (e.g. another session's wake-up) may have
-						// claimed the process-global active slot — never tear that one down.
-						deactivateIfStillActive(defaultFermentRuntime, draft.id)
-						ctx.ui.notify(
-							gate.kind === "blocked" ? FERMENT_PLAN_ONLY_MESSAGE : "Ferment start cancelled.",
-							gate.kind === "blocked" ? "warning" : "info",
-						)
-						// The review ends here with no follow-up turn: close it out for
-						// surfaces holding the prompt open (ACP).
-						notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-						return
+					let started = false
+					try {
+						const result = await startFermentRun(pi, ctx, objective, "plan_review")
+						started = result.started
+						if (result.started) activePlanSlug = undefined
+						else restorePlan()
+					} catch (error) {
+						restorePlan()
+						const message = error instanceof Error ? error.message : String(error)
+						notifyUser(ctx, `Could not start this plan as a ferment: ${message}.`, "error")
+					} finally {
+						if (!started) notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
 					}
-					if (gate.kind === "degraded") {
-						// Declined elevation: keep THIS ferment on manual continuation —
-						// background steps cannot answer approval prompts.
-						applyDegradedFermentStart(ctx, activated.ferment.id)
-					}
-					defaultFermentRuntime.setActive(activated.ferment)
-					setActiveFermentAndApplyProfile(pi, defaultFermentRuntime, activated.ferment)
-					appendRefEntry(pi, activated.ferment.id)
-					// Explicit model-visible handoff. Without this, the only post-approval
-					// signal was the hidden `ferment_reference` entry above, and the model
-					// started "from scratch": it re-ran discovery (`list_ferments`) and
-					// re-drafted the whole scope via `scope_ferment`, which the FSM then
-					// rejected (already PHASE_ACTIVE). Tell the model the ferment is
-					// already scoped/active and what the immediate next action is, so "Start
-					// as ferment" goes straight to execution.
-					const activePhase = activated.ferment.phases.find((p) => p.status === "active")
-					const nextActionHint = formatNextActionHint(activated.ferment)
-					safeSendMessage(
-						pi,
-						{
-							customType: "ferment_handoff",
-							content: [
-								{
-									type: "text",
-									text: markHarnessSteer(
-										[
-											`Handoff from plan mode: the plan you just presented was approved by the user ("Start as ferment") and converted into ferment "${activated.ferment.name}" (${activated.ferment.id}).`,
-											planPath ? `Approved plan saved to: ${planPath}` : undefined,
-											`The ferment is ALREADY scoped — goal, success criteria, and constraints are set — and ${activePhase ? `phase "${activePhase.id}" (${activePhase.steps.length} steps) is ACTIVE` : "its first phase is ACTIVE"}.`,
-											`${formatNoReplanningGuidance()} Scope mutations will be rejected in this lifecycle state. Do not re-run any orient, interview, or planning steps.`,
-											nextActionHint,
-											"Go straight to execution.",
-										]
-											.filter(Boolean)
-											.join("\n"),
-									),
-								},
-							],
-							display: false,
-							details: { fermentId: activated.ferment.id, origin: "plan_mode_start_as_ferment" },
-						},
-						{ triggerTurn: true },
-					)
-					if (getRuntimePermissionMode().mode === "plan") {
-						releaseFromPlanForApproval(ctx)
-					}
-				} catch (err) {
-					// Promotion failed before activation. Keep the planning profile, clear
-					// the half-set runtime state, and tell the user that they can retry.
-					defaultFermentRuntime.setActive(undefined)
-					const message = err instanceof Error ? err.message : String(err)
-					ctx.ui?.notify?.(`Could not start this plan as a ferment: ${message}. Staying in plan mode.`)
-					// Promotion failed — the review is over with no follow-up turn: notify.
-					notifyPlanReviewClosed(ctx.sessionManager.getSessionId())
-				}
+				})
 			} else if (payload.decision === "start_cloud") {
 				await executeInCloud()
 			} else if (payload.decision === "feedback") {
@@ -2582,6 +2389,28 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							(mode === "default" && isReadOnlyDocCliCommand(command)))
 					) {
 						emitToolDecision(pi, event, mode, "accept", "bundled_skill_cli")
+						return undefined
+					}
+				}
+				// A /ferment run authorizes pushing its feature branch and opening that branch's PR (ferment-v3/
+				// publish-permission.ts lists the exact command shapes). Auto mode accepts those without the classifier;
+				// any other shape, including a push to another branch, still goes through it. Deny rules and a mode
+				// change during the branch lookup still win.
+				if (!isWorker && toolName === "bash" && mode === "auto" && typeof input.command === "string") {
+					if (await isFermentRunPublish(ctx.sessionManager.getSessionId(), input.command, ctx.cwd, ctx.signal)) {
+						if (getRuntimePermissionMode().mode !== mode) continue
+						const decision = sharedPostAwaitPolicy(toolName, input, mode, allRules(), isDangerBypass())
+						if (decision.kind !== "continue") {
+							emitToolDecision(
+								pi,
+								event,
+								mode,
+								decision.kind === "block" ? "reject" : "accept",
+								sharedBashPolicySourceDetail(decision),
+							)
+							return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
+						}
+						emitToolDecision(pi, event, mode, "accept", "ferment_internal")
 						return undefined
 					}
 				}

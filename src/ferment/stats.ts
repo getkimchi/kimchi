@@ -1,8 +1,7 @@
 /**
  * Ferment computed stats — derived views over the Ferment snapshot.
  *
- * These types mirror the FermentStats interface defined in
- * docs/ferment-storage-schema.md.
+ * These types define the computed stats exposed by the legacy V1 runtime.
  */
 
 import type { Ferment, FermentStatus, Grade, Phase, Step } from "./types.js"

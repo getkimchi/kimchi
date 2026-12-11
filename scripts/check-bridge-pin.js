@@ -35,6 +35,16 @@ const BRIDGE_REPO = "https://github.com/getkimchi/kimchi-bridge"
 /** A stalled `git ls-remote` must fail closed within this bound, not hang the job. */
 const LS_REMOTE_TIMEOUT_MS = 30_000
 
+/**
+ * GitHub API headers. Anonymous calls share a 60/hour limit per IP, which CI runners
+ * exhaust and GitHub answers with HTTP 403, so send the workflow's GITHUB_TOKEN when set.
+ */
+function githubHeaders(env = process.env) {
+	const headers = { Accept: "application/vnd.github+json" }
+	if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`
+	return headers
+}
+
 /** Read the bundled release VERSION from scripts/bundle-bridge.sh. */
 export function parseBundledVersion(bundleScript) {
 	const match = bundleScript.match(/^VERSION=(\S+)$/m)
@@ -119,7 +129,7 @@ async function resolvePackageCommit(sha, { fetchImpl = fetch, timeoutMs = 30_000
 	try {
 		const response = await fetchImpl(`https://api.github.com/repos/getkimchi/kimchi-bridge/commits/${sha}`, {
 			signal: AbortSignal.timeout(timeoutMs),
-			headers: { Accept: "application/vnd.github+json" },
+			headers: githubHeaders(),
 		})
 		if (!response.ok) return { error: `could not resolve pinned bridge commit ${sha}: HTTP ${response.status}` }
 		const body = await response.json()
@@ -148,7 +158,7 @@ async function verifyPackageTree(sha, packageRoot, { fetchImpl = fetch, timeoutM
 	try {
 		const response = await fetchImpl(
 			`https://api.github.com/repos/getkimchi/kimchi-bridge/git/trees/${sha}?recursive=1`,
-			{ signal: AbortSignal.timeout(timeoutMs), headers: { Accept: "application/vnd.github+json" } },
+			{ signal: AbortSignal.timeout(timeoutMs), headers: githubHeaders() },
 		)
 		if (!response.ok) return { error: `could not resolve pinned bridge tree ${sha}: HTTP ${response.status}` }
 		const body = await response.json()
@@ -451,7 +461,20 @@ async function runSelfTest() {
 	console.log("check-bridge-pin --self-test: installed tree hashes match the pinned blobs and reject tampering")
 	if (!assertLsRemoteTimeoutFailsClosed()) process.exit(1)
 	console.log("check-bridge-pin --self-test: ls-remote timeout fails closed within its bound")
+	if (!assertGithubHeaders()) process.exit(1)
+	console.log("check-bridge-pin --self-test: GitHub API calls send GITHUB_TOKEN only when set")
 	return 0
+}
+
+/** GitHub API calls authenticate with GITHUB_TOKEN when set and stay anonymous otherwise. */
+function assertGithubHeaders() {
+	const authed = githubHeaders({ GITHUB_TOKEN: "t0k3n" })
+	const anonymous = githubHeaders({})
+	if (authed.Authorization !== "Bearer t0k3n" || "Authorization" in anonymous) {
+		console.error(`check-bridge-pin --self-test: unexpected GitHub headers: ${JSON.stringify({ authed, anonymous })}`)
+		return false
+	}
+	return true
 }
 
 /** Exercise the real local blob hashing and remote metadata comparison without network access. */

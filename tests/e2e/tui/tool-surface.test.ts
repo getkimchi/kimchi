@@ -79,7 +79,8 @@ for (const fermentEnabled of [true, false]) {
 				expect(tools).toContain("write")
 				expect(tools).toContain("codemode")
 				expect(tools).not.toContain("tool_search")
-				expect(tools.includes("list_ferments")).toBe(fermentEnabled)
+				expect(tools).not.toContain("list_ferments")
+				expect(tools).not.toContain("propose_ferment_scoping")
 				trace.step("wire surface checked")
 			},
 		)
