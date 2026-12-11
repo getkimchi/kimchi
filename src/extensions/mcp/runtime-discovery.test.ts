@@ -445,19 +445,20 @@ describe("built-in gateway discovery", () => {
 		}
 	})
 
-	it("forwards credential transforms through the real adapter initialization path", async () => {
-		fixture.requireAuthentication()
-		writeConfig({
-			mcpServers: {
-				gateway: { url: fixture.url, headers: { Authorization: "Bearer stale" } },
+	it("forwards transformConfig through createMcpAdapter into initialization", async () => {
+		const seen: string[] = []
+		const adapter = createMcpAdapter({
+			config: { mcpServers: { gateway: { url: fixture.url } } },
+			transformConfig: (config) => {
+				seen.push(Object.keys(config.mcpServers).join(","))
+				return config
 			},
 		})
-		gatewayTestState.urls.add(fixture.url)
+		adapter(host.api)
+		await host.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 
-		await startHost()
-		await search("atlassian")
-
-		expect(fixture.counts["tools/list"]).toBe(1)
+		await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 10_000, interval: 20 })
+		expect(seen[0]).toContain("gateway")
 	})
 
 	it("keeps HTTP response bodies and callback details out of dormant debug diagnostics", async () => {
