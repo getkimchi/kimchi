@@ -8,7 +8,7 @@
 //
 // Spec: https://agentclientprotocol.com/protocol/v2/migration
 
-import type * as V2 from "@agentclientprotocol/sdk/experimental/v2"
+import type * as V2 from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import type * as V1 from "@agentclientprotocol/sdk/unstable"
 import { formatPatch, structuredPatch } from "diff"
 import { CAPABILITIES_KEY } from "../capabilities.js"
@@ -71,15 +71,33 @@ interface SessionTranslationState {
  */
 export class V2UpdateTranslator {
 	private readonly sessions = new Map<string, SessionTranslationState>()
+	/** Child session id → its parent, from the `subagent_update` announcements seen on this connection. */
+	private readonly children = new Map<string, string>()
+	/** The open replay: its root session and every other session whose history it carried. */
+	private replayWindow?: { root: string; sessions: Set<string> }
 	private nextSyntheticId = 0
 
-	/** Updates sent between begin/end are history: chunked entities get an emptying primer first. */
+	/**
+	 * Updates sent between begin/end are history: chunked entities get an emptying primer first. The window
+	 * covers the root and any child session whose history the core replays inside it.
+	 */
 	beginReplay(sessionId: string): void {
 		this.state(sessionId).replayPrimed = new Set()
+		this.replayWindow = { root: sessionId, sessions: new Set() }
 	}
 
-	endReplay(sessionId: string): void {
+	/** Closes the replay and returns the child sessions it replayed (each owes its own `replay_complete`). */
+	endReplay(sessionId: string): string[] {
 		this.state(sessionId).replayPrimed = undefined
+		const replayedChildren = [...(this.replayWindow?.sessions ?? [])]
+		for (const child of replayedChildren) this.state(child).replayPrimed = undefined
+		this.replayWindow = undefined
+		return replayedChildren
+	}
+
+	/** True for a session announced as a child (subagent) on this connection. */
+	isChild(sessionId: string): boolean {
+		return this.children.has(sessionId)
 	}
 
 	/** Latest command list sent for the session, for `session/new` / `session/resume` responses. */
@@ -89,11 +107,22 @@ export class V2UpdateTranslator {
 
 	forget(sessionId: string): void {
 		this.sessions.delete(sessionId)
+		// Closing a session stops its descendants; the client can no longer name them.
+		for (const [child, parent] of [...this.children]) {
+			if (parent !== sessionId) continue
+			this.children.delete(child)
+			this.forget(child)
+		}
 	}
 
 	translate(notification: V1.SessionNotification): V2.UpdateSessionNotification[] {
 		const { sessionId } = notification
 		const state = this.state(sessionId)
+		if (this.replayWindow && sessionId !== this.replayWindow.root) {
+			// A child's history arrives inside its parent's replay: same priming rules as the root.
+			state.replayPrimed ??= new Set()
+			this.replayWindow.sessions.add(sessionId)
+		}
 		const update = notification.update
 		const wrap = (u: V2.SessionUpdate): V2.UpdateSessionNotification => ({
 			sessionId,
@@ -191,12 +220,26 @@ export class V2UpdateTranslator {
 				state.replayPrimed?.add(`compaction:${update.compactionId}`)
 				return [wrap(update as V2.SessionUpdate)]
 			}
+			case "subagent_update": {
+				state.lastSynthesized = undefined
+				this.children.set(update.sessionId, sessionId)
+				const out = [wrap(update as V2.SessionUpdate)]
+				// A child reports its own foreground state with `state_update` on its session; the parent's
+				// `subagent_update.state` is the mirror. History never replays a state, so only live snapshots
+				// fan out. The announcement above precedes any update carrying the child's id.
+				if (update.state && !this.replayWindow) {
+					out.push({
+						sessionId: update.sessionId,
+						update: { sessionUpdate: "state_update", ...update.state } as V2.SessionUpdate,
+					})
+				}
+				return out
+			}
 			case "plan_update":
 			case "plan_removed":
 			case "session_info_update":
 			case "usage_update":
 			case "notice":
-			case "subagent_update":
 			case "session_message":
 				// Same wire shape in both versions.
 				state.lastSynthesized = undefined

@@ -8,7 +8,7 @@ import { readFileSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { isDeepStrictEqual } from "node:util"
-import { agentProtocolRouter, agent as agentV2 } from "@agentclientprotocol/sdk/experimental/v2"
+import { agentProtocolRouter, agent as agentV2 } from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import {
 	type SessionInfo as AcpSessionInfo,
 	type AgentContext,

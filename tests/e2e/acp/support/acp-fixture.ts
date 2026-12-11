@@ -10,7 +10,7 @@ import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import * as acpV2 from "@agentclientprotocol/sdk/experimental/v2"
+import * as acpV2 from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import type { ClientContext } from "@agentclientprotocol/sdk/unstable"
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import {

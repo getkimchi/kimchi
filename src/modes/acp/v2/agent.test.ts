@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable, Writable } from "node:stream"
-import * as v2 from "@agentclientprotocol/sdk/experimental/v2"
+import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import * as v1 from "@agentclientprotocol/sdk/unstable"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent"
@@ -477,5 +477,65 @@ describe("ACP v2 prompt idempotency keys", () => {
 			}),
 		).resolves.toEqual(first)
 		expect(fake.promptCalls).toEqual(["original"])
+	})
+})
+
+describe("ACP v2 fork and subagents", () => {
+	async function ready() {
+		const started = startAgent(new EventedFakeAgentSession("s1"))
+		const client = connectV2(started.io)
+		const init = await initializeV2(client)
+		return { ...started, client, init }
+	}
+
+	it("advertises session.fork and validates session/fork requests", async () => {
+		const { client, init } = await ready()
+
+		expect(init.capabilities?.session?.fork).toEqual({})
+		await expect(
+			client.agent.request(v2.methods.agent.session.fork, { sessionId: "x", cwd: "relative" }),
+		).rejects.toMatchObject({ code: -32602 })
+		await expect(
+			client.agent.request(v2.methods.agent.session.fork, { sessionId: "ghost", cwd: "/tmp" }),
+		).rejects.toMatchObject({ code: -32002, data: { sessionId: "ghost" } })
+	})
+
+	it("turns the core's subagent gate on without any client capability", async () => {
+		const { cores, client } = await ready()
+		await client.agent.request(v2.methods.agent.session.new, { cwd: "/tmp" })
+
+		const core = cores[0]
+		expect(core).toBeDefined()
+		// The v1 opt-in is implied by negotiating v2: initialize sent `subagents: {}` to the core.
+		expect(JSON.stringify((core as unknown as { clientCapabilities?: unknown }).clientCapabilities)).toContain(
+			'"subagents":{}',
+		)
+	})
+
+	it("refuses restricted requests that name a child session with -32602", async () => {
+		const { cores, client } = await ready()
+		const { sessionId } = await client.agent.request(v2.methods.agent.session.new, { cwd: "/tmp" })
+		// The core announces a child through the session/update path; the adapter learns it from there.
+		const core = cores[0] as unknown as { send(notification: unknown): void }
+		core.send({
+			sessionId,
+			update: { sessionUpdate: "subagent_update", sessionId: "child-1", state: { state: "running" } },
+		})
+		await waitFor(() => client.updates.some((u) => u.sessionUpdate === "subagent_update"))
+
+		for (const request of [
+			() =>
+				client.agent.request(v2.methods.agent.session.prompt, {
+					sessionId: "child-1",
+					prompt: [{ type: "text", text: "x" }],
+				}),
+			() => client.agent.request(v2.methods.agent.session.close, { sessionId: "child-1" }),
+			() => client.agent.request(v2.methods.agent.session.resume, { sessionId: "child-1", cwd: "/tmp" }),
+			() => client.agent.request(v2.methods.agent.session.fork, { sessionId: "child-1", cwd: "/tmp" }),
+		]) {
+			await expect(request()).rejects.toMatchObject({ code: -32602 })
+		}
+		// The mirrored state also arrives as the child's own state_update.
+		await waitFor(() => stateUpdates(client.updates).includes("running"))
 	})
 })

@@ -2,7 +2,7 @@
 // same `kimchi --mode acp` binary that serves v1 (docs/acp-v2.md). The
 // prompt response acknowledges insertion; completion arrives as state updates.
 
-import * as acp from "@agentclientprotocol/sdk/experimental/v2"
+import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import { afterEach, describe, expect, it } from "vitest"
 import { type AcpV2Fixture, startAcpV2Fixture } from "./support/acp-fixture.js"
 import { waitFor } from "./support/scenarios.js"

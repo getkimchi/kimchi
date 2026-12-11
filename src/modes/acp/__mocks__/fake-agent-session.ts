@@ -30,6 +30,9 @@ export class BaseFakeAgentSession {
 		getEntries: () => [],
 		getSessionDir: () => "/tmp",
 		getCwd: () => "/tmp",
+		/** Never persisted: subagent recovery finds no stored child associations. */
+		getSessionFile: (): string | undefined => undefined,
+		getHeader: (): { parentSession?: string } | undefined => undefined,
 		appendCustomEntry: () => "entry-id",
 	}
 	setSessionName = vi.fn()

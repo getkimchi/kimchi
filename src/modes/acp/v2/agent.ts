@@ -13,7 +13,7 @@
 
 import { randomUUID } from "node:crypto"
 import { isAbsolute } from "node:path"
-import * as acp from "@agentclientprotocol/sdk/experimental/v2"
+import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import type * as V1 from "@agentclientprotocol/sdk/unstable"
 import type { KimchiAcpAgent } from "../server.js"
 import { fromV2Method, inboundMeta, outboundMeta, toV2Method } from "./meta.js"
@@ -157,6 +157,7 @@ export class KimchiAcpV2Agent {
 		this.supportsImages = caps?.promptCapabilities?.image === true
 		this.mcpCapabilities = { stdio: {}, ...(caps?.mcpCapabilities?.http ? { http: {} } : {}) }
 		const systemPrompt = caps?.sessionCapabilities?.systemPrompt
+		const forking = caps?.sessionCapabilities?.fork != null
 		return {
 			protocolVersion: acp.PROTOCOL_VERSION,
 			info: response.agentInfo ?? { name: "kimchi", version: "unknown" },
@@ -167,6 +168,8 @@ export class KimchiAcpV2Agent {
 					prompt: this.supportsImages ? { image: {} } : {},
 					mcp: this.mcpCapabilities,
 					...(systemPrompt ? { systemPrompt } : {}),
+					// Advertising `fork` commits to session/fork (handler below).
+					...(forking ? { fork: {} } : {}),
 				},
 				...(caps?._meta ? { _meta: caps._meta } : {}),
 			},
@@ -218,6 +221,7 @@ export class KimchiAcpV2Agent {
 	}
 
 	async resumeSession(params: acp.ResumeSessionRequest): Promise<acp.ResumeSessionResponse> {
+		this.rejectChildSession(params.sessionId)
 		requireAbsolutePath("cwd", params.cwd)
 		acp.assertSupportedMcpServers(params.mcpServers, this.mcpCapabilities)
 		const replayFrom = params.replayFrom
@@ -239,6 +243,7 @@ export class KimchiAcpV2Agent {
 			...(params._meta ? { _meta: params._meta } : {}),
 		}
 		let configOptions: V1.SessionConfigOption[] | null | undefined
+		let replayedChildren: string[] = []
 		if (replayFrom) {
 			// The core replays history synchronously before resolving; everything
 			// the translator sees in between is history.
@@ -246,7 +251,11 @@ export class KimchiAcpV2Agent {
 			try {
 				configOptions = (await this.core.loadSession(v1Params)).configOptions
 			} finally {
-				this.translator.endReplay(params.sessionId)
+				replayedChildren = this.translator.endReplay(params.sessionId)
+			}
+			// Each session the replay carried has its own marker; none waits for another.
+			for (const child of replayedChildren) {
+				this.sendUpdate({ sessionId: child, update: { sessionUpdate: "replay_complete" } })
 			}
 			this.sendUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "replay_complete" } })
 		} else {
@@ -260,7 +269,39 @@ export class KimchiAcpV2Agent {
 		return this.setupLists(params.sessionId, configOptions)
 	}
 
+	async forkSession(params: acp.ForkSessionRequest): Promise<acp.ForkSessionResponse> {
+		this.rejectChildSession(params.sessionId)
+		requireAbsolutePath("cwd", params.cwd)
+		const mcpServers = params.mcpServers ?? []
+		acp.assertSupportedMcpServers(mcpServers, this.mcpCapabilities)
+		// The core locates the source session by id under `cwd`'s session directory.
+		if (!this.core.hasSession(params.sessionId) && !this.core.hasPersistedSession(params.sessionId, params.cwd)) {
+			throw acp.RequestError.sessionNotFound(params.sessionId)
+		}
+		// Cursor forks and initial config options are refused by the core with -32602: this agent
+		// advertises neither `session.options` nor fork cursors.
+		const response = await this.core.forkSession({
+			sessionId: params.sessionId,
+			cwd: params.cwd,
+			mcpServers: toV1McpServers(mcpServers),
+			...(params.cursorId != null ? { cursorId: params.cursorId } : {}),
+			...(params.additionalDirectories ? { additionalDirectories: params.additionalDirectories } : {}),
+			...(params.systemPrompt ? { systemPrompt: params.systemPrompt as V1.SystemPrompt } : {}),
+			...(params.configOptions?.length
+				? { configOptions: params.configOptions as V1.InitialSessionConfigOption[] }
+				: {}),
+			...(params._meta ? { _meta: params._meta } : {}),
+		})
+		this.acknowledgeSetupAfterResponse(response.sessionId)
+		return {
+			sessionId: response.sessionId,
+			...this.setupLists(response.sessionId, response.configOptions),
+			...(response._meta ? { _meta: response._meta } : {}),
+		}
+	}
+
 	async closeSession(params: acp.CloseSessionRequest): Promise<acp.CloseSessionResponse> {
+		this.rejectChildSession(params.sessionId)
 		// Closing is idempotent: an unknown or already-closed session succeeds with the empty result.
 		if (!this.core.hasSession(params.sessionId)) return {}
 		const lifecycle = this.lifecycle(params.sessionId)
@@ -279,6 +320,7 @@ export class KimchiAcpV2Agent {
 	}
 
 	async setSessionConfigOption(params: acp.SetSessionConfigOptionRequest): Promise<acp.SetSessionConfigOptionResponse> {
+		this.rejectChildSession(params.sessionId)
 		this.requireSession(params.sessionId)
 		let v1Params: V1.SetSessionConfigOptionRequest
 		if (params.type === "id" && typeof params.value === "string") {
@@ -295,6 +337,7 @@ export class KimchiAcpV2Agent {
 	// ─── Prompt lifecycle ───
 
 	prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
+		this.rejectChildSession(params.sessionId)
 		this.requireSession(params.sessionId)
 		for (const block of params.prompt) {
 			const supported =
@@ -588,6 +631,13 @@ export class KimchiAcpV2Agent {
 		}
 	}
 
+	/** A client may observe a child and cancel it where advertised; every other request for it is refused. */
+	private rejectChildSession(sessionId: string): void {
+		if (this.translator.isChild(sessionId)) {
+			throw acp.RequestError.invalidParams({ sessionId }, "request not permitted for a subagent session")
+		}
+	}
+
 	private requireSession(sessionId: string): void {
 		if (!this.core.hasSession(sessionId)) throw acp.RequestError.sessionNotFound(sessionId)
 	}
@@ -616,6 +666,7 @@ export function registerAcpV2AgentHandlers(app: acp.AgentApp, getAgent: () => Ki
 		.onRequest(acp.methods.agent.session.list, ({ params }) => viaV2Meta(params, (p) => getAgent().listSessions(p)))
 		.onRequest(acp.methods.agent.session.resume, ({ params }) => viaV2Meta(params, (p) => getAgent().resumeSession(p)))
 		.onRequest(acp.methods.agent.session.close, ({ params }) => viaV2Meta(params, (p) => getAgent().closeSession(p)))
+		.onRequest(acp.methods.agent.session.fork, ({ params }) => viaV2Meta(params, (p) => getAgent().forkSession(p)))
 		.onRequest(acp.methods.agent.session.setConfigOption, ({ params }) =>
 			viaV2Meta(params, (p) => getAgent().setSessionConfigOption(p)),
 		)
@@ -626,7 +677,11 @@ export function registerAcpV2AgentHandlers(app: acp.AgentApp, getAgent: () => Ki
 }
 
 function toV1ClientCapabilities(capabilities: acp.ClientCapabilities | undefined): V1.ClientCapabilities {
+	// Subagents need no capability in v2: every v2 client must understand `subagent_update`, so the core's
+	// v1 opt-in is always on for this connection.
+	const subagents = { subagents: {} }
 	return {
+		...subagents,
 		...(capabilities?.auth?.terminal != null ? { auth: { terminal: true } } : {}),
 		...(capabilities?.elicitation ? { elicitation: capabilities.elicitation } : {}),
 		// Compaction updates are baseline in v2 (no client capability).

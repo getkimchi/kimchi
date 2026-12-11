@@ -228,3 +228,62 @@ describe("shape conversions", () => {
 		})
 	})
 })
+
+describe("V2UpdateTranslator subagents", () => {
+	const announcement = (state?: { state: string; stopReason?: string }): V1.SessionNotification => ({
+		sessionId: "parent",
+		update: {
+			sessionUpdate: "subagent_update",
+			sessionId: "child",
+			title: "Worker",
+			capabilities: { cancel: {} },
+			...(state ? { state } : {}),
+		} as V1.SessionUpdate,
+	})
+
+	it("passes the announcement through, then reports the child's own state_update", () => {
+		const translator = new V2UpdateTranslator()
+
+		const out = translator.translate(announcement({ state: "idle", stopReason: "end_turn" }))
+
+		expect(out.map((n) => [n.sessionId, n.update.sessionUpdate])).toEqual([
+			["parent", "subagent_update"],
+			["child", "state_update"],
+		])
+		expect(out[1]?.update).toEqual({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" })
+		expect(translator.isChild("child")).toBe(true)
+		expect(translator.isChild("parent")).toBe(false)
+	})
+
+	it("sends no state_update for an announcement without a state", () => {
+		const out = new V2UpdateTranslator().translate(announcement())
+
+		expect(out.map((n) => n.update.sessionUpdate)).toEqual(["subagent_update"])
+	})
+
+	it("never replays a child state, and primes each replayed child for its own replay_complete", () => {
+		const translator = new V2UpdateTranslator()
+		translator.beginReplay("parent")
+
+		const replayedAnnouncement = translator.translate(announcement({ state: "unknown" }))
+		const childChunk = translator.translate({
+			sessionId: "child",
+			update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "hi" } },
+		})
+		const replayedChildren = translator.endReplay("parent")
+
+		expect(replayedAnnouncement.map((n) => n.update.sessionUpdate)).toEqual(["subagent_update"])
+		// An emptying primer precedes the first chunk of a replayed entity, exactly as for the root.
+		expect(childChunk.map((n) => n.update.sessionUpdate)).toEqual(["agent_message", "agent_message_chunk"])
+		expect(replayedChildren).toEqual(["child"])
+	})
+
+	it("forgets a closed session's children", () => {
+		const translator = new V2UpdateTranslator()
+		translator.translate(announcement())
+
+		translator.forget("parent")
+
+		expect(translator.isChild("child")).toBe(false)
+	})
+})
