@@ -5,6 +5,7 @@ import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { seedOrgPolicy } from "../__mocks__/org-policy.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import type { LoadedConfig } from "./config.js"
+import { DEFAULT_CONFIG } from "./constants.js"
 import { PERMISSION_MODE_SESSION_ENTRY_TYPE } from "./mode.js"
 import {
 	clearInitialPermissionMode,
@@ -349,6 +350,38 @@ describe("org-policy mode clamping", () => {
 		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, "yolo", TEST_CONFIG)
 		expect(resolved.mode).toBe("default")
 		expect(resolved.source).toBe("flag")
+	})
+
+	it("uses auto for a new session without an explicit mode", async () => {
+		await seedOrgPolicy(undefined)
+		const config = {
+			...TEST_CONFIG,
+			config: { ...TEST_CONFIG.config, defaultMode: DEFAULT_CONFIG.defaultMode },
+		}
+
+		const resolved = resolveInitialPermissionModeDetailed(sessionManagerWith([]), undefined, undefined, config)
+
+		expect(resolved).toMatchObject({ requested: "auto", explicit: false, state: { mode: "auto", source: "config" } })
+	})
+
+	it("falls back from auto to default when governance blocks auto", async () => {
+		await allowModes({ plan: true, default: true, auto: false, yolo: false })
+		const config = {
+			...TEST_CONFIG,
+			config: { ...TEST_CONFIG.config, defaultMode: DEFAULT_CONFIG.defaultMode },
+		}
+
+		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, undefined, config)
+
+		expect(resolved.mode).toBe("default")
+	})
+
+	it("falls back from yolo to auto when governance blocks yolo", async () => {
+		await allowModes({ plan: true, default: true, auto: true, yolo: false })
+
+		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, "yolo", TEST_CONFIG)
+
+		expect(resolved.mode).toBe("auto")
 	})
 
 	it("marks allowed CLI, env, and persisted requests as explicit", async () => {

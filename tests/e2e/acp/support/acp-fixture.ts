@@ -254,18 +254,51 @@ export class RecordingClient {
 		return { action: "accept", content: {} }
 	}
 
-	/** Hook the next elicitation request to resolve with the given answer. */
-	answerNextElicitationWith(response: acp.CreateElicitationResponse): void {
-		this.elicitationResolver = () => response
+	/** Hook the next elicitation request to resolve with the given answer.
+	 *  An array answers successive elicitations in order — the resolver re-arms
+	 *  itself because createElicitation clears the slot before calling it. */
+	answerNextElicitationWith(response: acp.CreateElicitationResponse | acp.CreateElicitationResponse[]): void {
+		if (!Array.isArray(response)) {
+			this.elicitationResolver = () => response
+			return
+		}
+		const queue = [...response]
+		const chainResolver = (): acp.CreateElicitationResponse => {
+			const next = queue.shift() ?? { action: "accept", content: {} }
+			if (queue.length > 0) this.elicitationResolver = chainResolver
+			return next
+		}
+		this.elicitationResolver = chainResolver
 	}
 
 	/**
 	 * Hook the next permission request to resolve with the given outcome.
 	 * If `optionId` is not supplied, the resolver picks the first option
 	 * matching `kind` (e.g. "reject_once") so callers can express intent
-	 * without knowing the synthesized option ids.
+	 * without knowing the synthesized option ids. An array answers successive
+	 * requests in order — the resolver re-arms itself because the handler
+	 * clears the slot before calling it.
 	 */
-	answerNextPermissionWith(response: acp.RequestPermissionResponse | { kind: string }): void {
+	answerNextPermissionWith(
+		response:
+			| acp.RequestPermissionResponse
+			| { kind: string }
+			| Array<acp.RequestPermissionResponse | { kind: string }>,
+	): void {
+		if (Array.isArray(response)) {
+			const queue = [...response]
+			const chainResolver = (): acp.RequestPermissionResponse => {
+				if (queue.length > 0) this.permissionResolver = chainResolver
+				const answer = queue.shift()
+				if (answer && "outcome" in answer) return answer
+				// Find the matching option on the *most recently received* request.
+				const req = this.permissionRequests[this.permissionRequests.length - 1]
+				const opt = req?.options.find((o) => o.kind === answer?.kind) ?? req?.options[0]
+				return { outcome: { outcome: "selected", optionId: opt?.optionId ?? "" } }
+			}
+			this.permissionResolver = chainResolver
+			return
+		}
 		this.permissionResolver = () => {
 			if ("outcome" in response) return response
 			// Find the matching option on the *most recently received* request.

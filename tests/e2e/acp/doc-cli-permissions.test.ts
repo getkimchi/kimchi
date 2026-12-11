@@ -27,10 +27,10 @@ const ARTIFACT_TIMEOUT_MS = 30_000
 
 /** Make the built binary resolvable as bare `kimchi` inside the session's
  *  bash tool, and pin the permission mode. Restores both on teardown. */
-async function withDocCliEnv(mode: undefined | "auto" | "plan", run: () => Promise<void>): Promise<void> {
+async function withDocCliEnv(mode: undefined | "default" | "auto" | "plan", run: () => Promise<void>): Promise<void> {
 	const prevPermissions = process.env.KIMCHI_PERMISSIONS
 	const prevPath = process.env.PATH
-	if (mode === "auto" || mode === "plan") process.env.KIMCHI_PERMISSIONS = mode
+	if (mode) process.env.KIMCHI_PERMISSIONS = mode
 	process.env.PATH = `${binaryDir}${delimiter}${process.env.PATH ?? ""}`
 	try {
 		await run()
@@ -121,7 +121,7 @@ it(
 it(
 	"default mode still asks before running doc-cli (ACP)",
 	async () => {
-		await withDocCliEnv(undefined, async () => {
+		await withDocCliEnv("default", async () => {
 			const { fixture, sessionId } = await driveDocCliCreate("doc-cli-default-prompts")
 			void sessionId
 			try {

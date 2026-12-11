@@ -131,7 +131,10 @@ it("an opted-in client lists sessions for its @ list and shows a solicited reply
 		allowMessages(fixture.homeDir)
 		mkdirSync(liveDir(fixture.homeDir), { recursive: true, mode: 0o700 })
 		await new Promise<void>((resolve) => web.listen(join(liveDir(fixture.homeDir), "fffff1.sock"), resolve))
-		const sessionId = await newSession(fixture, fixture.workDir)
+		const session = await fixture.conn.request("session/new", { cwd: fixture.workDir, mcpServers: [] })
+		const sessionId = session.sessionId
+		const permissionMode = session.configOptions?.find((option) => option.id === "permissions-mode")?.currentValue
+		if (!permissionMode) throw new Error("expected the new session's permission mode")
 		expect((await prompt(fixture, sessionId, "Ask @web how the tests went.")).stopReason).toBe("end_turn")
 		expect(chatRequests(fixture).some((request) => requestAdvertisesTool(request, "message_agent"))).toBe(true)
 		expect(advertisedCommands(fixture)).toContain("session-messages")
@@ -152,7 +155,8 @@ it("an opted-in client lists sessions for its @ list and shows a solicited reply
 
 		const own = sockets(fixture.homeDir).filter((file) => file !== "fffff1.sock")
 		expect(own).toHaveLength(1)
-		const message = { protocol: 2, type: "message", from: "web [fffff1]", ref: "fffff1", mode: "default", hops: 1 }
+		// Reply grants are valid only while both sessions use the same mode.
+		const message = { protocol: 2, type: "message", from: "web [fffff1]", ref: "fffff1", mode: permissionMode, hops: 1 }
 		expect(replyToken).toEqual(expect.any(String))
 		expect(
 			await ask(join(liveDir(fixture.homeDir), own[0]), {
