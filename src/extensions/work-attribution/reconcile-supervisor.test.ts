@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
@@ -18,8 +18,16 @@ import {
 import type { PassResult } from "@getkimchi/kimchi-bridge/worker-protocol"
 import * as locks from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { trackPRCostMetric } from "../telemetry/pr-cost.js"
+import {
+	type ReconciliationStatus,
+	readReconciliationStatus,
+	reconciliationStatusPath,
+	writeReconciliationStatus,
+} from "./reconcile-status.js"
 import {
 	RECONCILIATION_INTERVAL_MS,
+	reconciliationStartedAt,
 	requestWorkReconciliation,
 	resetReconcileWorkerHealthForTests,
 	resolveFirstTickDelayMs,
@@ -39,7 +47,7 @@ import {
 	type WorkerPass,
 	type WorkerPassResult,
 } from "./reconcile-worker.js"
-import { resolveWorkerLaunch } from "./reconcile-worker-launch.js"
+import { resolveWorkerLaunchOrReason } from "./reconcile-worker-launch.js"
 
 const workerMock = vi.hoisted(() => {
 	const instances: ReconcileWorker[] = []
@@ -57,6 +65,9 @@ const workerMock = vi.hoisted(() => {
 		stop = vi.fn(async () => {
 			this.alive = false
 		})
+		get pid(): number | undefined {
+			return this.alive ? process.pid : undefined
+		}
 
 		constructor(readonly options: ReconcileWorkerOptions) {
 			instances.push(this)
@@ -88,8 +99,9 @@ vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => ({
 vi.mock("proper-lockfile", async (original) => ({ ...(await original<typeof locks>()) }))
 vi.mock("./reconcile-worker-launch.js", async (original) => ({
 	...(await original<typeof import("./reconcile-worker-launch.js")>()),
-	resolveWorkerLaunch: vi.fn(),
+	resolveWorkerLaunchOrReason: vi.fn(),
 }))
+vi.mock("../telemetry/pr-cost.js", () => ({ trackPRCostMetric: vi.fn() }))
 vi.mock("./reconcile-worker.js", async (original) => ({
 	...(await original<typeof import("./reconcile-worker.js")>()),
 	ReconcileWorker: workerMock.ReconcileWorker,
@@ -98,7 +110,8 @@ vi.mock("./reconcile-worker.js", async (original) => ({
 const mockedAcquireEpoch = vi.mocked(acquireLedgerWriterEpoch)
 const mockedDebug = vi.mocked(debugWorkAttribution)
 const mockedReadUpdates = vi.mocked(readWorkPullRequestUpdates)
-const mockedResolveWorkerLaunch = vi.mocked(resolveWorkerLaunch)
+const mockedResolveWorkerLaunch = vi.mocked(resolveWorkerLaunchOrReason)
+const mockedTrackPRCostMetric = vi.mocked(trackPRCostMetric)
 const mockedRunPass = vi.mocked(runReconciliationPass)
 
 const workerLaunch: WorkerLaunch = {
@@ -114,7 +127,7 @@ let workerBody: ((pass: WorkerPass, signal: AbortSignal) => Promise<WorkerPassRe
 
 function enableWorker(): void {
 	mockedAcquireEpoch.mockReturnValue(7)
-	mockedResolveWorkerLaunch.mockReturnValue(workerLaunch)
+	mockedResolveWorkerLaunch.mockReturnValue({ launch: workerLaunch })
 }
 
 function workerPassCalls(): number {
@@ -186,7 +199,8 @@ beforeEach(() => {
 	workerBody = undefined
 	mockedAcquireEpoch.mockReset().mockReturnValue(undefined)
 	mockedDebug.mockReset()
-	mockedResolveWorkerLaunch.mockReset().mockReturnValue(undefined)
+	mockedResolveWorkerLaunch.mockReset().mockReturnValue({ reason: "source-run" })
+	mockedTrackPRCostMetric.mockReset()
 	directory = mkdtempSync(join(tmpdir(), "kimchi-reconcile-"))
 	vi.stubEnv("PI_CODING_AGENT_DIR", directory)
 	// Existing behaviour tests subscribe and expect a pass immediately.
@@ -215,6 +229,7 @@ afterEach(async () => {
 	mockedAcquireEpoch.mockReset()
 	mockedDebug.mockReset()
 	mockedResolveWorkerLaunch.mockReset()
+	mockedTrackPRCostMetric.mockReset()
 	vi.useRealTimers()
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
@@ -937,6 +952,306 @@ describe("shared file reconciliation", () => {
 		} finally {
 			finish()
 		}
+	})
+})
+
+describe("reconciliation status", () => {
+	function savedStatus(): ReconciliationStatus {
+		const status = readReconciliationStatus(directory)
+		if (!status) throw new Error("Missing reconciliation status")
+		return status
+	}
+
+	function storedStatus(fields: Partial<ReconciliationStatus> = {}): ReconciliationStatus {
+		return {
+			version: 1,
+			pid: process.pid,
+			mode: "inline",
+			inlineReason: "source-run",
+			lastPassOutcome: "completed",
+			recentCrashes: 0,
+			updatedAt: 123,
+			...fields,
+		}
+	}
+
+	it("records a completed worker pass with the worker pid and build", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			version: 1,
+			pid: process.pid,
+			mode: "worker",
+			worker: { pid: process.pid, build: workerLaunch.build },
+			lastPassOutcome: "completed",
+			lastPassAt: expect.any(Number),
+			recentCrashes: 0,
+			updatedAt: expect.any(Number),
+		})
+	})
+
+	it.each(["seam", "build-mismatch"] as const)("records inline mode for launch reason %s", async (reason) => {
+		mockedAcquireEpoch.mockReturnValue(7)
+		mockedResolveWorkerLaunch.mockReturnValue({ reason })
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			mode: "inline",
+			inlineReason: reason,
+			lastPassOutcome: "completed",
+		})
+	})
+
+	it("records a spawn failure, its completed inline fallback, and its metric", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			mode: "inline",
+			inlineReason: "spawn",
+			lastPassOutcome: "completed",
+		})
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledExactlyOnceWith({ kind: "workerFallback", outcome: "spawn" })
+	})
+
+	it("records a handshake fallback metric", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("handshake", "handshake failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledExactlyOnceWith({
+			kind: "workerFallback",
+			outcome: "handshake",
+		})
+	})
+
+	it.each(["crash", "timeout"] as const)("records a worker %s failure metric and failed status", async (kind) => {
+		enableWorker()
+		workerError = new WorkerFailure(kind, `worker ${kind}`)
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({ mode: "worker", lastPassOutcome: "failed", recentCrashes: 1 })
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledExactlyOnceWith({ kind: "workerFailure", outcome: kind })
+	})
+
+	it("keeps the last completion after one crash and records crashes on the third", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const lastPassAt = savedStatus().lastPassAt
+		expect(lastPassAt).toBeDefined()
+		workerError = new WorkerFailure("crash", "worker crashed")
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			mode: "worker",
+			lastPassOutcome: "failed",
+			lastPassAt,
+			recentCrashes: 1,
+		})
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			mode: "inline",
+			inlineReason: "crashes",
+			lastPassOutcome: "completed",
+			recentCrashes: 3,
+		})
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledTimes(4)
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledWith({ kind: "workerFailure", outcome: "crash" })
+		expect(mockedTrackPRCostMetric).toHaveBeenLastCalledWith({ kind: "workerFallback", outcome: "crashes" })
+	})
+
+	it("records a canceled worker pass without advancing the last completion", async () => {
+		enableWorker()
+		let calls = 0
+		let finishThird!: () => void
+		const third = new Promise<void>((resolve) => {
+			finishThird = resolve
+		})
+		workerBody = async () => {
+			calls++
+			if (calls === 2) return { outcome: "canceled", channels: { files: { outcome: "canceled" } } }
+			if (calls === 3) await third
+			return { outcome: "ok", channels: {} }
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		try {
+			await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+			const lastPassAt = savedStatus().lastPassAt
+			await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+			await vi.waitFor(() => expect(workerPassCalls()).toBe(3))
+			expect(savedStatus()).toMatchObject({
+				mode: "worker",
+				lastPassOutcome: "canceled",
+				lastPassAt,
+			})
+		} finally {
+			finishThird()
+		}
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+	})
+
+	it("does not overwrite another lease holder's status", async () => {
+		const path = join(directory, "work-attribution")
+		mkdirSync(path)
+		const original = storedStatus()
+		writeReconciliationStatus(directory, original)
+		const release = await locks.lock(path)
+		const attempt = vi.spyOn(locks, "lock")
+		subscribe()
+		try {
+			await vi.waitFor(() => expect(attempt).toHaveBeenCalledOnce())
+			await expect(attempt.mock.results[0].value).rejects.toMatchObject({ code: "ELOCKED" })
+			expect(savedStatus()).toEqual(original)
+		} finally {
+			await release()
+		}
+	})
+
+	it("keeps the previous status byte-for-byte when the ledger writer is busy", async () => {
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const statusPath = reconciliationStatusPath(directory)
+		const original = readFileSync(statusPath)
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
+		})
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readFileSync(statusPath)).toEqual(original)
+	})
+
+	it("does not create a status when a busy ledger writer skips the first pass", async () => {
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
+		})
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(existsSync(reconciliationStatusPath(directory))).toBe(false)
+	})
+
+	it.each([
+		"worker",
+		"inline",
+	] as const)("keeps the previous status byte-for-byte when the %s pass loses the lease", async (mode) => {
+		let compromised: locks.LockOptions["onCompromised"]
+		vi.spyOn(locks, "lock").mockImplementation(async (_path, options) => {
+			compromised = options?.onCompromised
+			return async () => {}
+		})
+		const statusPath = reconciliationStatusPath(directory)
+		writeReconciliationStatus(directory, storedStatus())
+		const original = readFileSync(statusPath)
+		let finish!: () => void
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		if (mode === "worker") {
+			enableWorker()
+			workerBody = async () => {
+				await gate
+				throw new WorkerFailure("stopped", "worker stopped")
+			}
+		} else {
+			passBody = async (_input, io) => {
+				await gate
+				io.assertLease()
+			}
+		}
+		subscribe()
+		if (mode === "worker") await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
+		else await vi.waitFor(() => expect(passInputs).toHaveLength(1))
+
+		compromised?.(Object.assign(new Error("lease lost"), { code: "ECOMPROMISED" }))
+		finish()
+		await vi.waitFor(
+			() => expect(mockedDebug).toHaveBeenCalledWith("Reconciliation unavailable: %o", expect.any(Error)),
+			{ timeout: RECONCILIATION_WAIT_TIMEOUT_MS },
+		)
+		expect(readFileSync(statusPath)).toEqual(original)
+	})
+
+	it("does not write or record a worker metric after losing the lease", async () => {
+		let compromised: locks.LockOptions["onCompromised"]
+		vi.spyOn(locks, "lock").mockImplementation(async (_path, options) => {
+			compromised = options?.onCompromised
+			return async () => {}
+		})
+		enableWorker()
+		const original = storedStatus()
+		writeReconciliationStatus(directory, original)
+		let rejectWorker!: (error: unknown) => void
+		workerBody = () =>
+			new Promise<PassResult>((_resolve, reject) => {
+				rejectWorker = reject
+			})
+		const stop = subscribe()
+		await vi.waitFor(() => expect(workerPassCalls()).toBe(1))
+		compromised?.(Object.assign(new Error("lease lost"), { code: "ECOMPROMISED" }))
+		rejectWorker(new WorkerFailure("crash", "worker crashed"))
+		await stop()
+		expect(savedStatus()).toEqual(original)
+		expect(mockedTrackPRCostMetric).not.toHaveBeenCalled()
+	})
+
+	it("does not record a metric for a stopped worker", async () => {
+		enableWorker()
+		workerError = new WorkerFailure("stopped", "worker stopped")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedTrackPRCostMetric).not.toHaveBeenCalled()
+	})
+
+	it("records a stopped worker as a canceled pass without advancing the last completion", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const lastPassAt = savedStatus().lastPassAt
+		expect(lastPassAt).toBeDefined()
+		workerError = new WorkerFailure("stopped", "worker stopped")
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({
+			mode: "worker",
+			lastPassOutcome: "canceled",
+			lastPassAt,
+		})
+		expect(mockedTrackPRCostMetric).not.toHaveBeenCalled()
+	})
+
+	it("does not fail a pass when the status cannot be written", async () => {
+		mkdirSync(reconciliationStatusPath(directory), { recursive: true })
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).toHaveBeenCalledOnce()
+	})
+
+	it("exposes the supervisor start time until the last subscriber stops", async () => {
+		const stop = subscribe()
+		expect(reconciliationStartedAt()).toEqual(expect.any(Number))
+		await stop()
+		expect(reconciliationStartedAt()).toBeUndefined()
 	})
 })
 

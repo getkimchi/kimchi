@@ -1,6 +1,11 @@
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import { pinnedBridgeCommit, resolveWorkerLaunch, type WorkerLaunchDeps } from "./reconcile-worker-launch.js"
+import {
+	pinnedBridgeCommit,
+	resolveWorkerLaunch,
+	resolveWorkerLaunchOrReason,
+	type WorkerLaunchDeps,
+} from "./reconcile-worker-launch.js"
 
 const COMMIT = "c339fc9bc26341179642d656a19b03d4246f07fb"
 const SHARE = "/share/kimchi"
@@ -37,6 +42,60 @@ describe("pinnedBridgeCommit", () => {
 
 	it("rejects a non-string spec", () => {
 		expect(pinnedBridgeCommit(42 as unknown as string)).toBeUndefined()
+	})
+})
+
+describe("resolveWorkerLaunchOrReason", () => {
+	it("reports the forced in-process test setting", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ readSeam: () => "1" }))).toEqual({ reason: "seam" })
+	})
+
+	it("reports a source run", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ bunVersion: undefined }))).toEqual({
+			reason: "source-run",
+		})
+	})
+
+	it("reports an unpinned bridge library", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ pinnedCommit: undefined }))).toEqual({
+			reason: "unpinned",
+		})
+	})
+
+	it("reports an unreadable worker build file", () => {
+		const readFile = () => {
+			throw new Error("missing")
+		}
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ readFile }))).toEqual({ reason: "no-worker-file" })
+	})
+
+	it("reports a worker from another build", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ readFile: () => "f".repeat(40) }))).toEqual({
+			reason: "build-mismatch",
+		})
+	})
+
+	it("reports a missing worker script", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps({ exists: () => false }))).toEqual({
+			reason: "no-worker-file",
+		})
+	})
+
+	it("returns the launch when resolution succeeds", () => {
+		expect(resolveWorkerLaunchOrReason("/agent", makeDeps())).toEqual({
+			launch: {
+				command: "/opt/kimchi/bin/kimchi",
+				args: ["--no-env-file", WORKER_PATH],
+				cwd: join(SHARE, "bridge", "lib"),
+				env: {
+					PI_PACKAGE_DIR: SHARE,
+					PRESERVED: "value",
+					BUN_BE_BUN: "1",
+					KIMCHI_CODING_AGENT_DIR: "/agent",
+				},
+				build: COMMIT,
+			},
+		})
 	})
 })
 

@@ -20,6 +20,8 @@ function insideTestHarness(env: Record<string, string | undefined>): boolean {
 	return env.VITEST !== undefined || env.KIMCHI_TEST_HARNESS === "1"
 }
 
+export type WorkerUnavailableReason = "seam" | "source-run" | "unpinned" | "no-worker-file" | "build-mismatch"
+
 export interface WorkerLaunchDeps {
 	execPath: string
 	/** process.versions.bun */
@@ -39,7 +41,10 @@ export interface WorkerLaunchDeps {
  * moment between the two steps of an update) run in-process instead of starting
  * a mismatched worker.
  */
-export function resolveWorkerLaunch(agentDir: string, deps: Partial<WorkerLaunchDeps> = {}): WorkerLaunch | undefined {
+export function resolveWorkerLaunchOrReason(
+	agentDir: string,
+	deps: Partial<WorkerLaunchDeps> = {},
+): { launch: WorkerLaunch } | { reason: WorkerUnavailableReason } {
 	const resolved: WorkerLaunchDeps = {
 		execPath: process.execPath,
 		bunVersion: process.versions.bun,
@@ -52,33 +57,40 @@ export function resolveWorkerLaunch(agentDir: string, deps: Partial<WorkerLaunch
 		exists: existsSync,
 		...deps,
 	}
-	if (resolved.readSeam("KIMCHI_E2E_RECONCILE_INLINE") === "1") return undefined
-	if (resolved.bunVersion === undefined) return undefined
-	if (!isPackagedBinaryExecPath(resolved.execPath, resolved.platform)) return undefined
-	if (resolved.pinnedCommit === undefined) return undefined
+	if (resolved.readSeam("KIMCHI_E2E_RECONCILE_INLINE") === "1") return { reason: "seam" }
+	if (resolved.bunVersion === undefined) return { reason: "source-run" }
+	if (!isPackagedBinaryExecPath(resolved.execPath, resolved.platform)) return { reason: "source-run" }
+	if (resolved.pinnedCommit === undefined) return { reason: "unpinned" }
 	const share = resolveAuxiliaryFilesDir(resolved.env, resolved.homeDir, resolved.execPath)
 	const workerPath = join(share, "bridge", "lib", "worker.mjs")
 	let build: string
 	try {
 		build = resolved.readFile(join(share, "bridge", "lib", "worker.build")).trim()
 	} catch {
-		return undefined
+		return { reason: "no-worker-file" }
 	}
-	if (build !== resolved.pinnedCommit) return undefined
-	if (!resolved.exists(workerPath)) return undefined
+	if (build !== resolved.pinnedCommit) return { reason: "build-mismatch" }
+	if (!resolved.exists(workerPath)) return { reason: "no-worker-file" }
 	// The worker's KIMCHI_WORKER_* variables are test seams and are passed on only inside a test harness.
 	const inheritedEnv = insideTestHarness(resolved.env)
 		? resolved.env
 		: Object.fromEntries(Object.entries(resolved.env).filter(([name]) => !name.startsWith("KIMCHI_WORKER_")))
 	return {
-		command: resolved.execPath,
-		args: ["--no-env-file", workerPath],
-		cwd: dirname(workerPath),
-		env: {
-			...inheritedEnv,
-			BUN_BE_BUN: "1",
-			KIMCHI_CODING_AGENT_DIR: agentDir,
+		launch: {
+			command: resolved.execPath,
+			args: ["--no-env-file", workerPath],
+			cwd: dirname(workerPath),
+			env: {
+				...inheritedEnv,
+				BUN_BE_BUN: "1",
+				KIMCHI_CODING_AGENT_DIR: agentDir,
+			},
+			build: resolved.pinnedCommit,
 		},
-		build: resolved.pinnedCommit,
 	}
+}
+
+export function resolveWorkerLaunch(agentDir: string, deps: Partial<WorkerLaunchDeps> = {}): WorkerLaunch | undefined {
+	const result = resolveWorkerLaunchOrReason(agentDir, deps)
+	return "launch" in result ? result.launch : undefined
 }
