@@ -114,6 +114,17 @@ const launchedPidFiles = new WeakMap<Terminal, string>()
 let launchCounter = 0
 const INITIAL_SURVEY_ID = "019e87cc-5033-0000-d9bd-5e6501640b6e"
 
+/** Read the PID recorded by the launch wrapper for this terminal's current Kimchi process. */
+export function readLaunchedKimchiPid(terminal: Terminal): number {
+	const pidFile = launchedPidFiles.get(terminal)
+	if (!pidFile) throw new Error("No Kimchi launch has been recorded for this terminal")
+	const rawPid = readFileSync(pidFile, "utf8")
+	const pid = Number.parseInt(rawPid, 10)
+	if (!Number.isInteger(pid) || pid <= 0)
+		throw new Error(`Invalid launched Kimchi pid in ${pidFile}: ${JSON.stringify(rawPid)}`)
+	return pid
+}
+
 export interface KimchiFixture {
 	homeDir: string
 	workDir: string
@@ -519,7 +530,8 @@ export function launchKimchi(
 	launchedPidFiles.set(terminal, pidFile)
 	const wrapped = command.replace(
 		`cd ${sh(fixture.workDir)} &&`,
-		`cd ${sh(fixture.workDir)} && sh -c ${sh('echo $$ > "$0"; exec "$@"')} ${sh(pidFile)}`,
+		// A callback keeps the shell's $$ from becoming a JavaScript replacement token.
+		() => `cd ${sh(fixture.workDir)} && sh -c ${sh('echo $$ > "$0"; exec "$@"')} ${sh(pidFile)}`,
 	)
 	if (wrapped === command)
 		throw new Error(
