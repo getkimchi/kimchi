@@ -96,6 +96,25 @@ describe("RemoteSsh.exec", () => {
 		expect(call?.args.at(-1)).toBe("echo hi")
 	})
 
+	it("hides ssh warnings, so the first stderr line is the real error", async () => {
+		const { spawner, calls } = fakeSpawn()
+		await createRemoteSsh({ spawn: spawner, proxyCommand: PROXY }).exec(TARGET, "true", { timeoutMs: 5_000 })
+		const args = calls[0]?.args ?? []
+		expect(args[args.indexOf("LogLevel=ERROR") - 1]).toBe("-o")
+		expect(args.indexOf("LogLevel=ERROR")).toBeLessThan(args.indexOf("sandbox@ws-1.example"))
+	})
+
+	it("leaves TERM alone", async () => {
+		vi.stubEnv("TERM", "xterm-ghostty")
+		try {
+			const { spawner, calls } = fakeSpawn()
+			await createRemoteSsh({ spawn: spawner, proxyCommand: PROXY }).exec(TARGET, "true", { timeoutMs: 5_000 })
+			expect(calls[0]?.opts.env.TERM).toBe("xterm-ghostty")
+		} finally {
+			vi.unstubAllEnvs()
+		}
+	})
+
 	it("passes the target credentials in the env and not on the command line", async () => {
 		const { spawner, calls } = fakeSpawn()
 		const ssh = createRemoteSsh({ spawn: spawner, proxyCommand: PROXY })
@@ -272,6 +291,20 @@ describe("RemoteSsh.interactiveArgv", () => {
 			"--",
 			"exec tmux attach",
 		])
+	})
+
+	it.each([
+		"xterm-ghostty",
+		"xterm-kitty",
+		"",
+		undefined,
+	])("sends a TERM every workspace knows when the local one is %j", (term) => {
+		vi.stubEnv("TERM", term)
+		try {
+			expect(ssh.interactiveArgv(TARGET, "x").env.TERM).toBe("xterm-256color")
+		} finally {
+			vi.unstubAllEnvs()
+		}
 	})
 
 	it("never sets BatchMode", () => {

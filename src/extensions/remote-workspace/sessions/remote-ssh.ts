@@ -144,12 +144,17 @@ export function createRemoteSsh(deps: RemoteSshDeps = {}): RemoteSsh {
 			return withSshSession(({ knownHostsFile }) =>
 				runSsh({
 					spawner,
-					args: buildSshArgv({
-						proxyCommand: proxyCommand(),
-						knownHostsFile,
-						destination: destination(target),
-						remoteCommand,
-					}),
+					args: [
+						// Callers show the first stderr line as the reason, so ssh's warnings must not come first.
+						"-o",
+						"LogLevel=ERROR",
+						...buildSshArgv({
+							proxyCommand: proxyCommand(),
+							knownHostsFile,
+							destination: destination(target),
+							remoteCommand,
+						}),
+					],
 					env: sshEnv(target),
 					opts,
 				}),
@@ -177,7 +182,9 @@ export function createRemoteSsh(deps: RemoteSshDeps = {}): RemoteSsh {
 				"--",
 				remoteCommand,
 			]
-			return { cmd: "ssh", args, env: sshEnv(target) }
+			// ssh sends the local TERM, and a workspace has no terminfo for newer terminals
+			// like Ghostty. tmux learns what the terminal can do from its -T flag instead.
+			return { cmd: "ssh", args, env: { ...sshEnv(target), TERM: "xterm-256color" } }
 		},
 	}
 }
