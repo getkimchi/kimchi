@@ -38,6 +38,14 @@ let root: string
 function git(cwd: string, ...args: string[]): void {
 	execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], {
 		cwd,
+		// Fixture setup is hermetic: ignore environment configuration and the
+		// user's global and system Git configs, but retain the fake ssh's PATH.
+		env: {
+			GIT_CONFIG_GLOBAL: "/dev/null",
+			GIT_CONFIG_NOSYSTEM: "1",
+			HOME: root,
+			PATH: process.env.PATH ?? "",
+		},
 		stdio: "ignore",
 	})
 }
@@ -47,6 +55,12 @@ beforeEach(() => {
 	// A user-set ssh command is kept by design; this test covers the default.
 	vi.stubEnv("GIT_SSH_COMMAND", undefined)
 	vi.stubEnv("GIT_SSH", undefined)
+	// Ambient Git configuration must not break creation of the test fixture.
+	vi.stubEnv("GIT_CONFIG_COUNT", "2")
+	vi.stubEnv("GIT_CONFIG_KEY_0", "commit.gpgsign")
+	vi.stubEnv("GIT_CONFIG_VALUE_0", "true")
+	vi.stubEnv("GIT_CONFIG_KEY_1", "gpg.program")
+	vi.stubEnv("GIT_CONFIG_VALUE_1", "/bin/false")
 })
 
 afterEach(() => {
@@ -66,7 +80,7 @@ describe.skipIf(process.platform === "win32")("upstream patch contract — packa
 		vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`)
 
 		const repo = join(root, "package")
-		execFileSync("git", ["init", "-q", repo])
+		git(root, "init", "-q", repo)
 		git(repo, "commit", "-q", "--allow-empty", "-m", "init")
 		git(repo, "remote", "add", "origin", "git@example.invalid:owner/package.git")
 
