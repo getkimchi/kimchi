@@ -58,6 +58,13 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 }
 
 const MODE_CHANGE_REASON_SET = new Set<string>(MODE_CHANGE_REASON_VALUES)
+const CLASSIFIER_SOURCE_DETAILS = new Set<PermissionDecisionSourceDetail>([
+	"classifier",
+	"user_approval",
+	"classifier_no_ui",
+])
+const CLASSIFIER_VERDICT_SET = new Set<string>(["safe", "requires-confirmation"])
+const RISK_SCORE_SET = new Set<string>(["low", "medium", "high"])
 
 /**
  * Emit one `claude_code.tool_decision` log record per permission decision.
@@ -95,6 +102,25 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 		}
 	}
 
+	// Classifier answer behind a classifier-driven decision. Each value is
+	// exported only when it is a known enum value; an accept whose verdict is
+	// "requires-confirmation" ran on a low or medium risk score.
+	let classifierAttrs: Record<string, string> = {}
+	const classifier = payload.classifier
+	if (
+		classifier &&
+		CLASSIFIER_SOURCE_DETAILS.has(payload.sourceDetail) &&
+		typeof classifier.verdict === "string" &&
+		CLASSIFIER_VERDICT_SET.has(classifier.verdict)
+	) {
+		classifierAttrs = {
+			classifier_verdict: classifier.verdict,
+			...(typeof classifier.riskScore === "string" && RISK_SCORE_SET.has(classifier.riskScore)
+				? { classifier_risk_score: classifier.riskScore }
+				: {}),
+		}
+	}
+
 	// Nested-call attribution: present when the gated call was issued by another
 	// tool (e.g. a codemode script) — the auto-mode permission-friction signal.
 	const nestedAttrs = nestedAttrsFor(payload.parentToolCallId)
@@ -109,6 +135,7 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 			source_detail: payload.sourceDetail,
 			permission_mode: payload.permissionMode,
 			...modeFlapAttrs,
+			...classifierAttrs,
 			...nestedAttrs,
 		},
 		undefined, // no ExtensionContext — this fires from the pi.events bus

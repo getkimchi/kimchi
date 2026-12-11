@@ -8,9 +8,14 @@ read-only detection) run first — and it only runs when needed:
 | Context | Classifier used? |
 | --- | --- |
 | Interactive session in `default` mode | No — the user is prompted directly. |
-| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` runs; anything else prompts. |
-| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` runs; a failure or `requires-confirmation` asks in the main session when possible, otherwise blocks. |
+| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` and low- or medium-risk answers run; anything else prompts. |
+| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` and low- or medium-risk answers run; a failure or a `requires-confirmation` that still asks goes to the main session when possible, otherwise blocks. |
 | `yolo` or `plan` mode | No. |
+
+A `requires-confirmation` answer carries a risk score: `low`, `medium` or
+`high`. A low or medium score runs like `safe`, without a prompt. A high score,
+or an answer with no score, still asks. Wherever this page says
+`requires-confirmation` asks, escalates or blocks, it means such an answer.
 
 It tries three models in order (8 s per attempt, 25 s for the whole ladder by
 default). It has no "deny" verdict: it can only let a call run or hand it to a
