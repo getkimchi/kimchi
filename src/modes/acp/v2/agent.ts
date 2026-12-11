@@ -16,6 +16,7 @@ import { isAbsolute } from "node:path"
 import * as acp from "@agentclientprotocol/sdk/experimental/v2"
 import type * as V1 from "@agentclientprotocol/sdk/unstable"
 import type { KimchiAcpAgent } from "../server.js"
+import { fromV2Method, inboundMeta, outboundMeta, toV2Method } from "./meta.js"
 import {
 	toV2AuthMethod,
 	toV2AvailableCommand,
@@ -350,7 +351,8 @@ export class KimchiAcpV2Agent {
 			throw acp.RequestError.methodNotFound(method)
 		}
 		const record = params && typeof params === "object" && !Array.isArray(params) ? params : {}
-		return this.core.extMethod(method, record as Record<string, unknown>)
+		// `_dev.kimchi/x` (reverse-DNS) and the legacy `_kimchi.dev/x` both reach the same core method.
+		return this.core.extMethod(fromV2Method(method), record as Record<string, unknown>)
 	}
 
 	shutdown(cause?: "signal" | "disconnect"): Promise<void> {
@@ -497,7 +499,7 @@ export class KimchiAcpV2Agent {
 					const sends = this.translator
 						.translate(params as V1.SessionNotification)
 						.filter((notification) => this.mayNotify(notification))
-						.map((notification) => this.client.notify(acp.methods.client.session.update, notification))
+						.map((notification) => this.client.notify(acp.methods.client.session.update, outboundMeta(notification)))
 					await Promise.all(sends)
 					return
 				}
@@ -508,25 +510,33 @@ export class KimchiAcpV2Agent {
 				if (method === BACKGROUND_RUN_END && sessionId) {
 					return this.onAgentRunEnd(sessionId, (params as { stopReason?: unknown }).stopReason)
 				}
-				await this.client.notify(method as `_${string}`, params)
+				await this.client.notify(toV2Method(method) as `_${string}`, outboundMeta(params))
 			},
 			request: async (method: string, params?: unknown, options?: acp.SendRequestOptions): Promise<unknown> => {
 				if (method === "session/request_permission") {
 					const v1 = params as V1.RequestPermissionRequest
-					return this.withRequiredAction(v1.sessionId, () =>
-						this.client.request(acp.methods.client.session.requestPermission, toV2PermissionRequest(v1), options),
-					)
-				}
-				if (method === "elicitation/create") {
-					return this.withRequiredAction(sessionIdOf(params), () =>
-						this.client.request(
-							acp.methods.client.elicitation.create,
-							stripStringPatterns(params) as acp.CreateElicitationRequest,
-							options,
+					return this.withRequiredAction(v1.sessionId, async () =>
+						inboundMeta(
+							await this.client.request(
+								acp.methods.client.session.requestPermission,
+								outboundMeta(toV2PermissionRequest(v1)),
+								options,
+							),
 						),
 					)
 				}
-				return this.client.request(method as `_${string}`, params, options)
+				if (method === "elicitation/create") {
+					return this.withRequiredAction(sessionIdOf(params), async () =>
+						inboundMeta(
+							await this.client.request(
+								acp.methods.client.elicitation.create,
+								outboundMeta(stripStringPatterns(params) as acp.CreateElicitationRequest),
+								options,
+							),
+						),
+					)
+				}
+				return inboundMeta(await this.client.request(toV2Method(method) as `_${string}`, outboundMeta(params), options))
 			},
 		}
 		// The core is typed against the v1 context class (private constructor);
@@ -592,19 +602,26 @@ export class KimchiAcpV2Agent {
 	}
 }
 
+/** Requests cross the v2 boundary with reverse-DNS `_meta` keys (see ./meta.ts): fold them in, unfold the result. */
+async function viaV2Meta<P, R>(params: P, handle: (params: P) => Promise<R>): Promise<R> {
+	return outboundMeta(await handle(inboundMeta(params)))
+}
+
 export function registerAcpV2AgentHandlers(app: acp.AgentApp, getAgent: () => KimchiAcpV2Agent): void {
 	app
-		.onRequest(acp.methods.agent.initialize, ({ params }) => getAgent().initialize(params))
-		.onRequest(acp.methods.agent.auth.login, ({ params }) => getAgent().login(params))
-		.onRequest(acp.methods.agent.auth.logout, ({ params }) => getAgent().logout(params))
-		.onRequest(acp.methods.agent.session.new, ({ params }) => getAgent().newSession(params))
-		.onRequest(acp.methods.agent.session.list, ({ params }) => getAgent().listSessions(params))
-		.onRequest(acp.methods.agent.session.resume, ({ params }) => getAgent().resumeSession(params))
-		.onRequest(acp.methods.agent.session.close, ({ params }) => getAgent().closeSession(params))
-		.onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => getAgent().setSessionConfigOption(params))
-		.onRequest(acp.methods.agent.session.prompt, ({ params }) => getAgent().prompt(params))
-		.onNotification(acp.methods.agent.session.cancel, ({ params }) => getAgent().cancel(params))
-		.onRequest("*", ({ method, params }) => getAgent().extMethod(method, params))
+		.onRequest(acp.methods.agent.initialize, ({ params }) => viaV2Meta(params, (p) => getAgent().initialize(p)))
+		.onRequest(acp.methods.agent.auth.login, ({ params }) => viaV2Meta(params, (p) => getAgent().login(p)))
+		.onRequest(acp.methods.agent.auth.logout, ({ params }) => viaV2Meta(params, (p) => getAgent().logout(p)))
+		.onRequest(acp.methods.agent.session.new, ({ params }) => viaV2Meta(params, (p) => getAgent().newSession(p)))
+		.onRequest(acp.methods.agent.session.list, ({ params }) => viaV2Meta(params, (p) => getAgent().listSessions(p)))
+		.onRequest(acp.methods.agent.session.resume, ({ params }) => viaV2Meta(params, (p) => getAgent().resumeSession(p)))
+		.onRequest(acp.methods.agent.session.close, ({ params }) => viaV2Meta(params, (p) => getAgent().closeSession(p)))
+		.onRequest(acp.methods.agent.session.setConfigOption, ({ params }) =>
+			viaV2Meta(params, (p) => getAgent().setSessionConfigOption(p)),
+		)
+		.onRequest(acp.methods.agent.session.prompt, ({ params }) => viaV2Meta(params, (p) => getAgent().prompt(p)))
+		.onNotification(acp.methods.agent.session.cancel, ({ params }) => getAgent().cancel(inboundMeta(params)))
+		.onRequest("*", ({ method, params }) => viaV2Meta(params, (p) => getAgent().extMethod(method, p)))
 		.onNotification("*", () => {})
 }
 
