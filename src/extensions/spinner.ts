@@ -85,6 +85,11 @@ export interface WorkingAnimator {
 // than the cooking animation did.
 const QUIET_FRAME_MS = 120
 
+/** The braille frame for a moment in time, for text that repaints without its own timer. */
+export function brailleFrameAt(nowMs: number): string {
+	return BRAILLE_FRAMES[Math.floor(nowMs / QUIET_FRAME_MS) % BRAILLE_FRAMES.length] ?? ""
+}
+
 /**
  * The quiet-work line: braille glyph frames, text from `messageSource` on each
  * frame. No dots and no phrase rotation, so only the glyph and the timer move.

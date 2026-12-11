@@ -8,8 +8,8 @@ import {
 import { Box, type Component, Container, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { ToolBlockView } from "../components/tool-block.js"
 import { formatThinkingTime } from "./format.js"
+import { brailleFrameAt } from "./spinner.js"
 import {
-	formatToolTimer,
 	frameToolBlockLines,
 	hasWorkedDuration,
 	isBlankLine,
@@ -235,10 +235,18 @@ function withThinking(bounds: TimeBounds, thought: FoldSegment["thought"]): Time
 /** The row only paints with `fg`, so a plain stub works without a session UI. */
 export type RowTheme = Pick<Theme, "fg">
 
+/**
+ * The agent often recovers from a failed call, so the row reads as failed only
+ * when no call in it succeeded.
+ */
+function nothingSucceeded(segment: FoldSegment): boolean {
+	return segment.failedCount > 0 && segment.tools.every((tool) => tool.failed || tool.interrupted)
+}
+
 /** One colour for the row's icon and its stroke. */
 function segmentColour(segment: FoldSegment): "accent" | "error" | "success" {
 	if (segment.inProgress) return "accent"
-	return segment.failedCount > 0 ? "error" : "success"
+	return nothingSucceeded(segment) ? "error" : "success"
 }
 
 function countText(count: number, label: string): string {
@@ -248,6 +256,11 @@ function countText(count: number, label: string): string {
 /** No duration known (a resume): just `thought`. */
 export function formatThoughtCount(thought: { durationMs?: number }): string {
 	return thought.durationMs === undefined ? "thought" : `thought ${formatThinkingTime(thought.durationMs)}`
+}
+
+/** Empty when there is no time to show. */
+function formatRowTimer(ms: number): string {
+	return ms <= 0 ? "" : formatThinkingTime(ms)
 }
 
 /** The row's left text: status icon, duration, counts, failures and interruptions. */
@@ -264,7 +277,7 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	// no end, and its row would otherwise keep counting after the interruption.
 	const end = isInProgress ? Date.now() : endedAt
 	// No start or end time (a resumed session, an interrupted call): say "Done", never "0s".
-	const timer = startedAt !== undefined && end !== undefined ? formatToolTimer(end - startedAt) : ""
+	const timer = startedAt !== undefined && end !== undefined ? formatRowTimer(end - startedAt) : ""
 	const failedCount = segment.failedCount
 	// A failure must not read as success, so the count gets the error colour.
 	const failedSuffix = failedCount > 0 ? ` · ${theme.fg("error", countText(failedCount, "failed"))}` : ""
@@ -278,9 +291,10 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	const colour = segmentColour(segment)
 	if (isInProgress) {
 		const duration = timer ? `Working for ${timer}` : "Working…"
-		return `${theme.fg(colour, "⟳")} ${duration}${notes}`
+		// Braille is one cell wide in every font. Some fonts draw "⟳" over the space after it.
+		return `${theme.fg(colour, brailleFrameAt(Date.now()))} ${duration}${notes}`
 	}
-	const icon = theme.fg(colour, failedCount > 0 ? "✗" : "✓")
+	const icon = theme.fg(colour, nothingSucceeded(segment) ? "✗" : "✓")
 	const duration = timer ? `Worked for ${timer}` : "Done"
 	return `${icon} ${duration}${notes}`
 }
