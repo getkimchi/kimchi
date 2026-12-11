@@ -34,6 +34,16 @@ export interface FakeRemoteWorkspaceOptions {
 	createFailure?: { status: number; body: unknown }
 	/** The org's OAuth apps, as the oauth-apps API returns them. */
 	oauthApps?: FakeOAuthApp[]
+	/** The user's credentials. */
+	secrets?: FakeSecret[]
+}
+
+export interface FakeSecret {
+	id: string
+	/** The env name a workspace gets it under. */
+	env: string
+	name: string
+	hostPattern: string
 }
 
 export interface FakeOAuthApp {
@@ -85,6 +95,7 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const workspaces = (options.workspaces ?? []).map((w) => ({ ...w }))
 	const sessions = options.sessions ?? {}
 	const templates = options.templates ?? []
+	const secrets = options.secrets ?? []
 	let createFailure = options.createFailure
 	const oauthApps = (options.oauthApps ?? []).map((a) => ({
 		...a,
@@ -151,6 +162,13 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			}
 			if (method === "GET" && path === `${orgPath}/workspace-templates`) {
 				return reply(200, { items: templates, nextPageCursor: "" })
+			}
+			if (method === "GET" && path === `${orgPath}/workspaces:getSecretMappings`) {
+				return reply(200, { mappings: Object.fromEntries(secrets.map((s) => [s.env, s.id])) })
+			}
+			if (method === "GET" && path === `${orgPath}/secrets`) {
+				const items = secrets.map(({ id, name, hostPattern }) => ({ id, name, hostPattern }))
+				return reply(200, { items, nextPageCursor: "" })
 			}
 			if (method === "GET" && path === `${orgPath}/oauth-apps`) {
 				return reply(200, { items: oauthApps, nextPageCursor: "" })

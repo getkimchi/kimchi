@@ -1,6 +1,9 @@
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { NOT_READY_MESSAGE } from "../new-session.js"
 
+export const CREDENTIAL_GONE_MESSAGE =
+	"A selected credential is no longer available. Refresh the list on the Credentials step."
+
 const QUOTA_PREFIX = "Unable to provision workspace: "
 
 function errorText(err: unknown): string {
@@ -24,6 +27,9 @@ export function createErrorMessage(err: unknown): string {
 	if (err instanceof RemoteQuotaError) {
 		const detail = err.message.startsWith(QUOTA_PREFIX) ? err.message.slice(QUOTA_PREFIX.length) : err.message
 		return `You've reached your workspace limit: ${detail.replace(/\.$/, "")}.`
+	}
+	if (err instanceof RemoteAuthError && err.statusCode === 403 && /secret mapping/i.test(err.serverMessage ?? "")) {
+		return CREDENTIAL_GONE_MESSAGE
 	}
 	if (err instanceof RemoteAuthError && (err.statusCode === 403 || err.statusCode === 409)) {
 		return `${asSentence(err.serverMessage ?? err.message)} Ask an admin, or pick another template.`

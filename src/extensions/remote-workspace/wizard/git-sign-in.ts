@@ -9,6 +9,8 @@ export type WizardUpdate = (fn: (state: WizardState) => WizardState) => void
 export interface GitSignInDeps {
 	client: Pick<GitClient, "startLogin" | "waitForConnected">
 	ui: Pick<ExtensionUIContext, "notify">
+	/** Runs after the app connected, also when the user pressed Esc in the same moment. */
+	onConnected?: () => void
 	/** Test seam for the browser opener. */
 	open?: (url: string) => Promise<unknown>
 }
@@ -60,6 +62,7 @@ export async function runGitSignIn(
 		// The backend has the connection even if Esc came in the same moment, so show it.
 		update((s) => markConnected(s, app))
 		deps.ui.notify(`${provider} connected.`, "info")
+		deps.onConnected?.()
 	} else if (result === "timeout") {
 		fail(gitTimeoutText(provider), "warning")
 	}

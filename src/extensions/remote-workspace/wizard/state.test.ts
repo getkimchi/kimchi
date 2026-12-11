@@ -2,15 +2,20 @@ import { describe, expect, it } from "vitest"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import type { GitApp } from "../git-connect/client.js"
 import {
+	type CredentialRow,
+	type CredentialsState,
+	credentialStepRows,
 	filterTemplates,
 	initialWizardState,
 	nextSignInCursor,
 	reduceWizard,
+	selectedSecretMappings,
 	type TemplatesState,
 	templateRows,
 	type WizardKey,
 	type WizardResult,
 	type WizardState,
+	withCredentials,
 	withGitApps,
 	withTemplates,
 } from "./state.js"
@@ -266,36 +271,177 @@ describe("template step", () => {
 	})
 })
 
+const NPM = { env: "NPM_TOKEN", secretId: "s-npm" }
+const GH = { env: "GH_TOKEN", secretId: "s-gh", name: "Github token", host: "github.com" }
+const AWS = { env: "AWS_KEY", secretId: "s-aws" }
+const credentials = (...rows: CredentialRow[]): CredentialsState => ({ status: "loaded", rows })
+
 describe("credentials step", () => {
-	const onCredentials = () => start({ stepIndex: CREDENTIALS })
+	const onCredentials = (overrides: Partial<WizardState> = {}) =>
+		start({ stepIndex: CREDENTIALS, credentials: credentials(AWS, GH, NPM), ...overrides })
+	const onAdd = () => onCredentials({ credentialsCursor: 3 })
 
-	it("is optional and not done at first", () => {
-		expect(WIZARD_STEPS[CREDENTIALS]?.required).toBe(false)
-		expect(WIZARD_STEPS[CREDENTIALS]?.isComplete(onCredentials())).toBe(false)
+	it("is optional, and done once the list loaded or failed", () => {
+		const step = WIZARD_STEPS[CREDENTIALS]
+		expect(step?.required).toBe(false)
+		expect(step?.isComplete(start())).toBe(false)
+		expect(step?.isComplete(onCredentials())).toBe(true)
+		expect(step?.isComplete(start({ credentials: { status: "failed", message: "x" } }))).toBe(true)
 	})
 
-	it("opening the console marks it done and stays on the step", () => {
+	it("Space unchecks the row and checks it again", () => {
+		const once = press(onCredentials(), down, " ")
+		expect([...once.state.credentialsUnchecked]).toEqual(["s-gh"])
+		expect(once.effects).toEqual([])
+		expect([...press(once.state, " ").state.credentialsUnchecked]).toEqual([])
+	})
+
+	it("Space does not change the state it was given", () => {
+		const state = onCredentials()
+		press(state, " ")
+		expect(state.credentialsUnchecked.size).toBe(0)
+	})
+
+	it("Space does nothing on Add more and on Continue", () => {
+		expect(press(onAdd(), " ")).toEqual({ state: onAdd(), effects: [] })
+		const empty = onCredentials({ credentials: credentials() })
+		expect(press(empty, " ")).toEqual({ state: empty, effects: [] })
+	})
+
+	it("Enter on a credential goes to Create", () => {
 		const result = press(onCredentials(), enter)
-		expect(result.effects).toEqual([{ kind: "open-secrets" }])
-		expect(result.state.stepIndex).toBe(CREDENTIALS)
-		expect(result.state.credentialsDone).toBe(true)
-	})
-
-	it("Skip marks it done and goes to Create", () => {
-		const result = press(onCredentials(), down, enter)
 		expect(result.effects).toEqual([])
 		expect(result.state.stepIndex).toBe(CREATE)
-		expect(result.state.credentialsDone).toBe(true)
 	})
 
-	it("up and down stay within the two rows", () => {
-		expect(press(onCredentials(), down, down).state.credentialsCursor).toBe(1)
+	it("Enter on Add more opens the console and stays on the step", () => {
+		const result = press(onAdd(), enter)
+		expect(result.effects).toEqual([{ kind: "open-secrets" }])
+		expect(result.state.stepIndex).toBe(CREDENTIALS)
+		expect(result.state.credentialsConsoleOpened).toBe(true)
+	})
+
+	it.each<[string, CredentialsState]>([
+		["loading", { status: "loading" }],
+		["failed", { status: "failed", message: "x" }],
+		["empty", { status: "loaded", rows: [] }],
+	])("while the list is %s, Enter continues and the next row opens the console", (_label, state) => {
+		const s = onCredentials({ credentials: state })
+		expect(credentialStepRows(s)).toEqual([{ kind: "continue" }, { kind: "add" }])
+		expect(press(s, enter)).toMatchObject({ state: { stepIndex: CREATE }, effects: [] })
+		expect(press(s, down, enter).effects).toEqual([{ kind: "open-secrets" }])
+	})
+
+	it("r reloads the list from every row", () => {
+		expect(press(onCredentials(), "r").effects).toEqual([{ kind: "reload-credentials" }])
+		expect(press(onAdd(), "r").effects).toEqual([{ kind: "reload-credentials" }])
+	})
+
+	it("ignores other text", () => {
+		const state = onCredentials()
+		for (const text of ["R", "x", "rr", "  "]) expect(press(state, text)).toEqual({ state, effects: [] })
+	})
+
+	it("up and down stay within the rows", () => {
+		expect(press(onCredentials(), down, down, down, down, down).state.credentialsCursor).toBe(3)
 		expect(press(onCredentials(), down, up, up).state.credentialsCursor).toBe(0)
+	})
+
+	it("the arrow keys and Esc keep their wizard meaning", () => {
+		expect(press(onCredentials(), next).state.stepIndex).toBe(CREATE)
+		expect(press(onCredentials(), prev).state.stepIndex).toBe(GIT)
+		expect(press(onCredentials(), esc).effects).toEqual([{ kind: "cancel" }])
+	})
+})
+
+describe("withCredentials", () => {
+	const loaded = (overrides: Partial<WizardState> = {}) =>
+		start({ credentials: credentials(AWS, GH, NPM), ...overrides })
+
+	it("keeps unchecked ids and leaves new rows checked", () => {
+		const state = withCredentials(
+			start({ credentials: credentials(GH), credentialsUnchecked: new Set(["s-gh"]) }),
+			credentials(GH, NPM),
+		)
+		expect([...state.credentialsUnchecked]).toEqual(["s-gh"])
+		expect(selectedSecretMappings(state)).toEqual({ NPM_TOKEN: "s-npm" })
+	})
+
+	it("keeps the choice by id when the env name changes", () => {
+		const state = withCredentials(
+			loaded({ credentialsUnchecked: new Set(["s-gh"]) }),
+			credentials(AWS, { ...GH, env: "GH_TOKEN_1" }),
+		)
+		expect(selectedSecretMappings(state)).toEqual({ AWS_KEY: "s-aws" })
+	})
+
+	it("drops unchecked ids that are gone", () => {
+		const state = withCredentials(loaded({ credentialsUnchecked: new Set(["s-gh", "s-npm"]) }), credentials(AWS, GH))
+		expect([...state.credentialsUnchecked]).toEqual(["s-gh"])
+	})
+
+	it("keeps the cursor on the same credential and on Add more", () => {
+		expect(withCredentials(start({ credentials: credentials(NPM) }), credentials(AWS, GH, NPM)).credentialsCursor).toBe(
+			2,
+		)
+		const onAdd = start({ credentials: credentials(NPM), credentialsCursor: 1 })
+		expect(withCredentials(onAdd, credentials(AWS, GH, NPM)).credentialsCursor).toBe(3)
+	})
+
+	it("clamps the cursor when its credential is gone", () => {
+		expect(withCredentials(loaded({ credentialsCursor: 2 }), credentials(AWS)).credentialsCursor).toBe(1)
+		expect(withCredentials(loaded({ credentialsCursor: 2 }), credentials()).credentialsCursor).toBe(1)
+	})
+
+	it("moves from Continue to the first credential", () => {
+		expect(withCredentials(start(), credentials(AWS, GH)).credentialsCursor).toBe(0)
+	})
+
+	it("a failed refresh keeps the rows and the choices", () => {
+		const state = withCredentials(loaded({ credentialsUnchecked: new Set(["s-gh"]) }), {
+			status: "failed",
+			message: "offline",
+		})
+		expect(state.credentials).toEqual({ status: "loaded", rows: [AWS, GH, NPM], reloadError: "offline" })
+		expect(selectedSecretMappings(state)).toEqual({ AWS_KEY: "s-aws", NPM_TOKEN: "s-npm" })
+		expect(withCredentials(state, credentials(AWS)).credentials).toEqual(credentials(AWS))
+	})
+
+	it("a first load that fails shows as failed", () => {
+		expect(withCredentials(start(), { status: "failed", message: "x" }).credentials).toEqual({
+			status: "failed",
+			message: "x",
+		})
+	})
+})
+
+describe("selectedSecretMappings", () => {
+	const select = (state: CredentialsState, ...unchecked: string[]) =>
+		selectedSecretMappings(start({ credentials: state, credentialsUnchecked: new Set(unchecked) }))
+
+	it("sends nothing when every credential is checked", () => {
+		expect(select(credentials(AWS, GH))).toBeUndefined()
+	})
+
+	it("sends the checked ones when some are unchecked", () => {
+		expect(select(credentials(AWS, GH, NPM), "s-gh")).toEqual({ AWS_KEY: "s-aws", NPM_TOKEN: "s-npm" })
+	})
+
+	it("sends an empty map when none is checked", () => {
+		expect(select(credentials(AWS, GH), "s-aws", "s-gh")).toEqual({})
+	})
+
+	it.each<[string, CredentialsState]>([
+		["loading", { status: "loading" }],
+		["failed", { status: "failed", message: "x" }],
+		["empty", { status: "loaded", rows: [] }],
+	])("sends nothing while the list is %s", (_label, state) => {
+		expect(select(state, "s-gh")).toBeUndefined()
 	})
 })
 
 describe("create step", () => {
-	it("submits when name and template are set, even with credentials skipped", () => {
+	it("submits when name and template are set, even before the credentials load", () => {
 		const state = start({ stepIndex: CREATE, template: { kind: "default" } })
 		expect(press(state, enter).effects).toEqual([{ kind: "submit" }])
 	})
@@ -319,8 +465,8 @@ describe("create step", () => {
 })
 
 describe("a full keyboard walk", () => {
-	it("goes from Name to submit with Enter, a filter, Continue and Skip", () => {
-		const result = press(start(), enter, "py", enter, enter, down, enter, enter)
+	it("goes from Name to submit with Enter, a filter and Continue twice", () => {
+		const result = press(start(), enter, "py", enter, enter, enter, enter)
 		expect(result.effects).toEqual([{ kind: "submit" }])
 		expect(result.state).toMatchObject({ name: "proj", template: { kind: "template", template: PYTHON } })
 	})

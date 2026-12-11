@@ -132,6 +132,12 @@ export interface AuthenticateOptions {
 	 * workspace.
 	 */
 	templateName?: string
+	/**
+	 * The credentials to inject, as env name → secret id (create-time-only,
+	 * sent as `spec.secretMappings`). Unset injects every credential of the
+	 * caller; an empty map injects none. May be combined with `templateName`.
+	 */
+	secretMappings?: Record<string, string>
 }
 
 /** Identity resolved by verifying an API key (`workspace-tokens:verifyKey`). */
@@ -200,6 +206,18 @@ export interface ListWorkspaceTemplatesOptions extends AuthenticateOptions {
 	signal?: AbortSignal
 	/** Pre-resolved organization id — skips the verifyKey round-trip. */
 	orgId?: string
+}
+
+export interface ListSecretsOptions extends AuthenticateOptions {
+	signal?: AbortSignal
+	orgId: string
+}
+
+/** Display metadata of a stored secret. */
+export interface SecretSummary {
+	id: string
+	name: string
+	hostPattern: string
 }
 
 export interface WaitForWorkspaceReadyOptions {

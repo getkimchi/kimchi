@@ -3,7 +3,14 @@ import { describe, expect, it, vi } from "vitest"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import { testTheme } from "../../__mocks__/theme.js"
 import type { GitApp } from "../git-connect/client.js"
-import { type GitAppsState, initialWizardState, type WizardState, withTemplates } from "./state.js"
+import {
+	type CredentialRow,
+	type GitAppsState,
+	initialWizardState,
+	type WizardState,
+	withCredentials,
+	withTemplates,
+} from "./state.js"
 import { templateSizeText, WIZARD_STEPS } from "./steps.js"
 import {
 	CONNECTIONS_HELP,
@@ -101,9 +108,9 @@ describe("renderWizard", () => {
 			}
 		})
 
-		it("says enter next on the other tabs", () => {
+		it("says enter next on the tabs without their own help", () => {
 			const apps: GitAppsState = { status: "loaded", apps: [GITHUB] }
-			for (const stepIndex of [0, 1, 3, 4]) {
+			for (const stepIndex of [0, 1, 4]) {
 				expect(wizardHelp(state({ stepIndex, git: apps, gitCursor: 0 }), WIZARD_STEPS)).toBe(WIZARD_HELP)
 			}
 		})
@@ -192,14 +199,123 @@ describe("renderWizard", () => {
 		expect(out).toMatch(/\d+-\d+ of 21/)
 	})
 
-	it("renders the credentials options", () => {
-		const out = text(state({ stepIndex: 3 }))
-		expect(out).toContain(
-			"Need API keys or other credentials in the workspace? Add them in the console before you create it.",
-		)
-		expect(out).toContain("> Open credentials in the console…")
-		expect(out).not.toContain("secrets")
-		expect(out).toContain("Skip")
+	describe("the credentials step", () => {
+		const row = (n: number): CredentialRow => ({ env: `ENV_${n}`, secretId: `s-${n}` })
+		const onCredentials = (rows: CredentialRow[], overrides: Partial<WizardState> = {}) =>
+			state({ stepIndex: 3, credentials: { status: "loaded", rows }, ...overrides })
+		const THREE = [
+			{ ...row(1), name: "Github token", host: "github.com" },
+			{ ...row(2), name: "npm" },
+			{ ...row(3), host: "x.dev" },
+		]
+
+		it("shows every credential checked, with its name and host", () => {
+			const out = text(onCredentials([...THREE, row(4)]))
+			expect(out).toContain("Choose which credentials to add to this workspace.")
+			expect(out).toContain("This list is fixed when the workspace is created.")
+			expect(out).toMatch(
+				/ > \[x\] ENV_1\n {7}Github token · github\.com\n {3}\[x\] ENV_2\n {7}npm\n {3}\[x\] ENV_3\n {7}x\.dev\n {3}\[x\] ENV_4\n {3}Add more…\n {3}Opens credentials in the console/,
+			)
+			expect(out).not.toContain("secrets")
+			expect(out).not.toContain("Press r to refresh the list.")
+			expect(out).toContain("■ Credentials")
+		})
+
+		it("shows an unchecked row", () => {
+			const out = text(onCredentials(THREE, { credentialsUnchecked: new Set(["s-2"]) }))
+			expect(out).toContain("[x] ENV_1")
+			expect(out).toContain("[ ] ENV_2")
+		})
+
+		it("shows 5 rows of a long list around the cursor", () => {
+			const rows = Array.from({ length: 12 }, (_, i) => row(i + 1))
+			const first = text(onCredentials(rows))
+			expect(first.match(/ENV_\d+/g)).toEqual(["ENV_1", "ENV_2", "ENV_3", "ENV_4", "ENV_5"])
+			expect(first).toContain("1-5 of 13")
+			const middle = text(onCredentials(rows, { credentialsCursor: 6 }))
+			expect(middle).toContain("> [x] ENV_7")
+			expect(middle).toContain("5-9 of 13")
+			const last = text(onCredentials(rows, { credentialsCursor: 12 }))
+			expect(last).toContain("> Add more…")
+			expect(last).toContain("9-13 of 13")
+		})
+
+		it("shows no count when every row fits", () => {
+			expect(text(onCredentials([1, 2, 3, 4].map(row)))).not.toContain("of 5")
+		})
+
+		it("fits 24 lines with a full window", () => {
+			const rows = Array.from({ length: 12 }, (_, i) => ({ ...row(i + 1), name: "n" }))
+			expect(renderWizard(onCredentials(rows), WIZARD_STEPS, testTheme, 100).length).toBeLessThanOrEqual(24)
+		})
+
+		it("says it is loading", () => {
+			const out = text(state({ stepIndex: 3 }))
+			expect(out).toContain("Loading credentials…")
+			expect(out).toContain("> Continue")
+			expect(out).toContain("Add more…")
+			expect(out).toContain("□ Credentials")
+		})
+
+		it.each(["HTTP 500", "HTTP 500."])("says the load failed and what happens then (%s)", (message) => {
+			const out = text(state({ stepIndex: 3, credentials: { status: "failed", message } }))
+			expect(out).toContain("Could not load credentials: HTTP 500. All your credentials will be added.")
+			expect(out).toContain("> Continue")
+		})
+
+		it("says there are no credentials", () => {
+			const out = text(onCredentials([]))
+			expect(out).toContain("You have no credentials yet.")
+			expect(out).toContain("> Continue")
+		})
+
+		it("keeps the rows and shows the error after a failed refresh", () => {
+			const out = text(
+				onCredentials(THREE, {
+					credentials: { status: "loaded", rows: THREE, reloadError: "offline" },
+					credentialsUnchecked: new Set(["s-2"]),
+				}),
+			)
+			expect(out).toContain("[ ] ENV_2")
+			expect(out).toContain("Could not refresh credentials: offline. The list above may be out of date.")
+		})
+
+		it("explains how to refresh after Add more", () => {
+			expect(text(onCredentials(THREE, { credentialsConsoleOpened: true }))).toContain(
+				"Added a credential? Press r to refresh the list.",
+			)
+		})
+
+		it("shortens a long name at 40 columns and keeps the checkbox", () => {
+			const out = text(onCredentials([{ env: "E".repeat(128), secretId: "s", name: "n".repeat(255) }]), 40)
+			const line = out.split("\n").find((l) => l.includes("EEE")) ?? ""
+			expect(line).toMatch(/^ > \[x\] E+(…|\.\.\.)$/)
+			expect(visibleWidth(line)).toBeLessThanOrEqual(40)
+		})
+
+		it("names the keys of the row under the cursor", () => {
+			expect(wizardHelp(onCredentials(THREE), WIZARD_STEPS)).toBe(
+				"←→ steps · ↑↓ select · space toggle · enter next · r refresh · esc cancel",
+			)
+			expect(wizardHelp(onCredentials(THREE, { credentialsCursor: 3 }), WIZARD_STEPS)).toBe(
+				"←→ steps · ↑↓ select · enter open console · r refresh · esc cancel",
+			)
+			expect(wizardHelp(onCredentials([]), WIZARD_STEPS)).toBe(
+				"←→ steps · ↑↓ select · enter next · r refresh · esc cancel",
+			)
+		})
+
+		it.each<[string, Partial<WizardState>]>([
+			["all (3)", {}],
+			["2 of 3", { credentialsUnchecked: new Set(["s-1"]) }],
+			["none", { credentialsUnchecked: new Set(["s-1", "s-2", "s-3"]) }],
+			["none", { credentials: { status: "loaded", rows: [] } }],
+			["all", { credentials: { status: "loading" } }],
+			["all", { credentials: { status: "failed", message: "x" } }],
+		])("the create summary says %s", (label, overrides) => {
+			const out = text(onCredentials(THREE, { stepIndex: 4, ...overrides }))
+			expect(out.split("\n").map((l) => l.trim())).toContain(`Credentials: ${label}`)
+		})
 	})
 
 	it("renders the create summary and the error", () => {
@@ -251,6 +367,12 @@ describe("renderWizard", () => {
 				nameError: long,
 				createError: long,
 				filter: "",
+				credentials: {
+					status: "loaded",
+					rows: [{ env: long, secretId: "s-1", name: long, host: long }],
+					reloadError: long,
+				},
+				credentialsConsoleOpened: true,
 				git: { status: "loaded", apps: [longApp, GITLAB] },
 				gitSignIn: { app: longApp, phase: "waiting", url: `https://example.test/${long}` },
 			})
@@ -332,6 +454,7 @@ describe("createWizardComponent", () => {
 		const done = vi.fn()
 		const onOpenSecrets = vi.fn()
 		const signInGit = vi.fn(signIn)
+		const reloadCredentials = vi.fn<WizardComponentOptions["reloadCredentials"]>()
 		let push: ((fn: (s: WizardState) => WizardState) => void) | undefined
 		const component = createWizardComponent(
 			tui,
@@ -340,6 +463,7 @@ describe("createWizardComponent", () => {
 				initial,
 				steps: WIZARD_STEPS,
 				onOpenSecrets,
+				reloadCredentials,
 				signInGit,
 				subscribe: (update) => {
 					push = update
@@ -353,6 +477,7 @@ describe("createWizardComponent", () => {
 			tui,
 			done,
 			onOpenSecrets,
+			reloadCredentials,
 			signInGit,
 			render,
 			push: (fn: (s: WizardState) => WizardState) => push?.(fn),
@@ -387,11 +512,30 @@ describe("createWizardComponent", () => {
 	})
 
 	it("opening secrets keeps the wizard open", () => {
-		const { component, done, onOpenSecrets, render } = mount(state({ stepIndex: 3 }))
+		const { component, done, onOpenSecrets, render } = mount(state({ stepIndex: 3, credentialsCursor: 1 }))
 		component.handleInput?.("\r")
 		expect(onOpenSecrets).toHaveBeenCalledTimes(1)
 		expect(done).not.toHaveBeenCalled()
-		expect(render()).toContain("■ Credentials")
+		expect(render()).toContain("Added a credential? Press r to refresh the list.")
+	})
+
+	it("Space toggles a credential, also with the Kitty keyboard protocol", () => {
+		const credentials = { status: "loaded" as const, rows: [{ env: "NPM_TOKEN", secretId: "s-1" }] }
+		const { component, render } = mount(state({ stepIndex: 3, credentials }))
+		component.handleInput?.(" ")
+		expect(render()).toContain("> [ ] NPM_TOKEN")
+		component.handleInput?.("\x1b[32u")
+		expect(render()).toContain("> [x] NPM_TOKEN")
+	})
+
+	it("r reloads the credentials with the updater and opens nothing", () => {
+		const { component, reloadCredentials, onOpenSecrets, done, render } = mount(state({ stepIndex: 3 }))
+		component.handleInput?.("r")
+		expect(reloadCredentials).toHaveBeenCalledTimes(1)
+		expect(onOpenSecrets).not.toHaveBeenCalled()
+		expect(done).not.toHaveBeenCalled()
+		reloadCredentials.mock.calls[0]?.[0]((s) => withCredentials(s, { status: "loaded", rows: [] }))
+		expect(render()).toContain("You have no credentials yet.")
 	})
 
 	it("applies outside updates, such as templates that finished loading", () => {

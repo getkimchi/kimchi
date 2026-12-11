@@ -4,8 +4,9 @@ import { cpuQuantityToMillicores } from "../../../sandbox/cloud/resources.js"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import { formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { gitSummary } from "../git-connect/rows.js"
+import { credentialsLabel, credentialsStep } from "./credentials-step.js"
 import { gitStep } from "./git-step.js"
-import { row, wrap } from "./render.js"
+import { row, windowStart, wrap } from "./render.js"
 import {
 	firstIncompleteStep,
 	goToStep,
@@ -17,9 +18,6 @@ import {
 } from "./state.js"
 
 export const TEMPLATE_PROMPT = "Which template should this workspace use?"
-export const CREDENTIALS_PROMPT =
-	"Need API keys or other credentials in the workspace? Add them in the console before you create it."
-export const CREDENTIALS_OPTIONS = ["Open credentials in the console…", "Skip"] as const
 export const CONSOLE_TEMPLATE_ROW = "+ Create new template…"
 export const DEFAULT_TEMPLATE_ROW = "Default"
 const TEMPLATE_ROWS_VISIBLE = 8
@@ -41,12 +39,6 @@ export function gitLabel(git: WizardState["git"]): string {
 	if (git.status === "loading") return "Loading…"
 	if (git.status === "failed") return "Could not load"
 	return gitSummary(git.apps)
-}
-
-/** The first row of a window that keeps `cursor` in view. */
-function windowStart(cursor: number, total: number, visible: number): number {
-	if (total <= visible) return 0
-	return Math.max(0, Math.min(cursor - Math.floor(visible / 2), total - visible))
 }
 
 const nameStep: WizardStep = {
@@ -147,31 +139,6 @@ const templateStep: WizardStep = {
 	},
 }
 
-const credentialsStep: WizardStep = {
-	id: "credentials",
-	label: "Credentials",
-	required: false,
-	isComplete: (state) => state.credentialsDone,
-	render(state, theme, width) {
-		const lines = [...wrap(theme.fg("text", CREDENTIALS_PROMPT), width), ""]
-		CREDENTIALS_OPTIONS.forEach((option, i) => {
-			lines.push(row(theme, i === state.credentialsCursor, option, width))
-		})
-		return lines
-	},
-	reduce(state, key, steps) {
-		if (key.kind === "up") return { state: { ...state, credentialsCursor: 0 }, effects: [] }
-		if (key.kind === "down") return { state: { ...state, credentialsCursor: 1 }, effects: [] }
-		if (key.kind === "enter") {
-			const done = { ...state, credentialsDone: true }
-			// The user may add several credentials, so opening the console keeps the wizard on this step.
-			if (state.credentialsCursor === 0) return { state: done, effects: [{ kind: "open-secrets" }] }
-			return { state: goToStep(done, state.stepIndex + 1, steps), effects: [] }
-		}
-		return undefined
-	},
-}
-
 const createStep: WizardStep = {
 	id: "create",
 	label: "Create",
@@ -182,6 +149,7 @@ const createStep: WizardStep = {
 			...wrap(`${theme.fg("muted", "Name:")} ${state.name.trim() || theme.fg("dim", "Not set")}`, width),
 			...wrap(`${theme.fg("muted", "Template:")} ${templateLabel(state.template)}`, width),
 			...wrap(`${theme.fg("muted", "Connections:")} ${gitLabel(state.git)}`, width),
+			...wrap(`${theme.fg("muted", "Credentials:")} ${credentialsLabel(state)}`, width),
 			"",
 			...wrap(theme.fg("text", "Press Enter to create workspace"), width),
 		]

@@ -231,11 +231,20 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
 3. **Connections.** Optional. Connect your accounts (GitHub, GitLab and any other OAuth app your
    organization added) before the workspace is created. See [Connect accounts](#connect-accounts)
    below.
-4. **Credentials.** Optional. `Open credentials in the console…` opens the console's Credentials page
-   (`<console>/secrets?org=<your org>`) and keeps the wizard open, so you can add API keys before
-   you create the workspace. `Skip`
-   goes on.
-5. **Create.** Shows the name, the template and the connections on one line (for
+4. **Credentials.** Optional. A list of your credentials, all checked. Each row shows the name of
+   the environment variable the workspace gets, with the credential's own name and host below it.
+   `Space` unchecks or checks a row. `Enter` goes on. **The list is fixed when the workspace is
+   created**, so you cannot add or remove a credential later. `Add more…` opens the console's
+   Credentials page (`<console>/secrets?org=<your org>`) and keeps the wizard open. `r` refreshes
+   the list. A new sign-in on the Connections tab also adds its credential to the list. Your
+   unchecked rows stay unchecked. Without credentials, or while they load, a `Continue` row takes
+   the place of the list. If the list does not load, the wizard says
+   `Could not load credentials: <reason>. All your credentials will be added.` If only a refresh
+   fails, the older list and your choices stay. One thing is separate: starting a kimchi session
+   or opening a shell still copies a git token you saved with kimchi for the repo's host, also when
+   you uncheck that host's credential here.
+5. **Create.** Shows the name, the template, the connections and the credentials. The credentials
+   line says `all`, `none` or, for example, `2 of 3`. The connections are on one line (for
    example `Connections: GitHub connected, GitLab not connected, +2 more connected`).
    GitHub and GitLab show when the organization has apps for them. Other apps count only when
    connected. Without any app the line is `Connections: none`. `Enter` creates the workspace. If the

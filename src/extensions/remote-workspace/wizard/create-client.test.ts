@@ -59,6 +59,49 @@ describe("createCreateClient", () => {
 		expect(body).toEqual({ description: "proj", options: {} })
 	})
 
+	it.each([
+		["a selection", { NPM_TOKEN: "s-1" }],
+		["an empty selection", {}],
+	])("forwards %s beside the template", async (_label, secretMappings) => {
+		const fetch = fakeFetch()
+		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
+		await client.create({ name: "proj", templateName: "python", secretMappings })
+		expect(bodyOf(callsTo(fetch, "PUT")[0]?.[1])).toEqual({
+			description: "proj",
+			options: {},
+			spec: { secretMappings },
+			templateName: "python",
+		})
+	})
+
+	it("reads the credentials list of the given org with fresh credentials and the signal", async () => {
+		const fetch = vi.fn(async (url: string | URL | Request, _init?: RequestInit) =>
+			String(url).endsWith("workspaces:getSecretMappings")
+				? json({ mappings: { NPM_TOKEN: "s-1" } })
+				: json({ items: [{ id: "s-1", name: "npm", hostPattern: "registry.npmjs.org" }] }),
+		)
+		let n = 0
+		const client = createCreateClient({
+			credentials: () => ({ token: `key-${++n}` }),
+			endpoint: BASE,
+			orgId: ORG,
+			fetch,
+		})
+		const controller = new AbortController()
+		await expect(client.getSecretMappings(controller.signal)).resolves.toEqual({ NPM_TOKEN: "s-1" })
+		await expect(client.listSecretSummaries(controller.signal)).resolves.toEqual([
+			{ id: "s-1", name: "npm", hostPattern: "registry.npmjs.org" },
+		])
+		expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+			`${WORKSPACES}:getSecretMappings`,
+			`${BASE}/ai-optimizer/v1beta/organizations/${ORG}/secrets?page.limit=100`,
+		])
+		const auth = fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization"))
+		expect(auth).toEqual(["Bearer key-1", "Bearer key-2"])
+		controller.abort()
+		expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true)
+	})
+
 	it("mints a new uuid for every create", async () => {
 		const fetch = fakeFetch()
 		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
