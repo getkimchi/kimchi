@@ -1233,10 +1233,10 @@ describe("session-messages", () => {
 		const a1 = await startSession(dir, { id: A1, name: "a1", mode: "rpc" })
 		const command = a1.harness.getRegisteredCommand("session-messages")
 		await command.handler("disable", a1.ctx as never)
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: true })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: true, enabled: false })
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(DISABLED_NOTICE, "info")
 		await command.handler("enable", a1.ctx as never)
-		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: false })
+		expect(JSON.parse(readFileSync(preferenceFile(dir), "utf8"))).toEqual({ disabled: false, enabled: true })
 		expect(a1.ctx.ui.notify).toHaveBeenLastCalledWith(ENABLED_NOTICE, "info")
 	})
 
