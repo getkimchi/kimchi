@@ -256,6 +256,17 @@ describe("getFoldPlan", () => {
 		expect(working()).toBe(true)
 	})
 
+	it.each([
+		["regular", false],
+		["fullscreen", true],
+		[undefined, true],
+	])("with the %s TUI and text below the row, working is %s", (mode, working) => {
+		const text = tagMessagePart(new Text("answer", 0, 0), "text")
+		const ui = mode && { mode }
+		const children = [tool("a", { ui }), tool("b", { ui }), assistant([text], true)]
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(working)
+	})
+
 	it("forgets finished rows on a session reset", () => {
 		const children = [tool("a"), tool("b")]
 		getFoldPlan({ children }, "tools", closed, true, false)

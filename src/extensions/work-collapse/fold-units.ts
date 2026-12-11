@@ -14,6 +14,11 @@ interface ToolState {
 	result?: { isError?: unknown; content?: unknown }
 }
 
+/** Upstream gives each tool a reference to the TUI, which follows a mode switch. */
+interface ToolUi {
+	ui?: { mode?: unknown }
+}
+
 interface AssistantLike {
 	lastMessage?: { role?: unknown }
 	contentContainer?: { children?: unknown }
@@ -86,6 +91,11 @@ export function markSeparateRun(container: object): void {
 	separateRuns.add(container)
 }
 
+function isRegularTui(children: readonly object[]): boolean {
+	const tool = children.findLast((child) => isToolExecutionLike<ToolState>(child)) as ToolUi | undefined
+	return tool?.ui?.mode === "regular"
+}
+
 interface CachedPlan {
 	children: readonly object[]
 	length: number
@@ -130,7 +140,12 @@ export function getFoldPlan(
 	const { children } = container
 	const separate = separateRuns.has(container)
 	const idle = agentIdle && !separate
-	const options: FoldOptions = { quiet: quiet && !separate, turnActive: !idle && !separate, settledTool }
+	const options: FoldOptions = {
+		quiet: quiet && !separate,
+		turnActive: !idle && !separate,
+		settledTool,
+		regularTui: isRegularTui(children),
+	}
 	// The length guards against a child added and rendered in the same tick.
 	const hit = cache.find(
 		(c) =>

@@ -69,11 +69,13 @@ export interface FoldPlan {
  * folds into rows. `turnActive`: the agent still works on the last turn.
  * `settledTool`: key of the newest row's last tool when the agent was last
  * idle. A run can start without a user prompt, and that row must stay finished.
+ * `regularTui`: the TUI draws on the main screen, not fullscreen.
  */
 export interface FoldOptions {
 	quiet: boolean
 	turnActive: boolean
 	settledTool?: string
+	regularTui?: boolean
 }
 
 export const DEFAULT_FOLD_OPTIONS: FoldOptions = { quiet: false, turnActive: false }
@@ -253,11 +255,25 @@ function thoughtOf(units: readonly FoldUnit[]): FoldSegment["thought"] {
  * Between two tools nothing runs, but the work goes on. So the newest row of
  * the current turn counts as working until the run ends or waits for the user.
  */
-function newestRowStillWorks(units: readonly FoldUnit[], newest: FoldSegment, options: FoldOptions): boolean {
+function newestRowStillWorks(
+	units: readonly FoldUnit[],
+	newest: FoldSegment,
+	mode: FoldMode,
+	options: FoldOptions,
+): boolean {
 	const lastTool = newest.tools.at(-1)
 	if (!options.turnActive || !lastTool || lastTool.key === options.settledTool) return false
+	// Tall content under the row pushes it off the main screen. Each change of a
+	// line up there makes pi-tui redraw everything and clear the scrollback.
+	if (options.regularTui && newest.open) return false
 	const after = units.slice(units.indexOf(lastTool) + 1)
-	return !after.some((unit) => unit.kind === "breaker" && (unit.turnStart || unit.decision))
+	return !after.some((unit) => {
+		if (unit.kind === "breaker") return unit.turnStart || unit.decision
+		// A tool with no row of its own: in "all" mode it joins this row later, in
+		// "tools" mode never, so its time must not count here.
+		if (unit.kind === "tool") return mode === "tools"
+		return options.regularTui && (unit.kind === "text" || isShownThinking(unit))
+	})
 }
 
 export function planFold(
@@ -307,7 +323,7 @@ export function planFold(
 	}
 
 	const newest = segments.at(-1)
-	if (newest && newestRowStillWorks(units, newest, options)) newest.inProgress = true
+	if (newest && newestRowStillWorks(units, newest, mode, options)) newest.inProgress = true
 
 	// Rows of earlier turns are often far up in scrollback, where an "open"
 	// step would change nothing the user can see.

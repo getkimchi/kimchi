@@ -853,6 +853,8 @@ describe("planFold with quiet work: one row per turn under the kept note", () =>
 
 describe("planFold: which rows are still working", () => {
 	const live: FoldOptions = { quiet: true, turnActive: true }
+	const regular: FoldOptions = { ...live, regularTui: true }
+	const collapsedThinking: FoldUnit = { kind: "thinking", ref: { id: "cth" }, live: true, collapsed: true }
 	const u = () => user()
 	const cases: Array<[string, FoldUnit[], FoldMode, FoldOptions, boolean[]]> = [
 		["between tools", [u(), t("A"), t("B")], "all", live, [true]],
@@ -869,8 +871,37 @@ describe("planFold: which rows are still working", () => {
 		["settled row stays finished", [u(), t("A"), br()], "all", { ...live, settledTool: "A" }, [false]],
 		["new tool in a settled row", [u(), t("A"), t("B")], "all", { ...live, settledTool: "A" }, [true]],
 		["running tool in a settled row", [u(), t("A", { running: true })], "all", { ...live, settledTool: "A" }, [true]],
+		// A one-tool or all-running segment gets no row without quiet work.
+		[
+			"row with a newer tool outside it, tools mode, quiet work off",
+			[u(), t("A"), t("B"), x(), t("C", { running: true })],
+			"tools",
+			{ quiet: false, turnActive: true },
+			[false],
+		],
+		[
+			"row with a newer tool that joins it later, all mode, quiet work off",
+			[u(), t("A"), t("B"), x(), t("C", { running: true })],
+			"all",
+			{ quiet: false, turnActive: true },
+			[true],
+		],
+		["regular TUI, answer streams", [u(), t("A"), x("ans", true)], "all", regular, [false]],
+		["regular TUI, note below the row", [u(), t("A"), x()], "all", regular, [false]],
+		["regular TUI, shown thinking below the row", [u(), t("A"), th("th", true)], "all", regular, [false]],
+		["regular TUI, collapsed thinking", [u(), t("A"), collapsedThinking], "all", regular, [true]],
+		["regular TUI, between tools", [u(), x("note"), t("A")], "all", regular, [true]],
+		["regular TUI, a tool runs", [u(), t("A"), x(), t("B", { running: true })], "all", regular, [true]],
 	]
 	it.each(cases)("%s", (_name, units, mode, options, expected) => {
 		expect(planFold(units, mode, closed, options).segments.map((s) => s.inProgress)).toEqual(expected)
+	})
+
+	it.each([
+		["regular", true, false],
+		["fullscreen", false, true],
+	])("an open row in the %s TUI", (_name, regularTui, working) => {
+		const p = planFold([user(), t("A"), t("B")], "all", () => true, { ...live, regularTui })
+		expect(p.segments[0]?.inProgress).toBe(working)
 	})
 })
