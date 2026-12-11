@@ -663,6 +663,13 @@ def ledger_pricing_health(home):
     return {"ready": priced > 0, "cost_notes": notes, "priced_requests": priced}
 
 
+def require_bun():
+    path = shutil.which("bun")
+    if path is None:
+        raise RuntimeError("bun is required for warm-up, snapshot validation and claim verification")
+    return path
+
+
 def validate_warm_home(home):
     """Fail closed if copied hot state is incomplete or still points at its source."""
     health = ledger_projection_health(home)
@@ -710,10 +717,10 @@ def validate_warm_home(home):
                     raise ValueError(f"warmed account shape: expected {metric}={expected_shape.get(metric)!r}, "
                                      f"actual={actual[key][metric]}")
     from sampler import reap_process_tree
-    verification_env = os.environ.copy()
-    verification_env["HOME"] = os.path.dirname(os.path.dirname(home))
-    verification_env["KIMCHI_CODING_AGENT_DIR"] = agent
-    driver = subprocess.Popen([shutil.which("bun"), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
+    verification_env = {"HOME": home, "KIMCHI_CODING_AGENT_DIR": agent, "PATH": os.environ.get("PATH", "")}
+    if os.environ.get("PI_PACKAGE_DIR"):
+        verification_env["PI_PACKAGE_DIR"] = os.environ["PI_PACKAGE_DIR"]
+    driver = subprocess.Popen([require_bun(), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
                                agent, "--verify-claims"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               stdin=subprocess.DEVNULL, text=True, start_new_session=True, env=verification_env)
     try:
@@ -751,8 +758,10 @@ def remap_warm_home(source_home, destination_home):
         validate_warm_home(destination_home)
         return
     validate_warm_home(source_home)
-    for root in (source, destination):
-        for candidate in (root, os.path.join(root, "pr-cost-reporting"), os.path.join(root, "pr-cost-reporting", "ledger.db")):
+    for home in (source, destination):
+        for candidate in (home, os.path.join(home, ".config"), os.path.join(home, ".config", "kimchi", "harness"),
+                          os.path.join(home, ".config", "kimchi", "harness", "pr-cost-reporting"),
+                          os.path.join(home, ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")):
             if os.path.lexists(candidate) and os.path.islink(candidate):
                 raise ValueError(f"warm-cache copy refuses a symlinked ledger location: {candidate}")
     shutil.copytree(source, destination,

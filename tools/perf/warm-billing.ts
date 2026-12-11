@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { setImmediate } from "node:timers/promises"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 import {
 	acknowledgeBatch,
@@ -34,9 +35,20 @@ import {
 	type WorkAccount,
 	type WorkRecord,
 } from "@getkimchi/kimchi-bridge/reconcile"
-import { installKimchiHostPorts } from "../../src/extensions/work-attribution/host-ports.ts"
 
-installKimchiHostPorts()
+const hostPortsPath = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"..",
+	"src",
+	"extensions",
+	"work-attribution",
+	"host-ports.ts",
+)
+if (existsSync(hostPortsPath)) {
+	const { installKimchiHostPorts } = await import(pathToFileURL(hostPortsPath).href)
+	installKimchiHostPorts()
+}
 
 function parseStoredWorkAccount(storedKey: string): WorkAccount | null {
 	const value: unknown = JSON.parse(storedKey)
