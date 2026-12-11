@@ -8,10 +8,11 @@ import {
 	getAgentDir,
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent"
-import { command } from "@getkimchi/kimchi-bridge/reconcile"
+import { command, LookupError } from "@getkimchi/kimchi-bridge/reconcile"
 import { lock } from "proper-lockfile"
 import { quote } from "shell-quote"
 import { resolvePreMainProjectTrust } from "../../project-trust.js"
+import { execFileNoTerminal } from "../../utils/no-terminal-process.js"
 import { readPRSource } from "./providers.js"
 import type { PRSnapshot } from "./types.js"
 
@@ -19,6 +20,43 @@ const GIT_BUDGET_MS = 5000
 const CLONE_TIMEOUT_SECONDS = 120
 // A busy agent loop must not look like a dead lease holder.
 const LEASE_STALE_MS = 30_000
+const CHECKOUT_ENV_EXCLUDES = new Set([
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_COMMON_DIR",
+	"GIT_INDEX_FILE",
+	"GH_REPO",
+	"GH_HOST",
+	"GLAB_REPO",
+	"GITLAB_HOST",
+	"GL_HOST",
+	"GITLAB_URI",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"GH_ENTERPRISE_TOKEN",
+	"GITHUB_ENTERPRISE_TOKEN",
+	"GITLAB_TOKEN",
+	"GLAB_TOKEN",
+	"GITLAB_ACCESS_TOKEN",
+	"OAUTH_TOKEN",
+	"NO_PROMPT",
+])
+
+/** Mirror cliEnvironment() in kimchi-bridge's pull-request-status/provider-api.ts for identical repo/token isolation. */
+function checkoutEnvironment(): NodeJS.ProcessEnv {
+	return {
+		...Object.fromEntries(Object.entries(process.env).filter(([key]) => !CHECKOUT_ENV_EXCLUDES.has(key))),
+		GH_PROMPT_DISABLED: "1",
+		GH_NO_UPDATE_NOTIFIER: "1",
+		GH_TELEMETRY: "false",
+		GLAB_NO_PROMPT: "true",
+		GLAB_SEND_TELEMETRY: "false",
+		GLAB_ENABLE_CI_AUTOLOGIN: "false",
+		GLAB_CHECK_UPDATE: "false",
+		GLAB_SHOW_WHATS_NEW: "false",
+		GIT_TERMINAL_PROMPT: "0",
+	}
+}
 
 function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex")
@@ -49,10 +87,48 @@ export async function checkoutProblem(cwd: string, pr: PRSnapshot, signal: Abort
 	return changes.length > 0 ? "Commit or stash local changes before auto-fixing this PR." : null
 }
 
+function commandNoTerminal(
+	commandName: string,
+	args: string[],
+	cwd: string,
+	signal: AbortSignal,
+	deadline: number,
+): Promise<string | undefined> {
+	signal.throwIfAborted()
+	const remaining = deadline - Date.now()
+	if (remaining <= 0) throw new LookupError("Git provider lookup timed out. Kimchi will retry.", "retry")
+	return new Promise((resolve, reject) => {
+		execFileNoTerminal(
+			commandName,
+			args,
+			{
+				cwd,
+				env: checkoutEnvironment(),
+				signal,
+				encoding: "utf8",
+				timeout: Math.min(GIT_BUDGET_MS, remaining),
+				maxBuffer: 64 * 1024,
+			},
+			(error, stdout) => {
+				if (signal.aborted) reject(signal.reason)
+				else if (error) resolve(undefined)
+				else resolve(stdout.trim() || undefined)
+			},
+		)
+	})
+}
+
 /** Fast-forwards one of Kimchi's own clean clones to the PR head. Other checkouts are never changed. */
 export async function syncManagedCheckout(cwd: string, pr: PRSnapshot, signal: AbortSignal): Promise<void> {
 	if (dirname(cwd) !== checkoutsDir()) return
-	const git = (...args: string[]) => command("git", ["-C", cwd, ...args], cwd, signal, Date.now() + GIT_BUDGET_MS)
+	const git = (...args: string[]) =>
+		(args[0] === "pull" ? commandNoTerminal : command)(
+			"git",
+			["-C", cwd, ...args],
+			cwd,
+			signal,
+			Date.now() + GIT_BUDGET_MS,
+		)
 	if ((await git("rev-parse", "HEAD")) === pr.headSha) return
 	if ((await git("symbolic-ref", "--quiet", "--short", "HEAD")) !== pr.branch) return
 	if (await git("status", "--porcelain")) return

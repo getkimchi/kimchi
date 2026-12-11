@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as noTerminalProcess from "../../utils/no-terminal-process.js"
 import {
 	GIT_NO_TIMEOUT,
 	GitCommandError,
@@ -13,6 +14,11 @@ import {
 	reviewCleanupGitOptions,
 	withReviewTargetFetchAuthorization,
 } from "./git.js"
+
+vi.mock("../../utils/no-terminal-process.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof noTerminalProcess>()
+	return { ...actual, execFileNoTerminal: vi.fn(actual.execFileNoTerminal) }
+})
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -63,6 +69,23 @@ describe("review target Git execution", () => {
 		await gitText(repo, ["worktree", "add", "--quiet", "--detach", checkout, "HEAD"])
 
 		expect(readFileSync(join(checkout, "data.dat"), "utf8")).toBe("original blob\n")
+	})
+
+	it("starts non-owned Git processes through the no-terminal helper", async () => {
+		const exec = vi.mocked(noTerminalProcess.execFileNoTerminal)
+		exec.mockClear()
+
+		await gitText(repo, ["status", "--porcelain"])
+
+		expect(exec).toHaveBeenCalledWith(
+			"git",
+			expect.arrayContaining(["status", "--porcelain"]),
+			expect.objectContaining({
+				encoding: "buffer",
+				env: expect.objectContaining({ GIT_TERMINAL_PROMPT: "0" }),
+			}),
+			expect.any(Function),
+		)
 	})
 
 	it("preserves scoped credentials through nested resolution wrappers", async () => {

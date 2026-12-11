@@ -5,12 +5,17 @@ import { join } from "node:path"
 import { parse } from "shell-quote"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resolvePreMainProjectTrust } from "../../project-trust.js"
+import * as noTerminalProcess from "../../utils/no-terminal-process.js"
 import { createContext, createToolContext } from "../__mocks__/context.js"
 import { acquirePRLease, checkoutProblem, preparePRCheckout, syncManagedCheckout } from "./checkout.js"
 import { readPRSource } from "./providers.js"
 import type { PRSnapshot } from "./types.js"
 
 vi.mock("../../project-trust.js", () => ({ resolvePreMainProjectTrust: vi.fn() }))
+vi.mock("../../utils/no-terminal-process.js", () => ({
+	execFileNoTerminal: vi.fn(),
+	execFileSyncNoTerminal: vi.fn(),
+}))
 vi.mock("./providers.js", () => ({ readPRSource: vi.fn() }))
 
 const signal = () => new AbortController().signal
@@ -172,6 +177,8 @@ describe("Kimchi's own checkouts", () => {
 			file,
 		)
 	}
+	// Background Git prompting freezes the TUI. Keep the managed pull non-interactive without allowing
+	// inherited repository variables or provider tokens to redirect Git or its credential helpers.
 	it("fast-forwards a clean clone to the PR head and leaves other checkouts alone", async () => {
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"))
 		const origin = join(root, "origin.git")
@@ -190,7 +197,21 @@ describe("Kimchi's own checkouts", () => {
 		commit(author, "b.txt")
 		git(author, "push", "-q", origin, "feature")
 		const pr = { branch: "feature", headSha: git(author, "rev-parse", "HEAD") } as PRSnapshot
+		const actual = await vi.importActual<typeof noTerminalProcess>("../../utils/no-terminal-process.js")
+		vi.mocked(noTerminalProcess.execFileNoTerminal).mockImplementation(actual.execFileNoTerminal)
+		vi.stubEnv("GIT_DIR", join(root, "wrong-repository.git"))
+		vi.stubEnv("GITHUB_TOKEN", "do-not-forward")
 		for (const cwd of [managed, dirty, mine]) await syncManagedCheckout(cwd, pr, signal())
+		vi.unstubAllEnvs()
 		expect([managed, dirty, mine].map((cwd) => git(cwd, "rev-parse", "HEAD"))).toEqual([pr.headSha, old, old])
+		const calls = vi.mocked(noTerminalProcess.execFileNoTerminal).mock.calls
+		expect(calls).toHaveLength(1)
+		expect(calls[0]?.[0]).toBe("git")
+		expect(calls[0]?.[1]).toEqual(["-C", managed, "pull", "--ff-only", "--quiet"])
+		expect(calls[0]?.[2]).toMatchObject({ cwd: managed, encoding: "utf8", maxBuffer: 64 * 1024 })
+		const env = calls[0]?.[2].env
+		expect(env).not.toHaveProperty("GIT_DIR")
+		expect(env).not.toHaveProperty("GITHUB_TOKEN")
+		expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GLAB_NO_PROMPT: "true" })
 	})
 })
