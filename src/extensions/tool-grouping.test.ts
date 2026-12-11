@@ -596,6 +596,64 @@ describe("buildRowView live timer on mixed runs", () => {
 	})
 })
 
+describe("row time memory", () => {
+	const plainTheme = { fg: (_key: string, value: string) => value }
+	const header = (segment: FoldSegment) => buildRowView(segment, plainTheme, HINT).render(120)[0] ?? ""
+	const readCall = () => ({
+		...mockTool("k"),
+		rendererState: { _executionStartedAt: 90_000, _executionEndedAt: 95_000 },
+	})
+	const pendingCall = () => ({
+		...mockTool("k", { isPartial: true }),
+		rendererState: { _executionStartedAt: 90_000 },
+	})
+	const finished = () => segmentOf([readCall()], true)
+	const working = () => ({ ...finished(), inProgress: true })
+
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(100_000)
+	})
+
+	it("keeps the last time shown when the row finishes, also for a rebuilt component", () => {
+		expect(header(working())).toContain("Working for 10s")
+		expect(header(finished())).toContain("Worked for 10s")
+	})
+
+	it("uses the tool time when the row was never seen running", () => {
+		expect(header(finished())).toContain("Worked for 5s")
+	})
+
+	it("forgets the time on a new session", () => {
+		header(working())
+		resetToolGroupingSessionState()
+		expect(header(finished())).toContain("Worked for 5s")
+	})
+
+	it("does not go backwards when the clock does", () => {
+		header(working())
+		vi.setSystemTime(80_000)
+		expect(header(working())).toContain("Working for 10s")
+	})
+
+	it("keeps the time of an interrupted call that showed one", () => {
+		expect(header(segmentOf([pendingCall()], false))).toContain("Working for 10s")
+		expect(header(segmentOf([pendingCall()], true))).toContain("Worked for 10s")
+	})
+
+	it("keeps the times of two rows apart", () => {
+		header(working())
+		const other = { ...mockTool("other"), rendererState: { _executionStartedAt: 90_000, _executionEndedAt: 93_000 } }
+		expect(header(segmentOf([other], true))).toContain("Worked for 3s")
+	})
+
+	it("shows the tool time when it is longer than the last time shown", () => {
+		vi.setSystemTime(92_000)
+		expect(header(working())).toContain("Working for 2s")
+		expect(header(finished())).toContain("Worked for 5s")
+	})
+})
+
 describe("rowHint", () => {
 	it("names what the next ctrl+o press does", () => {
 		expect(rowHint("folded")).toMatch(/^\(.+ to expand\)$/)
@@ -692,7 +750,8 @@ describe("renderWorkRow", () => {
 	const ok = (id: string) => mockTool(id)
 	const bad = (id: string) => mockTool(id, { isError: true })
 	const pending = (id: string) => mockTool(id, { isPartial: true })
-	const rowText = (run: object[], idle = true) => renderWorkRow(segmentOf(run, idle), 200, colours, HINT, "default")[1] ?? ""
+	const rowText = (run: object[], idle = true) =>
+		renderWorkRow(segmentOf(run, idle), 200, colours, HINT, "default")[1] ?? ""
 
 	it.each([
 		["all calls failed", [bad("a"), bad("b")], "<error>✗</error>"],

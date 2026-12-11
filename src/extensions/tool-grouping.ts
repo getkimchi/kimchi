@@ -65,6 +65,13 @@ let sessionUi: Pick<ExtensionUIContext, "theme" | "getToolsExpanded"> | undefine
 /** `ctx.isIdle`, captured at `session_start`. Tells a running tool from an interrupted one. */
 let sessionIsIdle: (() => boolean) | undefined
 
+/**
+ * The longest time each running row showed, by row key. A finished row starts
+ * from it, so its time never goes backwards. Keyed by call id, not component:
+ * ctrl+t rebuilds the components.
+ */
+const shownElapsed = new Map<string, number>()
+
 /** Reset every session-scoped global. Called from `session_start` (and tests). */
 export function resetToolGroupingSessionState(cwd?: string): void {
 	setCollapseWorkSessionCwd(cwd)
@@ -74,6 +81,7 @@ export function resetToolGroupingSessionState(cwd?: string): void {
 	sessionIsIdle = undefined
 	resetWorkViewState()
 	resetFoldPlanCache()
+	shownElapsed.clear()
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +285,10 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	// no end, and its row would otherwise keep counting after the interruption.
 	const end = isInProgress ? Date.now() : endedAt
 	// No start or end time (a resumed session, an interrupted call): say "Done", never "0s".
-	const timer = startedAt !== undefined && end !== undefined ? formatRowTimer(end - startedAt) : ""
+	const measured = startedAt !== undefined && end !== undefined ? end - startedAt : 0
+	const elapsed = Math.max(measured, shownElapsed.get(segment.key) ?? 0)
+	if (isInProgress && elapsed > 0) shownElapsed.set(segment.key, elapsed)
+	const timer = formatRowTimer(elapsed)
 	const failedCount = segment.failedCount
 	// A failure must not read as success, so the count gets the error colour.
 	const failedSuffix = failedCount > 0 ? ` · ${theme.fg("error", countText(failedCount, "failed"))}` : ""
