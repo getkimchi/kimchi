@@ -294,7 +294,6 @@ import { AcpSessionResourceLoader } from "./session-resource-loader.js"
 import { emitSkillAutoloadUpdate } from "./skill-autoload-updates.js"
 import { buildSkillCommandPrompt, tryParseSkillCommand } from "./skill-commands.js"
 import { createSkillWatcher, type SkillWatcher } from "./skill-watcher.js"
-import { sourceTimestampMeta } from "./source-timestamps.js"
 import { resetAcpClientInfo, setAcpClientInfo } from "./state.js"
 import { notifyDroppedQueue, reconcileQueue, takeSteerEchoOriginal } from "./steering.js"
 import { SubagentConfigReporter } from "./subagent-config.js"
@@ -3231,7 +3230,6 @@ export class KimchiAcpAgent {
 							sessionUpdate: "agent_message_chunk",
 							messageId: `km.${randomUUID()}`,
 							content: { type: "text", text: notice },
-							_meta: sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 						},
 					})
 				} else if (msg.stopReason === "error") {

@@ -4724,6 +4724,8 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 			.filter((u) => u.update.sessionUpdate === "agent_message_chunk")
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(texts).toEqual(["first paragraph\nsecond paragraph"])
+		// The notice is synthesized: no source time, no attribution.
+		expect(metasFor("agent_message_chunk")).toEqual([undefined])
 	})
 
 	it("emits a zero-length correction chunk when responseModel arrives only at message_end", async () => {
