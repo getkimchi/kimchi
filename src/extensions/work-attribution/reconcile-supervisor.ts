@@ -253,6 +253,22 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					channel.running = drained
 			await pass
 		}
+		const recordWorkerCrash = (error: WorkerFailure) => {
+			if (error.kind !== "crash" && error.kind !== "protocol" && error.kind !== "timeout") return
+			trackWorkerMetric({ kind: "workerFailure", outcome: error.kind })
+			workerHealth.crashes.push(Date.now())
+			const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
+			workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
+			debug("Reconcile worker crashed (%d of %d): %s", workerHealth.crashes.length, WORKER_CRASH_LIMIT, error.message)
+			if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
+				if (workerHealth.crashes.length === WORKER_CRASH_LIMIT)
+					trackWorkerMetric({ kind: "workerFallback", outcome: "crashes" })
+				workerHealth.disabled = true
+				workerHealth.disabledReason = "crashes"
+				debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
+			}
+			owner.worker?.kill()
+		}
 		const resolution = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunchOrReason(agentDir)
 		launch = resolution && "launch" in resolution ? resolution.launch : undefined
 		launchReason = resolution && "reason" in resolution ? resolution.reason : undefined
@@ -267,6 +283,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					host: kimchiHostPorts(),
 					seams: bridgeE2eSeams(),
 					userAgent: `kimchi/${getVersion()}`,
+					onUnexpectedExit: recordWorkerCrash,
 				})
 			const worker = owner.worker
 			const channels: PassChannels = {
@@ -343,23 +360,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 						workerHealth.disabledReason = error.kind
 						debug("Reconcile worker unavailable (%s): %s; running passes in-process", error.kind, error.message)
 					} else {
-						trackWorkerMetric({ kind: "workerFailure", outcome: error.kind })
-						workerHealth.crashes.push(Date.now())
-						const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
-						workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
-						debug(
-							"Reconcile worker crashed (%d of %d): %s",
-							workerHealth.crashes.length,
-							WORKER_CRASH_LIMIT,
-							error.message,
-						)
-						if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
-							if (workerHealth.crashes.length === WORKER_CRASH_LIMIT)
-								trackWorkerMetric({ kind: "workerFallback", outcome: "crashes" })
-							workerHealth.disabled = true
-							workerHealth.disabledReason = "crashes"
-							debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
-						}
+						recordWorkerCrash(error)
 					}
 					owner.worker?.kill()
 					if (workerHealth.disabled && !signal.aborted) {
@@ -376,6 +377,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		owner.passFrozen = false
 		if (reachedPass && !compromised && !owner.controller.signal.aborted) {
 			if (lastPassOutcome === "completed") owner.lastPassAt = Date.now()
+			workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= Date.now() - WORKER_CRASH_WINDOW_MS)
 			const workerPid = owner.worker?.pid
 			const inlineReason = epoch === undefined ? "no-epoch" : (workerHealth.disabledReason ?? launchReason)
 			writeReconciliationStatus(agentDir, {

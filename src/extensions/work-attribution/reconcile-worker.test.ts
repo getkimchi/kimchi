@@ -155,6 +155,7 @@ function createHarness(
 		userAgent?: string
 		host?: HostPorts
 		spawn?: ReconcileWorkerOptions["spawn"]
+		onUnexpectedExit?: ReconcileWorkerOptions["onUnexpectedExit"]
 	} = {},
 ) {
 	const children: FakeChild[] = []
@@ -180,6 +181,7 @@ function createHarness(
 		seams: overrides.seams,
 		userAgent: overrides.userAgent,
 		spawn: overrides.spawn ?? (spawnMock as unknown as typeof spawn),
+		onUnexpectedExit: overrides.onUnexpectedExit,
 	})
 	workers.push(worker)
 	return { worker, host, children, spawnMock }
@@ -805,6 +807,33 @@ describe("ReconcileWorker", () => {
 		expect(second.child.ref).toHaveBeenCalledOnce()
 		second.child.send({ type: "done", id: second.message.id, result: OK_RESULT })
 		await second.run
+	})
+
+	it("reports abnormal idle crashes and excludes idle EOF and intentional kills", async () => {
+		const onUnexpectedExit = vi.fn()
+		const { run, child } = await beginPass(createHarness({ onUnexpectedExit }))
+		child.send({ type: "done", id: 1, result: OK_RESULT })
+		await run
+		child.emit("exit", 17, null)
+		expect(onUnexpectedExit).toHaveBeenCalledOnce()
+		const failure = onUnexpectedExit.mock.calls[0][0]
+		expect(failure).toBeInstanceOf(WorkerFailure)
+		expect(failure.kind).toBe("crash")
+		expect(failure.message).toContain("exit code 17")
+
+		const clean = createHarness({ onUnexpectedExit })
+		const second = await beginPass(clean)
+		second.child.send({ type: "done", id: 1, result: OK_RESULT })
+		await second.run
+		second.child.emit("exit", 0, null)
+		expect(onUnexpectedExit).toHaveBeenCalledOnce()
+
+		const controlled = createHarness({ onUnexpectedExit })
+		const { run: thirdRun, child: thirdChild } = await beginPass(controlled)
+		thirdChild.send({ type: "done", id: 1, result: OK_RESULT })
+		await thirdRun
+		controlled.worker.kill()
+		expect(onUnexpectedExit).toHaveBeenCalledOnce()
 	})
 
 	it("redacts bearer tokens from worker stderr before logging", async () => {

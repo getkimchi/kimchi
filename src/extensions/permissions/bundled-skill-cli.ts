@@ -157,8 +157,21 @@ export function isUnderBundledSkillsDir(
 	if (!existing) return false
 	const platform = options.platform ?? process.platform
 	const foldCase = resolvedRoot === null && (platform === "darwin" || platform === "win32")
-	const rel = foldCase ? relative(root.toLowerCase(), existing.toLowerCase()) : relative(root, existing)
+	const comparableRoot = normalizeWindowsAliases(root, platform)
+	const comparableTarget = normalizeWindowsAliases(existing, platform)
+	const rel = foldCase
+		? relative(comparableRoot.toLowerCase(), comparableTarget.toLowerCase())
+		: relative(comparableRoot, comparableTarget)
 	return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+}
+
+/** Windows strips trailing dots and spaces from path components when resolving aliases. */
+function normalizeWindowsAliases(path: string, platform: NodeJS.Platform): string {
+	if (platform !== "win32") return path
+	return path
+		.split(/[\\/]+/)
+		.map((component) => component.replace(/[. ]+$/g, ""))
+		.join(sep)
 }
 
 function safeRealpath(path: string): string | null {

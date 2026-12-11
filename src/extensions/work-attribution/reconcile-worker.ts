@@ -64,6 +64,8 @@ export interface ReconcileWorkerOptions {
 	userAgent?: string
 	/** Test seam; defaults to `spawn` from node:child_process. */
 	spawn?: typeof spawn
+	/** Unexpected abnormal child exit while no pass is active. Intentional stop/kill and clean idle exit do not call this. */
+	onUnexpectedExit?: (error: WorkerFailure) => void
 }
 
 /** How long the worker has to accept the handshake. */
@@ -113,6 +115,7 @@ export class ReconcileWorker {
 	private activePass?: ActivePass
 	private heartbeatTimer?: ReturnType<typeof setInterval>
 	private isAlive = false
+	private readonly terminatingChildren = new WeakSet<ChildProcessWithoutNullStreams>()
 	private nextPassId = 1
 	private lastProgressNote?: string
 	private lastHeartbeatAt?: number
@@ -547,7 +550,7 @@ export class ReconcileWorker {
 		}
 		this.retireChild(child, false)
 		const active = this.activePass
-		if (active)
+		if (active) {
 			this.settlePass(active, () =>
 				active.reject(
 					new WorkerFailure(
@@ -556,6 +559,16 @@ export class ReconcileWorker {
 					),
 				),
 			)
+			return
+		}
+		if (!this.terminatingChildren.has(child) && (code !== 0 || signal !== null)) {
+			this.options.onUnexpectedExit?.(
+				new WorkerFailure(
+					"crash",
+					this.withProgress(`The reconciliation worker exited while idle (${this.exitStatus(code, signal)})`),
+				),
+			)
+		}
 	}
 
 	/** Encodes every parent message in one place and never throws into timers on dead streams. */
@@ -599,6 +612,7 @@ export class ReconcileWorker {
 		this.clearHeartbeat()
 		this.setReferenced(child, false)
 		if (!kill) return
+		this.terminatingChildren.add(child)
 		// The worker exits on end of input even when its main thread is blocked.
 		try {
 			child.stdin.destroy()
