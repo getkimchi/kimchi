@@ -30,6 +30,8 @@ export interface PrepareResult {
 }
 
 const PREPARE_TIMEOUT_MS = 120_000
+/** Below the ssh timeout, so a slow clone still opens a session, in the home folder. */
+const CLONE_TIMEOUT_SECONDS = 100
 const MAX_CLONE_ERROR_LINES = 20
 const SAFE_DIR_RE = /^[A-Za-z0-9._-]+$/
 
@@ -72,20 +74,44 @@ function cloneSection(clone: ClonePlanInput | undefined): string {
 	if (!isSafeCloneDir(clone.dir)) {
 		return ["echo clone=failed", "echo 'clone_error=Unsafe folder name'", 'cwd="$HOME"'].join("\n")
 	}
+	const dir = shellQuote(clone.dir)
 	const branch = clone.branch === undefined ? "" : ` --branch ${shellQuote(clone.branch)}`
+	// Clone next to the target and rename at the end: a lost connection or a timeout
+	// must not leave a half clone that the next session would open as ready.
 	return [
-		`dir="$HOME"/${shellQuote(clone.dir)}`,
+		`dir="$HOME"/${dir}`,
 		'cwd="$HOME"',
 		'if [ -d "$dir/.git" ]; then',
 		"  echo clone=existing",
 		'  cwd="$dir"',
-		// GIT_TERMINAL_PROMPT=0: fail instead of waiting for a password nobody can type.
-		`elif err=$(GIT_TERMINAL_PROMPT=0 git clone --depth 1${branch} -- ${shellQuote(clone.httpsUrl)} "$dir" 2>&1 >/dev/null </dev/null); then`,
-		"  echo clone=cloned",
-		'  cwd="$dir"',
-		"else",
+		// rmdir removes only an empty folder, which git would also clone into.
+		'elif [ -e "$dir" ] && ! rmdir "$dir" 2>/dev/null; then',
 		"  echo clone=failed",
-		`  printf '%s\\n' "$err" | tail -n ${MAX_CLONE_ERROR_LINES} | sed 's/^/clone_error=/'`,
+		`  echo 'clone_error=~/${clone.dir} already exists and is not a git clone'`,
+		'elif ! tmp=$(mktemp -d "$HOME/.kimchi-clone.XXXXXX" 2>&1 </dev/null); then',
+		"  echo clone=failed",
+		"  printf 'clone_error=%s\\n' \"$tmp\"",
+		"else",
+		"  limit=",
+		`  if command -v timeout >/dev/null 2>&1; then limit='timeout -k 5 ${CLONE_TIMEOUT_SECONDS}'; fi`,
+		// GIT_TERMINAL_PROMPT=0: fail instead of waiting for a password nobody can type.
+		`  err=$(GIT_TERMINAL_PROMPT=0 $limit git clone --depth 1${branch} -- ${shellQuote(clone.httpsUrl)} "$tmp"/${dir} 2>&1 >/dev/null </dev/null)`,
+		"  rc=$?",
+		`  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then err='The clone took longer than ${CLONE_TIMEOUT_SECONDS} seconds'; fi`,
+		"  state=failed",
+		'  if [ "$rc" -eq 0 ]; then',
+		`    if [ ! -e "$dir" ] && mv "$tmp"/${dir} "$dir"; then state=cloned`,
+		'    elif [ -d "$dir/.git" ]; then state=existing',
+		`    else err='~/${clone.dir} could not be created'; fi`,
+		"  fi",
+		// Before any output: a lost connection ends the script at its next write.
+		'  rm -rf "$tmp"',
+		"  echo clone=$state",
+		'  if [ "$state" = failed ]; then',
+		`    printf '%s\\n' "$err" | tail -n ${MAX_CLONE_ERROR_LINES} | sed 's/^/clone_error=/'`,
+		"  else",
+		'    cwd="$dir"',
+		"  fi",
 		"fi",
 	].join("\n")
 }
