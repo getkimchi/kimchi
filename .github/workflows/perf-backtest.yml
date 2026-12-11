@@ -97,6 +97,7 @@ jobs:
           CALIBRATE: ${{ inputs.calibrate }}
           KIMCHI_PERF_SOURCE_SHA: ${{ matrix.entry.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
+          KIMCHI_PERF_RECONCILE_MODE: ${{ inputs.reconcile_mode }}
           KIMCHI_E2E_RECONCILE_INLINE: ${{ inputs.reconcile_mode == 'inline' && '1' || '' }}
           KIMCHI_TEST_HARNESS: ${{ inputs.reconcile_mode == 'inline' && '1' || '' }}
         run: |

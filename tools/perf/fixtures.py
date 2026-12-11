@@ -743,6 +743,16 @@ def validate_warm_home(home):
     return health
 
 
+def _reject_linked_warm_home(home):
+    agent = os.path.join(home, ".config", "kimchi", "harness")
+    ledger = os.path.join(agent, "pr-cost-reporting", "ledger.db")
+    candidates = (home, os.path.join(home, ".config"), os.path.join(home, ".config", "kimchi"), agent,
+                  os.path.dirname(ledger), ledger)
+    for candidate in candidates:
+        if os.path.lexists(candidate) and os.path.islink(candidate):
+            raise ValueError(f"warm-cache copy refuses a symlinked ledger location: {candidate}")
+
+
 def remap_warm_home(source_home, destination_home):
     """Copy a warm HOME, preserving ledger and journal identities at its new path.
 
@@ -758,12 +768,8 @@ def remap_warm_home(source_home, destination_home):
         validate_warm_home(destination_home)
         return
     validate_warm_home(source_home)
-    for home in (source, destination):
-        for candidate in (home, os.path.join(home, ".config"), os.path.join(home, ".config", "kimchi", "harness"),
-                          os.path.join(home, ".config", "kimchi", "harness", "pr-cost-reporting"),
-                          os.path.join(home, ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")):
-            if os.path.lexists(candidate) and os.path.islink(candidate):
-                raise ValueError(f"warm-cache copy refuses a symlinked ledger location: {candidate}")
+    for home in (source_home, destination_home):
+        _reject_linked_warm_home(home)
     shutil.copytree(source, destination,
                     dirs_exist_ok=True,
                     copy_function=shutil.copy2,

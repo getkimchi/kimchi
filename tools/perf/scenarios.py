@@ -18,6 +18,7 @@ Usage:
       --out runs.jsonl [--workroot DIR] [--reps 2]
 """
 import argparse
+import contextlib
 import errno
 import hashlib
 import json
@@ -134,7 +135,8 @@ def child_env(home, base_url, tmpdir, binary=None):
         "KIMCHI_PERMISSIONS": "yolo", "KIMCHI_NO_UPDATE_CHECK": "1", "KIMCHI_REMOTE_RUN": "0",
         "KIMCHI_REMOTE_ENDPOINT": base_url, "KIMCHI_PARENT_SESSION_ID": "", "KIMCHI_PERF_TELEMETRY": "0",
     }
-    for key in ("KIMCHI_PERF_SOURCE_SHA", "KIMCHI_PERF_HARNESS_SHA"):
+    for key in ("KIMCHI_PERF_SOURCE_SHA", "KIMCHI_PERF_HARNESS_SHA", "KIMCHI_PERF_RECONCILE_MODE",
+                "KIMCHI_TEST_HARNESS", "KIMCHI_E2E_RECONCILE_INLINE"):
         if os.environ.get(key):
             env[key] = os.environ[key]
     if binary:
@@ -865,6 +867,40 @@ def run_idle(binary, env, cwd, srv_state, total_s=70, bucket_s=10.0, stuck_s=60)
     return res
 
 
+def imported_hashes_status(home, expected_hashes, timeout_s=45):
+    expected = set(expected_hashes)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        error = None
+        missing = 0
+        try:
+            connection = sqlite3.connect(
+                f"file:{home}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
+            try:
+                imported = {row[0] for row in connection.execute("SELECT record_hash FROM work_records")}
+            finally:
+                connection.close()
+            missing = len(expected - imported)
+        except sqlite3.OperationalError as exception:
+            missing = len(expected)
+            error = str(exception)
+        if missing == 0 or time.monotonic() >= deadline:
+            return missing, error
+        time.sleep(0.25)
+
+
+def observed_reconciliation_mode(home, pid):
+    path = os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
+    try:
+        with open(path) as handle:
+            status = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exception:
+        return {"reconcile_mode": None, "reconcile_mode_observation": type(exception).__name__}
+    if not isinstance(status, dict) or status.get("pid") != pid or status.get("mode") not in ("inline", "worker"):
+        return {"reconcile_mode": None, "reconcile_mode_observation": "no-status-for-current-process"}
+    return {"reconcile_mode": status["mode"], "reconcile_mode_observation": "current-process-status"}
+
+
 def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket_s=10.0):
     """Production-scale ledger, idle timeline. Gates: per-window work and
     keystroke p95.
@@ -889,6 +925,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
            "fixture_generation": env.get("KIMCHI_PERF_FIXTURE_GENERATION"),
            "source_sha": env.get("KIMCHI_PERF_SOURCE_SHA"),
            "harness_sha": env.get("KIMCHI_PERF_HARNESS_SHA"),
+           "reconcile_mode_requested": env.get("KIMCHI_PERF_RECONCILE_MODE"),
            "fixture_shape_at_start": fixtures.ledger_shape(env["HOME"])}
     # Grow the largest seeded journal, not a separate tiny live file: passes
     # must reconcile and verify a large active prefix as history keeps moving.
@@ -980,34 +1017,19 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
             res["error"] = "live journal append identities were not unique"
         # The next reconciliation may still be running at measurement end. Bound its
         # completion instead of treating the tail as dropped while it imports.
-        deadline = time.monotonic() + 45
-        missing = len(expected_hashes)
-        import_error = None
-        while missing and time.monotonic() < deadline:
-            missing = 0
-            import_error = None
-            try:
-                con = sqlite3.connect(f"file:{env['HOME']}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
-                try:
-                    imported_hashes = {row[0] for row in con.execute("SELECT record_hash FROM work_records")}
-                finally:
-                    con.close()
-                missing = len(expected_hashes - imported_hashes)
-            except sqlite3.OperationalError as error:
-                import_error = error
-            if missing or import_error:
-                time.sleep(0.25)
+        missing, import_error = imported_hashes_status(env["HOME"], expected_hashes)
         if missing:
             diagnostic = f"live journal import missed {missing} receipts after 45s"
             if import_error:
                 diagnostic += f" ({import_error})"
             res["error"] = '; '.join(filter(None, [res.get("error"), diagnostic]))
-        res["appended_hashes"] = sorted(expected_hashes)
         res["ok"] = res.get("error") is None
     finally:
         stop_append.set()
         appender.join(timeout=5)
+        res["appended_hashes"] = sorted(res["appended_hashes"])
         cleanup(tp, pid, sampler, cg)
+    res.update(observed_reconciliation_mode(env["HOME"], pid))
     res["home_bytes"] = home_footprint(env["HOME"])
     return res
 
@@ -1344,6 +1366,63 @@ def cold_result_failures():
     return failures
 
 
+def check_ledger_error_paths(root):
+    global launch, wait_fixture_ready, cleanup
+    failures = []
+    missing, error = imported_hashes_status(root, {"missing-receipt"}, timeout_s=0)
+    if missing != 1 or not error:
+        failures.append("ledger: a persistent database error was accepted as a successful import")
+    normal_home = os.path.join(root, "normal-home")
+    ledger_dir = os.path.join(normal_home, ".config", "kimchi", "harness", "pr-cost-reporting")
+    os.makedirs(ledger_dir)
+    with contextlib.closing(sqlite3.connect(os.path.join(ledger_dir, "ledger.db"))) as connection:
+        connection.execute("CREATE TABLE work_records (record_hash TEXT)")
+        connection.execute("INSERT INTO work_records VALUES ('expected-receipt')")
+        connection.commit()
+    missing, error = imported_hashes_status(normal_home, {"expected-receipt"}, timeout_s=0)
+    if missing or error:
+        failures.append(f"ledger: an imported receipt was not accepted: missing={missing} error={error}")
+
+    linked_home = os.path.join(root, "linked-home")
+    linked_ledger = os.path.join(linked_home, ".config", "kimchi", "harness", "pr-cost-reporting", "ledger.db")
+    os.makedirs(os.path.dirname(linked_ledger))
+    outside = os.path.join(root, "outside-ledger.db")
+    with open(outside, "w") as handle:
+        handle.write("sentinel")
+    os.symlink(outside, linked_ledger)
+    try:
+        fixtures._reject_linked_warm_home(linked_home)
+    except ValueError as error:
+        if "symlinked ledger location" not in str(error):
+            failures.append(f"ledger: unexpected symlink error: {error}")
+    else:
+        failures.append("ledger: a symlinked ledger escaped the warm-home guard")
+    with open(outside) as handle:
+        if handle.read() != "sentinel":
+            failures.append("ledger: symlink check modified its sentinel")
+
+    class DummyTP:
+        proc = type("Proc", (), {"pid": 12345, "poll": lambda self: None})()
+
+        def plain(self):
+            return "injected readiness failure"
+
+    original_launch, original_ready, original_cleanup = launch, wait_fixture_ready, cleanup
+    try:
+        launch = lambda *_args, **_kwargs: (DummyTP(), None, None)
+        wait_fixture_ready = lambda *_args: None
+        cleanup = lambda *_args: None
+        early_home = os.path.join(root, "early-home")
+        early_result = run_ledger("unused", {"HOME": early_home, "KIMCHI_PERF_WARM": "[0]"}, root, None,
+                                  total_s=0)
+        json.dumps(early_result)
+        if not isinstance(early_result.get("appended_hashes"), list):
+            failures.append("ledger: early failure hashes were not serialized as a list")
+    finally:
+        launch, wait_fixture_ready, cleanup = original_launch, original_ready, original_cleanup
+    return failures
+
+
 def selfcheck(binary, session_mb=2, idle_s=20):
     """Assert the harness itself works: fixtures are deterministic, product
     validators pass, and all four gated scenarios run green against the binary.
@@ -1355,7 +1434,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
     import hashlib
 
     root = tempfile.mkdtemp(prefix="kperf-selfcheck-")
-    failures = []
+    failures = check_ledger_error_paths(root)
     home = None
     class TrustTP:
         def __init__(self, delayed_editor):
