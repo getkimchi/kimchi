@@ -365,7 +365,7 @@ describe("ACP v2 session resume", () => {
 			client.agent.request(v2.methods.agent.session.resume, {
 				sessionId: "stored",
 				cwd: "/tmp",
-				replayFrom: { type: "_kimchi.dev/from_entry" },
+				replayFrom: { type: "_com.example/from_entry" },
 			}),
 		).rejects.toMatchObject({ code: -32602 })
 	})
