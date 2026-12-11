@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent"
-import { startInteractiveFerment } from "../ferment/commands.js"
+import { startFermentRun } from "../ferment-v3/command.js"
 import sessionModeOnboardingExtension, { buildSessionModeLaunchContext } from "./session-mode.js"
 
 export interface SessionModeStartupOptions {
@@ -16,8 +16,8 @@ export interface SessionModeStartupOptions {
 export function createSessionModeOnboardingForStartup(options: SessionModeStartupOptions): ExtensionFactory {
 	const startFerment =
 		options.startFerment ??
-		(({ pi, ctx }) => {
-			return startInteractiveFerment({ pi, ctx })
+		(async ({ pi, ctx }) => {
+			await startFermentRun(pi, ctx, "", "onboarding", { promptForObjective: true })
 		})
 
 	return sessionModeOnboardingExtension({

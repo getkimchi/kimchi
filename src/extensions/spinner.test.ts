@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
+import { BRAILLE_FRAMES, createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
 
 const DOT_CYCLE_MS = 500
 const DOT_STATES = ["", ".", "..", "..."] as const
@@ -230,5 +230,73 @@ describe("createWorkingAnimator", () => {
 		anim.stop()
 		vi.advanceTimersByTime(MESSAGE_CYCLE_MS * 2)
 		expect(onUpdate).not.toHaveBeenCalled()
+	})
+})
+
+describe("createWorkingAnimator with a message source", () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		resetWorkingAnimatorForTest()
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it("uses braille frames and never rotates phrases or dots", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate, () => "Reading file")
+		vi.advanceTimersByTime(60_000)
+		expect(onUpdate.mock.calls.length).toBeGreaterThan(10)
+		for (const [char, message] of onUpdate.mock.calls) {
+			expect(BRAILLE_FRAMES).toContain(char)
+			expect(message).toBe("Reading file")
+		}
+		anim.stop()
+	})
+
+	it("animates the glyph", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate, () => "Thinking")
+		vi.advanceTimersByTime(1_000)
+		const glyphs = new Set(onUpdate.mock.calls.map(([char]) => char))
+		expect(glyphs.size).toBeGreaterThan(1)
+		anim.stop()
+	})
+
+	it("repaints no more often than about eight times a second", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate, () => "Thinking")
+		vi.advanceTimersByTime(10_000)
+		expect(onUpdate.mock.calls.length).toBeLessThanOrEqual(90)
+		anim.stop()
+	})
+
+	it("reads the source on every frame, so the timer moves", () => {
+		let text = "Thinking"
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate, () => text)
+		vi.advanceTimersByTime(200)
+		text = "Thinking  1s"
+		vi.advanceTimersByTime(200)
+		expect(onUpdate.mock.lastCall?.[1]).toBe("Thinking  1s")
+		anim.stop()
+	})
+
+	it("stop, pause and resume control the frames", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate, () => "Thinking")
+		vi.advanceTimersByTime(500)
+		anim.pause()
+		const paused = onUpdate.mock.calls.length
+		vi.advanceTimersByTime(2_000)
+		expect(onUpdate.mock.calls.length).toBe(paused)
+		anim.resume()
+		vi.advanceTimersByTime(500)
+		expect(onUpdate.mock.calls.length).toBeGreaterThan(paused)
+		anim.stop()
+		const stopped = onUpdate.mock.calls.length
+		vi.advanceTimersByTime(2_000)
+		expect(onUpdate.mock.calls.length).toBe(stopped)
 	})
 })

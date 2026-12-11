@@ -280,6 +280,7 @@ function createFixtureServer() {
 					mimeType: "text/plain",
 				},
 				...uiResources,
+				...(fixtureBehavior.catalogResources ?? []),
 			],
 		}
 	})

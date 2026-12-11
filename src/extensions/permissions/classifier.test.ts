@@ -20,8 +20,8 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
 	complete: (...args: unknown[]) => completeMock(...args),
 }))
 
-const primary = createModel("deepseek-v4-flash-0731")
-const fallback = createModel("minimax-m3")
+const primary = createModel("minimax-m3.1-flash")
+const fallback = createModel("glm-5.3-flash")
 const call = { toolName: "edit", input: { path: "foo.ts" }, cwd: "/tmp" }
 const options = { timeoutMs: 8000, context: createContext() }
 let attributionDir: string
@@ -198,7 +198,7 @@ describe("classifyToolCall", () => {
 		expect(text).toContain("Workspace roots")
 	})
 
-	it.each(["deepseek-v4-flash-0731", "kimi-k3"])("keeps classifier tags and token limits (%s)", async (modelId) => {
+	it.each(["minimax-m3.1-flash", "kimi-k3"])("keeps classifier tags and token limits (%s)", async (modelId) => {
 		let sentPayload: unknown
 		completeMock.mockImplementation((_model, _context, opts) => {
 			sentPayload = opts.onPayload({ max_completion_tokens: 100, max_tokens: 100, tags: ["existing"] })

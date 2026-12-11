@@ -48,7 +48,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/pii-redaction-policy.md](docs/pii-redaction-policy.md) — redaction categories/entities, local and org-managed policy, custom regex entities
 - [docs/extensions/dap.md](docs/extensions/dap.md) — DAP debugger integration
 - [docs/extensions/factories.md](docs/extensions/factories.md) — factory run panel
-- [docs/ferment.md](docs/ferment.md) · [docs/ferment-v2.md](docs/ferment-v2.md) · [docs/ferment-storage-schema.md](docs/ferment-storage-schema.md) — autonomous project execution: concept, runtime, storage
+- [docs/ferment.md](docs/ferment.md) · [docs/ferment-v2.md](docs/ferment-v2.md) — Ferment V3 objective-to-PR flow, PR Watch handoff, and the separate experimental V2 runtime
 - [docs/hooks.md](docs/hooks.md) — lifecycle hooks (lint:fix, session-end, compaction timeout guard, work tracking)
 - [docs/mcp-e2e-testing.md](docs/mcp-e2e-testing.md) — MCP end-to-end testing approach (live creds, real preconditions)
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget

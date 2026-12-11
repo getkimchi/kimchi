@@ -205,9 +205,9 @@ export class LogoHeader implements Component {
 
 		const accentText = (text: string) => theme.fg("accent", text)
 		const labelLine = "Kimchi's special:"
-		const tip1Text = `Use ${accentText("/ferment")} to hand off a large task with minimal interruption.`
+		const tip1Text = `Use ${accentText("/ferment <objective>")} to implement a task and open its PR.`
 		const tip2Text =
-			notice ?? `To leave the Ferment mode and return to a regular coding session, use ${accentText("/ferment exit")}.`
+			notice ?? "Ferment opens a PR, then watches and fixes CI failures and review feedback automatically."
 		return [...wrap(labelLine), ...wrap(tip1Text), hrLine, ...wrap(tip2Text)]
 	}
 }

@@ -144,6 +144,10 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `remote_execution.sync.failed` | Sync failed (missing session metadata, no API key, or rsync error) | `origin` |
 | `remote_execution.viewed` | User chose "Review the remote agent's results in the local session" in the post-completion dropdown | `origin` |
 | `remote_execution.custom_action` | User chose "Describe what to do next" and confirmed a non-empty action | `origin` |
+| `ferment_v3.started` | `/ferment`, Plan review, or onboarding starts a V3 run | `run_id`, `trigger` (`command` / `plan_review` / `onboarding`), `switched_to_auto`, `replaced_previous` |
+| `ferment_v3.pr_opened` | The open PR at the checkout head is verified as this run's PR | `run_id`, `provider` (`github` / `gitlab`), `reused_existing` |
+| `ferment_v3.pr_watch_started` | V3 applies its exact-URL PR Watch grant | `run_id`, `ok` |
+| `ferment_v3.ended` | A V3 run verifies its PR, stops, is replaced, or ends with its session | `run_id`, `outcome` (`pr_opened` / `stopped` / `replaced` / `session_ended`), `duration_ms` |
 
 > **Privacy:** `remote_execution.*` events carry only the `origin` enum
 > (`"plan"` / `"plan-mode"` / `"ferment plan"`) plus numeric aggregates

@@ -83,8 +83,9 @@ describe("LogoHeader", () => {
 		// Contains right column content
 		const rightText = lines.slice(1, -1).map(stripAnsi).join(" ")
 		expect(rightText).toContain("Kimchi's special:")
-		expect(rightText).toContain("/ferment")
-		expect(rightText).toContain("exit")
+		expect(rightText).toContain("/ferment <objective>")
+		expect(rightText).toContain("PR")
+		expect(rightText).not.toContain("/ferment exit")
 
 		// Contains a horizontal rule in the right column
 		const hrRow = lines.slice(1, -1).find((l) => {
@@ -115,7 +116,8 @@ describe("LogoHeader", () => {
 		expect(rightText).toContain("Kimchi")
 		expect(rightText).toContain("special")
 		expect(rightText).toContain("ferment")
-		expect(rightText).toContain("exit")
+		expect(rightText).toContain("PR")
+		expect(rightText).not.toContain("/ferment exit")
 
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(60)
@@ -136,7 +138,7 @@ describe("LogoHeader", () => {
 		expect(rightChars).toMatch(/K/i)
 		expect(rightChars).toMatch(/s\s*p\s*e\s*c/i)
 		expect(rightChars).toMatch(/f\s*e\s*r\s*m/i)
-		expect(rightChars).toMatch(/e\s*x\s*i\s*t/i)
+		expect(rightChars).toMatch(/P\s*R/i)
 		const contentRows = lines.slice(1, -1)
 		const rowsWithRightContent = contentRows.filter((l) => {
 			const stripped = stripAnsi(l)
@@ -161,8 +163,8 @@ describe("LogoHeader", () => {
 
 		// Highlighted commands use theme.fg("accent", ...) which wraps with accent + reset
 		const rightSection = lines.slice(1, -1).join("\n")
-		expect(rightSection).toContain("\x1b[36m/ferment\x1b[0m")
-		expect(rightSection).toContain("\x1b[36m/ferment exit\x1b[0m")
+		expect(rightSection).toContain("\x1b[36m/ferment <objective>\x1b[0m")
+		expect(rightSection).not.toContain("/ferment exit")
 	})
 
 	it("shows a long blocked-Community notice instead of the secondary ferment tip", () => {

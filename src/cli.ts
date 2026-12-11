@@ -114,9 +114,10 @@ import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import fermentExtension from "./extensions/ferment/index.js"
+import fermentV1Extension from "./extensions/ferment/index.js"
 import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
+import fermentV3Extension from "./extensions/ferment-v3/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -1105,9 +1106,16 @@ async function cliMain(): Promise<void> {
 				...enabledExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
+				// V1 remains only for Terminal-Bench's legacy one-shot/bootstrap flags.
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
 				...enabledExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentExtension },
+					{
+						id: "extensions.ferment",
+						factory:
+							hasFermentOneshotArg(originalArgs) || originalArgs.includes("--init-git")
+								? fermentV1Extension
+								: fermentV3Extension,
+					},
 				] satisfies ManagedExtensionFactory[]),
 				...enabledExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },

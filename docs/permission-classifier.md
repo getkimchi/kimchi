@@ -16,6 +16,11 @@ It tries three models in order (8 s per attempt, 25 s for the whole ladder by
 default). It has no "deny" verdict: it can only let a call run or hand it to a
 human.
 
+When the first model does not answer and a later one does, or when one of the
+three models is missing from the catalog, the call is classified as usual and
+nothing is shown to the user. The `permissions:classifier_degraded` event is
+still emitted for such a call.
+
 ## What happens on a failure
 
 A failed classification (timeout, provider error, unparseable output) is not a

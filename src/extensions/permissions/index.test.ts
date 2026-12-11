@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import {
 	existsSync,
 	mkdirSync,
@@ -23,12 +24,12 @@ import type {
 import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
-import { FermentEventStore } from "../../ferment/event-store.js"
 import { resetAcpInteractionRegistriesForTests } from "../../modes/acp/child-interaction-registry.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "../../modes/acp/permission-prompter-registry.js"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { isResourceEnabled } from "../../resources/store.js"
+import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
 import { UNRETAINED_PLAN_NOTICE } from "../../shared/planning/plan-markdown.js"
 import {
@@ -51,10 +52,10 @@ import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import { BUILTIN_TOOL_NAMES } from "../agents/personas/agent-types.js"
 import { DEFAULT_AGENTS } from "../agents/personas/default-agents.js"
 import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { loadRuntimeState } from "../ferment/runtime-state-store.js"
 import { FERMENT_TOOLS } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { registerFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
+import { FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "../ferment-v3/state.js"
 import { withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import type { McpCallFacts } from "../mcp/call-facts.js"
@@ -179,6 +180,10 @@ const isResourceEnabledMock = vi.mocked(isResourceEnabled)
 // write/edit deny over the doc-cli load path anchors on this dir. Tests set it
 // to a temp tree per case.
 const bundledSkillsDirState = vi.hoisted(() => ({ dir: "" as string }))
+const fermentPublish = vi.hoisted(() => ({ allowed: false }))
+vi.mock("../ferment-v3/publish-permission.js", () => ({
+	isFermentRunPublish: vi.fn(async () => fermentPublish.allowed),
+}))
 
 vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
 	resolveBundledSkillsDir: vi.fn(() => bundledSkillsDirState.dir || null),
@@ -360,6 +365,7 @@ function createPermissionsHarness(
 			registeredTools.set(tool.name, tool as { name: string; execute: unknown })
 		}),
 		sendMessage: vi.fn(),
+		sendUserMessage: vi.fn(),
 		appendEntry: vi.fn(),
 		events,
 	} as unknown as ExtensionAPI
@@ -405,6 +411,15 @@ async function submitPlan(
 	const result = await tool.execute("tc-submit-plan", { plan }, undefined, undefined, ctx)
 	await new Promise<void>((resolve) => setTimeout(resolve, 0))
 	return result
+}
+
+function initGitRepository(cwd: string): void {
+	execFileSync("git", ["init", "-q"], { cwd })
+	execFileSync("git", ["config", "user.email", "ferment-v3@example.invalid"], { cwd })
+	execFileSync("git", ["config", "user.name", "Ferment V3 fixture"], { cwd })
+	writeFileSync(join(cwd, "answer.txt"), "before\n")
+	execFileSync("git", ["add", "answer.txt"], { cwd })
+	execFileSync("git", ["commit", "-qm", "Initial fixture"], { cwd })
 }
 
 describe("auto MCP read-only approval", () => {
@@ -966,20 +981,24 @@ describe("classifier health reporting", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
 	})
 
-	it("warns once for fallback and allows escalation to unavailable", async () => {
+	it("shows nothing for a fallback answer and still warns when the classifier becomes unavailable", async () => {
 		const harness = createPermissionsHarness(["bash"], { auto: true })
 		const ctx = { ...createClassifierContext(), hasUI: true }
 		const emissions = vi.fn()
 		harness.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_DEGRADED, emissions)
 		await harness.fire("session_start", {}, ctx)
 		vi.mocked(ctx.ui.notify).mockClear()
-		for (const result of [degraded, degraded, unavailable]) {
+		for (const result of [degraded, degraded]) {
 			vi.mocked(classifyToolCall).mockResolvedValueOnce(result)
 			await harness.fire("tool_call", event, ctx)
 		}
 		expect(emissions).toHaveBeenCalledTimes(2)
 		expect(emissions).toHaveBeenLastCalledWith({ usedModelId: "minimax-m3", missingRefs: [] })
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(2)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
+		await harness.fire("tool_call", event, ctx)
+		expect(emissions).toHaveBeenCalledTimes(2)
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
 	})
 
 	it("does not let cancellation consume the unavailable warning", async () => {
@@ -3068,6 +3087,7 @@ describe("permissions plan-mode tool visibility", () => {
 
 describe("plan mode assumption detection", () => {
 	afterEach(() => {
+		setCurrentFermentRun(TEST_SESSION_ID, undefined)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${TEST_SESSION_ID}`)
 		vi.unstubAllEnvs()
@@ -3665,33 +3685,6 @@ describe("plan mode assumption detection", () => {
 			})
 		})
 
-		it("Start as ferment handoff references the saved plan path", async () => {
-			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-			await harness.fire("session_start", {}, createMockContext([]))
-			const tmpDir = mkdtempSync(join(tmpdir(), "plan-save-ferment-"))
-			try {
-				const ctx = createMockContext(["Start as ferment"])
-				ctx.cwd = tmpDir
-				await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-				const planFile = join(tmpDir, ".kimchi", "plans", "plan.md")
-				expect(existsSync(planFile)).toBe(true)
-				expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-					expect.objectContaining({
-						customType: "ferment_handoff",
-						content: expect.arrayContaining([
-							expect.objectContaining({
-								text: expect.stringContaining(`Approved plan saved to: ${planFile}`),
-							}),
-						]),
-					}),
-					expect.anything(),
-				)
-			} finally {
-				rmSync(tmpDir, { recursive: true, force: true })
-			}
-		})
-
 		it("warns but continues when the plan file cannot be saved", async () => {
 			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 			await harness.fire("session_start", {}, createMockContext([]))
@@ -3711,363 +3704,70 @@ describe("plan mode assumption detection", () => {
 		})
 	})
 
-	// Shared-plan fixture following the planning-process structure (Goal /
-	// Constraints / Chunks / Verification Strategy / Risks). The Start-as-ferment
-	// branch parses this with parseSharedPlan and uses the structured fields:
-	// each `### Chunk` becomes one implementation step; Verification Strategy /
-	// Decision Log / Risks are metadata and must NOT become steps.
-	// (PR #683 review comment 3473746281.)
 	const SHARED_PLAN_TEXT =
-		"# Plan\n\n" +
-		"## Goal\nAdd caching layer.\n\n" +
-		"## Constraints\n- No new dependencies\n- Preserve existing API\n\n" +
-		"## Chunks\n\n" +
-		"### Chunk 1: Add cache primitive\n- **Files Changed**: src/api/cache.ts\n- **Accept When**: cache.get/set round-trip works\n\n" +
-		"### Chunk 2: Wire cache into client\n- **Files Changed**: src/api/client.ts\n- **Accept When**: repeat GET hits the cache\n\n" +
-		"## Verification Strategy\nRun pnpm test src/api after each chunk.\n\n" +
-		"## Risks\nCache staleness: short default TTL.\n"
+		"# Plan\n\n## Goal\nAdd caching layer.\n\n## Constraints\n- No new dependencies\n\n## Chunks\n\n### Chunk 1: Add cache primitive\n- **Files Changed**: src/api/cache.ts\n- **Accept When**: cache.get/set round-trip works\n\n## Verification Strategy\nRun the API tests.\n"
 
-	it.each([
-		false,
-		true,
-	])("Start as ferment persists a ferment artifact under .kimchi/ferments (unavailable attribution: %s)", async (unavailable) => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		// Use a temp cwd so we don't pollute the repo.
-		const tmpDir = mkdtempSync(join(tmpdir(), "ferment-promo-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			// Project-local ferments are gated on project trust — these tests
-			// exercise the trusted persistence path.
-			setProjectScopeTrusted(tmpDir, true)
-			if (unavailable) {
-				const path = join(attributionDir, "work-attribution")
-				rmSync(path, { recursive: true, force: true })
-				writeFileSync(path, "blocked")
-			}
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			const fermentsDir = join(tmpDir, ".kimchi", "ferments")
-			expect(existsSync(fermentsDir)).toBe(true)
-			const files = readdirSync(fermentsDir).filter((f) => f.endsWith(".json"))
-			expect(files).toHaveLength(1)
-
-			const artifact = JSON.parse(readFileSync(join(fermentsDir, files[0]), "utf-8"))
-			expect(existsSync(join(tmpDir, ".kimchi", "plans"))).toBe(true)
-			if (!unavailable) expect(loadRuntimeState(artifact.id, fermentsDir).workId).toBe(getWorkId(ctx))
-			// Status is 'running' because 'Start as ferment' activates the first phase
-			// via the full runtime path when the plan has a structured Chunks section.
-			expect(artifact.status).toMatch(/^(planned|running|active)$/)
-			expect(artifact.id).toBeTruthy()
-			expect(artifact.phases).toHaveLength(1)
-			// One step per `### Chunk` — Verification Strategy / Risks must NOT
-			// become implementation steps.
-			expect(artifact.phases[0].steps).toHaveLength(2)
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	it("Start as ferment applies the implementation-ferment tool profile", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		// The START_AS_FERMENT branch persists a ferment artifact under <cwd>/.kimchi/ferments
-		// before applying the tool profile. Use a real temp dir for cwd so the writes succeed —
-		// the default mock cwd ("/test") does not exist on the test runner.
-		const tmpDir = mkdtempSync(join(tmpdir(), "prof-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			// Find the implementation-ferment apply call by selecting the largest
-			// setActiveTools call — the planning-adhoc profile produces a 12-tool set
-			// while the implementation-ferment profile produces a 31-tool set, so the
-			// implementation-ferment apply is unambiguously the maximum.
-			expect(harness.pi.setActiveTools).toHaveBeenCalled()
-			const calls = vi.mocked(harness.pi.setActiveTools).mock.calls
-			const implementationFermentCall = calls.reduce<{ size: number; arr: string[] | undefined }>(
-				(best, c) => {
-					const arr = c[0] as string[] | undefined
-					const size = arr?.length ?? 0
-					return size > best.size ? { size, arr } : best
-				},
-				{ size: 0, arr: undefined },
-			)
-			expect(implementationFermentCall.arr).toBeDefined()
-			const toolSet = implementationFermentCall.arr as string[]
-			// The implementation-ferment profile includes ferment write tools (`edit`, `write`).
-			expect(toolSet).toContain("edit")
-			expect(toolSet).toContain("write")
-			// And it must NOT include the adhoc-only tool `questionnaire`.
-			expect(toolSet).not.toContain("questionnaire")
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	it("Start as ferment swaps tool names per the tool-name-mapping doc", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		// Same tmp-dir setup as the artifact test — the default mock cwd ("/test")
-		// does not exist on the test runner.
-		const tmpDir = mkdtempSync(join(tmpdir(), "swap-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			const calls = vi.mocked(harness.pi.setActiveTools).mock.calls
-			const implementationFermentCall = calls.reduce<{ size: number; arr: string[] | undefined }>(
-				(best, c) => {
-					const arr = c[0] as string[] | undefined
-					const size = arr?.length ?? 0
-					return size > best.size ? { size, arr } : best
-				},
-				{ size: 0, arr: undefined },
-			)
-			expect(implementationFermentCall.arr).toBeDefined()
-			const toolSet = implementationFermentCall.arr as string[]
-
-			// Adhoc-only tools must NOT be present (per the tool-swap contract at
-			// permissions/index.ts:524-562).
-			expect(toolSet).not.toContain("questionnaire")
-			// Todo lifecycle tools are shared core — they ARE present in ferment
-			// mode (used for step-level sub-task tracking during implementation).
-			expect(toolSet).toContain("update_todos")
-			expect(toolSet).toContain("add_todo")
-			// Shared core tools MUST remain visible.
-			expect(toolSet).toContain("read")
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-		}
-	})
-
-	// Regression: the previous 'Start as ferment' implementation wrote a partial
-	// JSON file directly and applied the tool profile, but never called
-	// runtime.setActive(), runtime.getStorage().create(), or emitted the creation
-	// event. This left the ferment runtime with no active ferment even though
-	// implementation tools were visible.
-	it("Start as ferment sets the ferment active in the runtime so getActive() returns it", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const tmpDir = mkdtempSync(join(tmpdir(), "runtime-active-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			// After 'Start as ferment', the ferment runtime must know the active ferment.
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			const active = defaultFermentRuntime.getActive()
-			expect(active).not.toBeUndefined()
-			expect(active?.goal).toBeTruthy()
-			expect(active?.status).toBeDefined()
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			// Reset runtime active state so other tests are not polluted.
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	it("Start as ferment appends a ferment_reference entry so resumed sessions find the ferment", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const tmpDir = mkdtempSync(join(tmpdir(), "ref-entry-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			// appendRefEntry calls pi.sendMessage with customType 'ferment_reference'.
-			// safeSendMessage passes (message, options) — options may be undefined.
-			expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ customType: "ferment_reference" }),
-				undefined,
-			)
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	// Regression: previously the catch block applied implementation-ferment tools
-	// and exited plan mode even when storage/runtime creation failed. That left
-	// the session with implementation tools visible but no active ferment, no
-	// session ref, no creation event, and no initialized runtime state. The fix
-	// is fail-closed: stay in plan mode, do NOT apply implementation tools.
-	// Regression: previously the only post-approval signal was the hidden
-	// ferment_reference entry, so the model "started over" — it re-ran discovery
-	// (list_ferments) and re-drafted the scope via scope_ferment, which the FSM
-	// rejected (already PHASE_ACTIVE). The ferment_handoff message must tell the
-	// model the ferment is already scoped/active and name the next action.
-	it("Start as ferment sends a ferment_handoff message with no-re-planning and next-action guidance", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const tmpDir = mkdtempSync(join(tmpdir(), "handoff-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			const handoffCall = vi
-				.mocked(harness.pi.sendMessage)
-				.mock.calls.find(([message]) => message.customType === "ferment_handoff")
-			expect(handoffCall).toBeDefined()
-			const [handoffMessage, handoffOptions] = handoffCall ?? []
-			const text = Array.isArray(handoffMessage?.content)
-				? handoffMessage.content
-						.filter((content) => content.type === "text")
-						.map((content) => content.text)
-						.join("\n")
-				: String(handoffMessage?.content ?? "")
-			expect(text).toContain('approved by the user ("Start as ferment")')
-			expect(text).toContain("ALREADY scoped")
-			expect(text).toContain('phase "phase-1"')
-			expect(text).toContain("is ACTIVE")
-			for (const forbidden of ["list_ferments", "scope_ferment", "propose_ferment_scoping"]) {
-				expect(text).toContain(forbidden)
-			}
-			expect(text).toContain("Scope mutations will be rejected")
-			expect(text).toContain("ask_user remains available for genuine execution blockers or recovery")
-			expect(text).toContain("start_ferment_step")
-			expect(text).toContain('phase_id "phase-1", step_id "step-1"')
-			expect(handoffOptions).toMatchObject({ triggerTurn: true })
-		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	it("Start as ferment fails closed when runtime creation throws — stays in plan mode, no implementation tools", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const planText = SHARED_PLAN_TEXT
-		// Use a cwd that cannot be written to so resolveFermentsDir + storage.create
-		// throw and the catch block fires. Trusted so the (unwritable) project
-		// ferments path is used rather than the global fallback.
+	async function startV3Review(
+		harness: ReturnType<typeof createPermissionsHarness>,
+		plan: string,
+	): Promise<{ cwd: string; ctx: ExtensionContext }> {
+		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-plan-review-"))
+		initGitRepository(cwd)
 		const ctx = createMockContext(["Start as ferment"])
-		ctx.cwd = "/dev/null/nonexistent-path-that-cannot-be-created"
-		setProjectScopeTrusted(ctx.cwd, true)
+		ctx.cwd = cwd
+		ctx.isIdle = vi.fn(() => true)
+		await submitPlan(harness, plan, ctx)
+		await vi.waitFor(() => expect(harness.pi.sendUserMessage).toHaveBeenCalled())
+		return { cwd, ctx }
+	}
 
-		await submitPlan(harness, planText, ctx)
-
-		// 1) No setActiveTools call should include implementation-ferment-only tools
-		//    like edit/write/Agent (the implementation profile signature).
-		const calls = vi.mocked(harness.pi.setActiveTools).mock.calls
-		for (const [arr] of calls) {
-			const toolSet = arr as string[]
-			expect(toolSet).not.toContain("edit")
-			expect(toolSet).not.toContain("write")
-			expect(toolSet).not.toContain("Agent")
-		}
-
-		// 2) Mode must remain plan — the user is still in a plan-mode session
-		//    with a failed promotion. They can retry or rework.
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-
-		// 3) Runtime active state must NOT be set to a half-initialized ferment.
-		const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-		expect(defaultFermentRuntime.getActive()).toBeUndefined()
-
-		// Reset runtime state in case prior tests in this describe block left it set.
-		defaultFermentRuntime.setActive(undefined)
-	})
-
-	it("Start as ferment keeps planning tools when scoping fails after draft creation", async () => {
-		const mutationSpy = vi.spyOn(FermentEventStore.prototype, "mutateWithEvents").mockImplementationOnce(() => ({
-			ok: false,
-			error: { code: "FERMENT_NOT_FOUND", message: "simulated scope failure" },
-		}))
-		const harness = createPermissionsHarness(["read", "questionnaire", "ask_user"], { plan: true })
-		await harness.fire("session_start", {}, createMockContext([]))
-		const planningTools = harness.activeTools()
-
-		const tmpDir = mkdtempSync(join(tmpdir(), "post-create-failure-"))
-		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
-
-			expect(harness.activeTools()).toEqual(planningTools)
-			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "flag", initiatedBy: "user" })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			expect(defaultFermentRuntime.getActive()).toBeUndefined()
-		} finally {
-			mutationSpy.mockRestore()
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
-		}
-	})
-
-	// Regression (PR #683 comment 3473746281): when the plan lacks a `## Chunks`
-	// section, "Start as ferment" must NOT activate the implementation profile or
-	// produce a lossy ferment from raw section splitting. It should persist a draft
-	// ferment via the normal runtime path, notify the user, and leave implementation
-	// tools off.
-	it.each([
-		false,
-		true,
-	])("Start as ferment falls back to draft-only when the plan has no ## Chunks section (unavailable attribution: %s)", async (unavailable) => {
+	it("releases Plan mode and sends the approved plan as a plain V3 objective", async () => {
 		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
-
-		const PLAN_WITHOUT_CHUNKS = "# Plan\n\n## Goal\nAdd caching layer.\n\n## Constraints\n- No new dependencies"
-		const tmpDir = mkdtempSync(join(tmpdir(), "draft-only-"))
+		const { cwd } = await startV3Review(harness, SHARED_PLAN_TEXT)
 		try {
-			const ctx = createMockContext(["Start as ferment"])
-			ctx.cwd = tmpDir
-			setProjectScopeTrusted(tmpDir, true)
-			if (unavailable) {
-				const path = join(attributionDir, "work-attribution")
-				rmSync(path, { recursive: true, force: true })
-				writeFileSync(path, "blocked")
-			}
-			await submitPlan(harness, PLAN_WITHOUT_CHUNKS, ctx)
-
-			// 1) The artifact is persisted as a draft (no phase activated).
-			const fermentsDir = join(tmpDir, ".kimchi", "ferments")
-			expect(existsSync(fermentsDir)).toBe(true)
-			const files = readdirSync(fermentsDir).filter((f) => f.endsWith(".json"))
-			expect(files).toHaveLength(1)
-			const artifact = JSON.parse(readFileSync(join(fermentsDir, files[0]), "utf-8"))
-			expect(existsSync(join(tmpDir, ".kimchi", "plans"))).toBe(true)
-			if (!unavailable) expect(loadRuntimeState(artifact.id, fermentsDir).workId).toBe(getWorkId(ctx))
-			expect(artifact.status).toBe("draft")
-			expect(artifact.phases ?? []).toHaveLength(0)
-
-			// 2) No implementation-ferment tools became visible — the user must NOT
-			//    be put into implementation mode for a plan we couldn't scope.
-			const calls = vi.mocked(harness.pi.setActiveTools).mock.calls
-			for (const [arr] of calls) {
-				const toolSet = arr as string[]
-				expect(toolSet).not.toContain("edit")
-				expect(toolSet).not.toContain("write")
-				expect(toolSet).not.toContain("Agent")
-			}
-
-			// 3) The user was notified so they know what happened.
-			expect(ctx.ui?.notify).toHaveBeenCalledWith(expect.stringContaining("draft ferment"))
+			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(SHARED_PLAN_TEXT.trim())
+			expect(harness.pi.appendEntry).toHaveBeenCalledWith(
+				FERMENT_RUN_ENTRY,
+				expect.objectContaining({
+					objective: SHARED_PLAN_TEXT.trim(),
+					startHead: expect.any(String),
+					trigger: "plan_review",
+				}),
+			)
+			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
 		} finally {
-			rmSync(tmpDir, { recursive: true, force: true })
-			const { defaultFermentRuntime } = await import("../ferment/runtime.js")
-			defaultFermentRuntime.setActive(undefined)
+			rmSync(cwd, { recursive: true, force: true })
+		}
+	})
+
+	it("restores Plan mode and keeps the active run when replacement is declined", async () => {
+		const previous: FermentRun = {
+			id: "previous-ferment",
+			objective: "Existing task",
+			trigger: "command",
+			startedAt: "2026-12-09T10:00:00.000Z",
+			startHead: "before",
+			switchedToAuto: false,
+		}
+		setCurrentFermentRun(TEST_SESSION_ID, previous)
+		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
+		await harness.fire("session_start", {}, createMockContext([]))
+		const cwd = mkdtempSync(join(tmpdir(), "ferment-v3-plan-cancel-"))
+		try {
+			initGitRepository(cwd)
+			const ctx = createMockContext(["Start as ferment"])
+			ctx.cwd = cwd
+			ctx.ui.confirm = vi.fn(async () => false)
+			await submitPlan(harness, SHARED_PLAN_TEXT, ctx)
+			await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
+			expect(harness.pi.sendUserMessage).not.toHaveBeenCalled()
+			expect(harness.pi.appendEntry).not.toHaveBeenCalledWith(FERMENT_RUN_ENTRY, expect.anything())
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
+			expect(existsSync(join(cwd, ".kimchi", "plans"))).toBe(true)
+		} finally {
+			rmSync(cwd, { recursive: true, force: true })
 		}
 	})
 })
@@ -8927,29 +8627,33 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 		}
 	})
 
-	it("plan+default policy: start as ferment runs degraded and lands in default, not plan mode", async () => {
+	it("plan+default policy: start as ferment warns about default-mode approvals and starts V3", async () => {
 		await seedOrgPolicy({ plan: true, default: true, auto: false, yolo: false })
 		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
-		const tmpDir = mkdtempSync(join(tmpdir(), "plan-default-ferment-"))
+		const tmpDir = mkdtempSync(join(tmpdir(), "plan-default-ferment-v3-"))
 		try {
+			initGitRepository(tmpDir)
 			const ctx = createMockContext(["Start as ferment"])
 			ctx.cwd = tmpDir
-			await submitPlan(harness, PLAN, ctx)
-			await vi.waitFor(() => {
-				expect(harness.pi.sendMessage).toHaveBeenCalledWith(
-					expect.objectContaining({ customType: "ferment_handoff" }),
-					expect.anything(),
-				)
+			ctx.isIdle = vi.fn(() => true)
+			const scoped: boolean[] = []
+			ctx.ui.notify = vi.fn(() => {
+				scoped.push(isInCommandReplyScope(TEST_SESSION_ID))
 			})
-			// The elevation gate has nothing to elevate to: degraded straight away.
-			expect(ctx.ui.select).toHaveBeenCalledTimes(1)
-			expect(ctx.ui.setStatus).toHaveBeenCalledWith("ferment-degraded", expect.anything())
-			// The release into default leaves plan mode, so before_agent_start no
-			// longer re-applies the read-only planning profile over the ferment
-			// implementation tools.
+			await submitPlan(harness, PLAN, ctx)
+			await vi.waitFor(() => expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN))
+			expect(ctx.ui.notify).toHaveBeenCalledWith(
+				"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
+				"warning",
+			)
+			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN)
 			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("default")
+			expect(ctx.ui.setStatus).not.toHaveBeenCalledWith("ferment-degraded", expect.anything())
+			expect(scoped.length).toBeGreaterThan(0)
+			expect(scoped.every(Boolean)).toBe(true)
 		} finally {
+			setCurrentFermentRun(TEST_SESSION_ID, undefined)
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
 	})
@@ -10766,5 +10470,57 @@ describe("checkCompoundCommand kubectl expansion", () => {
 
 	it("still auto-allows a safe kubectl compound", () => {
 		expect(checkCompoundCommand("ls && kubectl get pods -A", []).decision).toBe("allow")
+	})
+})
+
+describe("a /ferment run's own push and PR in auto mode", () => {
+	const push = {
+		type: "tool_call",
+		toolCallId: "tc-push",
+		toolName: "bash",
+		input: { command: "git push -u origin feat/x" },
+	}
+	const pullRequest = {
+		type: "tool_call",
+		toolCallId: "tc-pr",
+		toolName: "bash",
+		input: { command: "gh pr create --fill --repo someone/else" },
+	}
+
+	beforeEach(() => {
+		fermentPublish.allowed = false
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	it("accepts the run's feature-branch publish without the classifier", async () => {
+		fermentPublish.allowed = true
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		expect(await harness.fire("tool_call", push, ctx)).toBeUndefined()
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([expect.objectContaining({ decision: "accept", sourceDetail: "ferment_internal" })])
+	})
+
+	it("leaves a PR with unapproved flags to the classifier", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await harness.fire("tool_call", pullRequest, ctx)
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+	})
+
+	it("lets a deny rule block the run's publish", async () => {
+		fermentPublish.allowed = true
+		const harness = createPermissionsHarness(["bash"], { auto: true, "deny-tool": "bash(git push:*)" })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		expect(await harness.fire("tool_call", push, ctx)).toMatchObject({ block: true })
+		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 })

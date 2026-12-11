@@ -118,8 +118,9 @@ export function buildBuiltinGatewayServer(): BuiltInGatewayServer | undefined {
 						auth: { provider: KIMCHI_PROVIDER_ID },
 						headers: credentials.organizationId ? { "X-CastAi-Organization-Id": credentials.organizationId } : {},
 						lifecycle: "keep-alive",
+						exposeResources: false,
 					}
-				: { url, headers: gatewayAuthHeaders(credentials), lifecycle: "keep-alive" },
+				: { url, headers: gatewayAuthHeaders(credentials), lifecycle: "keep-alive", exposeResources: false },
 	}
 }
 
