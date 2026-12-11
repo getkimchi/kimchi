@@ -17,6 +17,10 @@ on:
         required: false
       reconcile_mode:
         description: "Reconciliation mode to measure: worker or inline"
+        type: choice
+        options:
+          - worker
+          - inline
         default: "worker"
         required: false
 
