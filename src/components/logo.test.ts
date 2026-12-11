@@ -405,7 +405,8 @@ describe("LogoHeader with a promo", () => {
 		const header = new LogoHeader(theme, { getPromo: () => undefined })
 		const text = rightCells(header.render(120)).join(" ")
 		expect(text).toContain("Kimchi's special:")
-		expect(text).toContain("/ferment exit")
+		expect(text).toContain("/ferment <objective>")
+		expect(text).toContain("Ferment opens a PR")
 	})
 
 	it("passes the theme to the promo getter", () => {
