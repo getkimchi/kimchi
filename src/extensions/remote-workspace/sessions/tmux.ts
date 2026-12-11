@@ -74,6 +74,11 @@ function kimchiLaunch(resume: boolean): string {
 	return resume ? "bash -lc 'exec kimchi --resume'" : "bash -lc 'exec kimchi'"
 }
 
+/** tmux reads a `;` at the end of an argument as the end of the command, so that one is escaped. */
+function tmuxArg(value: string): string {
+	return shellQuote(value.replace(/;$/, "\\;"))
+}
+
 function exactTarget(name: string): string {
 	return shellQuote(`=${name}`)
 }
@@ -88,9 +93,9 @@ export function createCommand(spec: StartSpec): string {
 	// set-option takes a pane target: `=name` alone is read as a window and fails,
 	// so the trailing colon is needed to mean "session name".
 	return [
-		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${shellQuote(spec.cwd)} -x 200 -y 50`,
-		`-e ${shellQuote(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec.resume)}`,
-		`\\; set-option -t ${shellQuote(`=${spec.name}:`)} @kimchi_workspace ${shellQuote(spec.workspaceName)}`,
+		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${tmuxArg(spec.cwd)} -x 200 -y 50`,
+		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec.resume)}`,
+		`\\; set-option -t ${shellQuote(`=${spec.name}:`)} @kimchi_workspace ${tmuxArg(spec.workspaceName)}`,
 	].join(" ")
 }
 

@@ -47,15 +47,12 @@ import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
 	attachSession,
-	cloneFailedInSession,
 	endedNotice,
-	LOCAL_TMUX_HINT,
 	leftNotice,
 	leftRunningNotice,
 	NO_TMUX_NOTICE,
 	newSessionName,
 	PREPARE_STEP,
-	resetLocalTmuxHint,
 	startNewSession,
 	wakeActivityLabel,
 } from "./new-session.js"
@@ -152,7 +149,6 @@ let host: ReturnType<typeof createSideChatHost>["host"]
 beforeEach(() => {
 	for (const fn of Object.values(m)) if (typeof fn === "function") fn.mockReset()
 	for (const fn of Object.values(m.progress)) fn.mockReset()
-	resetLocalTmuxHint()
 	vi.stubEnv("TMUX", "")
 	vi.stubEnv("TERM_PROGRAM", "ghostty")
 	state = { prepare: prepareOutput(), exists: 0, create: { stdout: "", stderr: "", code: 0 } }
@@ -390,16 +386,6 @@ describe("startNewSession: prepare results", () => {
 		)
 	})
 
-	it("shows only the clone failure inside the session when the local tmux hint is due too", async () => {
-		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
-		state.prepare = prepareOutput({ clone: "failed", cwd: "/home/sandbox", extra: "clone_error=fatal: no" })
-		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(attachedCommand()).toContain(cloneFailedInSession("acme/widgets"))
-		expect(attachedCommand()).not.toContain(LOCAL_TMUX_HINT)
-		expect(notices(ui, "info").at(-1)).toContain(LOCAL_TMUX_HINT)
-	})
-
 	it("joins the clone failure and the no-tmux notice into one line before kimchi starts", async () => {
 		state.prepare = prepareOutput({
 			tmux: "none",
@@ -523,24 +509,24 @@ describe("startNewSession: resume", () => {
 	})
 })
 
-describe("startNewSession: local tmux hint", () => {
-	it("adds the hint to the first notice only, once per kimchi process", async () => {
+describe("inside local tmux", () => {
+	// The startup check already warns about a wrong tmux setting.
+	beforeEach(() => {
 		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
-		const first = makeCtx()
-		await startNewSession(first.ctx, TARGET)
-		expect(notices(first.ui, "info").at(-1)?.split("\n").at(-1)).toBe(LOCAL_TMUX_HINT)
-		expect(attachedCommand()).toContain(`display-message -d 4000 '${LOCAL_TMUX_HINT}'`)
+	})
 
-		const second = makeCtx()
-		await startNewSession(second.ctx, TARGET)
-		expect(notices(second.ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+	it("adds no hint to a new session", async () => {
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(notices(ui, "info").join("\n")).not.toContain("tmux")
 		expect(attachedCommand()).not.toContain("display-message")
 	})
 
-	it("shows no hint outside tmux", async () => {
+	it("adds no hint to an attach", async () => {
+		const SESSION = { sessionName: "fix-login", cwd: "/home/sandbox/repo" }
 		const { ctx, ui } = makeCtx()
-		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+		await attachSession(ctx, TARGET, SESSION)
+		expect(notices(ui, "info")).toEqual([leftRunningNotice("fix-login", "alpha")])
 		expect(attachedCommand()).not.toContain("display-message")
 	})
 })
@@ -699,13 +685,5 @@ describe("attachSession", () => {
 		const { ctx } = makeCtx({ mode: "print" })
 		await expect(attachSession(ctx, TARGET, SESSION)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
-	})
-
-	it("adds the local tmux hint to the notice after leaving", async () => {
-		vi.stubEnv("TMUX", "/tmp/tmux-1000/default,1234,0")
-		const { ctx, ui } = makeCtx()
-		await attachSession(ctx, TARGET, SESSION)
-		expect(notices(ui, "info")).toEqual([`${leftRunningNotice("fix-login", "alpha")}\n${LOCAL_TMUX_HINT}`])
-		expect(attachedCommand()).toContain(`display-message -d 4000 '${LOCAL_TMUX_HINT}'`)
 	})
 })

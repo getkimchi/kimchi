@@ -111,6 +111,24 @@ describe("command strings", () => {
 		expect(cmd.endsWith(`@kimchi_workspace 'Bob'\\''s ws'`)).toBe(true)
 	})
 
+	// tmux reads a `;` at the end of an argument as the end of the command.
+	it.each([
+		["QA one;", "QA one\\;"],
+		["QA one;;", "QA one;\\;"],
+		["QA one\\;", "QA one\\\\;"],
+		[";", "\\;"],
+		["QA; one", "QA; one"],
+		["QA one; ", "QA one; "],
+	])("create escapes a final semicolon in the workspace name %j", (workspaceName, escaped) => {
+		const cmd = createCommand({ ...SPEC, workspaceName })
+		expect(cmd).toContain(`-e 'KIMCHI_WORKSPACE_NAME=${escaped}' --`)
+		expect(cmd.endsWith(`@kimchi_workspace '${escaped}'`)).toBe(true)
+	})
+
+	it("create escapes a final semicolon in the folder", () => {
+		expect(createCommand({ ...SPEC, cwd: "/home/sandbox/repo;" })).toContain("-c '/home/sandbox/repo\\;' -x")
+	})
+
 	it("create quotes a cwd with spaces", () => {
 		expect(createCommand({ ...SPEC, cwd: "/home/sandbox/my repo" })).toContain("-c '/home/sandbox/my repo'")
 	})

@@ -25,7 +25,7 @@ import {
 	planResumeDir,
 	provisionWorkspace,
 } from "./sessions/connect.js"
-import { type KeeperKind, type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
+import { type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
 import { type PrepareResult, runPrepare } from "./sessions/prepare.js"
 import { createRemoteSsh, type RemoteSsh, RemoteSshError, type RemoteTarget } from "./sessions/remote-ssh.js"
 import type { ClientFeatures, StartSpec } from "./sessions/tmux.js"
@@ -39,7 +39,6 @@ export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
 	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
-export const LOCAL_TMUX_HINT = "You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux."
 
 const INTERACTIVE_ONLY = "/remote-workspace needs the interactive terminal."
 const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
@@ -101,26 +100,6 @@ function lastLine(text: string): string {
 /** Short: tmux shows one line. The full reason shows after leaving. */
 export function cloneFailedInSession(repo: string): string {
 	return `Could not clone ${repo}. Started in home. Leave to see why.`
-}
-
-/** Plain ssh prints every notice; tmux has room for one, so the first wins. */
-function sessionNotice(kind: KeeperKind, lines: string[]): string | undefined {
-	if (lines.length === 0) return undefined
-	return kind === "plain" ? lines.join(" · ") : lines[0]
-}
-
-// Once per kimchi process: the hint does not change between sessions.
-let localTmuxHintShown = false
-
-/** For tests: show the local tmux hint again. */
-export function resetLocalTmuxHint(): void {
-	localTmuxHintShown = false
-}
-
-function takeLocalTmuxHint(): string[] {
-	if (localTmuxHintShown || !process.env.TMUX) return []
-	localTmuxHintShown = true
-	return [LOCAL_TMUX_HINT]
 }
 
 /** What the local terminal can do, so remote tmux passes it through. */
@@ -332,11 +311,8 @@ export async function startNewSession(
 		warn(ctx, NO_TMUX_NOTICE)
 		inSession.push(NO_TMUX_NOTICE)
 	}
-	const hint = takeLocalTmuxHint()
-	notes.push(...hint)
-	inSession.push(...hint)
 
-	const attach = keeper.attachCommand(spec, localClientFeatures(), sessionNotice(keeper.kind, inSession))
+	const attach = keeper.attachCommand(spec, localClientFeatures(), inSession.join(" · ") || undefined)
 	await handOver(ctx, tui, ssh, remote, attach)
 	await afterLeave(ctx, keeper, remote, spec.name, notes)
 }
@@ -383,14 +359,7 @@ export async function attachSession(
 		resume: false,
 		workspaceName: target.name,
 	}
-	const notes = takeLocalTmuxHint()
-	await handOver(
-		ctx,
-		tui,
-		ssh,
-		remote,
-		keeper.attachCommand(spec, localClientFeatures(), sessionNotice(keeper.kind, notes)),
-	)
-	await afterLeave(ctx, keeper, remote, session.sessionName, notes)
+	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	await afterLeave(ctx, keeper, remote, session.sessionName, [])
 	return "attached"
 }
