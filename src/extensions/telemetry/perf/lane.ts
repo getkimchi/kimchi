@@ -11,7 +11,7 @@ import { getAgentWorkerParentSessionId, isInProcessAgentWorker } from "../../age
 import { getCachedUserAccountUuid, hasTelemetryAuth } from "../pre-session.js"
 import { buildLogRecord, type LogRecord, sendLogBatch } from "../transport.js"
 import { formatInt } from "./format.js"
-import type { RunMark, StartMark } from "./marks.js"
+import type { RunMark, StartMark, SubmitMark } from "./marks.js"
 import { hasMessages, readProcSelfStat, sessionBytes } from "./marks.js"
 import { ActivityRegistry, PENDING_KEY, STARTUP_KEY } from "./registry.js"
 import { defaultMeterDeps, type EldMonitor, type MeterDeps, WindowMeter } from "./window-meter.js"
@@ -57,6 +57,12 @@ export interface PerfLane {
 	closeRun(mark: RunMark | undefined, end: RunEnd): void
 	/** Removes the run key and sends nothing. */
 	dropRun(mark: RunMark | undefined): void
+	/** Takes the session's submit mark: an input entered pi's input hooks, before every other handler. Replaces any previous mark; nothing is taken when a run of the session is open (the input joins it). */
+	noteSubmit(sessionId: string): void
+	/** Confirms the session's newest submit mark: its input reached the perf extension's own input handler, so nothing earlier handled it. */
+	confirmSubmit(sessionId: string): void
+	/** Discards the session's submit mark (session_shutdown). */
+	discardSubmitMark(sessionId: string): void
 	/** Counts one live owner of the session's run_index state. Call once per extension instance. */
 	retainRunIndex(sessionId: string): void
 	/** Forgets the session's run_index state when its last owner releases it. A reload keeps the state, because a reload is not a load. */
@@ -138,6 +144,9 @@ const INACTIVE_LANE: PerfLane = {
 	openRun: () => undefined,
 	closeRun() {},
 	dropRun() {},
+	noteSubmit() {},
+	confirmSubmit() {},
+	discardSubmitMark() {},
 	retainRunIndex() {},
 	releaseRunIndex() {},
 }
@@ -196,6 +205,10 @@ class ActiveLane implements PerfLane {
 	private seq = 0
 	private windowIndex = 0
 	private readonly runCounts = new Map<string, RunCount>()
+	/** Newest submit mark per session, taken by the early input observer and consumed at agent_start. */
+	private readonly submitMarks = new Map<string, SubmitMark>()
+	/** Live runs per session id: an input arriving while a run is open joins it and takes no mark. */
+	private readonly openRuns = new Map<string, number>()
 	private startupDone = false
 	// Period from process start: performance.now() counts from timeOrigin and cpuUsage() is the total.
 	private readonly startupMark: StartMark = { key: STARTUP_KEY, t: 0, cpu: { user: 0, system: 0 } }
@@ -310,16 +323,22 @@ class ActiveLane implements PerfLane {
 	openRun(sessionId: string, parentId: string | undefined): RunMark | undefined {
 		if (this.stopped) return undefined
 		try {
-			const t = this.deps.nowMs()
-			const cpu = this.deps.cpuUsage()
+			const now = this.deps.nowMs()
+			// A confirmed submit mark moves the measured start to the prompt's submit point; the run itself opens now.
+			const submit = this.submitMarks.get(sessionId)
+			const start = submit?.confirmed ? submit : undefined
+			if (start) this.submitMarks.delete(sessionId)
+			const cpu = start ? start.cpu : this.deps.cpuUsage()
+			const t = start ? start.t : now
 			const io = attempt(() => this.deps.readProcIo())
 			const stat = attempt(() => this.deps.readProcStat())
 			const count = this.runCountOf(sessionId)
 			const runIndex = count.runs + 1
 			const key = `run:${randomUUID()}`
 			count.runs = runIndex
-			count.openedAt = t
+			count.openedAt = now
 			this.reg.add(key)
+			this.openRuns.set(sessionId, (this.openRuns.get(sessionId) ?? 0) + 1)
 			return {
 				key,
 				t,
@@ -337,6 +356,7 @@ class ActiveLane implements PerfLane {
 
 	closeRun(mark: RunMark | undefined, end: RunEnd): void {
 		if (!mark) return
+		this.endOpenRun(mark.sessionId)
 		try {
 			if (this.stopped) return
 			const record = this.buildRun(mark, end)
@@ -350,7 +370,27 @@ class ActiveLane implements PerfLane {
 
 	dropRun(mark: RunMark | undefined): void {
 		if (!mark) return
+		this.endOpenRun(mark.sessionId)
 		attempt(() => this.reg.remove(mark.key))
+	}
+
+	noteSubmit(sessionId: string): void {
+		if (this.stopped) return
+		if ((this.openRuns.get(sessionId) ?? 0) > 0) {
+			// The input joins the open run; it must not start another one.
+			this.submitMarks.delete(sessionId)
+			return
+		}
+		this.submitMarks.set(sessionId, { t: this.deps.nowMs(), cpu: this.deps.cpuUsage(), confirmed: false })
+	}
+
+	confirmSubmit(sessionId: string): void {
+		const mark = this.submitMarks.get(sessionId)
+		if (mark !== undefined) mark.confirmed = true
+	}
+
+	discardSubmitMark(sessionId: string): void {
+		this.submitMarks.delete(sessionId)
 	}
 
 	retainRunIndex(sessionId: string): void {
@@ -433,6 +473,13 @@ class ActiveLane implements PerfLane {
 			this.runCounts.set(sessionId, count)
 		}
 		return count
+	}
+
+	private endOpenRun(sessionId: string): void {
+		const open = this.openRuns.get(sessionId)
+		if (open === undefined) return
+		if (open <= 1) this.openRuns.delete(sessionId)
+		else this.openRuns.set(sessionId, open - 1)
 	}
 
 	private buildLoad(mark: StartMark, reason: LoadReason, end: LoadEnd): LogRecord | undefined {

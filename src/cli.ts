@@ -204,6 +204,7 @@ import telemetryExtension from "./extensions/telemetry/index.js"
 import { perfExtension } from "./extensions/telemetry/perf/extension.js"
 import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
 import { shouldSkipStartupLoad } from "./extensions/telemetry/perf/startup-skip.js"
+import { perfSubmitObserver } from "./extensions/telemetry/perf/submit-mark.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -1019,6 +1020,10 @@ async function cliMain(): Promise<void> {
 				orgPolicyBindingExtension,
 				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
 				runOutcomeTracker.earlyObserver,
+				// Also before every other input handler: takes the session's submit mark so
+				// perf.run can include the pre-run phase; the perf extension (registered
+				// last) confirms it.
+				perfSubmitObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
 				// emit a conflict warning; ACP loads no pi built-ins at all.

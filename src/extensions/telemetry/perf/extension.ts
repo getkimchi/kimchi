@@ -67,6 +67,9 @@ export function perfExtension(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		const lane = getPerfLane()
 		if (!lane.active || isInProcessAgentWorker() || event.source === "extension") return
+		// Registered last: reaching this handler means no earlier handler returned `handled`,
+		// so this input's submit mark is the one the run it starts will consume.
+		lane.confirmSubmit(ctx.sessionManager.getSessionId())
 		// Input in the old session means the switch failed or was cancelled.
 		if (lane.registry.getPending()?.oldSessionId === ctx.sessionManager.getSessionId()) {
 			lane.registry.clearPending()
@@ -81,6 +84,7 @@ export function perfExtension(pi: ExtensionAPI): void {
 		}
 		if (retained !== undefined) {
 			lane.releaseRunIndex(retained, event.reason === "reload")
+			lane.discardSubmitMark(retained)
 			retained = undefined
 		}
 		if (!lane.active || event.reason !== "quit" || !ownsCliMainSession(lane)) return

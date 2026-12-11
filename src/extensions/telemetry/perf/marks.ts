@@ -6,6 +6,14 @@ export interface StartMark {
 	cpu: { user: number; system: number }
 }
 
+/** Readings taken when a submitted prompt enters pi's `input` hooks, before every other handler. */
+export interface SubmitMark {
+	t: number
+	cpu: { user: number; system: number }
+	/** True once the input reached the perf extension's own `input` handler: nothing earlier handled it. */
+	confirmed: boolean
+}
+
 export function sessionBytes(file: string | undefined, statSize: (path: string) => number): number | undefined {
 	if (file === undefined) return 0
 	try {
