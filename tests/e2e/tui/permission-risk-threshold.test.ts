@@ -23,8 +23,8 @@ const MAIN_MODEL = {
 	maxTokens: 8192,
 }
 const CLASSIFIER_MODEL = {
-	slug: "deepseek-v4-flash-0731",
-	displayName: "DeepSeek V4 Flash",
+	slug: "minimax-m3.1-flash",
+	displayName: "MiniMax M3.1 Flash",
 	provider: "ai-enabler",
 	contextWindow: 200_000,
 	maxTokens: 8192,
