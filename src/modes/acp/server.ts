@@ -2052,7 +2052,7 @@ export class KimchiAcpAgent {
 				// notification (rework / dismissal), or cancel during the review
 				// pause — never here. planReviewExecuting does NOT mean the execution
 				// drained: executePlan's pi.sendMessage(triggerTurn) can start an
-				// INDEPENDENT run whose agent_start races this resolution (LLM-4957).
+				// INDEPENDENT run whose agent_start races this resolution.
 				// Finalizing here would send end_turn mid-execution and orphan the
 				// run with no background_run_end. A follow-up that DID chain into
 				// this prompt run is already finalized by its agent_settled (which

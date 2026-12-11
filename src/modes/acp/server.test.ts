@@ -16269,10 +16269,10 @@ describe("plan-review held prompt", () => {
 		expect(isSettled()?.ok).toBe(false)
 	})
 
-	// LLM-4957: a late plan follow-up after the held prompt finalized must
-	// still get a lifecycle owner — Studio adopts its output and waits for
+	// A late plan follow-up after the held prompt finalized must still get a
+	// lifecycle owner — Studio adopts its output and waits for
 	// background_run_end, otherwise it stays on Working until a manual abort.
-	describe("late plan follow-up (LLM-4957)", () => {
+	describe("late plan follow-up", () => {
 		// Use the production registry names, not fresh wire literals: the
 		// check-acp-wire tripwire treats new quoted ext-method strings as
 		// unadvertised wire surface.
