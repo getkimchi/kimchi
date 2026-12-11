@@ -253,7 +253,7 @@ describe("worked-for message hold", () => {
 	})
 })
 
-describe("quiet work status line", () => {
+describe("working status line", () => {
 	afterEach(() => {
 		__setWorkingAnimatorForTest(undefined)
 		setQuietWorkOverrideForTest(undefined)
@@ -273,57 +273,32 @@ describe("quiet work status line", () => {
 
 	const toolStart = (id: string, toolName: string, args: Record<string, unknown> = {}) =>
 		({ type: "tool_execution_start", toolCallId: id, toolName, args }) as never
-	const update = (type: string) => ({ type: "message_update", assistantMessageEvent: { type } }) as never
+	const COOKING_PHRASE =
+		/Stirring|Marinating|Chopping|Mixing|Salting|Grinding|Packing|Massaging|Reducing|Prepping|Simmering|Chilling|Seasoning|Tasting|Letting|Rinsing|Building|Cooking|Braising|Tossing/
 
-	it("shows the tool verb on the working line", async () => {
-		setQuietWorkOverrideForTest(true)
+	it.each([true, false])("shows only cooking phrases through a turn (quiet work: %s)", async (quiet) => {
+		setQuietWorkOverrideForTest(quiet)
 		const { harness, ctx, last } = await startTurn()
+		const expectPhrase = () => {
+			vi.advanceTimersByTime(2_000)
+			expect(last()).toMatch(COOKING_PHRASE)
+			expect(last()).not.toMatch(/Reading file|Running command|Thinking|Writing|Working|\ds\b/)
+		}
+		expectPhrase()
+		await harness.getHandler("message_start")({ type: "message_start", message: { role: "assistant" } } as never, ctx)
+		for (const type of ["thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta"]) {
+			await harness.getHandler("message_update")(
+				{ type: "message_update", assistantMessageEvent: { type } } as never,
+				ctx,
+			)
+			expectPhrase()
+		}
 		await harness.getHandler("tool_execution_start")(toolStart("c1", "read", { path: "a.ts" }), ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).toContain("Reading file")
-		vi.advanceTimersByTime(2_000)
-		expect(last()).toMatch(/Reading file {2}2s/)
-	})
-
-	it("says Thinking while thinking streams and Writing while text streams", async () => {
-		setQuietWorkOverrideForTest(true)
-		const { harness, ctx, last } = await startTurn()
-		await harness.getHandler("message_update")(update("thinking_start"), ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).toContain("Thinking")
-		await harness.getHandler("message_update")(update("text_delta"), ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).toContain("Writing")
-	})
-
-	it("goes back to Working when a tool ends", async () => {
-		setQuietWorkOverrideForTest(true)
-		const { harness, ctx, last } = await startTurn()
-		await harness.getHandler("tool_execution_start")(toolStart("c1", "bash", { command: "sleep 3" }), ctx)
-		await harness.getHandler("tool_execution_end")({ type: "tool_execution_end", toolCallId: "c1" } as never, ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).toContain("Working")
-		expect(last()).not.toContain("Running command")
-	})
-
-	it("starts each run's timer at zero", async () => {
-		setQuietWorkOverrideForTest(true)
-		const { harness, ctx, last } = await startTurn()
-		vi.advanceTimersByTime(300_000)
-		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
-		await harness.getHandler("agent_start")({ type: "agent_start" } as never, ctx)
-		await harness.getHandler("turn_start")({ type: "turn_start" } as never, ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).toMatch(/Working(?! {2}\d)/)
-	})
-
-	it("keeps the cooking phrases when quiet work is off", async () => {
-		setQuietWorkOverrideForTest(false)
-		const { harness, ctx, last } = await startTurn()
-		await harness.getHandler("tool_execution_start")(toolStart("c1", "read"), ctx)
-		vi.advanceTimersByTime(300)
-		expect(last()).not.toContain("Reading file")
-		expect(last()).toMatch(/Stirring|Marinating|Chopping|Mixing|Salting|Grinding|Packing|Massaging|Reducing|Cooking/)
+		expectPhrase()
+		await harness.getHandler("tool_execution_start")(toolStart("c2", "bash", { command: "sleep 3" }), ctx)
+		expectPhrase()
+		await harness.getHandler("tool_execution_end")({ type: "tool_execution_end", toolCallId: "c2" } as never, ctx)
+		expectPhrase()
 	})
 
 	it("agent_end stops the line", async () => {
