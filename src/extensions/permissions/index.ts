@@ -2446,7 +2446,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							try {
 								pi.events.emit(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, {
 									toolCallId: event.toolCallId,
-									toolName: event.toolName,
+									toolName: pi.getAllTools().some((tool) => tool.name === event.toolName) ? event.toolName : "unknown",
 									permissionMode: mode,
 									...observation,
 								})

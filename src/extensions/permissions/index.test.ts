@@ -3910,6 +3910,24 @@ describe("permissions internal tool classification", () => {
 		})
 	})
 
+	it.each([
+		["tools/not-registered/repo/secret-file.ts", "unknown"],
+		["not_registered_/repo/secret\nignored.ts", "unknown"],
+		[`not_registered_${"x".repeat(512)}`, "unknown"],
+		["MCP_camelTool", "MCP_camelTool"],
+	])("keeps classifier telemetry tool names bounded to the real catalog for %s", async (toolName, expectedToolName) => {
+		const harness = createPermissionsHarness(["bash", "MCP_camelTool"], { auto: true })
+		const ctx = createClassifierContext()
+		const observations = vi.fn()
+		harness.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, observations)
+		await harness.fire("session_start", {}, ctx)
+
+		await harness.fire("tool_call", { toolName, toolCallId: "tc-tool-name", input: { value: 1 } }, ctx)
+
+		expect(observations).toHaveBeenCalledOnce()
+		expect(observations.mock.calls[0]?.[0]).toMatchObject({ toolName: expectedToolName })
+	})
+
 	it("keeps existing read-only and bash auto-approval behavior", async () => {
 		const harness = createPermissionsHarness(["read", "bash"], { auto: true })
 		const ctx = createClassifierContext()

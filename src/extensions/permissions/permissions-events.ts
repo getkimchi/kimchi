@@ -41,6 +41,48 @@ export const PERMISSION_EVENTS = {
 export type ClassifierCallOutcome = "success" | "failed" | "aborted" | "breaker_cached_failure" | "exception"
 export type ClassifierInvocationKind = "primary" | "second_check"
 
+/** Runtime vocabularies the analytics adapter accepts. The satisfies annotation
+ * and Exclude guards stop future type additions from being silently filtered
+ * out of telemetry. */
+export const CLASSIFIER_CALL_OUTCOME_VALUES = [
+	"success",
+	"failed",
+	"aborted",
+	"breaker_cached_failure",
+	"exception",
+] as const satisfies readonly ClassifierCallOutcome[]
+export const CLASSIFIER_INVOCATION_KIND_VALUES = [
+	"primary",
+	"second_check",
+] as const satisfies readonly ClassifierInvocationKind[]
+export const CLASSIFIER_VERDICT_VALUES = [
+	"safe",
+	"requires-confirmation",
+] as const satisfies readonly ClassifierVerdict[]
+export const PERMISSION_MODE_VALUES = ["default", "plan", "auto", "yolo"] as const satisfies readonly PermissionMode[]
+
+const _ALL_CLASSIFIER_CALL_OUTCOMES_LISTED: Exclude<
+	ClassifierCallOutcome,
+	(typeof CLASSIFIER_CALL_OUTCOME_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_CLASSIFIER_INVOCATION_KINDS_LISTED: Exclude<
+	ClassifierInvocationKind,
+	(typeof CLASSIFIER_INVOCATION_KIND_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_CLASSIFIER_VERDICTS_LISTED: Exclude<
+	ClassifierVerdict,
+	(typeof CLASSIFIER_VERDICT_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_PERMISSION_MODES_LISTED: Exclude<PermissionMode, (typeof PERMISSION_MODE_VALUES)[number]> extends never
+	? true
+	: never = true
+
 /** One invocation of the standalone permission classifier, not a session
  * model request. Counts records for LLM-call volume, never distinct tool ids:
  * a gate can legitimately invoke primary and second-check classifiers on the

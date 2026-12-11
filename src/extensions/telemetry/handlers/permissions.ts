@@ -11,7 +11,13 @@ import type {
 	PermissionDecisionSourceDetail,
 	PermissionToolDecisionPayload,
 } from "../../permissions/permissions-events.js"
-import { MODE_CHANGE_REASON_VALUES } from "../../permissions/permissions-events.js"
+import {
+	CLASSIFIER_CALL_OUTCOME_VALUES,
+	CLASSIFIER_INVOCATION_KIND_VALUES,
+	CLASSIFIER_VERDICT_VALUES,
+	MODE_CHANGE_REASON_VALUES,
+	PERMISSION_MODE_VALUES,
+} from "../../permissions/permissions-events.js"
 import type { ClassifierFailureCode, ClassifierVerdict } from "../../permissions/types.js"
 import { nestedAttrsFor } from "../helpers.js"
 import type { TelemetryContext } from "../session-context.js"
@@ -79,19 +85,12 @@ const CLASSIFIER_FAILURE_OUTCOMES: Record<ClassifierFailureCode, "failed" | "abo
 	aborted: "aborted",
 }
 
-const CLASSIFIER_OUTCOMES = new Set<ClassifierCallOutcome>([
-	"success",
-	"failed",
-	"aborted",
-	"breaker_cached_failure",
-	"exception",
-])
-const INVOCATION_KINDS = new Set<PermissionClassifierCallCompletedPayload["invocationKind"]>([
-	"primary",
-	"second_check",
-])
-const VERDICTS = new Set<ClassifierVerdict>(["safe", "requires-confirmation"])
-const PERMISSION_MODES = new Set(["auto", "default", "plan", "yolo"])
+const CLASSIFIER_OUTCOMES = new Set<ClassifierCallOutcome>(CLASSIFIER_CALL_OUTCOME_VALUES)
+const INVOCATION_KINDS = new Set<PermissionClassifierCallCompletedPayload["invocationKind"]>(
+	CLASSIFIER_INVOCATION_KIND_VALUES,
+)
+const VERDICTS = new Set<ClassifierVerdict>(CLASSIFIER_VERDICT_VALUES)
+const PERMISSION_MODES = new Set(PERMISSION_MODE_VALUES)
 
 function isKnownFailureCode(raw: unknown): raw is ClassifierFailureCode {
 	return typeof raw === "string" && Object.hasOwn(CLASSIFIER_FAILURE_OUTCOMES, raw)
@@ -191,7 +190,7 @@ export function handleClassifierCallCompleted(tm: TelemetryContext, raw: unknown
 	if (payload.outcome !== "success" && payload.verdict !== undefined) return
 	if (payload.outcome === "aborted" && payload.failureCode !== "aborted") return
 	if (payload.outcome === "failed" && payload.failureCode === "aborted") return
-	if (payload.outcome !== "breaker_cached_failure" && payload.fromBreaker) return
+	if ((payload.outcome === "breaker_cached_failure") !== payload.fromBreaker) return
 	if (payload.outcome === "exception" && payload.failureCode !== "provider_error") return
 
 	tm.emit(

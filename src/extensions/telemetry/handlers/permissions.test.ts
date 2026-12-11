@@ -384,7 +384,24 @@ describe("handleToolDecision", () => {
 				...(classifierFailureCode ? { classifierFailureCode } : {}),
 			})
 		}
-		expect(Array.from(logEvents(globalThis.fetch as ReturnType<typeof vi.fn>))).toHaveLength(0)
+		ctx.flushLogBuffer()
+		await vi.waitFor(() => {
+			const decisions = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+				(e) => e.eventName === TOOL_DECISION_EVENT,
+			)
+			expect(decisions).toHaveLength(3)
+			for (const event of decisions) {
+				expect(event.attrs).toMatchObject({
+					tool_use_id: "tc-normal",
+					tool_name: "bash",
+					decision: "accept",
+					decision_source: "user_temporary",
+					source_detail: "allow_once",
+					permission_mode: "auto",
+				})
+				expect(event.attrs.classifier_failure_code).toBeUndefined()
+			}
+		})
 	})
 })
 
@@ -521,7 +538,8 @@ describe("handleClassifierCallCompleted", () => {
 			outcome: "failed",
 			...invalid,
 		})
-		await new Promise((resolve) => setTimeout(resolve, 0))
+		ctx.flushLogBuffer()
+		await Promise.allSettled([...ctx.inFlight])
 		expect(records()).toHaveLength(0)
 	})
 })
