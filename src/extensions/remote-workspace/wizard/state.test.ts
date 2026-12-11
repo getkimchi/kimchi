@@ -4,6 +4,7 @@ import type { GitApp } from "../git-connect/client.js"
 import {
 	filterTemplates,
 	initialWizardState,
+	nextSignInCursor,
 	reduceWizard,
 	type TemplatesState,
 	templateRows,
@@ -73,6 +74,22 @@ describe("tab order", () => {
 	})
 })
 
+describe("nextSignInCursor", () => {
+	const github: GitApp = { id: "gh", name: "gh", provider: "github", host: "github.com", state: "connected" }
+	const gitlab: GitApp = { id: "gl", name: "gl", provider: "gitlab", host: "gitlab.com", state: "never" }
+
+	it("is the first row that needs a sign-in", () => {
+		expect(nextSignInCursor({ status: "loaded", apps: [github, gitlab] })).toBe(1)
+	})
+
+	it.each([
+		["every app is connected", [github], 1],
+		["there is no app", [], 0],
+	])("is Continue when %s", (_label, apps, cursor) => {
+		expect(nextSignInCursor({ status: "loaded", apps })).toBe(cursor)
+	})
+})
+
 describe("withGitApps", () => {
 	const app = (id: string, provider: GitApp["provider"], state: GitApp["state"]): GitApp => ({
 		id,
@@ -82,9 +99,9 @@ describe("withGitApps", () => {
 		state,
 	})
 
-	it("puts the cursor on the first row that needs a sign-in", () => {
+	it("starts on Continue even when an app needs a sign-in", () => {
 		const apps = [app("gh", "github", "connected"), app("gl", "gitlab", "never")]
-		expect(withGitApps(start(), { status: "loaded", apps }).gitCursor).toBe(1)
+		expect(withGitApps(start(), { status: "loaded", apps }).gitCursor).toBe(2)
 	})
 
 	it("puts the cursor on Continue when nothing needs a sign-in", () => {

@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import type { GitApp } from "../git-connect/client.js"
-import { canSignIn, gitRows } from "../git-connect/rows.js"
+import { canSignIn, type GitRow, gitRows } from "../git-connect/rows.js"
 
 /** Keys after the component decoded the raw terminal input. */
 export type WizardKey =
@@ -85,11 +85,20 @@ export function withTemplates(state: WizardState, templates: TemplatesState): Wi
 	return { ...state, templates, templateCursor: 0 }
 }
 
-/** Put the cursor on the first row that needs a sign-in, or on Continue when none does. */
-export function withGitApps(state: WizardState, git: GitAppsState): WizardState {
-	const rows = gitRows(git.status === "loaded" ? git.apps : [])
+function rowsFor(git: GitAppsState): GitRow[] {
+	return gitRows(git.status === "loaded" ? git.apps : [])
+}
+
+/** The first row that needs a sign-in, or Continue when none does. */
+export function nextSignInCursor(git: GitAppsState): number {
+	const rows = rowsFor(git)
 	const first = rows.findIndex((r) => canSignIn(r))
-	return { ...state, git, gitCursor: first === -1 ? rows.length - 1 : first }
+	return first === -1 ? rows.length - 1 : first
+}
+
+/** The cursor starts on Continue: connecting is optional, and Enter on an app opens the browser. */
+export function withGitApps(state: WizardState, git: GitAppsState): WizardState {
+	return { ...state, git, gitCursor: rowsFor(git).length - 1 }
 }
 
 export type TemplateRow =

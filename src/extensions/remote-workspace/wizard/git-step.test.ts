@@ -30,7 +30,8 @@ const CONNECTED: GitApp = {
 function onGit(apps: GitApp[] | undefined, overrides: Partial<WizardState> = {}): WizardState {
 	const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
 	const loaded = apps ? withGitApps(base, { status: "loaded", apps }) : base
-	return { ...loaded, ...overrides }
+	// The key tests start on the first row; the real start row has its own test.
+	return { ...loaded, gitCursor: 0, ...overrides }
 }
 
 function press(state: WizardState, ...keys: WizardKey[]): WizardResult {
@@ -73,8 +74,8 @@ describe("git step render", () => {
 		expect(out).toContain("> Continue")
 	})
 
-	it("lists the apps with their status, the cursor on the first that needs a sign-in", () => {
-		const out = text(onGit([CONNECTED, GITHUB, GITLAB]))
+	it("lists the apps with their status and marks the selected one", () => {
+		const out = text(onGit([CONNECTED, GITHUB, GITLAB], { gitCursor: 2 }))
 		expect(out).toMatch(/^ {2}Github-kimchi · github\.com {2}✓ connected$/m)
 		expect(out).toMatch(/^ {2}Github · github\.com {2}not needed$/m)
 		expect(out).toMatch(/^> Gitlab · gitlab\.com {2}reconnect$/m)
@@ -212,6 +213,13 @@ describe("git step keys", () => {
 		expect(press(onGit([GITHUB], { gitCursor: 1 }), enter).state.stepIndex).toBe(CREDENTIALS)
 		expect(press(onGit([]), enter).state.stepIndex).toBe(CREDENTIALS)
 		expect(press(onGit(undefined), enter).state.stepIndex).toBe(CREDENTIALS)
+	})
+
+	it("Enter goes on without a sign-in when the apps just loaded", () => {
+		const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
+		const result = press(withGitApps(base, { status: "loaded", apps: [GITHUB, GITLAB] }), enter)
+		expect(result.effects).toEqual([])
+		expect(result.state.stepIndex).toBe(CREDENTIALS)
 	})
 
 	it("Esc without a sign-in cancels the wizard", () => {

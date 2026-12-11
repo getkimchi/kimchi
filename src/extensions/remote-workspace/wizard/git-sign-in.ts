@@ -2,7 +2,7 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import type { GitApp, GitClient } from "../git-connect/client.js"
 import { openUrlWithFallback } from "../open-url.js"
 import { gitTimeoutText } from "./git-step.js"
-import { type WizardState, withGitApps } from "./state.js"
+import { nextSignInCursor, type WizardState } from "./state.js"
 
 export type WizardUpdate = (fn: (state: WizardState) => WizardState) => void
 
@@ -23,7 +23,7 @@ function markConnected(state: WizardState, app: GitApp): WizardState {
 	const git = { status: "loaded" as const, apps }
 	// A late result of a cancelled run must not end a newer sign-in or move its cursor.
 	if (state.gitSignIn && state.gitSignIn.app.id !== app.id) return { ...state, git }
-	return withGitApps({ ...state, gitSignIn: undefined }, git)
+	return { ...state, gitSignIn: undefined, git, gitCursor: nextSignInCursor(git) }
 }
 
 /**

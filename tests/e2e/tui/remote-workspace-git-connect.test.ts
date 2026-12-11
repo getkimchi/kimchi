@@ -39,6 +39,9 @@ test("connecting GitHub in the wizard marks it connected", async ({ terminal }) 
 				expect(viewText(terminal)).not.toContain("GitHub MCP server")
 				trace.step("the Connections step lists the GitHub app and hides the MCP-only app")
 
+				// The cursor starts on Continue.
+				terminal.keyUp()
+				await waitForText(terminal, "> Github · github.com", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Waiting for Github in the browser", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).toContain("example.test/authorize?app=gh")
