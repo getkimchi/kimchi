@@ -114,7 +114,6 @@ export interface SearchStrategyConfig {
 export interface OnboardingConfig {
 	sessionModeWizardSeenAt?: string
 	hideSessionModeDialog?: boolean
-	teleportHelpSeenAt?: string
 	studioOnboardingSeenAt?: string
 	claudeCodeInstructionsNoticeSeenAt?: string
 }
@@ -650,8 +649,6 @@ function parseOnboardingConfig(value: unknown): OnboardingConfig | undefined {
 			? raw.sessionModeWizardSeenAt
 			: undefined
 	const hideSessionModeDialog = typeof raw.hideSessionModeDialog === "boolean" ? raw.hideSessionModeDialog : undefined
-	const teleportHelpSeenAt =
-		typeof raw.teleportHelpSeenAt === "string" && raw.teleportHelpSeenAt.length > 0 ? raw.teleportHelpSeenAt : undefined
 	const studioOnboardingSeenAt =
 		typeof raw.studioOnboardingSeenAt === "string" && raw.studioOnboardingSeenAt.length > 0
 			? raw.studioOnboardingSeenAt
@@ -664,7 +661,6 @@ function parseOnboardingConfig(value: unknown): OnboardingConfig | undefined {
 	return {
 		...(sessionModeWizardSeenAt ? { sessionModeWizardSeenAt } : {}),
 		...(hideSessionModeDialog !== undefined ? { hideSessionModeDialog } : {}),
-		...(teleportHelpSeenAt ? { teleportHelpSeenAt } : {}),
 		...(studioOnboardingSeenAt ? { studioOnboardingSeenAt } : {}),
 		...(claudeCodeInstructionsNoticeSeenAt ? { claudeCodeInstructionsNoticeSeenAt } : {}),
 	}
@@ -1201,17 +1197,6 @@ export function writeStudioOnboardingSeenAt(seenAt: string, configPath?: string)
 
 	updateOnboardingConfig(path, (onboarding) => {
 		onboarding.studioOnboardingSeenAt = seenAt
-	})
-}
-
-export function readTeleportHelpSeenAt(configPath?: string): string | undefined {
-	return readConfigExtras(configPath ?? KIMCHI_CONFIG_PATH).onboarding?.teleportHelpSeenAt
-}
-
-export function writeTeleportHelpSeenAt(seenAt: string, configPath?: string): void {
-	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateOnboardingConfig(path, (onboarding) => {
-		onboarding.teleportHelpSeenAt = seenAt
 	})
 }
 
@@ -1795,46 +1780,6 @@ export function clearApiKey(configPath?: string): void {
 		},
 		{ createIfMissing: false },
 	)
-}
-
-export const TELEPORT_COMPACT_HINT_ENABLED_DEFAULT = true
-
-/**
- * Whether the pre-teleport compaction hint is enabled (`teleport.compactHint.enabled`
- * in the config file).
- * Missing/invalid values or unreadable/corrupt files fall back to enabled.
- */
-export function readTeleportCompactHintEnabled(configPath?: string): boolean {
-	const path = configPath ?? KIMCHI_CONFIG_PATH
-	try {
-		const raw = readFileSync(path, "utf-8")
-		const parsed = JSON.parse(raw)
-		const enabled = parsed?.teleport?.compactHint?.enabled
-		return typeof enabled === "boolean" ? enabled : TELEPORT_COMPACT_HINT_ENABLED_DEFAULT
-	} catch {
-		return TELEPORT_COMPACT_HINT_ENABLED_DEFAULT
-	}
-}
-
-/**
- * Set `teleport.compactHint.enabled` in the config file, preserving sibling
- * keys in the compactHint section, the teleport section, and the file.
- */
-export function writeTeleportCompactHintEnabled(enabled: boolean, configPath?: string): void {
-	const path = configPath ?? KIMCHI_CONFIG_PATH
-	updateConfigFile(path, (raw) => {
-		const teleport =
-			raw.teleport && typeof raw.teleport === "object" && !Array.isArray(raw.teleport)
-				? { ...(raw.teleport as Record<string, unknown>) }
-				: {}
-		const compactHint =
-			teleport.compactHint && typeof teleport.compactHint === "object" && !Array.isArray(teleport.compactHint)
-				? { ...(teleport.compactHint as Record<string, unknown>) }
-				: {}
-		compactHint.enabled = enabled
-		teleport.compactHint = compactHint
-		raw.teleport = teleport
-	})
 }
 
 /**
