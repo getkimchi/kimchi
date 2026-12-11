@@ -224,13 +224,13 @@ export function replayNativeCompactionEntry(
 		const data = entry.data
 		if (data.status === "in_progress") {
 			sendLifecycleUpdate(host, sessionId, data)
-			if (index.terminalCompactionIds.has(data.compactionId)) return true
+			if (index.terminalCompactionIds.has(data.compactionId) || data.compactionId === activeCompactionId) return true
 			const committed = index.committedByStartId.get(data.compactionId)
 			if (committed) {
 				// Crash after Pi committed but before the terminal lifecycle row:
 				// recover completion under the original ID, not a second legacy entity.
 				replayCompaction(sessionId, committed, { ...data, status: "completed" }, host)
-			} else if (data.compactionId !== activeCompactionId) {
+			} else {
 				// No live owner and no committed result means the process stopped mid-compaction.
 				sendLifecycleUpdate(host, sessionId, { ...data, status: "cancelled" })
 			}

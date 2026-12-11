@@ -217,13 +217,14 @@ describe("native ACP compaction updates", () => {
 		])
 	})
 
-	it("keeps a genuinely active compaction in progress during live-session replay", () => {
+	it("keeps a genuinely active compaction in progress after Pi commits but before compaction_end", () => {
 		const record = fakeRecord()
 		const live = recordingHost()
 		emitNativeCompactionStart("session-1", record, live)
 		const replayed = recordingHost()
 		const compactionId = record.activeCompactionId
 		const branch = record.session.sessionManager.getBranch()
+		branch.push(compactionEntry("live committed summary"))
 		const index = buildCompactionReplayIndex(branch)
 		for (const entry of branch) {
 			replayNativeCompactionEntry("session-1", entry, index, replayed, compactionId)
