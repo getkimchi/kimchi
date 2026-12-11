@@ -737,10 +737,9 @@ def remap_warm_home(source_home, destination_home):
     newer than source cursors, so advance the fast-cache timestamps as well.
     Callers separately ensure the real binary has completed warm-up.
     """
-    # The product writes path strings without resolving filesystem symlinks;
-    # preserve that spelling (/var vs /private/var on macOS) while stat uses the OS target.
-    source = os.path.abspath(os.path.join(source_home, ".config", "kimchi", "harness"))
-    destination = os.path.abspath(os.path.join(destination_home, ".config", "kimchi", "harness"))
+    # The ledger pins real paths in journal cursors. Normalize before path prefix checks (/var vs /private/var on macOS).
+    source = os.path.realpath(os.path.join(source_home, ".config", "kimchi", "harness"))
+    destination = os.path.realpath(os.path.join(destination_home, ".config", "kimchi", "harness"))
     if source == destination:
         validate_warm_home(destination_home)
         return
