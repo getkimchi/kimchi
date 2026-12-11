@@ -159,6 +159,16 @@ describe("ACP integration — user-triggered compaction", () => {
 				(u) => u.update.sessionUpdate === "compaction_update" || u.update.sessionUpdate === "compaction_summary_chunk",
 			),
 		).toBe(false)
+		const replayStart = fixture.client.sessionUpdates.length
+		await fixture.conn.request("session/load", { sessionId, cwd: fixture.workDir, mcpServers: [] })
+		expect(
+			fixture.client.sessionUpdates
+				.slice(replayStart)
+				.some(
+					(u) =>
+						u.update.sessionUpdate === "compaction_update" || u.update.sessionUpdate === "compaction_summary_chunk",
+				),
+		).toBe(false)
 	})
 
 	it("rejects a prompt while compaction is in flight as a structured JSON-RPC error", async () => {

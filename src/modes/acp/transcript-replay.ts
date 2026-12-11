@@ -7,7 +7,7 @@ import { parseToolCallId } from "../../sandbox/worker/acp-protocol.js"
 import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from "../../shared/bash-background-settle.js"
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
-import { replayNativeCompactionEntry } from "./compaction-updates.js"
+import { buildCompactionReplayIndex, replayNativeCompactionEntry } from "./compaction-updates.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import type { SessionRecord } from "./session-record.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
@@ -238,6 +238,7 @@ export function replayTranscript(session: AgentSession, record: SessionRecord, h
 	const toolResults = collectToolResults(entries)
 	const replayWaitTargets = collectBashControlWaitTargets(entries)
 	const settles = collectBashBackgroundSettles(entries)
+	const compactionReplay = host.clientSupportsCompaction() ? buildCompactionReplayIndex(entries) : undefined
 	// Turn-scoped, matching the live path: artifacts accumulate across
 	// the turn's assistant messages and flush once per turn, attached to
 	// the turn's last text block id — right before the next user message,
@@ -255,9 +256,11 @@ export function replayTranscript(session: AgentSession, record: SessionRecord, h
 	}
 
 	for (const entry of entries) {
-		if (host.clientSupportsCompaction()) {
-			const activeCompactionId = record.activeCompactionId
-			if (replayNativeCompactionEntry(sessionId, entry, entries, host, activeCompactionId)) continue
+		if (
+			compactionReplay &&
+			replayNativeCompactionEntry(sessionId, entry, compactionReplay, host, record.activeCompactionId)
+		) {
+			continue
 		}
 		if (entry && entry.type === "custom") {
 			const custom = entry as { customType?: unknown; data?: unknown }

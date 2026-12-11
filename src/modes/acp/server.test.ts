@@ -256,6 +256,7 @@ import {
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
+import { ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE } from "./compaction-updates.js"
 import { fakeOAuthDeps } from "./ext-methods/oauth-test-utils.js"
 import type { SsoFlowManager } from "./ext-methods/sso.js"
 import { getAcpPrompter } from "./permission-prompter-registry.js"
@@ -4231,6 +4232,7 @@ describe("KimchiAcpAgent post-compaction usage_update", () => {
 		const usageIndex = trace.findIndex((t) => t.channel === "session-update" && t.label === "usage_update")
 		expect(endIndex).toBeGreaterThanOrEqual(0)
 		expect(usageIndex).toBeGreaterThan(endIndex)
+		expect(fake.branch).not.toContainEqual(expect.objectContaining({ customType: ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE }))
 	})
 
 	it("emits nothing when compaction is aborted", () => {

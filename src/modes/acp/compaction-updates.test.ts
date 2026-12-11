@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import { getClientSupportsCompaction } from "./capabilities.js"
 import {
 	ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE,
+	buildCompactionReplayIndex,
 	type CompactionUpdateHost,
 	emitNativeCompactionEnd,
 	emitNativeCompactionStart,
@@ -74,7 +75,8 @@ function compactionEnd(
 }
 
 function replay(entries: SessionEntry[], host: CompactionUpdateHost): void {
-	for (const entry of entries) replayNativeCompactionEntry("session-1", entry, entries, host)
+	const index = buildCompactionReplayIndex(entries)
+	for (const entry of entries) replayNativeCompactionEntry("session-1", entry, index, host)
 }
 
 describe("native ACP compaction updates", () => {
@@ -199,12 +201,33 @@ describe("native ACP compaction updates", () => {
 		emitNativeCompactionStart("session-1", record, live)
 		const replayed = recordingHost()
 		const compactionId = record.activeCompactionId
-		for (const entry of record.session.sessionManager.getBranch()) {
-			replayNativeCompactionEntry("session-1", entry, record.session.sessionManager.getBranch(), replayed, compactionId)
+		const branch = record.session.sessionManager.getBranch()
+		const index = buildCompactionReplayIndex(branch)
+		for (const entry of branch) {
+			replayNativeCompactionEntry("session-1", entry, index, replayed, compactionId)
 		}
 		expect(replayed.updates.map((notification) => notification.update)).toEqual([
 			{ sessionUpdate: "compaction_update", compactionId, status: "in_progress" },
 		])
+	})
+
+	it("does not rescan the branch while replaying compaction rows", () => {
+		const record = fakeRecord()
+		const live = recordingHost()
+		emitNativeCompactionStart("session-1", record, live)
+		const branch = record.session.sessionManager.getBranch()
+		branch.push(compactionEntry())
+		emitNativeCompactionEnd("session-1", record, compactionEnd(), live)
+		for (const method of ["some", "find", "indexOf"] as const) {
+			Object.defineProperty(branch, method, {
+				value: () => {
+					throw new Error(`unexpected branch rescan via ${method}`)
+				},
+			})
+		}
+		const replayed = recordingHost()
+		replay(branch, replayed)
+		expect(replayed.updates).toEqual(live.updates)
 	})
 
 	it("uses the persisted summary fallback when no compaction entry can be found", () => {
