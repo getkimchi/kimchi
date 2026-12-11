@@ -16139,14 +16139,14 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 
 describe("plan-review held prompt", () => {
 	function makeHeldAgent() {
-		const { conn, updates } = createRecordingConnection()
+		const { conn, updates, extNotifications } = createRecordingConnection()
 		const heldFake = new FakeAgentSession("session-plan-review")
 		const localAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
 			sessionFactory: async () => asSession(heldFake),
 		})
-		return { localAgent, heldFake, updates }
+		return { localAgent, heldFake, updates, extNotifications }
 	}
 
 	/** pi's message_end for a failed assistant response (retries exhausted). */
@@ -16323,6 +16323,158 @@ describe("plan-review held prompt", () => {
 		heldFake.emit({ type: "agent_settled", aborted: false })
 		await promptPromise
 		expect(isSettled()?.ok).toBe(false)
+	})
+
+	// A late plan follow-up after the held prompt finalized must still get a
+	// lifecycle owner — Studio adopts its output and waits for
+	// background_run_end, otherwise it stays on Working until a manual abort.
+	describe("late plan follow-up", () => {
+		// Use the production registry names, not fresh wire literals: the
+		// check-acp-wire tripwire treats new quoted ext-method strings as
+		// unadvertised wire surface.
+		const RUN_START = AVAILABLE_EXT_NOTIFICATIONS.background_run_start
+		const RUN_END = AVAILABLE_EXT_NOTIFICATIONS.background_run_end
+
+		beforeEach(() => {
+			setBackgroundRunsPermitted(true)
+		})
+		afterEach(() => {
+			resetBackgroundRunsPermittedForTest()
+		})
+
+		function emitFollowUpContent(heldFake: FakeAgentSession): void {
+			heldFake.emit({
+				type: "message_update",
+				assistantMessageEvent: {
+					type: "text_delta",
+					delta: "late plan follow-up output",
+					contentIndex: 0,
+					partial: {} as unknown as AssistantMessage,
+				},
+				message: {} as unknown as AssistantMessage,
+			})
+		}
+
+		it("review closed THEN late follow-up: run boundaries bracket the follow-up", async () => {
+			const { localAgent, heldFake, updates, extNotifications } = makeHeldAgent()
+			const { promptPromise } = await startHeldPrompt(localAgent, heldFake)
+
+			// Review cancelled/dismissed → held prompt finalizes with end_turn.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await promptPromise
+			const updatesBefore = updates.length
+
+			// A late follow-up starts anyway (raced execute decision).
+			heldFake.emit({ type: "agent_start" })
+			emitFollowUpContent(heldFake)
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await delay(10)
+
+			expect(extNotifications.filter((n) => n.method === RUN_START)).toHaveLength(1)
+			expect(extNotifications.filter((n) => n.method === RUN_END)).toEqual([
+				{ method: RUN_END, params: { sessionId: "session-plan-review", state: "idle", stopReason: "end_turn" } },
+			])
+			expect(updates.slice(updatesBefore).some((u) => u.update.sessionUpdate === "agent_message_chunk")).toBe(true)
+		})
+
+		it("follow-up agent_start racing prompt resolution must not orphan the run", async () => {
+			const { localAgent, heldFake, updates, extNotifications } = makeHeldAgent()
+			const res = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			heldFake.promptImpl = async () => {
+				heldFake.emit({ type: "agent_start" })
+				emitSubmitPlan(heldFake)
+				heldFake.emit(agentEnd())
+				heldFake.emit({ type: "agent_settled", aborted: false })
+				// The follow-up is an INDEPENDENT run (pi.sendMessage triggerTurn
+				// dispatched on the review decision), not a chained continue of the
+				// original prompt — its agent_start lands before the original
+				// session.prompt() resolution callback runs.
+				heldFake.emit({ type: "agent_start" })
+			}
+			let settled: { ok: boolean; value?: unknown; error?: unknown } | undefined
+			const promptPromise = localAgent
+				.prompt({ sessionId: res.sessionId, prompt: [{ type: "text", text: "plan it" }] })
+				.then(
+					(value) => {
+						settled = { ok: true, value }
+					},
+					(error) => {
+						settled = { ok: false, error }
+					},
+				)
+			await vi.waitFor(() => {
+				expect(heldFake.promptCalls).toHaveLength(1)
+			})
+			await delay(30)
+			const settledWhileFollowUpRunning = settled
+			const updatesBefore = updates.length
+
+			// The follow-up is still streaming: end_turn must NOT have been sent
+			// yet (keep-held fix), or the run must be re-classified unsolicited
+			// with paired boundaries (adopt fix). An orphaned run is the bug.
+			emitFollowUpContent(heldFake)
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await promptPromise
+			await delay(10)
+
+			expect(settledWhileFollowUpRunning).toBeUndefined()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("end_turn")
+			expect(updates.slice(updatesBefore).some((u) => u.update.sessionUpdate === "agent_message_chunk")).toBe(true)
+			expect(extNotifications.filter((n) => n.method === RUN_START)).toHaveLength(0)
+			expect(extNotifications.filter((n) => n.method === RUN_END)).toHaveLength(0)
+		})
+
+		it("cancel while the follow-up executes finalizes cancelled on agent_settled, exactly once", async () => {
+			const { localAgent, heldFake } = makeHeldAgent()
+			const { sessionId, promptPromise, isSettled } = await startHeldPrompt(localAgent, heldFake)
+
+			heldFake.emit({ type: "agent_start" }) // review decided: follow-up executing
+			await localAgent.cancel({ sessionId })
+			await delay(10)
+			// No immediate finalization: held-executing turns finalize via
+			// agent_settled after the abort, never at the cancel call itself.
+			expect(isSettled()).toBeUndefined()
+
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: true })
+			await promptPromise
+			const settled = isSettled()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("cancelled")
+
+			// A duplicate settle after cleanup is a no-op: entry.turn is gone,
+			// so no second finalization and no new prompt dispatch.
+			heldFake.emit({ type: "agent_settled", aborted: true })
+			await delay(10)
+			expect(heldFake.promptCalls).toHaveLength(1)
+		})
+
+		it("review close while the follow-up executes is ignored until agent_settled drains", async () => {
+			const { localAgent, heldFake } = makeHeldAgent()
+			const { promptPromise, isSettled } = await startHeldPrompt(localAgent, heldFake)
+
+			heldFake.emit({ type: "agent_start" }) // review decided: follow-up executing
+			// A close notification means "no follow-up turn"; with execution
+			// already in flight it must NOT finalize the held prompt early.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await delay(20)
+			expect(isSettled()).toBeUndefined()
+
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await promptPromise
+			const settled = isSettled()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("end_turn")
+
+			// A second close after cleanup must not re-finalize either.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await delay(10)
+			expect(heldFake.promptCalls).toHaveLength(1)
+		})
 	})
 })
 
