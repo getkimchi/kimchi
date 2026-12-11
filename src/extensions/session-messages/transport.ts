@@ -170,6 +170,7 @@ export function ask(
 			}
 			const reply = parseReply(value)
 			clearTimeout(timer)
+			signal?.removeEventListener("abort", onAbort)
 			if (pending && reply.ok) {
 				if (request.type === "watch" && reply.watching === true) waiting = "watch"
 				if (request.type === "message" && reply.held === true) {

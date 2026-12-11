@@ -16,18 +16,16 @@
  * sends each session its part and can make them a team.
  *
  * Agents can message any active session (one that already has user input),
- * plus sessions a user linked via a prompt tag, a yes to the subagent
- * question, or an accepted message. Sessions tagged in one prompt form a
- * team: a message names the target's team, and the target links them. A
- * fresh session with no user input yet takes no message from an agent until
- * a user links it with a tag (or writes to it directly with a leading tag).
+ * plus sessions a user linked via a prompt tag or an accepted message.
+ * Sessions tagged in one prompt form a team: a message names the target's
+ * team, and the target links them. A fresh session with no user input yet
+ * takes no message from an agent until a user links it with a tag (or writes
+ * to it directly with a leading tag).
  *
  * Messages between sessions stay off until the user allows them, once per
  * profile (`session-messages.json`, like PR watching's `pr-watch.json`): a
- * session asks on the first @tag, the first message_agent / watch_session
- * call, or when the agent is about to start a subagent while another active
- * session works in the same repository. Until then sessions only answer who
- * they are, so they can find each other.
+ * session asks once on the first @tag, message_agent, or watch_session call.
+ * Until then sessions only answer who they are, so they can find each other.
  *
  * Every TUI session listens on a Unix socket in a private (0700)
  * folder, `~/.config/kimchi/live-sessions/<ref>.sock`, where ref is the
@@ -57,7 +55,6 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 	type MessageRenderer,
-	type ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent"
 import {
 	type AutocompleteItem,
@@ -72,6 +69,7 @@ import { readJsonCached } from "../../config/json.js"
 import { refreshGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
+import { extractText } from "../agents/prompt/context.js"
 import { PERMISSION_MODES } from "../permissions/constants.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import { sessionPromptQueue } from "../permissions/prompt-queue.js"
@@ -84,6 +82,7 @@ import {
 	registerRequesterHooks,
 } from "../permissions/requester-registry.js"
 import { SKILL_INVOKE_PREFIX } from "../skills-manager/skill-triggers.js"
+import { isHarnessSteer } from "../steer-marker.js"
 import { workRepository } from "../work-attribution/scope.js"
 import { menuItems, settingsMenu } from "./menu.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
@@ -161,20 +160,21 @@ export const limitNotice = (limit: number | "off") =>
 		? "Sessions keep messaging each other until you write in a session or press Esc. /session-messages limit <number> sets a limit."
 		: `Sessions send up to ${limit} messages in a row without you. /session-messages limit <number|off> changes it.`
 
-export const OFFER_TITLE = "Ask your other session instead?"
 /** The last line of the one-time question, whichever asks it. */
 export const REMEMBERED = "Yes lets your sessions message each other from now on. /session-messages changes it."
 export const ENABLED_NOTICE = "Sessions on this machine can message each other. /session-messages disable turns it off."
 export const DISABLED_NOTICE = "Session messages are off. /session-messages enable turns them on."
 const UNDECIDED_NOTICE =
-	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @, the agent messages another session, or the agent is about to start a subagent while another active session works in this repository. /session-messages enable turns them on."
+	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @ or the agent calls message_agent or watch_session. /session-messages enable turns them on."
 
 /** What the receiving user sees: who wrote and what, without the wrapper and reply line meant for the model. */
-const renderMessage: MessageRenderer<{ from?: string; title?: string; text?: string; note?: string }> = (
-	message,
-	{ expanded, outputPad },
-	theme,
-) => {
+const renderMessage: MessageRenderer<{
+	from?: string
+	title?: string
+	text?: string
+	note?: string
+	byUser?: boolean
+}> = (message, { expanded, outputPad }, theme) => {
 	const { from, text: body, note } = message.details ?? {}
 	const title = message.details?.title ?? (from && `Message from ${from}`)
 	if (!title || body === undefined) return undefined
@@ -569,12 +569,18 @@ export function createSessionMessagesExtension(
 		let toolsRegistered = false
 		/** Whether a user has written in this session (locally, in its persisted history, or via a leading @tag). */
 		let hasUserInput = false
-		const historyHasUserInput = (ctx: ExtensionContext) => {
-			const entries = ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? []
-			return entries.some((entry) => entry.type === "message" && entry.message.role === "user")
-		}
-		/** After a yes, the rest of that turn's subagents wait too, so the agent picks where each one goes. */
-		let handOverTo: SessionInfo[] | undefined
+		const historyHasUserInput = (ctx: ExtensionContext) =>
+			ctx.sessionManager.getBranch().some((entry) => {
+				if (entry.type === "message" && entry.message.role === "user") {
+					const content = entry.message.content
+					return !isHarnessSteer(typeof content === "string" ? content : extractText(content))
+				}
+				return (
+					entry.type === "custom_message" &&
+					entry.customType === CROSS_SESSION_MESSAGE_TYPE &&
+					(entry.details as { byUser?: boolean } | undefined)?.byUser === true
+				)
+			})
 		/** Messages between sessions since a user last wrote, up to the one this session works on; 0 once its user writes. */
 		let hops = 0
 		/**
@@ -651,18 +657,6 @@ export function createSessionMessagesExtension(
 		/** Each sender's last message, so a repeat within seconds is refused. */
 		const lastFrom = new Map<string, { text: string; at: number }>()
 
-		/** Worded as the user's choice with one plain fork: read as a refusal, models did the work themselves. */
-		const hold = (peers: SessionInfo[], task: unknown): ToolCallEventResult => {
-			const names = peers.map((peer) => `“${peer.name}”`).join(" or ")
-			const addresses = peers.map((peer) => `"${address(peer)}"`).join(" or ")
-			const work = typeof task === "string" && task.trim() ? `“${task.trim()}”` : "this task"
-			const whose = peers.length === 1 ? "that session's" : "those sessions'"
-			return {
-				block: true,
-				reason: `Held, not failed: your user just agreed to ask ${names} (open in this repository) instead of starting subagents for related work, so do not ask them again. If ${work} is related to ${whose} work, send it with message_agent to ${addresses}; if it is unrelated, start this subagent again.`,
-			}
-		}
-
 		const describe = (branch?: string): SessionInfo | undefined =>
 			self && {
 				protocol: SESSION_PROTOCOL,
@@ -685,39 +679,28 @@ export function createSessionMessagesExtension(
 			title: string,
 			detail: string,
 			ctx: ExtensionContext,
-		): Promise<{ enabled: boolean; answer?: boolean }> {
+			signal?: AbortSignal,
+		): Promise<{ enabled: boolean; answer?: boolean; aborted?: boolean }> {
+			if (signal?.aborted) return { enabled: false, aborted: true }
 			const choice = readPreference()
 			if (choice !== undefined) return { enabled: choice }
 			const text = detail ? `${detail}\n${REMEMBERED}` : REMEMBERED
 			let answer: boolean | undefined
-			const { enabled, asked } = await choosePreference(preferenceFile(options.preferenceFile), async () => {
-				answer = await sessionPromptQueue(ctx.sessionManager).enqueue(() => ctx.ui.confirm(title, text))
-				return answer
-			})
+			const { enabled, asked, aborted } = await choosePreference(
+				preferenceFile(options.preferenceFile),
+				async () => {
+					const chosen = await sessionPromptQueue(ctx.sessionManager).enqueue(
+						() => (signal ? ctx.ui.confirm(title, text, { signal }) : ctx.ui.confirm(title, text)),
+						signal,
+					)
+					if (!signal?.aborted) answer = chosen
+					return chosen
+				},
+				signal,
+			)
+			if (aborted || signal?.aborted) return { enabled: false, aborted: true }
 			if (asked) ctx.ui.notify(enabled ? ENABLED_NOTICE : DISABLED_NOTICE, "info")
 			return { enabled, answer }
-		}
-
-		/**
-		 * Asks when it matters: the agent is about to start a subagent while another live session works in the same
-		 * repository. Yes stops that subagent, so the agent can hand the work over; no lets it start.
-		 */
-		async function offer(task: unknown, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> {
-			const me = self
-			if (!me || readPreference() !== undefined) return undefined
-			const peers = (await listPeers(dir, me.ref)).filter((peer) => !peer.fresh && peer.repository === me.repository)
-			if (peers.length === 0) return undefined
-			const names = new Intl.ListFormat("en").format(peers.map((peer) => `“${address(peer)}”`))
-			const { enabled, answer } = await allow(
-				OFFER_TITLE,
-				`${names} ${peers.length === 1 ? "is" : "are"} open in this repository and may already know this work.`,
-				ctx,
-			)
-			// Another session's answer turns messages on but hands nothing over from here.
-			if (!enabled || answer !== true) return undefined
-			linkTeam(peers)
-			handOverTo = peers
-			return hold(peers, task)
 		}
 
 		const requestSettings = () => readRequestSettings(preferenceFile(options.preferenceFile))
@@ -1144,7 +1127,12 @@ export function createSessionMessagesExtension(
 						customType: CROSS_SESSION_MESSAGE_TYPE,
 						content: `<cross-session-message from="${escapeMarkup(from)}"${byUser ? ' by="user"' : ""}>\n${escapeMarkup(request.text)}\n</cross-session-message>\n${hint}`,
 						display: true,
-						details: { from, text: request.text, title: byUser ? `From you in ${from}` : undefined },
+						details: {
+							from,
+							text: request.text,
+							title: byUser ? `From you in ${from}` : undefined,
+							...(byUser ? { byUser: true } : {}),
+						},
 					},
 					// ACP opt-in gate: only the requesting session's authorized reply can wake an ACP client.
 					{ deliverAs: "steer", triggerTurn: true },
@@ -1170,10 +1158,15 @@ export function createSessionMessagesExtension(
 			words: string,
 			ctx: ExtensionContext,
 			hopCount: number,
-			sendOptions: { approval?: { code: string; human: boolean; delegation: string }; verdict?: boolean } = {},
+			sendOptions: {
+				approval?: { code: string; human: boolean; delegation: string }
+				verdict?: boolean
+				signal?: AbortSignal
+			} = {},
 		) {
-			const { approval, verdict } = sendOptions
+			const { approval, verdict, signal } = sendOptions
 			const to = address(target)
+			if (signal?.aborted) return text(`Not delivered to ${to}: aborted.`, { to, delivered: false })
 			if (target.fresh && !links.has(target.ref))
 				return text(
 					`Not sent: ${to} is a fresh session with no user input yet. Ask your user to tag it with @ in a prompt here to send work to it.`,
@@ -1232,14 +1225,19 @@ export function createSessionMessagesExtension(
 				// The questions never arrived, so the agent's next message carries them.
 				if (carriesQuestions && questionsToken === replyToken) questionsToken = undefined
 			}
-			const reply = await ask(join(dir, `${target.ref}.sock`), request, {
-				sockets: outgoing,
-				complete: (outcome) => {
-					if (outcome !== "approved") rollback()
-					else if (waitFor && answerWait === waitFor && questionsToken === replyToken) startAnswerTimer(waitFor)
-					showNotice(to, outcome, words)
+			const reply = await ask(
+				join(dir, `${target.ref}.sock`),
+				request,
+				{
+					sockets: outgoing,
+					complete: (outcome) => {
+						if (outcome !== "approved") rollback()
+						else if (waitFor && answerWait === waitFor && questionsToken === replyToken) startAnswerTimer(waitFor)
+						showNotice(to, outcome, words)
+					},
 				},
-			}).catch((err: Error): Reply => ({ ok: false, error: err.message }))
+				signal,
+			).catch((err: Error): Reply => ({ ok: false, error: err.message }))
 			if (!reply.ok) {
 				rollback()
 				return text(`Not delivered to ${to}: ${reply.error}.`, { to, delivered: false })
@@ -1420,18 +1418,13 @@ export function createSessionMessagesExtension(
 		})
 
 		pi.on("tool_call", (event, ctx) => {
-			if (event.toolName === "questionnaire") {
-				const { held } = routeQuestionnaire(ctx, event.toolCallId)
-				if (!held || !event.parentToolCallId) return undefined
-				// A script that made the call (codemode) reads any result as answers, so a held call stays a block the
-				// script surfaces; a direct call shows the quiet card instead.
-				questionnaireRoutes.delete(event.toolCallId)
-				return { block: true, reason: held.reason }
-			}
-			if (event.toolName !== "Agent" || !takesPart(ctx.mode)) return undefined
-			if (handOverTo) return hold(handOverTo, event.input.description)
-			// A failed question must never stop the subagent.
-			return offer(event.input.description, ctx).catch(() => undefined)
+			if (event.toolName !== "questionnaire") return undefined
+			const { held } = routeQuestionnaire(ctx, event.toolCallId)
+			if (!held || !event.parentToolCallId) return undefined
+			// A script that made the call (codemode) reads any result as answers, so a held call stays a block the
+			// script surfaces; a direct call shows the quiet card instead.
+			questionnaireRoutes.delete(event.toolCallId)
+			return { block: true, reason: held.reason }
 		})
 
 		pi.on("input", async (event, ctx) => {
@@ -1474,16 +1467,12 @@ export function createSessionMessagesExtension(
 
 		// The user's words enter the conversation in the turn that works on them.
 		pi.on("message_start", (event) => {
-			if (event.message.role === "user") {
-				hasUserInput = true
-				if (takenThisTurn < localInputs) takenThisTurn++
-			}
+			if (event.message.role === "user" && takenThisTurn < localInputs) takenThisTurn++
 		})
 
 		pi.on("turn_end", () => {
 			localInputs -= takenThisTurn
 			takenThisTurn = 0
-			handOverTo = undefined
 			// Every call of the turn has run, or never will.
 			questionnaireRoutes.clear()
 		})
@@ -1531,7 +1520,6 @@ export function createSessionMessagesExtension(
 			localInputs = 0
 			takenThisTurn = 0
 			questionnaireRoutes.clear()
-			handOverTo = undefined
 		})
 
 		pi.registerCommand("session-messages", {
@@ -1671,7 +1659,7 @@ export function createSessionMessagesExtension(
 					} else {
 						if (preference === undefined) {
 							sections.push(
-								"Session messages are not enabled yet: calling message_agent or tagging a session with @ asks your user once to allow them (or they can run /session-messages enable).",
+								"Session messages are not enabled yet: calling message_agent, calling watch_session, or tagging a session with @ asks your user once to allow them (or they can run /session-messages enable).",
 							)
 						}
 						if (peers.length === 0) sections.push("No other Kimchi session is running on this machine.")
@@ -1719,9 +1707,11 @@ export function createSessionMessagesExtension(
 						(agent) => agent.id === params.to.trim(),
 					)
 					if (subagent) return text(await messageSubagent(subagent.id, params.message), { to: subagent.id })
+					if (signal?.aborted) return text("Not sent: cancelled.", { delivered: false })
 					const preference = readPreference()
 					if (preference === false) return text(DISABLED_NOTICE)
 					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
+					if (signal?.aborted) return text("Not sent: cancelled.", { delivered: false })
 					if (typeof target === "string") return text(target)
 					const to = address(target)
 					if (target.fresh && !links.has(target.ref))
@@ -1735,15 +1725,17 @@ export function createSessionMessagesExtension(
 							delivered: false,
 						})
 					if (preference === undefined) {
-						const { enabled, answer } = await allow(`Message ${to}?`, "", ctx)
+						const { enabled, answer, aborted } = await allow(`Message ${to}?`, "", ctx, signal)
+						if (aborted || signal?.aborted) return text(`Not sent to ${to}: cancelled.`, { to, delivered: false })
 						if (!enabled) return text(DISABLED_NOTICE, { to, delivered: false })
 						if (answer === false)
 							return text(`Not sent: your user chose not to message ${to}.`, { to, delivered: false })
 					}
+					if (signal?.aborted) return text(`Not sent to ${to}: cancelled.`, { to, delivered: false })
 					const { verdict, code } = readVerdict(params.message)
 					const verdictKey = verdict ? `${target.ref} ${code}` : undefined
 					const isVerdict = verdictKey !== undefined && incomingApprovals.has(verdictKey)
-					const result = await send(target, params.message, ctx, hops + 1, { verdict: isVerdict })
+					const result = await send(target, params.message, ctx, hops + 1, { verdict: isVerdict, signal })
 					if (isVerdict && result.details.delivered) incomingApprovals.delete(verdictKey)
 					return result
 				},
@@ -1758,9 +1750,11 @@ export function createSessionMessagesExtension(
 					to: Type.String({ description: "A session name or @tag from list_agents or the prompt." }),
 				}),
 				async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+					if (signal?.aborted) return text("Not watching: cancelled.", { watching: false })
 					const preference = readPreference()
 					if (preference === false) return text(DISABLED_NOTICE)
 					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
+					if (signal?.aborted) return text("Not watching: cancelled.", { watching: false })
 					if (typeof target === "string") return text(target)
 					const to = address(target)
 					if (target.protocol !== SESSION_PROTOCOL)
@@ -1769,11 +1763,13 @@ export function createSessionMessagesExtension(
 							watching: false,
 						})
 					if (preference === undefined) {
-						const { enabled, answer } = await allow(`Watch ${to}?`, "", ctx)
+						const { enabled, answer, aborted } = await allow(`Watch ${to}?`, "", ctx, signal)
+						if (aborted || signal?.aborted) return text(`Not watching ${to}: cancelled.`, { to, watching: false })
 						if (!enabled) return text(DISABLED_NOTICE, { to, watching: false })
 						if (answer === false)
 							return text(`Not watching ${to}: your user chose not to watch it.`, { to, watching: false })
 					}
+					if (signal?.aborted) return text(`Not watching ${to}: cancelled.`, { to, watching: false })
 					const existing = watching.get(target.ref)
 					const request =
 						existing ??
@@ -1786,6 +1782,7 @@ export function createSessionMessagesExtension(
 									if (watching.delete(target.ref)) showNotice(to, outcome)
 								},
 							},
+							signal,
 						).catch((err: Error): Reply => ({ ok: false, error: err.message }))
 					watching.set(target.ref, request)
 					const reply = await request

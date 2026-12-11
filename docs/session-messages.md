@@ -7,21 +7,16 @@ take no part, so a program driving Kimchi never sees a turn it did not start.
 
 ## Turn it on
 
-Messages between sessions are off until you allow them. Kimchi asks once: the first time
-you tag a session with `@`, the agent tries to message or watch another session, or the
-agent is about to start a subagent while another active session works in the same
-repository (worktrees of one repository count):
+Messages between sessions are off until you allow them. Kimchi asks once, on the first `@`
+tag or the first `message_agent` or `watch_session` call:
 
 ```text
-Ask your other session instead?
-“Checkout rounding [e50820]” is open in this repository and may already know this work.
+Message @shop-shipping?
 Yes lets your sessions message each other from now on. /session-messages changes it.
 ```
 
-A tag asks `Message @shop-shipping?` with the same last line.
-
-For a subagent, yes stops it: the agent sends the work to the other session when it is
-that session's work, and otherwise starts the subagent again. No lets the subagent start.
+`message_agent` asks `Message Checkout rounding [e50820]?` and `watch_session` asks
+`Watch Checkout rounding [e50820]?`, with the same second line.
 Your answer is saved in your profile's `session-messages.json` and applies to every
 session; a no is remembered too, so Kimchi does not ask again. Change it any time:
 
@@ -81,8 +76,7 @@ src/
 Agents can message any active session (one that already has user input) by name without an
 `@tag`. Fresh sessions with no user input yet take no message from an agent until a user
 links them with `@` (or sends a leading tag directly to them); sessions tagged in one prompt
-can message each other as a team. A yes to the subagent question links the active sessions
-it names.
+can message each other as a team.
 Spaced session names become unquoted hyphenated tags when unique (such as `@checkout-rounding` for
 `Checkout rounding`); names with quotes, backslashes or punctuation use JSON quoting, as in
 `@"Checkout \"VAT\" fix"`. Two sessions with one name fall back to their folder name or ref, as in
