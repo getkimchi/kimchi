@@ -725,11 +725,12 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 		} else {
 			writeErrorReported = false
 			if (oldMode !== newValue) {
-				// Row keys and the open level belong to the old mode's rows, so the
-				// new mode starts folded. Upstream full output is left as it is. The
-				// TUI repaints after the key press that called us.
+				// Row keys, times and the open level belong to the old mode's rows, so
+				// the new mode starts folded. Upstream full output is left as it is.
+				// The TUI repaints after the key press that called us.
 				resetWorkViewState()
 				invalidateFoldPlans()
+				shownElapsed.clear()
 				publishSettingChanged({ oldMode, newMode: newValue, scope: result.scope })
 			}
 		}

@@ -630,6 +630,34 @@ describe("row time memory", () => {
 		expect(header(finished())).toContain("Worked for 5s")
 	})
 
+	describe("when the collapse mode setting changes", () => {
+		function changeMode(value: string): void {
+			const list = { items: [], onChange: () => {} }
+			maybeInjectCollapseWorkSetting(list)
+			;(list.onChange as (id: string, value: string) => void)("collapse-work", value)
+		}
+
+		// Both modes key a row by its first call, but the rows hold different calls.
+		it("forgets the time of the old mode's row", () => {
+			header(working())
+			changeMode("all")
+			expect(header(finished())).toContain("Worked for 5s")
+		})
+
+		it("keeps the time when the mode stays the same", () => {
+			header(working())
+			changeMode("tools")
+			expect(header(finished())).toContain("Worked for 10s")
+		})
+
+		it("keeps the time when the write fails", () => {
+			header(working())
+			settings.writeFails = true
+			changeMode("all")
+			expect(header(finished())).toContain("Worked for 10s")
+		})
+	})
+
 	it("does not go backwards when the clock does", () => {
 		header(working())
 		vi.setSystemTime(80_000)
