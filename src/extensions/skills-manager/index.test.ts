@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
-import { createContext } from "../__mocks__/context.js"
+import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import skillsManagerExtension from "./index.js"
 
@@ -91,6 +91,49 @@ describe("skillsManagerExtension", () => {
 		const content = fixture.sendMessage.mock.calls[0][0].content as string
 		expect(content).toContain("auto-loaded because the prompt matched its declared trigger (kw:deploy)")
 		expect(content).toContain("comes from a project skill")
+	})
+
+	it("stops resolving a seeded project skill after pi reports an empty skill list", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-skills-revoked-"))
+		const skillDir = join(dir, "deploy")
+		mkdirSync(skillDir, { recursive: true })
+		writeFileSync(
+			join(skillDir, "SKILL.md"),
+			"---\nname: deploy\ndescription: deploy helper\ntriggers:\n  prompt:\n    keywords: [deploy]\n---\n\n# deploy body\n",
+		)
+		const fixture = createExtensionApi()
+		fixture.getCommands.mockReturnValue([
+			{
+				name: "skill:deploy",
+				description: "deploy helper",
+				source: "skill",
+				sourceInfo: {
+					path: join(skillDir, "SKILL.md"),
+					source: "local",
+					scope: "project",
+					origin: "top-level",
+					baseDir: skillDir,
+				},
+			},
+		])
+		skillsManagerExtension(fixture.api, { skillsDir: join(dir, "harness-skills") })
+
+		// Warm the memoized seed before pi's first authoritative list arrives.
+		await fixture.emit("input", { type: "input", text: "deploy the thing", source: "interactive" }, ctxFor("s1"))
+		expect(fixture.getCommands).toHaveBeenCalledTimes(1)
+
+		// Project trust revocation refreshes both pi surfaces to an empty list.
+		fixture.getCommands.mockReturnValue([])
+		await fixture.emit(
+			"before_agent_start",
+			{ type: "before_agent_start", systemPromptOptions: { skills: [] } },
+			ctxFor("s1"),
+		)
+
+		const result = await fixture
+			.getRegisteredTool("skill_view")
+			.execute("revoked-skill", { name: "deploy" }, undefined, undefined, createToolContext())
+		expect(result.details).toMatchObject({ success: false, error: "Skill 'deploy' not found." })
 	})
 
 	it("builds the first-prompt registry with one command-seed pass, not one per skill", async () => {

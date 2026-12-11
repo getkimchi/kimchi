@@ -50,12 +50,14 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 	// names, and re-admitting one here under its frontmatter name would give
 	// it the wrong tier label and a duplicate registry entry.
 	let discoveredSkills: readonly Skill[] = []
-	// The command-derived seed is computed at most once: the first-prompt
-	// registry build resolves every discovered skill through this provider
-	// (one view() per skill), so recomputing the seed per call would make the
+	// The command-derived seed is memoized while the first-prompt registry
+	// build resolves every discovered skill through this provider (one view()
+	// per skill), so recomputing the seed per call would make the
 	// first-prompt cost O(skills × commands) realpath syscalls — measured
-	// ~1.1 s with ~170 skills on every session's first prompt. Reused until
-	// before_agent_start replaces it with the authoritative list; dropped at
+	// ~1.1 s with ~170 skills on every session's first prompt. It serves only
+	// the window before the first before_agent_start. Every before_agent_start
+	// drops it when the authoritative list arrives, so an empty list falls back
+	// to a fresh command read rather than stale seeded skills. Also dropped at
 	// session_shutdown together with discoveredSkills.
 	let commandSeed: readonly Skill[] | undefined
 	const managedRoots = [skillsDir, ...(bundled ? [bundled] : [])]
@@ -65,6 +67,7 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 		return commandSeed
 	}
 	pi.on("before_agent_start", (event) => {
+		commandSeed = undefined
 		discoveredSkills = event.systemPromptOptions?.skills ?? []
 	})
 	pi.on("session_shutdown", () => {
