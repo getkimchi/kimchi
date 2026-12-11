@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { arch, platform } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { getCliModeArg, hasPrintFlag } from "../cli-modes.js"
+import { acquireUpdaterLock } from "../update/lock.js"
 import { getDetectedVersion } from "../utils.js"
 import { deliveryDeps, GITHUB_ISSUES_BASE } from "./bug-report.js"
 import { redactObjectStringsStrict } from "./pii-redaction/redactor.js"
+import { classifyToolError } from "./telemetry/handlers/tool-error-classification.js"
 
 const DRAFT_LIMIT = 10
 const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -18,7 +20,6 @@ const TITLE_LIMIT = 120
 const AREA_LIMIT = 40
 const DETAILS_LIMIT = 6000
 const ISSUE_URL_LIMIT = 8000
-const LOCK_STALE_MS = 30_000
 const DRAFT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 interface DraftEnvironment {
@@ -84,7 +85,23 @@ async function sanitize(input: DraftInput) {
 	})
 }
 
-export function createFeedbackDraftStore(directory = join(getAgentDir(), "feedback", "drafts"), now = Date.now) {
+function writeDraftInDirectory(directory: string, draft: FeedbackDraft): void {
+	mkdirSync(directory, { recursive: true, mode: 0o700 })
+	const path = join(directory, `${draft.id}.json`)
+	const temporary = `${path}.${randomUUID()}.tmp`
+	try {
+		writeFileSync(temporary, `${JSON.stringify(draft, null, 2)}\n`, { mode: 0o600 })
+		renameSync(temporary, path)
+	} finally {
+		rmSync(temporary, { force: true })
+	}
+}
+
+export function createFeedbackDraftStore(
+	directory = join(getAgentDir(), "feedback", "drafts"),
+	now = Date.now,
+	writeDraft = writeDraftInDirectory,
+) {
 	function list(): FeedbackDraft[] {
 		mkdirSync(directory, { recursive: true, mode: 0o700 })
 		const drafts: FeedbackDraft[] = []
@@ -111,66 +128,19 @@ export function createFeedbackDraftStore(directory = join(getAgentDir(), "feedba
 		return ordered.slice(0, DRAFT_LIMIT)
 	}
 
-	function write(draft: FeedbackDraft): void {
-		mkdirSync(directory, { recursive: true, mode: 0o700 })
-		const path = join(directory, `${draft.id}.json`)
-		const temporary = `${path}.${randomUUID()}.tmp`
-		try {
-			writeFileSync(temporary, `${JSON.stringify(draft, null, 2)}\n`, { mode: 0o600 })
-			renameSync(temporary, path)
-		} finally {
-			rmSync(temporary, { force: true })
-		}
-	}
-
 	function discardUnlocked(id: string): void {
 		if (!DRAFT_ID_PATTERN.test(id)) return
 		rmSync(join(directory, `${id}.json`), { force: true })
 	}
 
-	function isProcessAlive(pid: number): boolean {
-		try {
-			process.kill(pid, 0)
-			return true
-		} catch (error) {
-			return (error as NodeJS.ErrnoException).code === "EPERM"
-		}
-	}
-
-	// Atomic creation plus PID liveness prevents stealing a slow live writer's lock.
+	// Reuse the updater's atomic publication, timestamped recovery and nonce ownership.
 	async function acquireLock(): Promise<() => void> {
 		mkdirSync(directory, { recursive: true, mode: 0o700 })
 		const lockPath = join(directory, ".write-lock")
-		const owner = randomUUID()
 		for (let attempt = 0; attempt < 200; attempt++) {
-			try {
-				writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner }), {
-					encoding: "utf8",
-					flag: "wx",
-					mode: 0o600,
-				})
-				return () => {
-					try {
-						const current = JSON.parse(readFileSync(lockPath, "utf8")) as { owner?: unknown }
-						if (current.owner === owner) rmSync(lockPath, { force: true })
-					} catch {
-						// Never remove a replacement lock we cannot prove we own.
-					}
-				}
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-				try {
-					const current = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown }
-					if (typeof current.pid === "number" && Number.isInteger(current.pid) && current.pid > 0) {
-						if (!isProcessAlive(current.pid)) rmSync(lockPath, { force: true })
-					} else if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-						rmSync(lockPath, { force: true })
-					}
-				} catch {
-					// A releasing process can remove the lock between reads.
-				}
-				await delay(10)
-			}
+			const lock = acquireUpdaterLock({ lockPath })
+			if (lock) return () => lock.release()
+			await delay(10)
 		}
 		throw new Error("Feedback draft queue is busy; try again.")
 	}
@@ -191,8 +161,9 @@ export function createFeedbackDraftStore(directory = join(getAgentDir(), "feedba
 			const release = await acquireLock()
 			try {
 				const existing = list()
+				// A failed write must not evict a previously committed draft.
+				writeDraft(directory, draft)
 				for (const oldest of existing.slice(DRAFT_LIMIT - 1).reverse()) discardUnlocked(oldest.id)
-				write(draft)
 				return draft
 			} finally {
 				release()
@@ -205,7 +176,7 @@ export function createFeedbackDraftStore(directory = join(getAgentDir(), "feedba
 			const release = await acquireLock()
 			try {
 				if (!existsSync(join(directory, `${draft.id}.json`))) throw new Error("Feedback draft no longer exists.")
-				write(updated)
+				writeDraft(directory, updated)
 				return updated
 			} finally {
 				release()
@@ -244,12 +215,11 @@ function environment(ctx: ExtensionContext): DraftEnvironment {
 	}
 }
 
-function errorExcerpt(content: Array<{ type: string }>): string {
+function toolResultText(content: Array<{ type: string }>): string {
 	return content
 		.flatMap((part) => ("text" in part && typeof part.text === "string" ? [part.text] : []))
 		.join("\n")
 		.trim()
-		.slice(0, 1500)
 }
 
 function reportDetails(draft: FeedbackDraft): string {
@@ -260,6 +230,14 @@ function reportDetails(draft: FeedbackDraft): string {
 	]
 		.filter((section) => section !== undefined)
 		.join("\n\n")
+}
+
+function githubHandoffPrompt(draft: FeedbackDraft): string {
+	return `Title: ${draft.title}\nArea: ${draft.area} · Source: ${draft.source}\n\n${reportDetails(draft)}\n\nKimchi ${draft.environment.version} · ${draft.environment.os}${draft.environment.model ? ` · ${draft.environment.model}` : ""}\n\nNo transcript or local paths are included.`
+}
+
+function reviewPrompt(draft: FeedbackDraft): string {
+	return githubHandoffPrompt(draft)
 }
 
 function issueUrl(draft: FeedbackDraft): string {
@@ -275,13 +253,6 @@ function issueUrl(draft: FeedbackDraft): string {
 	if (url.length > ISSUE_URL_LIMIT)
 		throw new Error("Report is too long for a GitHub URL; shorten it with Review / edit.")
 	return url
-}
-
-function reviewPrompt(draft: FeedbackDraft): string {
-	const details = reportDetails(draft)
-	const preview = details.length > 1200 ? `${details.slice(0, 1200)}\n…` : details
-	const model = draft.environment.model ? ` · ${draft.environment.model}` : ""
-	return `${draft.title}\nArea: ${draft.area} · Source: ${draft.source}\n\n${preview}\n\nKimchi ${draft.environment.version} · ${draft.environment.os}${model}\n\nReview or edit locally. GitHub opens only on your explicit request; no transcript is attached.`
 }
 
 export default function feedbackDraftsExtension(
@@ -368,7 +339,12 @@ export default function feedbackDraftsExtension(
 			state.failures = []
 			return
 		}
-		state.failures.push({ toolName: event.toolName, excerpt: errorExcerpt(event.content) })
+		const text = toolResultText(event.content)
+		if (classifyToolError(event.toolName, text).kind !== "failure") {
+			state.failures = []
+			return
+		}
+		state.failures.push({ toolName: event.toolName, excerpt: text.slice(0, 1500) })
 		if (state.failures.length < FAILURE_THRESHOLD) return
 		const failures = state.failures.splice(0)
 		const names = [...new Set(failures.map((failure) => failure.toolName))]
@@ -430,12 +406,16 @@ export default function feedbackDraftsExtension(
 					const title = await ctx.ui.editor("Feedback title", draft.title)
 					const area = await ctx.ui.editor("Feedback area", draft.area)
 					const details = await ctx.ui.editor("Feedback details", draft.details)
+					const evidence = await ctx.ui.editor("Feedback evidence (empty to omit)", draft.evidence ?? "")
+					const secondThoughts = await ctx.ui.editor("Second thoughts (empty to omit)", draft.secondThoughts ?? "")
 					try {
 						draft = await store.update({
 							...draft,
 							title: title?.trim() || draft.title,
 							area: area?.trim() || draft.area,
 							details: details?.trim() || draft.details,
+							evidence: evidence === undefined ? draft.evidence : evidence.trim() || undefined,
+							secondThoughts: secondThoughts === undefined ? draft.secondThoughts : secondThoughts.trim() || undefined,
 						})
 					} catch (error) {
 						ctx.ui.notify(error instanceof Error ? error.message : "Could not save feedback draft.", "error")
@@ -444,7 +424,12 @@ export default function feedbackDraftsExtension(
 				}
 				if (action === "Open GitHub issue") {
 					try {
-						await deliveryDeps.openUrl(issueUrl(draft))
+						// Capture all current fields, then require an explicit handoff approval.
+						const url = issueUrl(draft)
+						if (!(await ctx.ui.confirm("Open GitHub with the complete report below?", githubHandoffPrompt(draft)))) {
+							return
+						}
+						await deliveryDeps.openUrl(url)
 						ctx.ui.notify("GitHub issue draft opened. Review and submit it there; the local draft is kept.", "info")
 					} catch (error) {
 						ctx.ui.notify(error instanceof Error ? error.message : "Could not open GitHub.", "error")

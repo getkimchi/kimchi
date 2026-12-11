@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -93,6 +93,23 @@ describe("feedback draft store", () => {
 		expect(store.list()[0]).toEqual(draft)
 	})
 
+	it("does not evict an existing draft when the replacement write fails", async () => {
+		let time = Date.parse("2026-12-01T00:00:00.000Z")
+		const store = createFeedbackDraftStore(directory, () => time++)
+		for (let index = 0; index < 10; index++) {
+			await store.create({ title: `Draft ${index}`, area: "tools", details: "Failure", source: "agent" }, environment)
+		}
+		const before = readdirSync(directory).map((file) => [file, readFileSync(join(directory, file), "utf8")])
+		const failing = createFeedbackDraftStore(directory, undefined, () => {
+			throw new Error("injected storage failure")
+		})
+		await expect(
+			failing.create({ title: "Replacement", area: "tools", details: "Failure", source: "agent" }, environment),
+		).rejects.toThrow("injected storage failure")
+		const after = readdirSync(directory).map((file) => [file, readFileSync(join(directory, file), "utf8")])
+		expect(after).toEqual(before)
+	})
+
 	it("serializes concurrent stores without exceeding ten drafts", async () => {
 		const stores = [createFeedbackDraftStore(directory), createFeedbackDraftStore(directory)]
 		await Promise.all(
@@ -108,10 +125,9 @@ describe("feedback draft store", () => {
 		expect(readdirSync(directory)).not.toContain(".write-lock")
 	})
 
-	it("does not steal an old lock owned by a live process", async () => {
+	it("does not steal a fresh lock owned by a live process", async () => {
 		const lockPath = join(directory, ".write-lock")
-		writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner: "another-acquisition" }))
-		utimesSync(lockPath, new Date(0), new Date(0))
+		writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner: "another-acquisition", at: Date.now() }))
 		const store = createFeedbackDraftStore(directory)
 		const creating = store.create({ title: "Waiting", area: "tools", details: "Failure", source: "agent" }, environment)
 		await delay(50)
@@ -120,6 +136,19 @@ describe("feedback draft store", () => {
 		rmSync(lockPath)
 		await creating
 		expect(store.list()).toHaveLength(1)
+	})
+
+	it("recovers a truncated lock and an expired lock with a reused live PID", async () => {
+		const lockPath = join(directory, ".write-lock")
+		const store = createFeedbackDraftStore(directory)
+		writeFileSync(lockPath, "{")
+		await store.create({ title: "Recovered", area: "tools", details: "Failure", source: "agent" }, environment)
+		expect(store.list()).toHaveLength(1)
+
+		writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now() - 16 * 60_000 }))
+		await store.create({ title: "PID reused", area: "tools", details: "Failure", source: "agent" }, environment)
+		expect(store.list()).toHaveLength(2)
+		expect(readdirSync(directory)).not.toContain(".write-lock")
 	})
 
 	it("recovers a lock left by a dead process", async () => {
@@ -218,6 +247,39 @@ describe("feedback drafts extension", () => {
 			toolNames: ["bash"],
 			failureCount: 3,
 		})
+	})
+
+	it.each([
+		"Operation aborted",
+		"Declined by user",
+		"codemode is disabled in Kimchi resources. Enable codemode from /resources.",
+	])("ignores and resets the failure streak for an intentional outcome: %s", async (content) => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = session("intentional-outcomes")
+		const failure = { toolName: "bash", isError: true, content: [{ type: "text", text: "failed" }] }
+		const intentional = { ...failure, content: [{ type: "text", text: content }] }
+		await harness.emit("tool_result", failure, ctx)
+		await harness.emit("tool_result", failure, ctx)
+		for (let index = 0; index < 3; index++) await harness.emit("tool_result", intentional, ctx)
+		await harness.emit("tool_result", failure, ctx)
+		await harness.emit("tool_result", failure, ctx)
+		expect(createFeedbackDraftStore(directory).list()).toEqual([])
+	})
+
+	it("classifies the complete result before limiting the stored evidence", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = session("verbose-command-outcome")
+		const result = {
+			toolName: "bash",
+			isError: true,
+			content: [{ type: "text", text: `${"ordinary output\n".repeat(120)}Command exited with code 1` }],
+		}
+		for (let index = 0; index < 3; index++) {
+			await harness.emit("tool_result", result, ctx)
+		}
+		expect(createFeedbackDraftStore(directory).list()).toEqual([])
 	})
 
 	it("resets on success and isolates failure streaks by session", async () => {
@@ -331,18 +393,71 @@ describe("feedback drafts extension", () => {
 			.mockResolvedValueOnce("Edited title")
 			.mockResolvedValueOnce("tools")
 			.mockResolvedValueOnce("Edited details")
+			.mockResolvedValueOnce("Edited evidence for person@example.com")
+			.mockResolvedValueOnce("Edited second thoughts")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
 		await harness.getRegisteredCommand("feedback").handler("", ctx)
 		expect(store.list()[0]?.title).toBe("Edited title")
 		expect(openUrl).toHaveBeenCalledOnce()
 		const url = new URL(vi.mocked(openUrl).mock.calls[0]?.[0] ?? "")
 		expect(url.searchParams.get("title")).toBe("Edited title")
 		expect(url.searchParams.get("description")).toContain("Edited details")
-		expect(url.searchParams.get("description")).toContain("The editor lost focus.")
-		expect(url.searchParams.get("description")).toContain("This only happens after a resize.")
-		expect(store.list()[0]?.evidence).toBe("The editor lost focus.")
+		expect(url.searchParams.get("description")).toContain("Edited evidence")
+		expect(url.searchParams.get("description")).toContain("Edited second thoughts")
+		expect(url.searchParams.get("description")).not.toContain("person@example.com")
+		expect(store.list()[0]?.evidence).not.toContain("person@example.com")
+		expect(store.list()[0]?.secondThoughts).toBe("Edited second thoughts")
+		const confirmation = vi.mocked(ctx.ui.confirm).mock.calls[0]
+		expect(confirmation?.[1]).toContain("Edited evidence")
+		expect(confirmation?.[1]).toContain("Edited second thoughts")
 		expect(url.searchParams.has("session-file")).toBe(false)
 		expect(url.searchParams.has("json-event-stream")).toBe(false)
 		expect(url.searchParams.toString()).not.toContain("%2Fcwd")
+	})
+
+	it("shows the complete local report before an approved GitHub handoff", async () => {
+		const details = `Details ${"a".repeat(1400)} DETAILS_END`
+		const evidence = `Evidence ${"b".repeat(1400)} EVIDENCE_END`
+		const secondThoughts = "SECOND_THOUGHTS_END"
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Long report", area: "ui", details, evidence, secondThoughts, source: "agent" },
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined as never)
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[ui] Long report · ${draft.id}`)
+			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		for (const call of [vi.mocked(ctx.ui.select).mock.calls[1]?.[0], vi.mocked(ctx.ui.confirm).mock.calls[0]?.[1]]) {
+			expect(call).toContain(details)
+			expect(call).toContain(evidence)
+			expect(call).toContain(secondThoughts)
+		}
+		expect(openUrl).toHaveBeenCalledOnce()
+	})
+
+	it("keeps the draft local when GitHub handoff is declined", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Keep private", area: "ui", details: "Failure", source: "agent" },
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl")
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[ui] Keep private · ${draft.id}`)
+			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(false)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(openUrl).not.toHaveBeenCalled()
+		expect(store.list()[0]).toEqual(draft)
 	})
 
 	it("retains an oversized Unicode report locally instead of opening a huge URL", async () => {
@@ -358,6 +473,7 @@ describe("feedback drafts extension", () => {
 		vi.mocked(ctx.ui.select)
 			.mockResolvedValueOnce(`[ui] Broken UI · ${draft.id}`)
 			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
 		await harness.getRegisteredCommand("feedback").handler("", ctx)
 		expect(openUrl).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("too long"), "error")
