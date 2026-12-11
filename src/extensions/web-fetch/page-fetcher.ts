@@ -20,7 +20,7 @@ import {
 	type MainNavigationDowngrade,
 } from "./https-downgrade-guard.js"
 
-/** Maximum raw response size in bytes (5 MB). */
+/** Maximum decoded main-document response size in bytes (5 MB). */
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
 /** Default timeout in seconds. */
@@ -172,20 +172,28 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 	try {
 		// Playwright routes do not run again for redirect hops. Install the CDP
 		// request-stage guard before any navigation, and never fall back if setup fails.
-		downgradeGuard = await installHTTPSDowngradeGuard(page, url, pooledPage.proxyCredentials)
-		const response = await page
-			.goto(url, {
+		downgradeGuard = await installHTTPSDowngradeGuard(page, url, pooledPage.proxyCredentials, MAX_RESPONSE_BYTES)
+		const response = await Promise.race([
+			page.goto(url, {
 				waitUntil: "load",
 				timeout: timeoutMs,
-			})
-			.catch((err: unknown) => {
-				const blockedError = findNavigationBlock(pooledPage, navigations, url)
-				if (blockedError) throw blockedError
-				const downgradeError = navigationDowngradeError(downgradeGuard, url)
-				if (downgradeError) throw downgradeError
-				throw err
-			})
+			}),
+			downgradeGuard.waitForMainResponseTooLarge().then((): Response | null => {
+				// stopLoading does not consistently settle Playwright's load wait. The
+				// guard's own signal avoids waiting for the navigation timeout.
+				assertMainResponseSize(downgradeGuard, url)
+				return null
+			}),
+		]).catch((err: unknown) => {
+			const blockedError = findNavigationBlock(pooledPage, navigations, url)
+			if (blockedError) throw blockedError
+			assertMainResponseSize(downgradeGuard, url)
+			const downgradeError = navigationDowngradeError(downgradeGuard, url)
+			if (downgradeError) throw downgradeError
+			throw err
+		})
 
+		assertMainResponseSize(downgradeGuard, url)
 		if (!response) {
 			const blockedError = findNavigationBlock(pooledPage, navigations, url)
 			if (blockedError) throw blockedError
@@ -216,6 +224,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		// For non-HTML text content, read the body bytes directly.
 		if (!isHTMLContentType(contentType)) {
 			const finalURL = page.url()
+			assertMainResponseSize(downgradeGuard, url)
 			const buf = await response.body()
 			if (buf.byteLength > MAX_RESPONSE_BYTES) {
 				throw new FetchError(
@@ -225,18 +234,22 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			}
 			if (!isTextContentType(contentType)) {
 				// Unknown non-binary type — try to decode as text
+				let decoded: string
 				try {
-					return finish({
-						body: new TextDecoder().decode(buf),
-						finalURL,
-						contentType,
-						statusCode,
-						isHTML: false,
-					})
+					decoded = new TextDecoder().decode(buf)
 				} catch {
 					throw new FetchError(`Unsupported content-type "${contentType}" for "${url}"`, "binary")
 				}
+				assertMainResponseSize(downgradeGuard, url)
+				return finish({
+					body: decoded,
+					finalURL,
+					contentType,
+					statusCode,
+					isHTML: false,
+				})
 			}
+			assertMainResponseSize(downgradeGuard, url)
 			return finish({
 				body: new TextDecoder().decode(buf),
 				finalURL,
@@ -247,9 +260,15 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		}
 
 		// HTML content — wait for network to settle so JS can finish rendering.
-		await page.waitForLoadState("networkidle", { timeout: timeoutMs }).catch(() => {
-			// networkidle may not fire on very busy pages — proceed with what we have.
-		})
+		// A script-initiated navigation can overflow during this wait, so the guard's
+		// signal ends it early instead of delaying too_large until the timeout.
+		await Promise.race([
+			page.waitForLoadState("networkidle", { timeout: timeoutMs }).catch(() => {
+				// networkidle may not fire on very busy pages — proceed with what we have.
+			}),
+			downgradeGuard.waitForMainResponseTooLarge(),
+		])
+		assertMainResponseSize(downgradeGuard, url)
 
 		// Page script can move the main frame after load. Chromium then shows its own
 		// error page or the proxy's 403 body, and neither is the content the caller asked for.
@@ -283,6 +302,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		// For format: text, use Playwright's built-in textContent extraction
 		// which captures the rendered (post-JS) text.
 		if (options.format === "text") {
+			assertMainResponseSize(downgradeGuard, url)
 			const textContent = (await page.textContent("body")) ?? ""
 			const byteLength = new TextEncoder().encode(textContent).byteLength
 			if (byteLength > MAX_RESPONSE_BYTES) {
@@ -291,6 +311,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 					"too_large",
 				)
 			}
+			assertMainResponseSize(downgradeGuard, url)
 			return finish({
 				body: textContent,
 				finalURL,
@@ -303,6 +324,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		}
 
 		// For markdown/html, get the full rendered HTML.
+		assertMainResponseSize(downgradeGuard, url)
 		const html = await page.content()
 		const byteLength = new TextEncoder().encode(html).byteLength
 		if (byteLength > MAX_RESPONSE_BYTES) {
@@ -312,6 +334,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			)
 		}
 
+		assertMainResponseSize(downgradeGuard, url)
 		return finish({
 			body: html,
 			finalURL,
@@ -321,6 +344,7 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		})
 	} catch (err: unknown) {
 		if (err instanceof FetchError) throw err
+		assertMainResponseSize(downgradeGuard, url)
 		if (options.signal?.aborted) {
 			throw new FetchError(`Fetch of "${url}" was cancelled`, "cancelled")
 		}
@@ -348,6 +372,14 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		await pooledPage.close().catch(() => {})
 		await downgradeGuard?.close().catch(() => {})
 	}
+}
+
+function assertMainResponseSize(guard: HTTPSDowngradeGuard | undefined, initialURL: string): void {
+	if (!guard?.mainResponseTooLarge()) return
+	throw new FetchError(
+		`Response too large: response exceeds the ${MAX_RESPONSE_BYTES / 1024 / 1024}MB limit for "${initialURL}"`,
+		"too_large",
+	)
 }
 
 function navigationDowngradeError(guard: HTTPSDowngradeGuard | undefined, initialURL: string): FetchError | undefined {
