@@ -18,6 +18,7 @@
 
 import type {
 	ClassifierFailureCode,
+	ClassifierVerdict,
 	ModeChangeReason,
 	PermissionMode,
 	PermissionModeState,
@@ -34,7 +35,71 @@ export const PERMISSION_EVENTS = {
 	PLAN_APPROVED: "permissions:plan_approved",
 	CLASSIFIER_UNAVAILABLE: "permissions:classifier_unavailable",
 	CLASSIFIER_DEGRADED: "permissions:classifier_degraded",
+	CLASSIFIER_CALL_COMPLETED: "permissions:classifier_call_completed",
 } as const
+
+export type ClassifierCallOutcome = "success" | "failed" | "aborted" | "breaker_cached_failure" | "exception"
+export type ClassifierInvocationKind = "primary" | "second_check"
+
+/** Runtime vocabularies the analytics adapter accepts. The satisfies annotation
+ * and Exclude guards stop future type additions from being silently filtered
+ * out of telemetry. */
+export const CLASSIFIER_CALL_OUTCOME_VALUES = [
+	"success",
+	"failed",
+	"aborted",
+	"breaker_cached_failure",
+	"exception",
+] as const satisfies readonly ClassifierCallOutcome[]
+export const CLASSIFIER_INVOCATION_KIND_VALUES = [
+	"primary",
+	"second_check",
+] as const satisfies readonly ClassifierInvocationKind[]
+export const CLASSIFIER_VERDICT_VALUES = [
+	"safe",
+	"requires-confirmation",
+] as const satisfies readonly ClassifierVerdict[]
+export const PERMISSION_MODE_VALUES = ["default", "plan", "auto", "yolo"] as const satisfies readonly PermissionMode[]
+
+const _ALL_CLASSIFIER_CALL_OUTCOMES_LISTED: Exclude<
+	ClassifierCallOutcome,
+	(typeof CLASSIFIER_CALL_OUTCOME_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_CLASSIFIER_INVOCATION_KINDS_LISTED: Exclude<
+	ClassifierInvocationKind,
+	(typeof CLASSIFIER_INVOCATION_KIND_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_CLASSIFIER_VERDICTS_LISTED: Exclude<
+	ClassifierVerdict,
+	(typeof CLASSIFIER_VERDICT_VALUES)[number]
+> extends never
+	? true
+	: never = true
+const _ALL_PERMISSION_MODES_LISTED: Exclude<PermissionMode, (typeof PERMISSION_MODE_VALUES)[number]> extends never
+	? true
+	: never = true
+
+/** One invocation of the standalone permission classifier, not a session
+ * model request. Counts records for LLM-call volume, never distinct tool ids:
+ * a gate can legitimately invoke primary and second-check classifiers on the
+ * same tool id. Provenance and timings only — no tool-input or model text. */
+export interface PermissionClassifierCallCompletedPayload {
+	toolCallId: string
+	toolName: string
+	permissionMode: PermissionMode
+	invocationKind: ClassifierInvocationKind
+	durationMs: number
+	success: boolean
+	outcome: ClassifierCallOutcome
+	fromBreaker: boolean
+	verdict?: ClassifierVerdict
+	classifierModelId?: string
+	failureCode?: ClassifierFailureCode
+}
 
 export interface ClassifierUnavailablePayload {
 	failureCode: Exclude<ClassifierFailureCode, "aborted">
@@ -157,6 +222,11 @@ export interface PermissionToolDecisionPayload {
 	sourceDetail: PermissionDecisionSourceDetail
 	/** Permission mode the decision was made under (for prompts: when the prompt opened). */
 	permissionMode: PermissionMode
+	/** Set only when a failed classifier caused this prompt's decision.
+	 * Ordinary prompts, valid safe/confirmation verdicts, and no-UI blocks
+	 * intentionally omit it. An abort after the failure prompt was shown keeps
+	 * the cause; a classifier abort itself carries no failure code. */
+	classifierFailureCode?: Exclude<ClassifierFailureCode, "aborted">
 	/** Present when the gated call was issued by another tool (e.g. a codemode
 	 *  script); the call id is `<parent>/<n>`. */
 	parentToolCallId?: string

@@ -50,7 +50,7 @@ import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
 import { handleCollapseWorkSettingChanged } from "./handlers/collapse-work.js"
 import { handleMemoryTelemetry } from "./handlers/memory.js"
 import { handleAgentEnd, handleBeforeAgentStart, handleMessageEnd, handleMessageStart } from "./handlers/messages.js"
-import { handleToolDecision } from "./handlers/permissions.js"
+import { handleClassifierCallCompleted, handleToolDecision } from "./handlers/permissions.js"
 import { createRedactionHandlers } from "./handlers/redactions.js"
 import {
 	emitSessionStartEvent,
@@ -1023,6 +1023,14 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		// publishes one fact per gated tool decision; telemetry translates them
 		// into `claude_code.tool_decision` OTLP records (the acceptance signal).
 		pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (raw) => onToolDecision(telemetryCtx, raw))
+
+		// One record per standalone permission-classifier invocation (including
+		// second consent-free checks and cached breaker outcomes). Enforce the
+		// reporting consent check in this adapter, not the permission gate.
+		pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, (raw) => {
+			if (!isCtxEnabled(telemetryCtx)) return
+			handleClassifierCallCompleted(telemetryCtx, raw)
+		})
 
 		// Subscribe to side-chat lifecycle events. The side-chat extension
 		// publishes open/message/reopen/wrap facts; telemetry translates them

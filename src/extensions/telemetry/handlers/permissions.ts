@@ -6,14 +6,24 @@
  */
 
 import type {
+	ClassifierCallOutcome,
+	PermissionClassifierCallCompletedPayload,
 	PermissionDecisionSourceDetail,
 	PermissionToolDecisionPayload,
 } from "../../permissions/permissions-events.js"
-import { MODE_CHANGE_REASON_VALUES } from "../../permissions/permissions-events.js"
+import {
+	CLASSIFIER_CALL_OUTCOME_VALUES,
+	CLASSIFIER_INVOCATION_KIND_VALUES,
+	CLASSIFIER_VERDICT_VALUES,
+	MODE_CHANGE_REASON_VALUES,
+	PERMISSION_MODE_VALUES,
+} from "../../permissions/permissions-events.js"
+import type { ClassifierFailureCode, ClassifierVerdict } from "../../permissions/types.js"
 import { nestedAttrsFor } from "../helpers.js"
 import type { TelemetryContext } from "../session-context.js"
 
 export const TOOL_DECISION_EVENT = "claude_code.tool_decision"
+export const CLASSIFIER_CALL_COMPLETED_EVENT = "permission_classifier_call.completed"
 
 /**
  * Official Claude Code `claude_code.tool_decision` `source` vocabulary (see
@@ -58,6 +68,47 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 }
 
 const MODE_CHANGE_REASON_SET = new Set<string>(MODE_CHANGE_REASON_VALUES)
+
+/** Single exhaustive adapter from classifier taxonomy to analytics outcomes.
+ * An added source code breaks compilation until semantics are considered.
+ * Aborted is user cancellation, never provider failure; the remaining codes are
+ * runtime-checkable analytic failure/exception causes. */
+const CLASSIFIER_FAILURE_OUTCOMES: Record<ClassifierFailureCode, "failed" | "aborted"> = {
+	no_candidates: "failed",
+	no_api_key: "failed",
+	auth_unavailable: "failed",
+	auth_timeout: "failed",
+	timeout: "failed",
+	provider_error: "failed",
+	invalid_output: "failed",
+	budget_exhausted: "failed",
+	aborted: "aborted",
+}
+
+const CLASSIFIER_OUTCOMES = new Set<ClassifierCallOutcome>(CLASSIFIER_CALL_OUTCOME_VALUES)
+const INVOCATION_KINDS = new Set<PermissionClassifierCallCompletedPayload["invocationKind"]>(
+	CLASSIFIER_INVOCATION_KIND_VALUES,
+)
+const VERDICTS = new Set<ClassifierVerdict>(CLASSIFIER_VERDICT_VALUES)
+const PERMISSION_MODES = new Set(PERMISSION_MODE_VALUES)
+
+function isKnownFailureCode(raw: unknown): raw is ClassifierFailureCode {
+	return typeof raw === "string" && Object.hasOwn(CLASSIFIER_FAILURE_OUTCOMES, raw)
+}
+
+function decisionFailureCode(raw: unknown): Exclude<ClassifierFailureCode, "aborted"> | undefined {
+	return isKnownFailureCode(raw) && raw !== "aborted" ? raw : undefined
+}
+
+function isClassifierOutcome(raw: unknown): raw is ClassifierCallOutcome {
+	return typeof raw === "string" && CLASSIFIER_OUTCOMES.has(raw as ClassifierCallOutcome)
+}
+
+function isInvocationKind(raw: unknown): raw is PermissionClassifierCallCompletedPayload["invocationKind"] {
+	return (
+		typeof raw === "string" && INVOCATION_KINDS.has(raw as PermissionClassifierCallCompletedPayload["invocationKind"])
+	)
+}
 
 /**
  * Emit one `claude_code.tool_decision` log record per permission decision.
@@ -108,10 +159,59 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 			decision_source: decisionSource,
 			source_detail: payload.sourceDetail,
 			permission_mode: payload.permissionMode,
+			...(decisionFailureCode(payload.classifierFailureCode)
+				? { classifier_failure_code: decisionFailureCode(payload.classifierFailureCode) }
+				: {}),
 			...modeFlapAttrs,
 			...nestedAttrs,
 		},
 		undefined, // no ExtensionContext — this fires from the pi.events bus
+		{ model: acceptRateModel(tm) },
+	)
+}
+
+/** Convert one classifier invocation, including a breaker-suppressed failure.
+ * This is observability only. The adapter allowlists every field and never
+ * exports the classifier's reason, tool input, or provider diagnostics. */
+export function handleClassifierCallCompleted(tm: TelemetryContext, raw: unknown): void {
+	const payload = raw as Partial<PermissionClassifierCallCompletedPayload> | undefined
+	if (!payload?.toolCallId || typeof payload.toolCallId !== "string") return
+	if (!payload.toolName || typeof payload.toolName !== "string") return
+	if (!payload.permissionMode || !PERMISSION_MODES.has(payload.permissionMode)) return
+	if (!isInvocationKind(payload.invocationKind)) return
+	if (typeof payload.durationMs !== "number" || !Number.isFinite(payload.durationMs) || payload.durationMs < 0) return
+	if (typeof payload.success !== "boolean" || typeof payload.fromBreaker !== "boolean") return
+	if (!isClassifierOutcome(payload.outcome)) return
+	if (payload.success !== (payload.outcome === "success")) return
+	if (payload.failureCode !== undefined && !isKnownFailureCode(payload.failureCode)) return
+	if (payload.verdict !== undefined && !VERDICTS.has(payload.verdict)) return
+	if (payload.classifierModelId !== undefined && typeof payload.classifierModelId !== "string") return
+	if (payload.outcome === "success" && (!payload.verdict || !VERDICTS.has(payload.verdict))) return
+	if (payload.outcome !== "success" && payload.verdict !== undefined) return
+	if (payload.outcome === "aborted" && payload.failureCode !== "aborted") return
+	if (payload.outcome === "failed" && payload.failureCode === "aborted") return
+	if ((payload.outcome === "breaker_cached_failure") !== payload.fromBreaker) return
+	if (payload.outcome === "exception" && payload.failureCode !== "provider_error") return
+
+	tm.emit(
+		CLASSIFIER_CALL_COMPLETED_EVENT,
+		{
+			schema_version: 1,
+			tool_use_id: payload.toolCallId,
+			tool_name: payload.toolName,
+			permission_mode: payload.permissionMode,
+			invocation_kind: payload.invocationKind,
+			duration_ms: Math.round(payload.durationMs),
+			success: payload.success,
+			outcome: payload.outcome,
+			from_breaker: payload.fromBreaker,
+			...(payload.outcome === "success" && payload.verdict ? { verdict: payload.verdict } : {}),
+			...(payload.outcome === "success" && payload.classifierModelId
+				? { classifier_model: payload.classifierModelId.slice(0, 128) }
+				: {}),
+			...(payload.failureCode ? { failure_code: payload.failureCode } : {}),
+		},
+		undefined,
 		{ model: acceptRateModel(tm) },
 	)
 }
