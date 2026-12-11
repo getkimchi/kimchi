@@ -198,9 +198,9 @@ async function handleAction(
 		const label = workspaceLabel(row)
 		const countSuffix =
 			row.sessionCount === "?"
-				? " (session count unknown; existing sessions will be destroyed too)"
+				? " (running session count unknown; existing sessions will be destroyed too)"
 				: typeof row.sessionCount === "number" && row.sessionCount > 0
-					? ` and its ${row.sessionCount} session${row.sessionCount === 1 ? "" : "s"}`
+					? ` and its ${row.sessionCount} running session${row.sessionCount === 1 ? "" : "s"}`
 					: ""
 		const question = `Delete workspace ${label}${countSuffix}? ${DELETE_WORKSPACE_NOTE}`
 		if (!(await confirmChoice(ctx, "Delete workspace", question, `Delete ${label}`))) return undefined

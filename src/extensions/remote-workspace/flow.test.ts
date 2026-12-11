@@ -333,9 +333,9 @@ describe("runRemoteWorkspace: actions", () => {
 
 	it.each([
 		[0, "Delete workspace alpha?"],
-		[1, "Delete workspace alpha and its 1 session?"],
-		[3, "Delete workspace alpha and its 3 sessions?"],
-		["?", "Delete workspace alpha (session count unknown; existing sessions will be destroyed too)?"],
+		[1, "Delete workspace alpha and its 1 running session?"],
+		[3, "Delete workspace alpha and its 3 running sessions?"],
+		["?", "Delete workspace alpha (running session count unknown; existing sessions will be destroyed too)?"],
 		["-", "Delete workspace alpha?"],
 	] as const)("asks before deleting a workspace with %s sessions, Cancel first", async (count, question) => {
 		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: workspace({ sessionCount: count }) })

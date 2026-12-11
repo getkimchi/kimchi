@@ -147,9 +147,14 @@ function workspaceName(node: RemoteWorkspaceNode): string {
 	return workspaceLabel(node.row)
 }
 
+/** Only then can kimchi list the chats without waking the workspace. */
+function isRunning(node: RemoteWorkspaceNode): boolean {
+	return (node.row.status === "active" || node.row.status === "idle") && !node.unreachable
+}
+
 /** `›` tells the user that `→` has sessions to show. */
 function sessionsMarker(node: RemoteWorkspaceNode): string {
-	return typeof node.row.sessionCount === "number" && node.row.sessionCount > 0 ? " ›" : ""
+	return isRunning(node) ? " ›" : ""
 }
 
 /** Why nothing can run in this workspace: Enter and `n` would only fail, so they explain instead. */
@@ -486,7 +491,7 @@ export class RemoteWorkspacePanel implements Component {
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
 				["Status", STATUS_LABEL[row.status]],
-				["Sessions", target.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
+				["Running", target.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
 				["Created", `${rel(row.createdAt)} (${abs(row.createdAt)})`],
 			]
 		}
@@ -629,7 +634,7 @@ export class RemoteWorkspacePanel implements Component {
 			header,
 			width: Math.max(visibleWidth(header), ...this.nodes.map((n) => visibleWidth(values[id]?.(n) ?? ""))),
 		})
-		const columns = [column("sessions", "SESSIONS"), column("status", "STATUS"), column("created", "CREATED")]
+		const columns = [column("sessions", "RUNNING"), column("status", "STATUS"), column("created", "CREATED")]
 		const nameNatural = Math.max(
 			visibleWidth("WORKSPACE"),
 			...this.nodes.map((n) => visibleWidth(workspaceName(n) + sessionsMarker(n))),
