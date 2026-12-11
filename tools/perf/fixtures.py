@@ -780,27 +780,34 @@ def remap_warm_home(source_home, destination_home):
             contextlib.closing(sqlite3.connect(destination_db)) as destination_con:
         source_con.backup(destination_con)
     os.chmod(destination_db, os.stat(source_db).st_mode & 0o777)
-    prefix = source + "/"
+    lexical_source = os.path.join(source_home, ".config", "kimchi", "harness")
+    sources = tuple(dict.fromkeys((lexical_source, source)))
+    prefixes = tuple(path + "/" for path in sources)
     with sqlite3.connect(os.path.join(destination, "pr-cost-reporting", "ledger.db")) as con:
         with con:
-            for table, column in (("work_records", "source_path"), ("bookkeeping", "work_id"),
-                                  ("bookkeeping", "name")):
-                con.execute(
-                    f"UPDATE {table} SET {column} = ? || substr({column}, ?) WHERE substr({column}, 1, ?) = ?",
-                    (destination, len(prefix), len(prefix), prefix),
-                )
-                if con.execute(f"SELECT COUNT(*) FROM {table} WHERE substr({column}, 1, ?) = ?",
-                               (len(prefix), prefix)).fetchone()[0]:
-                    raise ValueError(f"warmed ledger still contains source paths in {table}.{column}")
+            for prefix in prefixes:
+                for table, column in (("work_records", "source_path"), ("bookkeeping", "work_id"),
+                                      ("bookkeeping", "name")):
+                    con.execute(
+                        f"UPDATE {table} SET {column} = ? || substr({column}, ?) WHERE substr({column}, 1, ?) = ?",
+                        (destination, len(prefix), len(prefix), prefix),
+                    )
+                    if con.execute(f"SELECT COUNT(*) FROM {table} WHERE substr({column}, 1, ?) = ?",
+                                   (len(prefix), prefix)).fetchone()[0]:
+                        raise ValueError(f"warmed ledger still contains source paths in {table}.{column}")
             cursor_time = int(time.time() * 1000) + 120_000
             cursors = con.execute("SELECT path, offset FROM journal_cursor").fetchall()
             for path, _ in cursors:
-                if not path.startswith(prefix):
+                journal_source = os.path.realpath(path)
+                for prefix in prefixes:
+                    if path.startswith(prefix) and os.path.commonpath((source, journal_source)) == source:
+                        replacement = destination + journal_source[len(source):]
+                        info = os.stat(replacement)
+                        con.execute("UPDATE journal_cursor SET path=?, dev=?, ino=?, updated_at=? WHERE path=?",
+                                    (replacement, info.st_dev, info.st_ino, cursor_time, path))
+                        break
+                else:
                     raise ValueError(f"journal cursor path outside synthetic home: source={source!r}, cursor={path!r}")
-                replacement = destination + path[len(source):]
-                info = os.stat(replacement)
-                con.execute("UPDATE journal_cursor SET path=?, dev=?, ino=?, updated_at=? WHERE path=?",
-                            (replacement, info.st_dev, info.st_ino, cursor_time, path))
     validate_warm_home(destination_home)
 
 
