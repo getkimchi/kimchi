@@ -124,7 +124,9 @@ def seed_clean_home(home, base_url):
     with open(os.path.join(home, ".gitconfig"), "w") as g:
         g.write("[user]\n\tname = bench\n\temail = bench@example.com\n[init]\n\tdefaultBranch = main\n")
     cfg = {"apiKey": "fake", "llmEndpoint": base_url, "skillPaths": [], "migrationState": "done",
-           "onboarding": {"hideSessionModeDialog": True}, "telemetry": {"enabled": True},
+           "onboarding": {"hideSessionModeDialog": True},
+           "telemetry": {"enabled": True, "endpoint": f"{base_url}/telemetry/logs",
+                        "metricsEndpoint": f"{base_url}/telemetry/metrics"},
            "telemetry_notice_shown": True,
            "surveys": {INITIAL_SURVEY_ID: {"seenAt": _iso(BASE_MS)}}}
     json.dump(cfg, open(os.path.join(cfg_dir, "config.json"), "w"), indent=1)
@@ -678,7 +680,9 @@ def validate_warm_home(home):
         raise ValueError(f"missing or invalid warm summary: {error}") from error
     if not isinstance(summary, dict) or not isinstance(summary.get("expected_requests"), int) or summary["expected_requests"] < 3:
         raise ValueError("warm summary lacks a valid expected request count")
-    expected_works = min(summary["expected_requests"], 1834) + 1
+    if type(summary.get("works")) is not int or summary["works"] < 1:
+        raise ValueError("warm summary lacks the actual number of repaired works")
+    expected_works = summary["works"]
     for key in ("works", "projection_heads"):
         if health.get(key) != expected_works:
             raise ValueError(f"warmed work granularity: expected {expected_works} {key}, found {health.get(key)}")
@@ -706,9 +710,12 @@ def validate_warm_home(home):
                     raise ValueError(f"warmed account shape: expected {metric}={expected_shape.get(metric)!r}, "
                                      f"actual={actual[key][metric]}")
     from sampler import reap_process_tree
+    verification_env = os.environ.copy()
+    verification_env["HOME"] = os.path.dirname(os.path.dirname(home))
+    verification_env["KIMCHI_CODING_AGENT_DIR"] = agent
     driver = subprocess.Popen([shutil.which("bun"), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
                                agent, "--verify-claims"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+                              stdin=subprocess.DEVNULL, text=True, start_new_session=True, env=verification_env)
     try:
         code = reap_process_tree(driver, 90)
         if code:
@@ -744,6 +751,10 @@ def remap_warm_home(source_home, destination_home):
         validate_warm_home(destination_home)
         return
     validate_warm_home(source_home)
+    for root in (source, destination):
+        for candidate in (root, os.path.join(root, "pr-cost-reporting"), os.path.join(root, "pr-cost-reporting", "ledger.db")):
+            if os.path.lexists(candidate) and os.path.islink(candidate):
+                raise ValueError(f"warm-cache copy refuses a symlinked ledger location: {candidate}")
     shutil.copytree(source, destination,
                     dirs_exist_ok=True,
                     copy_function=shutil.copy2,
