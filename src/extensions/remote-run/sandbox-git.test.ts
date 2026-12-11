@@ -1,6 +1,7 @@
 import type { ChildProcess, execFileSync, spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
+import * as noTerminalProcess from "../../utils/no-terminal-process.js"
 import {
 	buildSandboxGitRemoteCommand,
 	captureBaseline,
@@ -18,6 +19,7 @@ import {
 
 // Config holds no SSO token: a fallback to it would hand the proxy the wrong
 // (or an empty) bearer, so the tests make that fallback observable.
+vi.mock("../../utils/no-terminal-process.js", () => ({ execFileSyncNoTerminal: vi.fn() }))
 vi.mock("../../config.js", () => ({
 	loadConfig: () => ({ apiKey: "config-key" }),
 }))
@@ -407,6 +409,22 @@ describe("pushBranchRemotely", () => {
 })
 
 describe("pushViaLocalFallback", () => {
+	it("uses the no-terminal helper for local fallback by default", async () => {
+		const exec = vi.mocked(noTerminalProcess.execFileSyncNoTerminal)
+		exec.mockReset().mockReturnValue(Buffer.from(""))
+
+		const result = await pushViaLocalFallback({
+			connection: CONNECTION,
+			branch: "kimchi/fix",
+			localRepo: "/repo",
+			proxyCommand: "proxy %h %p",
+		})
+
+		expect(result).toEqual({ ok: true })
+		expect(exec).toHaveBeenCalledTimes(3)
+		expect(exec.mock.calls.map((call) => call[1]?.[0])).toEqual(["fetch", "push", "update-ref"])
+	})
+
 	it("fetches into refs/kimchi-push/<branch> via GIT_SSH_COMMAND then pushes with ambient env", async () => {
 		const calls: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv | undefined; cwd: string | undefined }> =
 			[]
@@ -479,7 +497,35 @@ describe("pushViaLocalFallback", () => {
 		expect(calls[2]).toEqual(["update-ref", "-d", "refs/kimchi-push/kimchi/fix"])
 	})
 
-	it("classifies a local push rejection", async () => {
+	// Terminal credential prompts freeze the TUI. Auth failures should tell the user how to prepare
+	// non-interactive credentials before retrying the local push.
+	it("adds a credential retry hint to local authentication failures", async () => {
+		const failure = Object.assign(new Error("push failed"), {
+			stderr: Buffer.from("Permission denied (publickey)"),
+		})
+		const execFile = vi.fn((_cmd: string, args: string[]) => {
+			if (args[0] === "push") throw failure
+			return Buffer.from("")
+		}) as unknown as typeof execFileSync
+
+		const result = await pushViaLocalFallback({
+			connection: CONNECTION,
+			branch: "kimchi/fix",
+			localRepo: "/repo",
+			execFile,
+		})
+
+		expect(result.ok).toBe(false)
+		if (!result.ok) {
+			expect(result.failure.kind).toBe("auth")
+			expect(result.failure.reason).toContain("ssh-add")
+			expect(result.failure.reason).toContain("credential helper")
+		}
+	})
+
+	// A rejected non-fast-forward is a branch conflict, not a terminal credential failure; suggesting
+	// ssh-add would hide the actionable explanation for the original failure.
+	it("classifies a local push rejection without a credential hint", async () => {
 		const failure = Object.assign(new Error("push failed"), {
 			stderr: Buffer.from("! [rejected] refs/heads/kimchi/fix (non-fast-forward)"),
 		})
@@ -496,7 +542,11 @@ describe("pushViaLocalFallback", () => {
 		})
 
 		expect(result.ok).toBe(false)
-		if (!result.ok) expect(result.failure.kind).toBe("non-fast-forward")
+		if (!result.ok) {
+			expect(result.failure.kind).toBe("non-fast-forward")
+			expect(result.failure.reason).not.toContain("ssh-add")
+			expect(result.failure.reason).not.toContain("credential helper")
+		}
 	})
 })
 
@@ -551,6 +601,8 @@ describe("pullBranchLocally", () => {
 		}
 	})
 
+	// A wrong remote is not a credential problem: the fetch failure reports its stderr
+	// honestly, without the ssh-add retry hint.
 	it("reports fetch failures with manual commands", () => {
 		const execFile = vi.fn(() => {
 			throw Object.assign(new Error("fetch failed"), {
@@ -561,6 +613,50 @@ describe("pullBranchLocally", () => {
 		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
 
 		expect(result.kind).toBe("failed")
-		if (result.kind === "failed") expect(result.reason).toContain("does not appear to be a git repository")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("does not appear to be a git repository")
+			expect(result.reason).not.toContain("ssh-add")
+			expect(result.reason).not.toContain("credential helper")
+		}
+	})
+
+	// The fetch is the only network command in this flow; an auth-style fetch failure means the
+	// user's non-interactive credentials are missing, so it keeps the retry hint like the push does.
+	it("keeps the credential hint for an auth-style fetch failure", () => {
+		const execFile = vi.fn(() => {
+			throw Object.assign(new Error("fetch failed"), {
+				stderr: Buffer.from(
+					"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+				),
+			})
+		}) as unknown as typeof execFileSync
+
+		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
+
+		expect(result.kind).toBe("failed")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("Permission denied")
+			expect(result.reason).toContain("ssh-add")
+			expect(result.reason).toContain("credential helper")
+		}
+	})
+
+	// A refused connection is a network problem, not a missing credential: suggesting ssh-add would
+	// hide the actionable reason.
+	it("reports network fetch failures without the credential hint", () => {
+		const execFile = vi.fn(() => {
+			throw Object.assign(new Error("fetch failed"), {
+				stderr: Buffer.from("ssh: connect to host github.com port 22: Connection refused"),
+			})
+		}) as unknown as typeof execFileSync
+
+		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
+
+		expect(result.kind).toBe("failed")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("Connection refused")
+			expect(result.reason).not.toContain("ssh-add")
+			expect(result.reason).not.toContain("credential helper")
+		}
 	})
 })

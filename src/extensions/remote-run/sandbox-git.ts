@@ -32,6 +32,7 @@ import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
 import { WorkerClient } from "../../sandbox/worker/client.js"
 import { getSession } from "../../sandbox/worker/sessions.js"
+import { execFileSyncNoTerminal } from "../../utils/no-terminal-process.js"
 import type { RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { SANDBOX_USER } from "../teleport/provisioning/constants.js"
@@ -377,6 +378,9 @@ export interface PushFailure {
 
 export type PushResult = { ok: true } | { ok: false; failure: PushFailure }
 
+const GIT_CREDENTIAL_RETRY_HINT =
+	"If Git needed a key passphrase or password, load the key with ssh-add (or set up a credential helper) and retry."
+
 /** Classify a failed `git push` stderr into an actionable kind. */
 export function classifyPushFailure(stderr: string): PushFailure {
 	const text = stderr.toLowerCase()
@@ -447,10 +451,10 @@ export async function pushViaLocalFallback(opts: {
 	branch: string
 	localRepo: string
 	/** Test seams. */
-	execFile?: typeof execFileSync
+	execFile?: typeof execFileSyncNoTerminal
 	proxyCommand?: string
 }): Promise<PushResult> {
-	const exec = opts.execFile ?? execFileSync
+	const exec = opts.execFile ?? execFileSyncNoTerminal
 	const stagingRef = `refs/kimchi-push/${opts.branch}`
 	return withSshSession(async ({ knownHostsFile }) => {
 		const env: NodeJS.ProcessEnv = {
@@ -488,7 +492,12 @@ export async function pushViaLocalFallback(opts: {
 			return { ok: true }
 		} catch (err) {
 			const stderr = stderrOf(err) || (err instanceof Error ? err.message : String(err))
-			return { ok: false, failure: classifyPushFailure(stderr) }
+			const failure = classifyPushFailure(stderr)
+			const reason =
+				failure.kind === "auth" || failure.kind === "unknown"
+					? `${failure.reason} ${GIT_CREDENTIAL_RETRY_HINT}`
+					: failure.reason
+			return { ok: false, failure: { ...failure, reason } }
 		}
 	})
 }
@@ -529,16 +538,22 @@ export type PullBranchResult = PullBranchSuccess | PullBranchFailure
 export function pullBranchLocally(opts: {
 	localRepo: string
 	branch: string
-	execFile?: typeof execFileSync
+	execFile?: typeof execFileSyncNoTerminal
 }): PullBranchResult {
 	const { localRepo, branch } = opts
 	const command = `git fetch origin ${branch} && git switch ${branch} && git merge --ff-only origin/${branch}`
 	const exec = opts.execFile ?? execFileSync
+	const fetch = opts.execFile ?? execFileSyncNoTerminal
 	const run = (args: string[]): void => {
 		exec("git", args, { cwd: localRepo, stdio: ["ignore", "pipe", "pipe"] })
 	}
+	let fetching = true
 	try {
-		run(["fetch", "--no-tags", "origin", branch])
+		fetch("git", ["fetch", "--no-tags", "origin", branch], {
+			cwd: localRepo,
+			stdio: ["ignore", "pipe", "pipe"],
+		})
+		fetching = false
 		let exists = true
 		try {
 			run(["rev-parse", "--verify", `refs/heads/${branch}`])
@@ -554,6 +569,13 @@ export function pullBranchLocally(opts: {
 		return { kind: "pulled", action: "fast-forwarded" }
 	} catch (err) {
 		const stderr = stderrOf(err) || (err instanceof Error ? err.message : String(err))
-		return { kind: "failed", reason: stderr.trim().split("\n")[0] ?? "unknown git error", command }
+		const reason = stderr.trim().split("\n")[0] ?? "unknown git error"
+		// Only the fetch reaches the network, so only its failures can mean missing
+		// non-interactive credentials — and only when the classifier says auth: a wrong
+		// remote, an unknown ref or a refused connection is not a credential problem and
+		// keeps its reason free of the retry hint.
+		const failure = fetching ? classifyPushFailure(stderr) : undefined
+		const hint = failure?.kind === "auth" ? ` ${GIT_CREDENTIAL_RETRY_HINT}` : ""
+		return { kind: "failed", reason: `${reason}${hint}`, command }
 	}
 }

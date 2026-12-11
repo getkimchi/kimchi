@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { execFileNoTerminal } from "../../utils/no-terminal-process.js"
 import { ReviewTargetError } from "./types.js"
 
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
@@ -256,7 +257,7 @@ function runRaw(
 		return runOwnedRaw(commandArgs, env, options)
 	}
 	return new Promise((resolve) => {
-		const child = execFile(
+		const child = execFileNoTerminal(
 			"git",
 			commandArgs,
 			{
