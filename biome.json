@@ -110,6 +110,7 @@
 		},
 		{
 			"includes": [
+				"resources/skills/kimchi-tmux/scripts/harness-live.mjs",
 				"scripts/build-binary.js",
 				"scripts/build-proxy-helper.js",
 				"scripts/check-acp-wire.mjs",
