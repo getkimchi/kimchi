@@ -10,6 +10,7 @@ import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import * as acpV2 from "@agentclientprotocol/sdk/experimental/v2"
 import type { ClientContext } from "@agentclientprotocol/sdk/unstable"
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import {
@@ -338,7 +339,27 @@ function textOf(update: acp.SessionUpdate): string | undefined {
 	return update.content.text
 }
 
-export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<AcpFixture> {
+/** A spawned `kimchi --mode acp` with its isolated home and fake model server, before any client connects. */
+interface LaunchedAcpHarness {
+	homeDir: string
+	workDir: string
+	fake: FakeOpenAiServer
+	proc: ChildProcess
+	mcp?: McpFixture
+	waitForExit(): Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>
+	stop(): Promise<void>
+	recordArtifact(outcome: "pass" | "fail", error?: unknown): void
+}
+
+/**
+ * Seed the isolated home, start the fake model server and spawn kimchi. The
+ * caller connects its ACP client (any protocol version) to `proc`'s stdio.
+ * `dumpSections` contributes the client's recordings to failure artifacts.
+ */
+async function launchAcpHarness(
+	options: StartAcpFixtureOptions,
+	dumpSections: () => string[],
+): Promise<LaunchedAcpHarness> {
 	const {
 		artifactName,
 		responses,
@@ -348,9 +369,6 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		defaultProvider,
 		defaultModel,
 		extraArgs = [],
-		clientCapabilities,
-		clientInfo,
-		clientMeta,
 		extensionPath,
 	} = options
 	const configuredModels = models
@@ -395,11 +413,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 					`fakeRequestCount: ${fake.requests.length}`,
 				].join("\n"),
 				error ? `## Error\n\n${formatError(error)}` : undefined,
-				`## extMethod calls\n\n${formatJson(client?.extMethods ?? [])}`,
-				`## extNotification calls\n\n${formatJson(client?.extNotifications ?? [])}`,
-				`## sessionUpdate notifications\n\n${formatJson(client?.sessionUpdates ?? [])}`,
-				`## permission requests\n\n${formatJson(client?.permissionRequests ?? [])}`,
-				`## elicitation requests\n\n${formatJson(client?.elicitationRequests ?? [])}`,
+				...dumpSections(),
 			]
 				.filter((s): s is string => Boolean(s))
 				.join("\n\n")
@@ -409,8 +423,6 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			process.stderr.write(`[acp-e2e] failed to write artifact: ${String(writeError)}\n`)
 		}
 	}
-
-	let client: RecordingClient | null = null
 
 	// Dump the full client/server state on ANY test failure (not just fixture
 	// start failures) — scenario timeouts are otherwise invisible in CI logs.
@@ -576,57 +588,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			abort.abort()
 		})
 
-		// biome-ignore lint/style/noNonNullAssertion: defined at this point
-		const writable = Writable.toWeb(proc.stdin!)
-		// biome-ignore lint/style/noNonNullAssertion: defined at this point
-		const readable = Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>
-		client = new RecordingClient()
-		const recordingClient = client
-		const stream = acp.ndJsonStream(writable, readable)
-		const app = acp
-			.client()
-			.onNotification(acp.methods.client.session.update, ({ params }) => recordingClient.sessionUpdate(params))
-			.onRequest(acp.methods.client.session.requestPermission, ({ params }) =>
-				recordingClient.requestPermission(params),
-			)
-			.onRequest(acp.methods.client.fs.writeTextFile, () => recordingClient.writeTextFile())
-			.onRequest(acp.methods.client.fs.readTextFile, () => recordingClient.readTextFile())
-			.onRequest(acp.methods.client.elicitation.create, ({ params }) => recordingClient.createElicitation(params))
-			.onRequest("*", ({ method, params }) => recordingClient.extMethod(method, params))
-			.onNotification("*", ({ method, params }) => recordingClient.extNotification(method, params))
-		const rawConn = app.connect(stream).agent
-		// Named agent-method seam over the 2.x generic request API (see
-		// AgentMethodHelpers). The proxy keeps `this` bound to the underlying
-		// ClientContext for everything else.
-		const conn: TestClientContext = new Proxy(rawConn, {
-			get(target, prop, receiver) {
-				if (prop === "loadSession") {
-					return (params: acp.LoadSessionRequest) => target.request(acp.methods.agent.session.load, params)
-				}
-				if (prop === "setSessionConfigOption") {
-					return (params: acp.SetSessionConfigOptionRequest) =>
-						target.request(acp.methods.agent.session.setConfigOption, params)
-				}
-				const value = Reflect.get(target, prop, receiver)
-				return typeof value === "function" ? value.bind(target) : value
-			},
-		})
-
-		// If kimchi crashes on startup this rejects within the timeout.
-		const initResult = await Promise.race([
-			conn.request("initialize", {
-				protocolVersion: acp.PROTOCOL_VERSION,
-				clientCapabilities: mergeCapabilities(clientCapabilities, clientMeta),
-				...(clientInfo ? { clientInfo } : {}),
-			}),
-			delay(STARTUP_TIMEOUT_MS).then(() => {
-				throw new Error(`initialize did not complete within ${STARTUP_TIMEOUT_MS}ms`)
-			}),
-		])
-		process.stderr.write(
-			`[acp-e2e] initialized protocolVersion=${initResult.protocolVersion} agentCapabilities=${JSON.stringify(initResult.agentCapabilities)}\n`,
-		)
-
+		const launchedProc = proc
 		const exitPromise = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
 			proc?.once("exit", (code, signal) => resolveExit({ exitCode: code, signal }))
 		})
@@ -642,12 +604,10 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			homeDir,
 			workDir,
 			fake,
-			proc,
-			conn,
-			client,
-			initializeResponse: initResult,
+			proc: launchedProc,
 			mcp,
 			waitForExit,
+			recordArtifact,
 			async stop() {
 				abort.abort()
 				if (proc && proc.exitCode === null && proc.signalCode === null) {
@@ -680,6 +640,155 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		if (!keepWorkDir) {
 			rmSync(workDir, { recursive: true, force: true })
 		}
+		throw error
+	}
+}
+
+/** Bound a client's `initialize` so a crashing kimchi fails fast instead of hanging. */
+function withStartupTimeout<T>(initialize: Promise<T>): Promise<T> {
+	return Promise.race([
+		initialize,
+		delay(STARTUP_TIMEOUT_MS).then((): never => {
+			throw new Error(`initialize did not complete within ${STARTUP_TIMEOUT_MS}ms`)
+		}),
+	])
+}
+
+/** The harness process's stdio as ndjson byte streams. */
+function stdioOf(proc: ChildProcess): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
+	// biome-ignore lint/style/noNonNullAssertion: spawned with piped stdio
+	const writable = Writable.toWeb(proc.stdin!)
+	// biome-ignore lint/style/noNonNullAssertion: spawned with piped stdio
+	const readable = Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>
+	return { writable, readable }
+}
+
+export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<AcpFixture> {
+	const { clientCapabilities, clientInfo, clientMeta } = options
+	const client = new RecordingClient()
+	const harness = await launchAcpHarness(options, () => [
+		`## extMethod calls\n\n${formatJson(client.extMethods)}`,
+		`## extNotification calls\n\n${formatJson(client.extNotifications)}`,
+		`## sessionUpdate notifications\n\n${formatJson(client.sessionUpdates)}`,
+		`## permission requests\n\n${formatJson(client.permissionRequests)}`,
+		`## elicitation requests\n\n${formatJson(client.elicitationRequests)}`,
+	])
+	try {
+		const { writable, readable } = stdioOf(harness.proc)
+		const stream = acp.ndJsonStream(writable, readable)
+		const app = acp
+			.client()
+			.onNotification(acp.methods.client.session.update, ({ params }) => client.sessionUpdate(params))
+			.onRequest(acp.methods.client.session.requestPermission, ({ params }) => client.requestPermission(params))
+			.onRequest(acp.methods.client.fs.writeTextFile, () => client.writeTextFile())
+			.onRequest(acp.methods.client.fs.readTextFile, () => client.readTextFile())
+			.onRequest(acp.methods.client.elicitation.create, ({ params }) => client.createElicitation(params))
+			.onRequest("*", ({ method, params }) => client.extMethod(method, params))
+			.onNotification("*", ({ method, params }) => client.extNotification(method, params))
+		const rawConn = app.connect(stream).agent
+		// Named agent-method seam over the 2.x generic request API (see
+		// AgentMethodHelpers). The proxy keeps `this` bound to the underlying
+		// ClientContext for everything else.
+		const conn = new Proxy(rawConn, {
+			get(target, prop, receiver) {
+				if (prop === "loadSession") {
+					return (params: acp.LoadSessionRequest) => target.request(acp.methods.agent.session.load, params)
+				}
+				if (prop === "setSessionConfigOption") {
+					return (params: acp.SetSessionConfigOptionRequest) =>
+						target.request(acp.methods.agent.session.setConfigOption, params)
+				}
+				const value = Reflect.get(target, prop, receiver)
+				return typeof value === "function" ? value.bind(target) : value
+			},
+		}) as TestClientContext
+
+		const initResult = await withStartupTimeout<acp.InitializeResponse>(
+			rawConn.request(acp.methods.agent.initialize, {
+				protocolVersion: acp.PROTOCOL_VERSION,
+				clientCapabilities: mergeCapabilities(clientCapabilities, clientMeta),
+				...(clientInfo ? { clientInfo } : {}),
+			}),
+		)
+		process.stderr.write(
+			`[acp-e2e] initialized protocolVersion=${initResult.protocolVersion} agentCapabilities=${JSON.stringify(initResult.agentCapabilities)}\n`,
+		)
+		return {
+			homeDir: harness.homeDir,
+			workDir: harness.workDir,
+			fake: harness.fake,
+			proc: harness.proc,
+			conn,
+			client,
+			initializeResponse: initResult,
+			mcp: harness.mcp,
+			waitForExit: harness.waitForExit,
+			stop: harness.stop,
+		}
+	} catch (error) {
+		harness.recordArtifact("fail", error)
+		await harness.stop().catch(() => {})
+		throw error
+	}
+}
+
+/** A kimchi process driven by a draft ACP v2 client (negotiated `protocolVersion: 2`). */
+export interface AcpV2Fixture {
+	homeDir: string
+	workDir: string
+	fake: FakeOpenAiServer
+	proc: ChildProcess
+	conn: acpV2.ClientContext
+	initializeResponse: acpV2.InitializeResponse
+	/** Every session/update received, in arrival order. */
+	sessionUpdates: acpV2.UpdateSessionNotification[]
+	permissionRequests: acpV2.RequestPermissionRequest[]
+	waitForExit(): Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>
+	stop(): Promise<void>
+}
+
+export async function startAcpV2Fixture(options: StartAcpFixtureOptions): Promise<AcpV2Fixture> {
+	const sessionUpdates: acpV2.UpdateSessionNotification[] = []
+	const permissionRequests: acpV2.RequestPermissionRequest[] = []
+	const harness = await launchAcpHarness(options, () => [
+		`## sessionUpdate notifications (v2)\n\n${formatJson(sessionUpdates)}`,
+		`## permission requests (v2)\n\n${formatJson(permissionRequests)}`,
+	])
+	try {
+		const { writable, readable } = stdioOf(harness.proc)
+		const conn = acpV2
+			.client()
+			.onNotification(acpV2.methods.client.session.update, ({ params }) => {
+				sessionUpdates.push(params)
+			})
+			.onRequest(acpV2.methods.client.session.requestPermission, ({ params }) => {
+				permissionRequests.push(params)
+				const allow = params.options.find((option) => option.kind === "allow_once") ?? params.options[0]
+				return { outcome: { outcome: "selected", optionId: allow?.optionId ?? "" } }
+			})
+			.connect(acpV2.ndJsonStream(writable, readable)).agent
+		const initializeResponse = await withStartupTimeout(
+			conn.request(acpV2.methods.agent.initialize, {
+				protocolVersion: 2,
+				info: options.clientInfo ?? { name: "acp-e2e-v2", version: "1.0.0" },
+				capabilities: { _meta: { "kimchi.dev": { backgroundRuns: true } } },
+			}),
+		)
+		return {
+			homeDir: harness.homeDir,
+			workDir: harness.workDir,
+			fake: harness.fake,
+			proc: harness.proc,
+			conn,
+			initializeResponse,
+			sessionUpdates,
+			permissionRequests,
+			waitForExit: harness.waitForExit,
+			stop: harness.stop,
+		}
+	} catch (error) {
+		harness.recordArtifact("fail", error)
+		await harness.stop().catch(() => {})
 		throw error
 	}
 }

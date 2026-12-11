@@ -1,6 +1,11 @@
 import type { AgentContext } from "@agentclientprotocol/sdk/unstable"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import type { AgentSession, ResourceLoader } from "@earendil-works/pi-coding-agent"
+import type {
+	AgentSession,
+	AgentSessionEvent,
+	AgentSessionEventListener,
+	ResourceLoader,
+} from "@earendil-works/pi-coding-agent"
 import { vi } from "vitest"
 import type { AcpSessionFactory } from "../server.js"
 
@@ -50,7 +55,7 @@ export class BaseFakeAgentSession {
 	getToolDefinition = vi.fn((_name: string) => undefined)
 	getActiveToolNames = vi.fn(() => ["read", "bash"])
 	setActiveToolsByName = vi.fn()
-	subscribe = () => () => {}
+	subscribe: (listener: AgentSessionEventListener) => () => void = () => () => {}
 	async bindExtensions(): Promise<void> {}
 	async extendResourcesFromExtensions(_reason: "reload" | "startup"): Promise<void> {}
 	async prompt(): Promise<void> {}
@@ -60,6 +65,47 @@ export class BaseFakeAgentSession {
 	}
 	dispose(): void {
 		this.disposed = true
+	}
+}
+
+/**
+ * A fake whose prompt() runs `promptImpl` against live subscribers, for
+ * suites that drive a turn through emitted session events.
+ */
+export class EventedFakeAgentSession extends BaseFakeAgentSession {
+	private readonly listeners = new Set<AgentSessionEventListener>()
+	isCompacting = false
+	isStreaming = false
+	promptCalls: string[] = []
+	promptImpl: (text: string) => Promise<void> = async () => {}
+	abortImpl: () => Promise<void> = async () => {}
+
+	override subscribe = (listener: AgentSessionEventListener): (() => void) => {
+		this.listeners.add(listener)
+		return () => {
+			this.listeners.delete(listener)
+		}
+	}
+
+	emit(event: AgentSessionEvent): void {
+		for (const listener of [...this.listeners]) listener(event)
+	}
+
+	override async prompt(text?: string): Promise<void> {
+		this.promptCalls.push(text ?? "")
+		await this.promptImpl(text ?? "")
+	}
+
+	override async abort(): Promise<void> {
+		await this.abortImpl()
+	}
+
+	async waitForIdle(): Promise<void> {}
+	getContextUsage(): undefined {
+		return undefined
+	}
+	clearQueue(): { steering: string[]; followUp: string[] } {
+		return { steering: [], followUp: [] }
 	}
 }
 

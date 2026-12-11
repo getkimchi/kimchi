@@ -160,7 +160,9 @@ when v2 stabilizes.)
 8. **Protocol version is a compat surface.** *(Anchor: initialization §version
    negotiation.)* The negotiated `protocolVersion` is pinned against the SDK's
    `PROTOCOL_VERSION` in CI (`npm run check:acp-wire` / the acp structural e2e), so an
-   upstream bump fails with a name on it instead of drifting to clients.
+   upstream bump fails with a name on it instead of drifting to clients. A client that
+   requests v2 or newer gets the draft v2 adapter instead ([acp-v2.md](acp-v2.md)); v1
+   clients never see v2 shapes, and the rules here describe the v1 wire.
 9. **Ground v1 extensions in v2 RFDs.** *(Anchor: RFDs.)* When a feature ACP v2 is known
    to be addressing gets a custom v1 surface from us (a capability, an ext method, a
    `_meta` shape), design that surface after the relevant v2 RFD: names, semantics,
