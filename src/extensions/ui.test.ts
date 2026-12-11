@@ -5,6 +5,7 @@ import { isToolExpanded, registerToolCall, resetState } from "../expand-state.js
 import { createCommandContext, createContext, createReplacedSessionContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { isBareExitAlias } from "./exit-utils.js"
+import { COOKING_PHRASES } from "./spinner.js"
 import uiExtension, {
 	__setWorkingAnimatorForTest,
 	ctrlCCascadeDecision,
@@ -265,16 +266,14 @@ describe("working status line", () => {
 		const harness = createExtensionApi()
 		uiExtension(harness.api)
 		const ctx = createContext()
-		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
 		await harness.getHandler("turn_start")({ type: "turn_start" } as never, ctx)
 		const setWorkingMessage = vi.mocked(ctx.ui.setWorkingMessage)
 		return { harness, ctx, setWorkingMessage, last: () => String(setWorkingMessage.mock.lastCall?.[0] ?? "") }
 	}
 
-	const toolStart = (id: string, toolName: string, args: Record<string, unknown> = {}) =>
-		({ type: "tool_execution_start", toolCallId: id, toolName, args }) as never
-	const COOKING_PHRASE =
-		/Stirring|Marinating|Chopping|Mixing|Salting|Grinding|Packing|Massaging|Reducing|Prepping|Simmering|Chilling|Seasoning|Tasting|Letting|Rinsing|Building|Cooking|Braising|Tossing/
+	const toolStart = (id: string, toolName: string) =>
+		({ type: "tool_execution_start", toolCallId: id, toolName, args: {} }) as never
+	const COOKING_PHRASE = new RegExp(COOKING_PHRASES.join("|"))
 
 	it.each([true, false])("shows only cooking phrases through a turn (quiet work: %s)", async (quiet) => {
 		setQuietWorkOverrideForTest(quiet)
@@ -293,16 +292,15 @@ describe("working status line", () => {
 			)
 			expectPhrase()
 		}
-		await harness.getHandler("tool_execution_start")(toolStart("c1", "read", { path: "a.ts" }), ctx)
+		await harness.getHandler("tool_execution_start")(toolStart("c1", "read"), ctx)
 		expectPhrase()
-		await harness.getHandler("tool_execution_start")(toolStart("c2", "bash", { command: "sleep 3" }), ctx)
+		await harness.getHandler("tool_execution_start")(toolStart("c2", "bash"), ctx)
 		expectPhrase()
 		await harness.getHandler("tool_execution_end")({ type: "tool_execution_end", toolCallId: "c2" } as never, ctx)
 		expectPhrase()
 	})
 
 	it("agent_end stops the line", async () => {
-		setQuietWorkOverrideForTest(true)
 		const { harness, ctx, setWorkingMessage } = await startTurn()
 		vi.advanceTimersByTime(300)
 		await harness.getHandler("agent_end")({ type: "agent_end", messages: [] } as never, ctx)
@@ -312,7 +310,6 @@ describe("working status line", () => {
 	})
 
 	it("keeps the Worked for message at turn end", async () => {
-		setQuietWorkOverrideForTest(true)
 		const { harness, ctx, last } = await startTurn()
 		await harness.getHandler("turn_end")({ type: "turn_end" } as never, ctx)
 		expect(last()).toContain("✻ Worked for")

@@ -60,6 +60,9 @@ const COOKING_FRAMES: readonly {
 	{ frames: ["⊙", "⊚", "⊙", "⊚"], message: "Tossing everything together", intervalMs: 140 },
 ]
 
+/** Every phrase the working status line can show. */
+export const COOKING_PHRASES: readonly string[] = COOKING_FRAMES.map((frame) => frame.message)
+
 const DOT_STATES = ["", ".", "..", "..."] as const
 
 const DOT_CYCLE_MS = 500
