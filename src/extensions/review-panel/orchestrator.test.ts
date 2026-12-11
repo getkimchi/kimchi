@@ -292,6 +292,7 @@ describe("review prompts", () => {
 			"Prepare your OWN orchestrator worktree first",
 			"lockfile-exact dependency installation",
 			"A recipe must not include whole-project type-checks, tests, or lint because it is replayed in every reviewer worktree; run those once in your own worktree",
+			"Shared commands and per-worktree notes must not include whole-project builds, type-checks, or test suites because reviewers must not run them",
 			"The coordinator rejects any recipe command you did not already run successfully",
 			"Do not set up individual lens worktrees yourself",
 			"File each setup-related environment gap once in your setup reason",
