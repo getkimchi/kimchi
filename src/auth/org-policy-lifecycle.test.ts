@@ -39,6 +39,26 @@ afterEach(() => {
 })
 
 describe("org policy credential lifecycle", () => {
+	it("does not renew expired OAuth for informational startup", async () => {
+		const { lifecycle, agentDir, cleanup } = fixture()
+		try {
+			writeFileSync(
+				join(agentDir, "auth.json"),
+				JSON.stringify({
+					"kimchi-dev": { type: "oauth", access: "old-access", refresh: "old-refresh", expires: 1, orgId: "chosen" },
+				}),
+			)
+			const fetch = vi.fn<typeof globalThis.fetch>()
+			vi.stubGlobal("fetch", fetch)
+			await expect(lifecycle.startup({ renewOAuth: false })).resolves.toBeUndefined()
+			expect(renew).not.toHaveBeenCalled()
+			expect(fetch).not.toHaveBeenCalled()
+			expect(getOrgPolicyStatus()).toMatchObject({ kind: "unavailable", reason: "oauth-refresh", orgId: "chosen" })
+		} finally {
+			cleanup()
+		}
+	})
+
 	it("waits for durable SSO renewal and passes the same preflight back to catalog discovery", async () => {
 		const { lifecycle, agentDir, cleanup } = fixture()
 		try {

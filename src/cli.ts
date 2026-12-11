@@ -508,7 +508,10 @@ async function cliMain(): Promise<void> {
 			installKimchiOAuth,
 		)
 		installOrgPolicyLifecycle(orgPolicyLifecycle)
-		const policyPreflight = await orgPolicyLifecycle.startup()
+		// Local help/version still observes reporting policy without renewing an SSO grant.
+		const firstArg = originalArgs[0]
+		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
+		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
 		// --- Telemetry ---
 		// The org usage-reporting policy clamp applies at this single construction
 		// site: every telemetry consumer below (pre-session events, session

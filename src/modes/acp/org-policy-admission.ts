@@ -1,5 +1,5 @@
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
-import { ensureOrgPolicyCurrent } from "../../auth/org-policy-lifecycle.js"
+import { ensureOrgPolicyCurrent, withOrgPolicySignInTransition } from "../../auth/org-policy-lifecycle.js"
 import { needsOrgPolicyRebind } from "../../resources/filter.js"
 import type { PendingPrompt, SessionRecord } from "./session-record.js"
 import type { SessionTurnTarget } from "./types.js"
@@ -24,7 +24,7 @@ export class AcpOrgPolicyAdmission {
 		}
 		this.committing = true
 		try {
-			return await commit()
+			return await withOrgPolicySignInTransition(commit)
 		} finally {
 			this.committing = false
 		}

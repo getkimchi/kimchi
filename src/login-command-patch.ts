@@ -14,7 +14,11 @@ import {
 	OAuthSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Spacer, Text } from "@earendil-works/pi-tui"
-import { ensureOrgPolicyCurrent, refreshOrgPolicyAfterLogin } from "./auth/org-policy-lifecycle.js"
+import {
+	ensureOrgPolicyCurrent,
+	refreshOrgPolicyAfterLogin,
+	withOrgPolicySignInTransition,
+} from "./auth/org-policy-lifecycle.js"
 import { clearApiKey, endpointsForRegion, loadConfig } from "./config.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
@@ -235,8 +239,10 @@ async function runTuiLogin(im: InteractiveMode, action: () => Promise<unknown>):
 	if (isTuiAuthBusy(im)) return false
 	loginTransitions.add(im)
 	try {
-		await action()
-		await applyTuiPolicy(im)
+		await withOrgPolicySignInTransition(async () => {
+			await action()
+			await applyTuiPolicy(im)
+		})
 		return true
 	} finally {
 		loginTransitions.delete(im)

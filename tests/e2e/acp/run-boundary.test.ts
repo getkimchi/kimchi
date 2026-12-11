@@ -1,4 +1,7 @@
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, it } from "vitest"
+import { loginInSeparateProcess } from "../tui/support/cli-login.js"
 import { STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt, waitFor, waitForSessionUpdate } from "./support/scenarios.js"
 
@@ -93,6 +96,79 @@ it(
 			expect(lastChunkIdx).toBeLessThan(endIdx)
 
 			expect(fixture.client.agentTextBySession().get(sessionId)).toContain("The watcher finished.")
+		} finally {
+			await fixture.stop()
+		}
+	},
+	STARTUP_TIMEOUT_MS,
+)
+
+it(
+	"does not wake a stale ACP session after a background command finishes",
+	async () => {
+		const replacement = "wake-policy-replacement"
+		const completion = "POLICY-WAKE-RESULT"
+		const fixture = await startAcpFixture({
+			artifactName: "run-boundary-stale-policy",
+			env: { KIMCHI_API_KEY: "" },
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "stale-wake-spawn",
+							function: {
+								name: "bash",
+								arguments: JSON.stringify({
+									command: `for ((i=0;i<260;i++)); do if [ -f release-wake ]; then echo '${completion}'; exit; fi; sleep 0.1; done; exit 1`,
+								}),
+							},
+						},
+					],
+				},
+				{ stream: ["Watcher running."] },
+				{ stream: ["Unexpected background wake."] },
+			],
+			httpHandler(req, res) {
+				const isNew = req.headers.authorization === `Bearer ${replacement}`
+				const orgId = isNew ? "wake-new-org" : "wake-old-org"
+				let body: object
+				if (req.url?.endsWith("/api-keys:verify")) body = { organizationId: orgId }
+				else if (req.url?.endsWith("/settings:resolve")) body = { settings: {} }
+				else return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+				return true
+			},
+		})
+		try {
+			const sessionId = await newSession(fixture, fixture.workDir)
+			expect((await prompt(fixture, sessionId, "Start a background watcher")).stopReason).toBe("end_turn")
+			await loginInSeparateProcess(fixture, replacement)
+			const beforeExit = fixture.fake.requests.length
+			writeFileSync(join(fixture.workDir, "release-wake"), "")
+			await waitFor(
+				() => fixture.fake.requests.slice(beforeExit),
+				(requests) => requests.some((req) => req.url.endsWith("/wake-new-org/settings:resolve")),
+			)
+			// Await the recorded result, not just the policy HTTP request. The completion
+			// must remain in the session transcript without starting a model turn.
+			const sessions = join(fixture.homeDir, ".config", "kimchi", "harness", "sessions")
+			await waitFor(
+				() => {
+					const file = readdirSync(sessions, { recursive: true, encoding: "utf8" }).find((name) =>
+						name.endsWith(`_${sessionId}.jsonl`),
+					)
+					return file ? readFileSync(join(sessions, file), "utf8") : ""
+				},
+				(transcript) =>
+					transcript
+						.split("\n")
+						.some((line) => line.includes('"customType":"bash-background-exit"') && line.includes(completion)),
+			)
+			await new Promise((resolve) => setTimeout(resolve, QUIET_MS))
+			expect(runBoundaries(fixture).starts()).toEqual([])
+			expect(
+				fixture.fake.requests.slice(beforeExit).some((req) => JSON.stringify(req.body ?? null).includes(completion)),
+			).toBe(false)
 		} finally {
 			await fixture.stop()
 		}

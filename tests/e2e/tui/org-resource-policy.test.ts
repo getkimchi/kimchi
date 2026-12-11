@@ -20,10 +20,10 @@
  * the recorded tool list.
  */
 import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
+import { STREAM_TIMEOUT_MS, viewText, waitForRequest, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import { loginInSeparateProcess } from "./support/cli-login.js"
 import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import {
@@ -175,6 +175,81 @@ test("signing in again with the same key removes a newly org-disabled package", 
 			await waitForText(terminal, "Continued under the updated policy.", { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(modelTools()).toHaveLength(2)
 			expect(modelTools()[1]).not.toContain(POLICY_PACKAGE_TOOL)
+		},
+	)
+})
+
+test("a stale idle TUI records a background exit without starting inference", async ({ terminal }) => {
+	const replacement = "tui-wake-policy-replacement"
+	const completion = "TUI-POLICY-WAKE-RESULT"
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-stale-tui-wake",
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "stale-tui-wake-spawn",
+							function: {
+								name: "bash",
+								arguments: JSON.stringify({
+									command: `for ((i=0;i<260;i++)); do if [ -f release-wake ]; then echo '${completion}'; exit; fi; sleep 0.1; done; exit 1`,
+								}),
+							},
+						},
+					],
+				},
+				{ stream: ["Watcher running in background."] },
+				{ stream: ["Continued after the next prompt."] },
+			],
+			httpHandler(req, res) {
+				let body: object
+				if (req.url?.endsWith("/api-keys:verify")) {
+					const newKey = req.headers.authorization === `Bearer ${replacement}`
+					body = { organizationId: newKey ? "tui-wake-new-org" : "tui-wake-old-org" }
+				} else if (req.url?.endsWith("/settings:resolve")) body = { settings: {} }
+				else return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			terminal.submit("Start a background watcher")
+			await waitForText(terminal, "Watcher running in background.")
+			await waitForTurnToSettle(fixture.fake.requests)
+			await loginInSeparateProcess(fixture, replacement)
+			const beforeExit = fixture.fake.requests.length
+			writeFileSync(join(fixture.workDir, "release-wake"), "")
+			await waitForRequest(
+				fixture.fake.requests,
+				(req) =>
+					fixture.fake.requests.indexOf(req) >= beforeExit && req.url.endsWith("/tui-wake-new-org/settings:resolve"),
+				"the idle wake's policy lookup",
+			)
+			const sessions = join(fixture.agentDir, "sessions")
+			const deadline = Date.now() + STREAM_TIMEOUT_MS
+			let recorded = false
+			while (!recorded && Date.now() < deadline) {
+				const paths = readdirSync(sessions, { recursive: true, encoding: "utf8" })
+				recorded = paths.some(
+					(path) =>
+						path.endsWith(".jsonl") &&
+						readFileSync(join(sessions, path), "utf8")
+							.split("\n")
+							.some((line) => line.includes('"customType":"bash-background-exit"') && line.includes(completion)),
+				)
+				if (!recorded) await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			expect(recorded).toBe(true)
+			await waitForTurnToSettle(fixture.fake.requests)
+			expect(
+				fixture.fake.requests.slice(beforeExit).some((req) => JSON.stringify(req.body ?? null).includes(completion)),
+			).toBe(false)
+			trace.step("exit persisted without a model request from the stale session")
+
+			terminal.submit("Continue after the organization change")
+			await waitForText(terminal, "Continued after the next prompt.")
 		},
 	)
 })

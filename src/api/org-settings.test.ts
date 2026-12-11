@@ -1,3 +1,5 @@
+import { once } from "node:events"
+import { createServer } from "node:http"
 import { describe, expect, it, vi } from "vitest"
 import { fetchOrgPolicy, parseOrgPolicy } from "./org-settings.js"
 
@@ -248,6 +250,70 @@ describe("fetchOrgPolicy", () => {
 		await expect(
 			fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")) }),
 		).resolves.toMatchObject({ kind: "unavailable", reason: "network" })
+	})
+
+	it("does not follow a redirect on a credentialed settings request", async () => {
+		const requests: Array<{ url: string | undefined; authorization: string | undefined }> = []
+		const server = createServer((req, res) => {
+			requests.push({ url: req.url, authorization: req.headers.authorization })
+			if (req.url === "/redirect-target") {
+				res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ settings: {} }))
+				return
+			}
+			res.writeHead(307, { Location: "/redirect-target" }).end()
+		})
+		server.listen(0, "127.0.0.1")
+		try {
+			await once(server, "listening")
+			const address = server.address()
+			if (!address || typeof address === "string") throw new Error("Expected a loopback HTTP listener")
+			await expect(fetchOrgPolicy(SSO, { endpoint: `http://127.0.0.1:${address.port}` })).resolves.toEqual({
+				kind: "unavailable",
+				stage: "resolve",
+				orgId: SSO.organizationId,
+				reason: "network",
+			})
+			expect(requests).toEqual([{ url: new URL(RESOLVE).pathname, authorization: `Bearer ${SSO.token}` }])
+		} finally {
+			await new Promise<void>((resolve) => {
+				server.close(() => resolve())
+				server.closeAllConnections()
+			})
+		}
+	})
+
+	it("cancels a streamed settings response that exceeds the byte limit", async () => {
+		const cancel = vi.fn()
+		const body = new ReadableStream({
+			start(controller) {
+				controller.enqueue(new Uint8Array(640 * 1024))
+				controller.enqueue(new Uint8Array(640 * 1024))
+				// Keep the stream open so success cannot depend on reaching EOF.
+			},
+			cancel,
+		})
+		const fetch = responses(new Response(body))
+		await expect(fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch })).resolves.toMatchObject({
+			kind: "unavailable",
+			reason: "malformed",
+			stage: "resolve",
+		})
+		expect(fetch).toHaveBeenCalledOnce()
+		expect(cancel).toHaveBeenCalledOnce()
+	})
+
+	it("reports caller cancellation during body reading separately from timeout", async () => {
+		const controller = new AbortController()
+		const cancel = vi.fn()
+		const body = new ReadableStream({ pull: () => controller.abort(), cancel }, { highWaterMark: 0 })
+		const fetch = responses(new Response(body))
+		await expect(fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch, signal: controller.signal })).resolves.toMatchObject({
+			kind: "unavailable",
+			reason: "cancelled",
+			stage: "resolve",
+		})
+		expect(fetch).toHaveBeenCalledOnce()
+		expect(cancel).toHaveBeenCalledOnce()
 	})
 
 	it("bounds a stalled response body without retrying", async () => {

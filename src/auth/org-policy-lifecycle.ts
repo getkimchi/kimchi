@@ -75,10 +75,14 @@ export class OrgPolicyLifecycle {
 		return target
 	}
 
-	async startup(): Promise<StartupOAuthPolicyPreflight | undefined> {
+	async startup({
+		renewOAuth = true,
+	}: {
+		renewOAuth?: boolean
+	} = {}): Promise<StartupOAuthPolicyPreflight | undefined> {
 		const initial = this.readTarget()
 		let preflight: StartupOAuthPolicyPreflight | undefined
-		if (initial.oauth) {
+		if (renewOAuth && initial.oauth) {
 			const { authPath } = initial
 			try {
 				const resolution = await resolveRefreshAwareKimchiAuth(
@@ -181,6 +185,21 @@ export class OrgPolicyLifecycle {
 // The process entrypoint supplies the launch paths; imported commands and
 // extensions stay inert in unit tests or hosts that don't run CLI bootstrap.
 let lifecycle: OrgPolicyLifecycle | undefined
+let activeSignInTransitions = 0
+
+/** Idle background wakes must not start while the effective sign-in is being applied. */
+export function isOrgPolicySignInInProgress(): boolean {
+	return activeSignInTransitions > 0
+}
+
+export async function withOrgPolicySignInTransition<T>(apply: () => Promise<T>): Promise<T> {
+	activeSignInTransitions++
+	try {
+		return await apply()
+	} finally {
+		activeSignInTransitions--
+	}
+}
 
 export function installOrgPolicyLifecycle(coordinator: OrgPolicyLifecycle): void {
 	lifecycle = coordinator
