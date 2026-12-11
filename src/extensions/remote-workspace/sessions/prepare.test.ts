@@ -395,8 +395,12 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 		expect(leftovers()).toEqual([])
 	})
 
-	it("stops a slow clone", () => {
-		fakeTool("timeout", 'printf "%s\\n" "$@" > "$HOME/timeout-args"; exit 124')
+	it.each([
+		["GNU", 124],
+		["GNU after SIGKILL", 137],
+		["busybox", 143],
+	])("stops a slow clone with the %s timeout", (_label, code) => {
+		fakeTool("timeout", `printf "%s\\n" "$@" > "$HOME/timeout-args"; echo "Cloning into..." >&2; exit ${code}`)
 		const { stdout } = run(buildPrepareScript(PLAN))
 		expect(parsePrepareOutput(stdout)).toEqual({
 			clone: "failed",
@@ -406,6 +410,12 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 		const args = readFileSync(join(home, "timeout-args"), "utf-8").split("\n")
 		expect(args.slice(0, 5)).toEqual(["-k", "5", "100", "git", "clone"])
 		expect(leftovers()).toEqual([])
+	})
+
+	it("does not blame the time limit when there is none", () => {
+		fakeTool("git", 'echo "fatal: killed" >&2; exit 143')
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout).cloneError).toBe("fatal: killed")
 	})
 
 	it("keeps a non-empty folder that is no clone", () => {

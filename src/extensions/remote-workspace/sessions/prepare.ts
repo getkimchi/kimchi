@@ -118,7 +118,8 @@ function cloneSection(plan: ClonePlanInput | ReusePlan | undefined): string {
 		// GIT_TERMINAL_PROMPT=0: fail instead of waiting for a password nobody can type.
 		`  err=$(GIT_TERMINAL_PROMPT=0 $limit git clone --depth 1${branch} -- ${shellQuote(clone.httpsUrl)} "$tmp"/${dir} 2>&1 >/dev/null </dev/null)`,
 		"  rc=$?",
-		`  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then err='The clone took longer than ${CLONE_TIMEOUT_SECONDS} seconds'; fi`,
+		// GNU timeout exits 124, or 137 after SIGKILL. busybox exits 143.
+		`  case "$limit:$rc" in ?*:124|?*:137|?*:143) err='The clone took longer than ${CLONE_TIMEOUT_SECONDS} seconds';; esac`,
 		"  state=failed",
 		'  if [ "$rc" -eq 0 ]; then',
 		`    if [ ! -e "$dir" ] && mv "$tmp"/${dir} "$dir"; then state=cloned`,
