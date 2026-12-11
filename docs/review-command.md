@@ -213,8 +213,10 @@ Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.
 Executing lenses and follow-ups use focused tests/reproductions and record
 exact commands and results; the orchestrator owns whole-project builds,
-type-checks, and full test suites. Setup recipes and shared commands follow the
-exclusions in [review-orchestrator.md](review-orchestrator.md). One orchestrator
+type-checks, and full test suites. A setup recipe may include a build step
+reviewers need, but must not include whole-project type-checks, tests, or lint.
+Setup recipes and shared commands follow the exclusions in
+[review-orchestrator.md](review-orchestrator.md). One orchestrator
 sets up worktrees, reviews findings, and runs relevant tests as ordinary
 background Bash. Its asynchronous follow-ups share the lens slot budget and return through
 `wait_for_results`; see [review-orchestrator.md](review-orchestrator.md).

@@ -491,6 +491,7 @@ describe("review prompts", () => {
 		const followPrompt = followUpPrompt(target, "Verify one finding.", true, true, worktree, setupNote, shared)
 		const checkLimit =
 			"Do not run the full build, whole-project type-checks, or the full test suite; the orchestrator owns those checks."
+		expect(followPrompt).toContain(`Run only focused checks. ${checkLimit}`)
 		for (const prompt of [lensPrompt, followPrompt]) {
 			expect(prompt).toContain(checkLimit)
 			expect(prompt).toContain('"artifacts": [')
