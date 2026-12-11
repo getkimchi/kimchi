@@ -24,6 +24,7 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { loginInSeparateProcess } from "./support/cli-login.js"
 import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -43,11 +44,14 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 				{ stream: ["Searching."], toolCalls: [webSearchToolCall()] },
 				{ stream: ["Handled the blocked search."] },
 			],
-			seedHome(homeDir) {
+			seedHome(homeDir, _workDir, fakeBaseUrl) {
 				const fingerprint = createHash("sha256").update(FIXTURE_API_KEY).digest("hex")
 				writeFileSync(
 					join(homeDir, ".config", "kimchi", "org-policy.json"),
 					`${JSON.stringify({
+						version: 1,
+						credentialKind: "api-key",
+						endpoint: fakeBaseUrl,
 						keyFingerprint: fingerprint,
 						orgId: "org-e2e",
 						fetchedAt: Date.now(),
@@ -115,6 +119,46 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 				expect(tools.some((tool) => tool.function?.name === "web_search")).toBe(false)
 			}
 			trace.step("web_search absent from the model tool list")
+		},
+	)
+})
+
+test("an external login changes the same TUI's available tools before its next prompt", async ({ terminal }) => {
+	const token = "new-profile-key"
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-external-login",
+			responses: [{ stream: ["New organization work completed."] }],
+			httpHandler(req, res) {
+				const isNew = req.headers.authorization === "Bearer " + token
+				let body: object
+				if (req.url?.endsWith("api-keys:verify")) body = { organizationId: isNew ? "new-org" : "old-org" }
+				else if (req.url?.endsWith("/settings:resolve"))
+					body = {
+						settings: isNew
+							? {
+									kimchiAllowedPermissionModes: { defaultMode: true },
+									kimchiResources: { "tools.web_search": "KIMCHI_RESOURCE_POLICY_FORCE_OFF" },
+								}
+							: {},
+					}
+				else return false
+				res.writeHead(200, { "content-type": "application/json" })
+				res.end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			await loginInSeparateProcess(fixture, token)
+			trace.step("separate CLI process signed in to the new org")
+			terminal.submit("Start work under the new organization")
+			await waitForText(terminal, "New organization work completed.", { timeoutMs: STREAM_TIMEOUT_MS })
+			const prompt = fixture.fake.requests.find((r) => r.url.includes("/chat/completions"))
+			expect(prompt !== undefined).toBe(true)
+			const tools = (prompt?.body as { tools?: Array<{ function?: { name?: string } }> })?.tools ?? []
+			expect(tools.some((tool) => tool.function?.name === "web_search")).toBe(false)
+			trace.step("next model request did not offer the org-disabled tool")
 		},
 	)
 })

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import type { Message } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { TelemetryConfig } from "../../config.js"
+import { onOrgPolicyChange } from "../../org-policy.js"
 import { SUBAGENT_BASH_CLAMP_EVENTS, type SubagentBashClampedPayload } from "../agents/subagent-bash-clamp-events.js"
 import {
 	BASH_TOOL_GUARD_EVENTS,
@@ -148,7 +149,7 @@ export function trySessionId(ctx: Pick<ExtensionContext, "sessionManager"> | und
 
 /** Enablement check for a specific instance's effective configuration. */
 function isCtxEnabled(ctx: TelemetryContext | undefined): ctx is TelemetryContext {
-	return !!ctx && ctx.config.enabled && !!ctx.config.endpoint
+	return !!ctx && ctx.canReport() && ctx.config.enabled && !!ctx.config.endpoint
 }
 
 /**
@@ -907,6 +908,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		// any previous watcher (repeated starts must not accumulate), and
 		// session_shutdown stops and clears it BEFORE the flush below.
 		let stopSettingsWatcher: (() => void) | undefined
+		let stopPolicyWatcher: (() => void) | undefined
 		const startWatcher = (): void => {
 			stopSettingsWatcher?.()
 			stopSettingsWatcher = startSettingsChangeWatcher((event, properties) => telemetryCtx.emit(event, properties))
@@ -1056,7 +1058,14 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			registerSessionContext(telemetryCtx.piSessionId, telemetryCtx)
 			// Attribution (piSessionId) is initialized above; attach the settings
 			// watcher only for the bound session.
-			startWatcher()
+			if (telemetryCtx.canReport()) startWatcher()
+			stopPolicyWatcher?.()
+			stopPolicyWatcher = onOrgPolicyChange(() => {
+				if (telemetryCtx.canReport()) return
+				stopSettingsWatcher?.()
+				stopSettingsWatcher = undefined
+				telemetryCtx.retire()
+			})
 		})
 		pi.on("session_shutdown", async (event, ctx) => {
 			// Stop and clear the watcher BEFORE flushing: a pending debounce must
@@ -1064,33 +1073,43 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			// outlive the session (handle leak / hang).
 			stopSettingsWatcher?.()
 			stopSettingsWatcher = undefined
+			stopPolicyWatcher?.()
+			stopPolicyWatcher = undefined
 			unregisterSessionContext(telemetryCtx.piSessionId)
 			// Starts the perf exit send now so it shares the 5 s drain deadline.
 			if (event.reason === "quit" && ownsCliMainSession(getPerfLane())) getPerfLane().beginExit()
-			await handleSessionShutdown(telemetryCtx, ctx, event)
+			if (telemetryCtx.canReport()) await handleSessionShutdown(telemetryCtx, ctx, event)
+			else telemetryCtx.retire()
 		})
 		pi.on("message_start", async (event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			handleMessageStart(telemetryCtx, ctx, event as { message: Message })
 		})
 		pi.on("message_end", async (event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			handleMessageEnd(telemetryCtx, ctx, event as { message: Message })
 		})
 		pi.on("model_select", async (event) => {
+			if (!telemetryCtx.canReport()) return
 			telemetryCtx.currentModel = event.model.id
 		})
 		pi.on("session_compact", async (_event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			handleSessionCompact(telemetryCtx, ctx)
 		})
 		pi.on("tool_execution_start", async (event) => {
+			if (!telemetryCtx.canReport()) return
 			// Pi emits this before rejecting unknown tools; the name can contain generated content.
 			// In-flight tools can outlive their active visibility, so check registered definitions.
 			const toolName = pi.getAllTools().some((tool) => tool.name === event.toolName) ? event.toolName : "unknown"
 			handleToolExecutionStart(telemetryCtx, { ...event, toolName })
 		})
 		pi.on("tool_execution_end", async (event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			handleToolExecutionEnd(telemetryCtx, ctx, event)
 		})
 		pi.on("before_agent_start", async (event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			// upstream pi: the event fires for extension-triggered runs too and is a
 			// union — only user prompts carry `prompt`.
 			if (event.messageType !== "user") return
@@ -1101,15 +1120,18 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			handleBeforeAgentStart(telemetryCtx, ctx, event)
 		})
 		pi.on("agent_end", async (event, ctx) => {
+			if (!telemetryCtx.canReport()) return
 			handleAgentEnd(telemetryCtx, ctx, event)
 		})
 		pi.on("turn_start", async () => {
+			if (!telemetryCtx.canReport()) return
 			// One LLM turn (round-trip) per turn_start, counted session-wide:
 			// upstream's event.turnIndex resets per agent run, so it is ignored
 			// in favor of kimchi's own 1-based strictly-increasing counter.
 			telemetryCtx.advanceTurn()
 		})
 		pi.on("before_provider_headers", (event) => {
+			if (!telemetryCtx.canReport()) return
 			event.headers[TELEMETRY_PROVIDER_HEADER_NAMES.sessionId] = telemetryCtx.resolveSessionId()
 			event.headers[TELEMETRY_PROVIDER_HEADER_NAMES.conversationId] = conversationId
 			// 1-based session turn counter; 0 only on requests issued before the

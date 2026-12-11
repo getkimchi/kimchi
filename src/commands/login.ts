@@ -19,14 +19,22 @@
  * the interactive account flow without prompts.
  */
 
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { emitKeypressEvents } from "node:readline"
 import { spinner } from "@clack/prompts"
 import { ModelRegistry, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent"
 import { loginAuthPath } from "../auth/gateway-credentials.js"
+import { refreshOrgPolicyAfterLogin } from "../auth/org-policy-lifecycle.js"
 import { authenticateViaBrowser } from "../cli-auth/index.js"
 import { LOGIN_CANCELLED_MESSAGE, loginWithKimchiOauth } from "../cli-auth/oauth.js"
-import { endpointsForRegion, getApiKeyMismatchWarning, loadConfig, writeApiKey } from "../config.js"
+import {
+	endpointsForRegion,
+	getApiKeyMismatchWarning,
+	loadConfig,
+	resolveEffectiveApiKey,
+	writeApiKey,
+} from "../config.js"
 import {
 	completeKimchiSsoLogin,
 	formatBrowserLoginMessage,
@@ -37,8 +45,9 @@ import {
 	performKimchiBrowserLogin,
 	regionChoiceRequired,
 } from "../extensions/login/flow.js"
+import { applyOrganizationHeader } from "../models.js"
 import { resolveOAuthLoginConfig, setPendingOAuthRegion, ssoAvailableRegions } from "../oauth-config.js"
-import { syncOAuthCredentialToKimchiProviders } from "../pi-auth.js"
+import { syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../pi-auth.js"
 import { normalizeSelfHostedBaseUrl, type RegionId, type SelfHostedEndpoints } from "../regions.js"
 import { discoveryFailureMessage, fetchSelfHostedEndpoints } from "../self-hosted-discovery.js"
 import type { Outcome } from "../setup-wizard/prompt.js"
@@ -393,11 +402,27 @@ async function runCloudLogin(): Promise<number> {
 
 	try {
 		writeApiKey(token)
+		await refreshOrgPolicyAfterLogin()
 	} catch (err) {
 		console.error(`Failed to save API key to config: ${err instanceof Error ? err.message : String(err)}`)
 		return 1
 	}
 
+	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
+	if (agentDir) {
+		const modelsPath = join(agentDir, "models.json")
+		try {
+			if (existsSync(modelsPath)) {
+				const key = resolveEffectiveApiKey()
+				if (key === token) {
+					applyOrganizationHeader(modelsPath, undefined)
+					await syncPiAuth(loginAuthPath(agentDir), modelsPath, token)
+				}
+			}
+		} catch {
+			console.error("Kimchi sign-in was saved, but running model state could not be synchronized. Restart Kimchi.")
+		}
+	}
 	const warning = getApiKeyMismatchWarning(token)
 	if (warning) console.warn(`Warning: ${warning}`)
 

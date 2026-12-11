@@ -17,5 +17,11 @@ export async function seedOrgPolicy(modes: AllowedPermissionModes | undefined): 
 		orgId: "org-policy-test",
 		policy: { allowedPermissionModes: modes },
 	})
-	await initOrgPolicy("key", { cachePath: join(mkdtempSync(join(tmpdir(), "org-policy-test-")), "org-policy.json") })
+	await initOrgPolicy(
+		{ source: "api-key", token: "key" },
+		{
+			endpoint: "https://policy.test",
+			cachePath: join(mkdtempSync(join(tmpdir(), "org-policy-test-")), "org-policy.json"),
+		},
+	)
 }

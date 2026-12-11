@@ -11,6 +11,7 @@ import type {
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
 import { resolveEndpoints } from "./config.js"
@@ -167,6 +168,7 @@ export interface DiscoverModelsOptions extends FetchModelsOptions {
 	refreshOAuth?: {
 		authPath: string
 		installOAuth: (runtime: ModelRuntime) => void
+		preflight?: StartupOAuthPolicyPreflight
 		/** Override canonical credential storage for deterministic persistence-failure tests. */
 		credentials?: CredentialStore
 		/** Override provider credential fan-out for deterministic store-failure tests. */
@@ -983,25 +985,34 @@ export async function discoverModelsConfig(
 			if (storedCredential?.type === "oauth") discoveryApiKey = storedCredential.access
 			let resolution: Awaited<ReturnType<typeof resolveRefreshAwareKimchiAuth>>
 			try {
-				resolution = await resolveRefreshAwareKimchiAuth(
-					{
-						authPath: options.refreshOAuth.authPath,
-						modelsPath: modelsJsonPath,
-						credentials: options.refreshOAuth.credentials,
-					},
-					options.refreshOAuth.installOAuth,
-				)
+				const preflight = options.refreshOAuth.preflight
+				if (preflight && "error" in preflight) throw preflight.error
+				resolution =
+					preflight?.resolution ??
+					(await resolveRefreshAwareKimchiAuth(
+						{
+							authPath: options.refreshOAuth.authPath,
+							modelsPath: modelsJsonPath,
+							credentials: options.refreshOAuth.credentials,
+						},
+						options.refreshOAuth.installOAuth,
+					))
 			} catch (error) {
 				throw normalizeOAuthDiscoveryError(error)
 			}
-			const credential = resolution.credential
+			const canonical = readStoredCredential(KIMCHI_PROVIDER_ID, options.refreshOAuth.authPath)
+			const credential = options.refreshOAuth.preflight ? canonical : resolution.credential
 			if (credential?.type !== "oauth") return cachedResult()
 			discoveryApiKey = credential.access
 			discoveryOptions = {
 				...options,
-				organizationId: credential.orgId || options.organizationId,
+				organizationId: typeof credential.orgId === "string" ? credential.orgId : options.organizationId,
 			}
-			if (resolution.refreshed) {
+			if (
+				resolution.refreshed &&
+				resolution.credential?.type === "oauth" &&
+				credential.access === resolution.credential.access
+			) {
 				clearRefreshedCredentialStale(resolution.previousAccessToken, credential.access, KIMCHI_PROVIDER_ID)
 				const synchronizeCredential = options.refreshOAuth.syncOAuthCredential ?? syncOAuthCredentialToKimchiProviders
 				await synchronizeCredential(options.refreshOAuth.authPath, modelsJsonPath, { ...credential })

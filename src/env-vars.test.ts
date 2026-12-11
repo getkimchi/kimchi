@@ -78,6 +78,7 @@ const LITERAL_RE = /["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]/g
 const LITERAL_EXEMPT_FILES = new Set([
 	"api/org-settings.ts",
 	"api/org-settings.test.ts",
+	"auth/org-policy-lifecycle.test.ts", // KIMCHI_USAGE_REPORTING_* proto enum wire names
 	"infrastructure-error.ts",
 	"infrastructure-error.test.ts",
 	"cli-infrastructure-exit.test.ts",

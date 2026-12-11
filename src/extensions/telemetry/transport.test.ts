@@ -3,13 +3,18 @@ import type { TelemetryConfig } from "../../config.js"
 import * as config from "../../config.js"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
+import { captureTelemetryPolicyGate } from "../../telemetry-policy.js"
 import type { MetricData } from "./transport.js"
 import { buildLogRecord, sendLog, sendLogBatch, sendMetrics } from "./transport.js"
 
-vi.mock("../../utils/http.js", () => ({
-	fetchWithRetry: (url: string, init?: RequestInit, options?: { fetchImpl?: typeof globalThis.fetch }) =>
+vi.mock("../../utils/http.js", async (original) => ({
+	...(await original<typeof import("../../utils/http.js")>()),
+	fetchWithRetry: vi.fn((url: string, init?: RequestInit, options?: { fetchImpl?: typeof globalThis.fetch }) =>
 		(options?.fetchImpl ?? globalThis.fetch)(url, init),
+	),
 }))
+
+import { fetchWithRetry } from "../../utils/http.js"
 
 // Partial mock: only the version seam differs from the real module, so the
 // resource-attribute assertions can distinguish the detected version from
@@ -18,6 +23,43 @@ vi.mock("../../utils.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../utils.js")>()),
 	getDetectedVersion: vi.fn(() => "9.9.9-dev"),
 }))
+
+it("allows an already-dispatched HTTP attempt to finish, but no retry or queued send after policy retirement", async () => {
+	const old = captureTelemetryPolicyGate()
+	const log = buildLogRecord("old-session", "session.start", {})
+	const onWire = vi.fn<typeof fetch>()
+	let release!: (result: Response) => void
+	onWire.mockReturnValue(
+		new Promise<Response>((resolve) => {
+			release = resolve
+		}),
+	)
+	vi.stubGlobal("fetch", onWire)
+	let attemptedRetry = false
+	vi.mocked(fetchWithRetry).mockImplementationOnce(async (url, init, options) => {
+		const request = options?.fetchImpl ?? globalThis.fetch
+		const first = await request(url, init)
+		if (first.status === 503) {
+			attemptedRetry = true
+			return request(url, init)
+		}
+		return first
+	})
+	try {
+		const first = sendLogBatch(makeConfig(), [log], undefined, old)
+		expect(onWire).toHaveBeenCalledOnce()
+		await setOrgPolicyForTests({ usageReporting: "FORCE_OFF" })
+		expect(onWire.mock.calls[0][1]?.signal?.aborted).not.toBe(true)
+		release(new Response(null, { status: 503 }))
+		await first
+		expect(attemptedRetry).toBe(true)
+		await sendLogBatch(makeConfig(), [log], undefined, old)
+		expect(onWire).toHaveBeenCalledOnce()
+	} finally {
+		resetOrgPolicyForTests()
+		vi.unstubAllGlobals()
+	}
+})
 
 const BASE_NS = String(new Date("2026-06-02T10:00:00.000Z").getTime() * 1_000_000)
 

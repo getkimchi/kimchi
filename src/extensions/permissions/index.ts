@@ -6,6 +6,7 @@ import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
+import { onOrgPolicyChange } from "../../org-policy.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
@@ -911,7 +912,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 */
 	function getRuntimePermissionMode(): PermissionModeState {
 		if (isWorker) {
-			return modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			const state =
+				modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			return isModeAllowed(state.mode) ? state : { ...state, mode: clampMode(state.mode) }
 		}
 		const runtimeMode = currentCtx && getPermissionMode(currentCtx.sessionManager.getSessionId())
 		return resolveMode({
@@ -935,7 +938,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 * the last logged value, or if there is no logged value yet.
 	 */
 	function maybePersistPermissionMode(ctx: ExtensionContext, reason?: ModeChangeReason): void {
-		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, getRuntimePermissionMode(), reason)
+		const mode = getRuntimePermissionMode()
+		if (mode.reason === "org_policy") return
+		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, mode, reason)
 	}
 
 	function allRules(): Rule[] {
@@ -1149,7 +1154,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		updateStatus(ctx)
 		maybeShowPolicyWarning(ctx)
 		appliedPermissionMode = next
-		if (reason !== "session_start" && next.initiatedBy === "user") maybePersistPermissionMode(ctx, reason)
+		if (reason !== "session_start" && reason !== "org_policy" && next.initiatedBy === "user")
+			maybePersistPermissionMode(ctx, reason)
 		pi.events.emit(PERMISSION_EVENTS.MODE_CHANGED, { from, to: next, reason })
 	}
 
@@ -1337,6 +1343,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		)
 	}
 
+	let unsubscribePolicy: (() => void) | undefined
 	pi.on("session_start", async (_event, ctx) => {
 		bundledSkillCliRoot = resolveBundledSkillsDir()
 		if (isWorker) {
@@ -1400,7 +1407,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		}
 		const sessionId = ctx.sessionManager.getSessionId()
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
-		const current = initial.state
+		const current: PermissionModeState =
+			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
 		if (initial.requested !== current.mode) {
 			// The org policy silently downgraded the requested startup mode (CLI
 			// flag, env, persisted entry, config default). Say so — the status line
@@ -1606,6 +1614,18 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			parentSurfaceSessionId = sessionId
 			registerParentSurface(sessionId, parentSurface)
 		}
+		unsubscribePolicy?.()
+		const policyController = getSessionPermissionFlagController(sessionId)
+		unsubscribePolicy = onOrgPolicyChange(() => {
+			if (!policyController || getSessionPermissionFlagController(sessionId) !== policyController || currentCtx !== ctx)
+				return
+			const previous = getRuntimePermissionMode()
+			const allowed = clampMode(previous.mode)
+			// No unsolicited ACP config update: admission handles a stale menu.
+			if (allowed !== previous.mode)
+				changeMode(ctx, previous.mode, { ...previous, mode: allowed, reason: "org_policy" }, "org_policy", true)
+			else maybeShowPolicyWarning(ctx)
+		})
 		unsubscribePermissionFlagController = getSessionPermissionFlagController(sessionId)?.subscribe(({ mode: next }) => {
 			if (!next || applyingPermissionMode) return
 
@@ -1631,6 +1651,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// promises that approvals and the policy snapshot survive resume.
 			return
 		}
+		unsubscribePolicy?.()
+		unsubscribePolicy = undefined
 		unregisterMainPolicy?.()
 		unregisterMainPolicy = undefined
 		unsubscribePermissionFlagController?.()

@@ -73,6 +73,11 @@ import {
 import open from "open"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import {
+	ensureOrgPolicyCurrent,
+	type PolicyOAuthRotation,
+	refreshOrgPolicyAfterLogin,
+} from "../../auth/org-policy-lifecycle.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import {
@@ -272,6 +277,7 @@ import {
 	type ModelThinkingMetadataContext,
 	modelVirtualIdentity,
 } from "./model-thinking-metadata.js"
+import { AcpOrgPolicyAdmission } from "./org-policy-admission.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
@@ -812,6 +818,17 @@ export class KimchiAcpAgent {
 		return { sessions, nextCursor: null }
 	}
 
+	private readonly policyAdmission = new AcpOrgPolicyAdmission()
+	private readonly hasActiveWork = () =>
+		[...this.sessions.values()].some(
+			(entry) =>
+				entry.turn ||
+				entry.unsolicitedTurn ||
+				entry.pendingPrompts?.size ||
+				entry.session.isCompacting ||
+				entry.session.isStreaming,
+		)
+
 	async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
 		// Agent Auth ("kimchi-agent") follows the configured region; the pinned
 		// "kimchi-agent-<regionId>" companions authenticate against that region
@@ -862,31 +879,37 @@ export class KimchiAcpAgent {
 		// session_start handler (which reads loadConfig().apiKey), with its region
 		// and — for self-hosted — the console URL and discovery endpoints it was
 		// authenticated against.
-		const persist: WriteApiKeyOptions = { region }
-		if (selfHostedEndpoints) persist.selfHostedEndpoints = selfHostedEndpoints
-		writeApiKey(token, undefined, persist)
-		// A replacement invalidates earlier marks, but a repeated key retains its
-		// observed rejection through a cached refresh until authentication succeeds.
-		prepareCredentialForLogin(token, KIMCHI_PROVIDER_ID)
+		return this.policyAdmission.commit(this.hasActiveWork, async () => {
+			const persist: WriteApiKeyOptions = { region }
+			if (selfHostedEndpoints) persist.selfHostedEndpoints = selfHostedEndpoints
+			writeApiKey(token, undefined, persist)
+			await refreshOrgPolicyAfterLogin()
+			// A replacement invalidates earlier marks, but a repeated key retains its
+			// observed rejection through a cached refresh until authentication succeeds.
+			prepareCredentialForLogin(token, KIMCHI_PROVIDER_ID)
 
-		// Eagerly refresh the model cache so the subsequent newSession() call
-		// finds available models without another round-trip.
-		await updateModelsConfig(join(this.agentDir, "models.json"), token)
+			// Eagerly refresh the model cache so the subsequent newSession() call
+			// finds available models without another round-trip.
+			const modelsPath = join(this.agentDir, "models.json")
+			const effectiveKey = loadKimchiConfig().apiKey || token
+			await updateModelsConfig(modelsPath, effectiveKey)
+			applyOrganizationHeader(modelsPath, undefined)
 
-		// Write Pi's credential store too, and refresh every OPEN session's
-		// ModelRuntime: hasConfiguredAuth reads a snapshot captured at session
-		// creation (model-runtime.js), so without this an already-open session
-		// keeps rejecting with -32000 until the process is respawned. A failing
-		// refresh must not fail the login — the credential is persisted and the
-		// next action re-reads it.
-		await syncPiAuth(loginAuthPath(this.agentDir), join(this.agentDir, "models.json"), token)
-		await Promise.all(
-			[...this.sessions.values()].map((record) =>
-				record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
-			),
-		)
+			// Write Pi's credential store too, and refresh every OPEN session's
+			// ModelRuntime: hasConfiguredAuth reads a snapshot captured at session
+			// creation (model-runtime.js), so without this an already-open session
+			// keeps rejecting with -32000 until the process is respawned. A failing
+			// refresh must not fail the login — the credential is persisted and the
+			// next action re-reads it.
+			await syncPiAuth(loginAuthPath(this.agentDir), modelsPath, effectiveKey)
+			await Promise.all(
+				[...this.sessions.values()].map((record) =>
+					record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
+				),
+			)
 
-		return {}
+			return {}
+		})
 	}
 
 	/** Plain-authenticate Cast AI SSO path (non-Studio ACP clients): reuse the
@@ -976,49 +999,57 @@ export class KimchiAcpAgent {
 	 *    after an authenticated fetch; the settle tail must not clear a cached-401 fallback.
 	 */
 	private async settleSsoCredential(credential: OAuthCredentials, org: KimchiOrganization): Promise<void> {
-		clearApiKey()
-		// `region` rides the credential extras (untyped in pi-ai's OAuthCredentials,
-		// same access pattern as the login extension's completeKimchiSsoLogin).
-		const credentialRegion = (credential as { region?: unknown }).region
-		if (isRegionId(credentialRegion)) {
-			writeRegion(credentialRegion)
-		}
-		const modelsPath = join(this.agentDir, "models.json")
-		const authPath = loginAuthPath(this.agentDir)
-		const orgScopedCredential = { ...credential, orgId: org.id, orgName: org.name }
-		// A failed refresh with no cached models must not leave old stored
-		// credentials with their rejection removed. Store the replacement first.
-		await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
-		// Retire anonymous/replaced-credential state before refreshing. Preserve
-		// this bearer's known rejection through a transient cached fallback.
-		prepareCredentialForLogin(credential.access, KIMCHI_PROVIDER_ID)
-		await updateModelsConfig(modelsPath, credential.access, {
-			allowCachedFallback: true,
-			organizationId: org.id,
+		await this.policyAdmission.commit(this.hasActiveWork, async () => {
+			clearApiKey()
+			// `region` rides the credential extras (untyped in pi-ai's OAuthCredentials,
+			// same access pattern as the login extension's completeKimchiSsoLogin).
+			const credentialRegion = (credential as { region?: unknown }).region
+			if (isRegionId(credentialRegion)) {
+				writeRegion(credentialRegion)
+			}
+			const modelsPath = join(this.agentDir, "models.json")
+			const authPath = loginAuthPath(this.agentDir)
+			const orgScopedCredential = { ...credential, orgId: org.id, orgName: org.name }
+			// A failed refresh with no cached models must not leave old stored
+			// credentials with their rejection removed. Store the replacement first.
+			await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
+			await refreshOrgPolicyAfterLogin()
+			// Retire anonymous/replaced-credential state before refreshing. Preserve
+			// this bearer's known rejection through a transient cached fallback.
+			prepareCredentialForLogin(credential.access, KIMCHI_PROVIDER_ID)
+			await updateModelsConfig(modelsPath, credential.access, {
+				allowCachedFallback: true,
+				organizationId: org.id,
+			})
+			applyOrganizationHeader(modelsPath, org.id)
+			await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
+			await Promise.all(
+				[...this.sessions.values()].map((record) =>
+					record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
+				),
+			)
 		})
-		applyOrganizationHeader(modelsPath, org.id)
-		await syncOAuthCredentialToKimchiProviders(authPath, modelsPath, orgScopedCredential)
-		await Promise.all(
-			[...this.sessions.values()].map((record) =>
-				record.session.modelRuntime.refresh({ allowNetwork: false }).catch(() => {}),
-			),
-		)
 	}
 
 	async logout(_params: LogoutRequest): Promise<LogoutResponse> {
-		// Clear the persisted API key from config (loadConfig().apiKey), so
-		// new sessions no longer pick it up via the login extension.
-		clearApiKey()
+		return this.policyAdmission.commit(this.hasActiveWork, async () => {
+			// Clear the persisted API key from config (loadConfig().apiKey), so
+			// new sessions no longer pick it up via the login extension.
+			clearApiKey()
 
-		// clearPiAuth over AuthStorage.logout(): it removes kimchi-dev/*
-		// sub-provider entries, not just the exact kimchi-dev id.
-		await clearPiAuth(loginAuthPath(this.agentDir))
+			// clearPiAuth over AuthStorage.logout(): it removes kimchi-dev/*
+			// sub-provider entries, not just the exact kimchi-dev id.
+			await clearPiAuth(loginAuthPath(this.agentDir))
+			await refreshOrgPolicyAfterLogin()
 
-		return {}
+			return {}
+		})
 	}
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-		return getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark))
+		return this.policyAdmission.open(() =>
+			getPerfLane().trackLoad(PERF_LOAD_PREFIX + randomUUID(), (mark) => this.newSessionTracked(params, mark)),
+		)
 	}
 
 	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
@@ -1204,10 +1235,12 @@ export class KimchiAcpAgent {
 
 	async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
 		this.rejectSubagentMutation(params.sessionId)
+		await this.policyAdmission.refresh()
 		const record = this.sessions.get(params.sessionId)
 		if (!record) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
 		}
+		this.policyAdmission.requireCurrent(record.session.sessionManager)
 		switch (params.configId) {
 			case "permissions-mode": {
 				this.doSetPermissionMode(record, params.value ? `${params.value}` : "")
@@ -1552,7 +1585,7 @@ export class KimchiAcpAgent {
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
-			this.loadSessionOnce(params, replayHistory, perfLoad),
+			this.policyAdmission.open(() => this.loadSessionOnce(params, replayHistory, perfLoad)),
 		)
 		if (attached) return operation
 		this.loadingSessions.set(coalesceKey, operation)
@@ -1587,6 +1620,7 @@ export class KimchiAcpAgent {
 		try {
 			const existing = this.sessions.get(sessionId)
 			if (existing) {
+				this.policyAdmission.requireCurrent(existing.session.sessionManager)
 				// Mid-turn attach is opt-in; clients passing the flag declared the
 				// previous connection dead, so attach and replay instead of rejecting.
 				// Everyone else keeps the strict guard.
@@ -1819,6 +1853,7 @@ export class KimchiAcpAgent {
 
 	async prompt(params: PromptRequest): Promise<PromptResponse> {
 		this.rejectSubagentMutation(params.sessionId)
+		this.policyAdmission.assertNotCommitting()
 		const entry = this.sessions.get(params.sessionId)
 		if (!entry) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
@@ -1979,6 +2014,8 @@ export class KimchiAcpAgent {
 		const singleTextBlock = params.prompt.length === 1 && params.prompt[0]?.type === "text"
 		const compactCommand = singleTextBlock ? tryParseCompactCommand(text) : undefined
 		if (compactCommand) {
+			await this.policyAdmission.refresh()
+			this.policyAdmission.requireCurrent(entry.session.sessionManager)
 			return await this.runCompactCommand(params.sessionId, text, compactCommand, pending)
 		}
 		let turnResolve!: (r: PromptResponse) => void
@@ -1994,6 +2031,7 @@ export class KimchiAcpAgent {
 		// synchronized credentials through the ordinary typed failure path without
 		// another model-request grant attempt.
 		const activeProviderId = entry.session.model?.provider
+		let rotation: PolicyOAuthRotation | undefined
 		const preparation =
 			activeProviderId !== undefined && !isKimchiProvider(activeProviderId)
 				? "ready"
@@ -2002,11 +2040,35 @@ export class KimchiAcpAgent {
 						(runtime, owner) => installKimchiOAuth(runtime, loginAuthPath(this.agentDir), owner),
 						activeProviderId,
 						entry.session.modelRuntime,
+						(renewed) => {
+							rotation = renewed
+						},
 					)
+		try {
+			await ensureOrgPolicyCurrent(
+				preparation === "oauth_revoked"
+					? "oauth-revoked"
+					: preparation === "oauth_refresh_failed"
+						? "oauth-refresh"
+						: undefined,
+				rotation,
+			)
+		} catch {
+			this.failTurn(entry, RequestError.internalError(undefined, "Could not read current organization policy."))
+			return result
+		}
 		if (!entry.turn) return result
 		if (entry.turn.cancelled) {
 			this.finalizeTurn(entry, "cancelled")
 			return result
+		}
+		if (preparation === "ready") {
+			try {
+				this.policyAdmission.requireCurrent(entry.session.sessionManager)
+			} catch (error) {
+				this.failTurn(entry, error)
+				return result
+			}
 		}
 		if (preparation === "oauth_revoked") {
 			this.failTurn(

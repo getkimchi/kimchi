@@ -88,8 +88,17 @@ export function orgLockMessage(id: string): string {
  * the cached definitions do, e.g. bash hooks discovered for another cwd.
  */
 export function isResourceEnabled(id: string, path = getResourceSettingsPath(), defaultEnabled?: boolean): boolean {
+	return isResourceEnabledWithPolicy(id, getResourcePolicy(id), path, defaultEnabled)
+}
+
+/** Compare a previously bound directive to today's without writing local overrides. */
+export function isResourceEnabledWithPolicy(
+	id: string,
+	orgPolicy: ResourcePolicy | undefined,
+	path = getResourceSettingsPath(),
+	defaultEnabled?: boolean,
+): boolean {
 	assertResourceId(id)
-	const orgPolicy = getResourcePolicy(id)
 	if (orgPolicy === "FORCE_ON") return true
 	if (orgPolicy === "FORCE_OFF") return false
 

@@ -16,6 +16,7 @@
 import { getMe } from "../../api/me.js"
 import type { TelemetryConfig } from "../../config.js"
 import { ensureDeviceId } from "../../posthog-device.js"
+import { captureTelemetryPolicyGate } from "../../telemetry-policy.js"
 import { getOsMetadata } from "../../utils/os-metadata.js"
 import { getDetectedVersion } from "../../utils.js"
 import { sendLog } from "./transport.js"
@@ -24,6 +25,7 @@ import { sendLog } from "./transport.js"
 // User identity cache — fetched once per process via /v1/me
 // ---------------------------------------------------------------------------
 
+let identityKey: string | undefined
 let userFetched = false
 let cachedUserEmail: string | undefined
 let cachedUserId: string | undefined
@@ -31,6 +33,7 @@ let userFetchPromise: Promise<void> | undefined
 
 /** @internal — exposed for testing only */
 export function _resetUserCache(): void {
+	identityKey = undefined
 	userFetched = false
 	cachedUserEmail = undefined
 	cachedUserId = undefined
@@ -43,11 +46,16 @@ export function getCachedUserAccountUuid(): string | undefined {
 }
 
 function ensureUserIdentity(apiKey: string): Promise<void> {
+	if (identityKey !== apiKey) {
+		_resetUserCache()
+		identityKey = apiKey
+	}
 	if (userFetched) return Promise.resolve()
 	if (userFetchPromise) return userFetchPromise
 
-	userFetchPromise = getMe(apiKey, { signal: AbortSignal.timeout(3000) })
+	const request = getMe(apiKey, { signal: AbortSignal.timeout(3000) })
 		.then((me) => {
+			if (userFetchPromise !== request) return
 			cachedUserEmail = me.email
 			cachedUserId = me.id
 		})
@@ -55,11 +63,13 @@ function ensureUserIdentity(apiKey: string): Promise<void> {
 			// best effort — telemetry continues without email/id
 		})
 		.finally(() => {
+			if (userFetchPromise !== request) return
 			userFetched = true
 			userFetchPromise = undefined
 		})
 
-	return userFetchPromise
+	userFetchPromise = request
+	return request
 }
 
 // ---------------------------------------------------------------------------
@@ -109,17 +119,20 @@ export function sendPreSessionEvent(
 ): void {
 	if (!config.enabled || !hasTelemetryAuth(config)) return
 
-	const p = doSend(config, event, properties)
+	const p = doSend(config, event, captureTelemetryPolicyGate(), properties)
 	track(p)
 }
 
 async function doSend(
 	config: TelemetryConfig,
 	event: string,
+	canSend: () => boolean,
 	properties?: Record<string, string | number | boolean>,
 ): Promise<void> {
 	try {
+		if (!canSend()) return
 		await ensureUserIdentity(config.apiKey)
+		if (!canSend()) return
 
 		const deviceId = ensureDeviceId()
 		const attrs: Record<string, string | number | boolean> = {
@@ -137,7 +150,7 @@ async function doSend(
 			}
 		}
 
-		await sendLog(config, deviceId || "unknown", event, attrs, cachedUserEmail)
+		await sendLog(config, deviceId || "unknown", event, attrs, cachedUserEmail, canSend)
 	} catch {
 		// Swallow all errors — telemetry must never affect CLI operation.
 	}

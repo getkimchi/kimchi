@@ -1,31 +1,18 @@
 import { describe, expect, it, vi } from "vitest"
 import { fetchOrgPolicy, parseOrgPolicy } from "./org-settings.js"
 
-vi.mock("../config.js", () => ({
-	resolveEndpoints: () => ({ platformApiUrl: "https://api.test" }),
-}))
+const ENDPOINT = "https://api.test"
+const API_KEY = { token: "key", source: "api-key" } as const
+const SSO = { token: "oauth-token", source: "oauth", organizationId: "selected-org" } as const
+const VERIFY = ENDPOINT + "/ai-optimizer/v1beta/api-keys:verify"
+const RESOLVE = ENDPOINT + "/ai-optimizer/v1beta/organizations/selected-org/settings:resolve"
 
-// Capture the options fetchWithRetry was called with so the tests can assert
-// the startup budget contract (short timeout, no retries).
-const fetchWithRetryOptions: unknown[] = []
-vi.mock("../utils/http.js", () => ({
-	fetchWithRetry: vi.fn((_url: string, init: RequestInit, options: { fetchImpl?: typeof globalThis.fetch }) => {
-		fetchWithRetryOptions.push(options)
-		return (options.fetchImpl ?? globalThis.fetch)(_url, init)
-	}),
-}))
-
-function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-}
-
-function routeFetch(verifyBody: unknown, resolveBody: unknown, resolveStatus = 200) {
-	let call = 0
-	return vi.fn(async () => {
-		call++
-		if (call === 1) return jsonResponse(verifyBody)
-		return jsonResponse(resolveBody, resolveStatus)
-	}) as unknown as typeof globalThis.fetch
+function responses(...values: Response[]) {
+	return vi.fn<typeof fetch>().mockImplementation(async () => {
+		const response = values.shift()
+		if (!response) throw new Error("unexpected request")
+		return response
+	})
 }
 
 describe("parseOrgPolicy", () => {
@@ -169,138 +156,109 @@ describe("parseOrgPolicy", () => {
 })
 
 describe("fetchOrgPolicy", () => {
-	it("sends the SSO organization header on verify and resolve when one is given", async () => {
-		const seen: RequestInit[] = []
-		let call = 0
-		const fetchImpl = (async () => {
-			call++
-			if (call === 1) return jsonResponse({ organizationId: "org-1" })
-			return jsonResponse({ settings: {} })
-		}) as unknown as typeof globalThis.fetch
-		const wrapped = (async (url: string, init?: RequestInit) => {
-			seen.push(init ?? {})
-			return fetchImpl(url, init)
-		}) as unknown as typeof globalThis.fetch
-
-		await fetchOrgPolicy("oauth-token", { fetch: wrapped, organizationId: "org-1" })
-
-		expect(seen).toHaveLength(2)
-		for (const headers of seen) {
-			expect((headers.headers as Record<string, string>)["X-CastAi-Organization-Id"]).toBe("org-1")
-		}
-	})
-
-	it("returns the resolved policy from the gateway's camelCase JSON", async () => {
-		const fetchImpl = routeFetch(
-			{ organizationId: "org-1" },
-			{ settings: { kimchiAllowedPermissionModes: { plan: true } } },
-		)
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({
+	it("resolves only the selected SSO org, using the same path and routing header", async () => {
+		const fetch = responses(Response.json({ settings: { kimchiAllowedPermissionModes: { plan: true } } }))
+		await expect(fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch })).resolves.toEqual({
 			kind: "policy",
-			orgId: "org-1",
+			orgId: "selected-org",
 			policy: { allowedPermissionModes: { plan: true, default: false, auto: false, yolo: false } },
 		})
+		expect(
+			fetch.mock.calls.map(([url, init]) => [
+				url,
+				init?.method,
+				new Headers(init?.headers).get("x-castai-organization-id"),
+			]),
+		).toEqual([[RESOLVE, "GET", "selected-org"]])
 	})
 
-	it("accepts snake_case resolve responses", async () => {
-		const fetchImpl = routeFetch(
-			{ organizationId: "org-1" },
-			{ settings: { kimchi_allowed_permission_modes: { yolo: true } } },
-		)
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({
-			kind: "policy",
-			orgId: "org-1",
-			policy: { allowedPermissionModes: { plan: false, default: false, auto: false, yolo: true } },
-		})
+	it("does not resolve a default org for an org-less SSO login", async () => {
+		const fetch = responses()
+		await expect(
+			fetchOrgPolicy({ ...SSO, organizationId: undefined }, { endpoint: ENDPOINT, fetch }),
+		).resolves.toMatchObject({ kind: "unavailable", reason: "missing-org" })
+		expect(fetch).not.toHaveBeenCalled()
 	})
 
-	it("returns the resources map from the resolve response", async () => {
-		const fetchImpl = routeFetch(
-			{ organizationId: "org-1" },
-			{
-				settings: {
-					kimchiResources: {
-						"tools.web_fetch": "KIMCHI_RESOURCE_POLICY_FORCE_ON",
-						"extensions.memory": "KIMCHI_RESOURCE_POLICY_FORCE_OFF",
-					},
-				},
-			},
-		)
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({
+	it("verifies API keys before resolving their policy, without an SSO header", async () => {
+		const fetch = responses(Response.json({ organizationId: "selected-org" }), Response.json({ settings: {} }))
+		await expect(fetchOrgPolicy(API_KEY, { endpoint: ENDPOINT, fetch })).resolves.toEqual({
 			kind: "policy",
-			orgId: "org-1",
-			policy: { resources: { "tools.web_fetch": "FORCE_ON", "extensions.memory": "FORCE_OFF" } },
-		})
-	})
-
-	it("returns an undefined policy when the policy object is absent", async () => {
-		const fetchImpl = routeFetch({ organizationId: "org-1" }, { settings: {} })
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({
-			kind: "policy",
-			orgId: "org-1",
+			orgId: "selected-org",
 			policy: undefined,
 		})
+		expect(
+			fetch.mock.calls.map(([url, init]) => [
+				url,
+				init?.method,
+				new Headers(init?.headers).get("x-castai-organization-id"),
+			]),
+		).toEqual([
+			[VERIFY, "POST", null],
+			[RESOLVE, "GET", null],
+		])
 	})
 
-	it("applies the startup budget to both the verify and the resolve call", async () => {
-		fetchWithRetryOptions.length = 0
-		const fetchImpl = routeFetch({ organizationId: "org-1" }, { settings: {} })
-		await fetchOrgPolicy("key", { fetch: fetchImpl })
-
-		expect(fetchWithRetryOptions).toHaveLength(2)
-		for (const options of fetchWithRetryOptions) {
-			expect(options).toMatchObject({ timeoutMs: 1500, retry: { maxRetries: 0 } })
+	it("treats only a verify-time key rejection as revoked", async () => {
+		for (const [credential, replies, kind, stage] of [
+			[API_KEY, [new Response(null, { status: 401 })], "revoked", "verify"],
+			[
+				API_KEY,
+				[Response.json({ organizationId: "selected-org" }), new Response(null, { status: 401 })],
+				"unavailable",
+				"resolve",
+			],
+			[SSO, [new Response(null, { status: 401 })], "unavailable", "resolve"],
+		] as const) {
+			await expect(
+				fetchOrgPolicy(credential, { endpoint: ENDPOINT, fetch: responses(...replies) }),
+			).resolves.toMatchObject({ kind, stage, status: 401 })
 		}
 	})
 
-	it("reports revoked when the key is rejected on verify", async () => {
-		const fetchImpl = (async () => jsonResponse({}, 401)) as unknown as typeof globalThis.fetch
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "revoked" })
-	})
-
-	it("reports no-access on 403 and 404 from verify (no verdict on the key)", async () => {
-		for (const status of [403, 404]) {
-			const fetchImpl = (async () => jsonResponse({}, status)) as unknown as typeof globalThis.fetch
-			await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "no-access" })
+	it("retains the verified org and distinguishes denial from other HTTP failures", async () => {
+		for (const [status, reason] of [
+			[403, "denied"],
+			[404, "denied"],
+			[503, "http"],
+		] as const) {
+			const fetch = responses(Response.json({ organizationId: "selected-org" }), new Response(null, { status }))
+			await expect(fetchOrgPolicy(API_KEY, { endpoint: ENDPOINT, fetch })).resolves.toMatchObject({
+				kind: "unavailable",
+				stage: "resolve",
+				status,
+				reason,
+				orgId: "selected-org",
+			})
+			expect(fetch).toHaveBeenCalledTimes(2)
 		}
 	})
 
-	it("reports no-access on 401, 403 and 404 from resolve", async () => {
-		for (const status of [401, 403, 404]) {
-			const fetchImpl = routeFetch({ organizationId: "org-1" }, {}, status)
-			await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "no-access" })
+	it("distinguishes a failed transport and malformed data from a valid empty policy", async () => {
+		for (const response of [new Response("not json"), Response.json({ settings: [] }), Response.json({})]) {
+			await expect(fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch: responses(response) })).resolves.toMatchObject({
+				kind: "unavailable",
+				reason: "malformed",
+				stage: "resolve",
+			})
 		}
+		await expect(
+			fetchOrgPolicy(API_KEY, { endpoint: ENDPOINT, fetch: responses(Response.json({})) }),
+		).resolves.toMatchObject({ kind: "unavailable", reason: "malformed", stage: "verify" })
+		await expect(
+			fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error("offline")) }),
+		).resolves.toMatchObject({ kind: "unavailable", reason: "network" })
 	})
 
-	it("reports unreachable on server errors", async () => {
-		const fetchImpl = routeFetch({ organizationId: "org-1" }, {}, 503)
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "unreachable" })
-	})
-
-	it("reports unreachable when a fetch throws (network/timeout)", async () => {
-		const fetchImpl = (async () => {
-			throw new Error("network down")
-		}) as unknown as typeof globalThis.fetch
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "unreachable" })
-	})
-
-	it("reports unreachable on a 200 with a non-JSON body (gateway glitch)", async () => {
-		let call = 0
-		const fetchImpl = (async () => {
-			call++
-			if (call === 1) return jsonResponse({ organizationId: "org-1" })
-			return new Response("<html>bad gateway</html>", { status: 200, headers: { "content-type": "text/html" } })
-		}) as unknown as typeof globalThis.fetch
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "unreachable" })
-	})
-
-	it("reports unreachable on a 200 with a non-JSON verify body", async () => {
-		let call = 0
-		const fetchImpl = (async () => {
-			call++
-			if (call === 1) return new Response("nope", { status: 200, headers: { "content-type": "text/plain" } })
-			return jsonResponse({})
-		}) as unknown as typeof globalThis.fetch
-		await expect(fetchOrgPolicy("key", { fetch: fetchImpl })).resolves.toEqual({ kind: "unreachable" })
+	it("bounds a stalled response body without retrying", async () => {
+		const cancel = vi.fn()
+		const fetch = responses(new Response(new ReadableStream({ cancel })))
+		await expect(fetchOrgPolicy(SSO, { endpoint: ENDPOINT, fetch })).resolves.toMatchObject({
+			kind: "unavailable",
+			reason: "timeout",
+			stage: "resolve",
+		})
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(cancel).toHaveBeenCalledOnce()
 	})
 })

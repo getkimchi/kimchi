@@ -36,6 +36,7 @@ export async function prepareActivePromptKimchiCredential(
 	installOAuth: (runtime: ModelRuntime, owner?: object) => void,
 	activeProviderId = KIMCHI_PROVIDER_ID,
 	owner?: object,
+	onRenewed?: (rotation: { previousAccessToken: string; accessToken: string }) => void,
 ): Promise<"ready" | "oauth_revoked" | "oauth_refresh_failed" | "credential_sync_failed"> {
 	if (activeProviderId !== undefined && !isKimchiProvider(activeProviderId)) return "ready"
 	try {
@@ -164,6 +165,13 @@ export async function prepareActivePromptKimchiCredential(
 			}
 		}
 		if (resolution.refreshed) {
+			if (
+				resolution.previousAccessToken &&
+				resolution.credential?.type === "oauth" &&
+				resolution.credential.access === credential.access
+			) {
+				onRenewed?.({ previousAccessToken: resolution.previousAccessToken, accessToken: credential.access })
+			}
 			clearRefreshedCredentialStale(resolution.previousAccessToken, resolution.auth.auth.apiKey, KIMCHI_PROVIDER_ID)
 		}
 		if (Date.now() + KIMCHI_OAUTH_MINIMUM_VALIDITY_MS >= credential.expires) {

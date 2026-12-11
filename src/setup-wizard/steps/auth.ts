@@ -1,4 +1,5 @@
 import { spinner } from "@clack/prompts"
+import { refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { validateApiKey } from "../../auth/validator.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
 import { readApiKeyFromConfigFile, writeApiKey } from "../../config.js"
@@ -45,6 +46,7 @@ export async function runAuthStep(state: WizardState, opts: { backable: boolean 
 			if (result.valid) {
 				s.stop("Saved API key valid.")
 				state.apiKey = currentKey
+				await refreshOrgPolicyAfterLogin()
 				return
 			}
 			s.stop(`Saved key failed validation: ${result.error ?? "unknown error"}`)
@@ -101,6 +103,7 @@ async function promptAndValidateKey(state: WizardState, backable: boolean): Prom
 			}
 
 			state.apiKey = token
+			await refreshOrgPolicyAfterLogin()
 			return
 		}
 
@@ -113,6 +116,7 @@ async function promptAndValidateKey(state: WizardState, backable: boolean): Prom
 			s.stop("API key valid.")
 			state.apiKey = tokenToValidate
 			writeApiKey(state.apiKey)
+			await refreshOrgPolicyAfterLogin()
 			return
 		}
 		s.stop(`Validation failed: ${result.error ?? "unknown error"}`)

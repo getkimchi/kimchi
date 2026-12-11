@@ -1,0 +1,180 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import type { ServerResponse } from "node:http"
+import { join } from "node:path"
+import { expect, it } from "vitest"
+import { loginInSeparateProcess } from "../tui/support/cli-login.js"
+import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
+
+const SSO_ORG = "sso-org-picked"
+const KEY_ORG = "api-key-org"
+const OAUTH_ID = "fixture-id-token"
+const VERIFY = "/ai-optimizer/v1beta/api-keys:verify"
+const resolvePath = (org: string) => `/ai-optimizer/v1beta/organizations/${org}/settings:resolve`
+
+function readPolicy(fixture: AcpFixture): unknown {
+	return JSON.parse(readFileSync(join(fixture.homeDir, ".config/kimchi/org-policy.json"), "utf8"))
+}
+
+function selectedModes(result: Awaited<ReturnType<typeof newSession>>): string[] {
+	const option = result.configOptions?.find(({ id }) => id === "permissions-mode")
+	if (option?.type !== "select") throw new Error("Missing permission modes for new session")
+	return option.options.flatMap((entry) =>
+		"options" in entry ? entry.options.map(({ value }) => value) : [entry.value],
+	)
+}
+
+function newSession(fixture: AcpFixture) {
+	return fixture.conn.request("session/new", { cwd: fixture.workDir, mcpServers: [] })
+}
+
+it("loads the selected SSO policy on first sign-in and sees a separate API-key login on the same host", async () => {
+	let challenge: string | null = null
+	const send = (res: ServerResponse, status: number, body: unknown): true => {
+		res.writeHead(status, { "content-type": "application/json" })
+		res.end(JSON.stringify(body))
+		return true
+	}
+	const fixture = await startAcpFixture({
+		artifactName: "oauth-org-policy-login",
+		responses: [],
+		telemetry: false,
+		env: (baseUrl) => ({
+			KIMCHI_API_KEY: "",
+			KIMCHI_SANDBOX: "1",
+			KIMCHI_BASE_URL: baseUrl,
+			KIMCHI_WEB_APP_URL: baseUrl,
+			KIMCHI_OAUTH_AUTHORIZE_URL: `${baseUrl}/authorize`,
+			KIMCHI_OAUTH_TOKEN_URL: `${baseUrl}/oauth/token`,
+			KIMCHI_ORGANIZATIONS_URL: `${baseUrl}/v1/organizations`,
+			KIMCHI_OAUTH_USE_ID_TOKEN: "1",
+		}),
+		seedHome(home) {
+			const path = join(home, ".config/kimchi/config.json")
+			const config = JSON.parse(readFileSync(path, "utf8"))
+			config.apiKey = undefined
+			writeFileSync(path, JSON.stringify(config))
+		},
+		httpHandler(req, res) {
+			if (req.url === "/v1/organizations")
+				return send(res, 200, {
+					organizations: [
+						{ id: KEY_ORG, name: "Other org" },
+						{ id: SSO_ORG, name: "Picked org" },
+					],
+				})
+			if (req.url === "/oauth/token") {
+				if (!challenge) return send(res, 400, { error: "invalid_grant" })
+				return send(res, 200, {
+					access_token: "fixture-access",
+					id_token: OAUTH_ID,
+					refresh_token: "fixture-refresh",
+					expires_in: 3600,
+				})
+			}
+			// Deliberately return the wrong org for SSO if the client tries to verify it.
+			if (req.url === VERIFY) return send(res, 200, { organizationId: KEY_ORG })
+			if (req.url === resolvePath(SSO_ORG)) {
+				if (req.headers["x-castai-organization-id"] !== SSO_ORG || req.headers.authorization !== `Bearer ${OAUTH_ID}`)
+					return send(res, 403, {})
+				return send(res, 200, { settings: { kimchiAllowedPermissionModes: { plan: true } } })
+			}
+			if (req.url === resolvePath(KEY_ORG))
+				return send(res, 200, { settings: { kimchiAllowedPermissionModes: { defaultMode: true } } })
+			return false
+		},
+	})
+	try {
+		expect(existsSync(join(fixture.homeDir, ".config/kimchi/org-policy.json"))).toBe(false)
+		const begin = await fixture.conn.request("_kimchi.dev/sso_begin", { region: "us" })
+		if (!begin || typeof begin !== "object" || !("authorizeUrl" in begin) || !("requestId" in begin))
+			throw new Error("Missing SSO begin details")
+		const browser = new URL(String(begin.authorizeUrl))
+		challenge = browser.searchParams.get("code_challenge")
+		expect(browser.searchParams.get("code_challenge_method")).toBe("S256")
+		expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
+		const callback = new URL(String(browser.searchParams.get("redirect_uri")))
+		callback.searchParams.set("state", String(browser.searchParams.get("state")))
+		callback.searchParams.set("code", "fixture-code")
+		expect((await fetch(callback, { signal: AbortSignal.timeout(5_000) })).ok).toBe(true)
+		expect(await fixture.conn.request("_kimchi.dev/sso_await", { requestId: begin.requestId })).toMatchObject({
+			status: "org_selection_required",
+		})
+		expect(
+			await fixture.conn.request("_kimchi.dev/sso_select_org", { requestId: begin.requestId, orgId: SSO_ORG }),
+		).toMatchObject({ status: "authenticated" })
+		expect(readPolicy(fixture)).toMatchObject({ orgId: SSO_ORG, credentialKind: "oauth" })
+		const session = await newSession(fixture)
+		expect(selectedModes(session)).toEqual(["plan"])
+		expect(fixture.fake.requests.filter((req) => req.url.endsWith("/settings:resolve")).map((req) => req.url)).toEqual([
+			resolvePath(SSO_ORG),
+		])
+
+		await loginInSeparateProcess(fixture, "fixture-replacement-key")
+		expect(readPolicy(fixture)).toMatchObject({ orgId: KEY_ORG, credentialKind: "api-key" })
+		expect(selectedModes(await newSession(fixture))).toEqual(["default"])
+		await expect(
+			fixture.conn.request("session/prompt", {
+				sessionId: session.sessionId,
+				prompt: [{ type: "text", text: "Do not start stale work" }],
+			}),
+		).rejects.toThrow(/Close and reopen this session/)
+	} finally {
+		await fixture.stop()
+	}
+})
+
+it("does not remove a newer cache when another process finishes verifying a revoked key", async () => {
+	const home = await startAcpFixture({
+		artifactName: "oauth-org-policy-cache-owner",
+		responses: [],
+		keepDirsOnStop: true,
+	})
+	const shared = { homeDirOverride: home.homeDir, workDirOverride: home.workDir }
+	let oldLaunch: Promise<AcpFixture> | undefined
+	let newer: AcpFixture | undefined
+	let reply: ServerResponse | undefined
+	let started!: () => void
+	const verifyStarted = new Promise<void>((resolve) => {
+		started = resolve
+	})
+	try {
+		await home.stop()
+		oldLaunch = startAcpFixture({
+			...shared,
+			artifactName: "oauth-org-policy-cache-revoked",
+			responses: [],
+			env: { KIMCHI_API_KEY: "revoked-key" },
+			httpHandler(req, res) {
+				if (req.url !== VERIFY) return false
+				reply = res
+				started()
+				return true
+			},
+		})
+		await Promise.race([
+			verifyStarted,
+			oldLaunch.then(() => {
+				throw new Error("Missing verify request")
+			}),
+		])
+		newer = await startAcpFixture({
+			...shared,
+			artifactName: "oauth-org-policy-cache-newer",
+			responses: [],
+			env: { KIMCHI_API_KEY: "newer-key" },
+			policy: { modes: { default: true, plan: false, auto: false, yolo: false } },
+		})
+		expect(readPolicy(newer)).toMatchObject({ orgId: "org-e2e", endpoint: newer.fake.baseUrl })
+		reply?.writeHead(401).end()
+		await oldLaunch
+		expect(readPolicy(newer)).toMatchObject({ orgId: "org-e2e", endpoint: newer.fake.baseUrl })
+	} finally {
+		if (reply && !reply.writableEnded) reply.end()
+		await oldLaunch?.then(
+			(fixture) => fixture.stop(),
+			() => undefined,
+		)
+		await newer?.stop()
+		for (const path of [home.homeDir, home.workDir]) rmSync(path, { recursive: true, force: true })
+	}
+})
