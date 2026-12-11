@@ -2558,13 +2558,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						return settledOutcome
 					}
 					// A low or medium score runs like "safe": only a high score or an
-					// unscored answer needs a person. Consent acceptance was decided
-					// above on a "safe" verdict and is unaffected.
+					// unscored answer needs a person. The answer check guards both
+					// paths. Consent acceptance was decided above on a "safe" verdict,
+					// which always passes it, so consent behaviour is unchanged.
 					if (
-						consentAccepted ||
-						(!consentRequested &&
-							classifierAnswerRunsUnprompted(verdict) &&
-							canClassifierSafeVerdictSkipPrompt(mode, promptAvailable))
+						classifierAnswerRunsUnprompted(verdict) &&
+						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
 					) {
 						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
 						return undefined

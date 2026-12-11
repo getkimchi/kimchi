@@ -9,6 +9,8 @@
  * and the fake server answers in request order (main turn → classifier → main
  * follow-up).
  */
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
@@ -60,7 +62,7 @@ for (const riskScore of ["low", "medium"] as const) {
 					{ stream: ["File written successfully."] },
 				],
 			},
-			async (_fixture, trace) => {
+			async (fixture, trace) => {
 				terminal.submit("Write a file called output.txt")
 				trace.step("submitted user prompt")
 
@@ -68,6 +70,10 @@ for (const riskScore of ["low", "medium"] as const) {
 				// on screen the session would wait here instead.
 				await waitForText(terminal, "File written successfully.", { timeoutMs: STREAM_TIMEOUT_MS })
 				trace.step("follow-up stream received (ran without asking)")
+
+				// The scripted follow-up alone does not prove the tool ran.
+				expect(readFileSync(join(fixture.workDir, "output.txt"), "utf8")).toBe("hello world")
+				trace.step("output.txt holds the written content")
 
 				const fullBuffer = terminal
 					.getBuffer()

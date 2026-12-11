@@ -1584,6 +1584,54 @@ describe("classifier outage escalation to the parent session", () => {
 		}
 	})
 
+	it.each([
+		"low",
+		"medium",
+	] as const)("runs a %s-risk requires-confirmation answer in a default-mode subagent without asking the parent", async (riskScore) => {
+		const { worker, workerCtx } = await setupEscalation({}, {})
+		const decisions = vi.fn()
+		worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const seen: PermissionRequest[] = []
+		registerAcpPrompter(TEST_SESSION_ID, {
+			request: async (req) => {
+				seen.push(req)
+				return { kind: "allow-once" }
+			},
+		})
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...needsApproval, riskScore })
+			expect(await worker.fire("tool_call", event, workerCtx)).toBeUndefined()
+			expect(classifyToolCall).toHaveBeenCalledTimes(1)
+			expect(seen).toHaveLength(0)
+			expect(decisions).toHaveBeenCalledTimes(1)
+			expect(decisions).toHaveBeenCalledWith(
+				expect.objectContaining({ decision: "accept", sourceDetail: "classifier", permissionMode: "default" }),
+			)
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
+		}
+	})
+
+	it("still asks the parent for a high-risk answer in a default-mode subagent", async () => {
+		const { worker, workerCtx } = await setupEscalation({}, {})
+		const seen: PermissionRequest[] = []
+		registerAcpPrompter(TEST_SESSION_ID, {
+			request: async (req) => {
+				seen.push(req)
+				return { kind: "allow-once" }
+			},
+		})
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(needsApproval)
+			expect(await worker.fire("tool_call", event, workerCtx)).toBeUndefined()
+			expect(classifyToolCall).toHaveBeenCalledTimes(1)
+			expect(seen).toHaveLength(1)
+			expect(seen[0]).toMatchObject({ subtitle: needsApproval.reason, riskScore: "high" })
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
+		}
+	})
+
 	it("returns deny-with-feedback for a requires-confirmation verdict", async () => {
 		const { worker, workerCtx } = await setupEscalation()
 		registerAcpPrompter(TEST_SESSION_ID, {
