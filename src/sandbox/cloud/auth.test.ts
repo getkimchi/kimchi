@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { authenticateWorkspace, authenticateWorkspaceProbe } from "./auth.js"
+import { authenticateWorkspace, authenticateWorkspaceProbe, createOrUpdateWorkspace } from "./auth.js"
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "./types.js"
 
 const BASE = "https://api.example.com"
@@ -592,5 +592,54 @@ describe("authenticateWorkspaceProbe", () => {
 			RemoteAuthError,
 		)
 		expect(mockFetch).toHaveBeenCalledTimes(2)
+	})
+})
+
+describe("createOrUpdateWorkspace secretMappings", () => {
+	async function putBody(options: Parameters<typeof createOrUpdateWorkspace>[4]): Promise<string> {
+		const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+			Response.json({ uri: "wss://h.example.com" }),
+		)
+		await createOrUpdateWorkspace("org-1", "ws-1", KEY, "desc", { endpoint: BASE, fetch, ...options })
+		return String(fetch.mock.calls[0]?.[1]?.body)
+	}
+
+	it("sends the selection under spec", async () => {
+		expect(JSON.parse(await putBody({ secretMappings: { NPM_TOKEN: "s-1" } }))).toEqual({
+			description: "desc",
+			options: {},
+			spec: { secretMappings: { NPM_TOKEN: "s-1" } },
+		})
+	})
+
+	it("sends the selection beside a template", async () => {
+		expect(JSON.parse(await putBody({ templateName: "python", secretMappings: { NPM_TOKEN: "s-1" } }))).toEqual({
+			description: "desc",
+			options: {},
+			spec: { secretMappings: { NPM_TOKEN: "s-1" } },
+			templateName: "python",
+		})
+	})
+
+	it("sends an empty selection, which means no credentials", async () => {
+		expect(JSON.parse(await putBody({ secretMappings: {} })).spec).toEqual({ secretMappings: {} })
+	})
+
+	it("leaves the body as it was without a selection", async () => {
+		expect(await putBody({})).toBe('{"description":"desc","options":{}}')
+		expect(await putBody({ templateName: "python" })).toBe(
+			'{"description":"desc","options":{},"templateName":"python"}',
+		)
+	})
+
+	it("merges the selection into a full spec", async () => {
+		const body = JSON.parse(await putBody({ spec: { resources: { cpu: "2" } }, secretMappings: { A: "s-1" } }))
+		expect(body.spec).toEqual({ resources: { cpu: "2" }, secretMappings: { A: "s-1" } })
+	})
+
+	it("still refuses a template with a full spec", async () => {
+		await expect(
+			putBody({ templateName: "python", spec: { resources: { cpu: "2" } }, secretMappings: { A: "s-1" } }),
+		).rejects.toThrow(/mutually exclusive/)
 	})
 })

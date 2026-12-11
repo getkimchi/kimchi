@@ -12,14 +12,18 @@ import { PROGRESS_TITLE } from "../new-session.js"
 import { openUrlWithFallback } from "../open-url.js"
 import type { RemoteWorkspaceService, WorkspaceTarget } from "../service.js"
 import { type CreateClient, createCreateClient } from "./create-client.js"
+import { createCredentialsReloader, loadCredentials } from "./credentials.js"
 import { createErrorMessage, startErrorMessage } from "./errors.js"
 import { runGitSignIn } from "./git-sign-in.js"
 import {
+	type CredentialsState,
 	type GitAppsState,
 	goToStep,
 	initialWizardState,
+	selectedSecretMappings,
 	type TemplatesState,
 	type WizardState,
+	withCredentials,
 	withGitApps,
 	withTemplates,
 } from "./state.js"
@@ -40,6 +44,9 @@ export interface ShowWizardOptions {
 	initial: WizardState
 	templates: Promise<TemplatesState>
 	gitApps: Promise<GitAppsState>
+	credentials: Promise<CredentialsState>
+	/** Loads the credentials again, after `r` or a sign-in. */
+	loadCredentials: () => Promise<CredentialsState>
 	onOpenSecrets: () => void
 	gitClient: GitClient
 }
@@ -62,6 +69,7 @@ function stillStartingMessage(name: string): string {
 
 /** Mount the wizard in the editor slot, as the questionnaire does. */
 function showWizard(ctx: TeleportContext, options: ShowWizardOptions): Promise<WizardExit> {
+	const reloadCredentials = createCredentialsReloader(options.loadCredentials)
 	return withTodoCrowding("remote-workspace-wizard", () =>
 		withWorkingHidden(ctx, () =>
 			withRawInputCapture(() =>
@@ -73,9 +81,15 @@ function showWizard(ctx: TeleportContext, options: ShowWizardOptions): Promise<W
 							initial: options.initial,
 							steps: WIZARD_STEPS,
 							onOpenSecrets: options.onOpenSecrets,
+							reloadCredentials,
 							signInGit: (app, signal, update) =>
 								runGitSignIn(
-									{ client: options.gitClient, ui: ctx.ui },
+									{
+										client: options.gitClient,
+										ui: ctx.ui,
+										// The sign-in made a new credential.
+										onConnected: () => reloadCredentials(update),
+									},
 									app,
 									ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal,
 									update,
@@ -86,6 +100,11 @@ function showWizard(ctx: TeleportContext, options: ShowWizardOptions): Promise<W
 								)
 								void options.gitApps.then((git) =>
 									update((state) => (state.git.status === "loading" ? withGitApps(state, git) : state)),
+								)
+								void options.credentials.then((credentials) =>
+									update((state) =>
+										state.credentials.status === "loading" ? withCredentials(state, credentials) : state,
+									),
 								)
 							},
 						},
@@ -136,7 +155,7 @@ async function createAndWait(
 
 	try {
 		progress.step("Creating workspace")
-		await client.create({ id, name, templateName })
+		await client.create({ id, name, templateName, secretMappings: selectedSecretMappings(state) })
 		progress.complete("Workspace created")
 	} catch (err) {
 		progress.stop()
@@ -159,9 +178,8 @@ async function createAndWait(
 }
 
 /**
- * Create a workspace in the terminal: name, template, a pointer to the
- * console for secrets, then create, wait until it is ready, and ask what to
- * do next.
+ * Create a workspace in the terminal: name, template, connections and
+ * credentials, then create, wait until it is ready, and ask what to do next.
  */
 export async function openCreateWizard(
 	ctx: TeleportContext,
@@ -190,6 +208,8 @@ export async function openCreateWizard(
 		(apps): GitAppsState => ({ status: "loaded", apps }),
 		(err): GitAppsState => ({ status: "failed", message: errorText(err) }),
 	)
+	const reloadCredentials = () => loadCredentials(client, ctx.signal)
+	const credentials = reloadCredentials()
 	const onOpenSecrets = () => {
 		void openUrlWithFallback(ctx.ui, consoleSecretsUrl(orgId), { what: "the credentials page" })
 	}
@@ -199,7 +219,15 @@ export async function openCreateWizard(
 	const id = (deps.newId ?? randomUUID)()
 	let state = initialWizardState({ firstWorkspace: opts.firstWorkspace, name: basename(ctx.cwd) })
 	while (true) {
-		const exit = await show(ctx, { initial: state, templates, gitApps, onOpenSecrets, gitClient })
+		const exit = await show(ctx, {
+			initial: state,
+			templates,
+			gitApps,
+			credentials,
+			loadCredentials: reloadCredentials,
+			onOpenSecrets,
+			gitClient,
+		})
 		if (exit.kind === "cancel") {
 			ctx.ui.notify(WIZARD_CANCEL_MESSAGE, "info")
 			return { kind: "cancelled" }

@@ -1,12 +1,14 @@
+import { type Component, stripTerminalSequences } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { createContext } from "../../__mocks__/context.js"
 import { createFakeRemoteWorkspaceService } from "../../__mocks__/remote-workspace-service.js"
+import { testTheme } from "../../__mocks__/theme.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import type { GitApp, GitClient } from "../git-connect/client.js"
 import type { CreateClient } from "./create-client.js"
 import { type CreateWizardDeps, openCreateWizard, type ShowWizardOptions } from "./open.js"
-import type { WizardState } from "./state.js"
+import type { CredentialsState, WizardState } from "./state.js"
 import type { WizardExit } from "./wizard-component.js"
 
 const CREATE_TAB = 4
@@ -28,6 +30,8 @@ function notices(ctx: TeleportContext, severity: string): string[] {
 function fakeClient(overrides: Partial<CreateClient> = {}): CreateClient {
 	return {
 		listTemplates: vi.fn(async () => [{ id: "t-1", name: "python", description: "Python" }]),
+		getSecretMappings: vi.fn(async () => ({})),
+		listSecretSummaries: vi.fn(async () => []),
 		create: vi.fn(async () => {}),
 		waitUntilReady: vi.fn(async (_id: string, _signal: AbortSignal, onStep: (step: "starting") => void) => {
 			onStep("starting")
@@ -58,6 +62,14 @@ const submitWith =
 			...patch,
 		},
 	})
+
+const CREDENTIALS: CredentialsState = {
+	status: "loaded",
+	rows: [
+		{ env: "GH_TOKEN", secretId: "s-gh" },
+		{ env: "NPM_TOKEN", secretId: "s-npm" },
+	],
+}
 
 const GITHUB: GitApp = { id: "gh", name: "Github", provider: "github", host: "github.com", state: "never" }
 
@@ -180,6 +192,135 @@ describe("openCreateWizard", () => {
 		expect(client.waitUntilReady).toHaveBeenCalledWith("ws-new", expect.any(AbortSignal), expect.any(Function))
 	})
 
+	it.each<[string, string[], Record<string, string> | undefined]>([
+		["every credential", [], undefined],
+		["some credentials", ["s-gh"], { NPM_TOKEN: "s-npm" }],
+		["no credential", ["s-gh", "s-npm"], {}],
+	])("creates with %s", async (_label, unchecked, secretMappings) => {
+		const ctx = makeCtx()
+		const client = fakeClient()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		const answers = submitWith({ credentials: CREDENTIALS, credentialsUnchecked: new Set(unchecked) })
+		await run(ctx, { client, showWizard: scriptedWizard(answers).showWizard })
+		expect(client.create).toHaveBeenCalledWith({ id: "ws-new", name: "proj", templateName: "python", secretMappings })
+	})
+
+	it("creates without credentials when the loaded list is empty", async () => {
+		const client = fakeClient()
+		const { showWizard } = scriptedWizard(submitWith({ credentials: { status: "loaded", rows: [] } }))
+		await run(makeCtx(), { client, showWizard })
+		expect(client.create).toHaveBeenCalledWith({
+			id: "ws-new",
+			name: "proj",
+			templateName: "python",
+			secretMappings: {},
+		})
+	})
+
+	it("a rejected credential shows the wizard again with the reason and the choices", async () => {
+		const client = fakeClient({
+			create: vi.fn(async () =>
+				Promise.reject(new RemoteAuthError("Forbidden", 403, "secret mapping is not effective for caller")),
+			),
+		})
+		const { showWizard, shown } = scriptedWizard(
+			submitWith({ credentials: CREDENTIALS, credentialsUnchecked: new Set(["s-gh"]) }),
+			() => ({ kind: "cancel" }),
+		)
+		await run(makeCtx(), { client, showWizard })
+		expect(shown[1]?.initial).toMatchObject({
+			stepIndex: CREATE_TAB,
+			createError: "A selected credential is no longer available. Refresh the list on the Credentials step.",
+			credentials: CREDENTIALS,
+			credentialsUnchecked: new Set(["s-gh"]),
+		})
+	})
+
+	it("loads the credentials while the wizard is open, and again on demand", async () => {
+		const getSecretMappings = vi.fn(async () => ({ NPM_TOKEN: "s-npm" }))
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client: fakeClient({ getSecretMappings }), showWizard })
+		expect(shown[0]?.initial.credentials).toEqual({ status: "loading" })
+		await expect(shown[0]?.credentials).resolves.toMatchObject({ status: "loaded", rows: [{ env: "NPM_TOKEN" }] })
+		expect(getSecretMappings).toHaveBeenCalledTimes(1)
+		await shown[0]?.loadCredentials()
+		expect(getSecretMappings).toHaveBeenCalledTimes(2)
+	})
+
+	it("turns a credentials load failure into a failed state, not an error", async () => {
+		const client = fakeClient({ getSecretMappings: vi.fn(async () => Promise.reject(new Error("HTTP 500"))) })
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client, showWizard })
+		await expect(shown[0]?.credentials).resolves.toEqual({ status: "failed", message: "HTTP 500" })
+	})
+
+	describe("in the mounted wizard", () => {
+		/** Mounts the real component, without the progress overlay of a create. */
+		async function mountWizard(client: CreateClient) {
+			const ctx = makeCtx()
+			let panel: Component | undefined
+			vi.mocked(ctx.ui.custom).mockImplementation(
+				(factory) =>
+					new Promise((resolve) => {
+						panel = factory({ requestRender: vi.fn() } as never, testTheme, {} as never, resolve) as Component
+					}),
+			)
+			const outcome = run(ctx, { client })
+			await vi.waitFor(() => expect(panel).toBeDefined())
+			const press = (...keys: string[]) => {
+				for (const key of keys) panel?.handleInput?.(key)
+			}
+			const text = () => (panel?.render(100) ?? []).map(stripTerminalSequences).join("\n")
+			return { press, text, outcome }
+		}
+		const RIGHT = "\x1b[C"
+
+		it("shows the credentials once they load", async () => {
+			const client = fakeClient({ getSecretMappings: vi.fn(async () => ({ NPM_TOKEN: "s-npm" })) })
+			const { press, text, outcome } = await mountWizard(client)
+			press(RIGHT, RIGHT, RIGHT)
+			await vi.waitFor(() => expect(text()).toContain("> [x] NPM_TOKEN"))
+			press("\x1b")
+			await expect(outcome).resolves.toEqual({ kind: "cancelled" })
+		})
+
+		it("r loads a list that failed before", async () => {
+			const getSecretMappings = vi.fn(async (): Promise<Record<string, string>> => ({ NPM_TOKEN: "s-npm" }))
+			getSecretMappings.mockRejectedValueOnce(new Error("offline"))
+			const { press, text, outcome } = await mountWizard(fakeClient({ getSecretMappings }))
+			press(RIGHT, RIGHT, RIGHT)
+			await vi.waitFor(() => expect(text()).toContain("Could not load credentials: offline."))
+			press("r")
+			expect(text()).toContain("Loading credentials…")
+			await vi.waitFor(() => expect(text()).toContain("> [x] NPM_TOKEN"))
+			press("\x1b")
+			await outcome
+		})
+
+		it("a git sign-in adds its credential and keeps the unchecked ones", async () => {
+			const getSecretMappings = vi.fn(
+				async (): Promise<Record<string, string>> => ({ GH_TOKEN: "s-gh", NPM_TOKEN: "s-npm" }),
+			)
+			getSecretMappings.mockResolvedValueOnce({ NPM_TOKEN: "s-npm" })
+			const { press, text, outcome } = await mountWizard(fakeClient({ getSecretMappings }))
+			press(RIGHT, RIGHT, RIGHT)
+			await vi.waitFor(() => expect(text()).toContain("> [x] NPM_TOKEN"))
+			press(" ", "\x1b[D")
+			// Connections starts on Continue; the app is the row above.
+			await vi.waitFor(() => expect(text()).toContain("> Continue"))
+			press("\x1b[A")
+			await vi.waitFor(() => expect(text()).toContain("> Github · github.com"))
+			press("\r")
+			await vi.waitFor(() => expect(text()).toContain("✓ connected"))
+			press(RIGHT)
+			await vi.waitFor(() => expect(text()).toContain("[x] GH_TOKEN"))
+			expect(text()).toContain("> [ ] NPM_TOKEN")
+			expect(getSecretMappings).toHaveBeenCalledTimes(2)
+			press("\x1b")
+			await outcome
+		})
+	})
+
 	it("Default sends no template name", async () => {
 		const ctx = makeCtx()
 		const client = fakeClient()
@@ -218,13 +359,19 @@ describe("openCreateWizard", () => {
 			.mockResolvedValueOnce(undefined)
 		const client = fakeClient({ create })
 		const { showWizard, shown } = scriptedWizard(
-			submitWith({ name: "shop", credentialsDone: true, stepIndex: CREATE_TAB }),
+			submitWith({
+				name: "shop",
+				credentials: CREDENTIALS,
+				credentialsUnchecked: new Set(["s-gh"]),
+				stepIndex: CREATE_TAB,
+			}),
 			(o) => ({ kind: "submit", state: o.initial }),
 		)
 		const outcome = await run(ctx, { client, showWizard })
 		expect(shown[1]?.initial).toMatchObject({
 			name: "shop",
-			credentialsDone: true,
+			credentials: CREDENTIALS,
+			credentialsUnchecked: new Set(["s-gh"]),
 			template: { kind: "template" },
 			stepIndex: CREATE_TAB,
 			createError: "You've reached your workspace limit: user CPU limit exceeded.",

@@ -127,11 +127,17 @@ export interface AuthenticateOptions {
 	 * Name of the organization workspace template to base the workspace on.
 	 * The server resolves it to a snapshot of the template's values at
 	 * creation time (workspaces_api.proto: template_name). Create-time-only
-	 * and immutable afterwards; mutually exclusive with `spec` on create —
-	 * the server rejects the conflict. Only pass when minting a new
+	 * and immutable afterwards; the server rejects it together with
+	 * `spec` on create, except for `spec.secretMappings`. Only pass when minting a new
 	 * workspace.
 	 */
 	templateName?: string
+	/**
+	 * The credentials to inject, as env name → secret id (create-time-only,
+	 * sent as `spec.secretMappings`). Unset injects every credential of the
+	 * caller; an empty map injects none. May be combined with `templateName`.
+	 */
+	secretMappings?: Record<string, string>
 }
 
 /** Identity resolved by verifying an API key (`workspace-tokens:verifyKey`). */
@@ -200,6 +206,18 @@ export interface ListWorkspaceTemplatesOptions extends AuthenticateOptions {
 	signal?: AbortSignal
 	/** Pre-resolved organization id — skips the verifyKey round-trip. */
 	orgId?: string
+}
+
+export interface ListSecretsOptions extends AuthenticateOptions {
+	signal?: AbortSignal
+	orgId: string
+}
+
+/** Display metadata of a stored secret. */
+export interface SecretSummary {
+	id: string
+	name: string
+	hostPattern: string
 }
 
 export interface WaitForWorkspaceReadyOptions {
