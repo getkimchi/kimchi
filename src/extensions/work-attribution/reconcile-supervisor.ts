@@ -273,9 +273,11 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		launch = resolution && "launch" in resolution ? resolution.launch : undefined
 		launchReason = resolution && "reason" in resolution ? resolution.reason : undefined
 		if (launch === undefined || epoch === undefined) {
+			owner.worker?.kill()
 			await runInProcess()
 			lastPassOutcome = signal.aborted ? "canceled" : "completed"
 		} else {
+			if (owner.worker?.alive && owner.worker.build !== launch.build) owner.worker.kill()
 			if (!owner.worker?.alive)
 				owner.worker = new ReconcileWorker({
 					launch,

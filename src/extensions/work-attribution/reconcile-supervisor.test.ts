@@ -68,6 +68,9 @@ const workerMock = vi.hoisted(() => {
 		get pid(): number | undefined {
 			return this.alive ? process.pid : undefined
 		}
+		get build(): string {
+			return this.options.launch.build
+		}
 
 		constructor(readonly options: ReconcileWorkerOptions) {
 			instances.push(this)
@@ -1689,6 +1692,28 @@ describe("worker mode", () => {
 		expect(mockedRunPass).toHaveBeenCalledOnce()
 		expect(passInputs[0].epoch).toBe(7)
 		expect(mockedTrackPRCostMetric).toHaveBeenCalledWith({ kind: "workerFailure", outcome: "crash" })
+	})
+
+	it("replaces a live worker when the next build differs", async () => {
+		enableWorker()
+		subscribe()
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(1))
+		mockedResolveWorkerLaunch.mockReturnValue({ launch: { ...workerLaunch, build: "bridge-b" } })
+		requestWorkReconciliation()
+		await vi.waitFor(() => expect(workerMock.instances[0].kill).toHaveBeenCalledOnce())
+		expect(workerMock.instances).toHaveLength(2)
+		expect(workerMock.instances[1].options.launch.build).toBe("bridge-b")
+	})
+
+	it("retires a live worker when switching to inline reconciliation", async () => {
+		enableWorker()
+		subscribe()
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(1))
+		expect(workerMock.instances[0].alive).toBe(true)
+		mockedResolveWorkerLaunch.mockReturnValue({ reason: "source-run" })
+		requestWorkReconciliation()
+		await vi.waitFor(() => expect(workerMock.instances[0].kill).toHaveBeenCalledOnce())
+		expect(readReconciliationStatus(directory)?.mode).toBe("inline")
 	})
 
 	it("replaces a worker that is no longer alive on the next pass", async () => {
