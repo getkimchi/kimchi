@@ -56,6 +56,35 @@ describe("buildArtifactLinkChunks", () => {
 			"kimchi.dev": { type: "artifact", modelId: "kimi-k3", requestedModelId: "auto" },
 		})
 	})
+
+	it("retains the timestamped text block's metadata, including epoch source time", () => {
+		const chunks = buildArtifactLinkChunks({
+			messageId: "km.3",
+			artifacts: [artifact],
+			fallbackAttribution: { modelId: "kimi-k3", requestedModelId: "auto" },
+			sourceTimestamp: 0,
+		})
+		expect(chunks[0]._meta).toEqual({
+			"kimchi.dev": {
+				type: "artifact",
+				modelId: "kimi-k3",
+				requestedModelId: "auto",
+				sourceTimestamp: "1970-01-01T00:00:00.000Z",
+			},
+		})
+	})
+
+	it("preserves artifact and model metadata when source time is invalid", () => {
+		const chunks = buildArtifactLinkChunks({
+			messageId: "km.3",
+			artifacts: [artifact],
+			fallbackAttribution: { modelId: "kimi-k3", requestedModelId: "auto" },
+			sourceTimestamp: Number.NaN,
+		})
+		expect(chunks[0]._meta).toEqual({
+			"kimchi.dev": { type: "artifact", modelId: "kimi-k3", requestedModelId: "auto" },
+		})
+	})
 })
 
 describe("TurnArtifactBuffer > emitNow", () => {
@@ -98,15 +127,28 @@ describe("TurnArtifactBuffer > emitNow", () => {
 
 	it("emits listed paths mid-turn and the flush skips them (no double chip)", () => {
 		const buf = new TurnArtifactBuffer()
-		buf.noteTextBlock("km.5")
+		buf.noteTextBlock("km.5", { modelId: "kimi-k3", requestedModelId: "auto" }, 0)
 		collect(buf)
 		const mid = links(buf.emitNow([plan]))
 		expect(mid).toHaveLength(1)
-		expect(mid[0]).toMatchObject({ messageId: "km.5", content: { name: "emit-plan.md" } })
-		// flush emits only the remaining artifact.
+		expect(mid[0]).toMatchObject({
+			messageId: "km.5",
+			content: { name: "emit-plan.md" },
+			_meta: {
+				"kimchi.dev": {
+					type: "artifact",
+					modelId: "kimi-k3",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
+				},
+			},
+		})
+		// flush emits only the remaining artifact, with the same block's source time.
 		const end = links(buf.flush())
 		expect(end).toHaveLength(1)
-		expect(end[0]).toMatchObject({ content: { name: "emit-note.pdf" } })
+		expect(end[0]).toMatchObject({
+			content: { name: "emit-note.pdf" },
+			_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+		})
 	})
 
 	it("ignores unbuffered paths", () => {

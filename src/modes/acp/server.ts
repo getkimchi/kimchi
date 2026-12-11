@@ -155,7 +155,6 @@ import type {
 	PermissionModeState,
 	SessionPermissionFlagController,
 } from "../../extensions/permissions/types.js"
-import { StreamDesanitizer } from "../../extensions/pii-redaction/stream-desanitizer.js"
 import {
 	EXEC_DEREF_TOOLS,
 	substituteTokens,
@@ -260,7 +259,13 @@ import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
-import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
+import {
+	type NoteTextBlock,
+	forwardAssistantDelta as projectAssistantDelta,
+	correctEmittedModelMeta as projectModelCorrection,
+	forwardThinkingTails as projectThinkingTails,
+	forwardUnsentMessageText as projectUnsentMessageText,
+} from "./live-message-projection.js"
 import {
 	buildModelThinkingMeta,
 	configuredModelDescription,
@@ -2570,116 +2575,13 @@ export class KimchiAcpAgent {
 		sessionId: string,
 		entry: SessionRecord,
 		event: Extract<AgentSessionEvent, { type: "message_update" }>,
-		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined) => void,
+		noteTextBlock?: NoteTextBlock,
 	): void {
-		const ame = event.assistantMessageEvent
-		if ((ame.type !== "text_delta" && ame.type !== "thinking_delta") || !ame.delta) return
-		let messageId = entry.contentIndexToBlockId.get(ame.contentIndex)
-		if (messageId === undefined) {
-			messageId = `km.${entry.nextBlockId++}`
-			entry.contentIndexToBlockId.set(ame.contentIndex, messageId)
-		}
-		// Artifact links attach to the turn's last text block id.
-		// Thinking ids are never registered: a chunk on one would
-		// render as an empty agent message on kind-keyed clients.
-		if (ame.type === "text_delta") {
-			noteTextBlock?.(messageId, event.message.role === "assistant" ? modelAttributionFrom(event.message) : undefined)
-		}
-		// modelAttributionFrom reads the partial assistant message — the
-		// same best-known tuple the auto-model extension learns from — so
-		// the first chunk of a block carries its attribution and a later
-		// chunk corrects it if `responseModel` lands mid-stream.
-		const modelMeta =
-			event.message.role === "assistant"
-				? modelMetaFor(entry.emittedModelMeta, messageId, modelAttributionFrom(event.message))
-				: undefined
-		this.send({
-			sessionId,
-			update: {
-				sessionUpdate: ame.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk",
-				content: {
-					type: "text",
-					// Presentation-side token substitution: the session file and
-					// provider keep `[ENTITY_N]` tokens; the user's IDE sees the
-					// original — text AND thinking deltas (both are user-facing display;
-					// thinking tails drain at message end in forwardThinkingTails).
-					// No session vault → markers mode passthrough.
-					text: this.pushText(sessionId, entry, ame.contentIndex, ame.delta),
-				},
-				messageId,
-				...spreadModelMeta(modelMeta),
-			},
-		})
-		// Track streamed text length only — thinking is not restored at
-		// message_end and must not be re-emitted from that path.
-		if (ame.type === "text_delta") {
-			const streamed = entry.streamedText.get(ame.contentIndex) ?? ""
-			entry.streamedText.set(ame.contentIndex, streamed + ame.delta)
-		}
+		projectAssistantDelta(sessionId, entry, event, (notification) => this.send(notification), noteTextBlock)
 	}
 
-	/**
-	 * Feed one text block's stream through its session desanitizer. No
-	 * vault → passthrough without allocating state (markers mode pays
-	 * zero cost).
-	 */
-	private pushText(sessionId: string, entry: SessionRecord, contentIndex: number, text: string): string {
-		let desanitizer = entry.streamDesanitizers.get(contentIndex)
-		if (!desanitizer) {
-			const vault = vaultForSession(sessionId)
-			if (!vault) return text
-			desanitizer = new StreamDesanitizer(vault)
-			entry.streamDesanitizers.set(contentIndex, desanitizer)
-		}
-		return desanitizer.push(text)
-	}
-
-	/**
-	 * Drain a block's desanitizer at block end. An empty result means no
-	 * desanitizer existed (markers mode) or nothing was held.
-	 */
-	private flushText(entry: SessionRecord, contentIndex: number): string {
-		const desanitizer = entry.streamDesanitizers.get(contentIndex)
-		if (!desanitizer) return ""
-		entry.streamDesanitizers.delete(contentIndex)
-		return desanitizer.flush()
-	}
-
-	/**
-	 * Thinking blocks' desanitizer tails. Streaming routes thinking deltas
-	 * through substitution, so a token split across the block's last deltas
-	 * is held back; the held tail goes out here as the block's final
-	 * agent_thought_chunk, on the id its streamed chunks used. Text blocks
-	 * drained in forwardUnsentMessageText above; any remaining desanitizer
-	 * after this pass (a block dropped from the final message) is flushed
-	 * and DISCARDED — content indexes restart at 0 next turn, so no
-	 * desanitizer may outlive the message that allocated its index.
-	 */
 	private forwardThinkingTails(sessionId: string, entry: SessionRecord, msg: AssistantMessage): void {
-		if (!Array.isArray(msg.content)) return
-		for (const [index, block] of msg.content.entries()) {
-			if (block.type !== "thinking") continue
-			const tail = this.flushText(entry, index)
-			if (!tail) continue
-			let messageId = entry.contentIndexToBlockId.get(index)
-			if (messageId === undefined) {
-				messageId = `km.${entry.nextBlockId++}`
-				entry.contentIndexToBlockId.set(index, messageId)
-			}
-			const modelMeta = modelMetaFor(entry.emittedModelMeta, messageId, modelAttributionFrom(msg))
-			this.send({
-				sessionId,
-				update: {
-					sessionUpdate: "agent_thought_chunk",
-					content: { type: "text", text: tail },
-					messageId,
-					...spreadModelMeta(modelMeta),
-				},
-			})
-		}
-		for (const index of [...entry.streamDesanitizers.keys()]) {
-			this.flushText(entry, index)
-		}
+		projectThinkingTails(sessionId, entry, msg, (notification) => this.send(notification))
 	}
 
 	/**
@@ -2778,39 +2680,9 @@ export class KimchiAcpAgent {
 		sessionId: string,
 		entry: SessionRecord,
 		msg: AssistantMessage,
-		noteTextBlock?: (messageId: string, attribution: ModelAttribution | undefined) => void,
+		noteTextBlock?: NoteTextBlock,
 	): void {
-		if (!Array.isArray(msg.content)) return
-		msg.content.forEach((block, index) => {
-			if (block.type !== "text") return
-			const streamed = entry.streamedText.get(index) ?? ""
-			const unstreamed = block.text === streamed || (streamed && !block.text.startsWith(streamed))
-			// Even an unstreamed-remainder block routes through the desanitizer
-			// (token substitution applies to this emission too), and a fully
-			// streamed block can STILL hold bytes back (a token cut by the last
-			// delta) — flush drains them. Empty emits drop out below.
-			const substituted = unstreamed ? "" : this.pushText(sessionId, entry, index, block.text.slice(streamed.length))
-			const emitted = substituted + this.flushText(entry, index)
-			if (!emitted) return
-			let messageId = entry.contentIndexToBlockId.get(index)
-			if (messageId === undefined) {
-				messageId = `km.${entry.nextBlockId++}`
-				entry.contentIndexToBlockId.set(index, messageId)
-			}
-			// Text blocks only reach here (filtered above).
-			noteTextBlock?.(messageId, modelAttributionFrom(msg))
-			const modelMeta = modelMetaFor(entry.emittedModelMeta, messageId, modelAttributionFrom(msg))
-			this.send({
-				sessionId,
-				update: {
-					sessionUpdate: "agent_message_chunk",
-					content: { type: "text", text: emitted },
-					messageId,
-					...spreadModelMeta(modelMeta),
-				},
-			})
-			entry.streamedText.set(index, block.text)
-		})
+		projectUnsentMessageText(sessionId, entry, msg, (notification) => this.send(notification), noteTextBlock)
 	}
 
 	/**
@@ -2818,37 +2690,7 @@ export class KimchiAcpAgent {
 	 * entry-level only, so it also serves unsolicited runs (no active turn).
 	 */
 	private correctEmittedModelMeta(sessionId: string, entry: SessionRecord, msg: AssistantMessage): void {
-		// A provider may report the served model only on this final message,
-		// so every streamed chunk carried the requested-id fallback. When the
-		// authoritative attribution differs from what a block id already
-		// emitted — and the restore path sent no chunk for it — land the
-		// correction explicitly: a zero-length chunk on that id. Content-append
-		// is a no-op and the client's last-wins rule
-		// (docs/acp-model-attribution.md) applies the served ref.
-		const authoritativeAttribution = modelAttributionFrom(msg)
-		for (const [contentIndex, blockId] of entry.contentIndexToBlockId) {
-			// Correction only: ids that already carried an attribution. A block
-			// that streamed without one (malformed partial events) has nothing to
-			// correct, and the restore path above covers un-streamed text.
-			if (!entry.emittedModelMeta.has(blockId)) continue
-			const modelMeta = modelMetaFor(entry.emittedModelMeta, blockId, authoritativeAttribution)
-			if (modelMeta === undefined) continue
-			// Match the correction's update kind to the block's real chunks — a
-			// thinking block corrected as agent_message_chunk would render a
-			// spurious empty agent message on clients keyed by kind. The final
-			// message's content array is index-aligned with the streamed
-			// contentIndexes (the restore path above relies on the same pairing).
-			const blockKind = msg.content[contentIndex]?.type
-			this.send({
-				sessionId,
-				update: {
-					sessionUpdate: blockKind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk",
-					content: { type: "text", text: "" },
-					messageId: blockId,
-					...spreadModelMeta(modelMeta),
-				},
-			})
-		}
+		projectModelCorrection(sessionId, entry, msg, (notification) => this.send(notification))
 	}
 
 	/**
@@ -2912,7 +2754,10 @@ export class KimchiAcpAgent {
 		entry.previousQueue = { steering: steering.previousQueue, followUp: followUp.previousQueue }
 		for (const update of [...steering.sessionUpdates, ...followUp.sessionUpdates]) {
 			if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
-			const prompt = takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
+			// Only steers were rewritten; a follow-up must not consume a steer's rewrite.
+			const prompt = steering.sessionUpdates.includes(update)
+				? takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
+				: update.content.text
 			const event = { sessionId: entry.session.sessionId, prompt }
 			for (const message of subagentQueuePromptMessages(route.parentSessionId, event)) this.send(message)
 		}
@@ -3215,8 +3060,8 @@ export class KimchiAcpAgent {
 					this.forwardAssistantDelta(sessionId, entry, event)
 					return
 				}
-				this.forwardAssistantDelta(sessionId, entry, event, (messageId, attribution) =>
-					turn.artifactBuffer.noteTextBlock(messageId, attribution),
+				this.forwardAssistantDelta(sessionId, entry, event, (messageId, attribution, sourceTimestamp) =>
+					turn.artifactBuffer.noteTextBlock(messageId, attribution, sourceTimestamp),
 				)
 
 				// Tool call argument generation started — emit pending tool_call so
@@ -3408,8 +3253,8 @@ export class KimchiAcpAgent {
 				// sent === block.text.length for every block, so nothing extra
 				// goes out here. Emitted before usage accounting so ordering
 				// relative to emitUsageUpdate is unchanged.
-				this.forwardUnsentMessageText(sessionId, entry, msg, (messageId, attribution) =>
-					turn.artifactBuffer.noteTextBlock(messageId, attribution),
+				this.forwardUnsentMessageText(sessionId, entry, msg, (messageId, attribution, sourceTimestamp) =>
+					turn.artifactBuffer.noteTextBlock(messageId, attribution, sourceTimestamp),
 				)
 				this.forwardThinkingTails(sessionId, entry, msg)
 				this.correctEmittedModelMeta(sessionId, entry, msg)
@@ -3792,7 +3637,7 @@ export class KimchiAcpAgent {
 		return withSubagentSessionLink(content, this.subagentSessionForTool(sessionId, toolCallId))
 	}
 
-	private presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate {
+	private presentToolCall<T extends SessionUpdate>(toolName: string, update: T): T {
 		return presentAgentToolCall(update, toolName, clientSupportsSubagents(this.clientCapabilities))
 	}
 

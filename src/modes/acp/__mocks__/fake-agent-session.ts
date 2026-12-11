@@ -68,7 +68,7 @@ export function asSession(fake: BaseFakeAgentSession): AgentSession {
 }
 
 /** A complete assistant message for ACP server event fixtures. */
-export function makeAssistantMessage(content?: unknown[]): AssistantMessage {
+export function makeAssistantMessage(content?: unknown[], timestamp = 0): AssistantMessage {
 	return {
 		role: "assistant",
 		content: (content ?? [{ type: "text", text: "" }]) as AssistantMessage["content"],
@@ -84,7 +84,7 @@ export function makeAssistantMessage(content?: unknown[]): AssistantMessage {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 		stopReason: "stop",
-		timestamp: 0,
+		timestamp,
 	}
 }
 

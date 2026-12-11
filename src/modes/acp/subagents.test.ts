@@ -117,6 +117,60 @@ function streamChild(session: ProjectionFakeSession, text: string): void {
 	session.emit({ type: "agent_settled" } as AgentSessionEvent)
 }
 
+function emitAssistantSource(session: ProjectionFakeSession, text: string, timestamp: number): void {
+	const message = {
+		role: "assistant" as const,
+		content: [{ type: "text" as const, text }],
+		api: "test",
+		provider: "test",
+		model: "test-model",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop" as const,
+		timestamp,
+	}
+	session.emit({ type: "message_start", message } as AgentSessionEvent)
+	session.emit({
+		type: "message_update",
+		message,
+		assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text, partial: message },
+	} as AgentSessionEvent)
+	session.emit({ type: "message_end", message } as AgentSessionEvent)
+}
+
+function emitUserSource(session: ProjectionFakeSession, text: string, timestamp: number): void {
+	session.emit({
+		type: "message_start",
+		message: { role: "user", content: [{ type: "text", text }], timestamp },
+	} as AgentSessionEvent)
+}
+
+function emitToolResultSource(
+	session: ProjectionFakeSession,
+	toolCallId: string,
+	toolName: string,
+	text: string,
+	timestamp: number,
+): void {
+	const message = {
+		role: "toolResult" as const,
+		toolCallId,
+		toolName,
+		content: [{ type: "text" as const, text }],
+		details: {},
+		isError: false,
+		timestamp,
+	}
+	session.emit({ type: "message_start", message })
+	session.emit({ type: "message_end", message })
+}
+
 function emitBackgroundAgentResult(
 	root: ProjectionFakeSession,
 	toolCallId: string,
@@ -136,6 +190,7 @@ function emitBackgroundAgentResult(
 		result: { content: [{ type: "text", text }], details: { status: "background", agentId } },
 		isError: false,
 	} as unknown as AgentSessionEvent)
+	emitToolResultSource(root, toolCallId, "Agent", text, 1)
 }
 
 describe("subagent event parsing and capability gate", () => {
@@ -300,6 +355,31 @@ describe("subagent registry and child projection", () => {
 		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe(prompt)
 	})
 
+	it("does not apply a child steer rewrite to an earlier follow-up", async () => {
+		const { agent, updates } = await createRoot("parent")
+		agents.push(agent)
+		const child = new ProjectionFakeSession("native-child")
+		createChild(agent, childEvent("parent", child))
+		const route = subagentRegistry(agent).getLive(child.sessionId)
+		if (!route) throw new Error("Expected live child route")
+		updates.length = 0
+
+		child.emit({ type: "queue_update", steering: [], followUp: ["expanded source"] } as AgentSessionEvent)
+		Reflect.set(route.record, "steerEchoRewrites", [{ original: "/skill:review", rewritten: "expanded source" }])
+		child.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+
+		const chunks = updates.filter((entry) => update(entry).sessionUpdate === "session_message_chunk")
+		expect(chunks.map((entry) => update(entry))).toMatchObject([
+			{
+				content: { type: "text", text: "expanded source" },
+			},
+			{
+				content: { type: "text", text: "/skill:review" },
+			},
+		])
+	})
+
 	it("keeps only a genuine resumption on the parent after queue projection", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
@@ -307,6 +387,7 @@ describe("subagent registry and child projection", () => {
 		createChild(agent, childEvent("parent", child))
 		child.emit({ type: "queue_update", steering: ["Budget reminder"], followUp: [] } as AgentSessionEvent)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		emitUserSource(child, "Budget reminder", 303)
 		updates.length = 0
 
 		createChild(
@@ -385,6 +466,72 @@ describe("subagent registry and child projection", () => {
 		])
 	})
 
+	it("uses each parent and child record's own assistant timestamps", async () => {
+		const { agent, root, updates } = await createRoot("parent")
+		agents.push(agent)
+		const child = new ProjectionFakeSession("native-child")
+		createChild(agent, childEvent("parent", child))
+		updates.length = 0
+		root.emit({ type: "agent_start" } as AgentSessionEvent)
+		child.emit({ type: "agent_start" } as AgentSessionEvent)
+		emitAssistantSource(root, "parent text", 111)
+		emitAssistantSource(child, "child text", 222)
+		for (const [session, text] of [
+			[root, "parent result"],
+			[child, "child result"],
+		] as const) {
+			session.emit({
+				type: "tool_execution_start",
+				toolCallId: "shared-provider-id",
+				toolName: "bash",
+				args: { command: text },
+			} as AgentSessionEvent)
+			session.emit({
+				type: "tool_execution_end",
+				toolCallId: "shared-provider-id",
+				toolName: "bash",
+				result: { content: [{ type: "text", text }] },
+				isError: false,
+			} as AgentSessionEvent)
+		}
+		emitToolResultSource(child, "shared-provider-id", "bash", "child result", 444)
+		emitToolResultSource(root, "shared-provider-id", "bash", "parent result", 333)
+		child.emit({ type: "agent_settled" } as AgentSessionEvent)
+		root.emit({ type: "agent_settled" } as AgentSessionEvent)
+
+		const chunks = updates.filter((entry) => update(entry).sessionUpdate === "agent_message_chunk")
+		expect(chunks.map((entry) => [entry.sessionId, update(entry)._meta])).toEqual([
+			[
+				"parent",
+				{
+					"kimchi.dev": {
+						modelId: "test/test-model",
+						requestedModelId: "test/test-model",
+						sourceTimestamp: "1970-01-01T00:00:00.111Z",
+					},
+				},
+			],
+			[
+				"native-child",
+				{
+					"kimchi.dev": {
+						modelId: "test/test-model",
+						requestedModelId: "test/test-model",
+						sourceTimestamp: "1970-01-01T00:00:00.222Z",
+					},
+				},
+			],
+		])
+		const terminal = updates.filter(
+			(entry) => update(entry).sessionUpdate === "tool_call_update" && update(entry).status === "completed",
+		)
+		expect(terminal.map((entry) => [entry.sessionId, update(entry)._meta])).toEqual([
+			["parent", { piToolCallId: "shared-provider-id" }],
+			["native-child", { piToolCallId: "shared-provider-id" }],
+		])
+		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
+	})
+
 	it("releases child subscriptions and tool links when the parent closes", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
@@ -447,7 +594,8 @@ describe("subagent registry and child projection", () => {
 		createChild(agent, childEvent("parent", child, { background: true }))
 		emitBackgroundAgentResult(root, "provider-agent-call", "run-early-child", "Early result")
 
-		expect(update(updates.at(-1) as SessionNotification).content).toEqual([
+		const terminal = updates.findLast((item) => update(item).status === "completed")
+		expect(update(terminal as SessionNotification).content).toEqual([
 			{ type: "content", content: { type: "text", text: "Early result" } },
 			{ type: "session", sessionId: "early-child" },
 		])
@@ -462,7 +610,7 @@ describe("subagent registry and child projection", () => {
 		root.emit({ type: "agent_start" } as AgentSessionEvent)
 		emitBackgroundAgentResult(root, "provider-agent-call", "run-late-child", "Agent started in background.")
 
-		const terminal = updates.findLast((item) => update(item).sessionUpdate === "tool_call_update")
+		const terminal = updates.findLast((item) => update(item).status === "completed")
 		if (!terminal) throw new Error("Expected the Agent result update")
 		expect(update(terminal).content).toEqual([
 			{ type: "content", content: { type: "text", text: "Agent started in background." } },
@@ -551,6 +699,7 @@ describe("subagent registry and child projection", () => {
 		updates.length = 0
 		child.emit({ type: "queue_update", steering: ["root input"], followUp: [] } as AgentSessionEvent)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		emitUserSource(child, "root input", 505)
 		expect(updates.some((entry) => update(entry).sessionUpdate === "user_message_chunk")).toBe(true)
 		expect(updates.every((entry) => update(entry).sessionUpdate !== "session_message")).toBe(true)
 	})
