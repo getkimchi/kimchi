@@ -26,7 +26,7 @@ test("Plan mode survives restart without another assistant turn", async ({ termi
 		await session.start()
 		await session.turn("Establish this session", "REPLAY_SESSION_READY")
 		terminal.submit("/permissions mode plan")
-		await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { full: false })
+		await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { full: false })
 		steps.push({
 			label: "user selected Plan without another model turn",
 			at: new Date().toISOString(),
@@ -41,7 +41,7 @@ test("Plan mode survives restart without another assistant turn", async ({ termi
 		})
 		const requestCount = fixture.fake.requests.filter((entry) => entry.url === "/openai/v1/chat/completions").length
 		await session.restart()
-		await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		expect(fixture.fake.requests.filter((entry) => entry.url === "/openai/v1/chat/completions")).toHaveLength(
 			requestCount,
 		)
@@ -116,7 +116,7 @@ for (const referenceState of ["changed", "missing"] as const) {
 		try {
 			await session.start()
 			terminal.submit("/permissions mode plan")
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { full: false })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { full: false })
 			terminal.submit("Prepare the approved snapshot")
 			await waitForText(terminal, "Execute the plan", { timeoutMs: STREAM_TIMEOUT_MS })
 			const planPath = join(realpathSync(fixture.workDir), ".kimchi", "plans", "approved-snapshot.md")
@@ -275,7 +275,7 @@ test("approved plan edits save separate files and reopen full requirements after
 	try {
 		await session.start()
 		terminal.submit("/permissions mode plan")
-		await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { full: false })
+		await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { full: false })
 		terminal.submit("Prepare the editable plan.")
 		await waitForText(terminal, "Execute the plan", { timeoutMs: STREAM_TIMEOUT_MS })
 		terminal.keyPress(Key.Enter)

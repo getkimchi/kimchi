@@ -14,7 +14,7 @@ import { readJsonCached } from "../config/json.js"
 import { readStatusLineConfig } from "../config/status-line-config.js"
 import { parseTag } from "../config/tags.js"
 import { getActiveAgentCount } from "../extensions/agents/index.js"
-import { isAutoRoutedModel } from "../extensions/auto-model/constants.js"
+import { isAutoRoutedModel, splitModelDisplayName } from "../extensions/auto-model/constants.js"
 import { getBillingStatusLine } from "../extensions/billing/status.js"
 import { formatBudgetStatusLine, formatCreditsStatusLine } from "../extensions/billing/status-line-format.js"
 import { getActiveFerment, getFermentContinuationPolicy } from "../extensions/ferment/index.js"
@@ -58,7 +58,7 @@ type SegmentRaw =
 	| { kind: "context"; percent: number; pctColor?: "error" | "warning" }
 	| { kind: "budget"; percentage: string }
 	| { kind: "ferment"; prefix: string; prefixWidth: number }
-	| { kind: "ferment-v2"; state: string }
+	| { kind: "ferment-v2"; state: string; withoutResumeHint: string }
 	| { kind: "work-pr"; compact: string }
 
 /** A single piece of the status line. */
@@ -384,6 +384,14 @@ const STEPS: CompactionStep[] = [
 		apply: (segs) => dropFermentPrefix(segs),
 	},
 	{
+		name: "drop-ferment-v2-resume-hint",
+		apply: (segs, ctx) =>
+			recompactSegment(segs, "ferment", "ferment-v2", (raw) => {
+				const text = ctx.accent(raw.withoutResumeHint)
+				return { id: "ferment", text, width: visibleWidth(text), raw }
+			}),
+	},
+	{
 		name: "compact-ferment-v2",
 		apply: (segs, ctx) =>
 			recompactSegment(segs, "ferment", "ferment-v2", (raw) => {
@@ -515,8 +523,9 @@ function fitWithBudgetStep(segments: Segment[], width: number, theme: Theme): Se
 }
 
 function buildModelSegment(ctx: ExtensionContext, theme: Theme): Segment {
-	const modelId = ctx.model?.id ?? "n/a"
-	const text = `${accentText(theme, modelId)} ${dimText(theme, "→ ctrl+p")}`
+	const displayName = ctx.model?.name ? splitModelDisplayName(ctx.model.name).name : ""
+	const modelLabel = displayName || ctx.model?.id || "Auto"
+	const text = `${accentText(theme, modelLabel)} ${dimText(theme, "→ ctrl+p")}`
 	return { id: "model", text, width: visibleWidth(text) }
 }
 
@@ -773,7 +782,11 @@ function buildFermentSegment(
 			id: "ferment",
 			text,
 			width: visibleWidth(text),
-			raw: { kind: "ferment-v2", state: runStatus.split(" · ")[0] },
+			raw: {
+				kind: "ferment-v2",
+				state: runStatus.split(" · ")[0],
+				withoutResumeHint: runStatus.replace(/ · \/ferment-v2 resume$/, ""),
+			},
 		}
 	}
 	const display = formatFermentStatusLineDisplay(getActiveFerment(), getFermentContinuationPolicy(), {

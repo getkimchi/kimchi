@@ -62,6 +62,16 @@ const MODELS_WITH_OVERRIDE: FakeModel[] = [
 	},
 ]
 
+const MODEL_LABELS: Record<string, string> = {
+	auto: "Auto",
+	routed: "Fake Routed",
+	override: "Fake Override",
+}
+
+function modelLabel(model: string): string {
+	return MODEL_LABELS[model] ?? model
+}
+
 function requestsTo<T extends { url: string }>(fixture: { fake: { requests: T[] } }, path: string): T[] {
 	return fixture.fake.requests.filter((request) => request.url.startsWith(path))
 }
@@ -139,7 +149,7 @@ test("/model autocomplete lists the backend-advertised Auto and selects it", asy
 
 			terminal.submit("")
 			await waitForText(terminal, "Default model: kimchi-dev/auto", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("Auto selected")
 		},
 	)
@@ -165,7 +175,7 @@ test("backend-routed auto learns the pick, announces it, and resumes as auto", a
 		terminal.submit("Choose a model for this session")
 		await waitForText(terminal, "First routed reply.", { timeoutMs: STREAM_TIMEOUT_MS })
 		await waitForText(terminal, "auto picked routed.", { timeoutMs: STREAM_TIMEOUT_MS, full: false })
-		await waitForText(terminal, "auto → ctrl+p", { timeoutMs: STREAM_TIMEOUT_MS })
+		await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: STREAM_TIMEOUT_MS })
 
 		terminal.submit("Keep using it")
 		await waitForText(terminal, "Second routed reply.", { timeoutMs: STREAM_TIMEOUT_MS })
@@ -262,7 +272,7 @@ test("a new session installs the catalog's Auto as the default for an entitled a
 				timeoutMs: INPUT_TIMEOUT_MS,
 				full: false,
 			})
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("new session rolled into the catalog's Auto")
 			terminal.submit("Route my first prompt")
 			await waitForText(terminal, "Default Auto reply.", { timeoutMs: STREAM_TIMEOUT_MS })
@@ -306,7 +316,7 @@ test("a switched-away install rolls back to Auto on the next new session", async
 				timeoutMs: INPUT_TIMEOUT_MS,
 				full: false,
 			})
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("new session rolled the switched-away default back to Auto")
 			const settingsPath = join(fixture.homeDir, ".config", "kimchi", "harness", "settings.json")
 			expect(JSON.parse(readFileSync(settingsPath, "utf-8"))).not.toHaveProperty("autoDefaultApplied")
@@ -332,12 +342,12 @@ test("Ctrl+P cycles through concrete models and wraps back to Auto", async ({ te
 			responses: [],
 		},
 		async (_fixture, trace) => {
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			terminal.keyPress("p", { ctrl: true })
-			await waitForText(terminal, "routed → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Fake Routed → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("cycled to concrete model")
 			terminal.keyPress("p", { ctrl: true })
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("wrapped to Auto")
 		},
 	)
@@ -356,7 +366,7 @@ test("a session-scoped /model choice survives resume but not /new or restart", a
 		// First launch installs Auto as the default, so the session starts on Auto.
 		launchKimchi(terminal, fixture, [], fixture.seedEnv, { exitMarker })
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-		await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+		await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 		terminal.submit("/model kimchi-dev/override")
 		await waitForText(terminal, "Model: override", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 		terminal.submit("Use my concrete model")
@@ -375,7 +385,7 @@ test("a session-scoped /model choice survives resume but not /new or restart", a
 		// applied a second time, so the notice does not appear again.
 		launchKimchi(terminal, fixture, [], fixture.seedEnv, { exitMarker })
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-		await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+		await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 		expect(viewText(terminal)).not.toContain("New sessions start on Auto (the default).")
 		terminal.submit("/quit")
 		await waitForText(terminal, exitMarker, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
@@ -383,9 +393,9 @@ test("a session-scoped /model choice survives resume but not /new or restart", a
 		// The session-scoped choice still survives resuming that session.
 		launchKimchi(terminal, fixture, ["-r", sessionId ?? ""], fixture.seedEnv)
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-		await waitForText(terminal, "override → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+		await waitForText(terminal, "Fake Override → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 		terminal.submit("/new")
-		await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+		await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 		const chatRequests = requestsTo(fixture, "/openai/v1/chat/completions")
 		expect(chatRequests).toHaveLength(1)
 		expect(requestModel(chatRequests[0]?.body)).toBe("override")
@@ -465,10 +475,16 @@ for (const command of ["/new", "/clear"] as const) {
 					responses: [{ stream: ["Session reset sentinel."] }],
 				},
 				async (fixture, trace) => {
-					await waitForText(terminal, `${c.launchModel} → ctrl+p`, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+					await waitForText(terminal, `${modelLabel(c.launchModel)} → ctrl+p`, {
+						timeoutMs: INPUT_TIMEOUT_MS,
+						full: false,
+					})
 					if (c.switchTo) {
 						terminal.submit(`/model kimchi-dev/${c.switchTo}`)
-						await waitForText(terminal, `${c.switchTo} → ctrl+p`, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+						await waitForText(terminal, `${modelLabel(c.switchTo)} → ctrl+p`, {
+							timeoutMs: INPUT_TIMEOUT_MS,
+							full: false,
+						})
 					}
 					terminal.submit("Render the session reset sentinel")
 					await waitForText(terminal, "Session reset sentinel.", { timeoutMs: STREAM_TIMEOUT_MS })
@@ -476,7 +492,7 @@ for (const command of ["/new", "/clear"] as const) {
 					terminal.submit(command)
 					await waitForText(terminal, "New session started", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 					await expect(terminal.getByText("Session reset sentinel.", { full: false })).not.toBeVisible()
-					expect(viewText(terminal)).toContain(`${c.expectedModel} → ctrl+p`)
+					expect(viewText(terminal)).toContain(`${modelLabel(c.expectedModel)} → ctrl+p`)
 					trace.step(c.step)
 				},
 			)
@@ -504,7 +520,7 @@ test("a saved Auto default keeps working across restarts", async ({ terminal }) 
 			},
 		},
 		async (fixture, trace) => {
-			await waitForText(terminal, "auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Auto → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			expect(viewText(terminal)).not.toContain("New sessions start on Auto (the default).")
 			trace.step("saved default restored without re-install")
 			terminal.submit("Use my saved model")
@@ -644,7 +660,7 @@ test("auto requests go out without the provider-pinning headers", async ({ termi
 			// A concrete request from the same block keeps its pin — the strip is
 			// per-request for auto-routed models only, not a block-level config change.
 			terminal.submit("/model kimchi-dev/routed")
-			await waitForText(terminal, "routed → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, "Fake Routed → ctrl+p", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			terminal.submit("Now use the concrete model")
 			await waitForText(terminal, "Concrete pinned reply.", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForTurnToSettle(fixture.fake.requests)

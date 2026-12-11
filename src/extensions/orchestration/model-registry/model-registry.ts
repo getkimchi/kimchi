@@ -42,7 +42,7 @@ function modelIdToName(id: string): string {
 }
 
 function deriveName(m: ModelMetadata): string {
-	return m.display_name.trim().length > 0 ? m.display_name : modelIdToName(m.slug)
+	return m.display_name?.trim() || modelIdToName(m.slug)
 }
 
 export interface ModelRegistryWarning {

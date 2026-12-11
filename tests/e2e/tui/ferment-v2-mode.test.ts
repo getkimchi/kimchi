@@ -156,10 +156,10 @@ test("experimental Ferment V2 leaves Plan mode, writes, and completes", async ({
 			],
 		},
 		async (fixture, trace) => {
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
 			terminal.submit(`/ferment-v2 create ${outputFile} containing exactly done and verify it`)
 			await waitForText(terminal, "Ferment V2 created.", { timeoutMs: 5_000 })
-			await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, { timeoutMs: 5_000 })
+			await waitForText(terminal, /auto(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: 5_000 })
 			await waitForText(terminal, acceptedFinal, { timeoutMs: 15_000 })
 			await waitForText(terminal, "Ferment V2 complete.", { timeoutMs: 5_000 })
 			expect(readFileSync(join(fixture.workDir, outputFile), "utf-8")).toBe("done")
