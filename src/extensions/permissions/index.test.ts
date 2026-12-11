@@ -1062,10 +1062,15 @@ describe("classifier health reporting", () => {
 		})
 		const harness = createPermissionsHarness(["bash"], { auto: true })
 		const ctx = { ...createClassifierContext(), mode: "rpc", hasUI: true } as unknown as ExtensionContext
+		const decisions = vi.fn()
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
 		await harness.fire("session_start", {}, ctx)
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
 		expect(await harness.fire("tool_call", event, ctx)).toBeUndefined()
 		expect(subtitles).toEqual([CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE])
+		expect(decisions).toHaveBeenCalledWith(
+			expect.objectContaining({ sourceDetail: "allow_once", classifierFailureCode: "no_candidates" }),
+		)
 	})
 
 	it("points a blocked subagent's model at the main agent", async () => {
@@ -2624,6 +2629,25 @@ describe("classifier outage escalation to the parent session", () => {
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
 			vi.useRealTimers()
+		}
+	})
+
+	it("attributes a parent-surface decision to the classifier failure without leaking it into a valid confirmation", async () => {
+		const { worker, workerCtx } = await setupEscalation()
+		const decisions = vi.fn()
+		worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		registerAcpPrompter(TEST_SESSION_ID, { request: async () => ({ kind: "allow-once" as const }) })
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
+			await worker.fire("tool_call", event, workerCtx)
+			expect(decisions).toHaveBeenCalledWith(
+				expect.objectContaining({ sourceDetail: "allow_once", classifierFailureCode: "no_candidates" }),
+			)
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(needsApproval)
+			await worker.fire("tool_call", event, workerCtx)
+			expect(decisions.mock.calls.at(-1)?.[0]).not.toHaveProperty("classifierFailureCode")
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
 		}
 	})
 
@@ -9958,7 +9982,9 @@ describe("inline worker permissions", () => {
 		it("accepts an independently safe call after re-classifying without approvals", async () => {
 			const fixture = await setupAuto()
 			const decisions = vi.fn()
+			const observations = vi.fn()
 			fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+			fixture.worker.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, observations)
 			vi.mocked(classifyToolCall).mockResolvedValueOnce(consentFlaggedSafe).mockResolvedValueOnce(consentFreeSafe)
 
 			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toBeUndefined()
@@ -9969,6 +9995,50 @@ describe("inline worker permissions", () => {
 			expect(decisions).toHaveBeenCalledWith(
 				expect.objectContaining({ decision: "accept", sourceDetail: "classifier", permissionMode: "auto" }),
 			)
+			expect(observations).toHaveBeenCalledTimes(2)
+			expect(observations.mock.calls.map(([payload]) => payload)).toEqual([
+				expect.objectContaining({ invocationKind: "primary", success: true, outcome: "success", fromBreaker: false }),
+				expect.objectContaining({
+					invocationKind: "second_check",
+					success: true,
+					outcome: "success",
+					fromBreaker: false,
+				}),
+			])
+		})
+
+		it("does not let a telemetry subscriber change an allow decision", async () => {
+			const fixture = await setupAuto()
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(consentFreeSafe)
+			fixture.worker.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, () => {
+				throw new Error("SENTINEL_SECRET telemetry writer failed")
+			})
+
+			await expect(call(fixture.worker, fixture.workerCtx, "bash", { command })).resolves.toBeUndefined()
+			expect(classifyToolCall).toHaveBeenCalledOnce()
+		})
+
+		it("reports a cached breaker outcome without a second provider call", async () => {
+			const fixture = await setupAuto()
+			const observations = vi.fn()
+			fixture.worker.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, observations)
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "requires-confirmation",
+				reason: "SENTINEL_SECRET",
+				ok: false,
+				failureCode: "timeout",
+			})
+			await call(fixture.worker, fixture.workerCtx, "bash", { command })
+			await call(fixture.worker, fixture.workerCtx, "bash", { command })
+
+			expect(classifyToolCall).toHaveBeenCalledOnce()
+			expect(observations).toHaveBeenCalledTimes(2)
+			expect(observations.mock.calls[1]?.[0]).toMatchObject({
+				outcome: "breaker_cached_failure",
+				fromBreaker: true,
+				failureCode: "timeout",
+				success: false,
+			})
 		})
 
 		it("uses the consent-free confirmation verdict for the existing block flow", async () => {
@@ -10006,6 +10076,23 @@ describe("inline worker permissions", () => {
 			expect(classifyToolCall).toHaveBeenCalledTimes(2)
 			expect(health).toHaveBeenCalledOnce()
 			expect(health).toHaveBeenCalledWith({ failureCode: "invalid_output", missingRefs: [] })
+		})
+
+		it("emits one exception record and rethrows an unexpected classifier error", async () => {
+			const fixture = await setupAuto()
+			const observations = vi.fn()
+			fixture.worker.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, observations)
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(consentFlaggedSafe).mockRejectedValueOnce(new Error("boom"))
+
+			await expect(call(fixture.worker, fixture.workerCtx, "bash", { command })).rejects.toThrow("boom")
+			expect(observations).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					invocationKind: "second_check",
+					outcome: "exception",
+					success: false,
+					failureCode: "provider_error",
+				}),
+			)
 		})
 
 		it("reports health for a degraded consent-free classification", async () => {

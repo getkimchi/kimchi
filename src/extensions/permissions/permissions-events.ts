@@ -18,6 +18,7 @@
 
 import type {
 	ClassifierFailureCode,
+	ClassifierVerdict,
 	ModeChangeReason,
 	PermissionMode,
 	PermissionModeState,
@@ -34,7 +35,29 @@ export const PERMISSION_EVENTS = {
 	PLAN_APPROVED: "permissions:plan_approved",
 	CLASSIFIER_UNAVAILABLE: "permissions:classifier_unavailable",
 	CLASSIFIER_DEGRADED: "permissions:classifier_degraded",
+	CLASSIFIER_CALL_COMPLETED: "permissions:classifier_call_completed",
 } as const
+
+export type ClassifierCallOutcome = "success" | "failed" | "aborted" | "breaker_cached_failure" | "exception"
+export type ClassifierInvocationKind = "primary" | "second_check"
+
+/** One invocation of the standalone permission classifier, not a session
+ * model request. Counts records for LLM-call volume, never distinct tool ids:
+ * a gate can legitimately invoke primary and second-check classifiers on the
+ * same tool id. Provenance and timings only — no tool-input or model text. */
+export interface PermissionClassifierCallCompletedPayload {
+	toolCallId: string
+	toolName: string
+	permissionMode: PermissionMode
+	invocationKind: ClassifierInvocationKind
+	durationMs: number
+	success: boolean
+	outcome: ClassifierCallOutcome
+	fromBreaker: boolean
+	verdict?: ClassifierVerdict
+	classifierModelId?: string
+	failureCode?: ClassifierFailureCode
+}
 
 export interface ClassifierUnavailablePayload {
 	failureCode: Exclude<ClassifierFailureCode, "aborted">
@@ -157,6 +180,11 @@ export interface PermissionToolDecisionPayload {
 	sourceDetail: PermissionDecisionSourceDetail
 	/** Permission mode the decision was made under (for prompts: when the prompt opened). */
 	permissionMode: PermissionMode
+	/** Set only when a failed classifier caused this prompt's decision.
+	 * Ordinary prompts, valid safe/confirmation verdicts, and no-UI blocks
+	 * intentionally omit it. An abort after the failure prompt was shown keeps
+	 * the cause; a classifier abort itself carries no failure code. */
+	classifierFailureCode?: Exclude<ClassifierFailureCode, "aborted">
 	/** Present when the gated call was issued by another tool (e.g. a codemode
 	 *  script); the call id is `<parent>/<n>`. */
 	parentToolCallId?: string

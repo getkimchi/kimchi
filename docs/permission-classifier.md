@@ -21,6 +21,26 @@ three models is missing from the catalog, the call is classified as usual and
 nothing is shown to the user. The `permissions:classifier_degraded` event is
 still emitted for such a call.
 
+## Observation
+
+With usage reporting enabled, `permission_classifier_call.completed` records one
+completed classifier invocation. It carries `success` for a valid verdict
+(both `safe` and `requires-confirmation`), bounded `outcome`/`failure_code`,
+selected `classifier_model`, `duration_ms`, `permission_mode`, `tool_use_id`,
+and `invocation_kind` (`primary` / `second_check`). `from_breaker=true` marks
+the stored-failure outcome. Ordinary interactive default-mode prompts are not
+classifier calls. Count records for invocation rates: two real checks can use
+one tool id. The OTEL buffer is best-effort; reporting cannot change a
+permission decision or wait on network I/O.
+
+An actual user decision downstream of a failed classification also has
+`classifier_failure_code`. It distinguishes a failure fallback prompt from a
+normal prompt after successful classification. Valid safe/confirmation verdicts
+and no-UI blocks do not claim that this code describes a user prompt. The
+bounded code only records why the classifier was unavailable (including any
+full-ladder or breaker outcome). No prompt text, command, file path, tool
+input, model reason, missing catalog refs, or provider error text is exported.
+
 ## What happens on a failure
 
 A failed classification (timeout, provider error, unparseable output) is not a

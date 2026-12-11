@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TelemetryConfig } from "../../../config.js"
+import type { ClassifierFailureCode } from "../../permissions/types.js"
 import { logEvents } from "./../otlp-test-utils.js"
 import { TelemetryContext } from "./../session-context.js"
-import { handleToolDecision, TOOL_DECISION_EVENT } from "./permissions.js"
+import {
+	CLASSIFIER_CALL_COMPLETED_EVENT,
+	handleClassifierCallCompleted,
+	handleToolDecision,
+	TOOL_DECISION_EVENT,
+} from "./permissions.js"
 
 function makeConfig(): TelemetryConfig {
 	return {
@@ -341,5 +347,181 @@ describe("handleToolDecision", () => {
 			expect(event).toBeDefined()
 		})
 		expect(event?.attrs.tool_name).toBe("getJiraIssue")
+	})
+
+	it.each([
+		["allow_once", "accept"],
+		["allow_remember", "accept"],
+		["deny", "reject"],
+		["abort", "reject"],
+	] as const)("marks a %s decision that was caused by classifier failure", async (sourceDetail, decision) => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleToolDecision(ctx, {
+			toolCallId: `tc-${sourceDetail}`,
+			toolName: "bash",
+			decision,
+			sourceDetail,
+			permissionMode: "auto",
+			classifierFailureCode: "timeout",
+		})
+		ctx.flushLogBuffer()
+		await vi.waitFor(() => {
+			expect(logEvents(globalThis.fetch as ReturnType<typeof vi.fn>)).toHaveLength(1)
+		})
+		const event = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>)[0]
+		expect(event?.attrs.classifier_failure_code).toBe("timeout")
+	})
+
+	it("omits failure provenance for ordinary or out-of-contract decisions", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		for (const classifierFailureCode of [undefined, "aborted", "not_a_code"]) {
+			handleToolDecision(ctx, {
+				toolCallId: "tc-normal",
+				toolName: "bash",
+				decision: "accept",
+				sourceDetail: "allow_once",
+				permissionMode: "auto",
+				...(classifierFailureCode ? { classifierFailureCode } : {}),
+			})
+		}
+		expect(Array.from(logEvents(globalThis.fetch as ReturnType<typeof vi.fn>))).toHaveLength(0)
+	})
+})
+
+describe("handleClassifierCallCompleted", () => {
+	let originalFetch: typeof globalThis.fetch
+	beforeEach(() => {
+		originalFetch = globalThis.fetch
+		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+	})
+	afterEach(() => {
+		globalThis.fetch = originalFetch
+	})
+
+	const base = {
+		toolCallId: "tc-classify",
+		toolName: "bash",
+		permissionMode: "auto",
+		invocationKind: "primary",
+		durationMs: 812,
+		fromBreaker: false,
+	} as const
+
+	function records() {
+		return logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+			(e) => e.eventName === CLASSIFIER_CALL_COMPLETED_EVENT,
+		)
+	}
+
+	it("emits a valid verdict with bounded identity and no diagnostic text", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		ctx.currentModel = "auto"
+		handleClassifierCallCompleted(ctx, {
+			...base,
+			success: true,
+			outcome: "success",
+			verdict: "safe",
+			classifierModelId: "minimax-m3",
+			reason: "SENTINEL_SECRET",
+		})
+		ctx.flushLogBuffer()
+		await vi.waitFor(() => expect(records()).toHaveLength(1))
+		const attrs = records()[0]?.attrs ?? {}
+		expect(attrs).toMatchObject({
+			tool_use_id: "tc-classify",
+			tool_name: "bash",
+			permission_mode: "auto",
+			invocation_kind: "primary",
+			duration_ms: "812",
+			success: "true",
+			outcome: "success",
+			from_breaker: "false",
+			classifier_model: "minimax-m3",
+			verdict: "safe",
+			schema_version: "1",
+			model: "auto",
+		})
+		expect(JSON.stringify(attrs)).not.toContain("SENTINEL_SECRET")
+	})
+
+	it.each([
+		"no_candidates",
+		"no_api_key",
+		"auth_unavailable",
+		"auth_timeout",
+		"timeout",
+		"provider_error",
+		"invalid_output",
+		"budget_exhausted",
+		"aborted",
+	] as const satisfies readonly ClassifierFailureCode[])("preserves the classifier failure code %s", async (failureCode) => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleClassifierCallCompleted(ctx, {
+			...base,
+			success: false,
+			outcome: failureCode === "aborted" ? "aborted" : "failed",
+			failureCode,
+		})
+		ctx.flushLogBuffer()
+		await vi.waitFor(() => expect(records()).toHaveLength(1))
+		const attrs = records()[0]?.attrs ?? {}
+		expect(attrs.failure_code).toBe(failureCode)
+		expect(attrs.success).toBe("false")
+		expect(attrs.outcome).toBe(failureCode === "aborted" ? "aborted" : "failed")
+		expect(attrs.verdict).toBeUndefined()
+		expect(attrs.classifier_model).toBeUndefined()
+	})
+
+	it("distinguishes stored-breaker and thrown-exception failures", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleClassifierCallCompleted(ctx, {
+			...base,
+			invocationKind: "second_check",
+			durationMs: 0,
+			success: false,
+			outcome: "breaker_cached_failure",
+			fromBreaker: true,
+			failureCode: "budget_exhausted",
+		})
+		handleClassifierCallCompleted(ctx, {
+			...base,
+			success: false,
+			outcome: "exception",
+			failureCode: "provider_error",
+		})
+		ctx.flushLogBuffer()
+		await vi.waitFor(() => expect(records()).toHaveLength(2))
+		expect(records()[0]?.attrs).toMatchObject({
+			invocation_kind: "second_check",
+			outcome: "breaker_cached_failure",
+			from_breaker: "true",
+			success: "false",
+		})
+		expect(records()[1]?.attrs).toMatchObject({ outcome: "exception", failure_code: "provider_error" })
+	})
+
+	it.each([
+		{ failureCode: "not_a_code" },
+		{ invocationKind: "repeat" },
+		{ permissionMode: "unknown" },
+		{ durationMs: -1 },
+		{ success: "yes" },
+		{ success: true, outcome: "failed" },
+		{ success: false, outcome: "success" },
+		{ outcome: "exception", failureCode: "timeout" },
+		{ outcome: "unknown_outcome" },
+		{ outcome: "breaker_cached_failure", fromBreaker: false },
+		{ outcome: "failed", fromBreaker: true },
+		{ success: true, outcome: "success" },
+	])("rejects a non-conforming classification payload %j", async (invalid) => {
+		const ctx = new TelemetryContext(makeConfig())
+		handleClassifierCallCompleted(ctx, {
+			...base,
+			success: false,
+			outcome: "failed",
+			...invalid,
+		})
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(records()).toHaveLength(0)
 	})
 })
