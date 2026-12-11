@@ -360,8 +360,8 @@ function installPatch(theme: ThinkingThemeLike): () => void {
 			const thinkingSuppressed = getThinkingStepsMode(thinkingScopeKey) === "none"
 			const thinkingActive =
 				thinkingBlocks.length > 0 && getActiveThinkingState(message.timestamp, thinkingScopeKey).active
-			// Quiet work draws nothing while thinking streams; the status line says
-			// "Thinking" instead. Users who show thinking keep the live preview.
+			// Quiet work draws nothing while thinking streams; the status line
+			// animates instead. Users who show thinking keep the live preview.
 			const thinkingQuietNow = thinkingActive && this.hideThinkingBlock && isQuietWorkActive()
 			const thinkingDrawn = thinkingBlocks.length > 0 && !thinkingSuppressed && !thinkingQuietNow
 			const hasVisibleContent = hasVisibleTextContent(message) || thinkingDrawn
