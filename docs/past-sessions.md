@@ -2,7 +2,7 @@
 
 Interactive TUI sessions and ACP sessions can discover and inspect **closed** Kimchi sessions saved on the same machine without reopening or waking them. Print runs, native `--mode rpc` runs, and subagent workers do not register these tools.
 
-Unlike live cross-session messaging ([`docs/session-messages.md`](./session-messages.md)), past-session recall is strictly read-only and requires no opt-in or approval preference. It still works when `/session-messages disable` is set.
+Past-session recall is read-only and works even when [live session messages](./session-messages.md) are disabled.
 
 ## Tools
 

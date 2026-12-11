@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs"
 import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -13,15 +13,13 @@ import { chatRequests } from "./support/wire-requests.js"
 test.use(TUI_TEST_CONFIG)
 
 /** A home under a short alias that keeps the inbox below the macOS Unix socket path limit. */
-function messagesHome(enabled: boolean | undefined = true) {
+function messagesHome() {
 	const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "ksm-"))
 	const home = join(root, "home")
 	return {
 		dir: join(home, ".config/kimchi/live-sessions"),
 		seedHome: (homeDir: string) => {
 			symlinkSync(homeDir, home, "dir")
-			if (enabled !== undefined)
-				writeFileSync(join(homeDir, ".config/kimchi/harness/session-messages.json"), JSON.stringify({ enabled }))
 			return { env: { HOME: home } }
 		},
 		remove: () => rmSync(root, { recursive: true, force: true }),
@@ -82,8 +80,6 @@ test("takes peer messages without a dialog while a questionnaire is open, in arr
 				seedHome: home.seedHome,
 			},
 			async (fixture, trace) => {
-				terminal.submit("/session-messages enable")
-				await waitForText(terminal, "Sessions on this machine can message each other.")
 				terminal.submit("Ask me about the label.")
 				await waitForText(terminal, "1. Yes", { full: false })
 				const inbox = await inboxIn(home.dir)
@@ -150,10 +146,8 @@ test("refuses an agent's message to a fresh untouched session, then takes untagg
 	}
 })
 
-test("autocompletes a spaced session name from a hyphenated @query before messages are enabled", async ({
-	terminal,
-}) => {
-	const home = messagesHome(undefined)
+test("autocompletes a spaced session name from a hyphenated @query", async ({ terminal }) => {
+	const home = messagesHome()
 	try {
 		await runKimchiSession(
 			terminal,
@@ -185,7 +179,7 @@ test("autocompletes a spaced session name from a hyphenated @query before messag
 					await waitForText(terminal, "@fix-checkout-rounding", { full: false })
 					await waitForText(terminal, '"Fix checkout rounding"', { full: false })
 					await waitForText(terminal, "/work/shop", { full: false })
-					trace.step("Hyphenated @query autocompletes spaced session name as slug tag with title on undecided profile")
+					trace.step("Hyphenated @query autocompletes spaced session name as slug tag with title")
 				} finally {
 					peer.close()
 				}
@@ -233,8 +227,6 @@ test("holds the questionnaire of another session's request, and the agent sends 
 				seedHome: home.seedHome,
 			},
 			async (fixture, trace) => {
-				terminal.submit("/session-messages enable")
-				await waitForText(terminal, "Sessions on this machine can message each other.")
 				const inbox = await inboxIn(home.dir)
 				// Checkout's inbox: it says who it is and keeps every message that reaches it.
 				const received: unknown[] = []
@@ -309,8 +301,6 @@ test.describe("approval dialog at 80x24", () => {
 					seedHome: home.seedHome,
 				},
 				async () => {
-					terminal.submit("/session-messages enable")
-					await waitForText(terminal, "Sessions on this machine can message each other.")
 					const inbox = await inboxIn(home.dir)
 					// A dialog body as the working session builds it for a 200-line write: 14 rows.
 					const body = [

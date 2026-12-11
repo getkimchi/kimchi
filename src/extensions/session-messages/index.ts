@@ -22,11 +22,6 @@
  * takes no message from an agent until a user links it with a tag (or writes
  * to it directly with a leading tag).
  *
- * Messages between sessions stay off until the user allows them, once per
- * profile (`session-messages.json`, like PR watching's `pr-watch.json`): a
- * session asks once on the first @tag, message_agent, or watch_session call.
- * Until then sessions only answer who they are, so they can find each other.
- *
  * Every TUI session listens on a Unix socket in a private (0700)
  * folder, `~/.config/kimchi/live-sessions/<ref>.sock`, where ref is the
  * last six hex digits of its session id (Pi ids are UUIDv7, so the first
@@ -35,10 +30,9 @@
  * while it answers; a socket nobody listens on is left by a crashed session
  * and is removed. `message_agent` hands the text to the target, which steers
  * it into its conversation as `<cross-session-message from="name [ref]">`
- * and starts a turn when idle. The user turns messages on once, for every
- * session of the profile; after that a TUI session takes every message
- * once active (or linked by a user's @tag). An ACP client takes only the
- * reply its own message asked for.
+ * and starts a turn when idle. Unless `/session-messages disable` turned
+ * messages off, an active TUI session (or one linked by a user's @tag)
+ * takes messages. An ACP client takes only the reply its own message asked for.
  *
  * Each connection carries a request and an acknowledgment. A watch, or a
  * message an older session holds for approval, can also return one final
@@ -86,14 +80,7 @@ import { isHarnessSteer } from "../steer-marker.js"
 import { workRepository } from "../work-attribution/scope.js"
 import { menuItems, settingsMenu } from "./menu.js"
 import { acpClientLeftOut, takesPart } from "./session-policy.js"
-import {
-	choosePreference,
-	REQUEST_CHOICES,
-	type RequestSettings,
-	readRequestSettings,
-	updateSettings,
-	waitMs,
-} from "./settings.js"
+import { REQUEST_CHOICES, type RequestSettings, readRequestSettings, updateSettings, waitMs } from "./settings.js"
 import {
 	ask,
 	isRef,
@@ -131,13 +118,12 @@ export function liveSessionsDir(): string {
 /** One saved choice for every session of this profile, like PR watching's pr-watch.json. */
 const preferenceFile = (path?: string) => path ?? join(getAgentDir(), "session-messages.json")
 
-/** undefined: never asked. */
-export function readSessionMessagesPreference(path?: string): boolean | undefined {
+/** On unless the profile saved "disabled": true. */
+export function readSessionMessagesPreference(path?: string): boolean {
 	try {
-		const value = readJsonCached(preferenceFile(path)).enabled
-		return typeof value === "boolean" ? value : undefined
+		return readJsonCached(preferenceFile(path)).disabled !== true
 	} catch {
-		return undefined
+		return true
 	}
 }
 
@@ -160,12 +146,8 @@ export const limitNotice = (limit: number | "off") =>
 		? "Sessions keep messaging each other until you write in a session or press Esc. /session-messages limit <number> sets a limit."
 		: `Sessions send up to ${limit} messages in a row without you. /session-messages limit <number|off> changes it.`
 
-/** The last line of the one-time question, whichever asks it. */
-export const REMEMBERED = "Yes lets your sessions message each other from now on. /session-messages changes it."
 export const ENABLED_NOTICE = "Sessions on this machine can message each other. /session-messages disable turns it off."
 export const DISABLED_NOTICE = "Session messages are off. /session-messages enable turns them on."
-const UNDECIDED_NOTICE =
-	"Session messages are off until you allow them; Kimchi asks the first time you tag a session with @ or the agent calls message_agent or watch_session. /session-messages enable turns them on."
 
 /** What the receiving user sees: who wrote and what, without the wrapper and reply line meant for the model. */
 const renderMessage: MessageRenderer<{
@@ -671,38 +653,6 @@ export function createSessionMessagesExtension(
 				...(hasUserInput ? {} : { fresh: true }),
 			}
 
-		/**
-		 * The one question, asked once per profile; whoever asks meanwhile waits for the same answer. `answer` is this
-		 * session's own user's answer, undefined when the saved choice or another session's answer decided.
-		 */
-		async function allow(
-			title: string,
-			detail: string,
-			ctx: ExtensionContext,
-			signal?: AbortSignal,
-		): Promise<{ enabled: boolean; answer?: boolean; aborted?: boolean }> {
-			if (signal?.aborted) return { enabled: false, aborted: true }
-			const choice = readPreference()
-			if (choice !== undefined) return { enabled: choice }
-			const text = detail ? `${detail}\n${REMEMBERED}` : REMEMBERED
-			let answer: boolean | undefined
-			const { enabled, asked, aborted } = await choosePreference(
-				preferenceFile(options.preferenceFile),
-				async () => {
-					const chosen = await sessionPromptQueue(ctx.sessionManager).enqueue(
-						() => (signal ? ctx.ui.confirm(title, text, { signal }) : ctx.ui.confirm(title, text)),
-						signal,
-					)
-					if (!signal?.aborted) answer = chosen
-					return chosen
-				},
-				signal,
-			)
-			if (aborted || signal?.aborted) return { enabled: false, aborted: true }
-			if (asked) ctx.ui.notify(enabled ? ENABLED_NOTICE : DISABLED_NOTICE, "info")
-			return { enabled, answer }
-		}
-
 		const requestSettings = () => readRequestSettings(preferenceFile(options.preferenceFile))
 
 		/** Whether the next questionnaire goes to the requesting session instead of this session's user. */
@@ -711,7 +661,7 @@ export function createSessionMessagesExtension(
 			!askHereNext &&
 			requester?.askHere === false &&
 			takesPart(ctx.mode) &&
-			readPreference() === true
+			readPreference()
 
 		const endAnswerWait = () => {
 			clearTimeout(answerWait?.timer)
@@ -800,7 +750,7 @@ export function createSessionMessagesExtension(
 			const delegation = asking?.delegation
 			const ours = () => requester === asking && asking === turnRequester && !approvalsHere && localInputs === 0
 			if (settings.approvals === "me" || !asking || !delegation || !ours()) return undefined
-			if (!me || ctx.mode !== "tui" || readPreference() !== true) return undefined
+			if (!me || ctx.mode !== "tui" || !readPreference()) return undefined
 			return (async () => {
 				const target = await peerAt(asking.ref)
 				// Checked again after the lookup: the user may have written, or another request arrived, meanwhile.
@@ -957,7 +907,7 @@ export function createSessionMessagesExtension(
 
 		/** Tells this session's agent something to act on; nothing once session messages are turned off. */
 		function notify(content: string, title: string, text: string) {
-			if (readPreference() !== true) return
+			if (!readPreference()) return
 			pi.sendMessage(
 				{
 					customType: CROSS_SESSION_NOTICE_TYPE,
@@ -1014,7 +964,7 @@ export function createSessionMessagesExtension(
 				}
 				return reply({ ok: true })
 			}
-			if (readPreference() !== true) return reply({ ok: false, error: "it has session messages turned off" })
+			if (!readPreference()) return reply({ ok: false, error: "it has session messages turned off" })
 			if (request.type === "delegate") {
 				if (!isRef(request.ref) || request.ref === self?.ref) return reply({ ok: false, error: "malformed request" })
 				links.add(request.ref)
@@ -1144,7 +1094,6 @@ export function createSessionMessagesExtension(
 			}
 			// An ACP client cannot show anything between turns, so it takes only the reply its own message asked for.
 			if (ctx.mode !== "tui") return reply({ ok: false, error: "its client takes only replies to its own messages" })
-			// The user turned messages on once, for every session of the profile; a message needs no further yes.
 			deliver()
 			return reply({ ok: true })
 		}
@@ -1298,7 +1247,7 @@ export function createSessionMessagesExtension(
 			async getSuggestions(lines, cursorLine, cursorCol, options) {
 				const line = lines[cursorLine] ?? ""
 				const typed = typedTag(line.slice(0, cursorCol))
-				const offerSessions = typed !== undefined && readPreference() !== false
+				const offerSessions = typed !== undefined && readPreference()
 				const [files, peers] = await Promise.all([
 					Promise.resolve()
 						.then(() => current.getSuggestions(lines, cursorLine, cursorCol, options))
@@ -1439,15 +1388,12 @@ export function createSessionMessagesExtension(
 			approvalsHere = false
 			// The user is here: calls waiting for another session ask them instead.
 			settleApprovals()
-			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || readPreference() === false) return undefined
+			if (!takesPart(ctx.mode) || tagWords(event.text).length === 0 || !readPreference()) return undefined
 			// ACP passes a /skill prompt in already expanded, and a tag in the skill's text is not the user's.
 			if (event.text.startsWith(SKILL_INVOKE_PREFIX)) return undefined
 			const peers = await listPeers(dir, self?.ref)
 			const tagged = taggedIn(event.text, peers)
 			if (tagged.length === 0) return undefined
-			const tags = tagged.map((peer) => tagOf(peer, peers)).join(", ")
-			const { enabled, answer } = await allow(`Message ${tags}?`, "", ctx)
-			if (!enabled || answer === false) return undefined
 			linkTeam(tagged)
 			const { targets, rest } = leadingTags(event.text, peers)
 			// The agent passes on what it cannot: an ACP prompt it never saw would end with nothing on the client's
@@ -1524,7 +1470,7 @@ export function createSessionMessagesExtension(
 
 		pi.registerCommand("session-messages", {
 			description:
-				"Let Kimchi sessions on this machine message each other, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|off|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never]",
+				"Turn messages between Kimchi sessions on this machine off or on, and choose who answers their questions and approvals: /session-messages [enable|disable|limit <number>|off|questions agent|requester|me|approvals me|agent|requester|wait 1|2|5|never]",
 			getArgumentCompletions: (prefix) =>
 				["enable", "disable", "limit", "questions", "approvals", "wait"]
 					.filter((choice) => choice.startsWith(prefix.trim()))
@@ -1534,7 +1480,7 @@ export function createSessionMessagesExtension(
 				const file = preferenceFile(options.preferenceFile)
 				if (choice === undefined && ctx.mode === "tui") {
 					// One save after another, so an older change never lands over a newer one.
-					let saved: Promise<unknown> = Promise.resolve()
+					let saved = Promise.resolve()
 					// In the prompt queue, so a permission prompt or questionnaire waits instead of covering the menu.
 					await sessionPromptQueue(ctx.sessionManager).enqueue(() =>
 						ctx.ui.custom<void>((_tui, theme, _keybindings, done) =>
@@ -1553,8 +1499,7 @@ export function createSessionMessagesExtension(
 					return
 				}
 				// Without a menu, the current values; the words after /session-messages change them.
-				if (choice === undefined)
-					return ctx.ui.notify(readPreference() === undefined ? `${UNDECIDED_NOTICE}\n${summary()}` : summary(), "info")
+				if (choice === undefined) return ctx.ui.notify(summary(), "info")
 				if (Object.hasOwn(REQUEST_CHOICES, choice)) {
 					const choices = REQUEST_CHOICES[choice as keyof typeof REQUEST_CHOICES]
 					if (value === undefined || !Object.hasOwn(choices, value)) {
@@ -1580,12 +1525,8 @@ export function createSessionMessagesExtension(
 					ctx.ui.notify(limitNotice(readHopLimit(options.preferenceFile)), "info")
 					return
 				}
-				if (choice === "enable" || choice === "disable") await updateSettings(file, { enabled: choice === "enable" })
-				const preference = applyPreference(ctx)
-				ctx.ui.notify(
-					preference === true ? ENABLED_NOTICE : preference === false ? DISABLED_NOTICE : UNDECIDED_NOTICE,
-					"info",
-				)
+				if (choice === "enable" || choice === "disable") await updateSettings(file, { disabled: choice === "disable" })
+				ctx.ui.notify(applyPreference(ctx) ? ENABLED_NOTICE : DISABLED_NOTICE, "info")
 			},
 		})
 
@@ -1602,7 +1543,7 @@ export function createSessionMessagesExtension(
 		/** Acts on the saved on/off choice, which the user may just have changed. */
 		function applyPreference(ctx: ExtensionContext) {
 			const preference = readPreference()
-			if (preference !== true) {
+			if (!preference) {
 				endAnswerWait()
 				settleApprovals()
 				const me = describe()
@@ -1625,7 +1566,7 @@ export function createSessionMessagesExtension(
 					const me = describe()
 					const subagents = listSubagents(ctx.sessionManager.getSessionId())
 					const preference = readPreference()
-					const peers = preference === false ? [] : await listPeers(dir, me?.ref, signal)
+					const peers = preference ? await listPeers(dir, me?.ref, signal) : []
 					const sections = [
 						me
 							? `This session is ${address(me)}, the name other sessions use to message it (not listed below).`
@@ -1652,32 +1593,22 @@ export function createSessionMessagesExtension(
 								].join("  ·  "),
 							)
 							.join("\n")
-					if (preference === false) {
+					if (!preference) {
 						sections.push(
 							`${DISABLED_NOTICE} Open /session-messages to change settings, or tag a session with @ after enabling.`,
 						)
+					} else if (peers.length === 0) {
+						sections.push("No other Kimchi session is running on this machine.")
 					} else {
-						if (preference === undefined) {
-							sections.push(
-								"Session messages are not enabled yet: calling message_agent, calling watch_session, or tagging a session with @ asks your user once to allow them (or they can run /session-messages enable).",
-							)
+						const reachable = peers.filter((peer) => !peer.fresh || links.has(peer.ref))
+						const fresh = peers.filter((peer) => peer.fresh && !links.has(peer.ref))
+						if (reachable.length > 0) {
+							sections.push(`Other sessions (${reachable.length}), which message_agent reaches:\n${rowsOf(reachable)}`)
 						}
-						if (peers.length === 0) sections.push("No other Kimchi session is running on this machine.")
-						else {
-							const reachable = peers.filter((peer) => !peer.fresh || links.has(peer.ref))
-							const fresh = peers.filter((peer) => peer.fresh && !links.has(peer.ref))
-							if (reachable.length > 0) {
-								const reach =
-									preference === undefined
-										? "which message_agent can reach once enabled"
-										: "which message_agent reaches"
-								sections.push(`Other sessions (${reachable.length}), ${reach}:\n${rowsOf(reachable)}`)
-							}
-							if (fresh.length > 0) {
-								sections.push(
-									`Fresh sessions with no user input yet (${fresh.length}); message one only after your user tags it with @ here:\n${rowsOf(fresh)}`,
-								)
-							}
+						if (fresh.length > 0) {
+							sections.push(
+								`Fresh sessions with no user input yet (${fresh.length}); message one only after your user tags it with @ here:\n${rowsOf(fresh)}`,
+							)
 						}
 					}
 					return text(sections.join("\n\n"), {
@@ -1708,30 +1639,10 @@ export function createSessionMessagesExtension(
 					)
 					if (subagent) return text(await messageSubagent(subagent.id, params.message), { to: subagent.id })
 					if (signal?.aborted) return text("Not sent: cancelled.", { delivered: false })
-					const preference = readPreference()
-					if (preference === false) return text(DISABLED_NOTICE)
+					if (!readPreference()) return text(DISABLED_NOTICE)
 					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
 					if (signal?.aborted) return text("Not sent: cancelled.", { delivered: false })
 					if (typeof target === "string") return text(target)
-					const to = address(target)
-					if (target.fresh && !links.has(target.ref))
-						return text(
-							`Not sent: ${to} is a fresh session with no user input yet. Ask your user to tag it with @ in a prompt here to send work to it.`,
-							{ to, delivered: false },
-						)
-					if (target.protocol !== SESSION_PROTOCOL)
-						return text(`Not delivered to ${to}: restart that session with the current Kimchi build.`, {
-							to,
-							delivered: false,
-						})
-					if (preference === undefined) {
-						const { enabled, answer, aborted } = await allow(`Message ${to}?`, "", ctx, signal)
-						if (aborted || signal?.aborted) return text(`Not sent to ${to}: cancelled.`, { to, delivered: false })
-						if (!enabled) return text(DISABLED_NOTICE, { to, delivered: false })
-						if (answer === false)
-							return text(`Not sent: your user chose not to message ${to}.`, { to, delivered: false })
-					}
-					if (signal?.aborted) return text(`Not sent to ${to}: cancelled.`, { to, delivered: false })
 					const { verdict, code } = readVerdict(params.message)
 					const verdictKey = verdict ? `${target.ref} ${code}` : undefined
 					const isVerdict = verdictKey !== undefined && incomingApprovals.has(verdictKey)
@@ -1749,10 +1660,9 @@ export function createSessionMessagesExtension(
 				parameters: Type.Object({
 					to: Type.String({ description: "A session name or @tag from list_agents or the prompt." }),
 				}),
-				async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+				async execute(_toolCallId, params, signal) {
 					if (signal?.aborted) return text("Not watching: cancelled.", { watching: false })
-					const preference = readPreference()
-					if (preference === false) return text(DISABLED_NOTICE)
+					if (!readPreference()) return text(DISABLED_NOTICE)
 					const target = resolveTarget(await listPeers(dir, self?.ref, signal), params.to)
 					if (signal?.aborted) return text("Not watching: cancelled.", { watching: false })
 					if (typeof target === "string") return text(target)
@@ -1762,14 +1672,6 @@ export function createSessionMessagesExtension(
 							to,
 							watching: false,
 						})
-					if (preference === undefined) {
-						const { enabled, answer, aborted } = await allow(`Watch ${to}?`, "", ctx, signal)
-						if (aborted || signal?.aborted) return text(`Not watching ${to}: cancelled.`, { to, watching: false })
-						if (!enabled) return text(DISABLED_NOTICE, { to, watching: false })
-						if (answer === false)
-							return text(`Not watching ${to}: your user chose not to watch it.`, { to, watching: false })
-					}
-					if (signal?.aborted) return text(`Not watching ${to}: cancelled.`, { to, watching: false })
 					const existing = watching.get(target.ref)
 					const request =
 						existing ??
@@ -1808,14 +1710,14 @@ export function createSessionMessagesExtension(
 
 /**
  * The sessions an ACP client can offer in its @ list (`_kimchi.dev/live_sessions`), as the TUI's list shows them.
- * Empty while the profile says no to session messages.
+ * Empty while session messages are off.
  */
 export async function liveSessions(
 	sessionId: string,
 	cwd: string,
 	options: { dir?: string; preferenceFile?: string } = {},
 ) {
-	if (readSessionMessagesPreference(options.preferenceFile) === false) return []
+	if (!readSessionMessagesPreference(options.preferenceFile)) return []
 	const peers = await listPeers(options.dir ?? liveSessionsDir(), refOf(sessionId))
 	const repository = await workRepository(cwd).catch(() => cwd)
 	return peers.map((peer) => ({

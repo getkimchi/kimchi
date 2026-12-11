@@ -5,29 +5,7 @@ other sessions running on the same machine. ACP sessions take part when their cl
 in (see [Studio and other ACP clients](#studio-and-other-acp-clients)). Print and RPC runs
 take no part, so a program driving Kimchi never sees a turn it did not start.
 
-## Turn it on
-
-Messages between sessions are off until you allow them. Kimchi asks once, on the first `@`
-tag or the first `message_agent` or `watch_session` call:
-
-```text
-Message @shop-shipping?
-Yes lets your sessions message each other from now on. /session-messages changes it.
-```
-
-`message_agent` asks `Message Checkout rounding [e50820]?` and `watch_session` asks
-`Watch Checkout rounding [e50820]?`, with the same second line.
-Your answer is saved in your profile's `session-messages.json` and applies to every
-session; a no is remembered too, so Kimchi does not ask again. Change it any time:
-
-```text
-/session-messages enable
-/session-messages disable
-/session-messages        # the settings menu in the TUI; elsewhere, the current settings
-```
-
-Sessions that are already running pick up the change after their current turn. After a
-no, `steer_subagent` and `resume_subagent` still reach your subagents.
+Messages between sessions are on by default unless you turn them off with `/session-messages disable`.
 
 ## Use it
 
@@ -43,9 +21,7 @@ The agent uses three tools:
   then each other session as `name [ref]`, idle or busy, with its branch, folder, start time,
   whether it works in the same repository, and its `@tag`. Sessions the agent can message
   directly (active sessions with user input, plus sessions linked by a user) are listed apart
-  from fresh sessions with no user input yet. Before messages are enabled, `list_agents`
-  still lists live sessions read-only; after a no, it lists subagents and points to
-  `/session-messages enable`.
+  from fresh sessions with no user input yet. With messages off, it lists only subagents.
   A session's name is its session name (set with `/name` or picked after the first turn)
   or, before that, the folder name. The ref is the last six characters of the session id.
 - `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
@@ -118,14 +94,14 @@ works on another session's request.
 
 | Setting | Choices | Default | What it changes |
 | --- | --- | --- | --- |
-| Messages between sessions | On, Off | Not asked yet | Whether sessions can message each other. |
+| Messages between sessions | On, Off | On | Whether sessions can message each other. |
 | Questions from requests | Agent decides, Session that asked, Me | Agent decides | Agent decides: the first questionnaire is held, the agent sends its questions with `message_agent` to that session or to the one the request names, and its next questionnaire opens here. Session that asked: every questionnaire is held until the wait runs out. Me: nothing is held. |
 | Tool approvals | Me, Asking agent, its user for risky calls, Asking agent alone | Me | Who answers permission prompts. With the middle choice, the asking session's user decides risky calls in a dialog: shell commands and other tools unless the classifier rated them low risk, anything it rated medium or high, and writes outside this session's folder. Its agent decides the rest. |
 | Wait before asking here | 1 min, 2 min, 5 min, Never | 2 min | How long a question or approval sent away waits before you are asked here. Never waits until an answer or a message from you. |
 | Messages in a row | 4, 8, 16, 32, any number, No limit | 8 | Hops before sending waits for a user; with No limit, agents go on until you write or press Esc. Approvals do not count. |
 
 In the TUI, `/session-messages` opens these as a menu, and each change saves at once. Elsewhere it shows them,
-and `limit <number>|off`, `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it
+and `enable`, `disable`, `limit <number>|off`, `questions agent|requester|me`, `approvals me|agent|requester` or `wait 1|2|5|never` after it
 changes one.
 
 An approval sent away carries the whole call, the session's folder and the classifier's risk and reason. Only a
@@ -137,10 +113,8 @@ you write. A session on an older Kimchi build is never asked. A forwarded answer
 
 ## Permission modes
 
-The one question is whether sessions may message each other. Once that is yes, an active
-session (or a fresh session linked by a user's `@tag`) takes messages without asking again,
-in any permission mode. What its agent then does follows that session's own mode: in default
-or auto mode it still asks before the tools it always asks about. Subagents follow their
+An active session or a fresh session linked by a user's `@tag` takes messages in any
+permission mode. Its agent follows the session's usual tool approval rules. Subagents follow their
 parent session's mode.
 
 ## Studio and other ACP clients
@@ -161,13 +135,13 @@ advertises the same flag under `agentCapabilities._meta["kimchi.dev"]`:
 }
 ```
 
-Without both flags nothing changes: no inbox, tools, tags or question. With them:
+Without both flags nothing changes: no inbox, tools or tags. With them:
 
 - A solicited agent reply can start a run between the
   `_kimchi.dev/background_run_start` and `background_run_end` notifications.
 - `_kimchi.dev/live_sessions` with `{ "sessionId": "…" }` returns
   `{ "sessions": [{ "tag", "name", "ref", "branch", "state", "cwd", "sameRepository" }] }`
-  for the client's `@` list; put `tag` into the prompt. It returns no sessions after a no.
+  for the client's `@` list; put `tag` into the prompt. It returns no sessions when messages are off.
 - Tags work as in the TUI, except that the agent also passes on leading tags, so its reply
   shows in the client.
 - The client can initiate conversations and watch sessions. It takes only the reply to
