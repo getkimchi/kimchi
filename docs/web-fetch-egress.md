@@ -178,7 +178,11 @@ The HTTP client (`egress/http-client.ts`) follows redirects by hand:
 
 - At most 10 redirects. More gives `Too many redirects`.
 - Only `http:` and `https:` targets. Any other scheme is an error.
-- Every hop goes through `dial()` again, so every hop is checked.
+- An `https:` to `http:` hop is rejected immediately after resolving the
+  redirect, before the next DNS lookup, dial or HTTP request. This applies
+  to every hop, including an `http:` → `https:` → `http:` chain. An explicit
+  initial http URL, upgrades and https-to-https redirects remain allowed.
+- Every other hop goes through `dial()` again, so every hop is checked.
 - `Authorization` and `Cookie` headers are dropped when a hop changes origin.
 - Requests send `User-Agent: kimchi/<version>` unless the caller sets one.
   Some sites refuse requests without a User-Agent.
@@ -211,6 +215,23 @@ proxy that kimchi runs in process (`egress/proxy.ts`):
   `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK` is set. Without the
   rule, Chromium would reach loopback addresses without the proxy.
 - Service workers are blocked in each context.
+
+Before navigation, `https-downgrade-guard.ts` attaches a per-page Chromium
+protocol (`CDP`) guard. Request-stage `Fetch` interception tracks the scheme
+of each redirect predecessor and frame and rejects an https-to-http main
+navigation or subresource before Chromium hands the target to the local
+proxy. This covers redirect chains, later script navigations and frames in
+the same page target. A rejected subresource does not fail the whole page.
+Explicit initial http navigation and https-to-https navigation remain
+allowed. If an initial HTTP page upgrades to HTTPS, a later script navigation
+back to HTTP is still blocked by that HTTPS provenance.
+
+Separate out-of-process iframe (`OOPIF`), popup and dedicated worker targets
+are a residual limitation: the page-session scheme guard does not attach to
+their internal requests. Their traffic still passes through the authenticated
+egress proxy and its destination-address policy, but full redirect-scheme
+provenance is not claimed for those separate targets. Closing a paused target
+is not a pre-network barrier and is not treated as a fix.
 
 Unit tests pin the launch and context options. If you remove one, a test
 fails.
@@ -390,13 +411,18 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
 - `browser-pool.test.ts`: the pinned launch flags and context options, and
   the idle timer while pages are open.
 - `page-fetcher.test.ts`, `execute-handler.test.ts` and
-  `tool-rendering.test.ts`: block and proxy error messages, and the red
-  error line in the TUI.
+  `tool-rendering.test.ts`: block, proxy and downgrade error handling, and
+  the red error line in the TUI.
 - `fetch-error.test.ts`, `page-fetcher.test.ts`, `execute-handler.test.ts`
   and `tool-rendering.test.ts` also retain legacy synthetic unchecked-host
   warning fixtures for compatibility, and those tests still pass. New
   production fetches never populate `uncheckedHosts`: local DNS failures and
   non-canonical resolver answers are rejected before forwarding.
+- `https-downgrade-guard.test.ts` and
+  `https-downgrade-guard.integration.test.ts`: protocol provenance and real
+  Chromium single/multi-hop, script-navigation and subresource downgrade
+  cases, with zero cleartext-sink DNS lookups, dials, sockets and requests.
+  Browser integration files skip when no Playwright browser is installed.
 - `integration.test.ts`: the browser path with a real Chromium, including
   subresources, script navigations, numeric upstream `CONNECT`/absolute-form
   forwarding with zero divergent-hostname sink connections, and

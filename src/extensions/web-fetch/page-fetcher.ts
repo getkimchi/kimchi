@@ -14,6 +14,11 @@ import { EgressBlockedError, formatBlockedMessage } from "./egress/errors.js"
 import { HttpClientError, type HttpGetResult, httpGet } from "./egress/http-client.js"
 import type { EgressPolicy } from "./egress/policy.js"
 import type { DialFailure } from "./egress/proxy.js"
+import {
+	type HTTPSDowngradeGuard,
+	installHTTPSDowngradeGuard,
+	type MainNavigationDowngrade,
+} from "./https-downgrade-guard.js"
 
 /** Maximum raw response size in bytes (5 MB). */
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -163,7 +168,11 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		if (navigations.includes(request)) navigationResponses.set(request, response)
 	})
 
+	let downgradeGuard: HTTPSDowngradeGuard | undefined
 	try {
+		// Playwright routes do not run again for redirect hops. Install the CDP
+		// request-stage guard before any navigation, and never fall back if setup fails.
+		downgradeGuard = await installHTTPSDowngradeGuard(page, url, pooledPage.proxyCredentials)
 		const response = await page
 			.goto(url, {
 				waitUntil: "load",
@@ -172,10 +181,16 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			.catch((err: unknown) => {
 				const blockedError = findNavigationBlock(pooledPage, navigations, url)
 				if (blockedError) throw blockedError
+				const downgradeError = navigationDowngradeError(downgradeGuard, url)
+				if (downgradeError) throw downgradeError
 				throw err
 			})
 
 		if (!response) {
+			const blockedError = findNavigationBlock(pooledPage, navigations, url)
+			if (blockedError) throw blockedError
+			const downgradeError = navigationDowngradeError(downgradeGuard, url)
+			if (downgradeError) throw downgradeError
 			throw new FetchError(`No response from "${url}"`, "network")
 		}
 
@@ -183,8 +198,12 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		if (statusCode >= 400) {
 			const blockedError = findNavigationBlock(pooledPage, navigations, url)
 			if (blockedError) throw blockedError
+			const downgradeError = navigationDowngradeError(downgradeGuard, url)
+			if (downgradeError) throw downgradeError
 			throw new FetchError(`HTTP ${statusCode} ${response.statusText()} fetching "${url}"`, "http")
 		}
+		const initialDowngradeError = navigationDowngradeError(downgradeGuard, url)
+		if (initialDowngradeError) throw initialDowngradeError
 
 		const contentType = response.headers()["content-type"] ?? "application/octet-stream"
 		if (isBinaryContentType(contentType)) {
@@ -243,6 +262,8 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 			const laterBlock = navigationEgressError(pooledPage, lastNavigation.url(), url)
 			if (laterBlock) throw laterBlock
 		}
+		const laterDowngradeError = navigationDowngradeError(downgradeGuard, url)
+		if (laterDowngradeError) throw laterDowngradeError
 		// The same rule as the initial response: an error page is not the content the caller asked for.
 		if (lastNavigation && lastResponse && lastResponse.status() >= 400) {
 			throw new FetchError(
@@ -322,8 +343,24 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 		}
 		throw new FetchError(`Network error fetching "${url}": ${message}`, "network")
 	} finally {
+		// Close the target before disabling interception, so a queued navigation
+		// cannot escape in the teardown gap.
 		await pooledPage.close().catch(() => {})
+		await downgradeGuard?.close().catch(() => {})
 	}
+}
+
+function navigationDowngradeError(guard: HTTPSDowngradeGuard | undefined, initialURL: string): FetchError | undefined {
+	const downgrade = guard?.mainNavigationDowngrade()
+	if (!downgrade) return undefined
+	return new FetchError(downgradeMessage(downgrade, initialURL), "http")
+}
+
+function downgradeMessage(downgrade: MainNavigationDowngrade, initialURL: string): string {
+	if (downgrade.unverifiedPredecessor) {
+		return `Blocked HTTP redirect with an unverified predecessor to "${downgrade.toURL}" while fetching "${initialURL}"`
+	}
+	return `Blocked HTTPS to HTTP navigation from "${downgrade.fromURL}" to "${downgrade.toURL}" while fetching "${initialURL}"`
 }
 
 function findNavigationBlock(
