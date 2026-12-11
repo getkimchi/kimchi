@@ -131,6 +131,9 @@ describe("buildSkillListBlock", () => {
 		)
 		expect(block).toContain("## Available Skills")
 		expect(block).toContain("Use the Skill tool")
+		expect(block).toContain(
+			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+		)
 		expect(block).toContain("/skill:<name>")
 		expect(block).toContain("- **claude-skill**: Claude skill description")
 		expect(block).toContain("- **pi-skill**: Pi skill description")
@@ -143,14 +146,49 @@ describe("buildSkillCommandPrompt", () => {
 			skillName: "typescript-safety",
 			remainingText: "review this file",
 			skillContent: "Use strict types.",
+			skillDir: "/skills/typescript-safety",
 		}
 		const prompt = buildSkillCommandPrompt(rewrite)
-		expect(prompt).toBe("Invoking skill: typescript-safety\n\nUse strict types.\n\nreview this file")
+		expect(prompt).toBe(
+			"Invoking skill: typescript-safety\nSkill directory: /skills/typescript-safety\nReferences are relative to /skills/typescript-safety.\n\nUse strict types.\n\nreview this file",
+		)
 	})
 
 	it("returns only the skill content when no remaining text is provided", () => {
-		const rewrite = { skillName: "typescript-safety", remainingText: "", skillContent: "Use strict types." }
+		const rewrite = {
+			skillName: "typescript-safety",
+			remainingText: "",
+			skillContent: "Use strict types.",
+			skillDir: "/skills/typescript-safety",
+		}
 		const prompt = buildSkillCommandPrompt(rewrite)
-		expect(prompt).toBe("Invoking skill: typescript-safety\n\nUse strict types.")
+		expect(prompt).toBe(
+			"Invoking skill: typescript-safety\nSkill directory: /skills/typescript-safety\nReferences are relative to /skills/typescript-safety.\n\nUse strict types.",
+		)
+	})
+
+	it("includes skill-directory metadata for document-script fallbacks", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "acp-skill-metadata-"))
+		const filePath = makeSkill(dir, "pdf", "PDF tools", "Run node <skill-dir>/scripts/pdf.mjs.")
+		const skills = new Map<string, AcpSkillInfo>([["pdf", { name: "pdf", description: "PDF tools", filePath }]])
+		const rewrite = await tryParseSkillCommand("/skill:pdf extract report", skills)
+		if (!rewrite) throw new Error("expected the pdf skill command to parse")
+		const prompt = buildSkillCommandPrompt(rewrite)
+		const skillDir = join(dir, "pdf")
+		expect(prompt).toContain(`Skill directory: ${skillDir}`)
+		expect(prompt).toContain(`References are relative to ${skillDir}.`)
+		expect(prompt).toContain("Run node <skill-dir>/scripts/pdf.mjs.")
+	})
+
+	it("omits directory metadata for loose single-file skills", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "acp-skill-loose-"))
+		const filePath = join(dir, "standalone.md")
+		writeFileSync(filePath, "---\ndescription: Standalone\n---\nStandalone body.")
+		const skills = new Map<string, AcpSkillInfo>([
+			["standalone", { name: "standalone", description: "Standalone", filePath }],
+		])
+		const rewrite = await tryParseSkillCommand("/skill:standalone", skills)
+		if (!rewrite) throw new Error("expected the loose skill command to parse")
+		expect(buildSkillCommandPrompt(rewrite)).toBe("Invoking skill: standalone\n\nStandalone body.")
 	})
 })

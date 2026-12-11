@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { basename, dirname } from "node:path"
 import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent"
 import { stripFrontmatter } from "@earendil-works/pi-coding-agent"
@@ -56,7 +57,7 @@ export function buildSkillListBlock(loader: ResourceLoader): string {
 	const lines = skills.map((s) => `- **${s.name}**: ${s.description || `Use the ${s.name} skill.`}`)
 	return `## Available Skills
 
-Use the Skill tool to load a skill's full instructions when its description matches your task. You can also invoke a skill for the current turn by starting your message with \`/skill:<name>\`.
+Use the Skill tool to load a skill's full instructions when its description matches your task. If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes. You can also invoke a skill for the current turn by starting your message with \`/skill:<name>\`.
 
 ${lines.join("\n")}`
 }
@@ -94,6 +95,7 @@ export interface SkillCommandRewrite {
 	readonly skillName: string
 	readonly remainingText: string
 	readonly skillContent: string
+	readonly skillDir?: string
 }
 
 /**
@@ -123,7 +125,8 @@ export async function tryParseSkillCommand(
 	}
 
 	const skillContent = stripFrontmatter(rawContent).trim()
-	return { skillName: skill.name, remainingText: remaining, skillContent }
+	const skillDir = basename(skill.filePath) === "SKILL.md" ? dirname(skill.filePath) : undefined
+	return { skillName: skill.name, remainingText: remaining, skillContent, skillDir }
 }
 
 /**
@@ -131,8 +134,13 @@ export async function tryParseSkillCommand(
  * content is injected as a clear prefix so the model applies it for this turn.
  */
 export function buildSkillCommandPrompt(rewrite: SkillCommandRewrite): string {
-	const { skillName, remainingText, skillContent } = rewrite
+	const { skillName, remainingText, skillContent, skillDir } = rewrite
 	const header = `${SKILL_INVOKE_PREFIX}${skillName}`
-	const prefix = [header, "", skillContent].join("\n")
+	const lines = [header]
+	if (skillDir) {
+		lines.push(`Skill directory: ${skillDir}`, `References are relative to ${skillDir}.`)
+	}
+	lines.push("", skillContent)
+	const prefix = lines.join("\n")
 	return remainingText ? `${prefix}\n\n${remainingText}` : prefix
 }
