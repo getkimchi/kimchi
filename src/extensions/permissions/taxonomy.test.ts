@@ -64,6 +64,13 @@ describe("classifyTool", () => {
 		expect(classifyTool("confirm_todos")).toBe("readOnly")
 	})
 
+	it("classifies past-session recall tools as read-only", () => {
+		expect(classifyTool("list_past_sessions")).toBe("readOnly")
+		expect(classifyTool("read_session")).toBe("readOnly")
+		expect(isReadOnlyTool("list_past_sessions")).toBe(true)
+		expect(isReadOnlyTool("read_session")).toBe(true)
+	})
+
 	it("heuristic classifies read-named custom tools as read-only", () => {
 		expect(classifyTool("search_logs")).toBe("readOnly")
 		expect(classifyTool("list_clusters")).toBe("readOnly")

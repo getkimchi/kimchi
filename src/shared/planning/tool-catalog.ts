@@ -109,6 +109,9 @@ export const SHARED_CORE_TOOLS: ToolEntry[] = [
 	{ name: "list_agents", modes: ["shared"] },
 	{ name: "message_agent", modes: ["shared"] },
 	{ name: "watch_session", modes: ["shared"] },
+	// Read-only recall of closed local sessions (past-sessions extension).
+	{ name: "list_past_sessions", modes: ["shared"] },
+	{ name: "read_session", modes: ["shared"] },
 	// Framework-owned workflow control-plane tools. They are registered only
 	// while a reporting/asking step is active, but must survive restrictive
 	// planning profiles so the step can return its result or questions.
