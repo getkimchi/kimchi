@@ -15,9 +15,11 @@ import type { PassChannels } from "@getkimchi/kimchi-bridge/worker-protocol"
 import { lock } from "proper-lockfile"
 import { getVersion } from "../../utils.js"
 import { readE2eSeam } from "../e2e-seam.js"
+import { type PRCostMetric, trackPRCostMetric } from "../telemetry/pr-cost.js"
 import { bridgeE2eSeams, kimchiHostPorts } from "./host-ports.js"
-import { ReconcileWorker, WorkerFailure } from "./reconcile-worker.js"
-import { resolveWorkerLaunch } from "./reconcile-worker-launch.js"
+import { type ReconciliationStatus, writeReconciliationStatus } from "./reconcile-status.js"
+import { ReconcileWorker, WorkerFailure, type WorkerLaunch } from "./reconcile-worker.js"
+import { resolveWorkerLaunchOrReason, type WorkerUnavailableReason } from "./reconcile-worker-launch.js"
 
 const DEFAULT_RECONCILIATION_INTERVAL_MS = 30_000
 /**
@@ -65,10 +67,15 @@ export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
 export const WORKER_STALL_RERUN_LIMIT = 2
 
 /** Worker health for this process: off after a failed start, or after too many crashes. */
-const workerHealth = { disabled: false, crashes: [] as number[] }
+const workerHealth = {
+	disabled: false,
+	disabledReason: undefined as "spawn" | "handshake" | "crashes" | undefined,
+	crashes: [] as number[],
+}
 /** Test-only: forget recorded worker failures. */
 export function resetReconcileWorkerHealthForTests(): void {
 	workerHealth.disabled = false
+	workerHealth.disabledReason = undefined
 	workerHealth.crashes = []
 }
 
@@ -93,6 +100,8 @@ interface Channel {
 interface Supervisor {
 	subscribers: Set<ReconciliationSubscriber>
 	controller: AbortController
+	startedAt: number
+	lastPassAt?: number
 	timer?: ReturnType<typeof setInterval>
 	firstTick?: ReturnType<typeof setTimeout>
 	hadPass?: boolean
@@ -116,6 +125,19 @@ interface ReconciliationSubscriber {
 	reportingCwd?: () => string | undefined
 }
 const supervisors = new Map<string, Supervisor>()
+
+export function reconciliationStartedAt(agentDir = getAgentDir()): number | undefined {
+	const owner = supervisors.get(resolve(agentDir))
+	return owner && !owner.controller.signal.aborted ? owner.startedAt : undefined
+}
+
+function trackWorkerMetric(metric: Extract<PRCostMetric, { kind: "workerFailure" | "workerFallback" }>): void {
+	try {
+		trackPRCostMetric(metric)
+	} catch {
+		// Metrics are diagnostic only and must never fail reconciliation.
+	}
+}
 
 /** The grant failed because another process held the ledger writer for the whole bounded wait. */
 function isLedgerWriterBusy(error: unknown): boolean {
@@ -151,6 +173,11 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		if (compromised) throw compromised
 	}
 	let epoch: number | undefined
+	let reachedPass = false
+	let mode: ReconciliationStatus["mode"] = "inline"
+	let lastPassOutcome: ReconciliationStatus["lastPassOutcome"] = "failed"
+	let launch: WorkerLaunch | undefined
+	let launchReason: WorkerUnavailableReason | undefined
 	try {
 		try {
 			epoch = acquireLedgerWriterEpoch(agentDir)
@@ -161,6 +188,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 			}
 			debug("Could not grant a ledger writer epoch: %o", error)
 		}
+		reachedPass = true
 		const files = [...owner.subscribers].some((subscriber) => subscriber.kind === "files")
 		// The reporting channel runs for the reporting session's cwd, read fresh at
 		// every pass the way the old onReport closure read its captured context.
@@ -225,9 +253,12 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					channel.running = drained
 			await pass
 		}
-		const launch = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunch(agentDir)
+		const resolution = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunchOrReason(agentDir)
+		launch = resolution && "launch" in resolution ? resolution.launch : undefined
+		launchReason = resolution && "reason" in resolution ? resolution.reason : undefined
 		if (launch === undefined || epoch === undefined) {
 			await runInProcess()
+			lastPassOutcome = signal.aborted ? "canceled" : "completed"
 		} else {
 			if (!owner.worker?.alive)
 				owner.worker = new ReconcileWorker({
@@ -258,6 +289,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 			const onLeaseLost = () => worker.kill({ force: true })
 			leaseLost.signal.addEventListener("abort", onLeaseLost, { once: true })
 			try {
+				mode = "worker"
 				const pass = worker.runPass(
 					{
 						channels,
@@ -275,6 +307,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 				for (const [, channel] of enabledChannels) channel.running = drained
 				try {
 					const result = await pass
+					lastPassOutcome = result.outcome === "canceled" || signal.aborted ? "canceled" : "completed"
 					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
 					// writes. That is not a failure of the lookup: retry silently up to the consecutive-rerun limit.
 					const stalledPass =
@@ -300,11 +333,17 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 						assertLease()
 						return
 					}
-					if (owner.controller.signal.aborted || error.kind === "stopped") return
+					if (owner.controller.signal.aborted || error.kind === "stopped") {
+						if (error.kind === "stopped") lastPassOutcome = "canceled"
+						return
+					}
 					if (error.kind === "spawn" || error.kind === "handshake") {
+						trackWorkerMetric({ kind: "workerFallback", outcome: error.kind })
 						workerHealth.disabled = true
+						workerHealth.disabledReason = error.kind
 						debug("Reconcile worker unavailable (%s): %s; running passes in-process", error.kind, error.message)
 					} else {
+						trackWorkerMetric({ kind: "workerFailure", outcome: error.kind })
 						workerHealth.crashes.push(Date.now())
 						const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
 						workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
@@ -315,12 +354,19 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 							error.message,
 						)
 						if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
+							if (workerHealth.crashes.length === WORKER_CRASH_LIMIT)
+								trackWorkerMetric({ kind: "workerFallback", outcome: "crashes" })
 							workerHealth.disabled = true
+							workerHealth.disabledReason = "crashes"
 							debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
 						}
 					}
 					owner.worker?.kill()
-					if (workerHealth.disabled && !signal.aborted) await runInProcess()
+					if (workerHealth.disabled && !signal.aborted) {
+						mode = "inline"
+						await runInProcess()
+						lastPassOutcome = "completed"
+					}
 				}
 			} finally {
 				leaseLost.signal.removeEventListener("abort", onLeaseLost)
@@ -328,6 +374,24 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		}
 	} finally {
 		owner.passFrozen = false
+		if (reachedPass && !compromised && !owner.controller.signal.aborted) {
+			if (lastPassOutcome === "completed") owner.lastPassAt = Date.now()
+			const workerPid = owner.worker?.pid
+			const inlineReason = epoch === undefined ? "no-epoch" : (workerHealth.disabledReason ?? launchReason)
+			writeReconciliationStatus(agentDir, {
+				version: 1,
+				pid: process.pid,
+				mode,
+				...(mode === "inline" && inlineReason ? { inlineReason } : {}),
+				...(mode === "worker" && workerPid !== undefined && launch
+					? { worker: { pid: workerPid, build: launch.build } }
+					: {}),
+				...(owner.lastPassAt === undefined ? {} : { lastPassAt: owner.lastPassAt }),
+				lastPassOutcome,
+				recentCrashes: workerHealth.crashes.length,
+				updatedAt: Date.now(),
+			})
+		}
 		if (!compromised) await release()
 	}
 }
@@ -416,7 +480,12 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 	const agentDir = resolve(getAgentDir())
 	let owner = supervisors.get(agentDir)
 	if (!owner || owner.controller.signal.aborted) {
-		owner = { subscribers: new Set(), controller: new AbortController(), channels: new Map() }
+		owner = {
+			subscribers: new Set(),
+			controller: new AbortController(),
+			startedAt: Date.now(),
+			channels: new Map(),
+		}
 		supervisors.set(agentDir, owner)
 		const current = owner
 		current.timer = setInterval(() => tick(agentDir, current), RECONCILIATION_INTERVAL_MS)

@@ -55,6 +55,7 @@ interface MessageWaiter {
 
 /** A scripted worker endpoint: parent writes arrive on stdin, worker writes use stdout. */
 class FakeChild extends EventEmitter {
+	readonly pid = 4242
 	readonly stdin = new PassThrough()
 	readonly stdout = new PassThrough()
 	readonly stderr = new PassThrough()
@@ -229,6 +230,25 @@ afterEach(() => {
 })
 
 describe("ReconcileWorker", () => {
+	it("exposes the child pid only while the worker is live", async () => {
+		const harness = createHarness()
+		expect(harness.worker.pid).toBeUndefined()
+		const pass = await beginPass(harness)
+		expect(harness.worker.pid).toBe(4242)
+		pass.child.send({ type: "done", id: pass.message.id, result: OK_RESULT })
+		await pass.run
+		expect(harness.worker.pid).toBe(4242)
+		pass.child.emit("exit", 0, null)
+		expect(harness.worker.pid).toBeUndefined()
+
+		const restarted = await beginPass(harness)
+		expect(harness.worker.pid).toBe(4242)
+		restarted.child.send({ type: "done", id: restarted.message.id, result: OK_RESULT })
+		await restarted.run
+		harness.worker.kill()
+		expect(harness.worker.pid).toBeUndefined()
+	})
+
 	it("spawns with the exact launch settings and sends a strict hello, omitting empty seams", async () => {
 		const harness = createHarness({ seams: { FIRST: "one" }, userAgent: "kimchi-test-agent" })
 		const run = harness.worker.runPass(defaultPass(), new AbortController().signal)

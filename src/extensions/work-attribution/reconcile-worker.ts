@@ -127,6 +127,10 @@ export class ReconcileWorker {
 		return this.isAlive
 	}
 
+	get pid(): number | undefined {
+		return this.isAlive ? this.child?.pid : undefined
+	}
+
 	/** Runs one pass. Starts the child on first use. One pass at a time. */
 	runPass(pass: WorkerPass, signal: AbortSignal): Promise<WorkerPassResult> {
 		if (this.activePass) throw new Error("A reconciliation worker runs one pass at a time")
