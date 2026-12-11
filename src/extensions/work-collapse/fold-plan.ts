@@ -267,11 +267,15 @@ function newestRowStillWorks(
 	// line up there makes pi-tui redraw everything and clear the scrollback.
 	if (options.regularTui && newest.open) return false
 	const after = units.slice(units.indexOf(lastTool) + 1)
+	let brokenOff = false
 	return !after.some((unit) => {
-		if (unit.kind === "breaker") return unit.turnStart || unit.decision
+		if (unit.kind === "breaker") {
+			brokenOff = true
+			return options.regularTui || unit.turnStart || unit.decision
+		}
 		// A tool with no row of its own: in "all" mode it joins this row later, in
-		// "tools" mode never, so its time must not count here.
-		if (unit.kind === "tool") return mode === "tools"
+		// "tools" mode or after a breaker never, so its time must not count here.
+		if (unit.kind === "tool") return brokenOff || mode === "tools"
 		return options.regularTui && (unit.kind === "text" || isShownThinking(unit))
 	})
 }
