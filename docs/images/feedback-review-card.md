@@ -2,6 +2,8 @@
 
 The `/feedback` dossier separates the report from the action selector. Review or edit the local draft, open a prefilled GitHub issue after explicit review, keep it for later, or discard it after confirmation.
 
+A new draft first shows a compact card: press **1** to review, **2 twice** to open the draft as a new GitHub issue, or **0** or **Escape** to keep it locally. Up to three cards appear per session; later drafts go to the `/feedback` queue.
+
 - **Up / Down** selects an action.
 - **Enter** confirms the selection.
 - **Page Up / Page Down** scroll the full report.

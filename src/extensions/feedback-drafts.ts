@@ -10,7 +10,7 @@ import { isTerminalUiMode } from "../cli-args.js"
 import { acquireUpdaterLock } from "../update/lock.js"
 import { getDetectedVersion } from "../utils.js"
 import { deliveryDeps, GITHUB_ISSUES_BASE } from "./bug-report.js"
-import { showFeedbackReview } from "./feedback-review-panel.js"
+import { type FeedbackReviewAction, showFeedbackDraftCard, showFeedbackReview } from "./feedback-review-panel.js"
 import { redactObjectStringsStrict } from "./pii-redaction/redactor.js"
 import { classifyToolError } from "./telemetry/handlers/tool-error-classification.js"
 
@@ -229,8 +229,9 @@ interface FailureEvidence {
 
 interface SessionState {
 	failures: FailureEvidence[]
-	pendingTitles: string[]
+	pendingIds: string[]
 	settledNotices: number
+	showingCard: boolean
 }
 
 function environment(ctx: ExtensionContext): DraftEnvironment {
@@ -305,7 +306,7 @@ export default function feedbackDraftsExtension(
 		const id = ctx.sessionManager.getSessionId()
 		let state = sessions.get(id)
 		if (!state) {
-			state = { failures: [], pendingTitles: [], settledNotices: 0 }
+			state = { failures: [], pendingIds: [], settledNotices: 0, showingCard: false }
 			sessions.set(id, state)
 		}
 		return state
@@ -323,7 +324,7 @@ export default function feedbackDraftsExtension(
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const draft = await store.create({ ...params, source: "agent", trigger: { kind: "agent" } }, environment(ctx))
-			stateFor(ctx).pendingTitles.push(draft.title)
+			stateFor(ctx).pendingIds.push(draft.id)
 			return {
 				content: [
 					{
@@ -337,7 +338,12 @@ export default function feedbackDraftsExtension(
 	})
 
 	pi.on("session_start", async (_event, ctx) => {
-		sessions.set(ctx.sessionManager.getSessionId(), { failures: [], pendingTitles: [], settledNotices: 0 })
+		sessions.set(ctx.sessionManager.getSessionId(), {
+			failures: [],
+			pendingIds: [],
+			settledNotices: 0,
+			showingCard: false,
+		})
 	})
 
 	pi.on("session_shutdown", async (_event, ctx) => {
@@ -380,22 +386,103 @@ export default function feedbackDraftsExtension(
 				},
 				environment(ctx),
 			)
-			state.pendingTitles.push(draft.title)
+			state.pendingIds.push(draft.id)
 		} catch {
 			// Feedback capture must never break the agent loop.
 		}
 	})
 
+	async function reviewDraft(
+		ctx: ExtensionContext,
+		draft: FeedbackDraft,
+		initialAction?: FeedbackReviewAction | "Review / edit" | "Open GitHub issue" | "Discard" | "Keep",
+		handoffApproved = false,
+	): Promise<void> {
+		for (;;) {
+			const action =
+				initialAction ??
+				(ctx.mode === "tui"
+					? await showFeedbackReview(ctx, draft)
+					: await ctx.ui.select(reviewPrompt(draft), ["Review / edit", "Open GitHub issue", "Discard", "Keep"]))
+			initialAction = undefined
+			if (action === "edit" || action === "Review / edit") {
+				const title = await ctx.ui.editor("Feedback title", draft.title)
+				if (title === undefined) continue
+				const area = await ctx.ui.editor("Feedback area", draft.area)
+				if (area === undefined) continue
+				const details = await ctx.ui.editor("Feedback details", draft.details)
+				if (details === undefined) continue
+				const evidence = await ctx.ui.editor("Feedback evidence (empty to omit)", draft.evidence ?? "")
+				if (evidence === undefined) continue
+				const secondThoughts = await ctx.ui.editor("Second thoughts (empty to omit)", draft.secondThoughts ?? "")
+				if (secondThoughts === undefined) continue
+				try {
+					draft = await store.update({
+						...draft,
+						title: title.trim() || draft.title,
+						area: area.trim() || draft.area,
+						details: details.trim() || draft.details,
+						evidence: evidence.trim() || undefined,
+						secondThoughts: secondThoughts.trim() || undefined,
+					})
+				} catch (error) {
+					ctx.ui.notify(error instanceof Error ? error.message : "Could not save feedback draft.", "error")
+				}
+				continue
+			}
+			if (action === "github" || action === "Open GitHub issue") {
+				try {
+					const url = issueUrl(draft)
+					if (
+						!handoffApproved &&
+						!(await ctx.ui.confirm("Open GitHub with the complete report below?", githubHandoffPrompt(draft)))
+					) {
+						return
+					}
+					await deliveryDeps.openUrl(url)
+					ctx.ui.notify("GitHub issue draft opened. Review and submit it there; the local draft is kept.", "info")
+				} catch (error) {
+					ctx.ui.notify(error instanceof Error ? error.message : "Could not open GitHub.", "error")
+				}
+				return
+			}
+			if (action === "discard" || action === "Discard") {
+				if (await ctx.ui.confirm("Discard feedback draft?", draft.title)) {
+					await store.discard(draft.id)
+					ctx.ui.notify("Feedback draft discarded.", "info")
+				}
+				return
+			}
+			return
+		}
+	}
+
 	pi.on("agent_settled", async (_event, ctx) => {
 		const state = stateFor(ctx)
-		if (state.pendingTitles.length === 0 || state.settledNotices >= SETTLED_NOTICE_LIMIT) return
-		const count = state.pendingTitles.length
-		const latest = state.pendingTitles.splice(0).at(-1)
+		if (state.pendingIds.length === 0 || state.showingCard) return
+		if (state.settledNotices >= SETTLED_NOTICE_LIMIT) {
+			ctx.ui.setStatus("feedback-drafts", `⚑ ${state.pendingIds.length} feedback draft(s) · /feedback`)
+			return
+		}
+		const count = state.pendingIds.length
+		const latest = state.pendingIds.splice(0).at(-1)
 		state.settledNotices++
-		ctx.ui.notify(
-			`${count} feedback draft${count === 1 ? "" : "s"} queued (${latest}). Review with /feedback; nothing has been sent.`,
-			"info",
-		)
+		if (ctx.mode !== "tui") {
+			ctx.ui.notify(
+				`${count} feedback draft${count === 1 ? "" : "s"} queued. Review with /feedback; nothing has been sent.`,
+				"info",
+			)
+			return
+		}
+		const draft = store.list().find(({ id }) => id === latest)
+		if (!draft) return
+		state.showingCard = true
+		try {
+			const action = await showFeedbackDraftCard(ctx, draft)
+			if (action !== undefined) await reviewDraft(ctx, draft, action, action === "github")
+		} finally {
+			state.showingCard = false
+		}
 	})
 
 	pi.registerCommand("feedback", {
@@ -409,62 +496,8 @@ export default function feedbackDraftsExtension(
 			}
 			const labels = drafts.map((draft) => `[${draft.area}] ${draft.title} · ${draft.id}`)
 			const selected = await ctx.ui.select("Feedback drafts (local only)", labels)
-			let draft = drafts[labels.indexOf(selected ?? "")]
-			if (!draft) return
-
-			for (;;) {
-				const action =
-					ctx.mode === "tui"
-						? await showFeedbackReview(ctx, draft)
-						: await ctx.ui.select(reviewPrompt(draft), ["Review / edit", "Open GitHub issue", "Discard", "Keep"])
-				if (action === "edit" || action === "Review / edit") {
-					const title = await ctx.ui.editor("Feedback title", draft.title)
-					if (title === undefined) continue
-					const area = await ctx.ui.editor("Feedback area", draft.area)
-					if (area === undefined) continue
-					const details = await ctx.ui.editor("Feedback details", draft.details)
-					if (details === undefined) continue
-					const evidence = await ctx.ui.editor("Feedback evidence (empty to omit)", draft.evidence ?? "")
-					if (evidence === undefined) continue
-					const secondThoughts = await ctx.ui.editor("Second thoughts (empty to omit)", draft.secondThoughts ?? "")
-					if (secondThoughts === undefined) continue
-					try {
-						draft = await store.update({
-							...draft,
-							title: title?.trim() || draft.title,
-							area: area?.trim() || draft.area,
-							details: details?.trim() || draft.details,
-							evidence: evidence === undefined ? draft.evidence : evidence.trim() || undefined,
-							secondThoughts: secondThoughts === undefined ? draft.secondThoughts : secondThoughts.trim() || undefined,
-						})
-					} catch (error) {
-						ctx.ui.notify(error instanceof Error ? error.message : "Could not save feedback draft.", "error")
-					}
-					continue
-				}
-				if (action === "github" || action === "Open GitHub issue") {
-					try {
-						// Capture all current fields, then require an explicit handoff approval.
-						const url = issueUrl(draft)
-						if (!(await ctx.ui.confirm("Open GitHub with the complete report below?", githubHandoffPrompt(draft)))) {
-							return
-						}
-						await deliveryDeps.openUrl(url)
-						ctx.ui.notify("GitHub issue draft opened. Review and submit it there; the local draft is kept.", "info")
-					} catch (error) {
-						ctx.ui.notify(error instanceof Error ? error.message : "Could not open GitHub.", "error")
-					}
-					return
-				}
-				if (action === "discard" || action === "Discard") {
-					if (await ctx.ui.confirm("Discard feedback draft?", draft.title)) {
-						await store.discard(draft.id)
-						ctx.ui.notify("Feedback draft discarded.", "info")
-					}
-					return
-				}
-				return
-			}
+			const draft = drafts[labels.indexOf(selected ?? "")]
+			if (draft) await reviewDraft(ctx, draft)
 		},
 	})
 }

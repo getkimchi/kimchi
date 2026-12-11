@@ -11,7 +11,6 @@ test("draft_feedback opens a local queue that supports editing and confirmed dis
 		terminal,
 		{
 			artifactName: "feedback-drafts-queue",
-			extraArgs: ["--mode", "text"],
 			responses: [
 				{
 					toolCalls: [
@@ -55,9 +54,11 @@ test("draft_feedback opens a local queue that supports editing and confirmed dis
 					)
 
 			terminal.submit("Draft a report for local review.")
-			await waitForText(terminal, "nothing has been sent", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "Send feedback? Feedback draft from E2E", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "1 review · 2 twice open issue · 0 later")
 			expect(drafts()).toHaveLength(1)
 
+			terminal.write("0")
 			terminal.submit("/feedback")
 			await waitForText(terminal, "Feedback drafts (local only)")
 			terminal.submit("")

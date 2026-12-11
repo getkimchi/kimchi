@@ -11,7 +11,8 @@ import {
 } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { deliveryDeps } from "./bug-report.js"
-import installFeedbackDraftsExtension, { createFeedbackDraftStore } from "./feedback-drafts.js"
+import installFeedbackDraftsExtension, { createFeedbackDraftStore, type FeedbackDraft } from "./feedback-drafts.js"
+import { createFeedbackCard } from "./feedback-review-panel.js"
 import * as redaction from "./pii-redaction/redactor.js"
 
 function feedbackDraftsExtension(...args: Parameters<typeof installFeedbackDraftsExtension>) {
@@ -546,11 +547,12 @@ describe("feedback drafts extension", () => {
 		expect(createFeedbackDraftStore(directory).list()).toEqual([])
 	})
 
-	it("notifies after settlement at most three times per session", async () => {
+	it("shows at most three approval cards, then only a footer counter", async () => {
 		const harness = createExtensionApi()
 		feedbackDraftsExtension(harness.api, { argv: [], directory })
 		const tool = harness.getRegisteredTool("draft_feedback")
-		const ctx = createToolContext()
+		const ctx = createToolContext({ mode: "tui" })
+		vi.mocked(ctx.ui.custom).mockResolvedValue(undefined as never)
 		for (let index = 0; index < 4; index++) {
 			await tool.execute(
 				`call-${index}`,
@@ -561,8 +563,9 @@ describe("feedback drafts extension", () => {
 			)
 			await harness.emit("agent_settled", { aborted: false }, ctx)
 		}
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(3)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("/feedback"), "info")
+		expect(ctx.ui.custom).toHaveBeenCalledTimes(3)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith("feedback-drafts", "⚑ 1 feedback draft(s) · /feedback")
 	})
 
 	it("discards a reviewed draft only after confirmation", async () => {
@@ -748,5 +751,55 @@ describe("feedback drafts extension", () => {
 		expect(openUrl).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("too long"), "error")
 		expect(store.list()).toHaveLength(1)
+	})
+})
+
+describe("feedback approval card", () => {
+	const draft: FeedbackDraft = {
+		id: "00000000-0000-4000-8000-000000000000",
+		createdAt: "2026-12-11T00:00:00.000Z",
+		title: "Tool retries exceed the retry budget",
+		area: "tools",
+		details: "The full report is not shown until Review / edit.",
+		source: "agent",
+		environment: { version: "dev", os: "darwin arm64" },
+	}
+	const theme = createBaseCommandContext().ui.theme
+
+	it("keeps a prompt-sized frame and requires two explicit GitHub handoffs", () => {
+		const done = vi.fn()
+		const card = createFeedbackCard(theme, draft, done)
+		for (const width of [22, 72, 120]) {
+			const lines = card.render(width).map((line) => stripTerminalSequences(line))
+			expect(lines.length).toBeLessThanOrEqual(12)
+			expect(lines.join(" ").replace(/\s+/g, " ")).toContain("Send feedback? Tool retries exceed the retry budget")
+			expect(lines.join("\n")).not.toContain(draft.details)
+		}
+		card.handleInput("2")
+		expect(done).not.toHaveBeenCalled()
+		card.handleInput("2")
+		expect(done).toHaveBeenCalledExactlyOnceWith("github")
+	})
+
+	it("opens review with 1 and dismisses with 0 or Escape", () => {
+		for (const [key, expected] of [
+			["1", "edit"],
+			["0", undefined],
+			["\u001b", undefined],
+		] as const) {
+			const done = vi.fn()
+			createFeedbackCard(theme, draft, done).handleInput(key)
+			expect(done).toHaveBeenCalledExactlyOnceWith(expected)
+		}
+	})
+
+	it("supports native arrow and Enter key handling", () => {
+		const done = vi.fn()
+		const card = createFeedbackCard(theme, draft, done)
+		card.handleInput("\u001b[B")
+		card.handleInput("\r")
+		expect(done).not.toHaveBeenCalled()
+		card.handleInput("\r")
+		expect(done).toHaveBeenCalledExactlyOnceWith("github")
 	})
 })

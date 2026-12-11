@@ -8,6 +8,7 @@ import {
 	SelectList,
 	type TUI,
 	type TuiMouseEvent,
+	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
@@ -168,6 +169,77 @@ export function createFeedbackReviewComponent(
 			return rendered
 		},
 	}
+}
+
+/** Compact, prompt-sized approval card; full report stays behind explicit review. */
+export function createFeedbackCard(
+	theme: Theme,
+	draft: FeedbackDraft,
+	done: (action: FeedbackReviewAction | undefined) => void,
+): Component & Required<Pick<Component, "handleInput">> {
+	const items = [
+		{ value: "edit", label: "Review / edit" },
+		{ value: "github", label: "Open GitHub issue · no transcript" },
+		{ value: "keep", label: "Dismiss to /feedback" },
+	]
+	const actions = new SelectList(items, items.length, {
+		selectedPrefix: (text) => theme.fg("accent", text),
+		selectedText: (text) => theme.bold(theme.fg("accent", text)),
+		description: (text) => theme.fg("muted", text),
+		scrollInfo: (text) => theme.fg("muted", text),
+		noMatch: (text) => theme.fg("muted", text),
+	})
+	let handoffArmed = false
+	const activate = (value: FeedbackReviewAction) => {
+		if (value !== "github") {
+			done(value)
+			return
+		}
+		if (handoffArmed) done("github")
+		else {
+			handoffArmed = true
+			actions.setSelectedIndex(1)
+		}
+	}
+	actions.onSelect = (item) => activate(item.value as FeedbackReviewAction)
+	actions.onSelectionChange = () => {
+		handoffArmed = false
+	}
+	actions.onCancel = () => done(undefined)
+
+	return {
+		handleInput(data) {
+			if (isKeyRelease(data)) return
+			if (data === "0") done(undefined)
+			else if (data === "1") done("edit")
+			else if (data === "2") activate("github")
+			else actions.handleInput(data)
+		},
+		invalidate() {
+			actions.invalidate()
+		},
+		render(width) {
+			const contentWidth = Math.min(72, Math.max(1, width))
+			const title = wrapTextWithAnsi(`Send feedback? ${displayText(draft.title)}`, contentWidth)
+			return [
+				...title.map((line) => theme.bold(theme.fg("accent", line))),
+				theme.fg("muted", "Local draft. Nothing sent automatically."),
+				"",
+				...actions.render(contentWidth),
+				"",
+				theme.fg("muted", "↑↓ choose · Enter select · 1 review · 2 twice open issue · 0 later"),
+			].map((line) => truncateToWidth(line, contentWidth, ""))
+		},
+	}
+}
+
+export async function showFeedbackDraftCard(
+	ctx: ExtensionContext,
+	draft: FeedbackDraft,
+): Promise<FeedbackReviewAction | undefined> {
+	return ctx.ui.custom<FeedbackReviewAction | undefined>((_tui, theme, _keybindings, done) =>
+		createFeedbackCard(theme, draft, done),
+	)
 }
 
 export async function showFeedbackReview(
