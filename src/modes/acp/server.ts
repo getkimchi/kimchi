@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto"
 import { readFileSync, rmSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { isDeepStrictEqual } from "node:util"
@@ -1463,7 +1464,7 @@ export class KimchiAcpAgent {
 
 		// Not live on this connection: write the title straight to the saved
 		// session log. No runtime is started for a rename.
-		const persisted = setPersistedSessionTitle(this.agentDir, sessionId, title)
+		const persisted = await setPersistedSessionTitle(this.agentDir, sessionId, title)
 		if (persisted !== null) return { title: persisted }
 
 		throw RequestError.sessionNotFound(sessionId)
@@ -4764,10 +4765,21 @@ function defaultSessionLister(options: RunAcpOptions): AcpSessionLister {
 			if (!roots.includes(dir)) roots.push(dir)
 		}
 		if (roots.length === 0) {
-			// listAll has no agentDir slot in pi today, so a non-default agentDir
-			// won't be honored for the unscoped path. Acceptable v1 limitation:
-			// Zed's thread-import always supplies a cwd.
-			return SessionManager.listAll()
+			// An unscoped list must use the same configured root as rename/load.
+			// listAll(customRoot) only reads direct JSONL children, so enumerate
+			// Kimchi's per-cwd session directories explicitly.
+			const sessionsRoot = join(options.agentDir, "sessions")
+			const directories = await readdir(sessionsRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return null
+				throw error
+			})
+			if (!directories) return []
+			const lists = await Promise.all(
+				directories
+					.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+					.map((entry) => SessionManager.listAll(join(sessionsRoot, entry.name))),
+			)
+			return lists.flat()
 		}
 		const lists = await Promise.all(
 			roots.map((root) => SessionManager.list(root, join(options.agentDir, "sessions", encodeCwdDir(root)))),

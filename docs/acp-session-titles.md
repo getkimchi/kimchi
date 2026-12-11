@@ -1,8 +1,10 @@
 # ACP session titles
 
 Kimchi exposes two ways to rename an ACP session. Both write the same
-`session_info` entry to the session log, so the title shows up in `session/list`
-and in `session_info_update` notifications either way.
+`session_info` entry to the session log, so the title shows up in the next
+`session/list` refresh. Live renames also emit a `session_info_update`
+notification; renaming a closed session emits no runtime notification and its
+`session/set_title` response carries the stored title.
 
 | Surface | Method | Client support |
 | --- | --- | --- |

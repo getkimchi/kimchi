@@ -18,16 +18,17 @@
 // rewriting a transcript either way.
 
 import { randomUUID } from "node:crypto"
-import { appendFileSync, readdirSync, readFileSync } from "node:fs"
+import { appendFile, open, readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { parseSessionEntries, type SessionInfoEntry } from "@earendil-works/pi-coding-agent"
 import { resolveSessionPathById } from "./session-file.js"
 
 /** Resolve the JSONL file for a session id anywhere under the sessions root. */
-export function findSessionPathById(sessionsRoot: string, sessionId: string): string | null {
+export async function findSessionPathById(sessionsRoot: string, sessionId: string): Promise<string | null> {
 	let dirs: string[]
 	try {
-		dirs = readdirSync(sessionsRoot, { withFileTypes: true })
+		dirs = (await readdir(sessionsRoot, { withFileTypes: true }))
 			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
 			.map((entry) => join(sessionsRoot, entry.name))
 	} catch {
@@ -44,32 +45,41 @@ export function findSessionPathById(sessionsRoot: string, sessionId: string): st
 	return null
 }
 
-/**
- * The id of the last entry in a session file, which is the leaf a new entry
- * attaches to, plus every id already in the file so a fresh id cannot
- * collide. The leaf is `null` when the file holds only its header.
- *
- * Pi's parser skips malformed lines, so a partially written trailing line
- * (a concurrent append) does not hide the leaf that came before it.
- */
-function readLeaf(content: string): { id: string | null; taken: Set<string> } {
-	const taken = new Set<string>()
-	let leafId: string | null = null
-	for (const entry of parseSessionEntries(content)) {
-		if (entry.type === "session") continue
-		taken.add(entry.id)
-		leafId = entry.id
-	}
-	return { id: leafId, taken }
+// Pi serializes its normal entries with type first and id second. Read those
+// fields without JSON-parsing large tool results or message bodies; unusual
+// field ordering still takes the correctness fallback below.
+const PI_ENTRY_PREFIX = /^\{\s*"type"\s*:\s*"([^"\\]+)"\s*,\s*"id"\s*:\s*"([A-Za-z0-9-]+)"/
+const SESSION_HEADER_PREFIX = /^\{\s*"type"\s*:\s*"session"/
+
+function readEntryId(line: string): string | null {
+	if (SESSION_HEADER_PREFIX.test(line)) return null
+	const prefix = PI_ENTRY_PREFIX.exec(line)
+	if (prefix && line.trimEnd().endsWith("}")) return prefix[2]
+	const entry = parseSessionEntries(line)[0]
+	return entry && entry.type !== "session" ? entry.id : null
 }
 
-/** A fresh 8-hex entry id, matching pi's own `generateId` shape. */
-function generateEntryId(taken: Set<string>): string {
-	for (let i = 0; i < 100; i++) {
-		const id = randomUUID().slice(0, 8)
-		if (!taken.has(id)) return id
+/** Read only entry identities, asynchronously, without building a transcript. */
+async function readLeafAndTrailingNewline(sessionPath: string): Promise<{ leafId: string | null; newline: boolean }> {
+	const file = await open(sessionPath, "r")
+	try {
+		const { size } = await file.stat()
+		let newline = true
+		if (size > 0) {
+			const lastByte = Buffer.allocUnsafe(1)
+			await file.read(lastByte, 0, 1, size - 1)
+			newline = lastByte[0] === 10
+		}
+		const lines = createInterface({ input: file.createReadStream({ encoding: "utf8", start: 0 }), crlfDelay: Infinity })
+		let leafId: string | null = null
+		for await (const line of lines) {
+			const id = readEntryId(line)
+			if (id) leafId = id
+		}
+		return { leafId, newline }
+	} finally {
+		await file.close()
 	}
-	return randomUUID()
 }
 
 /**
@@ -79,20 +89,21 @@ function generateEntryId(taken: Set<string>): string {
  * The entry mirrors pi's own `appendSessionInfo` shape, so `session/list`
  * (which reads the newest `session_info` entry) reports the new title.
  */
-export function appendSessionTitle(sessionPath: string, title: string): string {
-	const content = readFileSync(sessionPath, "utf-8")
-	const leaf = readLeaf(content)
+export async function appendSessionTitle(sessionPath: string, title: string): Promise<string> {
+	const { leafId, newline } = await readLeafAndTrailingNewline(sessionPath)
 	const entry: SessionInfoEntry = {
 		type: "session_info",
-		id: generateEntryId(leaf.taken),
-		parentId: leaf.id,
+		// The full UUID makes collisions across independently writing processes
+		// vanishingly unlikely without retaining every historical entry id.
+		id: randomUUID(),
+		parentId: leafId,
 		timestamp: new Date().toISOString(),
 		name: title,
 	}
 	// A valid final JSONL record may be unterminated. Keep it separate from
 	// the new entry instead of concatenating two objects on one line.
-	const separator = content && !content.endsWith("\n") ? "\n" : ""
-	appendFileSync(sessionPath, `${separator}${JSON.stringify(entry)}\n`, "utf8")
+	const separator = newline ? "" : "\n"
+	await appendFile(sessionPath, `${separator}${JSON.stringify(entry)}\n`, "utf8")
 	return title
 }
 
@@ -102,9 +113,13 @@ export function appendSessionTitle(sessionPath: string, title: string): string {
  * Returns the stored title, or `null` when no session file with that id
  * exists.
  */
-export function setPersistedSessionTitle(agentDir: string, sessionId: string, title: string): string | null {
+export async function setPersistedSessionTitle(
+	agentDir: string,
+	sessionId: string,
+	title: string,
+): Promise<string | null> {
 	const sessionsRoot = join(agentDir, "sessions")
-	const sessionPath = findSessionPathById(sessionsRoot, sessionId)
+	const sessionPath = await findSessionPathById(sessionsRoot, sessionId)
 	if (!sessionPath) return null
 	return appendSessionTitle(sessionPath, title)
 }

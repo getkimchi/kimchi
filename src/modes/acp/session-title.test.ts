@@ -12,7 +12,7 @@ import {
 	type Stream,
 } from "@agentclientprotocol/sdk/unstable"
 import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { asSession, BaseFakeAgentSession, makeAcpSessionFactory } from "./__mocks__/fake-agent-session.js"
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { KimchiAcpAgent, registerAcpAgentHandlers } from "./server.js"
@@ -289,6 +289,23 @@ describe("ACP session/set_title", () => {
 		})
 	})
 
+	it("renames every session returned by an unscoped list from the configured root", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-unscoped-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "saved-unscoped")
+		const { agent } = makeAgent(new FakeAgentSession("unused"), agentDir)
+
+		const { sessions } = await agent.listSessions({})
+		expect(sessions.map((session) => session.sessionId)).toContain("saved-unscoped")
+		await expect(agent.setSessionTitle({ sessionId: "saved-unscoped", title: "Unscoped rename" })).resolves.toEqual({
+			title: "Unscoped rename",
+		})
+		expect(parseSessionEntries(readFileSync(path, "utf8")).at(-1)).toMatchObject({
+			type: "session_info",
+			name: "Unscoped rename",
+		})
+	})
+
 	it("advertises the title capability at initialize", async () => {
 		const session = new FakeAgentSession("sess-1")
 		const { agent } = makeAgent(session)
@@ -379,11 +396,11 @@ describe("session/set_title over the wire", () => {
 })
 
 describe("setPersistedSessionTitle", () => {
-	it("returns null when no session file matches the id", () => {
+	it("returns null when no session file matches the id", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-missing-"))
 		directories.push(agentDir)
 
-		expect(setPersistedSessionTitle(agentDir, "nope", "Title")).toBeNull()
+		await expect(setPersistedSessionTitle(agentDir, "nope", "Title")).resolves.toBeNull()
 	})
 
 	it("preserves a valid final record without a trailing newline", async () => {
@@ -393,7 +410,7 @@ describe("setPersistedSessionTitle", () => {
 		writeFileSync(path, readFileSync(path, "utf8").trimEnd(), "utf8")
 		const sessionDir = join(path, "..")
 
-		setPersistedSessionTitle(agentDir, "saved-unterminated", "Recovered title")
+		await setPersistedSessionTitle(agentDir, "saved-unterminated", "Recovered title")
 
 		const [listed] = await SessionManager.list(join(agentDir, "project"), sessionDir)
 		expect(listed).toMatchObject({ name: "Recovered title", messageCount: 1 })
@@ -406,7 +423,7 @@ describe("setPersistedSessionTitle", () => {
 		const sessionDir = join(path, "..")
 		writeFileSync(path, `${readFileSync(path, "utf8")}{"type":"message","id":"truncated`, "utf8")
 
-		setPersistedSessionTitle(agentDir, "saved-partial", "After partial write")
+		await setPersistedSessionTitle(agentDir, "saved-partial", "After partial write")
 
 		const [listed] = await SessionManager.list(join(agentDir, "project"), sessionDir)
 		expect(listed).toMatchObject({ name: "After partial write", messageCount: 1 })
@@ -417,7 +434,32 @@ describe("setPersistedSessionTitle", () => {
 		})
 	})
 
-	it("uses the same session_info shape as pi", () => {
+	it("streams large Pi messages without JSON-parsing their bodies", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-large-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "saved-large")
+		const [header, message] = readFileSync(path, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+		message.message.content[0].text = "x".repeat(2 * 1024 * 1024)
+		writeFileSync(path, `${JSON.stringify(header)}\n${JSON.stringify(message)}\n`, "utf8")
+		const parse = vi.spyOn(JSON, "parse")
+		try {
+			await appendSessionTitle(path, "Large session")
+			expect(parse).not.toHaveBeenCalled()
+		} finally {
+			parse.mockRestore()
+		}
+
+		const appended = parseSessionEntries(readFileSync(path, "utf8")).at(-1)
+		expect(appended).toMatchObject({ type: "session_info", parentId: "entry0001", name: "Large session" })
+		expect(appended?.type === "session_info" && appended.id).toMatch(
+			/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+		)
+	})
+
+	it("uses the same session_info shape as pi", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-parity-"))
 		directories.push(agentDir)
 		const path = writeSavedSession(agentDir, "saved-parity")
@@ -426,7 +468,7 @@ describe("setPersistedSessionTitle", () => {
 		pi.appendSessionInfo("Same title")
 		const piEntry = pi.getLeafEntry()
 
-		appendSessionTitle(path, "Same title")
+		await appendSessionTitle(path, "Same title")
 		const appended = parseSessionEntries(readFileSync(path, "utf8")).at(-1)
 
 		expect(appended?.type).toBe("session_info")
@@ -439,13 +481,13 @@ describe("setPersistedSessionTitle", () => {
 		expect(appendedRest).toEqual(piRest)
 	})
 
-	it("appends the entry to the newest session_info wins the title", () => {
+	it("appends the entry to the newest session_info wins the title", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-twice-"))
 		directories.push(agentDir)
 		const path = writeSavedSession(agentDir, "saved-2")
 
-		setPersistedSessionTitle(agentDir, "saved-2", "First")
-		setPersistedSessionTitle(agentDir, "saved-2", "Second")
+		await setPersistedSessionTitle(agentDir, "saved-2", "First")
+		await setPersistedSessionTitle(agentDir, "saved-2", "Second")
 
 		const entries = readFileSync(path, "utf-8")
 			.split("\n")
