@@ -199,9 +199,9 @@ export function tmuxConfigText(): string {
 		"set -g status-style 'bg=colour236,fg=colour252'",
 		"set -g status-left-length 60",
 		"set -g status-right-length 80",
-		// On the left: a narrow terminal cuts the right part first.
-		`set -g status-left '${DETACH_HINT}'`,
-		"set -g status-right 'REMOTE WORKSPACE · #{@kimchi_workspace}'",
+		// On the left: tmux cuts the right part first. The name hides when both do not fit.
+		`set -g status-left '${DETACH_HINT}  '`,
+		"set -g status-right '#{?#{e|<:#{client_width},80},,REMOTE WORKSPACE · #{@kimchi_workspace}}'",
 		"set -g window-status-format ''",
 		"set -g window-status-current-format ''",
 		// tmux's own right-click menus on the bar can open and kill windows.
