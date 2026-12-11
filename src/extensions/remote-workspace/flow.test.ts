@@ -456,6 +456,18 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
+	it("names the chat in the stop question, as the row does", async () => {
+		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session({ title: "Fix flaky checkout test" }) })
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const { ctx, ui } = makeCtx()
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.select).toHaveBeenCalledWith(
+			"Stop session\nStop session Fix flaky checkout test (s-1) in alpha? kimchi exits. Saved chats stay in the workspace.",
+			["Cancel", "Stop s-1"],
+		)
+		expect(service.callsTo("stopSession")).toEqual([])
+	})
+
 	it("warns when the session stop fails before tmux runs", async () => {
 		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({

@@ -237,7 +237,9 @@ async function handleAction(
 		const session = result.node
 		const target = sessionTarget(ctx, nodes, session)
 		const name = session.sessionName
-		const question = `Stop session ${name} in ${target.name}? kimchi exits. Saved chats stay in the workspace.`
+		// The row shows the title, so the question must too.
+		const shown = session.title ? `${session.title} (${name})` : name
+		const question = `Stop session ${shown} in ${target.name}? kimchi exits. Saved chats stay in the workspace.`
 		if (!(await confirmChoice(ctx, "Stop session", question, `Stop ${name}`))) return undefined
 		try {
 			await service.stopSession(target, name, ctx.signal)

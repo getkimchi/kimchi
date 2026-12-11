@@ -223,9 +223,11 @@ describe("RemoteWorkspacePanel", () => {
 			["failed", "Failed"],
 			["terminated", "Terminated"],
 		] as const)("renders %s workspaces with the console word %s, dimmed and with no probe hint", (status, label) => {
+			// Only an idle workspace runs, so only it has sessions to show.
+			const marker = status === "idle" ? " ›" : ""
 			const { panel } = makePanel([node(), node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
 			const row = lineWith(panel, "gamma")
-			expect(stripTerminalSequences(row)).toMatch(new RegExp(`gamma(?: ›)?\\s+\\?\\s+${label}`))
+			expect(stripTerminalSequences(row)).toMatch(new RegExp(`gamma${marker}\\s+\\?\\s+${label}`))
 			expect(row).toContain(testTheme.fg("dim", label))
 			expect(row).not.toContain(testTheme.fg("error", "?"))
 			press(panel, "j", "i")

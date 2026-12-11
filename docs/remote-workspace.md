@@ -141,8 +141,8 @@ anyway?` It lists `Cancel` first, then `Open anyway`.
 
 Stopping a session ends its tmux session, so the remote kimchi exits. Its chat stays saved in
 the workspace, and `/resume` there finds it. The confirm is titled `Stop session` and asks
-`Stop session <name> in <workspace>? kimchi exits. Saved chats stay in the workspace.` It lists `Cancel` first,
-then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi says
+`Stop session <name> in <workspace>? kimchi exits. Saved chats stay in the workspace.` For a session with a title,
+`<name>` is `<title> (<name>)`. It lists `Cancel` first, then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi says
 `Stopped <name>` and shows the list again. If the stop fails, it warns with tmux's reason.
 
 ### Search

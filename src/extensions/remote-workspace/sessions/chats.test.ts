@@ -115,6 +115,14 @@ describe("listSavedChats", () => {
 		await expect(listSavedChats(ssh, TARGET)).resolves.toEqual([])
 	})
 
+	it("finds a reply after shell output without a line end", async () => {
+		const { ssh } = fakeSsh({
+			onInit: [`\x1b]0;title\x07{oops ${ok(1, {})}`],
+			onList: [`prompt> ${ok(2, { sessions: [] })}`],
+		})
+		await expect(listSavedChats(ssh, TARGET)).resolves.toEqual([])
+	})
+
 	it("rejects with the cleaned error of an old kimchi", async () => {
 		const error = JSON.stringify({
 			jsonrpc: "2.0",

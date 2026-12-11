@@ -53,7 +53,8 @@ export function parseSessionList(result: unknown): SavedChat[] {
 
 function parseMessage(line: string): JsonObject | undefined {
 	try {
-		const message: unknown = JSON.parse(line)
+		// Login shell output without a line end can come before the message.
+		const message: unknown = JSON.parse(line.slice(Math.max(0, line.indexOf('{"jsonrpc"'))))
 		return isObject(message) && message.jsonrpc === "2.0" ? message : undefined
 	} catch {
 		// Output of the login shell.
