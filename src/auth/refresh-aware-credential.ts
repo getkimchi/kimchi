@@ -54,7 +54,7 @@ export function hasStoredOAuthRefreshConfiguration(credential: StoredCredential 
 /** Exact upstream rejection emitted when an internally forced minimum is not
  * met by the refreshed token (pi-ai auth/resolve, resolveStoredOAuth).
  *
- * pi-ai and pi-coding-agent are exactly pinned to 1.3.0 and ModelsError
+ * pi-ai and pi-coding-agent are exactly pinned to 1.6.0 and ModelsError
  * carries only its coarse `code` — there is no stable subtype or flag that
  * distinguishes this rejection — so the exact message is the only available
  * discriminator. The active-prompt legacy tests exercise this real upstream
@@ -98,6 +98,33 @@ function forcedLegacyRefreshMinimumMs(credential: StoredCredential | undefined):
 	return Math.max(1, credential.expires - nowMs + 1)
 }
 
+/**
+ * Thrown when a coordinated caller refuses the durable canonical commit
+ * while the credential store's refresh write was in flight. Secret-free by
+ * construction: it carries a fixed message and no credential material.
+ */
+export class CredentialCommitRefusedError extends Error {
+	constructor() {
+		super("Canonical credential commit refused by a coordinated caller")
+		this.name = "CredentialCommitRefusedError"
+	}
+}
+
+/** Optional coordination hooks for the canonical credential resolution. */
+export interface RefreshAwareCredentialHooks {
+	/**
+	 * Synchronous validation immediately before the canonical auth-store
+	 * commit. ModelRuntime resolves OAuth refresh through the credential
+	 * store's serialized `modify`, running the registered provider's token
+	 * exchange inside that read-modify-write callback and persisting its
+	 * result before the store lock is released. When this hook returns false
+	 * after the token exchange settled, the rotated credential is discarded
+	 * before the atomic write: the store callback rejects with
+	 * `CredentialCommitRefusedError` and nothing is committed.
+	 */
+	shouldCommit?: () => boolean
+}
+
 function readCanonicalCredential(authPath: string): StoredCredential | undefined {
 	try {
 		return readStoredCredential(KIMCHI_PROVIDER_ID, authPath)
@@ -120,11 +147,57 @@ function readCanonicalCredential(authPath: string): StoredCredential | undefined
  * credential resolution settles. Authentication still uses the supplied
  * credential store or the file-backed auth path.
  */
+type RegisterProviderConfig = Parameters<ModelRuntime["registerProvider"]>[1]
+type RegisteredOAuthConfig = NonNullable<RegisterProviderConfig["oauth"]>
+
+/**
+ * The canonical commit seam. ModelRuntime resolves OAuth refresh through the
+ * credential store's serialized `modify`, calling the registered provider's
+ * token exchange inside the store's read-modify-write callback and
+ * persisting its result before the lock is released. This
+ * `registerProvider` → `refreshToken` → `credentials.modify` seam was
+ * verified against Pi 1.6.0 (both pi-ai and pi-coding-agent are exactly
+ * pinned to that version) and is guarded by the real-upstream
+ * commit-refusal regression test: if a future upgrade moves the refresh
+ * write outside the store's serialized callback, that test fails instead of
+ * silently letting an unguarded commit through. No public upstream hook
+ * exists for refusing the commit, so wrapping the OAuth configuration
+ * registered through `installOAuth` is how a coordinated caller refuses
+ * synchronously immediately before that atomic write — right after the
+ * token exchange settled — without re-implementing any of upstream's
+ * refresh, locking, or persistence logic: on refusal the wrapped exchange
+ * throws, so the store's callback rejects and no write happens. Only the
+ * temporary runtime created here is patched, and only the registrations
+ * installed through `installOAuth` are wrapped; uncoordinated callers pass
+ * no hook and keep the historical behavior.
+ */
+function installCanonicalCommitGuard(runtime: ModelRuntime, shouldCommit: () => boolean): void {
+	const register = runtime.registerProvider.bind(runtime)
+	const guardedRegister: typeof runtime.registerProvider = (providerId, config) => {
+		const oauth = config?.oauth
+		if (!oauth) return register(providerId, config)
+		const refreshToken = oauth.refreshToken.bind(oauth)
+		const guardedOAuth: RegisteredOAuthConfig = {
+			...oauth,
+			refreshToken: async (...args: Parameters<RegisteredOAuthConfig["refreshToken"]>) => {
+				const refreshed = await refreshToken(...args)
+				// Synchronous revalidation at the commit boundary: the store commits
+				// the returned credential immediately after this resolves.
+				if (!shouldCommit()) throw new CredentialCommitRefusedError()
+				return refreshed
+			},
+		}
+		register(providerId, { ...config, oauth: guardedOAuth })
+	}
+	runtime.registerProvider = guardedRegister
+}
+
 export async function resolveRefreshAwareKimchiAuth(
 	paths: RefreshAwareCredentialPaths,
 	installOAuth: (runtime: ModelRuntime, owner?: object) => void,
 	owner?: object,
 	getAuthOverrides?: ModelRuntimeAuthOverrides,
+	hooks: RefreshAwareCredentialHooks = {},
 ): Promise<RefreshAwareCredentialResolution> {
 	try {
 		const modelRuntime = await ModelRuntime.create({
@@ -135,6 +208,7 @@ export async function resolveRefreshAwareKimchiAuth(
 			credentials: paths.credentials ?? AuthStorage.create(paths.authPath),
 			refreshOnCreate: false,
 		})
+		if (hooks.shouldCommit) installCanonicalCommitGuard(modelRuntime, hooks.shouldCommit)
 		installOAuth(modelRuntime, owner)
 		const before = readCanonicalCredential(paths.authPath)
 		// A caller-forced minimum (exact rejected access token) wins; otherwise

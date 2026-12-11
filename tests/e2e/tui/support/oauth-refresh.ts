@@ -13,9 +13,24 @@ export interface RefreshGrant {
 	refreshToken: string
 }
 
+/** One recorded `POST /oauth/revoke` request. Values are the fake e2e
+ * literals the fixture seeded — recorded in memory only, never logged. */
+export interface OAuthRevocationRecord {
+	/** Exact form-field keys present in the request body, sorted. */
+	bodyKeys: string[]
+	/** Parsed `client_id` form field ("" when absent). */
+	clientId: string
+	/** Parsed `token` form field ("" when absent). */
+	token: string
+	/** Whether the request carried an `Authorization` header. */
+	hasAuthorizationHeader: boolean
+}
+
 export interface FakeOAuthRefreshServer {
 	tokenUrl: string
 	grants: RefreshGrant[]
+	/** Every revocation the issuer received, in arrival order. */
+	revocations: OAuthRevocationRecord[]
 	revokeGrants(): void
 	close(): Promise<void>
 }
@@ -26,9 +41,31 @@ export async function startFakeOAuthRefreshServer(
 ): Promise<FakeOAuthRefreshServer> {
 	const { expiresInSeconds = 3600, failFirstGrant = false, idToken } = options
 	const grants: RefreshGrant[] = []
+	const revocations: OAuthRevocationRecord[] = []
 	let revoked = false
 	let transientFailurePending = failFirstGrant
 	const server: Server = createServer((req, res) => {
+		// auth/logout revocation endpoint (Auth0 `POST /oauth/revoke` shape):
+		// accept the form body, record its exact field shape for assertions,
+		// and answer with an empty 200 — the RFC 7009 success response.
+		if (req.method === "POST" && req.url === "/oauth/revoke") {
+			let revokeBody = ""
+			req.setEncoding("utf-8")
+			req.on("data", (chunk: string) => {
+				revokeBody += chunk
+			})
+			req.on("end", () => {
+				const params = new URLSearchParams(revokeBody)
+				revocations.push({
+					bodyKeys: [...params.keys()].sort(),
+					clientId: params.get("client_id") ?? "",
+					token: params.get("token") ?? "",
+					hasAuthorizationHeader: req.headers.authorization !== undefined,
+				})
+				res.writeHead(200).end()
+			})
+			return
+		}
 		if (req.method !== "POST" || req.url !== "/token") {
 			res.writeHead(404).end()
 			return
@@ -79,6 +116,7 @@ export async function startFakeOAuthRefreshServer(
 	return {
 		tokenUrl: `http://127.0.0.1:${port}/token`,
 		grants,
+		revocations,
 		revokeGrants: () => {
 			revoked = true
 		},

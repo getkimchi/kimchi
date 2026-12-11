@@ -37,6 +37,25 @@ type SessionCompactWithForce = (customInstructions?: string, force?: boolean) =>
 const COMPACTION_CANCELLED_MESSAGE = "Compaction cancelled"
 
 /**
+ * Human-readable status line for a compaction outcome, as shown for the
+ * /compact command's assistant message. Trailing blank line keeps the message
+ * visually separate when a client concatenates chunks. Deliberately omits the
+ * compaction summary: a completed compaction reports a one-line status
+ * ("Context compacted from N tokens.") mirroring the TUI's collapsed-by-default
+ * `[compaction]` row; the summary still reaches interested clients
+ * programmatically via this ext method's response and stays in the
+ * compaction entry itself.
+ */
+export function compactOutcomeText(outcome: CompactResponse): string {
+	if (outcome.status === "completed") {
+		const counts =
+			typeof outcome.tokensBefore === "number" ? ` from ${outcome.tokensBefore.toLocaleString("en-US")} tokens` : ""
+		return `Context compacted${counts}.\n\n`
+	}
+	return `Compaction ${outcome.status}${outcome.error ? `: ${outcome.error}` : ""}\n\n`
+}
+
+/**
  * Compaction handler for `_kimchi.dev/compact`.
  *
  * Params: `{ sessionId, instructions?, force? }` — instructions and force map
@@ -81,6 +100,14 @@ export async function handleCompact(
 			"a prompt turn is in progress for this session — cancel it before requesting compaction",
 		)
 	}
+
+	// Credential freshness gate, shared by this handler and the /compact
+	// command: a session stamped stale by a credential mutation (e.g. a logout
+	// whose refresh sweep failed) must not compact — session.compact() submits
+	// model work with the runtime's captured auth snapshot. Invoked
+	// synchronously immediately before submission, with no intervening await,
+	// so the check itself cannot go stale.
+	target.assertCredentialsFresh()
 
 	try {
 		const compact = target.session.compact.bind(target.session) as SessionCompactWithForce

@@ -430,13 +430,19 @@ export function getKimchiProviderIds(modelRegistry: ModelRegistryLike): Set<stri
  * current registry. Pi's AuthStorage notices the auth.json revision change, so the
  * same running session resolves the new key without reaching into private runtime
  * fields or requiring a restart. */
-export async function syncKimchiAuth(modelRegistry: ModelRegistryLike, token: string): Promise<void> {
+export async function syncKimchiAuth(
+	modelRegistry: ModelRegistryLike,
+	token: string,
+	/** Explicit login auth store, e.g. the one a logout coordinator already
+	 *  resolved. Defaults to the current `loginAuthPath` resolution. */
+	authPath?: string,
+): Promise<void> {
 	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
 	if (!agentDir) {
 		throw new Error("KIMCHI_CODING_AGENT_DIR is missing; Kimchi credentials cannot be synchronized")
 	}
 
-	await syncPiAuth(loginAuthPath(agentDir), resolve(agentDir, "models.json"), token)
+	await syncPiAuth(authPath ?? loginAuthPath(agentDir), resolve(agentDir, "models.json"), token)
 	await modelRegistry.refresh()
 
 	if (!modelRegistry.getApiKeyForProvider) return

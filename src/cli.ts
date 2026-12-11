@@ -684,12 +684,15 @@ async function cliMain(): Promise<void> {
 			let models: Awaited<ReturnType<typeof updateModelsConfig>>["models"]
 			try {
 				if (envKey) {
-					const discover = () =>
-						discoverEnvironmentModels(modelsJsonPath, envKey, {
+					// Discovery resolves its credential from the live key at call time,
+					// so pending recovery after a transient startup failure never
+					// authenticates with the startup key once it is forgotten at logout.
+					const discover = (apiKey: string) =>
+						discoverEnvironmentModels(modelsJsonPath, apiKey, {
 							endpoint: config.customLlmEndpoint,
 							experimental: experimentalFeatures,
 						})
-					const discovered = await discover()
+					const discovered = await discover(envKey)
 					models = discovered.models
 					installEnvironmentModels(envKey, discovered.providers, discovered.refreshed ? undefined : discover)
 				} else {

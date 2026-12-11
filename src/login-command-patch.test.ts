@@ -1,10 +1,16 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getModels } from "@earendil-works/pi-ai/compat"
-import { InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent"
+import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
+import { InteractiveMode, initTheme, ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir } from "./agent-dir.js"
+import { loginAuthPath } from "./auth/gateway-credentials.js"
+import { revokeKimchiRefreshToken } from "./cli-auth/oauth.js"
 import * as configModule from "./config.js"
+import { discoverEnvironmentModels, withEnvironmentModels } from "./environment-models.js"
 import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import * as loginPatch from "./login-command-patch.js"
 import * as modelsModule from "./models.js"
@@ -37,6 +43,22 @@ vi.mock("./self-hosted-discovery.js", async (importOriginal) => {
 	return { ...actual, fetchSelfHostedEndpoints: vi.fn() }
 })
 
+// The Kimchi logout branch runs the real shared coordinator, but unit tests
+// must never reach the Auth0 revocation endpoint: only the revocation
+// primitive is replaced, and it is only ever fed fake token material.
+vi.mock("./cli-auth/oauth.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./cli-auth/oauth.js")>()),
+	revokeKimchiRefreshToken: vi.fn(),
+}))
+
+const revokeSpy = vi.mocked(revokeKimchiRefreshToken)
+
+// Captured at module load, before beforeEach replaces the export with a spy:
+// the logout store-stability regression delegates the spied syncPiAuth to the
+// real implementation so the actual file writes prove which store was
+// processed.
+const realSyncPiAuth = piAuthModule.syncPiAuth
+
 beforeAll(() => {
 	initTheme("default")
 })
@@ -67,6 +89,9 @@ beforeEach(() => {
 		cause: "not-found",
 		reason: "no discovery document at /env/endpoints.json (HTTP 404)",
 	})
+	// Reset the fake Auth0 revocation primitive between tests: its default,
+	// implementation-free call resolves, i.e. a confirmed revocation.
+	revokeSpy.mockReset()
 })
 
 afterEach(() => {
@@ -94,6 +119,8 @@ function makeFakeModelRegistry() {
 		getAll: getAllMock,
 		getAvailable: getAvailableMock,
 		getProviderAuthStatus: vi.fn().mockReturnValue({ configured: false }),
+		getProviders: vi.fn().mockReturnValue([]),
+		removeRuntimeApiKey: vi.fn().mockResolvedValue(undefined),
 	}
 }
 
@@ -1271,6 +1298,288 @@ it("clears every persisted Kimchi credential from the running session on logout"
 	expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
 })
 
+/** Fake OAuth credential handed to the shared logout coordinator's revocation
+ * step. Fake token material only — never a real credential. */
+function fakeOAuthCredential(refresh: string): OAuthCredentials {
+	return {
+		type: "oauth",
+		access: `fake-access-${refresh}`,
+		refresh,
+		expires: 1893456000000,
+		region: "eu",
+		tokenUrl: "https://fake-eu.example.auth0.com/oauth/token",
+		clientId: "fake-client-id",
+	}
+}
+
+it("revokes the saved refresh token through the shared coordinator and reports a clean logout when confirmed", async () => {
+	const credential = fakeOAuthCredential("fake-refresh-confirmed")
+	// Hermetic coordinator coverage: the collector serves a fake credential and
+	// the auth-file clear is a no-op; the Auth0 primitive is the module mock.
+	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
+
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLogoutProviderOptions.mockResolvedValue([
+		{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "logout")
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showStatus)
+	await flushAsyncLogin()
+
+	expect(revokeSpy).toHaveBeenCalledOnce()
+	expect(revokeSpy).toHaveBeenCalledWith(credential, undefined)
+	expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+	expect(fakeIm.showStatus).not.toHaveBeenCalledWith(
+		"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+	)
+	expect(fakeIm.showError).not.toHaveBeenCalled()
+	// Local cleanup still ran through the shared coordinator.
+	expect(configModule.clearApiKey).toHaveBeenCalledOnce()
+	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
+		loginAuthPath("/tmp/kimchi-api-login-test"),
+		"/tmp/kimchi-api-login-test/models.json",
+		"",
+	)
+})
+
+it("reports an unconfirmed revocation as an uncertainty warning, not a local failure", async () => {
+	const credential = fakeOAuthCredential("fake-refresh-unconfirmed")
+	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
+	// The provider could not confirm the revocation (e.g. timeout); local
+	// cleanup itself succeeded.
+	revokeSpy.mockRejectedValueOnce(new Error("fake auth0 unreachable"))
+
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLogoutProviderOptions.mockResolvedValue([
+		{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "logout")
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showStatus)
+	await flushAsyncLogin()
+
+	expect(revokeSpy).toHaveBeenCalledOnce()
+	// Successful local logout plus an explicit uncertainty warning — an
+	// unconfirmed revocation must not be misclassified as a local failure.
+	expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+	expect(fakeIm.showStatus).toHaveBeenCalledWith(
+		"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+	)
+	expect(fakeIm.showError).not.toHaveBeenCalled()
+	expect(configModule.clearApiKey).toHaveBeenCalledOnce()
+	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
+		loginAuthPath("/tmp/kimchi-api-login-test"),
+		"/tmp/kimchi-api-login-test/models.json",
+		"",
+	)
+})
+
+it("makes no Auth0 revocation call at all when only an API key was saved", async () => {
+	// A fresh temp agent dir keeps the real credential collector hermetic: the
+	// seeded auth.json holds only an API-key record for Kimchi (plus a
+	// non-Kimchi OAuth entry the collector must exclude), so no refresh token
+	// exists to revoke and the identity provider is never contacted.
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-tui-logout-api-key-only-"))
+	vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+	const seed = {
+		"kimchi-dev": { type: "api_key", key: "fake-api-key-only" },
+		anthropic: { type: "oauth", access: "fake-anthropic-access", refresh: "fake-anthropic-refresh" },
+	}
+	writeFileSync(join(dir, "auth.json"), `${JSON.stringify(seed, null, 2)}\n`, { mode: 0o600 })
+
+	try {
+		const registry = makeFakeModelRegistry()
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showStatus)
+
+		expect(revokeSpy).not.toHaveBeenCalled()
+		expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+		expect(fakeIm.showStatus).not.toHaveBeenCalledWith(
+			"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+		)
+		expect(fakeIm.showError).not.toHaveBeenCalled()
+		// Local cleanup still ran on disk: the Kimchi API-key record is gone
+		// while the non-Kimchi credential survives.
+		const after = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8")) as Record<string, unknown>
+		expect(Object.keys(after).filter((id) => id.startsWith("kimchi"))).toEqual([])
+		expect(after.anthropic).toBeDefined()
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it("still attempts revocation and reports the local failure when runtime invalidation fails", async () => {
+	const credential = fakeOAuthCredential("fake-refresh-local-failure")
+	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
+	// The runtime refresh rejects, so the coordinator's invalidateRuntime local
+	// step fails while every other cleanup step still runs.
+	const registry = makeFakeModelRegistry()
+	registry.refresh.mockRejectedValue(new Error("registry refresh failed"))
+
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLogoutProviderOptions.mockResolvedValue([
+		{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "logout")
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showError)
+	await flushAsyncLogin()
+
+	// Revocation is still attempted despite the local/runtime failure.
+	expect(revokeSpy).toHaveBeenCalledOnce()
+	expect(revokeSpy.mock.calls[0]?.[0]).toBe(credential)
+	expect(fakeIm.showError).toHaveBeenCalledWith(
+		"Logout failed: Kimchi logout could not complete local credential cleanup",
+	)
+	expect(fakeIm.showStatus).not.toHaveBeenCalledWith("Logged out of Kimchi")
+	expect(fakeIm.showStatus).not.toHaveBeenCalledWith(
+		"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+	)
+	// Every local step still ran: the shared coordinator collects failures
+	// instead of skipping later cleanup.
+	expect(configModule.clearApiKey).toHaveBeenCalledOnce()
+	expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(
+		loginAuthPath("/tmp/kimchi-api-login-test"),
+		"/tmp/kimchi-api-login-test/models.json",
+		"",
+	)
+})
+
+it("reports the combined local-failure and revocation-uncertainty message without leaking secrets", async () => {
+	// Both failure classes at once: the runtime refresh rejects (the local
+	// invalidateRuntime step fails) and the revocation primitive rejects with
+	// raw provider text that must never reach the user.
+	const credential = fakeOAuthCredential("fake-refresh-combined-failure")
+	vi.spyOn(piAuthModule, "collectDistinctKimchiOAuthCredentials").mockResolvedValue([credential])
+	vi.spyOn(piAuthModule, "clearPiAuth").mockResolvedValue([])
+	const registry = makeFakeModelRegistry()
+	registry.refresh.mockRejectedValue(new Error("registry refresh failed"))
+	revokeSpy.mockRejectedValueOnce(new Error("raw Auth0 500 Internal Server Error: fake-refresh-combined-failure"))
+
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLogoutProviderOptions.mockResolvedValue([
+		{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "logout")
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showError)
+	await flushAsyncLogin()
+
+	// Revocation was still attempted despite the local failure.
+	expect(revokeSpy).toHaveBeenCalledOnce()
+	expect(revokeSpy.mock.calls[0]?.[0]).toBe(credential)
+	// The exact combined visible message: local cleanup failed AND the
+	// server-side revocation outcome is unknown.
+	expect(fakeIm.showError).toHaveBeenCalledWith(
+		"Logout failed: Kimchi logout could not complete local credential cleanup; server-side revocation could not be confirmed",
+	)
+	// No error surface ever repeats the refresh token, the raw provider
+	// response, or the runtime's underlying error text.
+	for (const call of fakeIm.showError.mock.calls) {
+		expect(String(call[0])).not.toContain("fake-refresh-combined-failure")
+		expect(String(call[0])).not.toContain("Auth0")
+		expect(String(call[0])).not.toContain("500")
+		expect(String(call[0])).not.toContain("registry refresh failed")
+	}
+	expect(fakeIm.showStatus).not.toHaveBeenCalledWith("Logged out of Kimchi")
+	expect(fakeIm.showStatus).not.toHaveBeenCalledWith(
+		"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+	)
+})
+
+it("keeps the resolved logout store stable: the explicit local store is cleared, the default fallback store is untouched", async () => {
+	// Regression for the TUI logout store-stability bug. With an explicit agent
+	// dir whose auth.json holds the Kimchi credential, the logout coordinator
+	// resolves and clears that local store. The runtime sync must process that
+	// same store: re-resolving loginAuthPath after the local clear would select
+	// the default harness fallback store and wipe the fallback credentials
+	// instead. Both stores below hold distinct fake credentials so a wrong
+	// target is observable in the file contents, not just the call arguments.
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-tui-logout-store-stability-"))
+	vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+	const fallbackAuthPath = join(defaultAgentDir(), "auth.json")
+	mkdirSync(defaultAgentDir(), { recursive: true })
+	const fallbackSeed = {
+		"kimchi-dev": fakeOAuthCredential("fake-fallback-refresh"),
+		anthropic: { type: "oauth", access: "fake-fallback-anthropic", refresh: "fake-fallback-anthropic-refresh" },
+	}
+	writeFileSync(fallbackAuthPath, `${JSON.stringify(fallbackSeed, null, 2)}\n`, { mode: 0o600 })
+	const localSeed = {
+		"kimchi-dev": fakeOAuthCredential("fake-local-refresh"),
+		anthropic: { type: "oauth", access: "fake-local-anthropic", refresh: "fake-local-anthropic-refresh" },
+	}
+	writeFileSync(join(dir, "auth.json"), `${JSON.stringify(localSeed, null, 2)}\n`, { mode: 0o600 })
+
+	// Delegate the spied syncPiAuth to the real implementation so pointing the
+	// runtime sync at the fallback store would actually clear it on disk.
+	const syncCalls: Array<[string, string, string]> = []
+	vi.spyOn(piAuthModule, "syncPiAuth").mockImplementation(async (authPath, modelsPath, apiKey) => {
+		syncCalls.push([authPath, modelsPath, apiKey])
+		await realSyncPiAuth(authPath, modelsPath, apiKey)
+	})
+
+	try {
+		const registry = makeFakeModelRegistry()
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showStatus)
+		await flushAsyncLogin()
+
+		// The local store's credential was collected and revoked.
+		expect(revokeSpy).toHaveBeenCalledOnce()
+		expect(revokeSpy.mock.calls[0]?.[0].refresh).toBe("fake-local-refresh")
+		// The runtime sync processed exactly the resolved local store — never
+		// the default fallback store.
+		expect(syncCalls).toEqual([[join(dir, "auth.json"), join(dir, "models.json"), ""]])
+		// The local store was cleared of Kimchi credentials; non-Kimchi survives.
+		const localAfter = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8")) as Record<string, unknown>
+		expect(Object.keys(localAfter).filter((id) => id.startsWith("kimchi"))).toEqual([])
+		expect(localAfter.anthropic).toBeDefined()
+		// The fallback store is untouched: its credentials survive verbatim.
+		const fallbackAfter = JSON.parse(readFileSync(fallbackAuthPath, "utf-8")) as Record<string, unknown>
+		expect(fallbackAfter["kimchi-dev"]).toEqual(fallbackSeed["kimchi-dev"])
+		expect(fallbackAfter.anthropic).toEqual(fallbackSeed.anthropic)
+		expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+		expect(fakeIm.showError).not.toHaveBeenCalled()
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+		rmSync(fallbackAuthPath, { force: true })
+	}
+})
+
 it("preserves upstream logout behavior for non-Kimchi providers", async () => {
 	const registry = makeFakeModelRegistry()
 	const fakeIm = makeFakeInteractiveMode(registry)
@@ -1356,4 +1665,124 @@ it("keeps real no-model warnings when no model became available", () => {
 	} finally {
 		warningDelegate.original = saved
 	}
+})
+
+describe("logout runtime API-key overlay detachment", () => {
+	const runtimeModel = {
+		slug: "runtime-model",
+		display_name: "Runtime Model",
+		provider: "ai-enabler",
+		reasoning: false,
+		input_modalities: ["text"] as ("text" | "image")[],
+		is_serverless: true,
+		limits: { context_window: 1000, max_output_tokens: 100 },
+	} as const
+
+	it("removes the session runtime's Kimchi API-key overlays before the registry sync", async () => {
+		const registry = makeFakeModelRegistry()
+		registry.getProviders.mockReturnValue([{ id: "kimchi-dev" }, { id: "kimchi-dev/anthropic" }, { id: "anthropic" }])
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showStatus)
+		await flushAsyncLogin()
+
+		// Every Kimchi provider id was detached; non-Kimchi providers keep theirs.
+		expect(registry.removeRuntimeApiKey).toHaveBeenCalledTimes(2)
+		expect(registry.removeRuntimeApiKey).toHaveBeenCalledWith("kimchi-dev")
+		expect(registry.removeRuntimeApiKey).toHaveBeenCalledWith("kimchi-dev/anthropic")
+		expect(registry.removeRuntimeApiKey).not.toHaveBeenCalledWith("anthropic")
+		expect(registry.refresh).toHaveBeenCalledOnce()
+		expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+	})
+
+	it("fails the logout honestly when the runtime overlay removal is rejected", async () => {
+		const registry = makeFakeModelRegistry()
+		registry.getProviders.mockReturnValue([{ id: "kimchi-dev" }])
+		registry.removeRuntimeApiKey.mockRejectedValueOnce(new Error("overlay sync failed"))
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showError)
+		await flushAsyncLogin()
+
+		expect(fakeIm.showError).toHaveBeenCalledWith(
+			"Logout failed: Kimchi logout could not complete local credential cleanup",
+		)
+		expect(fakeIm.showStatus).not.toHaveBeenCalledWith("Logged out of Kimchi")
+	})
+
+	it("detaches a real environment-key runtime and never re-seeds it after logout", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-tui-logout-runtime-"))
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+		vi.stubEnv("KIMCHI_API_KEY", "environment-key")
+		// Simulate the startup --api-key/KIMCHI_API_KEY capture: the key moves
+		// into the process's startup slot and out of the environment.
+		expect(configModule.captureApiKeyFromEnvironment()).toBe("environment-key")
+		// Seed a Kimchi credential so the logout store resolves to this local
+		// auth.json instead of the default harness fallback store.
+		writeFileSync(
+			join(dir, "auth.json"),
+			`${JSON.stringify({ "kimchi-dev": { type: "api_key", key: "saved-seed" } }, null, 2)}\n`,
+			{ mode: 0o600 },
+		)
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string | URL | Request) =>
+				Response.json(String(url).includes("/metadata") ? { models: [runtimeModel] } : { models: [] }),
+			),
+		)
+		try {
+			const providers = modelsModule.buildModelsConfig([runtimeModel], "https://example.invalid").providers
+			const discover = () =>
+				discoverEnvironmentModels(join(dir, "models.json"), "environment-key", { experimental: false })
+			const runtime = await withEnvironmentModels(
+				ModelRuntime.create.bind(ModelRuntime),
+				"environment-key",
+				providers,
+				discover,
+				() => configModule.getEnvironmentApiKey(),
+			)({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") })
+			expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+			const fakeIm = makeFakeInteractiveMode(runtime as unknown as ReturnType<typeof makeFakeModelRegistry>)
+			fakeIm.getLogoutProviderOptions.mockResolvedValue([
+				{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+			])
+
+			// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+			const patched = (InteractiveMode.prototype as any).showOAuthSelector
+			await patched.call(fakeIm, "logout")
+			fakeIm.selectorComponent.handleInput("\n")
+			await waitForMockCall(fakeIm.showStatus)
+			await flushAsyncLogin()
+
+			expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+			expect(fakeIm.showError).not.toHaveBeenCalled()
+			// The runtime no longer authenticates: overlay detached, saved seed
+			// cleared — not just the config-module variable.
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+			// A later online refresh (rediscovery included) cannot rehydrate it.
+			await runtime.refresh()
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+			// Nor an offline one.
+			await runtime.refresh({ allowNetwork: false })
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+			expect(runtime.getProviderAuthStatus("kimchi-dev")).toMatchObject({ configured: false })
+		} finally {
+			configModule.forgetRuntimeApiKey()
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
 })
