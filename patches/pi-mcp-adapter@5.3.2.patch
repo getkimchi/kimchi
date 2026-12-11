@@ -1747,7 +1747,7 @@ index cd540e229b893f6c9cec107b736dcea22ce4111c..8e1833d1a4c076eb4505f4c80acb4542
   * Resolve a configured MCP server name from a prefixed tool name.
   *
 diff --git a/dist/types.js b/dist/types.js
-index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..931b7ac7f61a7c805f265256ad23645bf609dbb8 100644
+index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..c6c048a93925cbce5cb40790e67a3fa1d11450bb 100644
 --- a/dist/types.js
 +++ b/dist/types.js
 @@ -1,4 +1,7 @@
@@ -1839,7 +1839,7 @@ index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..931b7ac7f61a7c805f265256ad23645b
      const owners = new Map();
      for (const entry of entries) {
          const name = getName(entry);
-@@ -146,12 +171,124 @@ export function resolveUniqueNameOwnership(entries, getName) {
+@@ -146,12 +171,127 @@ export function resolveUniqueNameOwnership(entries, getName) {
          named.push(entry);
          owners.set(name, named);
      }
@@ -1930,32 +1930,35 @@ index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..931b7ac7f61a7c805f265256ad23645b
 +    if (initial.collisions.size === 0)
 +        return [...entries];
 +    const reservedNames = new Set(entries.map(getName));
++    const routeOf = (entry) => `${entry.serverName ?? defaultServerName}\0${entry.resourceUri}`;
 +    const groups = [];
 +    const candidateCounts = new Map();
 +    for (const named of initial.collisions.values()) {
 +        if (!named.every(entry => Boolean(entry.resourceUri)))
 +            continue;
-+        const routesByEntry = new Map(named.map(entry => [entry, `${entry.serverName ?? defaultServerName}\0${entry.resourceUri}`]));
-+        const routes = new Set(routesByEntry.values());
-+        if (routes.size !== named.length)
-+            continue;
-+        const candidates = named.map(entry => {
-+            const canonical = getName(entry);
++        // One name per distinct route; entries repeating a route share it and are collapsed afterwards.
++        const candidateByRoute = new Map();
++        for (const entry of named) {
++            const route = routeOf(entry);
++            if (candidateByRoute.has(route))
++                continue;
 +            const qualifier = resourceQualifier(entry.resourceUri);
-+            const hash = createHash("sha256").update(routesByEntry.get(entry), "utf8").digest("hex").slice(0, 8);
-+            const candidate = nameWithSuffix(canonical, qualifier === undefined ? hash : `${qualifier}_${hash}`);
++            const hash = createHash("sha256").update(route, "utf8").digest("hex").slice(0, 8);
++            const candidate = nameWithSuffix(getName(entry), qualifier === undefined ? hash : `${qualifier}_${hash}`);
++            candidateByRoute.set(route, candidate);
 +            candidateCounts.set(candidate, (candidateCounts.get(candidate) ?? 0) + 1);
-+            return candidate;
-+        });
-+        groups.push({ named, candidates });
++        }
++        if (candidateByRoute.size < 2)
++            continue;
++        groups.push({ named, candidateByRoute });
 +    }
 +    const replacements = new Map();
-+    for (const { named, candidates } of groups) {
-+        const usable = candidates.every(name => !reservedNames.has(name) && candidateCounts.get(name) === 1);
++    for (const { named, candidateByRoute } of groups) {
++        const usable = [...candidateByRoute.values()].every(name => !reservedNames.has(name) && candidateCounts.get(name) === 1);
 +        if (!usable)
 +            continue;
-+        for (const [index, entry] of named.entries())
-+            replacements.set(entry, candidates[index]);
++        for (const entry of named)
++            replacements.set(entry, candidateByRoute.get(routeOf(entry)));
 +    }
 +    return entries.map(entry => {
 +        const replacement = replacements.get(entry);
@@ -1965,7 +1968,7 @@ index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..931b7ac7f61a7c805f265256ad23645b
  /**
   * Resolve a configured MCP server name from a prefixed tool name.
   *
-@@ -200,13 +337,17 @@ export function formatPromptCommandName(promptName, serverName, prefix) {
+@@ -200,13 +340,17 @@ export function formatPromptCommandName(promptName, serverName, prefix) {
      return `mcp__${serverPart}__${sanitizePromptName(promptName)}`;
  }
  function getLegacyServerPrefix(serverName, mode) {
@@ -1986,7 +1989,7 @@ index 298d5f63e404d6743be3cc7d0657ee8191d5bc51..931b7ac7f61a7c805f265256ad23645b
  }
  function formatLegacyToolName(toolName, serverName, prefix) {
      const serverPrefix = getLegacyServerPrefix(serverName, prefix);
-@@ -251,14 +392,27 @@ export function createToolSelectorCandidateIndex(allCurrentCandidates, additiona
+@@ -251,14 +395,27 @@ export function createToolSelectorCandidateIndex(allCurrentCandidates, additiona
          ...(additionalCurrentCandidatesByToolName ? { additionalCurrentCandidatesByToolName } : {}),
      };
  }
@@ -5116,7 +5119,7 @@ index bb543fb4d2b52aac1076204030572dd350a30ac7..6058af1e08869604e2e8c4397bc5d653
        return this.fullText.render(width);
      }
 diff --git a/types.ts b/types.ts
-index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..48dee157f2eb8ca41fdadd97655e74a8d6cc41d5 100644
+index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..7c6ca4352d251e9384493780252d82c19700e55c 100644
 --- a/types.ts
 +++ b/types.ts
 @@ -11,6 +11,9 @@ import type { TextContent, ImageContent } from "@earendil-works/pi-ai";
@@ -5346,7 +5349,7 @@ index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..48dee157f2eb8ca41fdadd97655e74a8
  }
  
  export function resolveToolPrefix(
-@@ -921,20 +1066,133 @@ export function resolveUniqueNameOwnership<T>(
+@@ -921,20 +1066,135 @@ export function resolveUniqueNameOwnership<T>(
    entries: readonly T[],
    getName: (entry: T) => string,
  ): { unique: T[]; collisions: Map<string, T[]> } {
@@ -5455,29 +5458,31 @@ index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..48dee157f2eb8ca41fdadd97655e74a8
 +  if (initial.collisions.size === 0) return [...entries];
 +
 +  const reservedNames = new Set(entries.map(getName));
-+  const groups: { named: readonly T[]; candidates: string[] }[] = [];
++  const routeOf = (entry: T): string => `${entry.serverName ?? defaultServerName}\0${entry.resourceUri!}`;
++  const groups: { named: readonly T[]; candidateByRoute: Map<string, string> }[] = [];
 +  const candidateCounts = new Map<string, number>();
 +  for (const named of initial.collisions.values()) {
 +    if (!named.every(entry => Boolean(entry.resourceUri))) continue;
-+    const routesByEntry = new Map(named.map(entry => [entry, `${entry.serverName ?? defaultServerName}\0${entry.resourceUri!}`]));
-+    const routes = new Set(routesByEntry.values());
-+    if (routes.size !== named.length) continue;
-+    const candidates = named.map(entry => {
-+      const canonical = getName(entry);
++    // One name per distinct route; entries repeating a route share it and are collapsed afterwards.
++    const candidateByRoute = new Map<string, string>();
++    for (const entry of named) {
++      const route = routeOf(entry);
++      if (candidateByRoute.has(route)) continue;
 +      const qualifier = resourceQualifier(entry.resourceUri!);
-+      const hash = createHash("sha256").update(routesByEntry.get(entry)!, "utf8").digest("hex").slice(0, 8);
-+      const candidate = nameWithSuffix(canonical, qualifier === undefined ? hash : `${qualifier}_${hash}`);
++      const hash = createHash("sha256").update(route, "utf8").digest("hex").slice(0, 8);
++      const candidate = nameWithSuffix(getName(entry), qualifier === undefined ? hash : `${qualifier}_${hash}`);
++      candidateByRoute.set(route, candidate);
 +      candidateCounts.set(candidate, (candidateCounts.get(candidate) ?? 0) + 1);
-+      return candidate;
-+    });
-+    groups.push({ named, candidates });
++    }
++    if (candidateByRoute.size < 2) continue;
++    groups.push({ named, candidateByRoute });
 +  }
 +
 +  const replacements = new Map<T, string>();
-+  for (const { named, candidates } of groups) {
-+    const usable = candidates.every(name => !reservedNames.has(name) && candidateCounts.get(name) === 1);
++  for (const { named, candidateByRoute } of groups) {
++    const usable = [...candidateByRoute.values()].every(name => !reservedNames.has(name) && candidateCounts.get(name) === 1);
 +    if (!usable) continue;
-+    for (const [index, entry] of named.entries()) replacements.set(entry, candidates[index]!);
++    for (const entry of named) replacements.set(entry, candidateByRoute.get(routeOf(entry))!);
 +  }
 +  return entries.map(entry => {
 +    const replacement = replacements.get(entry);
@@ -5488,7 +5493,7 @@ index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..48dee157f2eb8ca41fdadd97655e74a8
  /**
   * Resolve a configured MCP server name from a prefixed tool name.
   *
-@@ -990,10 +1248,14 @@ export function formatPromptCommandName(
+@@ -990,10 +1250,14 @@ export function formatPromptCommandName(
  }
  
  function getLegacyServerPrefix(serverName: string, mode: ToolPrefix): string {
@@ -5506,7 +5511,7 @@ index 6fdf19b5c9cf9f0d54b2b0c1418db74703a95fcd..48dee157f2eb8ca41fdadd97655e74a8
  }
  
  function formatLegacyToolName(toolName: string, serverName: string, prefix: ToolPrefix): string {
-@@ -1053,13 +1315,25 @@ export function createToolSelectorCandidateIndex(
+@@ -1053,13 +1317,25 @@ export function createToolSelectorCandidateIndex(
    };
  }
  

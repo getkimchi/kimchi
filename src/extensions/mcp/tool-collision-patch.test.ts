@@ -358,6 +358,20 @@ describe("buildToolMetadata duplicate ownership", () => {
 			expectedRouteAlias("gateway_read_docs_two", "file://two"),
 		])
 	})
+
+	it("keeps every distinct route when a server repeats one resource and lists another under the same name", () => {
+		const mixed = [resource("docs", "file://one"), resource("docs", "file://one"), resource("docs", "file://two")]
+		const expected = [
+			expectedRouteAlias("gateway_read_docs_one", "file://one"),
+			expectedRouteAlias("gateway_read_docs_two", "file://two"),
+		]
+
+		const live = build([], mixed)
+		expect(live.failedTools).toEqual([])
+		expect(live.metadata.map((entry) => entry.name)).toEqual(expected)
+		expect(reconstruct([], mixed).map((entry) => entry.name)).toEqual(expected)
+		expect(directResources(mixed).map((entry) => entry.prefixedName)).toEqual(expected)
+	})
 })
 
 describe("long tool names", () => {
