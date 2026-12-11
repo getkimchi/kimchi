@@ -461,6 +461,28 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 		expect(spawnSync("test", ["-e", join(home, "git-ran")]).status).not.toBe(0)
 	})
 
+	it.each([
+		["exists", true, "existing", "repo"],
+		["is missing", false, "none", ""],
+	])("starts in the reused folder when it %s, and never clones", (_label, exists, clone, dir) => {
+		if (exists) mkdirSync(join(home, "repo", ".git"), { recursive: true })
+		fakeTool("git", 'touch "$HOME/git-ran"')
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: "repo" })).stdout)
+		expect(result).toMatchObject({ clone, cwd: dir ? join(home, dir) : home })
+		expect(gitRan()).toBe(false)
+	})
+
+	it("starts in HOME when the reused folder is no clone", () => {
+		mkdirSync(join(home, "repo"))
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: "repo" })).stdout)
+		expect(result).toEqual({ clone: "none", cwd: home })
+	})
+
+	it("starts in HOME for an unsafe reused folder", () => {
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: ".." })).stdout)
+		expect(result).toEqual({ clone: "none", cwd: home })
+	})
+
 	it("is not swallowed by a child that reads stdin", () => {
 		fakeTool("tmux", 'cat >/dev/null; echo "tmux 3.4"')
 		const { stdout } = run(buildPrepareScript())

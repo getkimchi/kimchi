@@ -9,6 +9,7 @@ import {
 	connectWorkspace,
 	type PlanDeps,
 	planClone,
+	planResumeDir,
 	provisionWorkspace,
 } from "./connect.js"
 
@@ -74,6 +75,26 @@ function warnings(cb: ConnectCallbacks): string[] {
 		.mock.calls.filter(([s]) => s === "warning")
 		.map(([, text]) => text)
 }
+
+describe("planResumeDir", () => {
+	it("names the repo's folder without checking the branch", async () => {
+		const deps = makePlanDeps()
+		await expect(planResumeDir({ cwd: INPUT.cwd }, deps)).resolves.toBe("widgets")
+		expect(deps.isBranchOnOrigin).not.toHaveBeenCalled()
+	})
+
+	it.each(["not-a-git-repo", "no-origin", "not-https"] as const)("is undefined for %s", async (code) => {
+		const deps = makePlanDeps()
+		deps.resolveClonePlan.mockRejectedValue(new ClonePlanError(code, "no"))
+		await expect(planResumeDir({ cwd: INPUT.cwd }, deps)).resolves.toBeUndefined()
+	})
+
+	it("passes other errors through", async () => {
+		const deps = makePlanDeps()
+		deps.resolveClonePlan.mockRejectedValue(new Error("boom"))
+		await expect(planResumeDir({ cwd: INPUT.cwd }, deps)).rejects.toThrow("boom")
+	})
+})
 
 describe("planClone", () => {
 	let deps: ReturnType<typeof makePlanDeps>

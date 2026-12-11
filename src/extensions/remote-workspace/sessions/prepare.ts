@@ -21,6 +21,11 @@ export interface ClonePlanInput {
 	dir: string
 }
 
+/** Start in `$HOME/<existingDir>` when that clone exists, else in home. Never clones. */
+export interface ReusePlan {
+	existingDir: string
+}
+
 export interface PrepareResult {
 	tmux?: TmuxVersion
 	kimchiPath?: string
@@ -69,8 +74,24 @@ function kimchiSection(): string {
 	].join("\n")
 }
 
-function cloneSection(clone: ClonePlanInput | undefined): string {
-	if (!clone) return ["echo clone=none", 'cwd="$HOME"'].join("\n")
+function reuseSection(dir: string): string {
+	return [
+		`dir="$HOME"/${shellQuote(dir)}`,
+		'if [ -d "$dir/.git" ]; then',
+		"  echo clone=existing",
+		'  cwd="$dir"',
+		"else",
+		"  echo clone=none",
+		'  cwd="$HOME"',
+		"fi",
+	].join("\n")
+}
+
+function cloneSection(plan: ClonePlanInput | ReusePlan | undefined): string {
+	const home = ["echo clone=none", 'cwd="$HOME"'].join("\n")
+	if (!plan) return home
+	if ("existingDir" in plan) return isSafeCloneDir(plan.existingDir) ? reuseSection(plan.existingDir) : home
+	const clone = plan
 	if (!isSafeCloneDir(clone.dir)) {
 		return ["echo clone=failed", "echo 'clone_error=Unsafe folder name'", 'cwd="$HOME"'].join("\n")
 	}
@@ -116,8 +137,8 @@ function cloneSection(clone: ClonePlanInput | undefined): string {
 	].join("\n")
 }
 
-export function buildPrepareScript(clone?: ClonePlanInput): string {
-	return [tmuxSection(), kimchiSection(), cloneSection(clone), "printf 'cwd=%s\\n' \"$cwd\"", ""].join("\n")
+export function buildPrepareScript(plan?: ClonePlanInput | ReusePlan): string {
+	return [tmuxSection(), kimchiSection(), cloneSection(plan), "printf 'cwd=%s\\n' \"$cwd\"", ""].join("\n")
 }
 
 const CLONE_STATES = new Set<PrepareResult["clone"]>(["cloned", "existing", "failed", "none"])
@@ -174,11 +195,11 @@ function firstLine(text: string): string {
 export async function runPrepare(
 	ssh: RemoteSsh,
 	target: RemoteTarget,
-	clone?: ClonePlanInput,
+	plan?: ClonePlanInput | ReusePlan,
 	signal?: AbortSignal,
 ): Promise<PrepareResult> {
 	const result = await ssh.exec(target, "bash -s", {
-		stdin: buildPrepareScript(clone),
+		stdin: buildPrepareScript(plan),
 		timeoutMs: PREPARE_TIMEOUT_MS,
 		signal,
 	})

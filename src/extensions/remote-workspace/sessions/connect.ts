@@ -137,6 +137,21 @@ export async function planClone(
 	}
 }
 
+/** Local and offline: the folder a clone of the current repo has in a workspace, if this is a repo. */
+export async function planResumeDir(
+	input: Pick<ConnectInput, "cwd" | "signal">,
+	deps: Partial<PlanDeps> = {},
+): Promise<string | undefined> {
+	const d = { ...DEFAULT_PLAN_DEPS, ...deps }
+	try {
+		const plan = await d.resolveClonePlan(input.cwd, undefined, { signal: input.signal })
+		return repoBasename(plan.httpsUrl)
+	} catch (err) {
+		if (err instanceof ClonePlanError) return undefined
+		throw err
+	}
+}
+
 /** Wakes the workspace (a hibernated one resumes) and waits until it takes traffic. */
 export async function connectWorkspace(
 	input: ConnectInput,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const m = vi.hoisted(() => ({
 	planClone: vi.fn(),
+	planResumeDir: vi.fn(),
 	connectWorkspace: vi.fn(),
 	provisionWorkspace: vi.fn(),
 	createRemoteSsh: vi.fn(),
@@ -22,6 +23,7 @@ const m = vi.hoisted(() => ({
 vi.mock("./sessions/connect.js", async (importOriginal) => ({
 	...(await importOriginal<typeof ConnectModule>()),
 	planClone: m.planClone,
+	planResumeDir: m.planResumeDir,
 	connectWorkspace: m.connectWorkspace,
 	provisionWorkspace: m.provisionWorkspace,
 }))
@@ -158,6 +160,7 @@ beforeEach(() => {
 	host = createSideChatHost().host
 	m.createRemoteSsh.mockReturnValue(ssh)
 	m.planClone.mockResolvedValue(PLAN)
+	m.planResumeDir.mockResolvedValue(undefined)
 	m.connectWorkspace.mockResolvedValue(CREDS)
 	m.provisionWorkspace.mockResolvedValue(undefined)
 	m.runChild.mockResolvedValue(0)
@@ -489,6 +492,25 @@ describe("startNewSession: resume", () => {
 		expect(create).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox' /)
 		expect(create).toContain("bash -lc 'exec kimchi --resume'")
 		expect(notices(ui, "info")).toEqual([expect.stringMatching(/^Left resume-[a-z0-9]{6} in alpha\. It keeps running/)])
+	})
+
+	it("resumes in the repo's folder and shows no clone notice", async () => {
+		m.planResumeDir.mockResolvedValue("widgets")
+		state.prepare = prepareOutput({ clone: "existing", cwd: "/home/sandbox/widgets" })
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET, { resume: true })
+		expect(ssh.exec.mock.calls[0]?.[2].stdin).toContain(`dir="$HOME"/'widgets'`)
+		expect(ssh.exec.mock.calls[0]?.[2].stdin).not.toContain("git clone")
+		expect(execCommands()[1]).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox\/widgets' /)
+		expect(notices(ui, "info").join("\n")).not.toContain("existing folder")
+	})
+
+	it("resumes in the repo's folder over plain ssh too", async () => {
+		m.planResumeDir.mockResolvedValue("widgets")
+		state.prepare = prepareOutput({ tmux: "none", clone: "existing", cwd: "/home/sandbox/widgets" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET, { resume: true })
+		expect(attachedCommand()).toContain("cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi --resume'")
 	})
 
 	it("uses --resume over plain ssh too", async () => {

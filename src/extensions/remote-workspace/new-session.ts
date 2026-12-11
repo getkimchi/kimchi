@@ -22,6 +22,7 @@ import {
 	type ConnectInput,
 	connectWorkspace,
 	planClone,
+	planResumeDir,
 	provisionWorkspace,
 } from "./sessions/connect.js"
 import { type KeeperKind, type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
@@ -248,7 +249,7 @@ async function afterLeave(
 }
 
 export interface StartSessionOptions {
-	/** Start the remote kimchi's own /resume picker in the home folder, without a clone. */
+	/** Start the remote kimchi's own /resume picker. It lists the chats of its folder, so use this repo's clone if there is one. */
 	resume?: boolean
 }
 
@@ -261,7 +262,10 @@ export async function startNewSession(
 	const tui = requireHandoffTui(ctx)
 	const resume = opts.resume === true
 	let plan: ClonePlanResult | undefined
-	if (!resume) {
+	let resumeDir: string | undefined
+	if (resume) {
+		resumeDir = await planResumeDir({ cwd: ctx.cwd, signal: ctx.signal })
+	} else {
 		plan = await planClone({ cwd: ctx.cwd, workspaceName: target.name, signal: ctx.signal })
 		// One notice: the TUI shows only the latest, so separate ones would hide each other.
 		info(ctx, plan.notices.join("\n"))
@@ -284,7 +288,7 @@ export async function startNewSession(
 		await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
-			runPrepare(ssh, remote, plan?.clone, ctx.signal),
+			runPrepare(ssh, remote, resumeDir ? { existingDir: resumeDir } : plan?.clone, ctx.signal),
 		)
 		progress.complete("Workspace ready")
 		if (!prepared.kimchiPath) refuse(ctx, `kimchi is not installed in ${target.name}. Open a shell (Enter) to check.`)
