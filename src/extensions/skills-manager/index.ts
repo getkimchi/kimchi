@@ -50,14 +50,29 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 	// names, and re-admitting one here under its frontmatter name would give
 	// it the wrong tier label and a duplicate registry entry.
 	let discoveredSkills: readonly Skill[] = []
+	// The command-derived seed is memoized while the first-prompt registry
+	// build resolves every discovered skill through this provider (one view()
+	// per skill), so recomputing the seed per call would make the
+	// first-prompt cost O(skills × commands) realpath syscalls — measured
+	// ~1.1 s with ~170 skills on every session's first prompt. It serves only
+	// the window before the first before_agent_start. Every before_agent_start
+	// drops it when the authoritative list arrives, so an empty list falls back
+	// to a fresh command read rather than stale seeded skills. Also dropped at
+	// session_shutdown together with discoveredSkills.
+	let commandSeed: readonly Skill[] | undefined
 	const managedRoots = [skillsDir, ...(bundled ? [bundled] : [])]
-	const discoveredProvider = () =>
-		discoveredSkills.length > 0 ? discoveredSkills : skillsFromCommands(pi.getCommands(), managedRoots)
+	const discoveredProvider = () => {
+		if (discoveredSkills.length > 0) return discoveredSkills
+		commandSeed ??= skillsFromCommands(pi.getCommands(), managedRoots)
+		return commandSeed
+	}
 	pi.on("before_agent_start", (event) => {
+		commandSeed = undefined
 		discoveredSkills = event.systemPromptOptions?.skills ?? []
 	})
 	pi.on("session_shutdown", () => {
 		discoveredSkills = []
+		commandSeed = undefined
 	})
 	manager.setDiscoveredSkillsProvider(discoveredProvider)
 
@@ -93,11 +108,17 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
  *  keyed by directory name. */
 function skillsFromCommands(commands: readonly SlashCommandInfo[], managedRoots: readonly string[]): Skill[] {
 	const out: Skill[] = []
+	// Canonicalize each managed root once per seed build, not once per
+	// command × root: a realpathSync per comparison made the seed O(commands ×
+	// roots) syscalls. Command paths still canonicalize once each — they are
+	// all distinct, so there is nothing to hoist there.
+	const canonicalRoots = managedRoots.map(canonicalize)
 	for (const command of commands) {
 		if (command.source !== "skill" || !command.name.startsWith("skill:")) continue
 		const path = command.sourceInfo.path
 		if (!path || !/^[a-z0-9-]+$/.test(command.name.slice("skill:".length))) continue
-		if (managedRoots.some((root) => isUnder(path, root))) continue
+		const resolvedPath = canonicalize(path)
+		if (canonicalRoots.some((root) => resolvedPath === root || resolvedPath.startsWith(`${root}${sep}`))) continue
 		out.push({
 			name: command.name.slice("skill:".length),
 			description: command.description ?? "",
@@ -110,16 +131,10 @@ function skillsFromCommands(commands: readonly SlashCommandInfo[], managedRoots:
 	return out
 }
 
-/** True when `path` is `root` itself or inside it. Both sides are
- *  canonicalized with real symlinks where the path exists (falling back to
- *  lexical resolution), so a `/var` vs `/private/var` spelling difference
- *  on macOS cannot fail the containment check open. */
-function isUnder(path: string, root: string): boolean {
-	const resolvedPath = canonicalize(path)
-	const resolvedRoot = canonicalize(root)
-	return resolvedPath === resolvedRoot || resolvedPath.startsWith(`${resolvedRoot}${sep}`)
-}
-
+/** Canonicalize a path with real symlinks where the path exists, falling
+ *  back to lexical resolution. Both sides of the managed-root containment
+ *  check go through this, so a `/var` vs `/private/var` spelling difference
+ *  on macOS cannot fail the check open. */
 function canonicalize(path: string): string {
 	try {
 		return realpathSync(path)

@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
-import { createContext } from "../__mocks__/context.js"
+import { createContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import skillsManagerExtension from "./index.js"
 
@@ -90,6 +91,94 @@ describe("skillsManagerExtension", () => {
 		const content = fixture.sendMessage.mock.calls[0][0].content as string
 		expect(content).toContain("auto-loaded because the prompt matched its declared trigger (kw:deploy)")
 		expect(content).toContain("comes from a project skill")
+	})
+
+	it("stops resolving a seeded project skill after pi reports an empty skill list", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-skills-revoked-"))
+		const skillDir = join(dir, "deploy")
+		mkdirSync(skillDir, { recursive: true })
+		writeFileSync(
+			join(skillDir, "SKILL.md"),
+			"---\nname: deploy\ndescription: deploy helper\ntriggers:\n  prompt:\n    keywords: [deploy]\n---\n\n# deploy body\n",
+		)
+		const fixture = createExtensionApi()
+		fixture.getCommands.mockReturnValue([
+			{
+				name: "skill:deploy",
+				description: "deploy helper",
+				source: "skill",
+				sourceInfo: {
+					path: join(skillDir, "SKILL.md"),
+					source: "local",
+					scope: "project",
+					origin: "top-level",
+					baseDir: skillDir,
+				},
+			},
+		])
+		skillsManagerExtension(fixture.api, { skillsDir: join(dir, "harness-skills") })
+
+		// Warm the memoized seed before pi's first authoritative list arrives.
+		await fixture.emit("input", { type: "input", text: "deploy the thing", source: "interactive" }, ctxFor("s1"))
+		expect(fixture.getCommands).toHaveBeenCalledTimes(1)
+
+		// Project trust revocation refreshes both pi surfaces to an empty list.
+		fixture.getCommands.mockReturnValue([])
+		await fixture.emit(
+			"before_agent_start",
+			{ type: "before_agent_start", systemPromptOptions: { skills: [] } },
+			ctxFor("s1"),
+		)
+
+		const result = await fixture
+			.getRegisteredTool("skill_view")
+			.execute("revoked-skill", { name: "deploy" }, undefined, undefined, createToolContext())
+		expect(result.details).toMatchObject({ success: false, error: "Skill 'deploy' not found." })
+	})
+
+	it("builds the first-prompt registry with one command-seed pass, not one per skill", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-skills-quadratic-"))
+		// N discovered skills seeded from pi's commands, each with a real file so
+		// the registry build resolves and reads them the way production does.
+		const N = 12
+		const commands: SlashCommandInfo[] = []
+		for (let i = 0; i < N; i++) {
+			const skillDir = join(dir, `skill-${i}`)
+			mkdirSync(skillDir, { recursive: true })
+			writeFileSync(
+				join(skillDir, "SKILL.md"),
+				`---\nname: skill-${i}\ndescription: seed skill ${i}\ntriggers:\n  prompt:\n    keywords: [kw${i}]\n---\n\n# seed body ${i}\n`,
+			)
+			commands.push({
+				name: `skill:skill-${i}`,
+				description: `seed skill ${i}`,
+				source: "skill",
+				sourceInfo: {
+					path: join(skillDir, "SKILL.md"),
+					source: "local",
+					scope: "project",
+					origin: "top-level",
+					baseDir: skillDir,
+				},
+			})
+		}
+		const fixture = createExtensionApi()
+		fixture.getCommands.mockReturnValue(commands)
+		skillsManagerExtension(fixture.api, { skillsDir: join(dir, "harness-skills") })
+
+		// First prompt, before any before_agent_start: the registry build
+		// resolves every seeded skill through the discovered provider, and the
+		// winning skill is viewed again for delivery — each resolution goes
+		// through the provider. The command seed must be computed once, not
+		// rebuilt per view() (O(skills × commands) realpath syscalls, measured
+		// ~1.1 s with ~170 skills on the first prompt of every session).
+		await fixture.emit("input", { type: "input", text: "kw0 the thing", source: "interactive" }, ctxFor("quad"))
+
+		expect(fixture.getCommands).toHaveBeenCalledTimes(1)
+		// Behavior is unchanged: the matching seeded skill still delivers.
+		expect(fixture.sendMessage).toHaveBeenCalledTimes(1)
+		const content = fixture.sendMessage.mock.calls[0][0].content as string
+		expect(content).toContain("auto-loaded because the prompt matched its declared trigger (kw:kw0)")
 	})
 
 	it("renders the auto-load notice as a one-line transcript entry (no keyword)", () => {
