@@ -64,6 +64,22 @@ describe("no-terminal child processes", () => {
 		expect(outcome.error).toMatchObject({ code: 7, killed: false, signal: null })
 	})
 
+	// An OOM kill or an operator's SIGTERM comes from outside the helper: native execFile reports
+	// `killed` only when Node itself terminated the child, and review-targets reads `killed` as a
+	// helper-initiated timeout — an external signal must not masquerade as one.
+	it("reports an externally signalled child as not killed", async () => {
+		const error = await new Promise<ExecFileException | null>((resolve) => {
+			execFileNoTerminal(
+				process.execPath,
+				["-e", 'process.kill(process.pid, "SIGTERM")'],
+				{ encoding: "utf8" },
+				resolve,
+			)
+		})
+
+		expect(error).toMatchObject({ code: null, killed: false, signal: "SIGTERM" })
+	})
+
 	// Terminal prompts can hang the TUI. Even an immediately successful command must report a pre-aborted
 	// call as cancelled instead of letting its zero exit hide the abort that stopped further work.
 	it("returns AbortError for a pre-aborted signal even when the command exits zero", async () => {
@@ -78,36 +94,40 @@ describe("no-terminal child processes", () => {
 		expect(error).toMatchObject({ name: "AbortError", code: "ABORT_ERR", cause: reason })
 	})
 
-	it.each(["abort", "timeout"] as const)("%s kills the child process group", async (mode) => {
-		const controller = new AbortController()
-		let childPid = 0
-		let grandchildPid = 0
-		let markReady: () => void = () => {}
-		const ready = new Promise<void>((resolve) => {
-			markReady = resolve
-		})
-		const finished = new Promise<unknown>((resolve) => {
-			const child = execFileNoTerminal(
-				"sh",
-				["-c", "sleep 30 & echo $!; wait"],
-				{ encoding: "utf8", signal: controller.signal, timeout: mode === "timeout" ? 1000 : 0 },
-				resolve,
-			)
-			childPid = child.pid ?? 0
-			child.stdout?.once("data", (chunk: Buffer) => {
-				grandchildPid = Number(chunk.toString().trim())
-				markReady()
+	// sh does not exist on Windows, and the process-group guarantee itself is POSIX-only (setsid).
+	it.skipIf(process.platform === "win32").each(["abort", "timeout"] as const)(
+		"%s kills the child process group",
+		async (mode) => {
+			const controller = new AbortController()
+			let childPid = 0
+			let grandchildPid = 0
+			let markReady: () => void = () => {}
+			const ready = new Promise<void>((resolve) => {
+				markReady = resolve
 			})
-		})
-		await ready
-		if (mode === "abort") controller.abort()
-		expect(await finished).not.toBeNull()
-		expect(grandchildPid).toBeGreaterThan(0)
-		await vi.waitFor(() => {
-			expect(alive(childPid)).toBe(false)
-			expect(alive(grandchildPid)).toBe(false)
-		})
-	})
+			const finished = new Promise<unknown>((resolve) => {
+				const child = execFileNoTerminal(
+					"sh",
+					["-c", "sleep 30 & echo $!; wait"],
+					{ encoding: "utf8", signal: controller.signal, timeout: mode === "timeout" ? 1000 : 0 },
+					resolve,
+				)
+				childPid = child.pid ?? 0
+				child.stdout?.once("data", (chunk: Buffer) => {
+					grandchildPid = Number(chunk.toString().trim())
+					markReady()
+				})
+			})
+			await ready
+			if (mode === "abort") controller.abort()
+			expect(await finished).not.toBeNull()
+			expect(grandchildPid).toBeGreaterThan(0)
+			await vi.waitFor(() => {
+				expect(alive(childPid)).toBe(false)
+				expect(alive(grandchildPid)).toBe(false)
+			})
+		},
+	)
 
 	it.skipIf(process.platform === "win32")("removes the controlling terminal", { timeout: 15_000 }, async () => {
 		const directory = mkdtempSync(join(tmpdir(), "kimchi-no-terminal-pty-"))

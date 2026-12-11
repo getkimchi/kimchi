@@ -570,6 +570,12 @@ export function pullBranchLocally(opts: {
 	} catch (err) {
 		const stderr = stderrOf(err) || (err instanceof Error ? err.message : String(err))
 		const reason = stderr.trim().split("\n")[0] ?? "unknown git error"
-		return { kind: "failed", reason: fetching ? `${reason} ${GIT_CREDENTIAL_RETRY_HINT}` : reason, command }
+		// Only the fetch reaches the network, so only its failures can mean missing
+		// non-interactive credentials — and only when the classifier says auth: a wrong
+		// remote, an unknown ref or a refused connection is not a credential problem and
+		// keeps its reason free of the retry hint.
+		const failure = fetching ? classifyPushFailure(stderr) : undefined
+		const hint = failure?.kind === "auth" ? ` ${GIT_CREDENTIAL_RETRY_HINT}` : ""
+		return { kind: "failed", reason: `${reason}${hint}`, command }
 	}
 }
