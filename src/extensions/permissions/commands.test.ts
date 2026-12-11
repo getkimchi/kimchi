@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type {
@@ -43,7 +43,7 @@ function makeDeps(loaded = loadedConfig()) {
 	return deps
 }
 
-function commandContext(mode: "tui" | "rpc", saveMode?: "plan") {
+function commandContext(mode: "tui" | "rpc", saveMode?: "plan", selectResponses?: string[]) {
 	const custom = vi.fn(
 		async <T>(
 			factory: (
@@ -64,7 +64,8 @@ function commandContext(mode: "tui" | "rpc", saveMode?: "plan") {
 			return result
 		},
 	)
-	const select = vi.fn(async () => "2. ○  plan — read-only exploration")
+	const responses = [...(selectResponses ?? ["2. ○  plan — read-only exploration"])]
+	const select = vi.fn(async () => responses.shift() ?? "1. Session only")
 	const ctx = createContext({
 		mode,
 		ui: { custom: custom as ExtensionUIContext["custom"], select },
@@ -105,7 +106,8 @@ describe("/permissions mode", () => {
 
 		await invokeMode(ctx, deps)
 
-		expect(select).toHaveBeenCalledOnce()
+		// One select for the mode, one for the session-only vs apply-and-save choice.
+		expect(select).toHaveBeenCalledTimes(2)
 		expect(custom).not.toHaveBeenCalled()
 		expect(mockedPicker).not.toHaveBeenCalled()
 		expect(deps.setPermissionMode).toHaveBeenCalledExactlyOnceWith(ctx, "plan")
@@ -142,5 +144,50 @@ describe("/permissions mode", () => {
 		expect(deps.setPermissionMode).toHaveBeenCalledExactlyOnceWith(ctx, "plan")
 		expect(notifications(ctx)).toContain("applied plan and saved user default")
 		expect(notifications(ctx)).toContain("workspace config sets its default to auto")
+	})
+
+	it("applies and saves the user default through the select picker (non-TUI parity)", async () => {
+		const deps = makeDeps()
+		const { ctx, custom, select } = commandContext("rpc", undefined, [
+			"2. ○  plan — read-only exploration",
+			"2. Apply and save as user default",
+		])
+
+		await invokeMode(ctx, deps)
+
+		expect(custom).not.toHaveBeenCalled()
+		expect(select).toHaveBeenCalledTimes(2)
+		expect(JSON.parse(readFileSync(join(agentDir, "permissions.json"), "utf-8"))).toEqual({ defaultMode: "plan" })
+		expect(deps.setPermissionMode).toHaveBeenCalledExactlyOnceWith(ctx, "plan")
+		expect(deps.reloadConfig).toHaveBeenCalledExactlyOnceWith(ctx)
+		expect(notifications(ctx)).toContain("saved user default plan")
+	})
+
+	it("keeps the select-picker mode session-only when the save is declined", async () => {
+		const deps = makeDeps()
+		const { ctx, select } = commandContext("rpc", undefined, ["2. ○  plan — read-only exploration", "1. Session only"])
+
+		await invokeMode(ctx, deps)
+
+		expect(select).toHaveBeenCalledTimes(2)
+		expect(deps.setPermissionMode).toHaveBeenCalledExactlyOnceWith(ctx, "plan")
+		expect(deps.reloadConfig).not.toHaveBeenCalled()
+		expect(existsSync(join(agentDir, "permissions.json"))).toBe(false)
+	})
+
+	it("reports a select-picker save failure without changing the session mode decision", async () => {
+		const path = join(agentDir, "permissions.json")
+		writeFileSync(path, '{"deny":["write(.env)"],"futureSetting":true}\n')
+		const deps = makeDeps()
+		const { ctx } = commandContext("rpc", undefined, [
+			"2. ○  plan — read-only exploration",
+			"2. Apply and save as user default",
+		])
+
+		await invokeMode(ctx, deps)
+
+		expect(notifications(ctx)).toContain("couldn't save user default")
+		expect(deps.setPermissionMode).toHaveBeenCalledExactlyOnceWith(ctx, "plan")
+		expect(deps.reloadConfig).not.toHaveBeenCalled()
 	})
 })

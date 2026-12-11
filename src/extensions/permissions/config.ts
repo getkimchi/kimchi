@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { lockSync } from "proper-lockfile"
@@ -102,9 +102,14 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		const user = userRead.data ?? DEFAULT_CONFIG
 		const project = projectRead.data
 		const local = localRead.data
+		// A layer that failed to read (malformed JSON, schema error, unreadable
+		// file) must not silently upgrade the no-mode fallback to Auto. With no
+		// explicit mode from any valid layer, fail closed to the prompting
+		// default; an explicit mode from a valid layer is still honored.
+		const configLoadFailed = Boolean(userRead.error ?? projectRead.error ?? localRead.error ?? cliRead.error)
+		const noModeFallback = configLoadFailed ? "default" : DEFAULT_CONFIG.defaultMode
 		effective = {
-			defaultMode:
-				localRead.defaultMode ?? projectRead.defaultMode ?? userRead.defaultMode ?? DEFAULT_CONFIG.defaultMode,
+			defaultMode: localRead.defaultMode ?? projectRead.defaultMode ?? userRead.defaultMode ?? noModeFallback,
 			allow: [...user.allow, ...(project?.allow ?? []), ...(local?.allow ?? [])],
 			deny: [...user.deny, ...(project?.deny ?? []), ...(local?.deny ?? [])],
 			classifierTimeoutMs: local?.classifierTimeoutMs ?? project?.classifierTimeoutMs ?? user.classifierTimeoutMs,
@@ -164,19 +169,33 @@ function acquireConfigLock(path: string): () => void {
 			if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() >= deadline) throw error
 			// lockSync has no retry support. Preserve the synchronous config API
 			// while waiting briefly for another process's small update to finish.
-			Atomics.wait(lockWaitArray, 0, 10)
+			// Expected value 0 matches the initialized slot; the old 3-arg call
+			// compared against 10 and returned immediately, so the retry loop
+			// spun without sleeping.
+			Atomics.wait(lockWaitArray, 0, 0, 10)
 		}
 	}
 }
 
 function updateConfig(path: string, update: (existing: StoredConfig) => StoredConfig): string {
 	mkdirSync(dirname(path), { recursive: true })
-	const release = acquireConfigLock(path)
+	// Dotfile managers often make permissions.json a symlink, and the base
+	// writeFileSync wrote through the link. The atomic rename replaces the
+	// directory entry, so canonicalize first and update the link's target;
+	// the supplied path is only kept for files that do not exist yet.
+	let targetPath = path
+	try {
+		targetPath = realpathSync(path)
+	} catch {
+		// No existing file (or dangling link) — the rename below creates a
+		// regular file at the supplied path.
+	}
+	const release = acquireConfigLock(targetPath)
 	try {
 		let existing: StoredConfig = {}
-		if (existsSync(path)) {
+		if (existsSync(targetPath)) {
 			try {
-				const parsed = JSON.parse(readFileSync(path, "utf-8"))
+				const parsed = JSON.parse(readFileSync(targetPath, "utf-8"))
 				const validated = configSchema.safeParse(parsed)
 				if (!validated.success) throw new Error(validated.error.message)
 				existing = validated.data
@@ -185,13 +204,13 @@ function updateConfig(path: string, update: (existing: StoredConfig) => StoredCo
 			}
 		}
 
-		const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+		const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
 		try {
 			writeFileSync(temporaryPath, `${JSON.stringify(update(existing), null, 2)}\n`, {
 				encoding: "utf-8",
 				mode: 0o600,
 			})
-			renameSync(temporaryPath, path)
+			renameSync(temporaryPath, targetPath)
 		} finally {
 			if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
 		}

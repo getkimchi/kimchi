@@ -187,7 +187,28 @@ async function openSelectModePicker(ctx: ExtensionContext, deps: CommandDeps): P
 	const selected = stripChoiceNumber(choice)
 	if (selected === cancel) return
 	const picked = modeOptions.find((option) => selected.includes(option.label))?.mode
-	if (picked) handleMode(ctx, deps, picked)
+	if (!picked) return
+	handleMode(ctx, deps, picked)
+
+	// TUI parity: the custom picker persists a user default via Ctrl+S. The
+	// select-based fallback asks explicitly so every non-TUI surface gets
+	// the same apply-and-save workflow.
+	const saveChoice = await ctx.ui.select(
+		`Mode ${picked} applied for this session — also save it as the user default?`,
+		numberedChoices([SESSION_ONLY, APPLY_AND_SAVE, cancel]),
+	)
+	if (!saveChoice) return
+	if (stripChoiceNumber(saveChoice) !== APPLY_AND_SAVE) return
+
+	const path = userConfigPath()
+	try {
+		saveDefaultMode(path, picked)
+	} catch (error) {
+		ctx.ui.notify(`permissions: couldn't save user default to ${path}: ${(error as Error).message}.`, "error")
+		return
+	}
+	deps.reloadConfig(ctx)
+	ctx.ui.notify(`permissions: saved user default ${picked} in ${path}`, "info")
 }
 
 async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior: "allow" | "deny"): Promise<void> {
@@ -197,9 +218,12 @@ async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior:
 	addSessionRule(ctx, deps, text, behavior)
 }
 
+const APPLY_AND_SAVE = "Apply and save as user default"
+const SESSION_ONLY = "Session only"
+
 const HELP_TEXT = `/permissions — show current mode and rules
 /permissions mode <default|plan|auto|yolo> — switch mode
-/permissions mode — open picker (Ctrl+S applies the selection and saves the user default)
+/permissions mode — open picker (TUI Ctrl+S or "Apply and save" saves the user default)
 /permissions allow <rule> — add a session allow rule
 /permissions deny <rule> — add a session deny rule
 /permissions save user|project — persist session rules to config

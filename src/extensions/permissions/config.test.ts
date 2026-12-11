@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -180,6 +180,48 @@ describe("loadConfig merging", () => {
 		expect(loaded.allowBySource.project).toEqual([])
 	})
 
+	it("fails closed to the prompting default when a config layer is malformed and no mode is explicit", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), "{ not json")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		setProjectScopeTrusted(tmpCwd, true)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors.length).toBeGreaterThan(0)
+		// Auto would silently relax a config the user meant to be restrictive.
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("keeps an explicit valid mode when a different config layer fails to load", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), '{"defaultMode": "auto",')
+		setProjectScopeTrusted(tmpCwd, true)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors.length).toBeGreaterThan(0)
+		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+
+	it("fails closed when the cli override file is malformed and no mode is explicit", () => {
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(tmpCwd, "agent"))
+		const overridePath = join(tmpCwd, "override.json")
+		writeFileSync(overridePath, "{oops")
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd, cliConfigPath: overridePath })
+
+		expect(errors.length).toBeGreaterThan(0)
+		expect(loaded.config.defaultMode).toBe("default")
+	})
+
 	it("passes CLI flag rules through as cli source", () => {
 		const { loaded } = loadConfig({
 			cwd: tmpCwd,
@@ -265,6 +307,49 @@ describe("loadConfig merging", () => {
 
 		expect(() => saveDefaultMode(path, "auto")).toThrow(/Cannot update/)
 		expect(readFileSync(path, "utf-8")).toBe(original)
+	})
+
+	it("updates a symlinked config's target instead of replacing the link", () => {
+		const targetPath = join(tmpCwd, "managed", "permissions.json")
+		mkdirSync(dirname(targetPath), { recursive: true })
+		writeFileSync(targetPath, JSON.stringify({ defaultMode: "default", allow: ["bash(git:*)"] }))
+		const linkPath = join(tmpCwd, "dotfiles", "permissions.json")
+		mkdirSync(dirname(linkPath), { recursive: true })
+		symlinkSync(targetPath, linkPath)
+
+		saveDefaultMode(linkPath, "plan")
+
+		// The link survives and the managed target carries the update.
+		expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+		expect(JSON.parse(readFileSync(targetPath, "utf-8"))).toEqual({
+			defaultMode: "plan",
+			allow: ["bash(git:*)"],
+		})
+	})
+
+	it("sleeps between config lock retries instead of busy-spinning", () => {
+		const path = join(tmpCwd, "contended.json")
+		writeFileSync(path, "{}")
+		// Simulate another process holding the lock past the acquire deadline.
+		// The retry loop blocks the main thread synchronously, so the lock must
+		// be released by the deadline expiring (the loop throws ELOCKED), not by
+		// a timer. The real release-under-contention path is covered by the
+		// multiprocess concurrency test.
+		mkdirSync(`${path}.lock`)
+		// Skip the real 10ms sleep so the 2s deadline loop finishes promptly;
+		// the retry cadence is pinned by the assertion below.
+		const waitSpy = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out")
+		try {
+			expect(() => saveDefaultMode(path, "plan")).toThrow(/already being held|ELOCKED/)
+			// Regression: the wait must pass the expected value (0) and the
+			// timeout (10ms). The old 3-arg call compared against 10 and returned
+			// immediately, so the retry loop busy-spun. Assert before mockRestore,
+			// which resets the recorded calls.
+			expect(waitSpy).toHaveBeenCalledWith(expect.anything(), 0, 0, 10)
+			expect(waitSpy.mock.calls.length).toBeGreaterThan(1)
+		} finally {
+			waitSpy.mockRestore()
+		}
 	})
 
 	it("ignores an untrusted repo's project and local permission files (fail closed)", () => {
