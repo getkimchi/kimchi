@@ -4,6 +4,7 @@ import { hyperlink, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { StatusLineElementId } from "../config/status-line-config.js"
 import * as AGENTS from "../extensions/agents/index.js"
+import { AUTO_MODEL_DESCRIPTION, AUTO_MODEL_PI_NAME } from "../extensions/auto-model/constants.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../extensions/auto-model/state.js"
 import { setBillingStatusForTest } from "../extensions/billing/status.js"
 import * as FERMENT from "../extensions/ferment/index.js"
@@ -376,6 +377,30 @@ describe("buildScriptPayload", () => {
 			expect(stripAnsi(line)).toContain("◈ paused")
 			expect(visibleWidth(line)).toBeLessThanOrEqual(80)
 		}
+	})
+
+	it("drops the V2 resume hint before the paused goal in both footers", () => {
+		const data = createMockStatusLineData({ permissionsMode: "yolo", gitBranch: null })
+		vi.mocked(data.getExtensionStatuses).mockReturnValue(
+			new Map([
+				["permissions-mode", "yolo → shift+tab"],
+				["ferment-v2", "◈ Ferment V2: paused · Build a complete OAuth login and · /ferment-v2 resume"],
+			]),
+		)
+		const context = {
+			ctx: createMockContext({ modelId: "basic", modelName: "Fake Basic", percent: 153 }),
+			theme: createMockTheme(),
+			statusLineData: data,
+		}
+
+		const standard = stripAnsi(renderFittedLine(buildStatusLineSegments(context, new Set()), 100, context.theme))
+		expect(standard).toContain("◈ Ferment V2: paused · Build a complete OAuth login and")
+		expect(standard).not.toContain("/ferment-v2 resume")
+		expect(standard).toContain("153% ctx")
+
+		const controls = stripAnsi(renderFittedLine(buildControlsLineSegments(context), 75, context.theme))
+		expect(controls).toContain("◈ Ferment V2: paused · Build a complete OAuth login and")
+		expect(controls).not.toContain("/ferment-v2 resume")
 	})
 	afterEach(() => setBillingStatusForTest(undefined))
 
@@ -1408,6 +1433,43 @@ describe("status line pinning", () => {
 		const visible = stripAnsi(makeStatusLine({ modelId: "kimi-k2.6", modelName: undefined }).render(200)[0])
 
 		expect(visible).toContain("kimi-k2.6 → ctrl+p")
+	})
+
+	it("falls back to the raw model id for an empty display name in both footers", () => {
+		const ctx = createMockContext({ modelId: "custom-model-id", modelName: "" })
+		const data = createMockStatusLineData()
+		const visible = stripAnsi(new StatusLine(ctx, theme, data).render(200)[0])
+		const controls = buildControlsLineSegments({ ctx, theme, statusLineData: data })
+
+		expect(visible).toContain("custom-model-id → ctrl+p")
+		expect(stripAnsi(renderFittedLine(controls, 200, theme))).toContain("custom-model-id → ctrl+p")
+	})
+
+	it("keeps core standard-footer content visible with Auto's description-bearing name", () => {
+		for (const width of [80, 60]) {
+			const raw = makeStatusLine({ modelId: "auto", modelName: AUTO_MODEL_PI_NAME, percent: 50 }).render(width)[0]
+			const visible = stripAnsi(raw)
+
+			expect(visibleWidth(raw)).toBeLessThanOrEqual(width)
+			expect(visible).toContain("Auto")
+			expect(visible).not.toContain(AUTO_MODEL_DESCRIPTION)
+			expect(visible).toContain("50% ctx")
+			expect(visible.endsWith("/ for commands")).toBe(true)
+		}
+	})
+
+	it("keeps the custom-script controls label short for Auto's description-bearing name", () => {
+		const ctx = createMockContext({ modelId: "auto", modelName: AUTO_MODEL_PI_NAME })
+		const data = createMockStatusLineData()
+		const controls = buildControlsLineSegments({ ctx, theme, statusLineData: data })
+
+		for (const width of [80, 60]) {
+			const raw = renderFittedLine(controls, width, theme)
+			const visible = stripAnsi(raw)
+			expect(visibleWidth(raw)).toBeLessThanOrEqual(width)
+			expect(visible).toContain("Auto")
+			expect(visible).not.toContain(AUTO_MODEL_DESCRIPTION)
+		}
 	})
 
 	it("shows Auto when no model is selected", () => {

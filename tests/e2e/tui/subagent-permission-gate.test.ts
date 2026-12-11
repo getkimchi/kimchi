@@ -228,7 +228,7 @@ test("a running background subagent follows the parent into plan mode", async ({
 			await waitForText(terminal, "BACKGROUND-AGENT-STARTED", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForRequest(fixture.fake.requests, isSubagentRequest, "the held background subagent request")
 			terminal.submit("/permissions mode plan")
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { full: false })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { full: false })
 			trace.step("parent entered plan before releasing the child's write")
 
 			if (!releaseChild) throw new Error("child release was not initialized")

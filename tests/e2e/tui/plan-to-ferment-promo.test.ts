@@ -72,7 +72,7 @@ test("plan-to-ferment promotion — Start as ferment starts the ordinary V3 flow
 			extraArgs: ["--plan=true"],
 		},
 		async (fixture, trace) => {
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
 			terminal.submit("Implement a streaming think parser")
 			await waitForText(terminal, "Execute the plan", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, "Start as ferment")
@@ -80,7 +80,7 @@ test("plan-to-ferment promotion — Start as ferment starts the ordinary V3 flow
 			terminal.keyDown()
 			terminal.keyPress(Key.Enter)
 			await waitForText(terminal, "ordinary V3 implementation turn", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, /auto(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(existsSync(join(fixture.workDir, ".kimchi", "ferments"))).toBe(false)
 			const approvedRequest = wireChatRequests(fixture).find((request) =>
 				systemPromptOf(request).includes("## /ferment run"),
@@ -146,7 +146,7 @@ test("plan-to-ferment promotion — side effects: plan file written + tool swap 
 			// Stage 1: plan mode confirmed in status line. The shortcut hint may be
 			// stripped under the new compaction ladder, so match "plan" with or
 			// without "→ shift+tab" and anchored by the model segment.
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
 			trace.step("status line confirms plan mode")
 
 			// Stage 2: submit request → model streams the plan, then calls
@@ -165,7 +165,7 @@ test("plan-to-ferment promotion — side effects: plan file written + tool swap 
 			// Stage 4: the plan-complete handler transitions to auto mode.
 			// Match "auto" with or without the stripped shortcut hint, anchored by
 			// the model segment.
-			await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, /auto(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("status line transitioned to auto — handler fired and mode changed")
 
 			// Verify the approved plan file was written (proof that submit_plan
@@ -230,7 +230,7 @@ test("approved plan Execute starts a neutral named Ferment V2 run when enabled",
 			extraArgs: ["--plan=true"],
 		},
 		async (fixture, trace) => {
-			await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
+			await waitForText(terminal, /plan(?: → shift\+tab)? · Fake Basic\b/, { timeoutMs: STARTUP_TIMEOUT_MS })
 			trace.step("status line confirms plan mode")
 
 			terminal.submit("Implement a streaming think parser")

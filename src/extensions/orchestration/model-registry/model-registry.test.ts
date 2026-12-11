@@ -82,6 +82,13 @@ describe("ModelRegistry — known models only", () => {
 		expect(registry.getAll()[0].name.length).toBeGreaterThan(0)
 	})
 
+	it("falls back to derived name when display_name is absent", () => {
+		const id = ACTIVE_IDS[0]
+		const registry = new ModelRegistry([metadata(id, { display_name: undefined })])
+
+		expect(registry.getAll()[0].name.length).toBeGreaterThan(0)
+	})
+
 	it("propagates reasoning capability from API metadata into descriptor", () => {
 		const id = ACTIVE_IDS[0]
 		const registry = new ModelRegistry([metadata(id, { reasoning: true })])

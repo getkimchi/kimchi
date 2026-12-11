@@ -126,6 +126,17 @@ const OPUS_46: unknown = {
 	limits: { context_window: 1_000_000, max_output_tokens: 128_000 },
 }
 
+describe("model display name fallback", () => {
+	it("uses the slug when display_name is absent or blank", () => {
+		for (const displayName of [undefined, "", "   "]) {
+			const metadata = { ...(KIMI as object), display_name: displayName }
+			const { providers } = buildModelsConfig([metadata] as never, "https://example.invalid")
+
+			expect(providers["kimchi-dev"]?.models?.map((model) => model.name)).toEqual(["kimi-k2.5"])
+		}
+	})
+})
+
 const CUSTOM_PROVIDER = {
 	baseUrl: "https://custom.example/v1",
 	apiKey: "custom-key",

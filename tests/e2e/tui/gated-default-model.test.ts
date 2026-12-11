@@ -76,8 +76,8 @@ test("gated catalog (no auto) starts a fresh user on the served flash model", as
 			await waitForText(terminal, "Gated reply.", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForTurnToSettle(fixture.fake.requests)
 
-			// The active model indicator shows the gated default.
-			expect(viewText(terminal)).toContain("deepseek-v4-flash")
+			// The active model indicator shows the gated default's display name.
+			expect(viewText(terminal)).toContain("DeepSeek V4 Flash")
 			// Every chat request asks for the gated default model.
 			const models = chatRequestModels(fixture)
 			expect(models.length >= 1).toBe(true)
@@ -116,7 +116,7 @@ test("relaunches stay on the gated default and respect a later saved default", a
 		// First run comes up on the gated default.
 		await session.start()
 		await new Promise((resolve) => setTimeout(resolve, 2_000))
-		expect(viewText(terminal)).toContain("deepseek-v4-flash")
+		expect(viewText(terminal)).toContain("DeepSeek V4 Flash")
 		trace.step("run 1: came up on the gated default")
 		await session.quit()
 
@@ -127,7 +127,7 @@ test("relaunches stay on the gated default and respect a later saved default", a
 		await new Promise((resolve) => setTimeout(resolve, 2_000))
 		const relaunchView = viewText(terminal)
 		expect(relaunchView).not.toContain("New sessions start on")
-		expect(relaunchView).toContain("deepseek-v4-flash")
+		expect(relaunchView).toContain("DeepSeek V4 Flash")
 		trace.step("run 2: still on the gated default, no notice")
 		await session.quit()
 

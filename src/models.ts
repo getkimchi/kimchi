@@ -410,9 +410,10 @@ function metadataToModel(m: ModelMetadata): PiModelConfig {
 			effectiveCompat = { ...compat, supportsReasoningEffort: false }
 		}
 	}
+	const displayName = m.display_name?.trim()
 	return {
 		id: m.slug,
-		name: m.display_name.trim().length > 0 ? m.display_name : m.slug,
+		name: displayName || m.slug,
 		reasoning: m.reasoning,
 		input: m.input_modalities,
 		contextWindow: m.limits.context_window,
