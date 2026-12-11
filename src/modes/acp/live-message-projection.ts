@@ -3,11 +3,26 @@ import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import { StreamDesanitizer } from "../../extensions/pii-redaction/stream-desanitizer.js"
 import { vaultForSession } from "../../extensions/pii-redaction/vault.js"
-import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
+import {
+	type ModelAttribution,
+	type ModelMeta,
+	modelAttributionFrom,
+	modelMetaFor,
+	spreadModelMeta,
+} from "./model-attribution.js"
 import type { SessionRecord } from "./session-record.js"
 import { sourceTimestampMeta } from "./source-timestamps.js"
 
 type SendNotification = (notification: SessionNotification) => void
+
+/**
+ * Source time rides with model attribution, so it is sent only when attribution
+ * is: on a text block's first chunk and when attribution changes. One
+ * `kimchi.dev` object keeps a correction from dropping the time.
+ */
+function withSourceTimestamp(modelMeta: ModelMeta | undefined, timestamp: unknown) {
+	return modelMeta && sourceTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: timestamp })
+}
 type SessionEvent = Extract<AgentSessionEvent, { type: "message_update" }>
 export type NoteTextBlock = (
 	messageId: string,
@@ -55,14 +70,7 @@ export function forwardAssistantDelta(
 				text: pushText(sessionId, entry, ame.contentIndex, ame.delta),
 			},
 			messageId,
-			_meta:
-				ame.type === "text_delta"
-					? sourceTimestampMeta({
-							meta: modelMeta,
-							field: "sourceTimestamp",
-							value: event.message.timestamp,
-						})
-					: modelMeta,
+			_meta: ame.type === "text_delta" ? withSourceTimestamp(modelMeta, event.message.timestamp) : modelMeta,
 		},
 	})
 	// Thinking is not restored at message_end and must not be emitted again from that path.
@@ -155,11 +163,7 @@ export function forwardUnsentMessageText(
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: emitted },
 				messageId,
-				_meta: sourceTimestampMeta({
-					meta: modelMeta,
-					field: "sourceTimestamp",
-					value: msg.timestamp,
-				}),
+				_meta: withSourceTimestamp(modelMeta, msg.timestamp),
 			},
 		})
 		entry.streamedText.set(index, block.text)
@@ -187,14 +191,7 @@ export function correctEmittedModelMeta(
 				sessionUpdate: blockKind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk",
 				content: { type: "text", text: "" },
 				messageId: blockId,
-				_meta:
-					blockKind === "thinking"
-						? modelMeta
-						: sourceTimestampMeta({
-								meta: modelMeta,
-								field: "sourceTimestamp",
-								value: msg.timestamp,
-							}),
+				_meta: blockKind === "thinking" ? modelMeta : withSourceTimestamp(modelMeta, msg.timestamp),
 			},
 		})
 	}

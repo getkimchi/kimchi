@@ -259,7 +259,6 @@ import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
 import { ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE } from "./compaction-updates.js"
 import { fakeOAuthDeps } from "./ext-methods/oauth-test-utils.js"
 import type { SsoFlowManager } from "./ext-methods/sso.js"
-import { userMessageText } from "./live-source-buffers.js"
 import { getAcpPrompter } from "./permission-prompter-registry.js"
 import {
 	ACP_SUCCESS_MESSAGE,
@@ -272,6 +271,7 @@ import {
 	KimchiAcpAgent,
 	runAcpMode,
 	toAcpSessionInfo,
+	userMessageText,
 } from "./server.js"
 import { getAcpClientInfo, resetAcpClientInfo } from "./state.js"
 import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
@@ -2875,59 +2875,15 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} as AgentSessionEvent)
 		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
 
-		// Queue removal precedes the public user message carrying source time.
+		// pi delivers the followUp (queue drains) → echo enters the transcript.
 		fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
-		fake.emit({
-			type: "message_start",
-			message: {
-				role: "user",
-				content: [{ type: "text", text: "after this, also do X" }],
-				timestamp: 1_700_000_000_123,
-			},
-		})
 
 		const userChunks = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
 		expect(userChunks).toHaveLength(1)
 		expect(((userChunks[0].update as ContentChunk).content as TextContent).text).toBe("after this, also do X")
-		expect(userChunks[0].update._meta).toEqual({
-			"kimchi.dev": { sourceTimestamp: "2023-11-14T22:13:20.123Z" },
-		})
 
 		const result = await promptP
 		expect(result.stopReason).toBe("end_turn")
-	})
-
-	it("timestamps a rewritten steer only from its exact source user message", async () => {
-		const { conn: recordingConn, updates } = createRecordingConnection()
-		const localAgent = new KimchiAcpAgent(recordingConn, {
-			extensionFactories: [],
-			agentDir: "/tmp/fake-agent-dir",
-			sessionFactory: async () => asSession(fake),
-		})
-		const { sessionId: sid } = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			fake.emit(agentEnd())
-		}
-		const promptP = localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "go" }] })
-		const sessions = Reflect.get(localAgent, "sessions") as Map<
-			string,
-			{ steerEchoRewrites: Array<{ original: string; rewritten: string }> }
-		>
-		sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
-		fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
-		fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-		fake.emit({ type: "message_start", message: { role: "user", content: "unrelated", timestamp: 10 } })
-		expect(updates.some((u) => u.update.sessionUpdate === "user_message_chunk")).toBe(false)
-		fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 20 } })
-		const echoed = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
-		expect(echoed).toHaveLength(1)
-		expect(echoed[0].update).toMatchObject({
-			content: { type: "text", text: "/skill:review" },
-			_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
-		})
-		await promptP
 	})
 
 	it("keeps a follow-up's expanded text when a matching steer is consumed later", async () => {
@@ -2944,8 +2900,6 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
 			fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
 			fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-			fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 20 } })
-			fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 30 } })
 			fake.emit(agentEnd())
 		}
 		const sessions = Reflect.get(localAgent, "sessions") as Map<
@@ -2960,11 +2914,9 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		expect(echoed.map((item) => item.update)).toMatchObject([
 			{
 				content: { type: "text", text: "expanded source" },
-				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
 			},
 			{
 				content: { type: "text", text: "/skill:review" },
-				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.030Z" } },
 			},
 		])
 	})
@@ -4599,7 +4551,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		return updates.filter((u) => u.update.sessionUpdate === update).map((u) => u.update._meta)
 	}
 
-	it("deduplicates model attribution while every text chunk carries source time", async () => {
+	it("sends model attribution and source time only on a message's first chunk", async () => {
 		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -4617,7 +4569,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+			undefined,
 		])
 	})
 
@@ -4646,10 +4598,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				sourceTimestamp: "1970-01-01T00:00:00.000Z",
 			},
 		}
-		expect(metasFor("agent_message_chunk")).toEqual([
-			expectedMeta,
-			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
-		])
+		expect(metasFor("agent_message_chunk")).toEqual([expectedMeta, undefined])
 	})
 
 	it("attaches the same _meta on the first agent_thought_chunk", async () => {
@@ -4672,7 +4621,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		])
 	})
 
-	it("re-attaches corrected model attribution without dropping source time", async () => {
+	it("re-sends source time with corrected model attribution", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// First delta: the pick is not yet known — attribution falls back to
@@ -4699,7 +4648,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+			undefined,
 		])
 	})
 

@@ -267,12 +267,6 @@ import {
 	forwardUnsentMessageText as projectUnsentMessageText,
 } from "./live-message-projection.js"
 import {
-	clearPendingLiveSourceBuffers,
-	drainPendingLiveSourceBuffers,
-	publishMatchingUserSourceEcho,
-	userMessageText,
-} from "./live-source-buffers.js"
-import {
 	buildModelThinkingMeta,
 	configuredModelDescription,
 	type ModelThinkingMetadataContext,
@@ -280,7 +274,6 @@ import {
 } from "./model-thinking-metadata.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
-import { projectRootQueue, projectSubagentQueue } from "./queued-messages.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
 import { emitRunEnd, emitRunStart, runStopReasonFromFlags } from "./run-boundary.js"
 import {
@@ -303,10 +296,10 @@ import { buildSkillCommandPrompt, tryParseSkillCommand } from "./skill-commands.
 import { createSkillWatcher, type SkillWatcher } from "./skill-watcher.js"
 import { sourceTimestampMeta } from "./source-timestamps.js"
 import { resetAcpClientInfo, setAcpClientInfo } from "./state.js"
-import { notifyDroppedQueue, takeSteerEchoOriginal } from "./steering.js"
+import { notifyDroppedQueue, reconcileQueue, takeSteerEchoOriginal } from "./steering.js"
 import { SubagentConfigReporter } from "./subagent-config.js"
 import { hasConfirmedModelSelection, type RecoveredSubagent } from "./subagent-recovery.js"
-import { SubagentRegistry } from "./subagent-registry.js"
+import { SubagentRegistry, type SubagentRoute } from "./subagent-registry.js"
 import {
 	absoluteSubagentCwd,
 	backgroundAgentIdFromResult,
@@ -315,6 +308,7 @@ import {
 	type SubagentSessionCreatedEvent,
 	type SubagentSessionFailedEvent,
 	subagentPromptMessages,
+	subagentQueuePromptMessages,
 	subagentSessionCreatedExtension,
 	withSubagentSessionLink,
 } from "./subagents.js"
@@ -1072,7 +1066,6 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -1725,7 +1718,6 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
 				steerEchoRewrites: [],
@@ -2526,7 +2518,6 @@ export class KimchiAcpAgent {
 			clearPermissionModeEnv(sessionId)
 		}
 		entry.unsubscribe()
-		clearPendingLiveSourceBuffers(entry)
 		if (entry.turn) entry.turn.cancelled = true
 		// Abort whatever is running — a prompt's turn or an unsolicited run (a
 		// background exit waking the agent) — so nothing keeps streaming
@@ -2752,6 +2743,27 @@ export class KimchiAcpAgent {
 		this.skillWatcher?.removeSession(entry)
 	}
 
+	/** Orchestrator queue consumption is an inter-session message, not a human-user echo. */
+	private projectSubagentQueue(
+		route: SubagentRoute<SessionRecord>,
+		event: Extract<AgentSessionEvent, { type: "queue_update" }>,
+	): void {
+		const entry = route.record
+		if (!entry.previousQueue) entry.previousQueue = { steering: [], followUp: [] }
+		const steering = reconcileQueue(entry.previousQueue.steering, event.steering)
+		const followUp = reconcileQueue(entry.previousQueue.followUp, event.followUp)
+		entry.previousQueue = { steering: steering.previousQueue, followUp: followUp.previousQueue }
+		for (const update of [...steering.sessionUpdates, ...followUp.sessionUpdates]) {
+			if (update.sessionUpdate !== "user_message_chunk" || update.content.type !== "text") continue
+			// Only steers were rewritten; a follow-up must not consume a steer's rewrite.
+			const prompt = steering.sessionUpdates.includes(update)
+				? takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text)
+				: update.content.text
+			const event = { sessionId: entry.session.sessionId, prompt }
+			for (const message of subagentQueuePromptMessages(route.parentSessionId, event)) this.send(message)
+		}
+	}
+
 	private onSubagentSessionCreated(event: SubagentSessionCreatedEvent): void {
 		// Capability and semantic eligibility come first: an unrelated root must
 		// never enable a child surface for a client that did not opt in.
@@ -2878,10 +2890,32 @@ export class KimchiAcpAgent {
 		switch (event.type) {
 			case "queue_update": {
 				if (route && !this.sessions.has(sessionId)) {
-					projectSubagentQueue(route, event)
+					this.projectSubagentQueue(route, event)
 					return
 				}
-				projectRootQueue(sessionId, entry, event)
+				if (!entry.previousQueue) {
+					entry.previousQueue = { steering: [], followUp: [] }
+				}
+				const steering = reconcileQueue(entry.previousQueue.steering, event.steering)
+				const followUp = reconcileQueue(entry.previousQueue.followUp, event.followUp)
+				entry.previousQueue = {
+					steering: steering.previousQueue,
+					followUp: followUp.previousQueue,
+				}
+				// Echo the client's original text for rewritten steers:
+				// pending-steer acknowledgements match the submitted text exactly.
+				for (const update of steering.sessionUpdates) {
+					if (update.sessionUpdate === "user_message_chunk" && update.content.type === "text") {
+						update.content = {
+							...update.content,
+							text: takeSteerEchoOriginal(entry.steerEchoRewrites, update.content.text),
+						}
+					}
+					this.send({ sessionId, update })
+				}
+				for (const update of followUp.sessionUpdates) {
+					this.send({ sessionId, update })
+				}
 				return
 			}
 			case "agent_start": {
@@ -2946,12 +2980,7 @@ export class KimchiAcpAgent {
 				if (turn?.cancelled) void entry.session.abort()
 				return
 			}
-			case "agent_end": {
-				drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
-				return
-			}
 			case "agent_settled": {
-				drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 				// Held plan-review execution drained: pi-mono emits agent_settled
 				// exactly once, after the FULL run chain (chained continues, retries,
 				// compaction) completes — the deterministic end point for an internal
@@ -3005,9 +3034,6 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "message_start": {
-				if (event.message.role === "user") {
-					publishMatchingUserSourceEcho(entry, event.message, (notification) => this.send(notification))
-				}
 				// New assistant message → contentIndex restarts from 0. Wipe the
 				// per-message maps so a fresh block at index 0 gets a fresh id
 				// (and no streamed prefix) instead of inheriting the previous
@@ -4113,7 +4139,6 @@ export class KimchiAcpAgent {
 		// retries, cancellation, and held plan-review continuations.
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		releaseTurnArtifactSnapshots(turn)
-		drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 		entry.turn = undefined
 		// Non-end_turn terminal outcomes (cancelled, refusal, …) never produce a
 		// rated settled response — clear the rating window armed at settle time.
@@ -4180,7 +4205,6 @@ export class KimchiAcpAgent {
 		// into a rate call for an error the client saw as a JSON-RPC failure.
 		clearRatingWindow(entry.session.sessionId)
 		releaseTurnArtifactSnapshots(turn)
-		drainPendingLiveSourceBuffers(entry, (notification) => this.send(notification))
 		entry.turn = undefined
 		turn.reject(err)
 	}
@@ -4978,6 +5002,24 @@ function resolveFileChange(pending: PendingFileChange, preWrite: string | null |
 	return preWrite === null || preWrite === undefined
 		? { operation: "add", path: pending.path, newText: pending.newText }
 		: { operation: "modify", path: pending.path, oldText: preWrite, newText: pending.newText }
+}
+
+// UserMessage.content is `string | (TextContent | ImageContent)[]` per pi-ai
+// types. Replay only surfaces text — Zed has no UX surface for historical
+// image attachments, and the prompt capabilities advertise image: false so a
+// future replay path that emits historical images would also need to flip
+// that flag.
+export function userMessageText(content: unknown): string {
+	if (typeof content === "string") return content
+	if (!Array.isArray(content)) return ""
+	const parts: string[] = []
+	for (const block of content) {
+		if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
+			const text = (block as { text?: unknown }).text
+			if (typeof text === "string") parts.push(text)
+		}
+	}
+	return parts.join("")
 }
 
 function toolResultContent(result: unknown): ToolCallContent[] {

@@ -24,12 +24,13 @@ The **first chunk emitted for each `messageId`** carries a `_meta` payload on
 ```
 
 Both `agent_message_chunk` and `agent_thought_chunk` carry it. Later chunks of
-the same `messageId` omit the model-attribution tuple — **unless the value
-changed**, in which case the next chunk re-carries a corrected tuple. Text chunks
-may still carry `_meta["kimchi.dev"].sourceTimestamp` independently; a
-source-time-only payload does not repeat or erase attribution. A client applies
-**last-wins per `messageId`** to the attribution tuple: chunks whose metadata
-omits that tuple inherit the last seen for that id. Since ACP transports are
+the same `messageId` omit `_meta` — **unless the value changed**, in which case
+the next chunk re-carries a corrected `_meta`. A client applies the rule
+**last-wins per `messageId`**: the latest `_meta` seen on any chunk of a
+message is that message's attribution; chunks without `_meta` inherit the last
+seen for that id. On text chunks the same `kimchi.dev` object also carries
+`sourceTimestamp` ([acp-replay-timestamps.md](acp-replay-timestamps.md)), so it
+is sent and corrected together with attribution. Since ACP transports are
 ordered and lossless, every **model
 response** that streams at least one chunk announces its attribution.
 Harness-synthesized chunks are not model responses and carry no `_meta` — for
@@ -65,8 +66,7 @@ this. When the served model is reported only at the response's end and all
 text was already streamed, the correction arrives as a **zero-length chunk
 matching the block's kind** — `agent_message_chunk` for text blocks,
 `agent_thought_chunk` for thinking blocks — no content to append, the
-corrected model tuple under the same `messageId`, composed with the text
-block's `sourceTimestamp` when that independent field applies. When ACP v2 whole-message
+corrected `_meta` under the same `messageId`. When ACP v2 whole-message
 upserts land, the correction migrates onto them and the zero-length chunk
 disappears.
 

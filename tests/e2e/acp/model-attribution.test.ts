@@ -73,7 +73,7 @@ describe("ACP integration — per-message model attribution", () => {
 			defaultModel: "auto",
 			models: MODELS,
 			// Two stream items → two agent_message_chunks sharing one
-			// messageId and source timestamp; only the first repeats attribution.
+			// messageId; only the first carries attribution and source timestamp.
 			responses: [{ stream: ["Hello", " attribution"], responseModel: "routed" }],
 		})
 
@@ -105,7 +105,7 @@ describe("ACP integration — per-message model attribution", () => {
 					sourceTimestamp,
 				},
 			},
-			{ "kimchi.dev": { sourceTimestamp } },
+			undefined,
 		])
 	})
 

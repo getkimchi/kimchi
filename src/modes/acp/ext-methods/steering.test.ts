@@ -380,9 +380,7 @@ describe("KimchiAcpAgent extMethod steering", () => {
 		expect(rewritten).toContain("Skill body.")
 		expect(rewritten.endsWith("wrap up")).toBe(true)
 
-		// Simulate pi's queue lifecycle: enqueue, then inject. Pi splices the
-		// rewritten source text and emits the queue drain inside message_start,
-		// before publishing that user event with the queued message's timestamp.
+		// Simulate pi's queue lifecycle: enqueue, then inject (queue drains).
 		// The echo must carry the ORIGINAL submitted text so the client's
 		// exact-text pending-steer acknowledgement matches.
 		emit({
@@ -391,23 +389,11 @@ describe("KimchiAcpAgent extMethod steering", () => {
 			followUp: [],
 		} as AgentSessionEvent)
 		emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-		emit({
-			type: "message_start",
-			message: { role: "user", content: "unrelated source", timestamp: 1_700_000_000_000 },
-		} as AgentSessionEvent)
-		expect(sent.some((n) => n.update.sessionUpdate === "user_message_chunk")).toBe(false)
-		emit({
-			type: "message_start",
-			message: { role: "user", content: rewritten, timestamp: 1_700_000_000_123 },
-		} as AgentSessionEvent)
 
-		const userEchoes = sent.filter((n) => n.update.sessionUpdate === "user_message_chunk")
-		expect(userEchoes).toHaveLength(1)
-		expect(userEchoes[0].update).toMatchObject({
-			content: { type: "text", text: "/skill:steer-skill wrap up" },
-			_meta: { "kimchi.dev": { sourceTimestamp: "2023-11-14T22:13:20.123Z" } },
-		})
-		const echoes = userEchoes.map((n) => (n.update as { content: { type: "text"; text: string } }).content.text)
+		const echoes = sent
+			.filter((n) => n.update.sessionUpdate === "user_message_chunk")
+			.map((n) => (n.update as { content: { type: "text"; text: string } }).content.text)
+		expect(echoes).toContain("/skill:steer-skill wrap up")
 		expect(echoes).not.toContain(rewritten)
 
 		session.finishTurn()

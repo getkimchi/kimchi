@@ -1,4 +1,4 @@
-import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
+import type { ToolCallContent } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import type { SessionPermissionFlagController } from "../../extensions/permissions/types.js"
 import type { StreamDesanitizer } from "../../extensions/pii-redaction/stream-desanitizer.js"
@@ -171,12 +171,6 @@ export type SessionRecord = {
 	 * patch is sent; foreground and failed results are never retained.
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
-	/**
-	 * Consumed queue echoes waiting for the actual source UserMessage. Raw
-	 * queue text performs the match; notifications retain original/display
-	 * text and directed child identity already established at queue removal.
-	 */
-	pendingUserSourceEchoes: { sourceText: string; notifications: SessionNotification[] }[]
 	/** Child-local mappings required to replay ACP tool identity deterministically. */
 	childToolIdHistory?: SubagentToolIdHistory
 	/**
@@ -247,7 +241,6 @@ export function createProjectionSessionRecord(
 		nextToolCallId: 0,
 		toolCallIdMap: new Map(),
 		pendingAgentSessionLinks: new Map(),
-		pendingUserSourceEchoes: [],
 		heldBackgroundToolCalls: new Map(),
 		skillCommands: new Map(),
 		steerEchoRewrites: [],

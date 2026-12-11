@@ -10,7 +10,7 @@ import { join } from "node:path"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { afterEach, describe, expect, it } from "vitest"
 import { type AcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
-import { newSession, prompt, waitFor } from "./support/scenarios.js"
+import { newSession, prompt } from "./support/scenarios.js"
 
 interface StoredMessage {
 	role?: string
@@ -123,7 +123,8 @@ function expectChunksUseOwnAssistantSources(
 		),
 	)
 	const expectedTimestamps = sourceMessages.flatMap((message, index) =>
-		scriptedResponses[index].map(() => sourceIso(message)),
+		// Source time rides with attribution: only each response's first chunk carries it.
+		scriptedResponses[index].map((_, chunk) => (chunk === 0 ? sourceIso(message) : undefined)),
 	)
 	expect(chunks.map((chunk) => chunk._meta?.["kimchi.dev"]?.sourceTimestamp)).toEqual(expectedTimestamps)
 }
@@ -179,7 +180,7 @@ describe("ACP integration — live source timestamps", () => {
 	})
 
 	it(
-		"timestamps every assistant delta and sends one terminal bash result without a live result time",
+		"timestamps each response's first chunk and sends the terminal bash result without a live time",
 		async () => {
 			const sourceToolCallId = "live-source-bash"
 			const firstDeltas = ["Live ", "source ", "timestamps."]
@@ -226,75 +227,6 @@ describe("ACP integration — live source timestamps", () => {
 			}
 		},
 		STARTUP_TIMEOUT_MS,
-	)
-
-	it(
-		"timestamps an injected steering echo from its own persisted user message",
-		async () => {
-			const initialPrompt = "Hold the response for a queued steering check."
-			const steeringText = "Use the queued steering source timestamp."
-			let releaseResponse!: () => void
-			const responseGate = new Promise<void>((resolve) => {
-				releaseResponse = resolve
-			})
-			fixture = await startAcpFixture({
-				artifactName: "acp-live-queued-user-source-timestamp",
-				responses: [
-					{
-						match: (request) => {
-							const body = JSON.stringify(request.body ?? {})
-							return body.includes(initialPrompt) && body.includes('"tools"')
-						},
-						holdUntil: responseGate,
-						stream: ["Working."],
-						toolCalls: [{ function: { name: "bash", arguments: JSON.stringify({ command: "echo steering-source" }) } }],
-					},
-					{ stream: ["Done."] },
-				],
-			})
-			const sessionId = await newSession(fixture, fixture.workDir)
-			const promptPromise = fixture.conn.request("session/prompt", {
-				sessionId,
-				prompt: [{ type: "text", text: initialPrompt }],
-			})
-			await waitFor(
-				() =>
-					fixture.fake.requests.some((request) => {
-						const body = JSON.stringify(request.body ?? {})
-						return body.includes(initialPrompt) && body.includes('"tools"')
-					}),
-				(arrived) => arrived,
-			)
-
-			let steeringResult: unknown
-			try {
-				steeringResult = await fixture.conn.request("_kimchi.dev/steering", {
-					sessionId,
-					prompt: steeringText,
-				})
-			} finally {
-				releaseResponse()
-			}
-			expect(steeringResult).toMatchObject({ status: "injected" })
-			expect((await promptPromise).stopReason).toBe("end_turn")
-
-			const messages = readSessionMessages(fixture, sessionId)
-			const sourceUser = requiredMessage(
-				messages,
-				(message) => message.role === "user" && messageText(message) === steeringText,
-				`steering user message ${JSON.stringify(steeringText)}`,
-			)
-			const echoes = fixture.client.sessionUpdates.filter(
-				(notification) =>
-					notification.sessionId === sessionId && notification.update.sessionUpdate === "user_message_chunk",
-			)
-			expect(echoes).toHaveLength(1)
-			const echo = echoes[0]?.update
-			if (echo?.sessionUpdate !== "user_message_chunk") throw new Error("Missing steering echo")
-			expect(echo.content).toEqual({ type: "text", text: steeringText })
-			expect(echo._meta).toEqual({ "kimchi.dev": { sourceTimestamp: sourceIso(sourceUser) } })
-		},
-		STARTUP_TIMEOUT_MS * 2,
 	)
 
 	it(

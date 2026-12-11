@@ -328,8 +328,6 @@ describe("subagent registry and child projection", () => {
 		child.emit(queued)
 		child.emit(queued)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-		expect(updates).toHaveLength(0)
-		emitUserSource(child, prompt, queue === "steering" ? 101 : 202)
 
 		expect(updates).toHaveLength(2)
 		expect(updates.every((entry) => entry.sessionId === "native-child")).toBe(true)
@@ -355,11 +353,6 @@ describe("subagent registry and child projection", () => {
 			},
 		})
 		expect(reconstructMessageText(updates).get(String(childMessage.messageId))).toBe(prompt)
-		const iso = queue === "steering" ? "1970-01-01T00:00:00.101Z" : "1970-01-01T00:00:00.202Z"
-		expect(updates.map((entry) => update(entry)._meta)).toEqual([
-			{ "kimchi.dev": { sourceTimestamp: iso } },
-			{ "kimchi.dev": { sourceTimestamp: iso } },
-		])
 	})
 
 	it("does not apply a child steer rewrite to an earlier follow-up", async () => {
@@ -375,18 +368,14 @@ describe("subagent registry and child projection", () => {
 		Reflect.set(route.record, "steerEchoRewrites", [{ original: "/skill:review", rewritten: "expanded source" }])
 		child.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
 		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
-		emitUserSource(child, "expanded source", 20)
-		emitUserSource(child, "expanded source", 30)
 
 		const chunks = updates.filter((entry) => update(entry).sessionUpdate === "session_message_chunk")
 		expect(chunks.map((entry) => update(entry))).toMatchObject([
 			{
 				content: { type: "text", text: "expanded source" },
-				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
 			},
 			{
 				content: { type: "text", text: "/skill:review" },
-				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.030Z" } },
 			},
 		])
 	})
