@@ -15,6 +15,31 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-coding-agent 1.6.0 — non-interactive package update check
+
+The startup package-update check runs `git ls-remote origin` for every unpinned
+git package. When origin is an SSH URL and the key has a passphrase that no agent
+holds, ssh opened `/dev/tty` and asked for it over the TUI; ssh and the TUI then
+read the same terminal, so keystrokes went missing and mouse reports reached the
+editor as text. Upstream's `GIT_TERMINAL_PROMPT=0` does not stop ssh
+(earendil-works/pi#8417, auto-closed unreviewed).
+
+`runGitRemoteCommand` now uses upstream's own `getNonInteractiveGitEnv`, which its
+captured installs already use (earendil-works/pi#12236): `GIT_SSH_COMMAND` becomes
+`ssh -o BatchMode=yes` unless the user set one, so ssh fails and the check reports
+no update. Same limits as upstream's install path: a user-set `GIT_SSH_COMMAND` is
+kept and can still prompt. Otherwise, the default takes precedence over both
+`GIT_SSH` and a repo's `core.sshCommand`, so those transport customizations are
+bypassed for this check and authentication can fail with no update diagnostic.
+Preserving `GIT_SSH` would retain its prompting risk, so this documents that
+precedence without changing it. Considered: starting captured commands detached
+(no controlling terminal), which avoids these trade-offs; set aside to match
+upstream's pattern so the hunk can go upstream.
+
+Regression test: `src/upstream-package-update-check-patch.test.ts`.
+
+---
+
 ## pi-mcp-adapter 5.3.2 — tolerate duplicate tool listings and diagnose name conflicts
 
 A server may return the same original tool name more than once in `tools/list`.
