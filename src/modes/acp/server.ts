@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto"
 import { readFileSync, rmSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { isDeepStrictEqual } from "node:util"
@@ -48,6 +49,8 @@ import {
 	type SessionUpdate,
 	type SetSessionConfigOptionRequest,
 	type SetSessionConfigOptionResponse,
+	type SetSessionTitleRequest,
+	type SetSessionTitleResponse,
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
@@ -255,7 +258,6 @@ import {
 } from "./ext-methods/memory.js"
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
-import { handleSetSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
@@ -291,6 +293,8 @@ import {
 	type SessionRecord,
 } from "./session-record.js"
 import { AcpSessionResourceLoader } from "./session-resource-loader.js"
+import { handleSetSessionTitle, normalizeSessionTitle } from "./set-title/extension.js"
+import { setPersistedSessionTitle } from "./set-title/persisted.js"
 import { emitSkillAutoloadUpdate } from "./skill-autoload-updates.js"
 import { buildSkillCommandPrompt, tryParseSkillCommand } from "./skill-commands.js"
 import { createSkillWatcher, type SkillWatcher } from "./skill-watcher.js"
@@ -754,7 +758,17 @@ export class KimchiAcpAgent {
 				// (SessionListCapabilities is `{ _meta? }` — empty object means
 				// "supported"). loadSession remains the top-level flag because
 				// the spec hasn't unified it under sessionCapabilities yet.
-				sessionCapabilities: { list: {}, close: {}, resume: {}, fork: {}, systemPrompt: { mode: { override: {} } } },
+				// `title: {}` advertises session/set_title (Session Title
+				// Capabilities) — a client that sees it may rename sessions,
+				// including ones that are not active on this connection.
+				sessionCapabilities: {
+					list: {},
+					close: {},
+					resume: {},
+					fork: {},
+					title: {},
+					systemPrompt: { mode: { override: {} } },
+				},
 				promptCapabilities: { image: supportsImages, audio: false, embeddedContext: false },
 				mcpCapabilities: { http: true, sse: false },
 				// Extended capabilities
@@ -1422,6 +1436,43 @@ export class KimchiAcpAgent {
 		// mcpServers is optional on resume (unlike load) — normalize before
 		// sharing the load pipeline.
 		return this.loadSessionInternal({ ...params, mcpServers: params.mcpServers ?? [] }, false, { reason: "resume" })
+	}
+
+	/**
+	 * session/set_title: set the title of a session.
+	 *
+	 * The session does not have to be active on this connection — a client
+	 * renames a session it found through `session/list`. A live session goes
+	 * through pi's `setSessionName` (which persists the name and emits
+	 * `session_info_changed`, surfaced to clients as a `session_info_update`);
+	 * a persisted session has its `session_info` entry appended to the JSONL.
+	 *
+	 * Responds with the stored title, which may differ from the requested one
+	 * when the agent normalized it.
+	 */
+	async setSessionTitle(params: SetSessionTitleRequest): Promise<SetSessionTitleResponse> {
+		const sessionId = params.sessionId
+		this.rejectSubagentMutation(sessionId)
+		const title = normalizeSessionTitle(params.title)
+
+		// A load owns the runtime registration until publication completes.
+		// Waiting here makes a successful load take the live path (including
+		// its session_info_update notification); the tracked completion absorbs
+		// loader failures, so a failed load still uses the durable file append.
+		await this.parentSessionLoads.get(sessionId)
+
+		const record = this.sessions.get(sessionId)
+		if (record) {
+			record.session.setSessionName(title)
+			return { title: record.session.sessionManager.getSessionName() ?? title }
+		}
+
+		// Not live on this connection: write the title straight to the saved
+		// session log. No runtime is started for a rename.
+		const persisted = await setPersistedSessionTitle(this.agentDir, sessionId, title)
+		if (persisted !== null) return { title: persisted }
+
+		throw RequestError.sessionNotFound(sessionId)
 	}
 
 	async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
@@ -4559,10 +4610,21 @@ function defaultSessionLister(options: RunAcpOptions): AcpSessionLister {
 			if (!roots.includes(dir)) roots.push(dir)
 		}
 		if (roots.length === 0) {
-			// listAll has no agentDir slot in pi today, so a non-default agentDir
-			// won't be honored for the unscoped path. Acceptable v1 limitation:
-			// Zed's thread-import always supplies a cwd.
-			return SessionManager.listAll()
+			// An unscoped list must use the same configured root as rename/load.
+			// listAll(customRoot) only reads direct JSONL children, so enumerate
+			// Kimchi's per-cwd session directories explicitly.
+			const sessionsRoot = join(options.agentDir, "sessions")
+			const directories = await readdir(sessionsRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return null
+				throw error
+			})
+			if (!directories) return []
+			const lists = await Promise.all(
+				directories
+					.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+					.map((entry) => SessionManager.listAll(join(sessionsRoot, entry.name))),
+			)
+			return lists.flat()
 		}
 		const lists = await Promise.all(
 			roots.map((root) => SessionManager.list(root, join(options.agentDir, "sessions", encodeCwdDir(root)))),
@@ -5124,6 +5186,11 @@ export function registerAcpAgentHandlers(app: ReturnType<typeof agent>, getAgent
 		.onRequest(methods.agent.session.fork, ({ params }) => getAgent().forkSession(params))
 		.onRequest(methods.agent.session.close, ({ params }) => getAgent().closeSession(params))
 		.onRequest(methods.agent.session.setConfigOption, ({ params }) => getAgent().setSessionConfigOption(params))
+		// session/set_title (canonical ACP): registered before the wildcard
+		// ext-method handler so the SDK's typed route wins over the raw
+		// fallback. The SDK parses the params with the generated zod schema, so
+		// a malformed request fails with -32602 before the handler runs.
+		.onRequest(methods.agent.session.setTitle, ({ params }) => getAgent().setSessionTitle(params))
 		.onRequest(methods.agent.session.prompt, ({ params }) => getAgent().prompt(params))
 		.onNotification(methods.agent.session.cancel, ({ params }) => getAgent().cancel(params))
 		.onRequest("*", ({ method, params }) => getAgent().extMethod(method, params as Record<string, unknown>))

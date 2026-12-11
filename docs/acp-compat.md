@@ -202,6 +202,14 @@ The two opt-outs apply to this session. A CLI opt-out applies to every session i
 
 An idle live session accepts a replacement prompt on reattach. Omitting it keeps the live prompt, and `null` restores the launch default. To change the skill roots or context opt-out of a live session, close it and supply the new metadata on load or resume. Send the desired options again on a fresh attachment or fork.
 
+## Session titles
+
+`initialize` advertises `sessionCapabilities.title: {}`, which is how a client learns it may call the canonical `session/set_title` method. Clients that do not see the capability never call it, so a plain client sees nothing change until it renames a session on purpose.
+
+The method renames a session that is live on the connection or a saved one — the spec says the session does not have to be active, because clients rename sessions they found through `session/list`. A live rename goes through pi's `setSessionName` and surfaces to every client as the existing `session_info_update` notification; a saved rename appends a `session_info` entry to the session log without rewriting the transcript. The response carries the stored title, which may differ from the requested one after normalization. An unknown session gets `-32002`; an invalid title gets `-32602`.
+
+Kimchi's own `_kimchi.dev/set_session_title` extension stays for the clients that already use it, with its original contract (live sessions only, empty response). Both surfaces share one validation core, so a title accepted by one is accepted by the other. See [docs/acp-session-titles.md](acp-session-titles.md).
+
 ## Not covered here (and why)
 
 - **Client-side fixes.** Clients are outside this repo; their breakage taught the rule.
