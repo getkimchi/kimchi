@@ -388,7 +388,7 @@ describe("buildRowView", () => {
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
-		expect(headerLine).toContain("5.0s")
+		expect(headerLine).toContain("5s")
 	})
 
 	it("appends timer for sub-second elapsed", () => {
@@ -401,7 +401,7 @@ describe("buildRowView", () => {
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
-		expect(headerLine).toContain("500ms")
+		expect(headerLine).toContain("<1s")
 	})
 
 	it("appends timer for completed groups", () => {
@@ -411,7 +411,7 @@ describe("buildRowView", () => {
 		const lines = view.render(120)
 		const headerLine = lines[0]
 		expect(headerLine).toContain("ctrl+o to expand")
-		expect(headerLine).toContain("5.0s")
+		expect(headerLine).toContain("5s")
 	})
 
 	it("shows 'Worked for' duration, counts, and failed count when completed", () => {
@@ -419,7 +419,7 @@ describe("buildRowView", () => {
 		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
 		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
-		expect(headerLine).toContain("Worked for 5.0s")
+		expect(headerLine).toContain("Worked for 5s")
 		expect(headerLine).toContain("read 2 files")
 		expect(headerLine).toContain("1 failed")
 	})
@@ -435,7 +435,7 @@ describe("buildRowView", () => {
 		;(run[1] as any).rendererState = { _executionStartedAt: now.getTime() - 5000 }
 		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
-		expect(headerLine).toContain("Working for 5.0s")
+		expect(headerLine).toContain("Working for 5s")
 		expect(headerLine).toContain("ctrl+o to expand")
 	})
 
@@ -448,13 +448,13 @@ describe("buildRowView", () => {
 	})
 
 	it("renders an error glyph and an error-coloured failure count for failed runs", () => {
-		const run = [mockToolFull("read", { path: "a.ts" }), mockTool("b", { isError: true })]
+		const run = [mockTool("a", { isError: true }), mockTool("b", { isError: true })]
 		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
 		const view = buildRowView(segmentOf(run), plainTheme, HINT)
 		const headerLine = view.render(120)[0]
 		expect(headerLine).toContain("✗")
 		expect(headerLine).not.toContain("✓")
-		expect(headerLine).toContain("1 failed call")
+		expect(headerLine).toContain("2 failed calls")
 	})
 })
 
@@ -469,7 +469,7 @@ describe("row text with thinking time", () => {
 
 	it("puts thought first in the counts", () => {
 		const segment = { ...segmentOf(finishedRun()), thought: { durationMs: 8_000 } }
-		expect(header(segment)).toContain("✓ Worked for 5.0s · thought 8s, read 2 files")
+		expect(header(segment)).toContain("✓ Worked for 5s · thought 8s, read 2 files")
 	})
 
 	it("rounds the thinking time down to whole seconds, like the Worked for line", () => {
@@ -483,7 +483,7 @@ describe("row text with thinking time", () => {
 			...segmentOf(finishedRun()),
 			thought: { durationMs: 3_000, startedAt: now - 9_000, endedAt: now - 6_000 },
 		}
-		expect(header(segment)).toContain("✓ Worked for 9.0s · thought 3s, read 2 files")
+		expect(header(segment)).toContain("✓ Worked for 9s · thought 3s, read 2 files")
 	})
 
 	it("ends the row time at thinking that comes after its tools", () => {
@@ -492,7 +492,7 @@ describe("row text with thinking time", () => {
 			...segmentOf(finishedRun()),
 			thought: { durationMs: 2_000, startedAt: now + 1_000, endedAt: now + 3_000 },
 		}
-		expect(header(segment)).toContain("✓ Worked for 8.0s")
+		expect(header(segment)).toContain("✓ Worked for 8s")
 	})
 
 	it("keeps a running row's timer on the clock with thinking before it", () => {
@@ -502,7 +502,7 @@ describe("row text with thinking time", () => {
 		const run = [mockToolFull("read", { path: "a.ts" }, { isPartial: true })]
 		;(run[0] as any).rendererState = { _executionStartedAt: now - 2_000 }
 		const segment = { ...segmentOf(run), thought: { durationMs: 4_000, startedAt: now - 7_000, endedAt: now - 3_000 } }
-		expect(header(segment)).toContain("⟳ Working for 7.0s · thought 4s, reading 1 file")
+		expect(header(segment)).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working for 7s · thought 4s, reading 1 file/)
 	})
 
 	it("says thought <1s for a short think", () => {
@@ -545,13 +545,13 @@ describe("buildRowView live timer on mixed runs", () => {
 
 		const header = buildRowView(segmentOf([completed, running]), plainTheme, HINT).render(120)[0]
 		expect(header).toContain("Working")
-		// Live elapsed (8.0s from the run start), not the frozen completed span (1.0s).
-		expect(header).toContain("8.0s")
-		expect(header).not.toContain("1.0s")
+		// Live elapsed (8s from the run start), not the frozen completed span (1s).
+		expect(header).toContain("8s")
+		expect(header).not.toContain("1s")
 
 		vi.advanceTimersByTime(3000)
 		const later = buildRowView(segmentOf([completed, running]), plainTheme, HINT).render(120)[0]
-		expect(later).toContain("11.0s")
+		expect(later).toContain("11s")
 	})
 
 	it("keeps the frozen run span once every member has completed", () => {
@@ -562,7 +562,7 @@ describe("buildRowView live timer on mixed runs", () => {
 		;(completed as any).rendererState = { _executionStartedAt: now - 8000, _executionEndedAt: now - 7000 }
 		vi.advanceTimersByTime(3000)
 		const header = buildRowView(segmentOf([completed]), plainTheme, HINT).render(120)[0]
-		expect(header).toContain("Worked for 1.0s")
+		expect(header).toContain("Worked for 1s")
 	})
 
 	it("says Done and stays still when the only member was interrupted after it started", () => {
@@ -591,8 +591,94 @@ describe("buildRowView live timer on mixed runs", () => {
 
 		vi.advanceTimersByTime(5000)
 		const header = buildRowView(segmentOf([completed, interrupted], true), plainTheme, HINT).render(120)[0]
-		expect(header).toContain("Worked for 1.0s")
+		expect(header).toContain("Worked for 1s")
 		expect(header).toContain("1 interrupted call")
+	})
+})
+
+describe("row time memory", () => {
+	const plainTheme = { fg: (_key: string, value: string) => value }
+	const header = (segment: FoldSegment) => buildRowView(segment, plainTheme, HINT).render(120)[0] ?? ""
+	const readCall = () => ({
+		...mockTool("k"),
+		rendererState: { _executionStartedAt: 90_000, _executionEndedAt: 95_000 },
+	})
+	const pendingCall = () => ({
+		...mockTool("k", { isPartial: true }),
+		rendererState: { _executionStartedAt: 90_000 },
+	})
+	const finished = () => segmentOf([readCall()], true)
+	const working = () => ({ ...finished(), inProgress: true })
+
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(100_000)
+	})
+
+	it("keeps the last time shown when the row finishes, also for a rebuilt component", () => {
+		expect(header(working())).toContain("Working for 10s")
+		expect(header(finished())).toContain("Worked for 10s")
+	})
+
+	it("uses the tool time when the row was never seen running", () => {
+		expect(header(finished())).toContain("Worked for 5s")
+	})
+
+	it("forgets the time on a new session", () => {
+		header(working())
+		resetToolGroupingSessionState()
+		expect(header(finished())).toContain("Worked for 5s")
+	})
+
+	describe("when the collapse mode setting changes", () => {
+		function changeMode(value: string): void {
+			const list = { items: [], onChange: () => {} }
+			maybeInjectCollapseWorkSetting(list)
+			;(list.onChange as (id: string, value: string) => void)("collapse-work", value)
+		}
+
+		// Both modes key a row by its first call, but the rows hold different calls.
+		it("forgets the time of the old mode's row", () => {
+			header(working())
+			changeMode("all")
+			expect(header(finished())).toContain("Worked for 5s")
+		})
+
+		it("keeps the time when the mode stays the same", () => {
+			header(working())
+			changeMode("tools")
+			expect(header(finished())).toContain("Worked for 10s")
+		})
+
+		it("keeps the time when the write fails", () => {
+			header(working())
+			settings.writeFails = true
+			changeMode("all")
+			expect(header(finished())).toContain("Worked for 10s")
+		})
+	})
+
+	it("does not go backwards when the clock does", () => {
+		header(working())
+		vi.setSystemTime(80_000)
+		expect(header(working())).toContain("Working for 10s")
+	})
+
+	it("keeps the time of an interrupted call that showed one", () => {
+		expect(header(segmentOf([pendingCall()], false))).toContain("Working for 10s")
+		expect(header(segmentOf([pendingCall()], true))).toContain("Worked for 10s")
+	})
+
+	it("keeps the times of two rows apart", () => {
+		header(working())
+		const other = { ...mockTool("other"), rendererState: { _executionStartedAt: 90_000, _executionEndedAt: 93_000 } }
+		expect(header(segmentOf([other], true))).toContain("Worked for 3s")
+	})
+
+	it("shows the tool time when it is longer than the last time shown", () => {
+		vi.setSystemTime(92_000)
+		expect(header(working())).toContain("Working for 2s")
+		expect(header(finished())).toContain("Worked for 5s")
 	})
 })
 
@@ -616,15 +702,15 @@ describe("renderWorkRow", () => {
 		const lines = renderWorkRow(segmentOf(done()), 80, theme, HINT, "default")
 		expect(lines).toHaveLength(2)
 		expect(lines[0]).toBe("")
-		expect(lines[1]).toContain("✓ Worked for 5.0s · read 2 files")
+		expect(lines[1]).toContain("✓ Worked for 5s · read 2 files")
 		expect(lines[1]).toContain(HINT)
 	})
 
 	it("marks a failed row with the error glyph and count", () => {
-		const run = [mockToolFull("read", { path: "a.ts" }), mockTool("b", { isError: true })]
+		const run = [mockTool("a", { isError: true }), mockTool("b", { isError: true })]
 		const lines = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
 		expect(lines[1]).toContain("✗")
-		expect(lines[1]).toContain("1 failed call")
+		expect(lines[1]).toContain("2 failed calls")
 	})
 
 	it("pins the padding of an in-progress row", () => {
@@ -634,7 +720,7 @@ describe("renderWorkRow", () => {
 		]
 		;(run[0] as any).rendererState = { _executionStartedAt: Date.now() - 2000, _executionEndedAt: Date.now() }
 		const lines = renderWorkRow(segmentOf(run), 80, theme, HINT, "default")
-		expect(lines[1]?.startsWith(" ▍ ⟳ Working for")).toBe(true)
+		expect(lines[1]).toMatch(/^ ▍ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working for/)
 	})
 
 	it("says Done, never 0s, when timing is missing (resumed session)", () => {
@@ -655,7 +741,7 @@ describe("renderWorkRow", () => {
 
 	it("drops the hint before it cuts the row's counts on a narrow terminal", () => {
 		const line = renderWorkRow(segmentOf(done()), 40, theme, HINT, "default")[1] ?? ""
-		expect(line).toContain("✓ Worked for 5.0s · read 2 files")
+		expect(line).toContain("✓ Worked for 5s · read 2 files")
 		expect(line).not.toContain("ctrl+o")
 	})
 
@@ -686,6 +772,55 @@ describe("renderWorkRow", () => {
 		]
 		const line = renderWorkRow(segmentOf(run, true), 120, theme, HINT, "default")[1] ?? ""
 		expect(line).toContain("1 failed call · 2 interrupted calls")
+	})
+
+	const colours = { fg: (key: string, value: string) => `<${key}>${value}</${key}>` }
+	const ok = (id: string) => mockTool(id)
+	const bad = (id: string) => mockTool(id, { isError: true })
+	const pending = (id: string) => mockTool(id, { isPartial: true })
+	const rowText = (run: object[], idle = true) =>
+		renderWorkRow(segmentOf(run, idle), 200, colours, HINT, "default")[1] ?? ""
+
+	it.each([
+		["all calls failed", [bad("a"), bad("b")], "<error>✗</error>"],
+		["a single failed call", [bad("a")], "<error>✗</error>"],
+		["failed plus interrupted", [bad("a"), pending("b")], "<error>✗</error>"],
+		["failed then good", [bad("a"), ok("b")], "<success>✓</success>"],
+		["good then failed", [ok("a"), bad("b")], "<success>✓</success>"],
+		["only interrupted", [pending("a")], "<success>✓</success>"],
+	])("icon: %s", (_name, run, icon) => {
+		expect(rowText(run)).toContain(icon)
+	})
+
+	it("keeps the failed count red on a row that succeeded", () => {
+		expect(rowText([bad("a"), ok("b")])).toContain("<error>1 failed call</error>")
+	})
+
+	it("shows the spinner, not ✗, while a tool runs after a failed one", () => {
+		const text = rowText([bad("a"), pending("b")], false)
+		expect(text).toMatch(/<accent>[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]<\/accent> Working/)
+		expect(text).not.toContain("✗")
+	})
+
+	it("moves the spinner with the clock", () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(0)
+		const first = rowText([pending("a")], false)
+		vi.setSystemTime(120)
+		expect(first).toContain("⠋")
+		expect(rowText([pending("a")], false)).toContain("⠙")
+	})
+
+	it.each([
+		[400, "<1s"],
+		[35_500, "35s"],
+		[59_900, "59s"],
+		[390_900, "6m 31s"],
+		[3_723_000, "1h 2m 3s"],
+	])("formats a finished row of %i ms as %s", (ms, shown) => {
+		const run = [mockToolFull("read", { path: "a.ts" })]
+		;(run[0] as any).rendererState = { _executionStartedAt: 1_000, _executionEndedAt: 1_000 + ms }
+		expect(rowText(run)).toContain(`Worked for ${shown} ·`)
 	})
 
 	describe("line cache", () => {
@@ -973,6 +1108,13 @@ describe("fold render patches", () => {
 	async function startSession(fullOutput: () => boolean, isIdle: () => boolean = () => false): Promise<void> {
 		await groupingApi.emit("session_start", {}, createContext({ ui: { getToolsExpanded: fullOutput }, isIdle }))
 	}
+	/** These tests check finished rows, so no run may be active. */
+	async function startIdleSession(): Promise<void> {
+		await startSession(
+			() => false,
+			() => true,
+		)
+	}
 	async function endSession(): Promise<void> {
 		await groupingApi.emit("session_start", {}, createContext({ hasUI: false }))
 	}
@@ -1071,7 +1213,8 @@ describe("fold render patches", () => {
 		}
 	})
 
-	it("tools mode gives two rows, keeps the notes in normal colour and hides later thinking", () => {
+	it("tools mode gives two rows, keeps the notes in normal colour and hides later thinking", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const { parent, m1, m2 } = typicalTurn()
 		const out = text(parent.render(80))
@@ -1138,7 +1281,8 @@ describe("fold render patches", () => {
 		await endSession()
 	})
 
-	it("all mode folds the interstitial note and keeps the final answer", () => {
+	it("all mode folds the interstitial note and keeps the final answer", async () => {
+		await startIdleSession()
 		settings.mode = "all"
 		const { parent } = typicalTurn()
 		const out = text(parent.render(80))
@@ -1229,7 +1373,8 @@ describe("fold render patches", () => {
 		expect(middle.render(80)).toEqual([])
 	})
 
-	it("a message without text owns the row and ends with it", () => {
+	it("a message without text owns the row and ends with it", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const m = message([th("plan"), call("A"), call("B")])
 		const a = tool("A")
@@ -1250,7 +1395,8 @@ describe("fold render patches", () => {
 		expect(note.render(80)).toEqual([])
 	})
 
-	it("ctrl+o open shows member headers without full output", () => {
+	it("ctrl+o open shows member headers without full output", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const { parent } = typicalTurn()
 		applyExpandStep({ level: "open" })
@@ -1348,7 +1494,8 @@ describe("fold render patches", () => {
 		expect(out).not.toContain("call-B")
 	})
 
-	it("decision tools never fold", () => {
+	it("decision tools never fold", async () => {
+		await startIdleSession()
 		settings.mode = "all"
 		const plan = tool("P")
 		plan.toolName = "submit_plan"
@@ -1372,17 +1519,23 @@ describe("fold render patches", () => {
 		expect(a.render(80)).toEqual(classicToolRender.call(a, 80))
 	})
 
-	it("shows the thinking of a streaming message after finished tools, and folds it once streaming ends", () => {
+	it("shows the thinking of a streaming message after finished tools, and folds it once streaming ends", async () => {
+		let idle = false
+		await startSession(
+			() => false,
+			() => idle,
+		)
 		settings.mode = "tools"
 		const msg = assistantMessage([th("live thought")])
 		const live = messageOf(msg)
 		live.updateContent(msg, true)
 		const parent = chat(message([x("intro")]), tool("A"), tool("B"), live)
 		const streaming = text(parent.render(80))
-		expect(streaming).toContain("Done · read 2 files")
+		expect(streaming).toContain("Working… · read 2 files")
 		expect(text(live.render(80))).toContain("THINKING_LABEL")
 
 		live.updateContent(msg, false)
+		idle = true
 		resetFoldPlanCache()
 		expect(text(parent.render(80))).toContain("Done · read 2 files")
 		expect(live.render(80)).toEqual([])
@@ -1479,7 +1632,8 @@ describe("fold render patches", () => {
 			expect(text(m.render(80))).toContain("THINKING_LABEL")
 		})
 
-		it("still toggles the row on a header click", () => {
+		it("still toggles the row on a header click", async () => {
+			await startIdleSession()
 			settings.mode = "tools"
 			applyExpandStep({ level: "open" })
 			const { m, parent, spy } = ownedRow()
@@ -1527,7 +1681,8 @@ describe("fold render patches", () => {
 			return fake
 		}
 
-		it("draws only the folded row when it owns the row", () => {
+		it("draws only the folded row when it owns the row", async () => {
+			await startIdleSession()
 			settings.mode = "tools"
 			const a = selfShell("A")
 			expect(a.getRenderShell()).toBe("self")

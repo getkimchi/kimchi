@@ -1,5 +1,5 @@
-import { UserMessageComponent } from "@earendil-works/pi-coding-agent"
-import { Spacer, Text } from "@earendil-works/pi-tui"
+import { initTheme, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent"
+import { ProcessTerminal, Spacer, Text, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it } from "vitest"
 import {
 	collectFoldUnits,
@@ -76,7 +76,7 @@ describe("collectFoldUnits", () => {
 
 	it("maps a user-decision tool to a breaker", () => {
 		const plan = tool("p", { toolName: "submit_plan" })
-		expect(collectFoldUnits([plan], false)).toEqual([{ kind: "breaker", ref: plan }])
+		expect(collectFoldUnits([plan], false)).toEqual([{ kind: "breaker", ref: plan, decision: true }])
 	})
 
 	it("splits an assistant message into its tagged parts", () => {
@@ -237,6 +237,68 @@ describe("getFoldPlan", () => {
 		const children = [new UserMessageComponent("go"), assistant([label])]
 		expect(getFoldPlan({ children }, "tools", closed, false, true).roleOf(label)).toEqual({ kind: "hidden" })
 		expect(getFoldPlan({ children }, "tools", closed, true, true).roleOf(label)).toEqual({ kind: "normal" })
+	})
+
+	it("finishes rows of a separate-run container even while the main agent runs", () => {
+		const container = { children: [tool("a"), tool("b")] }
+		markSeparateRun(container)
+		expect(getFoldPlan(container, "tools", closed, false, false).segments[0]?.inProgress).toBe(false)
+	})
+
+	it("does not restart a finished row when a run starts without new tools", () => {
+		const children = [tool("a"), tool("b")]
+		const working = () => getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress
+		expect(working()).toBe(true)
+		expect(getFoldPlan({ children }, "tools", closed, true, false).segments[0]?.inProgress).toBe(false)
+		invalidateFoldPlans()
+		expect(working()).toBe(false)
+		children.push(tool("c"))
+		expect(working()).toBe(true)
+	})
+
+	it.each([
+		["regular", false],
+		["fullscreen", true],
+		[undefined, true],
+	])("with the %s TUI and text below the row, working is %s", (mode, working) => {
+		const text = tagMessagePart(new Text("answer", 0, 0), "text")
+		const ui = mode && { mode }
+		const children = [tool("a", { ui }), tool("b", { ui }), assistant([text], true)]
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(working)
+	})
+
+	// Real upstream classes: the TUI mode is read from a private field, and a
+	// rename there would turn the regular-mode rule off without a type error.
+	it.each([
+		["regular", TuiMainScreen, false],
+		["fullscreen", TuiAltScreen, true],
+	])("reads the %s mode from a real upstream tool component", (_name, Screen, working) => {
+		initTheme("default")
+		const ui = new Screen(new ProcessTerminal())
+		const realTool = (id: string) => {
+			const component = new ToolExecutionComponent("read", id, {}, {}, undefined, ui, process.cwd())
+			component.updateResult({ content: [], isError: false })
+			return component
+		}
+		const text = tagMessagePart(new Text("answer", 0, 0), "text")
+		const children = [realTool("a"), realTool("b"), assistant([text], true)]
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(working)
+	})
+
+	it("forgets finished rows on a session reset", () => {
+		const children = [tool("a"), tool("b")]
+		getFoldPlan({ children }, "tools", closed, true, false)
+		resetFoldPlanCache()
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(true)
+	})
+
+	it("a separate-run container does not mark the main row finished", () => {
+		const side = { children: [tool("a"), tool("b")] }
+		markSeparateRun(side)
+		getFoldPlan(side, "tools", closed, true, false)
+		expect(
+			getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false, false).segments[0]?.inProgress,
+		).toBe(true)
 	})
 
 	it("reports no rows after a frame without rows", async () => {

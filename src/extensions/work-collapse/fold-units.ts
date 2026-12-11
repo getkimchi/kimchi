@@ -3,7 +3,7 @@ import {
 	SkillInvocationMessageComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Spacer } from "@earendil-works/pi-tui"
+import { Spacer, type TUI } from "@earendil-works/pi-tui"
 import { isUserDecisionTool } from "../../shared/planning/tool-catalog.js"
 import { isFailedToolResult, isHiddenToolBlockName, isToolExecutionLike } from "../tool-rendering.js"
 import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
@@ -12,6 +12,14 @@ import { messagePartKind, thinkingPartInfo } from "./message-parts.js"
 interface ToolState {
 	isPartial?: unknown
 	result?: { isError?: unknown; content?: unknown }
+}
+
+/**
+ * Upstream gives each tool a reference to the TUI, which follows a mode switch.
+ * The field is private there, so a test on the real component guards it.
+ */
+interface ToolUi {
+	ui?: Pick<TUI, "mode">
 }
 
 interface AssistantLike {
@@ -43,7 +51,7 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 			// Hidden blocks render nothing, so they must not count or split.
 			if (isHiddenToolBlockName(child.toolName)) continue
 			if (isUserDecisionTool(child.toolName)) {
-				units.push({ kind: "breaker", ref: child })
+				units.push({ kind: "breaker", ref: child, decision: true })
 				continue
 			}
 			const pending = child.isPartial === true
@@ -86,6 +94,11 @@ export function markSeparateRun(container: object): void {
 	separateRuns.add(container)
 }
 
+function isRegularTui(children: readonly object[]): boolean {
+	const tool = children.findLast((child) => isToolExecutionLike<ToolState>(child)) as ToolUi | undefined
+	return tool?.ui?.mode === "regular"
+}
+
 interface CachedPlan {
 	children: readonly object[]
 	length: number
@@ -94,6 +107,9 @@ interface CachedPlan {
 	quiet: boolean
 	plan: FoldPlan
 }
+
+// Outlives the one-tick cache: the main chat's `FoldOptions.settledTool`.
+let settledTool: string | undefined
 
 // Every component asks for the plan while one frame renders, and a frame
 // renders synchronously. So the cache lives for one tick only and can never
@@ -127,7 +143,12 @@ export function getFoldPlan(
 	const { children } = container
 	const separate = separateRuns.has(container)
 	const idle = agentIdle && !separate
-	const options: FoldOptions = { quiet: quiet && !separate, turnActive: !idle }
+	const options: FoldOptions = {
+		quiet: quiet && !separate,
+		turnActive: !idle && !separate,
+		settledTool,
+		regularTui: isRegularTui(children),
+	}
 	// The length guards against a child added and rendered in the same tick.
 	const hit = cache.find(
 		(c) =>
@@ -140,6 +161,7 @@ export function getFoldPlan(
 	if (hit) return hit.plan
 	const plan = planFold(collectFoldUnits(children, idle), mode, isRowOpen, options)
 	cache.push({ children, length: children.length, mode, agentIdle: idle, quiet: options.quiet, plan })
+	if (idle) settledTool = plan.segments.at(-1)?.tools.at(-1)?.key
 	if (plan.hasCurrentTurnRow && !separate) rowsThisFrame = true
 	if (!clearScheduled) {
 		clearScheduled = true
@@ -155,6 +177,7 @@ export function lastFrameHadCurrentTurnRow(): boolean {
 
 export function resetFoldPlanCache(): void {
 	cache = []
+	settledTool = undefined
 	rowsThisFrame = false
 	rowsLastFrame = false
 }

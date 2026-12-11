@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { BRAILLE_FRAMES, createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
+import { BRAILLE_FRAMES, brailleFrameAt, createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
 
 const DOT_CYCLE_MS = 500
 const DOT_STATES = ["", ".", "..", "..."] as const
@@ -298,5 +298,14 @@ describe("createWorkingAnimator with a message source", () => {
 		const stopped = onUpdate.mock.calls.length
 		vi.advanceTimersByTime(2_000)
 		expect(onUpdate.mock.calls.length).toBe(stopped)
+	})
+})
+
+describe("brailleFrameAt", () => {
+	it("steps one frame every 120ms and wraps", () => {
+		expect(brailleFrameAt(0)).toBe("⠋")
+		expect(brailleFrameAt(119)).toBe("⠋")
+		expect(brailleFrameAt(120)).toBe("⠙")
+		expect(brailleFrameAt(1_200)).toBe("⠋")
 	})
 })
