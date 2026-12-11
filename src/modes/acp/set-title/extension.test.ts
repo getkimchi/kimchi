@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { BaseFakeAgentSession, makeAcpConn, makeAcpSessionFactory } from "../__mocks__/fake-agent-session.js"
 import { AVAILABLE_EXT_METHODS } from "../capabilities.js"
 import { KimchiAcpAgent } from "../server.js"
-import { normalizeSessionTitle } from "./set-session-title.js"
+import { normalizeSessionTitle } from "./extension.js"
 
 class FakeAgentSession extends BaseFakeAgentSession {}
 

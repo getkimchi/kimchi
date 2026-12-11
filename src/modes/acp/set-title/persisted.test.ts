@@ -13,12 +13,12 @@ import {
 } from "@agentclientprotocol/sdk/unstable"
 import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { asSession, BaseFakeAgentSession, makeAcpSessionFactory } from "./__mocks__/fake-agent-session.js"
-import { createRecordingConnection } from "./__mocks__/recording-connection.js"
-import { KimchiAcpAgent, registerAcpAgentHandlers } from "./server.js"
-import { encodeCwdDir } from "./session-file.js"
-import { appendSessionTitle, setPersistedSessionTitle } from "./session-title.js"
-import type { SubagentSessionCreatedEvent } from "./subagents.js"
+import { asSession, BaseFakeAgentSession, makeAcpSessionFactory } from "../__mocks__/fake-agent-session.js"
+import { createRecordingConnection } from "../__mocks__/recording-connection.js"
+import { KimchiAcpAgent, registerAcpAgentHandlers } from "../server.js"
+import { encodeCwdDir } from "../session-file.js"
+import type { SubagentSessionCreatedEvent } from "../subagents.js"
+import { appendSessionTitle, setPersistedSessionTitle } from "./persisted.js"
 
 class FakeAgentSession extends BaseFakeAgentSession {
 	// The ACP server reads the stored name back to answer the canonical

@@ -259,7 +259,6 @@ import {
 } from "./ext-methods/memory.js"
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
-import { handleSetSessionTitle, normalizeSessionTitle } from "./ext-methods/set-session-title.js"
 import { SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
 import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
@@ -289,7 +288,8 @@ import {
 	type SessionRecord,
 } from "./session-record.js"
 import { AcpSessionResourceLoader } from "./session-resource-loader.js"
-import { setPersistedSessionTitle } from "./session-title.js"
+import { handleSetSessionTitle, normalizeSessionTitle } from "./set-title/extension.js"
+import { setPersistedSessionTitle } from "./set-title/persisted.js"
 import { emitSkillAutoloadUpdate } from "./skill-autoload-updates.js"
 import { buildSkillCommandPrompt, tryParseSkillCommand } from "./skill-commands.js"
 import { createSkillWatcher, type SkillWatcher } from "./skill-watcher.js"

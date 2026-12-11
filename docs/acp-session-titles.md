@@ -86,13 +86,13 @@ original contract, so existing Kimchi clients see no change:
 - An empty title clears the name.
 
 Both surfaces share one validation core
-(`src/modes/acp/ext-methods/set-session-title.ts`), so a title accepted by one
+(`src/modes/acp/set-title/extension.ts`), so a title accepted by one
 is accepted by the other.
 
 ## Where the code lives
 
 | Concern | File |
 | --- | --- |
-| Shared validation and the extension handler | `src/modes/acp/ext-methods/set-session-title.ts` |
-| Appending a title to a saved session | `src/modes/acp/session-title.ts` |
+| Shared validation and the extension handler | `src/modes/acp/set-title/extension.ts` |
+| Appending a title to a saved session | `src/modes/acp/set-title/persisted.ts` |
 | The canonical handler and capability advertisement | `src/modes/acp/server.ts` |

@@ -22,7 +22,7 @@ import { appendFile, open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { parseSessionEntries, type SessionInfoEntry } from "@earendil-works/pi-coding-agent"
-import { resolveSessionPathById } from "./session-file.js"
+import { resolveSessionPathById } from "../session-file.js"
 
 /** Resolve the JSONL file for a session id anywhere under the sessions root. */
 export async function findSessionPathById(sessionsRoot: string, sessionId: string): Promise<string | null> {
