@@ -131,6 +131,9 @@ describe("buildSkillListBlock", () => {
 		)
 		expect(block).toContain("## Available Skills")
 		expect(block).toContain("Use the Skill tool")
+		expect(block).toContain(
+			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+		)
 		expect(block).toContain("/skill:<name>")
 		expect(block).toContain("- **claude-skill**: Claude skill description")
 		expect(block).toContain("- **pi-skill**: Pi skill description")
@@ -175,5 +178,17 @@ describe("buildSkillCommandPrompt", () => {
 		expect(prompt).toContain(`Skill directory: ${skillDir}`)
 		expect(prompt).toContain(`References are relative to ${skillDir}.`)
 		expect(prompt).toContain("Run node <skill-dir>/scripts/pdf.mjs.")
+	})
+
+	it("omits directory metadata for loose single-file skills", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "acp-skill-loose-"))
+		const filePath = join(dir, "standalone.md")
+		writeFileSync(filePath, "---\ndescription: Standalone\n---\nStandalone body.")
+		const skills = new Map<string, AcpSkillInfo>([
+			["standalone", { name: "standalone", description: "Standalone", filePath }],
+		])
+		const rewrite = await tryParseSkillCommand("/skill:standalone", skills)
+		if (!rewrite) throw new Error("expected the loose skill command to parse")
+		expect(buildSkillCommandPrompt(rewrite)).toBe("Invoking skill: standalone\n\nStandalone body.")
 	})
 })
