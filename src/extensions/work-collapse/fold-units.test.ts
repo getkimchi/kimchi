@@ -1,5 +1,5 @@
-import { UserMessageComponent } from "@earendil-works/pi-coding-agent"
-import { Spacer, Text } from "@earendil-works/pi-tui"
+import { initTheme, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent"
+import { ProcessTerminal, Spacer, Text, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it } from "vitest"
 import {
 	collectFoldUnits,
@@ -264,6 +264,24 @@ describe("getFoldPlan", () => {
 		const text = tagMessagePart(new Text("answer", 0, 0), "text")
 		const ui = mode && { mode }
 		const children = [tool("a", { ui }), tool("b", { ui }), assistant([text], true)]
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(working)
+	})
+
+	// Real upstream classes: the TUI mode is read from a private field, and a
+	// rename there would turn the regular-mode rule off without a type error.
+	it.each([
+		["regular", TuiMainScreen, false],
+		["fullscreen", TuiAltScreen, true],
+	])("reads the %s mode from a real upstream tool component", (_name, Screen, working) => {
+		initTheme("default")
+		const ui = new Screen(new ProcessTerminal())
+		const realTool = (id: string) => {
+			const component = new ToolExecutionComponent("read", id, {}, {}, undefined, ui, process.cwd())
+			component.updateResult({ content: [], isError: false })
+			return component
+		}
+		const text = tagMessagePart(new Text("answer", 0, 0), "text")
+		const children = [realTool("a"), realTool("b"), assistant([text], true)]
 		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(working)
 	})
 

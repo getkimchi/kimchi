@@ -3,7 +3,7 @@ import {
 	SkillInvocationMessageComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Spacer } from "@earendil-works/pi-tui"
+import { Spacer, type TUI } from "@earendil-works/pi-tui"
 import { isUserDecisionTool } from "../../shared/planning/tool-catalog.js"
 import { isFailedToolResult, isHiddenToolBlockName, isToolExecutionLike } from "../tool-rendering.js"
 import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold } from "./fold-plan.js"
@@ -14,9 +14,12 @@ interface ToolState {
 	result?: { isError?: unknown; content?: unknown }
 }
 
-/** Upstream gives each tool a reference to the TUI, which follows a mode switch. */
+/**
+ * Upstream gives each tool a reference to the TUI, which follows a mode switch.
+ * The field is private there, so a test on the real component guards it.
+ */
 interface ToolUi {
-	ui?: { mode?: unknown }
+	ui?: Pick<TUI, "mode">
 }
 
 interface AssistantLike {
