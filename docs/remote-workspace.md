@@ -50,6 +50,7 @@ The `+ Create new workspace` row is always first. The selection starts on the wo
 last opened, changed or created in this kimchi process, or on the first one. After a rename,
 delete or stop, or when a session is no longer running, the panel opens again and shows the
 result above the key hints until the next key. The same text stays in the chat.
+The key hints name only the keys that work on the selected row.
 `›` after a name means the workspace has running sessions to show with `→`.
 
 Rows show the workspace name as you typed it, the same as the console (for example
@@ -108,7 +109,7 @@ When there are no sessions, a dim line under the resume row says why:
 |---|---|
 | Running, with tmux | `(no sessions in this workspace)` |
 | Running, without tmux 3.2 or newer | `Running sessions need tmux in the workspace.` |
-| Hibernated | `No running sessions. A hibernated workspace stops them.` |
+| Hibernated | `Hibernated: no running sessions. Saved chats are kept.` |
 | Starting | `This workspace is still starting. Its sessions show when it is ready.` |
 
 | Key | Action |
@@ -374,17 +375,12 @@ When ssh returns, local kimchi asks tmux whether the session still runs and show
 | Unknown (ssh failed) | `Left <session> in <workspace>.` |
 
 Kimchi cannot show notices while ssh owns the terminal. So information from before the
-handover that is not a warning (`Using the existing folder ~/<repo>.`, the local tmux hint)
-is added to this notice.
+handover that is not a warning (`Using the existing folder ~/<repo>.`) is added to this notice.
 
-What you need to know inside the session is also shown on the remote screen. With tmux, one
-notice replaces the bottom line for 4 seconds, or until you press a key. It is
-`Could not clone <owner/repo>. Started in home. Leave to see why.` after a failed clone, or else
-the local tmux hint. Without tmux, the full text of the failed clone, the missing tmux and the
-hint is printed before kimchi starts.
-
-If your local terminal runs inside tmux, the first notice of the kimchi process also says
-`You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux.`
+What you need to know inside the session is also shown on the remote screen. With tmux, a
+failed clone replaces the bottom line for 4 seconds, or until you press a key, with
+`Could not clone <owner/repo>. Started in home. Leave to see why.` Without tmux, the full text
+of the failed clone and the missing tmux is printed before kimchi starts.
 
 A hibernated workspace stops every process, so its tmux sessions end too. The chats stay
 saved: use `+ Resume a saved chat` to continue one. A workspace hibernates after a period

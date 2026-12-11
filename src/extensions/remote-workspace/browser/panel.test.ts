@@ -38,6 +38,8 @@ const SESSION_HINT_1 = "←: workspaces  enter: open  n: new session  /: search"
 const SESSION_HINT_2 = "i: details  d: stop  esc: back"
 const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  →: open  esc: clear search"
 const SESSION_SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  ←: back  esc: clear search"
+const RESUME_HINT_1 = "←: workspaces  enter: open  n: new session  /: search"
+const CREATE_HINT = "enter: create  /: search  esc: close"
 const CTRL_U = "\x15"
 const CTRL_C = "\x03"
 
@@ -1556,6 +1558,72 @@ describe("RemoteWorkspacePanel", () => {
 			expect(text).toMatch(/│\s+one\s+│/)
 			expect(text).toMatch(/│\s+two\s+│/)
 		})
+	})
+
+	describe("hints name only the keys that work", () => {
+		const DEAD_ON_PINNED = ["i: details", "d: stop", "d: delete", "r: rename"]
+
+		it("hides details and stop on the resume row", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "k")
+			expect(selectedLine(panel)).toContain(RESUME_ROW)
+			const text = textOf(panel)
+			expect(text).toContain(RESUME_HINT_1)
+			expect(text).toContain("esc: back")
+			for (const hint of DEAD_ON_PINNED) expect(text).not.toContain(hint)
+		})
+
+		it("hides them in a workspace without sessions", () => {
+			const { panel } = makePanel()
+			press(panel, "j", RIGHT)
+			expect(textOf(panel)).not.toContain("d: stop")
+		})
+
+		it("shows only working keys on the create row", () => {
+			const { panel } = makePanel()
+			press(panel, "k")
+			const text = textOf(panel)
+			expect(text).toContain(CREATE_HINT)
+			for (const hint of [...DEAD_ON_PINNED, "n: new session", "→: sessions"]) expect(text).not.toContain(hint)
+		})
+
+		it("shows the create hint in an empty list", () => {
+			expect(textOf(makePanel([]).panel)).toContain(CREATE_HINT)
+		})
+
+		it("brings the full hint back when the selection moves to a real row", () => {
+			const { panel } = makePanel()
+			press(panel, "k", "j")
+			expect(textOf(panel)).toContain(WORKSPACE_HINT_2)
+			press(panel, RIGHT, "k", "j")
+			expect(textOf(panel)).toContain(SESSION_HINT_2)
+		})
+
+		it("keeps the search hint while searching on a pinned row", () => {
+			const { panel } = makePanel()
+			press(panel, "k", "/")
+			expect(textOf(panel)).toContain(SEARCH_HINT)
+		})
+
+		for (const width of [1, 10, 20, 40, 60, 80, 120]) {
+			it(`keeps the height and the width at ${width}`, () => {
+				const { panel } = makePanel()
+				const baseline = panel.render(width).length
+				for (const keys of [["k"], ["j", RIGHT], ["k"]]) {
+					press(panel, ...keys)
+					const lines = panel.render(width)
+					expect(lines.length).toBe(baseline)
+					for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+				}
+			})
+		}
+	})
+
+	it("shows the whole hibernated note in an 80-column terminal", () => {
+		const { panel } = makePanel([node({ row: { id: "ws-3", name: "c", status: "hibernated", sessionCount: "?" } })])
+		press(panel, RIGHT)
+		// The overlay takes 80% of the terminal.
+		expect(textOf(panel, 64)).toContain("Hibernated: no running sessions. Saved chats are kept.")
 	})
 
 	describe("sessions level at common widths", () => {

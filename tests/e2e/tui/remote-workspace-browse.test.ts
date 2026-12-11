@@ -134,7 +134,7 @@ test("a hibernated workspace offers only its saved chats and wakes nothing", asy
 				await waitForText(terminal, "Remote workspace: sleepy-box", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
 				expect(view).toContain(RESUME_ROW)
-				expect(view).toContain("No running sessions. A hibernated workspace stops them.")
+				expect(view).toContain("Hibernated: no running sessions. Saved chats are kept.")
 				expect(view).toMatch(/> \+ Resume a saved chat/)
 				expect(wakeCalls(fake)).toEqual([])
 				expect(fake.calls.some((c) => c.path.startsWith("/w/ws-sleepy/"))).toBe(false)

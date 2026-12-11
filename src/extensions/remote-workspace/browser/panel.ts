@@ -56,7 +56,7 @@ export const CREATE_ROW = "+ Create new workspace"
 export const RESUME_ROW = "+ Resume a saved chat"
 export const NO_SESSIONS_NOTE = "(no sessions in this workspace)"
 export const PLAIN_NOTE = "Running sessions need tmux in the workspace."
-export const HIBERNATED_NOTE = "No running sessions. A hibernated workspace stops them."
+export const HIBERNATED_NOTE = "Hibernated: no running sessions. Saved chats are kept."
 export const STARTING_NOTE = "This workspace is still starting. Its sessions show when it is ready."
 
 const ESCAPE = "\x1b"
@@ -81,12 +81,23 @@ const SESSION_HINT = [
 	["←: workspaces", "enter: open", "n: new session", "/: search"],
 	["i: details", "d: stop", "esc: back"],
 ]
+// The pinned rows have nothing to describe, stop, rename or delete.
+const CREATE_ROW_HINT = [["enter: create", "/: search", "esc: close"]]
+const RESUME_ROW_HINT = [["←: workspaces", "enter: open", "n: new session", "/: search"], ["esc: back"]]
 // Each level names only the arrow that works there.
 const WORKSPACE_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "→: open", "esc: clear search"]]
 const SESSION_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "←: back", "esc: clear search"]]
 const DETAILS_HINT = [["i: back", "esc/q/x: close details"]]
 // Every hint gets the same number of rows, so switching state never changes the height.
-const ALL_HINTS = [WORKSPACE_HINT, SESSION_HINT, WORKSPACE_SEARCH_HINT, SESSION_SEARCH_HINT, DETAILS_HINT]
+const ALL_HINTS = [
+	WORKSPACE_HINT,
+	SESSION_HINT,
+	CREATE_ROW_HINT,
+	RESUME_ROW_HINT,
+	WORKSPACE_SEARCH_HINT,
+	SESSION_SEARCH_HINT,
+	DETAILS_HINT,
+]
 
 // Workspace words match the web console. Session rows have no console
 // equivalent, so they keep kimchi's words, capitalized the same way.
@@ -499,6 +510,16 @@ export class RemoteWorkspacePanel implements Component {
 		return d ? formatRelativeTime(d, this.now) : "-"
 	}
 
+	private hint(): string[][] {
+		if (this.showDetails) return DETAILS_HINT
+		if (this.level.kind === "sessions") {
+			if (this.sessionSearch.focused) return SESSION_SEARCH_HINT
+			return this.selectedSession() ? SESSION_HINT : RESUME_ROW_HINT
+		}
+		if (this.workspaceSearch.focused) return WORKSPACE_SEARCH_HINT
+		return this.selectedWorkspace() ? WORKSPACE_HINT : CREATE_ROW_HINT
+	}
+
 	render(width: number): string[] {
 		const { theme } = this
 		const frame = (s: string) => theme.fg("dim", s)
@@ -571,16 +592,7 @@ export class RemoteWorkspacePanel implements Component {
 			lines.push(blank())
 		}
 
-		const hint = this.showDetails
-			? DETAILS_HINT
-			: search.focused
-				? this.level.kind === "sessions"
-					? SESSION_SEARCH_HINT
-					: WORKSPACE_SEARCH_HINT
-				: this.level.kind === "sessions"
-					? SESSION_HINT
-					: WORKSPACE_HINT
-		const hintLines = packHint(hint, hintW)
+		const hintLines = packHint(this.hint(), hintW)
 		for (let i = 0; i < hintRows; i++) {
 			const line = hintLines[i]
 			lines.push(line ? row(dim(`  ${line}`)) : blank())
