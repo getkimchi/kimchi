@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { pickMock, startNewSessionMock, openShellMock, openCreateWizardMock, attachSessionMock } = vi.hoisted(() => ({
-	pickMock: vi.fn(),
-	startNewSessionMock: vi.fn(),
-	openShellMock: vi.fn(),
-	openCreateWizardMock: vi.fn(),
-	attachSessionMock: vi.fn(),
-}))
+const { pickMock, startNewSessionMock, openShellMock, openCreateWizardMock, attachSessionMock, openSavedChatMock } =
+	vi.hoisted(() => ({
+		pickMock: vi.fn(),
+		startNewSessionMock: vi.fn(),
+		openShellMock: vi.fn(),
+		openCreateWizardMock: vi.fn(),
+		attachSessionMock: vi.fn(),
+		openSavedChatMock: vi.fn(),
+	}))
 
 vi.mock("./browser/panel.js", async (importOriginal) => ({
 	...(await importOriginal<typeof PanelModule>()),
@@ -16,6 +18,7 @@ vi.mock("./new-session.js", async (importOriginal) => ({
 	...(await importOriginal<typeof NewSessionModule>()),
 	startNewSession: startNewSessionMock,
 	attachSession: attachSessionMock,
+	openSavedChat: openSavedChatMock,
 }))
 vi.mock("./shell.js", () => ({ openShell: openShellMock }))
 vi.mock("./wizard/open.js", () => ({ openCreateWizard: openCreateWizardMock }))
@@ -30,7 +33,7 @@ import type * as PanelModule from "./browser/panel.js"
 import type { RemoteWorkspaceResult } from "./browser/panel.js"
 import { LOADING_TEXT, LOADING_WIDGET, resetLastWorkspace, runRemoteWorkspace } from "./flow.js"
 import type * as NewSessionModule from "./new-session.js"
-import type { RemoteSessionNode, RemoteWorkspaceNode } from "./service.js"
+import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode } from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
 
 function makeCtx(): { ctx: TeleportContext; ui: ExtensionUIContext } {
@@ -86,6 +89,7 @@ beforeEach(() => {
 	openShellMock.mockReset().mockResolvedValue(undefined)
 	openCreateWizardMock.mockReset().mockResolvedValue({ kind: "handed-off" })
 	attachSessionMock.mockReset().mockResolvedValue("attached")
+	openSavedChatMock.mockReset().mockResolvedValue("opened")
 })
 
 describe("runRemoteWorkspace: loading", () => {
@@ -169,7 +173,7 @@ describe("runRemoteWorkspace: loading", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]], quota })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), {})
+		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), { loadChats: expect.any(Function) })
 		await expect(pickMock.mock.calls[0]?.[2]).resolves.toBe(quota)
 	})
 
@@ -635,6 +639,75 @@ describe("runRemoteWorkspace: the next browser shows the result", () => {
 		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
 		expect(panelStart(1).message).toBeDefined()
 		expect(panelStart(2).message).toBeUndefined()
+	})
+})
+
+describe("runRemoteWorkspace: saved chats", () => {
+	const CHAT: SavedChatNode = { workspaceId: "w-1", workspaceName: "alpha", chatId: "c-1", cwd: "/home/sandbox" }
+	const TARGET = { id: "w-1", name: "alpha", status: "active" }
+	const QUESTION = "Open chat\nA running session may already use this chat. Opening it twice can split it. Open anyway?"
+
+	function setup() {
+		pickMock.mockResolvedValueOnce({ action: "open-chat", node: CHAT })
+		return { service: createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }), ...makeCtx() }
+	}
+
+	it("lets the browser load the chats of a workspace", async () => {
+		const chats = { sessions: [], saved: [CHAT] }
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]], chats })
+		await runRemoteWorkspace(makeCtx().ctx, service)
+		const { signal } = new AbortController()
+		await expect(pickMock.mock.calls[0]?.[3].loadChats(ALPHA, signal)).resolves.toBe(chats)
+		expect(service.callsTo("listChats")).toEqual([[ALPHA, signal]])
+	})
+
+	it("opens a saved chat and ends the command", async () => {
+		const { service, ctx, ui } = setup()
+		await runRemoteWorkspace(ctx, service)
+		expect(openSavedChatMock.mock.calls).toEqual([[ctx, TARGET, CHAT]])
+		expect(ui.select).not.toHaveBeenCalled()
+		expect(pickMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("shows the browser again, on the same workspace, when the chat is gone", async () => {
+		const { service, ctx } = setup()
+		openSavedChatMock.mockResolvedValueOnce("gone")
+		await runRemoteWorkspace(ctx, service)
+		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(pickMock.mock.calls[1]?.[3]).toMatchObject({
+			selectedId: "w-1",
+			message: { text: "This chat no longer exists in alpha.", severity: "warning" },
+		})
+	})
+
+	it.each([
+		["Cancel"],
+		[undefined],
+	])("asks when a running session may have the chat, and %s opens nothing", async (choice) => {
+		const { service, ctx, ui } = setup()
+		openSavedChatMock.mockResolvedValueOnce("unknown")
+		vi.mocked(ui.select).mockResolvedValueOnce(choice)
+		await runRemoteWorkspace(ctx, service)
+		expect(ui.select).toHaveBeenCalledWith(QUESTION, ["Cancel", "Open anyway"])
+		expect(openSavedChatMock).toHaveBeenCalledTimes(1)
+		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("opens it when the user says so", async () => {
+		const { service, ctx, ui } = setup()
+		openSavedChatMock.mockResolvedValueOnce("unknown")
+		vi.mocked(ui.select).mockResolvedValueOnce("Open anyway")
+		await runRemoteWorkspace(ctx, service)
+		expect(openSavedChatMock).toHaveBeenLastCalledWith(ctx, TARGET, CHAT, { allowUnknown: true })
+		expect(pickMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("says that the chat is gone when it goes away during the question", async () => {
+		const { service, ctx, ui } = setup()
+		openSavedChatMock.mockResolvedValueOnce("unknown").mockResolvedValueOnce("gone")
+		vi.mocked(ui.select).mockResolvedValueOnce("Open anyway")
+		await runRemoteWorkspace(ctx, service)
+		expect(pickMock.mock.calls[1]?.[3].message.text).toBe("This chat no longer exists in alpha.")
 	})
 })
 
