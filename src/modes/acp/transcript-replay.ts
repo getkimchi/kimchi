@@ -263,7 +263,10 @@ export function replayTranscript(
 	}
 
 	for (const entry of entries) {
-		if (host.clientSupportsCompaction() && replayNativeCompactionEntry(sessionId, entry, entries, host)) continue
+		if (host.clientSupportsCompaction()) {
+			const activeCompactionId = record?.activeCompactionId ?? host.rootRecord(sessionId)?.activeCompactionId
+			if (replayNativeCompactionEntry(sessionId, entry, entries, host, activeCompactionId)) continue
+		}
 		if (entry && entry.type === "custom") {
 			const custom = entry as { customType?: unknown; data?: unknown }
 			if (custom.customType === COMPACT_COMMAND_ENTRY_TYPE && isCompactCommandEntryData(custom.data)) {

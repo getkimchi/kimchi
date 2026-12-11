@@ -137,6 +137,23 @@ function replayCompaction(
 	sendLifecycleUpdate(host, sessionId, data, entry.summary)
 }
 
+function hasTerminalLifecycle(entries: SessionEntry[], compactionId: string): boolean {
+	return entries.some(
+		(entry) =>
+			entry.type === "custom" &&
+			entry.customType === ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE &&
+			isCompactionLifecycleData(entry.data) &&
+			entry.data.compactionId === compactionId &&
+			entry.data.status !== "in_progress",
+	)
+}
+
+/** Pi commits its compaction entry directly after the lifecycle start row. */
+function adjacentCommittedCompaction(entries: SessionEntry[], start: SessionEntry): CompactionEntry | undefined {
+	const next = entries[entries.indexOf(start) + 1]
+	return next?.type === "compaction" ? next : undefined
+}
+
 /**
  * Replay one native compaction lifecycle row, or a legacy compaction entry that
  * predates lifecycle metadata. Returns whether the transcript entry was consumed.
@@ -146,11 +163,24 @@ export function replayNativeCompactionEntry(
 	entry: SessionEntry,
 	entries: SessionEntry[],
 	host: CompactionUpdateHost,
+	activeCompactionId?: string,
 ): boolean {
 	if (entry.type === "custom" && entry.customType === ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE) {
 		if (!isCompactionLifecycleData(entry.data)) return true
 		const data = entry.data
-		if (data.status === "completed") {
+		if (data.status === "in_progress") {
+			sendLifecycleUpdate(host, sessionId, data)
+			if (hasTerminalLifecycle(entries, data.compactionId)) return true
+			const committed = adjacentCommittedCompaction(entries, entry)
+			if (committed) {
+				// Crash after Pi committed but before the terminal lifecycle row:
+				// recover completion under the original ID, not a second legacy entity.
+				replayCompaction(sessionId, committed, { ...data, status: "completed" }, host)
+			} else if (data.compactionId !== activeCompactionId) {
+				// No live owner and no committed result means the process stopped mid-compaction.
+				sendLifecycleUpdate(host, sessionId, { ...data, status: "cancelled" })
+			}
+		} else if (data.status === "completed") {
 			const compacted = data.compactionEntryId
 				? entries.find(
 						(candidate): candidate is CompactionEntry =>
@@ -166,13 +196,21 @@ export function replayNativeCompactionEntry(
 	}
 	if (entry.type !== "compaction") return false
 	// New transcripts replay through their lifecycle rows; do not duplicate the entity.
-	const linked = entries.some(
-		(candidate) =>
-			candidate.type === "custom" &&
-			candidate.customType === ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE &&
-			isCompactionLifecycleData(candidate.data) &&
-			candidate.data.compactionEntryId === entry.id,
-	)
+	const linked = entries.some((candidate) => {
+		if (
+			candidate.type !== "custom" ||
+			candidate.customType !== ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE ||
+			!isCompactionLifecycleData(candidate.data)
+		) {
+			return false
+		}
+		if (candidate.data.compactionEntryId === entry.id) return true
+		return (
+			candidate.data.status === "in_progress" &&
+			!hasTerminalLifecycle(entries, candidate.data.compactionId) &&
+			adjacentCommittedCompaction(entries, candidate) === entry
+		)
+	})
 	if (!linked) {
 		replayCompaction(sessionId, entry, { v: 1, compactionId: legacyCompactionId(entry), status: "completed" }, host)
 	}

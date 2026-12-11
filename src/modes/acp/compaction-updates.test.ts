@@ -157,6 +157,56 @@ describe("native ACP compaction updates", () => {
 		])
 	})
 
+	it("closes an orphaned in-progress entity as cancelled after a pre-commit crash", () => {
+		const record = fakeRecord()
+		const live = recordingHost()
+		emitNativeCompactionStart("session-1", record, live)
+		const branch = record.session.sessionManager.getBranch()
+		const compactionId = record.activeCompactionId
+
+		const replayed = recordingHost()
+		replay(branch, replayed)
+		expect(replayed.updates.map((notification) => notification.update)).toEqual([
+			{ sessionUpdate: "compaction_update", compactionId, status: "in_progress" },
+			{ sessionUpdate: "compaction_update", compactionId, status: "cancelled" },
+		])
+	})
+
+	it("recovers an orphaned start from an adjacent committed compaction without duplicating it", () => {
+		const record = fakeRecord()
+		const live = recordingHost()
+		emitNativeCompactionStart("session-1", record, live)
+		const branch = record.session.sessionManager.getBranch()
+		const compactionId = record.activeCompactionId
+		branch.push(compactionEntry("summary committed before crash"))
+
+		const replayed = recordingHost()
+		replay(branch, replayed)
+		expect(replayed.updates.map((notification) => notification.update)).toEqual([
+			{ sessionUpdate: "compaction_update", compactionId, status: "in_progress" },
+			{
+				sessionUpdate: "compaction_summary_chunk",
+				compactionId,
+				content: { type: "text", text: "display:summary committed before crash" },
+			},
+			{ sessionUpdate: "compaction_update", compactionId, status: "completed" },
+		])
+	})
+
+	it("keeps a genuinely active compaction in progress during live-session replay", () => {
+		const record = fakeRecord()
+		const live = recordingHost()
+		emitNativeCompactionStart("session-1", record, live)
+		const replayed = recordingHost()
+		const compactionId = record.activeCompactionId
+		for (const entry of record.session.sessionManager.getBranch()) {
+			replayNativeCompactionEntry("session-1", entry, record.session.sessionManager.getBranch(), replayed, compactionId)
+		}
+		expect(replayed.updates.map((notification) => notification.update)).toEqual([
+			{ sessionUpdate: "compaction_update", compactionId, status: "in_progress" },
+		])
+	})
+
 	it("uses the persisted summary fallback when no compaction entry can be found", () => {
 		const record = fakeRecord()
 		const live = recordingHost()

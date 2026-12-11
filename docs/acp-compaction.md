@@ -97,6 +97,13 @@ update/chunk sequence and ID. Compaction entries written before native support
 summary chunk, using an ID derived from the persisted entry ID. No lifecycle
 custom entries are written for clients without the capability.
 
+Replay reconciles an interrupted lifecycle that has a start row but no terminal
+row. If Pi's compaction entry was committed directly after the start, replay
+recovers `completed` with that summary under the original ACP ID and does not
+also create a legacy entity. Otherwise an orphan with no live active owner is
+closed as `cancelled`; a compaction still active in the current process remains
+`in_progress`.
+
 ## Legacy lifecycle: `_kimchi.dev/agent_activity`
 
 The session's messages don't change until the summary commits. Independent of
