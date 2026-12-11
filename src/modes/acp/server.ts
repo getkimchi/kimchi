@@ -73,11 +73,7 @@ import {
 import open from "open"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
-import {
-	ensureOrgPolicyCurrent,
-	type PolicyOAuthRotation,
-	refreshOrgPolicyAfterLogin,
-} from "../../auth/org-policy-lifecycle.js"
+import { ensureOrgPolicyCurrent, refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import {
@@ -192,6 +188,7 @@ import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from ".
 import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { resolveHeadlessProjectTrust } from "../../project-trust.js"
 import { isRegionId, type KimchiRegion, REGIONS, type RegionId, selectableRegions } from "../../regions.js"
+import { isResourceEnabled } from "../../resources/store.js"
 import {
 	ACP_LIFETIME_USAGE_META_KEY,
 	ACP_REATTACH_MID_TURN_META_KEY,
@@ -825,6 +822,7 @@ export class KimchiAcpAgent {
 				entry.turn ||
 				entry.unsolicitedTurn ||
 				entry.pendingPrompts?.size ||
+				entry.manualCompaction ||
 				entry.session.isCompacting ||
 				entry.session.isStreaming,
 		)
@@ -1867,7 +1865,7 @@ export class KimchiAcpAgent {
 		// session.prompt() with an internal-looking "Cannot submit a prompt …"
 		// throw. Gate here instead: an immediate, clearly worded rejection the
 		// client can retry after the compaction_end activity notification.
-		if (entry.session.isCompacting) {
+		if (entry.manualCompaction || entry.session.isCompacting) {
 			throw RequestError.invalidRequest(
 				undefined,
 				"compaction is in progress for this session — wait for the compaction_end activity notification and retry",
@@ -2014,9 +2012,10 @@ export class KimchiAcpAgent {
 		const singleTextBlock = params.prompt.length === 1 && params.prompt[0]?.type === "text"
 		const compactCommand = singleTextBlock ? tryParseCompactCommand(text) : undefined
 		if (compactCommand) {
-			await this.policyAdmission.refresh()
-			this.policyAdmission.requireCurrent(entry.session.sessionManager)
-			return await this.runCompactCommand(params.sessionId, text, compactCommand, pending)
+			return this.withCompactionAdmission(
+				(getTarget) => this.runCompactCommand(params.sessionId, text, compactCommand, pending, getTarget),
+				pending,
+			)
 		}
 		let turnResolve!: (r: PromptResponse) => void
 		let turnReject!: (e: unknown) => void
@@ -2031,7 +2030,6 @@ export class KimchiAcpAgent {
 		// synchronized credentials through the ordinary typed failure path without
 		// another model-request grant attempt.
 		const activeProviderId = entry.session.model?.provider
-		let rotation: PolicyOAuthRotation | undefined
 		const preparation =
 			activeProviderId !== undefined && !isKimchiProvider(activeProviderId)
 				? "ready"
@@ -2040,9 +2038,6 @@ export class KimchiAcpAgent {
 						(runtime, owner) => installKimchiOAuth(runtime, loginAuthPath(this.agentDir), owner),
 						activeProviderId,
 						entry.session.modelRuntime,
-						(renewed) => {
-							rotation = renewed
-						},
 					)
 		try {
 			await ensureOrgPolicyCurrent(
@@ -2051,7 +2046,6 @@ export class KimchiAcpAgent {
 					: preparation === "oauth_refresh_failed"
 						? "oauth-refresh"
 						: undefined,
-				rotation,
 			)
 		} catch {
 			this.failTurn(entry, RequestError.internalError(undefined, "Could not read current organization policy."))
@@ -2221,6 +2215,18 @@ export class KimchiAcpAgent {
 		return result
 	}
 
+	private withCompactionAdmission<T>(
+		run: (getTarget: (id: string) => SessionTurnTarget | undefined) => Promise<T>,
+		ownPrompt?: PendingPrompt,
+	): Promise<T> {
+		return this.policyAdmission.compact({
+			sessions: this.sessions,
+			getTarget: (id) => this.getSessionTurnTarget(id),
+			run,
+			ownPrompt,
+		})
+	}
+
 	/** Run the locally-handled /compact command: persist the raw command text
 	 *  as a metadata-only custom entry so a session/load replay can re-surface
 	 *  it (the prompt is intercepted locally, so no session message records
@@ -2236,17 +2242,12 @@ export class KimchiAcpAgent {
 		rawText: string,
 		args: { instructions?: string },
 		pending: PendingPrompt,
+		getTarget: (id: string) => SessionTurnTarget | undefined,
 	): Promise<PromptResponse> {
 		if (pending.cancelled) return { stopReason: "cancelled" }
-		// Written BEFORE the compaction runs so the record survives even if the
-		// session dies mid-compaction. Any outcome still belongs in the log: the
-		// user issued the command whether it compacted, failed, or was aborted.
-		this.sessions.get(sessionId)?.session.sessionManager.appendCustomEntry(COMPACT_COMMAND_ENTRY_TYPE, {
-			text: rawText,
-		})
-		const outcome = await handleCompact((id) => this.getSessionTurnTarget(id), {
-			sessionId,
-			instructions: args.instructions,
+		const outcome = await handleCompact(getTarget, { sessionId, instructions: args.instructions }, (target) => {
+			// Record before execution so failed/aborted compactions also replay the command.
+			target.session.sessionManager.appendCustomEntry(COMPACT_COMMAND_ENTRY_TYPE, { text: rawText })
 		})
 		this.send({
 			sessionId,
@@ -2309,7 +2310,14 @@ export class KimchiAcpAgent {
 		this.rejectSubagentMutation(params.sessionId)
 		switch (method) {
 			case AVAILABLE_EXT_METHODS.probe_mcp_server: {
-				const result = await handleProbeMcpServer(this.mcpProbe, params)
+				const result = await handleProbeMcpServer(this.mcpProbe, params, async (probe) => {
+					await this.policyAdmission.refresh()
+					this.policyAdmission.assertNotCommitting()
+					if (!isResourceEnabled("plugins.mcp-apps")) {
+						throw RequestError.invalidParams(undefined, "MCP probe is not available")
+					}
+					return probe()
+				})
 				return result as Record<keyof ProbeResult, unknown>
 			}
 			case AVAILABLE_EXT_METHODS.auth_status:
@@ -2474,10 +2482,7 @@ export class KimchiAcpAgent {
 				// destructive op (the required confirm param mirrors --yes).
 				return handleMemoryReset({}, params)
 			case AVAILABLE_EXT_METHODS.compact:
-				// Session-scoped manual compaction. turnActive mirrors the turn
-				// bookkeeping prompt() uses: upstream compact() would silently abort
-				// the running turn, so the handler requires an idle session.
-				return handleCompact((sessionId) => this.getSessionTurnTarget(sessionId), params)
+				return this.withCompactionAdmission((getTarget) => handleCompact(getTarget, params))
 			case SET_MODEL_COMPAT_METHOD: {
 				// Compat: upstream removed `session/set_model` from the
 				// schema in favor of configOptions, so SDK 1.9.0 no longer routes

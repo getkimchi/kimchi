@@ -23,9 +23,15 @@ import { createHash } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { STREAM_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import { loginInSeparateProcess } from "./support/cli-login.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	POLICY_PACKAGE_TOOL,
+	packageLockSettings,
+	policyPackageToolLists,
+	seedPolicyPackage,
+} from "./support/org-policy-package.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -123,6 +129,56 @@ test("org-locked resources show as locked in /resources and a FORCE_OFF tool is 
 	)
 })
 
+test("signing in again with the same key removes a newly org-disabled package", async ({ terminal }) => {
+	let lockPackage = false
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "org-policy-package-rebind",
+			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 128_000 }],
+			responses: [{ stream: ["Package initially available."] }, { stream: ["Continued under the updated policy."] }],
+			seedHome(homeDir) {
+				seedPolicyPackage(harnessSettingsPath(homeDir))
+			},
+			httpHandler(req, res) {
+				let body: object
+				if (req.url?.endsWith("/api-keys:verify")) body = { organizationId: "org-e2e" }
+				else if (req.url?.endsWith("/settings:resolve")) body = packageLockSettings(lockPackage)
+				else return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+				return true
+			},
+		},
+		async (fixture, trace) => {
+			const modelTools = () => policyPackageToolLists(fixture.fake.requests)
+			terminal.submit("Show that the session is ready")
+			await waitForText(terminal, "Package initially available.", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForTurnToSettle(fixture.fake.requests)
+			expect(modelTools()[0]).toContain(POLICY_PACKAGE_TOOL)
+			trace.step("initial session offers the package tool")
+
+			lockPackage = true
+			terminal.submit("/login")
+			await waitForText(terminal, "Use a Kimchi API key", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.keyDown(2)
+			terminal.submit("")
+			await waitForText(terminal, "Select region:", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit("")
+			await waitForText(terminal, "Kimchi API Key:", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit(FIXTURE_API_KEY)
+			await waitForText(terminal, "Kimchi endpoint", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit(fixture.fake.baseUrl)
+			await waitForText(terminal, "Reloaded", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("same-key login reloaded the session under the package lock")
+
+			terminal.submit("Continue after the policy change")
+			await waitForText(terminal, "Continued under the updated policy.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(modelTools()).toHaveLength(2)
+			expect(modelTools()[1]).not.toContain(POLICY_PACKAGE_TOOL)
+		},
+	)
+})
+
 test("an external login changes the same TUI's available tools before its next prompt", async ({ terminal }) => {
 	const token = "new-profile-key"
 	await runKimchiSession(
@@ -131,7 +187,7 @@ test("an external login changes the same TUI's available tools before its next p
 			artifactName: "org-policy-external-login",
 			responses: [{ stream: ["New organization work completed."] }],
 			httpHandler(req, res) {
-				const isNew = req.headers.authorization === "Bearer " + token
+				const isNew = req.headers.authorization === `Bearer ${token}`
 				let body: object
 				if (req.url?.endsWith("api-keys:verify")) body = { organizationId: isNew ? "new-org" : "old-org" }
 				else if (req.url?.endsWith("/settings:resolve"))

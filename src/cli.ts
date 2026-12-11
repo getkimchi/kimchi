@@ -1277,7 +1277,7 @@ async function cliMain(): Promise<void> {
 					mcpExtensionFactory: (options) => (pi) => {
 						if (isResourceEnabled("plugins.mcp-apps")) return createKimchiMcpAdapterExtension(options)(pi)
 					},
-					...(isResourceEnabled("plugins.mcp-apps") ? { mcpProbe: new UpstreamMcpProbe() } : {}),
+					mcpProbe: new UpstreamMcpProbe(),
 					appendSystemPrompt: parsedPiArgs.appendSystemPrompt,
 					systemPrompt: parsedPiArgs.systemPrompt,
 					noSkills: parsedPiArgs.noSkills,

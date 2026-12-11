@@ -231,12 +231,13 @@ function isTuiAuthBusy(im: InteractiveMode): boolean {
 	return true
 }
 
-async function runTuiLogin(im: InteractiveMode, action: () => Promise<unknown>): Promise<void> {
-	if (isTuiAuthBusy(im)) return
+async function runTuiLogin(im: InteractiveMode, action: () => Promise<unknown>): Promise<boolean> {
+	if (isTuiAuthBusy(im)) return false
 	loginTransitions.add(im)
 	try {
 		await action()
 		await applyTuiPolicy(im)
+		return true
 	} finally {
 		loginTransitions.delete(im)
 	}
@@ -640,7 +641,7 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 
 				try {
 					if (isKimchiProvider(providerOption.id)) {
-						await runTuiLogin(im, async () => {
+						const loggedOut = await runTuiLogin(im, async () => {
 							clearApiKey()
 							try {
 								await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "")
@@ -648,6 +649,7 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 								await refreshOrgPolicyAfterLogin()
 							}
 						})
+						if (!loggedOut) return
 						void refreshBillingStatusFromConfig({ mode: "forced" })
 						await modeLike.updateAvailableProviderCount?.()
 						modeLike.showStatus?.("Logged out of Kimchi")
@@ -686,7 +688,10 @@ async function patchedHandleLoginCommand(this: InteractiveMode, providerRef?: st
 		showLoginChoiceSelector(this)
 		return
 	}
-	if (providerRef === KIMCHI_PROVIDER_ID) return runTuiLogin(this, () => loginDelegate.original.call(this, providerRef))
+	if (providerRef === KIMCHI_PROVIDER_ID) {
+		await runTuiLogin(this, () => loginDelegate.original.call(this, providerRef))
+		return
+	}
 	return loginDelegate.original.call(this, providerRef)
 }
 

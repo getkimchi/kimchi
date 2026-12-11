@@ -3,7 +3,7 @@ import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
-import { ensureOrgPolicyCurrent, type PolicyOAuthRotation } from "../../auth/org-policy-lifecycle.js"
+import { ensureOrgPolicyCurrent } from "../../auth/org-policy-lifecycle.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { loadConfig } from "../../config.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
@@ -51,7 +51,6 @@ export default function loginExtension(pi: ExtensionAPI): void {
 		// session/prompt adapter, where a revoked grant becomes -32000 instead
 		// of an extension error. Other sources retain their existing auth path.
 		if (event.source !== "interactive" || ctx.mode !== "tui") return
-		let rotation: PolicyOAuthRotation | undefined
 		const preparation = await prepareActivePromptKimchiCredential(
 			{ authPath, modelsPath: join(agentDir, "models.json") },
 			(runtime, owner) => {
@@ -62,9 +61,6 @@ export default function loginExtension(pi: ExtensionAPI): void {
 			},
 			ctx.model?.provider,
 			ctx.modelRegistry,
-			(renewed) => {
-				rotation = renewed
-			},
 		)
 		await ensureOrgPolicyCurrent(
 			preparation === "oauth_revoked"
@@ -72,7 +68,6 @@ export default function loginExtension(pi: ExtensionAPI): void {
 				: preparation === "oauth_refresh_failed"
 					? "oauth-refresh"
 					: undefined,
-			rotation,
 		)
 		if (preparation !== "ready") releasePreparedOAuthCredential(authPath, ctx.modelRegistry)
 		if (preparation === "ready" && needsOrgPolicyRebind(ctx.sessionManager)) {

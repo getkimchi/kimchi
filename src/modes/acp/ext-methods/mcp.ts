@@ -110,6 +110,7 @@ function runSerializedProbe(run: () => Promise<ProbeResult>): Promise<ProbeResul
 export async function handleProbeMcpServer(
 	mcpProbe: McpProbe | undefined,
 	params: Record<string, unknown>,
+	runWithPolicy: (probe: () => Promise<ProbeResult>) => Promise<ProbeResult> = (probe) => probe(),
 ): Promise<ProbeResult> {
 	if (!mcpProbe) {
 		throw RequestError.invalidParams(undefined, "MCP probe is not available")
@@ -128,5 +129,8 @@ export async function handleProbeMcpServer(
 			"Invalid MCP server name: expected a name without path separators, '..', or control characters",
 		)
 	}
-	return runSerializedProbe(() => mcpProbe.probeTools(serverName, server, { authenticate: params.skipAuth !== true }))
+	// Authorize when the queued probe reaches execution, not when it is enqueued.
+	return runSerializedProbe(() =>
+		runWithPolicy(() => mcpProbe.probeTools(serverName, server, { authenticate: params.skipAuth !== true })),
+	)
 }

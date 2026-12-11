@@ -1,6 +1,8 @@
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ensureOrgPolicyCurrent } from "../../auth/org-policy-lifecycle.js"
 import { needsOrgPolicyRebind } from "../../resources/filter.js"
+import type { PendingPrompt, SessionRecord } from "./session-record.js"
+import type { SessionTurnTarget } from "./types.js"
 
 /** Coordinate credential commits with work admission without adding a wire event. */
 export class AcpOrgPolicyAdmission {
@@ -34,7 +36,7 @@ export class AcpOrgPolicyAdmission {
 		this.assertNotCommitting()
 	}
 
-	/** Keep authentication commits out until session setup and extension binding finish. */
+	/** Reserve the current policy across asynchronous session setup or manual compaction. */
 	async open<T>(open: () => Promise<T>): Promise<T> {
 		this.assertNotCommitting()
 		this.opening++
@@ -43,6 +45,38 @@ export class AcpOrgPolicyAdmission {
 			return await open()
 		} finally {
 			this.opening--
+		}
+	}
+
+	async compact<T>(options: {
+		sessions: ReadonlyMap<string, SessionRecord>
+		getTarget: (id: string) => SessionTurnTarget | undefined
+		run: (getTarget: (id: string) => SessionTurnTarget | undefined) => Promise<T>
+		ownPrompt?: PendingPrompt
+	}): Promise<T> {
+		const { sessions, getTarget, run, ownPrompt } = options
+		let reserved: SessionRecord | undefined
+		try {
+			return await this.open(() =>
+				run((id) => {
+					const entry = sessions.get(id)
+					const target = getTarget(id)
+					if (!entry || !target) return undefined
+					const otherPrompt = [...(entry.pendingPrompts ?? [])].some((prompt) => prompt !== ownPrompt)
+					if (target.turnActive || otherPrompt) return { ...target, turnActive: true }
+					if (entry.manualCompaction || entry.session.isCompacting) {
+						throw RequestError.invalidRequest(undefined, "compaction is already in progress for this session")
+					}
+					this.requireCurrent(entry.session.sessionManager)
+					// Pi awaits abort() before setting isCompacting. Keep prompts and
+					// credential commits out of that window as well as the summary run.
+					entry.manualCompaction = true
+					reserved = entry
+					return target
+				}),
+			)
+		} finally {
+			if (reserved) reserved.manualCompaction = false
 		}
 	}
 

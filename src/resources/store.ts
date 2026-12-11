@@ -91,7 +91,7 @@ export function isResourceEnabled(id: string, path = getResourceSettingsPath(), 
 	return isResourceEnabledWithPolicy(id, getResourcePolicy(id), path, defaultEnabled)
 }
 
-/** Compare a previously bound directive to today's without writing local overrides. */
+/** Evaluate resource enablement under the supplied org directive without changing local overrides. */
 export function isResourceEnabledWithPolicy(
 	id: string,
 	orgPolicy: ResourcePolicy | undefined,

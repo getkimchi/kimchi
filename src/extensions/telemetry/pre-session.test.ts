@@ -179,13 +179,40 @@ describe("sendPreSessionEvent", () => {
 		expect(attrs["user.account_uuid"]).toBe("user-123")
 	})
 
-	it("exposes the cached account uuid only after getMe resolved", async () => {
-		expect(getCachedUserAccountUuid()).toBeUndefined()
+	it("exposes the cached account UUID only after getMe resolves for the same credential", async () => {
+		const config = makeConfig()
+		expect(getCachedUserAccountUuid(config)).toBeUndefined()
 
-		sendPreSessionEvent(makeConfig(), "app_started")
+		sendPreSessionEvent(config, "app_started")
 		await drain()
 
-		expect(getCachedUserAccountUuid()).toBe("user-123")
+		expect(getCachedUserAccountUuid(config)).toBe("user-123")
+		expect(getCachedUserAccountUuid(makeConfig({ headers: { Authorization: "Bearer different-key" } }))).toBeUndefined()
+	})
+
+	it("discards an older identity lookup that completes after a replacement lookup", async () => {
+		let completeOld!: (me: { id: string; email: string }) => void
+		vi.mocked(getMe)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						completeOld = resolve
+					}),
+			)
+			.mockResolvedValueOnce({ id: "replacement-user", email: "replacement@cast.ai" })
+		const old = makeConfig()
+		const replacement = makeConfig({ apiKey: "replacement-key", headers: { Authorization: "Bearer replacement-key" } })
+		sendPreSessionEvent(old, "app_started")
+		sendPreSessionEvent(replacement, "app_started")
+		await vi.waitFor(() => expect(getCachedUserAccountUuid(replacement)).toBe("replacement-user"))
+		completeOld({ id: "old-user", email: "old@cast.ai" })
+		await drain()
+		expect(getCachedUserAccountUuid(replacement)).toBe("replacement-user")
+		expect(getCachedUserAccountUuid(old)).toBeUndefined()
+		const oldSend = vi.mocked(sendLog).mock.calls.find(([config]) => config === old)
+		expect(oldSend?.[3]).toBeDefined()
+		expect(oldSend?.[3]?.["user.account_uuid"]).toBeUndefined()
+		expect(oldSend?.[4]).toBeUndefined()
 	})
 
 	it("is a no-op when telemetry is disabled", async () => {

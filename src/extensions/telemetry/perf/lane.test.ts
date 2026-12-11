@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { getMe } from "../../../api/me.js"
+import { resetOrgPolicyForTests } from "../../../org-policy.js"
+import { setOrgPolicyForTests } from "../../../org-policy.test-utils.js"
+import { readEffectiveTelemetryConfig } from "../../../telemetry-policy.js"
 import {
 	attrsOf,
 	fakeLaneDeps,
@@ -8,6 +12,7 @@ import {
 	runsOf,
 	windowsOf,
 } from "../../__mocks__/perf-lane.js"
+import { _resetUserCache, drain, sendPreSessionEvent } from "../pre-session.js"
 import type { LogRecord } from "../transport.js"
 import {
 	_resetPerfLaneForTests,
@@ -19,6 +24,9 @@ import {
 	startPerfLane,
 } from "./lane.js"
 import { STARTUP_KEY } from "./registry.js"
+
+vi.mock("../../../api/me.js", { spy: true })
+vi.mock("../../../telemetry-policy.js", { spy: true })
 
 const histograms = vi.hoisted(
 	() => [] as Array<{ enable: ReturnType<typeof vi.fn>; disable: ReturnType<typeof vi.fn> }>,
@@ -245,6 +253,44 @@ describe("active lane windows", () => {
 		await vi.advanceTimersByTimeAsync(30_000)
 		expect(attrsOf(sent[0])["user.account_uuid"]).toBeUndefined()
 		expect(attrsOf(sent[1])["user.account_uuid"]).toBe("acc-1")
+	})
+
+	it("omits the previous account UUID after a live perf lane restart", async () => {
+		const oldConfig = config()
+		const nextConfig = config({ apiKey: "next-key", headers: { Authorization: "Bearer next-key" } })
+		vi.mocked(getMe).mockResolvedValue({ id: "previous-user" })
+		vi.mocked(readEffectiveTelemetryConfig).mockReturnValue(nextConfig)
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status: 204 })),
+		)
+		try {
+			sendPreSessionEvent(oldConfig, "app_started")
+			await drain()
+			const {
+				deps: { getCachedUserAccountUuid: _getCachedUserAccountUuid, ...deps },
+				sent,
+			} = harness()
+			startPerfLane(oldConfig, deps)
+			await vi.advanceTimersByTimeAsync(30_000)
+			const original = attrsOf(windowsOf(sent)[0])
+			expect(original["user.account_uuid"]).toBe("previous-user")
+
+			await setOrgPolicyForTests({ usageReporting: "FORCE_ON" })
+			await vi.advanceTimersByTimeAsync(30_000)
+			const records = windowsOf(sent)
+			const restarted = attrsOf(records[records.length - 1])
+			expect(restarted["perf.process_id"]).not.toBe(original["perf.process_id"])
+			expect(restarted["user.account_uuid"]).toBeUndefined()
+			expect(getMe).toHaveBeenCalledOnce()
+		} finally {
+			_resetPerfLaneForTests()
+			_resetUserCache()
+			resetOrgPolicyForTests()
+			vi.mocked(getMe).mockReset()
+			vi.mocked(readEffectiveTelemetryConfig).mockReset()
+			vi.unstubAllGlobals()
+		}
 	})
 
 	it("non-ACP: first window is busy from startup, then idle after mainSessionStarted", async () => {

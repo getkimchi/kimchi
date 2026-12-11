@@ -259,7 +259,7 @@ export async function fetchOrgPolicy(
 	credential: GatewayCredentials,
 	options: OrgPolicyFetchOptions,
 ): Promise<OrgPolicyFetchOutcome> {
-	const base = options.endpoint.replace(/\/+$/, "") + "/ai-optimizer/v1beta"
+	const base = `${options.endpoint.replace(/\/+$/, "")}/ai-optimizer/v1beta`
 	const selectedOrg = credential.source === "oauth" ? credential.organizationId : undefined
 	const headers = {
 		...gatewayAuthHeaders({ token: credential.token, organizationId: selectedOrg }),
@@ -267,7 +267,7 @@ export async function fetchOrgPolicy(
 	}
 	let orgId: string
 	if (credential.source === "api-key") {
-		const reply = await requestJson(base + "/api-keys:verify", { method: "POST", headers }, options)
+		const reply = await requestJson(`${base}/api-keys:verify`, { method: "POST", headers }, options)
 		if (reply.kind === "status" && reply.status === 401) return { kind: "revoked", stage: "verify", status: 401 }
 		const verified = reply.kind === "json" ? objectValue(reply.data)?.organizationId : undefined
 		if (typeof verified !== "string" || !verified.trim()) return unavailable(reply, "verify")
@@ -278,7 +278,7 @@ export async function fetchOrgPolicy(
 	}
 
 	const reply = await requestJson(
-		base + "/organizations/" + encodeURIComponent(orgId) + "/settings:resolve",
+		`${base}/organizations/${encodeURIComponent(orgId)}/settings:resolve`,
 		{ method: "GET", headers },
 		options,
 	)

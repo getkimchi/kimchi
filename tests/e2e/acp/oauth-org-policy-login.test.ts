@@ -3,6 +3,18 @@ import type { ServerResponse } from "node:http"
 import { join } from "node:path"
 import { expect, it } from "vitest"
 import { loginInSeparateProcess } from "../tui/support/cli-login.js"
+import {
+	expireSeededOAuthCredential,
+	REPLACEMENT_ACCESS_TOKEN,
+	seedExpiringOAuthCredential,
+	startFakeOAuthRefreshServer,
+} from "../tui/support/oauth-refresh.js"
+import {
+	POLICY_PACKAGE_TOOL,
+	packageLockSettings,
+	policyPackageToolLists,
+	seedPolicyPackage,
+} from "../tui/support/org-policy-package.js"
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
 
 const SSO_ORG = "sso-org-picked"
@@ -118,8 +130,78 @@ it("loads the selected SSO policy on first sign-in and sees a separate API-key l
 				prompt: [{ type: "text", text: "Do not start stale work" }],
 			}),
 		).rejects.toThrow(/Close and reopen this session/)
+		await expect(
+			fixture.conn.request("_kimchi.dev/compact", { sessionId: session.sessionId, force: true }),
+		).rejects.toThrow(/Close and reopen this session/)
+		await expect(
+			fixture.conn.request("session/prompt", {
+				sessionId: session.sessionId,
+				prompt: [{ type: "text", text: "/compact" }],
+			}),
+		).rejects.toThrow(/Close and reopen this session/)
 	} finally {
 		await fixture.stop()
+	}
+})
+
+it("requires reopening an ACP session when the same login loses a package", async () => {
+	const oauth = await startFakeOAuthRefreshServer()
+	let fixture: AcpFixture | undefined
+	let authPath: string | undefined
+	let lockPackage = false
+	try {
+		const running = await startAcpFixture({
+			artifactName: "acp-org-policy-package-rebind",
+			providerId: "kimchi-dev/openai",
+			defaultModel: "basic",
+			clientMeta: { "kimchi.dev": { sso_credential: true } },
+			env: { KIMCHI_API_KEY: "" },
+			responses: [{ stream: ["Package initially available."] }, { stream: ["Continued after reopening."] }],
+			seedHome(homeDir) {
+				authPath = seedExpiringOAuthCredential(homeDir, oauth.tokenUrl, SSO_ORG)
+				seedPolicyPackage(join(homeDir, ".config/kimchi/harness/settings.json"))
+			},
+			httpHandler(req, res) {
+				if (req.url !== resolvePath(SSO_ORG)) return false
+				res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(packageLockSettings(lockPackage)))
+				return true
+			},
+		})
+		fixture = running
+		const { sessionId } = await newSession(running)
+		const prompt = (id: string, text: string) =>
+			running.conn.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text }] })
+		await expect(prompt(sessionId, "Start work with the package loaded")).resolves.toMatchObject({
+			stopReason: "end_turn",
+		})
+		expect(policyPackageToolLists(running.fake.requests)[0]).toContain(POLICY_PACKAGE_TOOL)
+
+		// Export renews the same login so admission rechecks policy without an account switch.
+		lockPackage = true
+		if (!authPath) throw new Error("OAuth fixture did not write a credential store")
+		expireSeededOAuthCredential(authPath)
+		await expect(running.conn.request("_kimchi.dev/sso_credential", {})).resolves.toMatchObject({
+			credential: REPLACEMENT_ACCESS_TOKEN,
+		})
+		await expect(prompt(sessionId, "Do not start work with the stale package")).rejects.toThrow(
+			/Close and reopen this session/,
+		)
+		expect(policyPackageToolLists(running.fake.requests)).toHaveLength(1)
+
+		await running.conn.request("session/close", { sessionId })
+		await running.conn.request("session/load", { sessionId, cwd: running.workDir, mcpServers: [] })
+		await expect(prompt(sessionId, "Continue with the package disabled")).resolves.toMatchObject({
+			stopReason: "end_turn",
+		})
+		const toolLists = policyPackageToolLists(running.fake.requests)
+		expect(toolLists).toHaveLength(2)
+		expect(toolLists[1]).not.toContain(POLICY_PACKAGE_TOOL)
+	} finally {
+		try {
+			await fixture?.stop()
+		} finally {
+			await oauth.close()
+		}
 	}
 })
 

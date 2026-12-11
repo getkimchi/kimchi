@@ -3,7 +3,9 @@ import type { OrgPolicy } from "../api/org-settings.js"
 import { getAllowedModes } from "../extensions/permissions/policy.js"
 import { getOrgPolicy, getOrgReportingRevision } from "../org-policy.js"
 import { STATIC_RESOURCE_DEFINITIONS } from "./definitions.js"
+import { discoverPackageResources } from "./package-resources.js"
 import { isResourceEnabled, isResourceEnabledWithPolicy } from "./store.js"
+import type { ResourceDefinition } from "./types.js"
 
 export interface ManagedExtensionFactory {
 	id: string
@@ -27,7 +29,7 @@ interface PolicyBinding {
 	reportingRevision: number
 }
 
-const bound = new WeakMap<object, PolicyBinding>()
+const bound = new WeakMap<object, PolicyBinding & { packageResources: ResourceDefinition[] }>()
 
 /** Must be one of the first factories, before a startup login can change policy. */
 export const orgPolicyBindingExtension: ExtensionFactory = (pi) => {
@@ -37,7 +39,7 @@ export const orgPolicyBindingExtension: ExtensionFactory = (pi) => {
 		reportingRevision: getOrgReportingRevision(),
 	}
 	pi.on("session_start", (_event, ctx) => {
-		bound.set(ctx.sessionManager, captured)
+		bound.set(ctx.sessionManager, { ...captured, packageResources: discoverPackageResources(ctx.cwd) })
 	})
 }
 
@@ -48,13 +50,16 @@ export function needsOrgPolicyRebind(sessionManager: object, includeModeChoices 
 	if (includeModeChoices && applied.modes !== [...getAllowedModes()].join(",")) return true
 	const current = getOrgPolicy()?.resources
 	if (current === applied.resources) return false
-	return STATIC_RESOURCE_DEFINITIONS.some(({ id, restartRequired }) => {
-		const before = applied.resources?.[id]
-		const after = current?.[id]
-		return (
-			restartRequired &&
-			before !== after &&
-			isResourceEnabledWithPolicy(id, before) !== isResourceEnabledWithPolicy(id, after)
-		)
-	})
+	return [...STATIC_RESOURCE_DEFINITIONS, ...applied.packageResources].some(
+		({ id, restartRequired, defaultEnabled }) => {
+			const before = applied.resources?.[id]
+			const after = current?.[id]
+			return (
+				restartRequired &&
+				before !== after &&
+				isResourceEnabledWithPolicy(id, before, undefined, defaultEnabled) !==
+					isResourceEnabledWithPolicy(id, after, undefined, defaultEnabled)
+			)
+		},
+	)
 }

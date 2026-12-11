@@ -12394,6 +12394,31 @@ describe("setSessionConfigOption", () => {
 			expect((outcome?.update as { content: { text: string } }).content.text).not.toContain("fake compaction summary")
 		})
 
+		it("holds sign-in admission while direct compaction is still starting", async () => {
+			const fake = new FakeAgentSession("test-session-compact-admission")
+			let finishCompaction!: () => void
+			fake.compactImpl = async () => {
+				await new Promise<void>((resolve) => {
+					finishCompaction = resolve
+				})
+				return { summary: "summary", firstKeptEntryId: "entry-1", tokensBefore: 100 }
+			}
+			const { agent } = makeRecordingAgent(fake)
+			const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const compacting = agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })
+			try {
+				await vi.waitFor(() => expect(fake.compactCalls).toHaveLength(1))
+				expect(fake.isCompacting).toBe(false)
+				await expect(agent.unstable_logout({})).rejects.toThrow(/Wait for current work/)
+				await expect(agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })).rejects.toThrow(
+					/compaction is already in progress/,
+				)
+			} finally {
+				finishCompaction?.()
+			}
+			await expect(compacting).resolves.toMatchObject({ status: "completed" })
+		})
+
 		it("omits the token count when the compaction result has none", async () => {
 			const fake = new FakeAgentSession("test-session-compact-notokens")
 			fake.compactImpl = async () => ({

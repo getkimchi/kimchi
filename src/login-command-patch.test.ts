@@ -1271,6 +1271,27 @@ it("clears every persisted Kimchi credential from the running session on logout"
 	expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
 })
 
+it("does not report a successful Kimchi logout while the session is busy", async () => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.session.isStreaming = true
+	fakeIm.showWarning = vi.fn()
+	fakeIm.getLogoutProviderOptions.mockResolvedValue([
+		{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "logout")
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showWarning)
+
+	expect(configModule.clearApiKey).not.toHaveBeenCalled()
+	expect(piAuthModule.syncPiAuth).not.toHaveBeenCalled()
+	expect(fakeIm.updateAvailableProviderCount).not.toHaveBeenCalled()
+	expect(fakeIm.showStatus).not.toHaveBeenCalled()
+})
+
 it("preserves upstream logout behavior for non-Kimchi providers", async () => {
 	const registry = makeFakeModelRegistry()
 	const fakeIm = makeFakeInteractiveMode(registry)

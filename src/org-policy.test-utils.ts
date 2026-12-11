@@ -33,11 +33,11 @@ export async function setOrgPolicyForTests(policy: OrgPolicy | undefined): Promi
 						...policy.allowedPermissionModes,
 						defaultMode: policy.allowedPermissionModes.default,
 					},
-					kimchiUsageReporting: policy.usageReporting && "KIMCHI_USAGE_REPORTING_" + policy.usageReporting,
+					kimchiUsageReporting: policy.usageReporting && `KIMCHI_USAGE_REPORTING_${policy.usageReporting}`,
 					kimchiResources:
 						policy.resources &&
 						Object.fromEntries(
-							Object.entries(policy.resources).map(([key, value]) => [key, "KIMCHI_RESOURCE_POLICY_" + value]),
+							Object.entries(policy.resources).map(([key, value]) => [key, `KIMCHI_RESOURCE_POLICY_${value}`]),
 						),
 					kimchiRedaction: policy.redaction,
 				},

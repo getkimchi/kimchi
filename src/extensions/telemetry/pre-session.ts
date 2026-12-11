@@ -40,9 +40,17 @@ export function _resetUserCache(): void {
 	userFetchPromise = undefined
 }
 
-/** Cached `/v1/me` id. Makes no network call. */
-export function getCachedUserAccountUuid(): string | undefined {
-	return cachedUserId
+function identityCredential(config: TelemetryConfig): string | undefined {
+	const authorization = Object.entries(config.headers).find(([name]) => name.toLowerCase() === "authorization")?.[1]
+	// Custom ingest credentials may not be a platform API key. Do not attach
+	// the configured API key's identity to a send authenticated with another token.
+	if (config.apiKey && authorization === `Bearer ${config.apiKey}`) return config.apiKey
+}
+
+/** Cached `/v1/me` ID for the send's credential only. Makes no network call. */
+export function getCachedUserAccountUuid(config: TelemetryConfig): string | undefined {
+	const apiKey = identityCredential(config)
+	return apiKey !== undefined && identityKey === apiKey ? cachedUserId : undefined
 }
 
 function ensureUserIdentity(apiKey: string): Promise<void> {
@@ -131,7 +139,8 @@ async function doSend(
 ): Promise<void> {
 	try {
 		if (!canSend()) return
-		await ensureUserIdentity(config.apiKey)
+		const apiKey = identityCredential(config)
+		if (apiKey !== undefined) await ensureUserIdentity(apiKey)
 		if (!canSend()) return
 
 		const deviceId = ensureDeviceId()
@@ -140,9 +149,8 @@ async function doSend(
 			...getOsMetadata(),
 		}
 
-		if (cachedUserId) {
-			attrs["user.account_uuid"] = cachedUserId
-		}
+		const identityMatches = apiKey !== undefined && identityKey === apiKey
+		if (identityMatches && cachedUserId) attrs["user.account_uuid"] = cachedUserId
 
 		if (properties) {
 			for (const [key, value] of Object.entries(properties)) {
@@ -150,7 +158,8 @@ async function doSend(
 			}
 		}
 
-		await sendLog(config, deviceId || "unknown", event, attrs, cachedUserEmail, canSend)
+		const userEmail = identityMatches ? cachedUserEmail : undefined
+		await sendLog(config, deviceId || "unknown", event, attrs, userEmail, canSend)
 	} catch {
 		// Swallow all errors — telemetry must never affect CLI operation.
 	}

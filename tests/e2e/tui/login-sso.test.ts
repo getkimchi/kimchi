@@ -181,13 +181,13 @@ for (const firstLogin of [true, false]) {
 							if (firstLogin) {
 								const globalPath = resolve(homeDir, ".config/kimchi/config.json")
 								const config = JSON.parse(readFileSync(globalPath, "utf-8")) as { apiKey?: string }
-								delete config.apiKey
+								config.apiKey = undefined
 								writeFileSync(globalPath, JSON.stringify(config))
 								const modelsPath = resolve(homeDir, ".config/kimchi/harness/models.json")
 								const models = JSON.parse(readFileSync(modelsPath, "utf-8")) as {
 									providers: Record<string, { apiKey?: string }>
 								}
-								delete models.providers["kimchi-dev"].apiKey
+								models.providers["kimchi-dev"].apiKey = undefined
 								writeFileSync(modelsPath, JSON.stringify(models))
 							}
 							// Deterministic browser driver: record + auto-complete the authorize URL.

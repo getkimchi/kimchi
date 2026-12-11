@@ -7,35 +7,45 @@ import { resolveEffectiveApiKey, resolveEndpoints } from "../config.js"
 import { KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 import { initOrgPolicy, normalizePolicyEndpoint, type OrgPolicyResult } from "../org-policy.js"
 import { type GatewayCredentials, loginAuthPath, resolveGatewayCredentials } from "./gateway-credentials.js"
-import { type RefreshAwareCredentialResolution, resolveRefreshAwareKimchiAuth } from "./refresh-aware-credential.js"
+import {
+	oauthCredentialFingerprint,
+	oauthReportingGrant,
+	type RefreshAwareCredentialResolution,
+	resolveRefreshAwareKimchiAuth,
+} from "./refresh-aware-credential.js"
 
 type InstallOAuth = (runtime: ModelRuntime, authPath: string) => void
-export type StartupOAuthPolicyPreflight = { resolution: RefreshAwareCredentialResolution } | { error: unknown }
+export type StartupOAuthPolicyPreflight = { authPath: string; fingerprint: string } & (
+	| { resolution: RefreshAwareCredentialResolution }
+	| { error: unknown }
+)
 
-type Target = { credential: GatewayCredentials; endpoint: string; authPath: string }
-export interface PolicyOAuthRotation {
-	previousAccessToken: string
-	accessToken: string
+type Target = {
+	credential: GatewayCredentials
+	endpoint: string
+	authPath: string
+	oauth?: { fingerprint: string; grant: string; expires: number }
 }
 
 function sameTarget(a: Target | undefined, b: Target): boolean {
 	return (
-		a?.endpoint === b.endpoint &&
+		a !== undefined &&
+		a.endpoint === b.endpoint &&
 		a.authPath === b.authPath &&
 		a.credential.source === b.credential.source &&
 		a.credential.token === b.credential.token &&
-		a.credential.organizationId === b.credential.organizationId
+		a.credential.organizationId === b.credential.organizationId &&
+		a.oauth?.fingerprint === b.oauth?.fingerprint
 	)
 }
 
 /** One account per CLI/ACP launch. Never derive the policy target from an ACP request's cwd. */
 export class OrgPolicyLifecycle {
-	private settled?: Target & { reportingIdentity: string }
+	private settled?: Target
 	private pending?: { target: Target; task: Promise<void> }
 	private warnedMissingOrg?: string
 	private retryPolicy = false
 	private requestGeneration = 0
-	private rotation?: PolicyOAuthRotation
 
 	constructor(
 		private readonly paths: { cwd: string; agentDir: string; cachePath?: string },
@@ -51,27 +61,41 @@ export class OrgPolicyLifecycle {
 		} catch {
 			// For example, self-hosted mode before discovery: report an unavailable policy.
 		}
-		return { credential, endpoint, authPath }
+		const target: Target = { credential, endpoint, authPath }
+		if (credential.source === "oauth") {
+			const stored = readStoredCredential(KIMCHI_PROVIDER_ID, authPath)
+			if (stored?.type === "oauth" && stored.access === credential.token) {
+				target.oauth = {
+					fingerprint: oauthCredentialFingerprint(stored),
+					grant: oauthReportingGrant(authPath, stored),
+					expires: effectiveStoredOAuthExpiryMs(stored),
+				}
+			}
+		}
+		return target
 	}
 
 	async startup(): Promise<StartupOAuthPolicyPreflight | undefined> {
 		const initial = this.readTarget()
 		let preflight: StartupOAuthPolicyPreflight | undefined
-		if (initial.credential.source === "oauth") {
+		if (initial.oauth) {
+			const { authPath } = initial
 			try {
-				preflight = {
-					resolution: await resolveRefreshAwareKimchiAuth(
-						{ authPath: initial.authPath, modelsPath: join(this.paths.agentDir, "models.json") },
-						(runtime) => this.installOAuth(runtime, initial.authPath),
-					),
+				const resolution = await resolveRefreshAwareKimchiAuth(
+					{ authPath, modelsPath: join(this.paths.agentDir, "models.json") },
+					(runtime) => this.installOAuth(runtime, authPath),
+				)
+				if (resolution.credential?.type === "oauth") {
+					preflight = { authPath, fingerprint: oauthCredentialFingerprint(resolution.credential), resolution }
 				}
 			} catch (error) {
-				preflight = { error }
+				preflight = { authPath, fingerprint: initial.oauth.fingerprint, error }
 			}
 		}
-		await this.refresh({
+		const current = this.readTarget()
+		await this.refreshTarget(current, {
 			failure:
-				preflight && "error" in preflight && sameTarget(initial, this.readTarget())
+				preflight && "error" in preflight && sameTarget(initial, current)
 					? preflight.error instanceof ModelsError && isInvalidGrantError(preflight.error.cause)
 						? "oauth-revoked"
 						: "oauth-refresh"
@@ -81,14 +105,14 @@ export class OrgPolicyLifecycle {
 	}
 
 	/** Apply a deliberate sign-in even when it happens to reuse the same credential. */
-	refresh(
-		options: {
-			onlyIfChanged?: boolean
-			failure?: "oauth-refresh" | "oauth-revoked"
-			rotation?: PolicyOAuthRotation
-		} = {},
+	refresh(options?: { onlyIfChanged?: boolean; failure?: "oauth-refresh" | "oauth-revoked" }): Promise<void> {
+		return this.refreshTarget(this.readTarget(), options)
+	}
+
+	private refreshTarget(
+		target: Target,
+		options: { onlyIfChanged?: boolean; failure?: "oauth-refresh" | "oauth-revoked" } = {},
 	): Promise<void> {
-		const target = this.readTarget()
 		if (this.pending && sameTarget(this.pending.target, target) && !options.failure) return this.pending.task
 		if (
 			options.onlyIfChanged &&
@@ -98,10 +122,9 @@ export class OrgPolicyLifecycle {
 			sameTarget(this.settled, target)
 		)
 			return Promise.resolve()
-		if (options.rotation) this.rotation = options.rotation
 		const generation = ++this.requestGeneration
 		const task = Promise.resolve()
-			.then(() => this.resolve(target, generation, options.failure, this.rotation))
+			.then(() => this.resolve(target, generation, options.failure))
 			.finally(() => {
 				if (this.pending?.task === task) this.pending = undefined
 			})
@@ -113,32 +136,15 @@ export class OrgPolicyLifecycle {
 		target: Target,
 		generation: number,
 		failure?: "oauth-refresh" | "oauth-revoked",
-		rotation?: PolicyOAuthRotation,
 	): Promise<void> {
 		if (generation !== this.requestGeneration) return this.pending?.task
 		const { credential, endpoint } = target
 		const ownTask = this.pending?.task
-		let grant = credential.token
-		if (credential.source === "oauth") {
-			const stored = readStoredCredential(KIMCHI_PROVIDER_ID, target.authPath)
-			if (stored?.type === "oauth" && stored.access === credential.token) {
-				if (!failure && effectiveStoredOAuthExpiryMs(stored) <= Date.now()) failure = "oauth-refresh"
-				grant = stored.refresh || stored.access
-			}
-		}
-		const previous = this.settled
-		const sameRenewedLogin =
-			credential.source === "oauth" &&
-			(sameTarget(previous, target) ||
-				(rotation?.accessToken === credential.token &&
-					previous?.credential.token === rotation.previousAccessToken &&
-					sameTarget(previous, { ...target, credential: { ...credential, token: rotation.previousAccessToken } })))
-		const reportingIdentity =
-			sameRenewedLogin && previous
-				? previous.reportingIdentity
-				: createHash("sha256")
-						.update(JSON.stringify([credential.source, endpoint, credential.organizationId, grant]))
-						.digest("hex")
+		if (!failure && target.oauth && target.oauth.expires <= Date.now()) failure = "oauth-refresh"
+		const grant = target.oauth?.grant ?? credential.token
+		const reportingIdentity = createHash("sha256")
+			.update(JSON.stringify([credential.source, endpoint, credential.organizationId, grant]))
+			.digest("hex")
 		const result = await initOrgPolicy(credential, {
 			endpoint,
 			cachePath: this.paths.cachePath,
@@ -155,8 +161,7 @@ export class OrgPolicyLifecycle {
 		// A failed renewal is not settled: a later successful preflight can use
 		// the same bearer if the failure was transient.
 		this.retryPolicy = failure !== undefined
-		this.settled = { ...target, reportingIdentity }
-		if (rotation && this.rotation === rotation) this.rotation = undefined
+		this.settled = target
 		this.report(result, credential)
 	}
 
@@ -185,9 +190,6 @@ export async function refreshOrgPolicyAfterLogin(): Promise<void> {
 	await lifecycle?.refresh()
 }
 
-export async function ensureOrgPolicyCurrent(
-	failure?: "oauth-refresh" | "oauth-revoked",
-	rotation?: PolicyOAuthRotation,
-): Promise<void> {
-	await lifecycle?.refresh({ onlyIfChanged: true, failure, rotation })
+export async function ensureOrgPolicyCurrent(failure?: "oauth-refresh" | "oauth-revoked"): Promise<void> {
+	await lifecycle?.refresh({ onlyIfChanged: true, failure })
 }

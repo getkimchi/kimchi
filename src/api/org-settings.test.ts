@@ -4,8 +4,8 @@ import { fetchOrgPolicy, parseOrgPolicy } from "./org-settings.js"
 const ENDPOINT = "https://api.test"
 const API_KEY = { token: "key", source: "api-key" } as const
 const SSO = { token: "oauth-token", source: "oauth", organizationId: "selected-org" } as const
-const VERIFY = ENDPOINT + "/ai-optimizer/v1beta/api-keys:verify"
-const RESOLVE = ENDPOINT + "/ai-optimizer/v1beta/organizations/selected-org/settings:resolve"
+const VERIFY = `${ENDPOINT}/ai-optimizer/v1beta/api-keys:verify`
+const RESOLVE = `${ENDPOINT}/ai-optimizer/v1beta/organizations/selected-org/settings:resolve`
 
 function responses(...values: Response[]) {
 	return vi.fn<typeof fetch>().mockImplementation(async () => {

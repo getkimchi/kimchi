@@ -543,7 +543,7 @@ function cheapDefaults(config: TelemetryConfig, canSend: () => boolean): Omit<La
 		clearInterval: (timer) => clearInterval(timer),
 		isAcpSessionHost,
 		getDeviceId: ensureDeviceId,
-		getCachedUserAccountUuid,
+		getCachedUserAccountUuid: () => getCachedUserAccountUuid(config),
 		readProcStat: readProcSelfStat,
 		statSize: (path) => statSync(path).size,
 	}
