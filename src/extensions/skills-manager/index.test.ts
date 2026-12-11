@@ -28,6 +28,15 @@ describe("skillsManagerExtension", () => {
 		expect(names).toContain("skill_view")
 	})
 
+	it("does not ask the model to reload an already-expanded skill", () => {
+		const { api, getRegisteredTools } = createExtensionApi()
+		skillsManagerExtension(api, { skillsDir: "/tmp/test-skills" })
+		const tool = getRegisteredTools().find((candidate) => candidate.name === "skill_view")
+		expect(tool?.description).toContain(
+			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+		)
+	})
+
 	it("registers only skill_view when registerSkillManageTool is false", () => {
 		const { api, getRegisteredTools } = createExtensionApi()
 		skillsManagerExtension(api, {

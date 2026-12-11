@@ -648,7 +648,7 @@ function formatSkills(
 	if (visible.length === 0) return ""
 	const loadInstruction =
 		loadTool === "skill_view"
-			? "Before acting on a task that names or clearly matches a skill, load it with the skill_view tool (name: <skill name>), then follow its instructions."
+			? "Before acting on a task that names or clearly matches a skill, load it with the skill_view tool (name: <skill name>), then follow its instructions. If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes."
 			: "When a task matches a skill's description, read its SKILL.md with the read tool and follow it. Resolve paths referenced inside a skill file against that file's directory."
 	const lines = [
 		"## Skills",
