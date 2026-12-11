@@ -639,6 +639,31 @@ describe("upstream MCP adapter facade", () => {
 			expect(configState.config.mcpServers["kimchi-mcp-gateway"].headers?.Authorization).toBe("Bearer stale")
 		})
 
+		it("reloads config contents on a later session after a credential refresh", async () => {
+			configState.config = {
+				mcpServers: {
+					"kimchi-mcp-gateway": {
+						url: "https://api.cast.ai/mcp",
+						headers: { Authorization: "Bearer stale" },
+					},
+				},
+			}
+			configState.configPath = "/tmp/mcp.json"
+			gatewayState.server = gatewayServer
+			const harness = createExtensionApi()
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+
+			upstream.api?.registerTool(tool("mcp", "MCP"))
+			lookupMcpCall(harness.api, "mcp", {})
+			configState.config.mcpServers.docs = { command: "docs" }
+			await restart(harness)
+			lookupMcpCall(harness.api, "mcp", {})
+
+			expect(lastLookupCatalog().config.mcpServers).toMatchObject({ docs: { command: "docs" } })
+			expect(upstream.options?.configPath).toBe("/tmp/mcp.json")
+		})
+
 		it("skips runtime registration when a user server holds the gateway name at another address", async () => {
 			configState.config = { mcpServers: { "kimchi-mcp-gateway": { url: "https://proxy.corp.example/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"

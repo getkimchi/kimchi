@@ -445,6 +445,21 @@ describe("built-in gateway discovery", () => {
 		}
 	})
 
+	it("forwards credential transforms through the real adapter initialization path", async () => {
+		fixture.requireAuthentication()
+		writeConfig({
+			mcpServers: {
+				gateway: { url: fixture.url, headers: { Authorization: "Bearer stale" } },
+			},
+		})
+		gatewayTestState.urls.add(fixture.url)
+
+		await startHost()
+		await search("atlassian")
+
+		expect(fixture.counts["tools/list"]).toBe(1)
+	})
+
 	it("keeps HTTP response bodies and callback details out of dormant debug diagnostics", async () => {
 		fixture.requireAuthentication()
 		fixture.failInitializeHtml(

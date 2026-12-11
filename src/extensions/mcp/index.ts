@@ -741,7 +741,10 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 						}
 					: {}),
 				...(options.callerServers === undefined && adjustedGatewayServer !== undefined
-					? { transformConfig: (candidate: McpConfig) => refreshPersistedGatewayCredentials(candidate, adjustedGatewayServer) }
+					? {
+							transformConfig: (candidate: McpConfig) =>
+								refreshPersistedGatewayCredentials(candidate, adjustedGatewayServer),
+						}
 					: {}),
 				...(source.kind === "programmatic"
 					? { config, defaultProtocolVersion: DEFAULT_MCP_PROTOCOL_VERSION }

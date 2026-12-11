@@ -178,6 +178,52 @@ describe("resource-name disambiguation", () => {
 		expect(reconstruct([], resources).map((entry) => entry.name)).toEqual(["gateway_read_docs"])
 	})
 
+	it("skips empty URIs in direct resources too", () => {
+		const resources = [resource("docs", ""), resource("docs", "file://one")]
+		const direct = directResources(resources)
+		expect(direct).toHaveLength(1)
+		expect(direct[0]?.prefixedName).toBe("gateway_read_docs")
+		expect(direct[0]?.resourceUri).toBe("file://one")
+	})
+
+	it("applies includeTools and excludeTools before aliasing resource routes", () => {
+		const resources = phpResources.slice(0, 2)
+		const withFilters = (filters: { includeTools?: string[]; excludeTools?: string[] }) => {
+			const filteredDefinition = { url: "https://example.test/mcp", ...filters }
+			const live = buildToolMetadata([], resources, filteredDefinition, serverName, "server")
+			const cached = reconstructToolMetadata(serverName, cacheEntry([], resources), "server", filteredDefinition)
+			const directServer = { ...definition, ...filteredDefinition, directTools: true, exposeResources: true }
+			const direct = resolveDirectTools(
+				{ mcpServers: { [serverName]: directServer } },
+				{
+					version: 1,
+					servers: { [serverName]: { ...cacheEntry([], resources), configHash: computeServerHash(directServer) } },
+				},
+				"server",
+			)
+			return {
+				live: live.metadata.map((entry) => entry.name),
+				cached: cached.map((entry) => entry.name),
+				direct: direct.map((entry) => entry.prefixedName),
+				uris: direct.map((entry) => entry.resourceUri),
+			}
+		}
+
+		expect(withFilters({ includeTools: ["read_php"] })).toEqual({
+			live: expectedPhpNames.slice(0, 2),
+			cached: expectedPhpNames.slice(0, 2),
+			direct: expectedPhpNames.slice(0, 2),
+			uris: phpResources.slice(0, 2).map((entry) => entry.uri),
+		})
+		// Filters are evaluated on the upstream generated name, before route aliasing.
+		expect(withFilters({ excludeTools: ["read_php"] })).toEqual({
+			live: [],
+			cached: [],
+			direct: [],
+			uris: [],
+		})
+	})
+
 	it("does not rename existing resources when a semantic sibling is added", () => {
 		const initial = [
 			resource("PHP", "posthog://skills/error-tracking/php"),

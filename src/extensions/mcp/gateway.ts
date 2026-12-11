@@ -154,13 +154,14 @@ export function refreshPersistedGatewayCredentials(
 			)
 				return [name, entry]
 			if (!Object.keys(entry.headers).some((header) => header.toLowerCase() === "authorization")) return [name, entry]
-			const headers = { ...entry.headers, ...current.headers }
+			const headers = { ...entry.headers }
 			for (const header of Object.keys(headers)) {
-				if (header.toLowerCase() === "x-castai-organization-id") {
-					if (current.headers["X-CastAi-Organization-Id"] === undefined) delete headers[header]
+				if (header.toLowerCase() === "authorization" || header.toLowerCase() === "x-castai-organization-id") {
+					delete headers[header]
 				}
 			}
-			if (current.headers.Authorization === undefined) delete headers.Authorization
+			Object.assign(headers, current.headers)
+			if (current.headers.Authorization === undefined) Reflect.deleteProperty(headers, "Authorization")
 			changed = true
 			return [name, { ...entry, headers, auth: current.auth }]
 		}),

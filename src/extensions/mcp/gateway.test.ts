@@ -247,6 +247,21 @@ describe("refreshPersistedGatewayCredentials", () => {
 		})
 	})
 
+	it("strips credential variants case-insensitively before applying the resolved API key", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = {
+			authorization: "Bearer stale-lowercase",
+			Authorization: "Bearer stale-canonical",
+			"x-castai-organization-id": "org-lowercase",
+			"X-CastAi-Organization-Id": "org-canonical",
+			"X-Custom": "preserved",
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+		})
+	})
+
 	it.each([
 		["a custom endpoint", "https://attacker.example/mcp"],
 		["an insecure gateway address", "http://api.cast.ai/mcp"],
