@@ -264,16 +264,12 @@ import {
 	forwardUnsentMessageText as projectUnsentMessageText,
 } from "./live-message-projection.js"
 import {
-	activeAcpToolCallId,
 	beginLiveToolRun,
 	clearPendingLiveSourceBuffers,
 	drainPendingLiveSourceBuffers,
-	finishToolExecution,
-	hasActiveToolExecution,
-	publishMatchingTerminalToolUpdate,
+	markToolExecutionEnd,
 	publishMatchingUserSourceEcho,
-	publishTerminalToolUpdate,
-	resolveToolExecutionProgress,
+	publishToolResultTimestamp,
 	trackToolExecutionStart,
 	userMessageText,
 } from "./live-source-buffers.js"
@@ -1076,11 +1072,8 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
-				activeToolExecutions: [],
-				nextToolExecutionOrdinals: new Map(),
-				nextToolResultOrdinals: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingTerminalToolUpdates: [],
+				pendingToolResultTimes: new Map(),
 				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
@@ -1732,11 +1725,8 @@ export class KimchiAcpAgent {
 				emittedModelMeta: new Map(),
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
-				activeToolExecutions: [],
-				nextToolExecutionOrdinals: new Map(),
-				nextToolResultOrdinals: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingTerminalToolUpdates: [],
+				pendingToolResultTimes: new Map(),
 				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
@@ -2810,15 +2800,12 @@ export class KimchiAcpAgent {
 		const invocation = parent.pendingAgentSessionLinks.get(event.agentId)
 		if (invocation) {
 			parent.pendingAgentSessionLinks.delete(event.agentId)
-			const content = withSubagentSessionLink(invocation.content, event.sessionId)
-			// The terminal status was already emitted at execution_end. A single
-			// omission-based content patch adds the late native-child link.
 			this.send({
 				sessionId: event.parentSessionId,
 				update: this.presentToolCall("Agent", {
 					sessionUpdate: "tool_call_update",
 					toolCallId: invocation.toolCallId,
-					content,
+					content: withSubagentSessionLink(invocation.content, event.sessionId),
 				}),
 			})
 		}
@@ -3139,7 +3126,7 @@ export class KimchiAcpAgent {
 			case "message_end": {
 				const msg = event.message
 				if (msg.role === "toolResult") {
-					publishMatchingTerminalToolUpdate(entry, msg, (notification) => this.send(notification))
+					publishToolResultTimestamp(entry, msg, (notification) => this.send(notification))
 					return
 				}
 				if (msg.role !== "assistant") return
@@ -3275,15 +3262,8 @@ export class KimchiAcpAgent {
 				if (fileChanges.length > 0) {
 					turn.pendingFileChanges.set(event.toolCallId, fileChanges)
 				}
-				const concurrentSameId = hasActiveToolExecution(entry, event.toolCallId)
-				const acpToolCallId = this.getOrAllocateAcpToolCallId(
-					entry,
-					event.toolCallId,
-					event.toolName,
-					undefined,
-					concurrentSameId,
-				)
-				trackToolExecutionStart(entry, event.toolCallId, acpToolCallId, event.args)
+				const acpToolCallId = this.getOrAllocateAcpToolCallId(entry, event.toolCallId, event.toolName)
+				trackToolExecutionStart(entry, event.toolCallId, acpToolCallId)
 				const rawInput = this.displayArgs(sessionId, event.toolName, event.args)
 				if (turn.announcedToolCallIds.has(event.toolCallId)) {
 					// Pending tool_call was already sent via toolcall_start → emit update
@@ -3328,10 +3308,7 @@ export class KimchiAcpAgent {
 					this.retireToolCall(entry, turn, event.toolCallId)
 					return
 				}
-				const acpToolCallId = resolveToolExecutionProgress(entry, event.toolCallId, event.args)
-				// Same-id, same-input progress has no execution identity. Suppress this
-				// partial rather than displaying one invocation's output on another row.
-				if (acpToolCallId === undefined) return
+				const acpToolCallId = this.resolveAcpToolCallId(entry, event.toolCallId)
 				const partial = toolResultContent(event.partialResult)
 				if (partial.length === 0) return
 				const update: SessionUpdate = this.presentToolCall(
@@ -3434,130 +3411,110 @@ export class KimchiAcpAgent {
 							const change = resolveFileChange(p, preWrite)
 							return fileChangeToDiffContent({ ...change, path: resolveToolPath(change.path, entry.cwd) })
 						})
-				const finished = finishToolExecution(
-					entry,
-					event.toolCallId,
-					this.resolveAcpToolCallId(entry, event.toolCallId),
-				)
-				// A background handoff stays in_progress until the exit watcher publishes
-				// the process outcome. Without a registry, use the ordinary terminal path.
+				const acpToolCallId = this.resolveAcpToolCallId(entry, event.toolCallId)
+				// Backgrounded bash handoff: the process is still alive — this tool
+				// result is the pre-exit handoff, not the outcome. The ACP tool_call
+				// therefore reports `in_progress` (NOT a terminal status) and stays open
+				// until the exit watcher flips it to its final status with the exit
+				// outcome — mirroring the v2 Background Work RFD's entity model. Turn
+				// accounting is unaffected (finalizeTurn never inspects open tool
+				// calls), so steering and turn end behave unchanged. Without a live
+				// registry the gate declines the hold and the result takes the normal
+				// terminal path — nothing holds a call it could never settle.
 				const handoffHandle = event.isError ? undefined : liveBackgroundHandoffHandle(sessionId, event.result)
 				if (handoffHandle !== undefined) {
-					// A deferred repeated-id handoff registers neither an ACP id nor a
-					// watcher until source correlation; the registry retains an early exit.
+					const runningUpdate: SessionUpdate = buildToolCallUpdate({
+						toolCallId: acpToolCallId,
+						piToolCallId: event.toolCallId,
+						status: "in_progress",
+						content: this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
+						rawOutput: this.displayOptionalRecord(
+							sessionId,
+							wireSafeToolResult(event.toolName, event.result, getClientOptedIntoMcpOAuthTurn(this.clientCapabilities)),
+						),
+					})
+					this.send({ sessionId, update: runningUpdate })
+					// Retire the upstream-id mapping exactly as a completed call would:
+					// the model may recycle the pi id later and a recycled id must get a
+					// FRESH ACP id, never the held one. Turn-scoped state goes too — the
+					// owning turn may finalize while the process is still running.
+					// A handoff has no terminal ToolResultMessage time: the outcome arrives later.
+					markToolExecutionEnd(entry, event.toolCallId, false)
 					this.retireToolCall(entry, turn, event.toolCallId, { removeFromHidden: true })
-					publishTerminalToolUpdate(
-						entry,
-						event.toolCallId,
-						event.toolName,
-						finished,
-						event.result,
-						event.isError,
-						(acpToolCallId) =>
-							buildToolCallUpdate({
-								toolCallId: acpToolCallId,
-								piToolCallId: event.toolCallId,
-								status: "in_progress",
-								content: this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
-								rawOutput: this.displayOptionalRecord(
-									sessionId,
-									wireSafeToolResult(
-										event.toolName,
-										event.result,
-										getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
-									),
-								),
-							}),
-						(notification) => this.send(notification),
+					holdAndWatchBackgroundToolCall(
 						{
-							resultTimestamp: false,
-							afterPublish: (runningUpdate) => {
-								holdAndWatchBackgroundToolCall(
-									{
-										send: (notification) => this.send(notification),
-										displayContent: (sid, content) => this.displayContent(sid, content),
-										displayRecord: (sid, value) => this.displayRecord(sid, value),
-										isCurrent: () => this.sessions.get(sessionId) === entry,
-										persistSettle: (piToolCallId, outcome, settleAcpToolCallId) => {
-											// Record the settle for replay without entering model context.
-											// Use the settled call's passed ACP id, not a later handoff's id;
-											// persistence failure degrades to wire-only delivery.
-											try {
-												const data: BashBackgroundSettleData = {
-													toolCallId: piToolCallId,
-													acpToolCallId: settleAcpToolCallId,
-													isError: outcome.isError,
-													text: outcome.text,
-													details: outcome.details,
-												}
-												entry.session.sessionManager.appendCustomEntry(BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, data)
-											} catch (err) {
-												console.error("bash-background settle persist failed:", err)
-											}
-										},
-									},
-									sessionId,
-									entry.heldBackgroundToolCalls,
-									handoffHandle,
-									{ acpToolCallId: runningUpdate.toolCallId, piToolCallId: event.toolCallId },
-								)
+							send: (notification) => this.send(notification),
+							displayContent: (sid, content) => this.displayContent(sid, content),
+							displayRecord: (sid, value) => this.displayRecord(sid, value),
+							isCurrent: () => this.sessions.get(sessionId) === entry,
+							persistSettle: (piToolCallId, outcome, settleAcpToolCallId) => {
+								// A metadata-only CustomEntry (pi's `type: "custom"`):
+								// written to the session file, ignored by
+								// buildSessionContext — NEVER injected into model
+								// context and never triggers or steers a turn. This is
+								// a recorded FACT for future replays, not a message.
+								// The wire flip already told the live client: a persist
+								// failure degrades to wire-only, never a settle failure.
+								// Use the PASSED id, never the enclosing handoff's: a
+								// superseded-hold settle fires inside a LATER handoff's
+								// scope, and persisting that scope's live id re-binds
+								// the superseded block to it on replay, clobbering the
+								// client's live row.
+								try {
+									const data: BashBackgroundSettleData = {
+										toolCallId: piToolCallId,
+										acpToolCallId: settleAcpToolCallId,
+										isError: outcome.isError,
+										text: outcome.text,
+										details: outcome.details,
+									}
+									entry.session.sessionManager.appendCustomEntry(BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, data)
+								} catch (err) {
+									console.error("bash-background settle persist failed:", err)
+								}
 							},
 						},
+						sessionId,
+						entry.heldBackgroundToolCalls,
+						handoffHandle,
+						{ acpToolCallId, piToolCallId: event.toolCallId },
 					)
 					return
 				}
-				const displayedContent = this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs])
-				const agentId = backgroundAgentIdFromResult(event.result)
-				const registeredChild = () =>
-					agentId === undefined ? undefined : this.subagentRegistry.childForAgent(sessionId, agentId)
-				const ordinaryChild =
-					finished.acpToolCallId === undefined ? undefined : this.subagentSessionForTool(sessionId, event.toolCallId)
-				const makeUpdate = (acpToolCallId: string) => {
-					const content =
-						event.toolName === "Agent"
-							? withSubagentSessionLink(displayedContent, registeredChild() ?? ordinaryChild)
-							: displayedContent
-					return this.presentToolCall(
-						event.toolName,
-						buildToolCallUpdate({
-							toolCallId: acpToolCallId,
-							piToolCallId: event.toolCallId,
-							status: event.isError ? "failed" : "completed",
-							content,
-							rawOutput: this.displayOptionalRecord(
-								sessionId,
-								wireSafeToolResult(
-									event.toolName,
-									event.result,
-									getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
-								),
-							),
-						}),
-					)
-				}
-				// Per-call streaming state is retired here; source correlation resolves remaining repeated-id mappings.
-				this.retireToolCall(entry, turn, event.toolCallId, { removeFromHidden: true })
-				publishTerminalToolUpdate(
-					entry,
-					event.toolCallId,
+				const content = this.agentContent(
+					sessionId,
 					event.toolName,
-					finished,
-					event.result,
-					event.isError,
-					makeUpdate,
-					(notification) => this.send(notification),
-					{
-						resultTimestamp: !event.parentToolCallId,
-						afterPublish: (update) => {
-							if (!event.isError && agentId !== undefined && !registeredChild() && !ordinaryChild) {
-								entry.pendingAgentSessionLinks.set(agentId, {
-									toolCallId: update.toolCallId,
-									content: update.content ?? undefined,
-								})
-							}
-						},
-					},
+					event.toolCallId,
+					this.displayContent(sessionId, [...toolResultContent(event.result), ...diffs]),
 				)
+				const update: SessionUpdate = this.presentToolCall(
+					event.toolName,
+					buildToolCallUpdate({
+						toolCallId: acpToolCallId,
+						piToolCallId: event.toolCallId,
+						status: event.isError ? "failed" : "completed",
+						content,
+						rawOutput: this.displayOptionalRecord(
+							sessionId,
+							wireSafeToolResult(event.toolName, event.result, getClientOptedIntoMcpOAuthTurn(this.clientCapabilities)),
+						),
+					}),
+				)
+				this.send({ sessionId, update })
+				// Nested results carry no top-level source ToolResultMessage time.
+				markToolExecutionEnd(entry, event.toolCallId, !event.parentToolCallId)
+				const agentId = backgroundAgentIdFromResult(event.result)
+				if (
+					!event.isError &&
+					agentId !== undefined &&
+					this.subagentSessionForTool(sessionId, event.toolCallId) === undefined
+				) {
+					entry.pendingAgentSessionLinks.set(agentId, { toolCallId: acpToolCallId, content })
+				}
+				// Upstream ids can repeat after compaction or even within a turn. Retire
+				// all state keyed on this upstream id so a future call reusing it starts
+				// with a fresh ACP id and clean streaming/announcement state.
+				this.retireToolCall(entry, turn, event.toolCallId, { removeFromHidden: true })
 				return
 			}
 			case "session_info_changed": {
@@ -3677,13 +3634,12 @@ export class KimchiAcpAgent {
 		piToolCallId: string,
 		toolName: string,
 		agentId?: string,
-		allocateFresh = false,
 	): string {
 		// Escalated subagent calls arrive with the CHILD's call id, unknown to the
 		// parent's record; two children hashing onto the same id would collide, so
 		// the allocator key carries the requesting agent's identity.
 		const key = agentId ? `${agentId}:${piToolCallId}` : piToolCallId
-		let acpId = allocateFresh ? undefined : record.toolCallIdMap.get(key)
+		let acpId = record.toolCallIdMap.get(key)
 		if (acpId === undefined) {
 			acpId = buildToolCallId(toolName, record.nextToolCallId++)
 			record.toolCallIdMap.set(key, acpId)
@@ -3716,9 +3672,7 @@ export class KimchiAcpAgent {
 		opts: RetireToolCallOpts = {},
 	): void {
 		this.subagentRegistry.retireTool(record.session.sessionId, piToolCallId)
-		const activeAcpId = activeAcpToolCallId(record, piToolCallId)
-		if (activeAcpId === undefined) record.toolCallIdMap.delete(piToolCallId)
-		else record.toolCallIdMap.set(piToolCallId, activeAcpId)
+		record.toolCallIdMap.delete(piToolCallId)
 		turn.announcedToolCallIds.delete(piToolCallId)
 		turn.lastStreamedContent.delete(piToolCallId)
 		const stashed = turn.toolCallArgs.get(piToolCallId)

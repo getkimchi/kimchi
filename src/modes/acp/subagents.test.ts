@@ -705,58 +705,6 @@ describe("subagent registry and child projection", () => {
 		expect(sessions.get("parent")?.pendingAgentSessionLinks.size).toBe(0)
 	})
 
-	it("retains early child links when duplicate Agent calls correlate later", async () => {
-		const { agent, root, updates } = await createRoot("parent")
-		agents.push(agent)
-		const first = new ProjectionFakeSession("early-child-a")
-		const second = new ProjectionFakeSession("early-child-b")
-		root.emit({ type: "agent_start" } as AgentSessionEvent)
-		for (const [text] of [["first background"], ["second background"]] as const) {
-			root.emit({
-				type: "tool_execution_start",
-				toolCallId: "duplicate-agent",
-				toolName: "Agent",
-				args: { description: text, prompt: "Investigate", run_in_background: true },
-			} as AgentSessionEvent)
-		}
-		for (const [text, agentId] of [
-			["first background", "run-early-child-a"],
-			["second background", "run-early-child-b"],
-		] as const) {
-			root.emit({
-				type: "tool_execution_end",
-				toolCallId: "duplicate-agent",
-				toolName: "Agent",
-				result: { content: [{ type: "text", text }], details: { status: "background", agentId } },
-				isError: false,
-			} as unknown as AgentSessionEvent)
-		}
-		createChild(agent, childEvent("parent", first, { background: true, toolCallId: "duplicate-agent" }))
-		createChild(agent, childEvent("parent", second, { background: true, toolCallId: "duplicate-agent" }))
-		emitToolResultSource(root, "duplicate-agent", "Agent", "first background", 11)
-		emitToolResultSource(root, "duplicate-agent", "Agent", "second background", 12)
-
-		const terminals = updates.filter((item) => update(item).status === "completed")
-		expect(terminals.map((item) => item.update)).toMatchObject([
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.Agent.0",
-				content: [
-					{ type: "content", content: { type: "text", text: "first background" } },
-					{ type: "session", sessionId: "early-child-a" },
-				],
-			},
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.Agent.1",
-				content: [
-					{ type: "content", content: { type: "text", text: "second background" } },
-					{ type: "session", sessionId: "early-child-b" },
-				],
-			},
-		])
-	})
-
 	it("drops an unregistered background link when the agent terminates", async () => {
 		const { agent, root } = await createRoot("parent")
 		agents.push(agent)

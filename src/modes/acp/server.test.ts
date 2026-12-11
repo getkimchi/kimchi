@@ -6497,9 +6497,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 	it.each([
 		{ order: "FIFO", completion: ["slow A", "fast B"] },
 		{ order: "LIFO", completion: ["fast B", "slow A"] },
-	] as const)("correlates repeated-id $order completion by source result instead of completion order", async ({
-		completion,
-	}) => {
+	] as const)("omits result times for overlapping same-id invocations completing $order", async ({ completion }) => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			for (const text of ["slow A", "fast B"]) {
@@ -6514,147 +6512,18 @@ describe("KimchiAcpAgent tool execution stream", () => {
 					isError: false,
 				})
 			}
-			// Neither completion can identify its ACP row until Pi publishes source results.
+			// Terminal delivery is unchanged: each end publishes immediately.
 			expect(
 				updates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
-			).toHaveLength(0)
+			).toHaveLength(2)
 			toolResultSource(fake, "dup", "bash", "slow A", 101)
 			toolResultSource(fake, "dup", "bash", "fast B", 202)
 			fake.emit(agentEnd())
 		}
 		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
 
-		const terminal = updates.filter(
-			(notification) => (notification.update as { status?: string }).status === "completed",
-		)
-		expect(terminal.map((notification) => notification.update)).toMatchObject([
-			{
-				toolCallId: "kt.bash.0",
-				content: [{ content: { text: "slow A" } }],
-				rawOutput: { content: [{ type: "text", text: "slow A" }] },
-				_meta: { piToolCallId: "dup" },
-			},
-			{
-				toolCallId: "kt.bash.1",
-				content: [{ content: { text: "fast B" } }],
-				rawOutput: { content: [{ type: "text", text: "fast B" }] },
-				_meta: { piToolCallId: "dup" },
-			},
-		])
-		expect(JSON.stringify(terminal)).not.toContain("resultCreatedAt")
-		const patches = updates.filter((notification) => notification.update._meta?.["kimchi.dev"] !== undefined)
-		expect(patches.map((notification) => notification.update)).toEqual([
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.0",
-				_meta: { piToolCallId: "dup", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" } },
-			},
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.1",
-				_meta: { piToolCallId: "dup", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" } },
-			},
-		])
-		for (const notification of patches) {
-			expect(notification.update).not.toHaveProperty("status")
-			expect(notification.update).not.toHaveProperty("content")
-			expect(notification.update).not.toHaveProperty("rawInput")
-			expect(notification.update).not.toHaveProperty("rawOutput")
-		}
-	})
-
-	it("does not cross-associate different tool names with otherwise identical repeated-id results", async () => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "read", args: { path: "same" } })
-			fake.emit({
-				type: "tool_execution_start",
-				toolCallId: "dup",
-				toolName: "write",
-				args: { path: "/tmp/acp-repeated-id-tool-name", content: "new" },
-			})
-			for (const toolName of ["write", "read"]) {
-				fake.emit({
-					type: "tool_execution_end",
-					toolCallId: "dup",
-					toolName,
-					result: { content: [{ type: "text", text: "same result" }], details: {} },
-					isError: false,
-				})
-			}
-			toolResultSource(fake, "dup", "read", "same result", 10)
-			toolResultSource(fake, "dup", "write", "same result", 20)
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-
-		const terminal = updates.filter(
-			(notification) => (notification.update as { status?: string }).status === "completed",
-		)
-		expect(terminal.map((notification) => notification.update)).toMatchObject([
-			{ toolCallId: "kt.read.0", content: [{ type: "content", content: { text: "same result" } }] },
-			{
-				toolCallId: "kt.write.1",
-				content: [
-					{ type: "content", content: { text: "same result" } },
-					{ type: "diff", path: "/tmp/acp-repeated-id-tool-name", oldText: null, newText: "new" },
-				],
-			},
-		])
-	})
-
-	it("routes repeated-id progress only when its prepared args identify one invocation", async () => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			for (const text of ["slow A", "fast B"]) {
-				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: text } })
-			}
-			for (const text of ["slow A", "fast B"]) {
-				fake.emit({
-					type: "tool_execution_update",
-					toolCallId: "dup",
-					toolName: "bash",
-					args: { command: text },
-					partialResult: { content: [{ type: "text", text: `partial ${text}` }] },
-				})
-			}
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		const progress = updates.filter(
-			(notification) =>
-				(notification.update as { status?: string }).status === "in_progress" &&
-				notification.update.sessionUpdate === "tool_call_update",
-		)
-		expect(progress.map((notification) => notification.update)).toMatchObject([
-			{ toolCallId: "kt.bash.0", content: [{ content: { text: "partial slow A" } }] },
-			{ toolCallId: "kt.bash.1", content: [{ content: { text: "partial fast B" } }] },
-		])
-	})
-
-	it("suppresses repeated-id progress when prepared args are indistinguishable", async () => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			for (let index = 0; index < 2; index++) {
-				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: "same" } })
-			}
-			fake.emit({
-				type: "tool_execution_update",
-				toolCallId: "dup",
-				toolName: "bash",
-				args: { command: "same" },
-				partialResult: { content: [{ type: "text", text: "ambiguous partial" }] },
-			})
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		expect(
-			updates.some(
-				(notification) =>
-					notification.update.sessionUpdate === "tool_call_update" &&
-					(notification.update as { status?: string }).status === "in_progress",
-			),
-		).toBe(false)
+		// Completion order carries no start identity, so neither row gets a source time.
+		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
 	})
 
 	it("ignores early, wrong, and duplicate source results and drains an orphan exactly once", async () => {

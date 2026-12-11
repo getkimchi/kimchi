@@ -1,4 +1,4 @@
-import type { SessionNotification, SessionUpdate, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
+import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import type { SessionPermissionFlagController } from "../../extensions/permissions/types.js"
 import type { StreamDesanitizer } from "../../extensions/pii-redaction/stream-desanitizer.js"
@@ -169,30 +169,11 @@ export type SessionRecord = {
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
 	/**
-	 * Started invocations retained until their execution/source identity is known.
-	 * Args disambiguate progress; ordinals follow guaranteed assistant source order.
+	 * Started invocations awaiting their source ToolResultMessage time, FIFO per
+	 * provider id (Pi publishes results in start order). Each record owns its
+	 * queue so parent and native-child streams cannot cross-pair.
 	 */
-	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number; args: unknown }[]
-	/** Assistant-start and source-result ordinal cursors, isolated per provider id and run. */
-	nextToolExecutionOrdinals: Map<string, number>
-	nextToolResultOrdinals: Map<string, number>
-	/**
-	 * Terminal results awaiting their source ToolResultMessage. Unambiguous results
-	 * are already published and need only source time; overlapping results retain
-	 * an update factory until raw/source correlation allocates their real ACP id.
-	 * Each record owns its state so parent and native-child streams cannot cross-pair.
-	 */
-	pendingTerminalToolUpdates: {
-		piToolCallId: string
-		toolName: string
-		executionOrdinal?: number
-		result: unknown
-		isError: boolean
-		makeUpdate: (acpToolCallId: string) => Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
-		publishedUpdate?: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
-		resultTimestamp: boolean
-		afterPublish?: (update: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>) => void
-	}[]
+	pendingToolResultTimes: Map<string, { acpToolCallId: string; ended: boolean; stamp: boolean; ambiguous: boolean }[]>
 	/**
 	 * Consumed queue echoes waiting for the actual source UserMessage. Raw
 	 * queue text performs the match; notifications retain original/display
@@ -266,11 +247,8 @@ export function createProjectionSessionRecord(
 		emittedModelMeta: new Map(),
 		nextToolCallId: 0,
 		toolCallIdMap: new Map(),
-		activeToolExecutions: [],
-		nextToolExecutionOrdinals: new Map(),
-		nextToolResultOrdinals: new Map(),
 		pendingAgentSessionLinks: new Map(),
-		pendingTerminalToolUpdates: [],
+		pendingToolResultTimes: new Map(),
 		pendingUserSourceEchoes: [],
 		heldBackgroundToolCalls: new Map(),
 		skillCommands: new Map(),
