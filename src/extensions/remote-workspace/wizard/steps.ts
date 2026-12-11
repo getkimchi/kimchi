@@ -139,6 +139,13 @@ const templateStep: WizardStep = {
 	},
 }
 
+/** What Enter does on the Create tab. The order matches the tabs, because Enter goes to the first missing one. */
+function createPrompt(state: WizardState): string {
+	if (!nameStep.isComplete(state)) return "Enter a name first. Press Enter to go there."
+	if (!templateStep.isComplete(state)) return "Choose a template first. Press Enter to go there."
+	return "Press Enter to create workspace"
+}
+
 const createStep: WizardStep = {
 	id: "create",
 	label: "Create",
@@ -151,7 +158,7 @@ const createStep: WizardStep = {
 			...wrap(`${theme.fg("muted", "Connections:")} ${gitLabel(state.git)}`, width),
 			...wrap(`${theme.fg("muted", "Credentials:")} ${credentialsLabel(state)}`, width),
 			"",
-			...wrap(theme.fg("text", "Press Enter to create workspace"), width),
+			...wrap(theme.fg("text", createPrompt(state)), width),
 		]
 		if (state.createError) lines.push("", ...wrap(theme.fg("error", state.createError), width))
 		return lines

@@ -248,7 +248,7 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
    example `Connections: GitHub connected, GitLab not connected, +2 more connected`).
    GitHub and GitLab show when the organization has apps for them. Other apps count only when
    connected. Without any app the line is `Connections: none`. `Enter` creates the workspace. If the
-   name or the template is missing, `Enter` takes you to that tab.
+   name or the template is missing, the tab says so and `Enter` takes you to that tab.
 
 Every link is shown as text first, so you can open it yourself when no browser starts (for
 example over SSH).

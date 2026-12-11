@@ -329,6 +329,24 @@ describe("renderWizard", () => {
 		expect(text(state({ stepIndex: 4, template: { kind: "default" } }))).toContain("Template: Default")
 	})
 
+	const CREATE = "Press Enter to create workspace"
+	const NEEDS_NAME = "Enter a name first. Press Enter to go there."
+	const NEEDS_TEMPLATE = "Choose a template first. Press Enter to go there."
+
+	it.each<[string, Partial<WizardState>, string]>([
+		["name and template", { template: { kind: "default" } }, CREATE],
+		["no template", {}, NEEDS_TEMPLATE],
+		["no name", { name: "", template: { kind: "default" } }, NEEDS_NAME],
+		["a blank name", { name: "  ", template: { kind: "default" } }, NEEDS_NAME],
+		["no name and no template", { name: "" }, NEEDS_NAME],
+	])("the Create tab says what Enter does with %s", (_label, overrides, expected) => {
+		const out = text(state({ stepIndex: 4, ...overrides }))
+		expect(out).toContain(expected)
+		for (const other of [CREATE, NEEDS_NAME, NEEDS_TEMPLATE]) {
+			if (other !== expected) expect(out).not.toContain(other)
+		}
+	})
+
 	it("shows the connections state in the create summary", () => {
 		const loaded = (apps: GitApp[]) => text(state({ stepIndex: 4, git: { status: "loaded", apps } }))
 		expect(loaded([GITHUB, { ...GITLAB, state: "connected" }])).toContain(
