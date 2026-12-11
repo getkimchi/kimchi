@@ -340,3 +340,51 @@ index 493c9d808b7168af7441210590ee24171a20dc16..347c5edea8bbc39a42f22767c104ac42
      if (result.ok) {
          return result.value;
      }
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -1097,6 +1097,7 @@
+     // Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
+     const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
+     const converted = convertMessages(conversationMessages, isOAuthToken, cacheControl, compat.allowEmptySignature, effortMessages ? model.provider : undefined, nativeToolChanges ? convertToolDefinitions : undefined);
++    stripNonTailRunThinking(converted);
+     const activeEffort = options?.effort ?? "high";
+     const betaFeatures = getBetaFeatures(model, context, options, {
+         isOAuthToken,
+@@ -1435,6 +1436,36 @@
+ function isAnthropicEffort(value) {
+     return value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
+ }
++// Anthropic merges consecutive assistant messages into one logical turn and
++// rejects the merged thinking blocks with a 400: the block sequence never
++// existed in a single response. Keep thinking blocks only on the last
++// assistant of every run — system messages between them do not break the
++// run — and drop a turn left with no content, whose level entry goes with it
++// so the effort markers stay on the right turns.
++function stripNonTailRunThinking(converted) {
++    const { messages, assistantLevels } = converted;
++    const kept = [];
++    const levelsByNewIndex = new Map();
++    for (let i = 0; i < messages.length; i++) {
++        const message = messages[i];
++        if (message.role === "assistant") {
++            let j = i + 1;
++            while (j < messages.length && messages[j].role === "system")
++                j++;
++            if (j < messages.length && messages[j].role === "assistant") {
++                const content = message.content.filter((block) => block.type !== "thinking" && block.type !== "redacted_thinking");
++                if (content.length === 0)
++                    continue;
++                message.content = content;
++            }
++        }
++        if (assistantLevels.has(i))
++            levelsByNewIndex.set(kept.length, assistantLevels.get(i));
++        kept.push(message);
++    }
++    converted.messages = kept;
++    converted.assistantLevels = levelsByNewIndex;
++}
+ function insertThinkingLevelMessages(converted, activeEffort) {
+     const messages = [];
+     for (let index = 0; index < converted.messages.length; index++) {
