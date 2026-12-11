@@ -202,6 +202,20 @@ describe("isUnderBundledSkillsDir", () => {
 		}
 	})
 
+	it.each(["bridge.", "bridge "])("rejects Windows alias %s when the root is missing", (alias) => {
+		const parent = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-parent-"))
+		try {
+			expect(
+				isUnderBundledSkillsDir(join(parent, alias, "lib", "worker.mjs"), join(parent, "bridge"), "/cwd", {
+					allowMissingRoot: true,
+					platform: "win32",
+				}),
+			).toBe(true)
+		} finally {
+			rmSync(parent, { recursive: true, force: true })
+		}
+	})
+
 	it("rejects paths outside the root and prefix lookalikes", () => {
 		root = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-root-"))
 		const sibling = mkdtempSync(join(tmpdir(), "kimchi-doc-cli-root-sibling-"))

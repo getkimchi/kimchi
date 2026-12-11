@@ -1658,6 +1658,39 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 	})
 
+	it("counts abnormal idle exits toward the crash fallback", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(1))
+		expect(workerMock.instances[0].options.onUnexpectedExit).toBeTypeOf("function")
+		workerMock.instances[0].options.onUnexpectedExit?.(new WorkerFailure("crash", "exit code 7"))
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 1, 3, "exit code 7")
+		await vi.waitFor(() => {
+			expect(releases()).toBe(1)
+		}, 4_000)
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(2))
+		workerMock.instances[1].options.onUnexpectedExit?.(new WorkerFailure("crash", "exit code 7"))
+		await vi.waitFor(() => {
+			expect(releases()).toBe(2)
+		}, 4_000)
+
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(3))
+		workerMock.instances[2].options.onUnexpectedExit?.(new WorkerFailure("crash", "exit code 7"))
+		await vi.waitFor(() => {
+			expect(releases()).toBe(3)
+		}, 4_000)
+		requestWorkReconciliation()
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		expect(readReconciliationStatus(directory)?.inlineReason).toBe("crashes")
+		expect(mockedRunPass).toHaveBeenCalledOnce()
+		expect(passInputs[0].epoch).toBe(7)
+		expect(mockedTrackPRCostMetric).toHaveBeenCalledWith({ kind: "workerFailure", outcome: "crash" })
+	})
+
 	it("replaces a worker that is no longer alive on the next pass", async () => {
 		enableWorker()
 		const releases = trackPassReleases()
