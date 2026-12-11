@@ -7,9 +7,15 @@
 // title is written straight to the session log.
 //
 // The entry is appended rather than written through a `SessionManager`:
-// `SessionManager.open()` runs pi's Kimchi eviction-on-load patch and version
-// migration, both of which can rewrite the file and evict pre-compaction
-// message content. A rename must not mutate the transcript.
+// opening a closed session through pi has two side effects a rename must not
+// have. It registers the file as this process's "live session file", which
+// repoints `globalThis.__kimchiSessionFile` — the fallback the *active*
+// session's tool-output hydration reads (see src/extensions/side-chat/store.ts,
+// which avoids the file-backed SessionManager for the same reason). And
+// `open()` migrates old session versions in place, rewriting the whole file.
+//
+// Neither happens for a current-version session, but a rename has no business
+// rewriting a transcript either way.
 
 import { randomUUID } from "node:crypto"
 import { appendFileSync, readdirSync, readFileSync } from "node:fs"
