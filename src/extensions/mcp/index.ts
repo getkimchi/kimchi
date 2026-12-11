@@ -40,6 +40,7 @@ import {
 	configuredGatewayServerNames,
 	getGatewayAddresses,
 	hasGatewayAddress,
+	refreshPersistedGatewayCredentials,
 } from "./gateway.js"
 import { installKeyringRequireBridge } from "./keyring-require-bridge.js"
 import {
@@ -121,16 +122,19 @@ function resolveEffectiveMcpConfig(input: EffectiveMcpConfigInput): EffectiveMcp
 	// A user-configured server wins over the built-in gateway: by gateway address, or by holding the
 	// built-in's name at any address (the adapter refuses runtime registration for name collisions as well).
 	const adjusted = input.gateway
+	// A Studio/legacy persisted entry stays authoritative for its settings, but
+	// its potentially rotated bearer follows the credential resolved for this cwd.
+	const refreshedConfig = refreshPersistedGatewayCredentials(selectedResult.config, adjusted)
 	const gateway =
 		adjusted === undefined ||
-		selectedResult.config.mcpServers[adjusted.name] !== undefined ||
+		refreshedConfig.mcpServers[adjusted.name] !== undefined ||
 		callerServers?.[adjusted.name] !== undefined ||
-		hasGatewayAddress(selectedResult.config, getGatewayAddresses())
+		hasGatewayAddress(refreshedConfig, getGatewayAddresses())
 			? undefined
 			: adjusted
 	const config = callerServers
-		? { ...selectedResult.config, mcpServers: { ...selectedResult.config.mcpServers, ...callerServers } }
-		: selectedResult.config
+		? { ...selectedResult.config, mcpServers: { ...refreshedConfig.mcpServers, ...callerServers } }
+		: { ...selectedResult.config, ...refreshedConfig }
 	const effectiveConfig =
 		gateway !== undefined ? { ...config, mcpServers: { ...config.mcpServers, [gateway.name]: gateway.entry } } : config
 	return {
@@ -138,7 +142,10 @@ function resolveEffectiveMcpConfig(input: EffectiveMcpConfigInput): EffectiveMcp
 		config,
 		selectedResult,
 		gateway,
-		source: adapterConfigSource(selectedResult, callerServers),
+		source:
+			refreshedConfig === selectedResult.config
+				? adapterConfigSource(selectedResult, callerServers)
+				: { kind: "programmatic" },
 	}
 }
 

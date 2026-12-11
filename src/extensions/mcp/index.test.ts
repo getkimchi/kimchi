@@ -162,6 +162,7 @@ vi.mock("./gateway.js", async (importOriginal) => ({
 
 vi.mock("../../config.js", () => ({
 	getConfiguredLegacyMcpKeys: () => configState.legacyKeys,
+	resolveEndpoints: () => ({ castApiUrl: "https://api.cast.ai" }),
 }))
 
 vi.mock("../../shared/planning/tool-profile-manager.js", () => ({
@@ -613,6 +614,37 @@ describe("upstream MCP adapter facade", () => {
 			expect(registrations).toEqual([])
 		})
 
+		it("refreshes a stale Studio bearer without writing mcp.json", async () => {
+			configState.config = {
+				mcpServers: {
+					"kimchi-mcp-gateway": {
+						url: "https://api.cast.ai/mcp",
+						headers: { Authorization: "Bearer stale", "X-Custom": "preserved" },
+						lifecycle: "lazy",
+					},
+				},
+			}
+			configState.configPath = "/tmp/mcp.json"
+			gatewayState.server = gatewayServer
+			const harness = createExtensionApi()
+			mcpAdapterExtension(harness.api)
+			await start(harness)
+
+			expect(upstream.options).toMatchObject({
+				config: {
+					mcpServers: {
+						"kimchi-mcp-gateway": {
+							url: "https://api.cast.ai/mcp",
+							headers: { Authorization: "Bearer test", "X-Custom": "preserved" },
+							lifecycle: "lazy",
+						},
+					},
+				},
+			})
+			expect(upstream.options?.configPath).toBeUndefined()
+			expect(configState.config.mcpServers["kimchi-mcp-gateway"].headers?.Authorization).toBe("Bearer stale")
+		})
+
 		it("skips runtime registration when a user server holds the gateway name at another address", async () => {
 			configState.config = { mcpServers: { "kimchi-mcp-gateway": { url: "https://proxy.corp.example/mcp" } } }
 			configState.configPath = "/tmp/mcp.json"
@@ -665,6 +697,14 @@ describe("upstream MCP adapter facade", () => {
 			admitOptionalGateway(gatewayServer)
 			expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
 			expect(registrations).toEqual([])
+		})
+
+		it("does not replace a caller-supplied gateway credential", async () => {
+			const callerEntry = { url: "https://api.cast.ai/mcp", headers: { Authorization: "Bearer caller" } }
+			const harness = createExtensionApi()
+			createKimchiMcpAdapterExtension({ callerServers: { caller: callerEntry } })(harness.api)
+			await start(harness)
+			expect(upstream.options?.config?.mcpServers.caller).toBe(callerEntry)
 		})
 
 		it("skips runtime registration when a caller server holds the gateway name", async () => {

@@ -30,6 +30,7 @@ vi.mock("../../regions.js", () => ({
 	},
 }))
 
+import type { BuiltInGatewayServer } from "./gateway.js"
 import {
 	buildBuiltinGatewayServer,
 	configuredGatewayServerNames,
@@ -37,6 +38,7 @@ import {
 	getGatewayAddresses,
 	hasGatewayAddress,
 	normalizeServerUrl,
+	refreshPersistedGatewayCredentials,
 } from "./gateway.js"
 
 function configWith(...urls: (string | undefined)[]): McpConfig {
@@ -158,6 +160,74 @@ describe("buildBuiltinGatewayServer", () => {
 				exposeResources: false,
 			},
 		})
+	})
+})
+
+describe("refreshPersistedGatewayCredentials", () => {
+	const gateway: BuiltInGatewayServer = {
+		name: GATEWAY_SERVER_NAME,
+		entry: { url: "https://api.cast.ai/mcp", headers: { Authorization: "Bearer current" } },
+	}
+
+	it("replaces a stale bearer without changing the persisted entry's other settings", () => {
+		const config: McpConfig = {
+			mcpServers: {
+				[GATEWAY_SERVER_NAME]: {
+					url: "https://api.cast.ai/mcp",
+					headers: { Authorization: "Bearer stale", "X-Custom": "preserved" },
+					lifecycle: "lazy",
+				},
+				other: { url: "https://example.test/mcp", headers: { Authorization: "Bearer other" } },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway, ["https://api.cast.ai/mcp"])).toEqual({
+			mcpServers: {
+				[GATEWAY_SERVER_NAME]: {
+					url: "https://api.cast.ai/mcp",
+					headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+					lifecycle: "lazy",
+				},
+				other: config.mcpServers.other,
+			},
+		})
+		expect(config.mcpServers[GATEWAY_SERVER_NAME].headers?.Authorization).toBe("Bearer stale")
+	})
+
+	it("uses provider auth and its organization for a stale bearer while preserving custom headers", () => {
+		const oauthGateway = {
+			...gateway,
+			entry: {
+				url: "https://api.cast.ai/mcp",
+				auth: { provider: "kimchi-dev" },
+				headers: { "X-CastAi-Organization-Id": "org-current" },
+			},
+		}
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = { Authorization: "Bearer stale", "X-Custom": "preserved" }
+		expect(refreshPersistedGatewayCredentials(config, oauthGateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			auth: { provider: "kimchi-dev" },
+			headers: { "X-CastAi-Organization-Id": "org-current", "X-Custom": "preserved" },
+		})
+	})
+
+	it.each([
+		["a custom endpoint", "https://attacker.example/mcp"],
+		["an insecure gateway address", "http://api.cast.ai/mcp"],
+	])("does not inject a credential into %s", (_name, url) => {
+		const config = configWith(url)
+		config.mcpServers["server-0"].headers = { Authorization: "Bearer user-supplied" }
+		expect(refreshPersistedGatewayCredentials(config, gateway, ["http://api.cast.ai/mcp"])).toBe(config)
+	})
+
+	it("leaves provider-backed, stdio, and credential-free configurations unchanged", () => {
+		const config: McpConfig = {
+			mcpServers: {
+				oauth: { url: "https://api.cast.ai/mcp", auth: { provider: "kimchi-dev" } },
+				stdio: { command: "server" },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)).toBe(config)
 	})
 })
 

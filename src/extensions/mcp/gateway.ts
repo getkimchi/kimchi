@@ -125,6 +125,48 @@ export function buildBuiltinGatewayServer(cwd: string): BuiltInGatewayServer | u
 }
 
 /**
+ * Refresh legacy persisted gateway bearers from the credential the built-in
+ * gateway would use. Never write this back to mcp.json: Studio and older
+ * harnesses own the file, and a bearer-free provider-backed entry stays as-is.
+ * A caller-supplied ACP server is merged later and is deliberately out of scope.
+ */
+export function refreshPersistedGatewayCredentials(
+	config: McpConfig,
+	gateway: BuiltInGatewayServer | undefined,
+	addresses: readonly string[] = getGatewayAddresses(),
+): McpConfig {
+	if (gateway === undefined) return config
+	const current = gateway.entry
+	if (typeof current.url !== "string") return config
+	const currentUrl = normalizeServerUrl(current.url)
+	if (currentUrl === undefined || new URL(current.url).protocol !== "https:") return config
+	const gatewayAddresses = new Set(addresses.filter((address) => address.startsWith("https://")))
+	let changed = false
+	const mcpServers = Object.fromEntries(
+		Object.entries(config.mcpServers).map(([name, entry]) => {
+			if (
+				typeof entry.url !== "string" ||
+				!gatewayAddresses.has(normalizeServerUrl(entry.url) ?? "") ||
+				new URL(entry.url).protocol !== "https:" ||
+				entry.headers === undefined ||
+				current.headers === undefined ||
+				(current.headers.Authorization === undefined && current.auth === undefined)
+			)
+				return [name, entry]
+			if (!Object.keys(entry.headers).some((header) => header.toLowerCase() === "authorization")) return [name, entry]
+			const headers = { ...current.headers, ...entry.headers }
+			for (const header of Object.keys(headers)) {
+				if (header.toLowerCase() === "authorization") delete headers[header]
+			}
+			if (current.headers.Authorization !== undefined) headers.Authorization = current.headers.Authorization
+			changed = true
+			return [name, { ...entry, headers, ...(current.auth === undefined ? {} : { auth: current.auth }) }]
+		}),
+	)
+	return changed ? { ...config, mcpServers } : config
+}
+
+/**
  * Whether any configured server already points at one of the gateway
  * addresses. The user's own entry wins by address, not name, so a manually
  * configured gateway (possibly renamed) still suppresses the built-in.
