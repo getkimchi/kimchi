@@ -33,7 +33,14 @@ vi.mock("../../sandbox/cloud/workspaces.js", () => ({
 
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import type { QuotaUsage, Workspace, WorkspaceStatus } from "../../sandbox/cloud/types.js"
-import { buildTree, createRemoteWorkspaceService, type ProbeContext, toRow } from "./service.js"
+import {
+	buildTree,
+	createRemoteWorkspaceService,
+	mergeChats,
+	type ProbeContext,
+	type RemoteWorkspaceNode,
+	toRow,
+} from "./service.js"
 import type { ExecResult, RemoteSsh } from "./sessions/remote-ssh.js"
 import { stopCommand } from "./sessions/tmux.js"
 
@@ -122,6 +129,10 @@ describe("toRow", () => {
 		const row = toRow(ws("w-1", "alpha"), { ...running, attachedClients: 2 })
 		expect(row.status).toBe("active")
 		expect(row.clientConnected).toBe(true)
+	})
+
+	it("cleans escape codes from the folder", () => {
+		expect(toRow(ws("w-1", "alpha"), { ...running, cwd: "/a\x1b[2J/b" }).cwd).toBe("/a/b")
 	})
 
 	it("omits an empty cwd", () => {
@@ -289,6 +300,113 @@ describe("buildTree", () => {
 	it("returns an empty tree for no workspaces", async () => {
 		await expect(buildTree([], probeCtx)).resolves.toEqual([])
 		expect(probeAuthMock).not.toHaveBeenCalled()
+	})
+})
+
+describe("mergeChats", () => {
+	const ID_A = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
+	const ID_B = "01a26433-cb74-7264-8269-edf3ff5d21b8"
+	const at = (minute: number) => new Date(Date.UTC(2026, 11, 11, 8, minute))
+	const chat = (id: string, title: string, minute?: number) => ({
+		id,
+		title,
+		cwd: "/home/sandbox/repo",
+		...(minute === undefined ? {} : { updatedAt: at(minute) }),
+	})
+	const session = (name: string, minute: number, chatRef?: string) => ({
+		name,
+		cwd: "/home/sandbox/repo",
+		createdAt: at(0),
+		lastActivityAt: at(minute),
+		attachedClients: 0,
+		...(chatRef ? { chatRef } : {}),
+	})
+	const running = (...sessions: ReturnType<typeof session>[]) => ({ keeper: "tmux" as const, sessions })
+	const node: RemoteWorkspaceNode = {
+		row: {
+			id: "w-1",
+			name: "alpha",
+			displayName: "alpha",
+			status: "active",
+			createdAt: at(0),
+			lastActivityAt: at(0),
+			host: undefined,
+			sessionCount: 1,
+		},
+		sessions: [toRow(ws("w-1", "alpha"), session("old", 1))],
+		unreachable: false,
+	}
+
+	it("shows a running chat once, with its title", () => {
+		const merged = mergeChats(node, {
+			saved: [chat(ID_A, "Fix", 1), chat(ID_B, "Plan", 2)],
+			running: running(session("s-1", 5, "047e9a")),
+		})
+		expect(merged.sessions).toMatchObject([{ sessionName: "s-1", title: "Fix", workspaceId: "w-1" }])
+		expect(merged.saved).toEqual([
+			{
+				workspaceId: "w-1",
+				workspaceName: "alpha",
+				chatId: ID_B,
+				title: "Plan",
+				cwd: "/home/sandbox/repo",
+				lastActivityAt: at(2),
+			},
+		])
+	})
+
+	it("keeps a session whose chat is unknown, without a title", () => {
+		const merged = mergeChats(node, { saved: [chat(ID_A, "Fix", 1)], running: running(session("s-1", 5)) })
+		expect(merged.sessions).toHaveLength(1)
+		expect(merged.sessions[0]?.title).toBeUndefined()
+		expect(merged.saved).toHaveLength(1)
+	})
+
+	it("keeps a session whose chat is not listed", () => {
+		const merged = mergeChats(node, {
+			saved: [chat(ID_A, "Fix", 1)],
+			running: running(session("s-1", 5, "ffffff")),
+		})
+		expect(merged.sessions[0]?.title).toBeUndefined()
+		expect(merged.saved).toHaveLength(1)
+	})
+
+	it("does not guess when two chats share a ref", () => {
+		const twin = ID_A.replace("01a2", "02b3")
+		const merged = mergeChats(node, {
+			saved: [chat(ID_A, "One", 1), chat(twin, "Two", 2)],
+			running: running(session("s-1", 5, "047e9a")),
+		})
+		expect(merged.sessions[0]?.title).toBeUndefined()
+		expect(merged.saved).toHaveLength(2)
+	})
+
+	it("sorts both lists newest first, and puts a missing date last", () => {
+		const merged = mergeChats(node, {
+			saved: [chat(ID_A, "none"), chat(ID_B, "old", 1), chat(ID_B.replace("01a2", "03c4"), "new", 9)],
+			running: running(session("a", 1), session("b", 3)),
+		})
+		expect(merged.saved.map((c) => c.title)).toEqual(["new", "old", "none"])
+		expect(merged.sessions.map((s) => s.sessionName)).toEqual(["b", "a"])
+	})
+
+	it("uses the sessions of the panel when the tmux list failed", () => {
+		expect(mergeChats(node, { saved: [] }).sessions).toEqual(node.sessions)
+	})
+
+	it("has no sessions when the last one ended", () => {
+		expect(mergeChats(node, { saved: [], running: running() }).sessions).toEqual([])
+	})
+
+	it("is what the service lists, without waking the workspace", async () => {
+		const id = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
+		vi.mocked(ssh.converse).mockResolvedValue([chat(id, "Fix", 1)])
+		const { signal } = new AbortController()
+		const chats = await makeService().service.listChats(node, signal)
+		expect(chats).toMatchObject({ sessions: [], saved: [{ chatId: id, title: "Fix" }] })
+		expect(probeAuthMock).toHaveBeenCalledTimes(1)
+		expect(authMock).not.toHaveBeenCalled()
+		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
 	})
 })
 
