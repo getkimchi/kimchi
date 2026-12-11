@@ -50,6 +50,7 @@ type FakeSsh = RemoteSsh & { exec: ReturnType<typeof vi.fn> }
 function fakeSsh(result: Partial<ExecResult> = {}): FakeSsh {
 	return {
 		exec: vi.fn(async () => ({ stdout: "tmux=tmux 3.4\n", stderr: "", code: 0, ...result })),
+		converse: vi.fn(),
 		interactiveArgv: vi.fn(),
 	}
 }

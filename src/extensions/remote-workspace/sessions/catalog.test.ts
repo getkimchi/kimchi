@@ -14,7 +14,7 @@ const WORKSPACE: Workspace = {
 const CREDS = { connectToken: "ctok", expiresAt: "2030-01-01T00:00:00Z", wsUrl: "wss://w", host: "ws-1.example" }
 
 function fakeSsh(exec: () => Promise<ExecResult>): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
-	return { exec: vi.fn(exec), interactiveArgv: vi.fn() }
+	return { exec: vi.fn(exec), converse: vi.fn(), interactiveArgv: vi.fn() }
 }
 
 function ok(stdout: string): () => Promise<ExecResult> {
