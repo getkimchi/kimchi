@@ -978,14 +978,30 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
         expected_hashes = res["appended_hashes"]
         if len(expected_hashes) != res["appended"]:
             res["error"] = "live journal append identities were not unique"
-        con = sqlite3.connect(f"file:{env['HOME']}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
-        try:
-            imported_hashes = {row[0] for row in con.execute("SELECT record_hash FROM work_records")}
-        finally:
-            con.close()
-        missing = len(expected_hashes - imported_hashes)
+        # The next reconciliation may still be running at measurement end. Bound its
+        # completion instead of treating the tail as dropped while it imports.
+        deadline = time.monotonic() + 45
+        missing = len(expected_hashes)
+        import_error = None
+        while missing and time.monotonic() < deadline:
+            missing = 0
+            import_error = None
+            try:
+                con = sqlite3.connect(f"file:{env['HOME']}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
+                try:
+                    imported_hashes = {row[0] for row in con.execute("SELECT record_hash FROM work_records")}
+                finally:
+                    con.close()
+                missing = len(expected_hashes - imported_hashes)
+            except sqlite3.OperationalError as error:
+                import_error = error
+            if missing or import_error:
+                time.sleep(0.25)
         if missing:
-            res["error"] = f"live journal import missed {missing} receipts"
+            diagnostic = f"live journal import missed {missing} receipts after 45s"
+            if import_error:
+                diagnostic += f" ({import_error})"
+            res["error"] = '; '.join(filter(None, [res.get("error"), diagnostic]))
         res["appended_hashes"] = sorted(expected_hashes)
         res["ok"] = res.get("error") is None
     finally:
@@ -1089,7 +1105,7 @@ def warm_ledger(root, env, cwd, binary):
         cleanup(tp, tp.proc.pid, sampler, cg)
         root_closed = True
         driver = subprocess.Popen(
-            [shutil.which("bun"), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
+            [fixtures.require_bun(), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
              os.path.join(env["HOME"], ".config", "kimchi", "harness")],
             env=env, cwd=env["HOME"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, start_new_session=True,
@@ -1545,7 +1561,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     fixtures.remap_warm_home(env["HOME"], pristine_home)
                     partial_home = os.path.join(root, "partial-home")
                     fixtures.remap_warm_home(env["HOME"], partial_home)
-                    partial = subprocess.Popen([shutil.which("bun"), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
+                    partial = subprocess.Popen([fixtures.require_bun(), os.path.join(os.path.dirname(__file__), "warm-billing.ts"),
                                                 os.path.join(partial_home, ".config", "kimchi", "harness"),
                                                 "--partial-history"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                stdin=subprocess.DEVNULL, text=True, start_new_session=True,
