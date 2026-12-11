@@ -830,6 +830,7 @@ async function cliMain(): Promise<void> {
 				"kimchi-light.json",
 				"dark.json",
 				"light.json",
+				"green.json",
 				"night-owl.json",
 				"nord.json",
 				"one-dark.json",
