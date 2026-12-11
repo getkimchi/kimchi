@@ -1,11 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../project-scope-trust.js"
 import {
+	DEFAULT_COLLAPSE_WORK_MODE,
 	getAgentDir,
 	isCollapseWorkOverriddenByProject,
+	migrateCollapseWorkDefault,
 	parseCollapseWorkMode,
 	readCollapseWorkMode,
 	resetCollapseWorkCache,
@@ -90,9 +102,95 @@ describe("parseCollapseWorkMode", () => {
 })
 
 describe("readCollapseWorkMode", () => {
-	it("defaults to 'off' when no settings files exist", () => {
+	it("defaults to 'all' when no settings files exist", () => {
 		const { cwd } = setup()
-		expect(readCollapseWorkMode(cwd)).toBe("off")
+		expect(readCollapseWorkMode(cwd)).toBe("all")
+	})
+
+	it("defaults to 'all' when the global file has no collapseWork key", () => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, { theme: "x" })
+		expect(readCollapseWorkMode(cwd)).toBe("all")
+	})
+
+	it("defaults to 'all' for an empty settings object", () => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, {})
+		expect(readCollapseWorkMode(cwd)).toBe("all")
+	})
+
+	it.each([[42], [null], [[]], [{}], [""]])("falls back to 'all' for the invalid value %j", (value) => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, { collapseWork: value })
+		expect(readCollapseWorkMode(cwd)).toBe("all")
+	})
+
+	it.each(["[]", '"off"'])("falls back to 'all' when the global file root is not an object (%s)", (raw) => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, raw)
+		expect(readCollapseWorkMode(cwd)).toBe("all")
+	})
+
+	// Windows has no POSIX mode bits; root ignores them.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"falls back to 'all' when the global file is unreadable",
+		() => {
+			const { cwd, globalSettings } = setup()
+			writeFile(globalSettings, { collapseWork: "off" })
+			chmodSync(globalSettings, 0o000)
+			try {
+				expect(readCollapseWorkMode(cwd)).toBe("all")
+			} finally {
+				chmodSync(globalSettings, 0o600)
+			}
+		},
+	)
+
+	it.each([
+		["off", "off"],
+		[false, "off"],
+		["none", "off"],
+		["tools", "tools"],
+		["semi", "tools"],
+		["tools-only", "tools"],
+		["all", "all"],
+		[true, "all"],
+		["everything", "all"],
+	])("reads the explicit global value %j as %s", (value, expected) => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, { collapseWork: value })
+		expect(readCollapseWorkMode(cwd)).toBe(expected)
+	})
+
+	it("uses a trusted project 'off' when there is no global setting", () => {
+		const { cwd, projectSettings } = setup()
+		writeFile(projectSettings, { collapseWork: "off" })
+		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("off")
+	})
+
+	it("falls through to global when the trusted project file has no key", () => {
+		const { cwd, globalSettings, projectSettings } = setup()
+		writeFile(globalSettings, { collapseWork: "tools" })
+		writeFile(projectSettings, { theme: "x" })
+		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("tools")
+	})
+
+	it("falls through to 'all' when the trusted project file has no key and there is no global", () => {
+		const { cwd, projectSettings } = setup()
+		writeFile(projectSettings, { theme: "x" })
+		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("all")
+	})
+
+	it("falls back to 'all' for invalid JSON in a trusted project file with no global", () => {
+		const { cwd, projectSettings } = setup()
+		writeFile(projectSettings, "{ broken")
+		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("all")
+	})
+
+	it("exposes the default as a constant that the reader returns", () => {
+		const { cwd } = setup()
+		expect(DEFAULT_COLLAPSE_WORK_MODE).toBe("all")
+		expect(readCollapseWorkMode(cwd)).toBe(DEFAULT_COLLAPSE_WORK_MODE)
 	})
 
 	it("reads the global harness setting", () => {
@@ -109,37 +207,36 @@ describe("readCollapseWorkMode", () => {
 	})
 
 	it("ignores the project file when projectTrusted is not passed", () => {
-		const { cwd, globalSettings, projectSettings } = setup()
-		writeFile(globalSettings, { collapseWork: "off" })
-		writeFile(projectSettings, { collapseWork: "all" })
-		expect(readCollapseWorkMode(cwd)).toBe("off")
+		const { cwd, projectSettings } = setup()
+		writeFile(projectSettings, { collapseWork: "off" })
+		expect(readCollapseWorkMode(cwd)).toBe("all")
 	})
 
 	it("ignores the project file when projectTrusted is false", () => {
 		const { cwd, projectSettings } = setup()
 		writeFile(projectSettings, { collapseWork: "off" })
-		expect(readCollapseWorkMode(cwd, { projectTrusted: false })).toBe("off")
+		expect(readCollapseWorkMode(cwd, { projectTrusted: false })).toBe("all")
 	})
 
 	it("only reads the cwd it is given, never process.cwd()", () => {
 		const { cwd, projectSettings } = setup()
-		writeFile(projectSettings, { collapseWork: "off" })
+		writeFile(projectSettings, { collapseWork: "tools" })
 		const other = mkdtempSync(join(tmpdir(), "kimchi-collapse-work-other-"))
-		expect(readCollapseWorkMode(other, { projectTrusted: true })).toBe("off")
-		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("off")
+		expect(readCollapseWorkMode(other, { projectTrusted: true })).toBe("all")
+		expect(readCollapseWorkMode(cwd, { projectTrusted: true })).toBe("tools")
 		rmSync(other, { recursive: true, force: true })
 	})
 
 	it("ignores non-boolean, non-mode values and falls back to the default", () => {
 		const { cwd, globalSettings } = setup()
 		writeFile(globalSettings, { collapseWork: "yes" })
-		expect(readCollapseWorkMode(cwd)).toBe("off")
+		expect(readCollapseWorkMode(cwd)).toBe("all")
 	})
 
 	it("tolerates invalid JSON and falls back to the default", () => {
 		const { cwd, globalSettings } = setup()
 		writeFile(globalSettings, "{ not json")
-		expect(readCollapseWorkMode(cwd)).toBe("off")
+		expect(readCollapseWorkMode(cwd)).toBe("all")
 	})
 
 	it("tolerates invalid JSON in the project file by falling back to global", () => {
@@ -174,7 +271,7 @@ describe("readCollapseWorkMode", () => {
 	it("does not serve a cached global-only value to a trusted read of the same cwd", () => {
 		const { cwd, projectSettings } = setup()
 		const t0 = 1_000_000
-		expect(readCollapseWorkMode(cwd, { now: t0 })).toBe("off")
+		expect(readCollapseWorkMode(cwd, { now: t0 })).toBe("all")
 		writeFile(projectSettings, { collapseWork: "off" })
 		expect(readCollapseWorkMode(cwd, { now: t0, projectTrusted: true })).toBe("off")
 	})
@@ -300,6 +397,23 @@ describe("writeCollapseWorkMode", () => {
 		expect(readCollapseWorkMode(cwd, { now: t0 })).toBe("tools")
 	})
 
+	it("preserves other keys, including a migration marker, when writing", () => {
+		const { cwd, globalSettings } = setup()
+		writeFile(globalSettings, { collapseWorkMigration: 1 })
+		expect(writeCollapseWorkMode("off")).toEqual({ ok: true, path: globalSettings, scope: "global" })
+		expect(readJson(globalSettings)).toEqual({ collapseWorkMigration: 1, collapseWork: "off" })
+		expect(readCollapseWorkMode(cwd)).toBe("off")
+	})
+
+	it("writes global and leaves a trusted project file alone when it has no collapseWork key", () => {
+		const { cwd, globalSettings, projectSettings } = setup()
+		writeFile(globalSettings, { theme: "x" })
+		writeFile(projectSettings, { theme: "y" })
+		const result = writeCollapseWorkMode("tools", { cwd, projectTrusted: true })
+		expect(result).toEqual({ ok: true, path: globalSettings, scope: "global" })
+		expect(readJson(projectSettings)).toEqual({ theme: "y" })
+	})
+
 	it("writes global when the project is trusted but does not override the mode", () => {
 		const { cwd, globalSettings, projectSettings } = setup()
 		writeFile(projectSettings, { theme: "kimchi-minimal" })
@@ -400,6 +514,82 @@ describe("resolveCollapseWorkProjectTrust", () => {
 		setProjectScopeTrusted(cwd, true)
 		expect(readCollapseWorkMode(cwd, { projectTrusted: resolveCollapseWorkProjectTrust(cwd) })).toBe("off")
 		resetProjectScopeTrustForTests()
-		expect(readCollapseWorkMode(cwd, { projectTrusted: resolveCollapseWorkProjectTrust(cwd) })).toBe("off")
+		expect(readCollapseWorkMode(cwd, { projectTrusted: resolveCollapseWorkProjectTrust(cwd) })).toBe("all")
+	})
+})
+
+describe("migrateCollapseWorkDefault", () => {
+	it.each([
+		"off",
+		false,
+		"none",
+		"false",
+		" OFF ",
+	])("removes a kimchi-written off value %j and sets the marker", (value) => {
+		const settings: Record<string, unknown> = { collapseWork: value }
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		expect("collapseWork" in settings).toBe(false)
+		expect(settings.collapseWorkMigration).toBe(1)
+	})
+
+	it("keeps tools and sets the marker", () => {
+		const settings: Record<string, unknown> = { collapseWork: "tools" }
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		expect(settings).toEqual({ collapseWork: "tools", collapseWorkMigration: 1 })
+	})
+
+	it.each(["all", true])("keeps %j and sets the marker", (value) => {
+		const settings: Record<string, unknown> = { collapseWork: value }
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		expect(settings).toEqual({ collapseWork: value, collapseWorkMigration: 1 })
+	})
+
+	it("adds only the marker when collapseWork is absent", () => {
+		const settings: Record<string, unknown> = {}
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		expect("collapseWork" in settings).toBe(false)
+		expect(settings.collapseWorkMigration).toBe(1)
+	})
+
+	it.each(["yes", 42, null])("keeps the unrecognized value %j and sets the marker", (value) => {
+		const settings: Record<string, unknown> = { collapseWork: value }
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		expect(settings).toEqual({ collapseWork: value, collapseWorkMigration: 1 })
+	})
+
+	it("does nothing when the marker is present, even with off", () => {
+		const settings: Record<string, unknown> = { collapseWork: "off", collapseWorkMigration: 1 }
+		const clone = structuredClone(settings)
+		expect(migrateCollapseWorkDefault(settings)).toBe(false)
+		expect(settings).toEqual(clone)
+	})
+
+	it("does nothing when the marker is present and the key is absent", () => {
+		const settings: Record<string, unknown> = { collapseWorkMigration: 1 }
+		expect(migrateCollapseWorkDefault(settings)).toBe(false)
+		expect(settings).toEqual({ collapseWorkMigration: 1 })
+	})
+
+	it("leaves other keys untouched", () => {
+		const original = {
+			theme: "dark",
+			retry: { enabled: true },
+			resources: { skills: ["a"] },
+			extensions: ["x"],
+		}
+		const settings: Record<string, unknown> = { ...structuredClone(original), collapseWork: "off" }
+		migrateCollapseWorkDefault(settings)
+		expect(settings.theme).toEqual(original.theme)
+		expect(settings.retry).toEqual(original.retry)
+		expect(settings.resources).toEqual(original.resources)
+		expect(settings.extensions).toEqual(original.extensions)
+	})
+
+	it("is idempotent", () => {
+		const settings: Record<string, unknown> = { collapseWork: "off" }
+		expect(migrateCollapseWorkDefault(settings)).toBe(true)
+		const after = structuredClone(settings)
+		expect(migrateCollapseWorkDefault(settings)).toBe(false)
+		expect(settings).toEqual(after)
 	})
 })

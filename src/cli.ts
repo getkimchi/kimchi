@@ -227,6 +227,7 @@ import {
 	prepareProviderRequest,
 	recordProviderResponse,
 } from "./extensions/work-attribution.js"
+import { migrateCollapseWorkDefault } from "./extensions/work-collapse-settings.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
 import { installGlobalFetchInstrumentation } from "./http/instrument-fetch.js"
 import {
@@ -795,6 +796,7 @@ async function cliMain(): Promise<void> {
 				if (ensureBuiltinMcpDisabled(existing)) changed = true
 				if (ensureBuiltinCodemodeDisabled(existing)) changed = true
 				if (ensureCacheWarmingDefault(existing)) changed = true
+				if (migrateCollapseWorkDefault(existing)) changed = true
 				const upgraded = upgradeLegacyRetrySettings(existing.retry)
 				if (upgraded) {
 					existing.retry = upgraded

@@ -26,7 +26,10 @@ When the LLM calls `Agent({ subagent_type: "expert-coder", prompt: "...", descri
 2. Its frontmatter resolves the model, tools, thinking level, etc.
 3. Its body becomes the subagent's system prompt
 4. The user's prompt is appended and the subagent runs in-process
-5. Results stream into the conversation; press <kbd>ctrl+o</kbd> to expand
+5. Results stream into the conversation; press <kbd>ctrl+o</kbd> to expand.
+   With Collapse work on (the default), finished work folds into a
+   "Worked for" row: the first press opens the row and the second shows
+   full output.
 
 While agents run, a persistent widget above the editor shows live status, token
 counts, and current activity. Open `/agents` to see the menu — select any
