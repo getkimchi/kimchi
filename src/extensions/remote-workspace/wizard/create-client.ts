@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
 import { authenticateWorkspaceProbe, createOrUpdateWorkspace } from "../../../sandbox/cloud/auth.js"
 import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
@@ -11,12 +10,16 @@ export interface CreateClient {
 	/** The credentials a create without a selection would inject, as env name → secret id. */
 	getSecretMappings(signal?: AbortSignal): Promise<Record<string, string>>
 	listSecretSummaries(signal?: AbortSignal): Promise<SecretSummary[]>
-	/** Without `secretMappings` the workspace gets every credential; an empty map gives it none. */
+	/**
+	 * Creates the workspace `id`. Pass the same id on a retry: a lost reply may hide a successful create.
+	 * Without `secretMappings` the workspace gets every credential; an empty map gives it none.
+	 */
 	create(input: {
+		id: string
 		name: string
 		templateName?: string
 		secretMappings?: Record<string, string>
-	}): Promise<{ id: string }>
+	}): Promise<void>
 	waitUntilReady(id: string, signal: AbortSignal, onStep: (step: "starting") => void): Promise<void>
 }
 
@@ -27,7 +30,6 @@ export interface CreateClientDeps {
 	orgId: string
 	/** Test seams. */
 	fetch?: typeof globalThis.fetch
-	newId?: () => string
 	waitForReady?: typeof waitForWorkspaceReady
 }
 
@@ -44,18 +46,16 @@ export function createCreateClient(deps: CreateClientDeps): CreateClient {
 		listSecretSummaries(signal) {
 			return listSecretSummaries(deps.credentials(), { endpoint, orgId, signal, fetch: deps.fetch })
 		},
-		// The PUT takes no abort signal: once sent, the workspace may exist, and the caller must learn its id.
+		// The PUT takes no abort signal: once sent, the workspace may exist, so the caller must learn the result.
 		async create(input) {
 			// There is no POST create: a PUT to an unknown id creates the workspace.
-			const id = (deps.newId ?? randomUUID)()
 			// "Default" sends neither templateName nor spec, so the server uses its own defaults.
-			await createOrUpdateWorkspace(orgId, id, deps.credentials(), input.name, {
+			await createOrUpdateWorkspace(orgId, input.id, deps.credentials(), input.name, {
 				endpoint,
 				fetch: deps.fetch,
 				...(input.templateName ? { templateName: input.templateName } : {}),
 				...(input.secretMappings ? { secretMappings: input.secretMappings } : {}),
 			})
-			return { id }
 		},
 		async waitUntilReady(id, signal, onStep) {
 			onStep("starting")
