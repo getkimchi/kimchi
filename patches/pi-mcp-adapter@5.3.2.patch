@@ -2434,7 +2434,7 @@ index c6621ff1c9bd2fcb5ed8dc04985db80fe67a9ef0..8135ed28e36bdb9bc8f3a6ed972e9bee
   * Return a detached, non-persisted snapshot of one runtime-registered MCP
   * server. Configured servers and runtime registrations shadowed by config are
 diff --git a/init.ts b/init.ts
-index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1c966db91 100644
+index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..8cf17e4442b78d3e13ec9acee027b345a13cc04b 100644
 --- a/init.ts
 +++ b/init.ts
 @@ -11,6 +11,7 @@ import {
@@ -2625,7 +2625,7 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
    const residentResults = results.filter(r => r.resident);
    const connectedCount = residentResults.filter(r => r.connection).length;
    const failedCount = residentResults.filter(r => r.error).length;
-@@ -512,8 +576,23 @@ export async function initializeMcp(
+@@ -512,8 +576,29 @@ export async function initializeMcp(
        );
        const bootstrapped = bootstrapResults.filter(r => r.ok).map(r => r.name);
        owner.throwIfInactive();
@@ -2635,23 +2635,29 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
 +      // restart. A server that marks its tool list private or uncacheable never will, so a restart
 +      // would not help and the notice would repeat on every launch.
 +      const refreshedCache = bootstrapped.length > 0 ? loadMetadataCache() : null;
-+      const restartable = bootstrapped.filter((name) => {
-+        const entry = refreshedCache?.servers?.[name];
-+        const definition = config.mcpServers[name];
-+        return entry !== undefined && definition !== undefined && isServerCacheValid(entry, definition);
-+      });
-+      const notRestartable = bootstrapped.filter((name) => !restartable.includes(name));
-+      if (notRestartable.length > 0) {
++      if (bootstrapped.length > 0 && refreshedCache === null) {
 +        logger.debug(
-+          `MCP: direct tools for ${notRestartable.join(", ")} cannot load from the metadata cache; the server marks its tool list private or uncacheable`,
++          `MCP: metadata cache could not be read after connecting ${bootstrapped.join(", ")}; skipping the direct-tools restart notice`,
 +        );
-+      }
-+      if (restartable.length > 0 && ui) {
-+        ui.notify(`MCP: direct tools for ${restartable.join(", ")} will be available after restart`, "info");
++      } else {
++        const restartable = bootstrapped.filter((name) => {
++          const entry = refreshedCache?.servers?.[name];
++          const definition = config.mcpServers[name];
++          return entry !== undefined && definition !== undefined && isServerCacheValid(entry, definition);
++        });
++        const notRestartable = bootstrapped.filter((name) => !restartable.includes(name));
++        if (notRestartable.length > 0) {
++          logger.debug(
++            `MCP: direct tools for ${notRestartable.join(", ")} cannot load from the metadata cache; the server marks its tool list private or uncacheable`,
++          );
++        }
++        if (restartable.length > 0 && ui) {
++          ui.notify(`MCP: direct tools for ${restartable.join(", ")} will be available after restart`, "info");
++        }
        }
      }
    }
-@@ -617,6 +696,277 @@ export function updateMetadataCache(
+@@ -617,6 +702,277 @@ export function updateMetadataCache(
    if (entry) saveMetadataCache({ version: 1, servers: { [serverName]: entry } });
  }
  
@@ -2929,7 +2935,7 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
  /** Builds a server's cache entry from a connection's catalog and records it as this session's metadata. */
  function captureMetadata(
    state: McpExtensionState,
-@@ -670,6 +1020,12 @@ function captureMetadata(
+@@ -670,6 +1026,12 @@ function captureMetadata(
    };
  
    (state.sessionMetadata ??= new Map()).set(serverName, entry);
@@ -2942,7 +2948,7 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
    seedObservedOutputs(state, serverName, entry);
    return entry;
  }
-@@ -726,9 +1082,15 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
+@@ -726,9 +1088,15 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
    const ownedSignal = combineAbortSignals(state.owner?.signal, signal);
    throwIfAborted(ownedSignal);
    const connection = state.manager.getConnection(serverName);
@@ -2959,7 +2965,7 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
    if (connection?.status === "connected") {
      await state.manager.ensureListen?.(serverName, connection);
      updateServerMetadata(state, serverName);
-@@ -737,7 +1099,7 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
+@@ -737,7 +1105,7 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
    }
  
    const failedAgo = getFailureAgeSeconds(state, serverName);
@@ -2968,7 +2974,7 @@ index 3f465e9e31cf551e7e6bc56458f9fa7d7cf1f5fb..2852611af0e8152b23aec3354c2badb1
  
    const definition = state.config.mcpServers[serverName];
    if (!definition || isServerDisabled(definition)) return false;
-@@ -747,7 +1109,9 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
+@@ -747,7 +1115,9 @@ export async function lazyConnect(state: McpExtensionState, serverName: string,
        const status = formatMcpStatus(state.config, `connecting to ${serverName}...`);
        state.ui.setStatus("mcp", status);
      }
