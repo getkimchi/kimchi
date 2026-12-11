@@ -219,6 +219,7 @@ import {
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
+	getClientSupportsCompaction,
 	getClientSupportsMethod,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
@@ -235,6 +236,7 @@ import {
 	discoverSkillCommandsMap,
 	tryParseCompactCommand,
 } from "./commands.js"
+import { emitNativeCompactionEnd, emitNativeCompactionStart } from "./compaction-updates.js"
 import { handleAuthStatus } from "./ext-methods/auth-status.js"
 import { type CompactResponse, handleCompact } from "./ext-methods/compact.js"
 import { handleCompactAbort } from "./ext-methods/compact-abort.js"
@@ -542,7 +544,6 @@ interface ParentSessionLoadResult {
 
 export class KimchiAcpAgent {
 	private readonly transcriptReplayHost: TranscriptReplayHost = {
-		rootRecord: (sessionId) => this.sessions.get(sessionId),
 		send: (params) => this.send(params),
 		allocateAcpToolCallId: (record, piToolCallId, toolName) =>
 			this.getOrAllocateAcpToolCallId(record, piToolCallId, toolName),
@@ -554,6 +555,7 @@ export class KimchiAcpAgent {
 		toolResultContent,
 		wireSafeToolResult,
 		clientOptedIntoMcpOAuthTurn: () => getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
+		clientSupportsCompaction: () => getClientSupportsCompaction(this.clientCapabilities),
 		presentToolCall: (toolName, update) => this.presentToolCall(toolName, update),
 		agentContent: (sessionId, toolName, piToolCallId, content) =>
 			this.agentContent(sessionId, toolName, piToolCallId, content),
@@ -1615,7 +1617,7 @@ export class KimchiAcpAgent {
 					existing.session.setActiveToolsByName(existing.session.getActiveToolNames())
 				}
 				await this.subagentRegistry.replay(existing.session, replayHistory)
-				if (replayHistory) this.replayTranscript(existing.session)
+				if (replayHistory) this.replayTranscript(existing.session, existing)
 				this.scheduleAvailableCommandsUpdate(sessionId)
 				this.scheduleProjectTrustUpdate(sessionId)
 
@@ -1751,7 +1753,7 @@ export class KimchiAcpAgent {
 			// Recover child associations first (as the attach path does) so replayed
 			// Agent rows can carry the same native session link a live turn did.
 			await this.subagentRegistry.replay(session, replayHistory)
-			if (replayHistory) this.replayTranscript(session)
+			if (replayHistory) this.replayTranscript(session, record)
 			this.scheduleAvailableCommandsUpdate(sessionId)
 			this.scheduleProjectTrustUpdate(sessionId)
 
@@ -3022,11 +3024,17 @@ export class KimchiAcpAgent {
 		// see a prompt-owned turn (finalizeTurn and friends) read entry.turn
 		// directly.
 		const turn = entry.turn ?? entry.unsolicitedTurn
-		// Stall/retry/compaction events have no schema session-update type —
-		// forward them as a kimchi.dev activity notification so the client can
-		// pin a running turn's pause to its cause. No-op for transcript/tool
-		// events, which carry their own schema updates.
+		// Forward stall/retry/compaction causes through the legacy activity
+		// extension. Capable clients additionally receive native ACP compaction
+		// lifecycle updates below; transcript/tool events use their schema updates.
 		emitAgentActivityUpdate(this.conn, sessionId, event)
+		if (getClientSupportsCompaction(this.clientCapabilities)) {
+			if (event.type === "compaction_start") {
+				emitNativeCompactionStart(sessionId, entry, this.transcriptReplayHost)
+			} else if (event.type === "compaction_end") {
+				emitNativeCompactionEnd(sessionId, entry, event, this.transcriptReplayHost)
+			}
+		}
 		// Routed-model pick changes mirror the transcript entry as an ext
 		// notification; change-only, per the extension's dedup.
 		emitRoutedModelUpdate(this.conn, sessionId, event)
@@ -3728,10 +3736,7 @@ export class KimchiAcpAgent {
 		}
 	}
 
-	private replayTranscript(
-		session: AgentSession,
-		record: SessionRecord | undefined = this.sessions.get(session.sessionId),
-	): void {
+	private replayTranscript(session: AgentSession, record: SessionRecord): void {
 		replayAcpTranscript(session, record, this.transcriptReplayHost)
 	}
 
