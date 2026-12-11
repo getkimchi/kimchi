@@ -9,20 +9,10 @@
 // tests/e2e/tui/continuation-nudge-stop-wait.test.ts (scenario 4).
 
 import { setTimeout as delay } from "node:timers/promises"
-import type { ContentChunk } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { type AcpFixture, PROMPT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
+import { agentMessageTexts, chatCompletionBodies, sentNudges } from "./support/continuation-nudge.js"
 import { newSession } from "./support/scenarios.js"
-
-const CONTINUATION_NUDGE_PHRASE = "You ended your turn without calling a tool" // CONTINUATION_NUDGE_TEXT
-const SECOND_NUDGE_PHRASE = "MUST call the required tool immediately" // SECOND_NUDGE_TEXT
-const EMPTY_TURN_NUDGE_PHRASE = "If you have finished, please summarize the result for the user" // EMPTY_TURN_NUDGE_TEXT
-
-function agentMessageTexts(fixture: AcpFixture, sessionId: string): string[] {
-	return fixture.client.sessionUpdates
-		.filter((u) => u.sessionId === sessionId && u.update.sessionUpdate === "agent_message_chunk")
-		.map((u) => ((u.update as ContentChunk).content as { type: "text"; text: string }).text)
-}
 
 describe("ACP integration — retried nudge acknowledgement", () => {
 	let fixture: AcpFixture
@@ -93,26 +83,12 @@ describe("ACP integration — retried nudge acknowledgement", () => {
 
 		// The nudge fired exactly once: no second nudge and no empty-turn
 		// nudge were injected into any provider request.
-		const bodies = fixture.fake.requests.map((request) => JSON.stringify(request.body ?? ""))
-		expect(
-			bodies.some((body) => body.includes(CONTINUATION_NUDGE_PHRASE)),
-			"continuation nudge fired",
-		).toBe(true)
-		expect(
-			bodies.some((body) => body.includes(SECOND_NUDGE_PHRASE)),
-			"no second nudge",
-		).toBe(false)
-		expect(
-			bodies.some((body) => body.includes(EMPTY_TURN_NUDGE_PHRASE)),
-			"no empty-turn nudge",
-		).toBe(false)
+		const bodies = chatCompletionBodies(fixture)
+		expect(sentNudges(bodies)).toEqual({ continuation: true, second: false, emptyTurn: false })
 		// No spurious work followed the acknowledgement: exactly the six
 		// scripted provider requests ran (tool call, answer, drift, two 500
 		// retries, token). A guard steer, second nudge, or invented tool call
 		// would consume a seventh request the fake server cannot serve.
-		const chatRequests = fixture.fake.requests.filter(
-			(request) => request.method === "POST" && request.url.startsWith("/openai/v1/chat/completions"),
-		)
-		expect(chatRequests, "provider request count").toHaveLength(6)
+		expect(bodies, "provider request count").toHaveLength(6)
 	})
 })

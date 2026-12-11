@@ -418,6 +418,13 @@ describe("ContinuationNudge.isDoneSignalReceived", () => {
 		expect(guard.isDoneSignalReceived()).toBe(true)
 	})
 
+	it("returns true when accumulated text is an empty done element", () => {
+		const guard = new ContinuationNudge()
+		guard.accumulateResponse(DONE_SIGNAL)
+		guard.accumulateResponse("</done>")
+		expect(guard.isDoneSignalReceived()).toBe(true)
+	})
+
 	it("returns false when accumulated text is not the done signal", () => {
 		const guard = new ContinuationNudge()
 		guard.accumulateResponse("I am done.")
@@ -505,6 +512,17 @@ describe("isBareDoneSignal", () => {
 	it("recognizes a bare done token with surrounding whitespace", () => {
 		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "<done>" }]))).toBe(true)
 		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "  <done>\n" }]))).toBe(true)
+	})
+
+	it("recognizes the empty-element done form with surrounding whitespace", () => {
+		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "<done></done>" }]))).toBe(true)
+		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "  <done></done>\n" }]))).toBe(true)
+	})
+
+	it("does not match other done-element shapes", () => {
+		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "<done/>" }]))).toBe(false)
+		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "<done> </done>" }]))).toBe(false)
+		expect(isBareDoneSignal(makeAssistant([{ type: "text", text: "Stopped. <done></done>" }]))).toBe(false)
 	})
 
 	it("joins multiple text blocks before matching", () => {
