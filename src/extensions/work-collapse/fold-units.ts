@@ -143,12 +143,7 @@ export function getFoldPlan(
 	const { children } = container
 	const separate = separateRuns.has(container)
 	const idle = agentIdle && !separate
-	const options: FoldOptions = {
-		quiet: quiet && !separate,
-		turnActive: !idle && !separate,
-		settledTool,
-		regularTui: isRegularTui(children),
-	}
+	const quietRows = quiet && !separate
 	// The length guards against a child added and rendered in the same tick.
 	const hit = cache.find(
 		(c) =>
@@ -156,11 +151,17 @@ export function getFoldPlan(
 			c.length === children.length &&
 			c.mode === mode &&
 			c.agentIdle === idle &&
-			c.quiet === options.quiet,
+			c.quiet === quietRows,
 	)
 	if (hit) return hit.plan
+	const options: FoldOptions = {
+		quiet: quietRows,
+		turnActive: !idle && !separate,
+		settledTool,
+		regularTui: isRegularTui(children),
+	}
 	const plan = planFold(collectFoldUnits(children, idle), mode, isRowOpen, options)
-	cache.push({ children, length: children.length, mode, agentIdle: idle, quiet: options.quiet, plan })
+	cache.push({ children, length: children.length, mode, agentIdle: idle, quiet: quietRows, plan })
 	if (idle) settledTool = plan.segments.at(-1)?.tools.at(-1)?.key
 	if (plan.hasCurrentTurnRow && !separate) rowsThisFrame = true
 	if (!clearScheduled) {
