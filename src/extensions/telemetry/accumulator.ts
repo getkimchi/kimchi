@@ -21,6 +21,8 @@ export interface CumulativeState {
 		consentVersion?: string
 		matching: Partial<Record<Extract<PRCostMetric, { kind: "matching" }>["outcome"], number>>
 		delivery: Partial<Record<Extract<PRCostMetric, { kind: "delivery" }>["outcome"], number>>
+		workerFailure?: Partial<Record<Extract<PRCostMetric, { kind: "workerFailure" }>["outcome"], number>>
+		workerFallback?: Partial<Record<Extract<PRCostMetric, { kind: "workerFallback" }>["outcome"], number>>
 		unpriced?: number
 		queueDepth?: number
 		snapshotRequests?: number
@@ -93,7 +95,12 @@ export function collectMetrics(state: CumulativeState): MetricData[] {
 	const out: MetricData[] = []
 	if (state.prCost) {
 		const common = { scope: "aggregate" as const, startTimeUnixNano: state.prCost.startTimeUnixNano }
-		for (const [kind, counts] of Object.entries({ matching: state.prCost.matching, delivery: state.prCost.delivery }))
+		for (const [kind, counts] of Object.entries({
+			matching: state.prCost.matching,
+			delivery: state.prCost.delivery,
+			"worker.failure": state.prCost.workerFailure ?? {},
+			"worker.fallback": state.prCost.workerFallback ?? {},
+		}))
 			for (const [decision, value] of Object.entries(counts))
 				out.push({ name: `kimchi.pr_cost.${kind}.count`, type: "Sum", value, attrs: { decision }, ...common })
 		for (const [name, value] of Object.entries({
