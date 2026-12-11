@@ -12,7 +12,9 @@ import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
+import { readReconciliationStatus, reconciliationHealth } from "../work-attribution/reconcile-status.js"
 import {
+	reconciliationStartedAt,
 	requestWorkReconciliation,
 	subscribeReportingReconciliation,
 } from "../work-attribution/reconcile-supervisor.js"
@@ -193,10 +195,14 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
 					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
 					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
+					const now = Date.now()
+					const startedAt = reconciliationStartedAt()
+					const reconciliationStatus = readReconciliationStatus(getAgentDir())
+					const health = reconciliationHealth(reconciliationStatus, startedAt, now)
 					const status = statusText(
 						await readReportingState(getAgentDir()),
 						uploadSkipReason(ctx.mode),
-						Date.now(),
+						now,
 						readOutboxStatus(getAgentDir()),
 						// The config key wins once it exists; before that the legacy state.json
 						// value is the only recorded choice.
@@ -204,6 +210,11 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 							value: consent,
 							telemetryEnabled: isTelemetryEnabled(),
 							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
+						},
+						{
+							status: reconciliationStatus,
+							...health,
+							running: startedAt !== undefined,
 						},
 					)
 					ctx.ui.notify(status.text, status.warning ? "warning" : "info")

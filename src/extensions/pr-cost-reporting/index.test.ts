@@ -61,6 +61,7 @@ vi.mock("../../config.js", async (original) => {
 })
 
 vi.mock("../work-attribution/reconcile-supervisor.js", () => ({
+	reconciliationStartedAt: vi.fn(() => undefined),
 	subscribeReportingReconciliation: vi.fn(),
 	requestWorkReconciliation: vi.fn(),
 }))
