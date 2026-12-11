@@ -18573,8 +18573,9 @@ describe("perf lane load activity and exit", () => {
 				for (const [name, fn] of saved) console[name] = fn
 			})
 			const stdin = new PassThrough()
+			const stdout = new PassThrough()
 			vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin)
-			vi.spyOn(process, "stdout", "get").mockReturnValue(new PassThrough() as unknown as typeof process.stdout)
+			vi.spyOn(process, "stdout", "get").mockReturnValue(stdout as unknown as typeof process.stdout)
 			const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit)
 			const signalHandlers = new Map<string, (sig: NodeJS.Signals) => void>()
 			const realOn = process.on.bind(process)
@@ -18594,7 +18595,15 @@ describe("perf lane load activity and exit", () => {
 				})
 			})
 			const run = runAcpMode({ extensionFactories: [], agentDir: tempDir() })
-			return { stdin, exit, signalHandlers, sent, run, release: () => releaseSend() }
+			// The protocol router builds the agent core once initialize selects a version.
+			const initialize = async () => {
+				const answered = new Promise<void>((resolve) => stdout.once("data", () => resolve()))
+				stdin.write(
+					`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`,
+				)
+				await answered
+			}
+			return { stdin, exit, signalHandlers, sent, run, initialize, release: () => releaseSend() }
 		}
 
 		function exitReason(record: LogRecord | undefined): unknown {
@@ -18646,6 +18655,7 @@ describe("perf lane load activity and exit", () => {
 		it("starts the exit window send before shutdown when the client closes the stream", async () => {
 			const h = harness()
 			const counts = sentAtShutdown(h)
+			await h.initialize()
 
 			h.stdin.end()
 			await waitFor(() => counts.length > 0, 3000)
@@ -18661,6 +18671,7 @@ describe("perf lane load activity and exit", () => {
 		it("starts the exit window send before shutdown on a signal", async () => {
 			const h = harness()
 			const counts = sentAtShutdown(h)
+			await h.initialize()
 
 			h.signalHandlers.get("SIGINT")?.("SIGINT")
 			expect(counts).toEqual([1])

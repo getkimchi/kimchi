@@ -8,12 +8,14 @@ import { readFileSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Readable, Writable } from "node:stream"
 import { isDeepStrictEqual } from "node:util"
+import { agentProtocolRouter, agent as agentV2 } from "@agentclientprotocol/sdk/experimental/v2/unstable"
 import {
 	type SessionInfo as AcpSessionInfo,
 	type AgentContext,
 	type AuthenticateRequest,
 	type AuthenticateResponse,
 	type AuthMethod,
+	type AvailableCommand,
 	agent,
 	type CancelNotification,
 	type ClientCapabilities,
@@ -48,6 +50,7 @@ import {
 	type SessionUpdate,
 	type SetSessionConfigOptionRequest,
 	type SetSessionConfigOptionResponse,
+	type Stream,
 	type ToolCallContent,
 } from "@agentclientprotocol/sdk/unstable"
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
@@ -334,6 +337,7 @@ import {
 	stripAnsi,
 	type TranscriptReplayHost,
 } from "./transcript-replay.js"
+import { trackTransportFailure } from "./transport-failure.js"
 import {
 	buildPathTrustInfo,
 	buildProjectTrustUpdate,
@@ -348,6 +352,7 @@ import {
 import type { FileChange, PendingFileChange, SessionTurnTarget, TurnContext, TurnUsage } from "./types.js"
 import { emptyTurnUsage, updateTurnUsage } from "./usage.js"
 import { asString, extractImages, truncate } from "./utils.js"
+import { KimchiAcpV2Agent, registerAcpV2AgentHandlers } from "./v2/agent.js"
 
 /** Region-pinned Agent Auth methods (`kimchi-agent-<regionId>`). Advertised in
  * addition to `kimchi-agent` — the advertised list doubles as the capability
@@ -547,6 +552,16 @@ interface ParentSessionLoadResult {
 	publication: Promise<void>
 }
 
+/**
+ * Connection-scoped observer a protocol adapter (ACP v2, src/modes/acp/v2/)
+ * installs on the shared core. v1 connections install none, so every hook is
+ * inert on the v1 wire.
+ */
+export interface AcpCoreObserver {
+	/** pi inserted a user message into a root session's history (`timestamp` is the pi message's epoch ms). */
+	userMessageInserted(sessionId: string, timestamp: number): void
+}
+
 export class KimchiAcpAgent {
 	private readonly transcriptReplayHost: TranscriptReplayHost = {
 		send: (params) => this.send(params),
@@ -585,6 +600,7 @@ export class KimchiAcpAgent {
 	private readonly sso: SsoFlowManager
 	private readonly permissionsEnvFlag = process.env[PERMISSIONS_ENV_KEY]
 	private clientCapabilities: ClientCapabilities | undefined
+	private observer: AcpCoreObserver | undefined
 	// Track non-text prompt block types we've already warned about so a
 	// misbehaving client that sends 1000 image blocks doesn't flood stderr.
 	private warnedBlockTypes = new Set<string>()
@@ -679,6 +695,36 @@ export class KimchiAcpAgent {
 			}),
 			requestRefresh: () => this.commandsRefresher.request(),
 		})
+	}
+
+	/** Install the protocol adapter's observer (see {@link AcpCoreObserver}). */
+	setObserver(observer: AcpCoreObserver): void {
+		this.observer = observer
+	}
+
+	/** True when `sessionId` is a root session active on this connection. */
+	hasSession(sessionId: string): boolean {
+		return this.sessions.has(sessionId)
+	}
+
+	/**
+	 * True when a session file for `sessionId` exists under `cwd`'s session directory. A session that
+	 * was never prompted leaves no file (pi writes lazily), so callers that must distinguish "unknown"
+	 * from "attachable" use this; `loadSession`/`resumeSession` themselves recreate such sessions.
+	 */
+	hasPersistedSession(sessionId: string, cwd: string): boolean {
+		return resolveSessionPathById(join(this.agentDir, "sessions", encodeCwdDir(cwd)), sessionId) !== null
+	}
+
+	/** The command palette last composed for a root session, as advertised in available_commands_update. */
+	availableCommandsFor(sessionId: string): AvailableCommand[] | undefined {
+		const record = this.sessions.get(sessionId)
+		if (!record) return undefined
+		return composeAvailableCommands(
+			record.skillCommands,
+			getClientOptedIntoPRMonitoring(this.clientCapabilities),
+			getClientOptedIntoSessionMessages(this.clientCapabilities),
+		)
 	}
 
 	async initialize(request: InitializeRequest): Promise<InitializeResponse> {
@@ -3033,6 +3079,9 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "message_start": {
+				if (event.message.role === "user" && !route) {
+					this.observer?.userMessageInserted(sessionId, event.message.timestamp)
+				}
 				// New assistant message → contentIndex restarts from 0. Wipe the
 				// per-message maps so a fresh block at index 0 gets a fresh id
 				// (and no streamed prefix) instead of inheriting the previous
@@ -5131,6 +5180,39 @@ export function registerAcpAgentHandlers(app: ReturnType<typeof agent>, getAgent
 		.onNotification("*", () => {})
 }
 
+/**
+ * Serve ACP v1 and the draft ACP v2 on one transport. The SDK router waits
+ * for `initialize` and selects the highest version at or below the client's
+ * requested `protocolVersion` (v1 → the unchanged v1 surface, v2 or newer →
+ * the v2 adapter in ./v2/agent.ts); each version gets its own app and its own
+ * KimchiAcpAgent core for the connection. `onCore` sees every core built.
+ */
+export function connectAcpProtocols(
+	stream: Stream,
+	options: RunAcpOptions,
+	onCore: (core: KimchiAcpAgent) => void,
+): { readonly closed: Promise<void> } {
+	let v1Agent: KimchiAcpAgent | undefined
+	const v1App = agent().onConnect((connection) => {
+		v1Agent = new KimchiAcpAgent(connection.client, options)
+		onCore(v1Agent)
+	})
+	registerAcpAgentHandlers(v1App, () => {
+		if (!v1Agent) throw new Error("ACP agent connection is not initialized")
+		return v1Agent
+	})
+	let v2Agent: KimchiAcpV2Agent | undefined
+	const v2App = agentV2().onConnect((connection) => {
+		v2Agent = new KimchiAcpV2Agent(connection.client, (conn) => new KimchiAcpAgent(conn, options))
+		onCore(v2Agent.core)
+	})
+	registerAcpV2AgentHandlers(v2App, () => {
+		if (!v2Agent) throw new Error("ACP agent connection is not initialized")
+		return v2Agent
+	})
+	return agentProtocolRouter().withV1(v1App).withV2(v2App).connect(stream)
+}
+
 export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 	// stdout is reserved for JSON-RPC frames; redirect stray console output to
 	// stderr so a lone `console.log` anywhere in pi-mono/extensions can't corrupt
@@ -5142,18 +5224,16 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 
 	const writable = Writable.toWeb(process.stdout) as WritableStream<Uint8Array>
 	const readable = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>
-	const stream = ndJsonStream(writable, readable)
+	const transport = trackTransportFailure(ndJsonStream(writable, readable))
 
 	let agentInstance: KimchiAcpAgent | undefined
-	const getAgent = (): KimchiAcpAgent => {
-		if (!agentInstance) throw new Error("ACP agent connection is not initialized")
-		return agentInstance
-	}
-	const app = agent().onConnect((connection) => {
-		agentInstance = new KimchiAcpAgent(connection.client, options)
+	const conn = connectAcpProtocols(transport.stream, options, (core) => {
+		// A repeated initialize may move the connection to the other version's
+		// implementation before any session exists; retire the superseded core.
+		const previous = agentInstance
+		agentInstance = core
+		if (previous && previous !== core) void previous.shutdown().catch(() => {})
 	})
-	registerAcpAgentHandlers(app, getAgent)
-	const conn = app.connect(stream)
 
 	const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGTERM"] : ["SIGTERM", "SIGHUP", "SIGINT"]
 	let shuttingDown = false
@@ -5163,8 +5243,9 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 		const code = sig === "SIGHUP" ? 129 : sig === "SIGINT" ? 130 : 143
 		// Start the perf exit send before shutdown so its 5 s deadline runs during shutdown, not after it.
 		getPerfLane().beginExit()
-		agentInstance
-			?.shutdown("signal")
+		// No core exists until the client's initialize picks a protocol version;
+		// a signal before that must still exit.
+		Promise.resolve(agentInstance?.shutdown("signal"))
 			.catch(() => {})
 			.finally(async () => {
 				await getPerfLane().exitAndFlush()
@@ -5173,13 +5254,15 @@ export async function runAcpMode(options: RunAcpOptions): Promise<void> {
 	}
 	for (const s of signals) process.on(s, onSignal)
 
-	// A clean shutdown ends when the client closes stdin (conn.closed
-	// resolves). If the transport dies on an error instead — a json-stream
-	// failure, the pipe killed mid-turn — conn.closed rejects, and the
-	// launcher must see a failing exit code rather than a flat success.
+	// A clean shutdown ends when the client closes stdin. If the transport
+	// dies on an error instead — a json-stream failure, the pipe killed
+	// mid-turn — the launcher must see a failing exit code rather than a flat
+	// success. The protocol router's `closed` resolves either way, so the
+	// tracked transport decides.
 	let exitCode = 0
 	try {
 		await conn.closed
+		if (transport.failed()) exitCode = 1
 	} catch {
 		exitCode = 1
 	} finally {

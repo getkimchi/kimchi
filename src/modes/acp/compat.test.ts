@@ -93,6 +93,7 @@ describe("ACP handler registration", () => {
 			AGENT_METHODS.session_options,
 			AGENT_METHODS.session_set_title,
 			AGENT_METHODS.auth_status,
+			AGENT_METHODS.quota_status,
 		]
 		const unsupportedNotifications: string[] = [AGENT_METHODS.mcp_message]
 		const classified = [
