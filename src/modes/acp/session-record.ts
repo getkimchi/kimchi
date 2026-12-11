@@ -2,6 +2,7 @@ import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import type { SessionPermissionFlagController } from "../../extensions/permissions/types.js"
 import type { StreamDesanitizer } from "../../extensions/pii-redaction/stream-desanitizer.js"
+import type { CommandTurnTracker } from "../../shared/command-turn-tracker.js"
 import type { createAcpPermissionPrompter } from "./acp-prompter.js"
 import type { ModelAttribution } from "./model-attribution.js"
 import type { AcpPlanTracker } from "./plans.js"
@@ -87,6 +88,8 @@ export type SessionRecord = {
 	 * cancelled prompt resolves "cancelled" instead of starting its turn.
 	 */
 	pendingPrompts?: Set<PendingPrompt>
+	/** Tracks the ordinary turn an extension command queued inside the running prompt. */
+	commandTurn?: CommandTurnTracker
 	/**
 	 * Session-wide monotonic counter for ACP messageIds. Every distinct
 	 * content block (text or thinking) across every assistant message in
@@ -219,6 +222,8 @@ export type SessionRecord = {
 	skillCommands: Map<string, AcpSkillInfo>
 	/** Mirrors this session's Todo store writes to ACP `plan` updates. */
 	planTracker?: AcpPlanTracker
+	/** ACP compaction currently in flight; persisted lifecycle rows make the ID replay-stable. */
+	activeCompactionId?: string
 
 	/** Present only for announced child routes; keeps root run boundaries out of child streams. */
 	subagentParentSessionId?: string

@@ -33,6 +33,7 @@ function prefixedToolName(serverName: string, toolName: string, prefix: McpCallO
 	if (prefix === "short") {
 		normalizedServerName = serverName.replace(/-?mcp$/i, "").replaceAll("-", "_") || "mcp"
 	}
+	if (prefix === "mcp") return `mcp__${normalizedServerName}_${toolName}`
 	return `${normalizedServerName}_${toolName}`
 }
 
@@ -74,6 +75,23 @@ export function directMcpCall(toolName: string, args: JsonObject, options: McpCa
 		serverName,
 		originalToolName: toolName,
 		response: modelToolCall(modelName, args, id),
+	}
+}
+
+export function namespaceMcpCall(
+	toolName: string,
+	args: JsonObject = {},
+	options: McpCallOptions = {},
+): ScriptedMcpToolCall {
+	const serverName = options.serverName ?? "fixture"
+	const id = options.id ?? nextCallId(`namespace_${serverName}_${toolName}`)
+	const modelToolName = `mcp__${serverName.replaceAll("-", "_")}`
+	return {
+		id,
+		modelToolName,
+		serverName,
+		originalToolName: toolName,
+		response: modelToolCall(modelToolName, { tool: toolName, args }, id),
 	}
 }
 

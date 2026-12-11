@@ -45,6 +45,8 @@ jobs:
       # via scripts/bundle-bridge.sh. Self-test first so a broken checker fails
       # as a checker bug, not as a pin finding.
       - name: Bridge library pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           pnpm run check:bridge-pin:self-test
           pnpm run check:bridge-pin

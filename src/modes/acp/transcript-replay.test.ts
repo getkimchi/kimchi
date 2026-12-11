@@ -1,7 +1,7 @@
 import type { SessionNotification, SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import { describe, expect, it } from "vitest"
 import { asSession, BaseFakeAgentSession } from "./__mocks__/fake-agent-session.js"
-import { createProjectionSessionRecord, type SessionRecord } from "./session-record.js"
+import { createProjectionSessionRecord } from "./session-record.js"
 import { replayTranscript, stripAnsi, type TranscriptReplayHost } from "./transcript-replay.js"
 
 describe("stripAnsi", () => {
@@ -19,9 +19,8 @@ describe("stripAnsi", () => {
 	})
 })
 
-function replayHost(record: SessionRecord, notifications: SessionNotification[]): TranscriptReplayHost {
+function replayHost(notifications: SessionNotification[]): TranscriptReplayHost {
 	return {
-		rootRecord: (sessionId) => (sessionId === record.session.sessionId ? record : undefined),
 		send: (notification) => notifications.push(notification),
 		allocateAcpToolCallId: (_record, _piToolCallId, toolName) => `kt.${toolName}.0`,
 		displayText: (_sessionId, text) => text,
@@ -33,6 +32,7 @@ function replayHost(record: SessionRecord, notifications: SessionNotification[])
 		wireSafeToolResult: (_toolName, result) =>
 			result !== null && typeof result === "object" ? { ...result } : undefined,
 		clientOptedIntoMcpOAuthTurn: () => false,
+		clientSupportsCompaction: () => false,
 		presentToolCall: <T extends SessionUpdate>(_toolName: string, update: T) => update,
 		agentContent: (_sessionId, _toolName, _piToolCallId, content) => content,
 		stripAnsi,
@@ -76,7 +76,7 @@ describe("background handoff replay", () => {
 		const record = createProjectionSessionRecord(asSession(session), "/tmp", "parent", "replay")
 		const notifications: SessionNotification[] = []
 
-		replayTranscript(asSession(session), record, replayHost(record, notifications))
+		replayTranscript(asSession(session), record, replayHost(notifications))
 
 		const terminal = notifications.find(
 			(notification) =>

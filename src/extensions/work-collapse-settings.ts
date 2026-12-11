@@ -4,14 +4,14 @@ import { defaultAgentDir } from "../agent-dir.js"
 import { isProjectScopeAllowed } from "../project-scope-trust.js"
 
 /**
- * "Collapse work" setting — folds completed agent work (tool calls and,
- * in "all" mode, interstitial assistant commentary) into a single
- * "Worked for Xs" row.
+ * "Collapse work" setting. Folds completed agent work into a single
+ * "Worked for Xs" row: tool calls and the thinking between them, plus,
+ * in "all" mode, interstitial assistant text.
  *
  * Modes:
- *  - "all":   fold tool calls AND interstitial assistant commentary
- *  - "tools": fold tool calls only; assistant text and thinking stay visible
- *  - "off":   classic rendering, nothing folds (default)
+ *  - "all":   fold tool calls, thinking and interstitial assistant text (default)
+ *  - "tools": fold tool calls and thinking; assistant text stays visible
+ *  - "off":   classic rendering, nothing folds
  *
  * Booleans are accepted for convenience: true → "all", false → "off".
  *
@@ -36,10 +36,36 @@ import { isProjectScopeAllowed } from "../project-scope-trust.js"
  *    (so the `/settings` control is not a no-op under a project override);
  *    otherwise it goes global.
  *
- * A missing/invalid `collapseWork` key defaults to "off".
+ * A missing/invalid `collapseWork` key defaults to "all".
  */
 
-export type CollapseWorkMode = "all" | "tools" | "off"
+export const COLLAPSE_WORK_MODES = ["all", "tools", "off"] as const
+
+export type CollapseWorkMode = (typeof COLLAPSE_WORK_MODES)[number]
+
+/** Mode used when no valid `collapseWork` value is set. */
+export const DEFAULT_COLLAPSE_WORK_MODE: CollapseWorkMode = "all"
+
+export function isCollapseWorkMode(value: unknown): value is CollapseWorkMode {
+	return COLLAPSE_WORK_MODES.includes(value as CollapseWorkMode)
+}
+
+/** Marks a settings.json that already went through the collapseWork migration. */
+export const COLLAPSE_WORK_MIGRATION_KEY = "collapseWorkMigration"
+export const COLLAPSE_WORK_MIGRATION_VERSION = 1
+
+/**
+ * Kimchi wrote `collapseWork: "off"` on first run from 2026-11-25, so a global
+ * "off" without the marker is not a user choice. Remove it once so the new
+ * reader default applies. The marker makes this run a single time.
+ */
+export function migrateCollapseWorkDefault(settings: Record<string, unknown>): boolean {
+	if (COLLAPSE_WORK_MIGRATION_KEY in settings) return false
+	// biome-ignore lint/performance/noDelete: the key must be absent from the written file, not undefined
+	if (parseCollapseWorkMode(settings.collapseWork) === "off") delete settings.collapseWork
+	settings[COLLAPSE_WORK_MIGRATION_KEY] = COLLAPSE_WORK_MIGRATION_VERSION
+	return true
+}
 
 /** Settings file a write landed in, or would land in. */
 export type CollapseWorkWriteScope = "global" | "project"
@@ -184,7 +210,7 @@ export function readCollapseWorkMode(cwd: string, opts: CollapseWorkReadOptions 
 	}
 	const globalValue = readModeFromFile(globalSettingsPath())
 	const projectValue = projectTrusted ? readModeFromFile(projectSettingsPath(cwd)) : undefined
-	const value = projectValue ?? globalValue ?? "off"
+	const value = projectValue ?? globalValue ?? DEFAULT_COLLAPSE_WORK_MODE
 	cache = { value, timestamp: now, cwd, projectTrusted }
 	return value
 }

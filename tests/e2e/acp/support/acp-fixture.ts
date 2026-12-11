@@ -131,6 +131,8 @@ export interface AcpFixtureOptions {
 	/** Org policy served by the fake platform endpoints (api-keys:verify +
 	 *  settings:resolve). Omit to leave them 404 (fail-open, no policy). */
 	policy?: FakeOrgPolicy
+	/** Handle additional HTTP routes on the fake API server before built-in endpoints. */
+	httpHandler?: Parameters<typeof startFakeOpenAiServer>[0]["httpHandler"]
 	/** Reuse an existing home instead of a fresh temp dir (restart tests:
 	 *  the second CLI process must see the first one's session store). The
 	 *  fixture never deletes an overridden dir — the test owns its lifecycle. */
@@ -370,6 +372,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		billingRows: options.billingRows,
 		policy: options.policy,
 		workspaceApi: options.workspaceApi,
+		httpHandler: options.httpHandler,
 	})
 
 	let proc: ChildProcess | null = null

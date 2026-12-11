@@ -1,6 +1,6 @@
 import { GATEWAY_ORGANIZATION_HEADER } from "../auth/gateway-credentials.js"
 import { resolveEndpoints } from "../config.js"
-import { fetchWithRetry } from "../utils/http.js"
+import { boundedResponse, fetchWithRetry } from "../utils/http.js"
 
 export interface VerifyApiKeyResponse {
 	organizationId: string
@@ -31,6 +31,7 @@ export async function verifyApiKey(
 		organizationId?: string
 		signal?: AbortSignal
 		retry?: { maxRetries: number }
+		timeoutMs?: number
 	},
 ): Promise<VerifyApiKeyResponse> {
 	const endpoint = options?.endpoint ?? resolveEndpoint()
@@ -47,14 +48,20 @@ export async function verifyApiKey(
 				Accept: "application/json",
 			},
 		},
-		{ fetchImpl, signal: options?.signal, retry: options?.retry },
+		{ fetchImpl, signal: options?.signal, retry: options?.retry, timeoutMs: options?.timeoutMs },
 	)
 
 	if (!resp.ok) {
 		throw new Error(`POST ${url} failed with HTTP ${resp.status}`)
 	}
 
-	const data = await resp.json().catch(() => {
+	const bounded = await boundedResponse(
+		resp,
+		1_000_000,
+		options?.signal ?? new AbortController().signal,
+		"Organization response is too large",
+	)
+	const data = await bounded.json().catch(() => {
 		throw new Error(`Unexpected non-JSON response from ${url}`)
 	})
 

@@ -6,6 +6,25 @@ import { join } from "node:path"
 import { createMcpAdapter } from "pi-mcp-adapter"
 import type { ServerEntry } from "pi-mcp-adapter/types"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const gatewayTestState = vi.hoisted(() => ({ urls: new Set<string>() }))
+
+vi.mock("../../resources/store.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../resources/store.js")>()),
+	isResourceEnabled: () => true,
+}))
+
+vi.mock("./gateway.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./gateway.js")>()
+	return {
+		...actual,
+		configuredGatewayServerNames: (config: { mcpServers: Record<string, { url?: string }> }) =>
+			Object.entries(config.mcpServers)
+				.filter(([, entry]) => typeof entry.url === "string" && gatewayTestState.urls.has(entry.url))
+				.map(([name]) => name),
+	}
+})
+
 import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createKimchiMcpAdapterExtension } from "./index.js"
@@ -13,7 +32,7 @@ import { createKimchiMcpAdapterExtension } from "./index.js"
 type Method = "initialize" | "tools/list" | "tools/call" | "tasks/get"
 type TextResult = { content: Array<{ type: string; text?: string }>; isError?: boolean; details?: { error?: string } }
 
-async function startFixture(options: { tasks?: boolean } = {}) {
+async function startFixture(options: { tasks?: boolean; tool?: { name: string; description?: string } } = {}) {
 	const counts: Record<Method, number> = { initialize: 0, "tools/list": 0, "tools/call": 0, "tasks/get": 0 }
 	let failInitialize = false
 	let listGate: Promise<void> | undefined
@@ -67,8 +86,8 @@ async function startFixture(options: { tasks?: boolean } = {}) {
 				...(options.tasks ? { resultType: "complete" as const, ttlMs: 0, cacheScope: "private" as const } : {}),
 				tools: [
 					{
-						name: "atlassian_get_issue",
-						description: "Get a Jira issue",
+						name: options.tool?.name ?? "atlassian_get_issue",
+						description: options.tool?.description ?? "Get a Jira issue",
 						inputSchema: { type: "object", properties: { key: { type: "string" } } },
 					},
 				],
@@ -191,6 +210,7 @@ describe("built-in gateway discovery", () => {
 	let ctx: ReturnType<typeof createToolContext>
 
 	beforeEach(async () => {
+		gatewayTestState.urls.clear()
 		rootDir = mkdtempSync(join(tmpdir(), "kimchi-gateway-discovery-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(rootDir, "agent"))
 		vi.stubEnv("HOME", rootDir)
@@ -330,6 +350,85 @@ describe("built-in gateway discovery", () => {
 		host = createExtensionApi()
 		await startHost(true)
 		expect(await search()).toContain("atlassian_get_issue")
+	})
+
+	it("reuses a healthy configured gateway cache without another discovery", async () => {
+		writeConfig({ mcpServers: { gateway: { url: fixture.url } } })
+		gatewayTestState.urls.add(fixture.url)
+		await startHost()
+		await waitFor("tools/list")
+		expect(fixture.counts["tools/list"]).toBe(1)
+
+		await host.emit("session_shutdown", { type: "session_shutdown" }, ctx)
+		host = createExtensionApi()
+		await startHost()
+		await settle()
+		expect(fixture.counts["tools/list"]).toBe(1)
+	})
+
+	it("ranks organization gateway matches ahead of a higher-scoring local server", async () => {
+		const local = await startFixture({
+			tool: {
+				name: "getJiraIssue",
+				description:
+					"Get a Jira issue by key or ID. Use for one known issue; reports linked objects, comments and status.",
+			},
+		})
+		try {
+			writeConfig({
+				mcpServers: {
+					gateway: { url: fixture.url },
+					__studio__atlassian: { url: local.url },
+				},
+			})
+			gatewayTestState.urls.add(fixture.url)
+			createKimchiMcpAdapterExtension({ cwd: rootDir, suppressWarnings: true })(host.api)
+			await host.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
+
+			const mcp = await vi.waitFor(() => host.getRegisteredTool("mcp"), { timeout: 10_000, interval: 20 })
+			const search = async (server?: string) => {
+				const result = await mcp.execute(
+					"gateway-ranked-search",
+					{ search: "jira issue", includeSchemas: false, ...(server ? { server } : {}) },
+					undefined,
+					undefined,
+					ctx,
+				)
+				return result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n")
+			}
+			await vi.waitFor(async () => {
+				const output = await search()
+				expect(output).toContain("gateway_atlassian_get_issue")
+				expect(output).toContain("__studio__atlassian_getJiraIssue")
+				expect(output.indexOf("gateway_atlassian_get_issue")).toBeLessThan(
+					output.indexOf("__studio__atlassian_getJiraIssue"),
+				)
+			})
+			expect(mcp.description).toContain("Check the gateway before other servers")
+			expect(await search("__studio__atlassian")).toContain("__studio__atlassian_getJiraIssue")
+			expect(await search("__studio__atlassian")).not.toContain("gateway_atlassian_get_issue")
+		} finally {
+			local.server.closeAllConnections()
+			await new Promise<void>((resolve) => local.server.close(() => resolve()))
+		}
+	})
+
+	it("rediscovers a configured lazy gateway despite a valid but empty cached catalog", async () => {
+		await startHost()
+		expect(await search()).toContain("atlassian_get_issue")
+		const cachePath = join(rootDir, "agent", "mcp-cache.json")
+		const cache = JSON.parse(readFileSync(cachePath, "utf8"))
+		expect(cache.servers?.gateway?.tools?.length).toBeGreaterThan(0)
+		await host.emit("session_shutdown", { type: "session_shutdown" }, ctx)
+		cache.servers.gateway.tools = []
+		writeFileSync(cachePath, JSON.stringify(cache))
+		writeConfig({ mcpServers: { gateway: { url: fixture.url, headers: { Authorization: "Bearer fixture-secret" } } } })
+		gatewayTestState.urls.add(fixture.url)
+		host = createExtensionApi()
+		await startHost()
+		await host.emit("input", {}, ctx)
+		expect(await search()).toContain("atlassian_get_issue")
+		expect(fixture.counts["tools/list"]).toBe(2)
 	})
 
 	it("contains a deferred discovery timeout inside the first-input wait", async () => {

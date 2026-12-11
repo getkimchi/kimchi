@@ -16,6 +16,7 @@ export function createExtensionApi(): {
 	getRegisteredTool(name: string): Parameters<ExtensionAPI["registerTool"]>[0]
 	getRegisteredCommand(name: string): Parameters<ExtensionAPI["registerCommand"]>[1]
 	sendMessage: ReturnType<typeof vi.fn<ExtensionAPI["sendMessage"]>>
+	sendUserMessage: ReturnType<typeof vi.fn<ExtensionAPI["sendUserMessage"]>>
 	getThinkingLevel: ReturnType<typeof vi.fn<ExtensionAPI["getThinkingLevel"]>>
 	setThinkingLevel: ReturnType<typeof vi.fn<ExtensionAPI["setThinkingLevel"]>>
 	appendEntry: ReturnType<typeof vi.fn<ExtensionAPI["appendEntry"]>>
@@ -58,6 +59,9 @@ export function createExtensionApi(): {
 		handlers.set(event, registered)
 	})
 	const sendMessage = vi.fn<ExtensionAPI["sendMessage"]>(() => {
+		assertFresh()
+	})
+	const sendUserMessage = vi.fn<ExtensionAPI["sendUserMessage"]>(() => {
 		assertFresh()
 	})
 	const registerEntryRenderer = vi.fn<ExtensionAPI["registerEntryRenderer"]>()
@@ -135,6 +139,7 @@ export function createExtensionApi(): {
 			getActiveTools,
 			setActiveTools,
 			sendMessage,
+			sendUserMessage,
 			appendEntry,
 			setModel,
 			registerEntryRenderer,
@@ -175,6 +180,7 @@ export function createExtensionApi(): {
 			return call[1]
 		},
 		sendMessage,
+		sendUserMessage,
 		setModel,
 		getThinkingLevel,
 		setThinkingLevel,

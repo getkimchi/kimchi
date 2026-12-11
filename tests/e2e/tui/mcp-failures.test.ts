@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
-import { gatewayMcpCall, modelReply, toolResultText } from "./support/mcp-model-script.js"
+import { directMcpCall, gatewayMcpCall, modelReply, toolResultText } from "./support/mcp-model-script.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -133,6 +134,192 @@ test("completes a bounded slow MCP call without hanging the session", async ({ t
 			expect(fixture.mcp.hasEvent("slow_call_completed")).toBe(true)
 			expect(toolResultText(fixture.fake.requests, slow)).toContain(slowResult)
 			trace.step("bounded delayed MCP request completed and the turn settled")
+		},
+	)
+})
+
+test("keeps a duplicated MCP tool callable without warning the user", async ({ terminal }) => {
+	const echo = gatewayMcpCall("echo", { message: "duplicate catalog echo" })
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-duplicate-catalog-tools",
+			mcp: {
+				lifecycle: "eager",
+				behavior: {
+					catalogTools: [
+						{
+							name: "echo",
+							description: "A second listing of the default echo tool",
+							inputSchema: { type: "object", properties: {}, additionalProperties: false },
+						},
+					],
+					tools: [
+						{
+							name: "echo",
+							response: {
+								type: "result",
+								value: { content: [{ type: "text", text: "fixture echo through the duplicate listing" }] },
+							},
+						},
+					],
+				},
+			},
+			responses: [echo.response, modelReply("The duplicate MCP catalog entry was harmless.")],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Call the duplicated MCP tool")
+			await waitForText(terminal, "The duplicate MCP catalog entry was harmless.", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			expect(
+				fixture.mcp.hasEvent("tool_called", { name: "echo", arguments: { message: "duplicate catalog echo" } }),
+			).toBe(true)
+			expect(toolResultText(fixture.fake.requests, echo)).toContain("fixture echo through the duplicate listing")
+			expect(toolResultText(fixture.fake.requests, echo)).not.toContain("isError: true")
+			await expect(terminal.getByText("tools skipped", { full: false })).not.toBeVisible()
+			trace.step("the exact duplicate was deduplicated silently and the tool call succeeded")
+		},
+	)
+})
+
+test("keeps a direct MCP tool available when its server lists it twice", async ({ terminal }) => {
+	const echo = directMcpCall("echo", { message: "direct duplicate echo" })
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-direct-duplicate-tool",
+			mcp: {
+				directTools: ["echo"],
+				lifecycle: "eager",
+				behavior: {
+					catalogTools: [
+						{
+							name: "echo",
+							description: "A repeated listing of the direct echo tool",
+							inputSchema: { type: "object", properties: {}, additionalProperties: false },
+						},
+					],
+					tools: [
+						{
+							name: "echo",
+							response: {
+								type: "result",
+								value: { content: [{ type: "text", text: "fixture direct echo through the duplicate listing" }] },
+							},
+						},
+					],
+				},
+			},
+			responses: [echo.response, modelReply("The duplicated direct tool succeeded.")],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Call the duplicated direct MCP tool")
+			await waitForText(terminal, "The duplicated direct tool succeeded.", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(
+				fixture.mcp.hasEvent("tool_called", { name: "echo", arguments: { message: "direct duplicate echo" } }),
+			).toBe(true)
+			expect(toolResultText(fixture.fake.requests, echo)).toContain("fixture direct echo through the duplicate listing")
+			expect(toolResultText(fixture.fake.requests, echo)).not.toContain("isError: true")
+			trace.step("the direct tool retained one copy and returned the configured result")
+		},
+	)
+})
+
+test("names only genuinely conflicting MCP tools in the startup warning", async ({ terminal }) => {
+	const echo = gatewayMcpCall("echo", { message: "session still works" })
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-conflicting-catalog-tools",
+			mcp: {
+				lifecycle: "eager",
+				behavior: {
+					catalogTools: [
+						{
+							name: "echo",
+							inputSchema: { type: "object", properties: {}, additionalProperties: false },
+						},
+						{ name: "search.docs", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+						{ name: "search_docs", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+					],
+				},
+			},
+			responses: [echo.response, modelReply("Usable MCP tools remain available after a name conflict.")],
+		},
+		async (fixture, trace) => {
+			await waitForText(terminal, "2 tools skipped", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "search.docs, search_docs", { timeoutMs: STREAM_TIMEOUT_MS })
+			terminal.submit("Call an unaffected MCP tool after a name conflict")
+			await waitForText(terminal, "Usable MCP tools remain available after a name conflict.", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			expect(fixture.mcp.hasEvent("tool_called", { name: "echo", arguments: { message: "session still works" } })).toBe(
+				true,
+			)
+			trace.step("the duplicate stayed silent; two conflicting original names kept the bounded warning")
+		},
+	)
+})
+
+test("keeps long gateway resource names distinct and callable", async ({ terminal }) => {
+	const resources = Array.from({ length: 141 }, (_, index) => ({
+		name: `skill_${"a".repeat(120)}_${String(index).padStart(50, "0")}`,
+		uri: `skill://example/${String(index).padStart(3, "0")}`,
+	}))
+	const readResources = resources.slice(0, 2)
+	const resourceCalls = readResources.map((resource) => {
+		const originalName = `read_${resource.name}`
+		const fullName = `gateway_${originalName}`
+		const hash = createHash("sha256").update(fullName, "utf8").digest("hex").slice(0, 8)
+		return gatewayMcpCall(
+			`${originalName.slice(0, 119)}_${hash}`,
+			{},
+			{
+				serverName: "gateway",
+				toolPrefix: "none",
+				id: resource.uri,
+			},
+		)
+	})
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-long-resource-names",
+			mcp: {
+				transport: "http",
+				serverName: "gateway",
+				lifecycle: "eager",
+				exposeResources: true,
+				behavior: {
+					catalogResources: resources,
+					resources: readResources.map((resource, index) => ({
+						uri: resource.uri,
+						response: {
+							contents: [
+								{
+									uri: resource.uri,
+									mimeType: "text/plain",
+									text: `long-resource-${index}-expected`,
+								},
+							],
+						},
+					})),
+				},
+			},
+			responses: [...resourceCalls.map((call) => call.response), modelReply("Both long resources stayed available.")],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Read the first two long resources")
+			await waitForText(terminal, "Both long resources stayed available.", { timeoutMs: STREAM_TIMEOUT_MS })
+			for (const [index, resource] of readResources.entries()) {
+				expect(fixture.mcp.hasEvent("resource_read", { uri: resource.uri })).toBe(true)
+				const result = toolResultText(fixture.fake.requests, resourceCalls[index]!)
+				expect(result).toContain(`long-resource-${index}-expected`)
+				expect(result).not.toContain("isError: true")
+			}
+			expect(fullText(terminal)).not.toContain("tools skipped")
+			trace.step("all 141 long names survived without a warning; both hashed resources returned their contents")
 		},
 	)
 })

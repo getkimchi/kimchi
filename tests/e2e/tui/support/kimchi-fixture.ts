@@ -49,20 +49,42 @@ export function harnessSettingsPath(homeDir: string): string {
 	return join(homeDir, ".config", "kimchi", "harness", "settings.json")
 }
 
-/** Set how completed work folds in the fixture's isolated harness settings.json.
- *  Call from `seedHome`, after the fixture has seeded its settings file. */
-export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
+/** The fixture's isolated harness settings.json, parsed. */
+export function readHarnessSettings(homeDir: string): Record<string, unknown> {
+	return JSON.parse(readFileSync(harnessSettingsPath(homeDir), "utf-8")) as Record<string, unknown>
+}
+
+/** Merge `patch` into the fixture's isolated harness settings.json. Call from
+ *  `seedHome`, after the fixture has seeded its settings file. */
+function patchHarnessSettings(
+	homeDir: string,
+	caller: string,
+	patch: (settings: Record<string, unknown>) => Record<string, unknown>,
+): void {
 	const settingsPath = harnessSettingsPath(homeDir)
 	let settings: Record<string, unknown>
 	try {
 		settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>
 	} catch (error) {
 		throw new Error(
-			`setCollapseWorkMode: unable to read ${settingsPath} — call from seedHome; the fixture writes valid harness settings.json before seedHome runs`,
+			`${caller}: unable to read ${settingsPath} — call from seedHome; the fixture writes valid harness settings.json before seedHome runs`,
 			{ cause: error },
 		)
 	}
-	writeFileSync(settingsPath, JSON.stringify({ ...settings, collapseWork: mode }, null, "\t"))
+	writeFileSync(settingsPath, JSON.stringify(patch(settings), null, "\t"))
+}
+
+/** Set how completed work folds in the fixture's isolated harness settings.json. */
+export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
+	patchHarnessSettings(homeDir, "setCollapseWorkMode", (settings) => ({ ...settings, collapseWork: mode }))
+}
+
+/** Turn the quiet-work view (resource `extensions.quiet-work`) on or off. */
+export function setQuietWork(homeDir: string, enabled: boolean): void {
+	patchHarnessSettings(homeDir, "setQuietWork", (settings) => {
+		const resources = typeof settings.resources === "object" && settings.resources !== null ? settings.resources : {}
+		return { ...settings, resources: { ...resources, "extensions.quiet-work": enabled } }
+	})
 }
 
 /** Pin status line elements in the fixture's isolated harness settings.json.
@@ -159,6 +181,10 @@ export interface CreateKimchiFixtureOptions {
 	initialModel?: string | false
 	creditsResponses?: unknown[]
 	budgetResponses?: unknown[]
+	/** Handle additional HTTP routes on the fake API server before built-in endpoints. */
+	httpHandler?: Parameters<typeof startFakeOpenAiServer>[0]["httpHandler"]
+	/** Register the built-in gateway server. Defaults to false so MCP tests stay hermetic. */
+	builtinGateway?: boolean
 	/** Org policy served by the fake platform endpoints (api-keys:verify +
 	 *  settings:resolve). Omit to leave them 404 (fail-open, no policy). */
 	policy?: FakeOrgPolicy
@@ -215,6 +241,13 @@ export interface CreateKimchiFixtureOptions {
 	 * scrollback the hermetic assertions read.
 	 */
 	sessionTuiMode?: "regular" | "fullscreen"
+	/**
+	 * Seeded Collapse work mode (default: "off"). "unset" writes neither the
+	 * key nor the migration marker, so a test sees the real default and the
+	 * real startup migration. A test that needs the marker without the key
+	 * writes it in `seedHome`.
+	 */
+	collapseWork?: "all" | "tools" | "off" | "unset"
 }
 
 export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
@@ -230,6 +263,11 @@ export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
 	 * The hook receives the terminal so it can interact with the UI.
 	 */
 	beforeReady?: (terminal: Terminal) => Promise<void>
+}
+
+function collapseWorkSeed(mode: NonNullable<CreateKimchiFixtureOptions["collapseWork"]>): Record<string, unknown> {
+	if (mode === "unset") return {}
+	return { collapseWork: mode, collapseWorkMigration: 1 }
 }
 
 export async function createKimchiFixture(options: CreateKimchiFixtureOptions): Promise<KimchiFixture> {
@@ -292,6 +330,10 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 					// registration, /mcp routing taken by the built-in). Seed the flag
 					// up front so every E2E launch has the adapter as sole MCP owner.
 					extensions: ["-builtin:mcp"],
+					// Most specs test other features and assert on classic tool
+					// blocks, so pin "off". The marker stops the startup migration
+					// from turning this pinned "off" into "all".
+					...collapseWorkSeed(options.collapseWork ?? "off"),
 				},
 				null,
 				"\t",
@@ -313,6 +355,9 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 			// Keep the /v1/me identity lookup (telemetry pre-session) on the fake
 			// server; otherwise it would reach the real app API.
 			KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,
+			// The built-in gateway would otherwise claim the fixture's API key and
+			// reach the real control plane. Gateway tests opt in explicitly.
+			KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY: options.builtinGateway ? "0" : "1",
 			...(mcp?.env ?? {}),
 			...(seedIsResult ? ((rawSeed as SeedHomeResult).env ?? {}) : {}),
 		}

@@ -128,6 +128,22 @@ export function listResourceSettings(path = getResourceSettingsPath()): ListedRe
 		.sort((a, b) => a.id.localeCompare(b.id))
 }
 
+type ResourceOverrideListener = (id: ResourceId) => void
+
+const overrideListeners = new Set<ResourceOverrideListener>()
+
+/**
+ * Called after an override write. Code that caches a resource answer uses it
+ * so a resource with `restartRequired: false` applies at once, as /resources
+ * says. Returns the unsubscribe function.
+ */
+export function onResourceOverrideChange(listener: ResourceOverrideListener): () => void {
+	overrideListeners.add(listener)
+	return () => {
+		overrideListeners.delete(listener)
+	}
+}
+
 export function setResourceOverride(id: string, enabled: boolean | undefined, path = getResourceSettingsPath()): void {
 	assertResourceId(id)
 	// Fail closed on org-locked resources: while a lock is in force, no new
@@ -149,6 +165,7 @@ export function setResourceOverride(id: string, enabled: boolean | undefined, pa
 		delete settings[SETTINGS_KEY]
 	}
 	writeJson(path, settings)
+	for (const listener of overrideListeners) listener(id)
 }
 
 export function resetResourceOverride(id: string, path = getResourceSettingsPath()): void {

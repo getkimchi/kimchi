@@ -15,12 +15,13 @@ import {
 	getCurrentThinkingScopeKey,
 	getThinkingStepsMode,
 	nextThinkingRefreshLabel,
+	recordInterruptedThinking,
+	recordThinkingDuration,
 	recordThinkingMessageScope,
 	registerThinkingPatchRelease,
 	resolveThinkingMessageScope,
 	setActiveThinkingState,
 	setCurrentThinkingScopeKey,
-	setLastThinkingDuration,
 	setThinkingStepsMode,
 	takeThinkingPatchRelease,
 } from "./state.js"
@@ -354,6 +355,9 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 	})
 
 	let thinkingStartMs = 0
+	/** Set while a thinking block streams; an abort ends the message without thinking_end. */
+	let thinkingMessageTimestamp: number | undefined
+	let thinkingContentIndex = 0
 
 	pi.on("message_update", async (event) => {
 		if (event.message.role !== "assistant") return
@@ -363,6 +367,8 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 		if (assistantEvent.type === "thinking_start" || assistantEvent.type === "thinking_delta") {
 			if (assistantEvent.type === "thinking_start") {
 				thinkingStartMs = Date.now()
+				thinkingMessageTimestamp = event.message.timestamp
+				thinkingContentIndex = assistantEvent.contentIndex
 			}
 			setActiveThinkingState(
 				{
@@ -381,8 +387,10 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 					? (event.message as { timestamp: number }).timestamp
 					: undefined
 			if (timestamp !== undefined) {
-				setLastThinkingDuration(timestamp, Date.now() - thinkingStartMs)
+				const now = Date.now()
+				recordThinkingDuration(timestamp, thinkingStartMs, now, thinkingContentIndex)
 			}
+			thinkingMessageTimestamp = undefined
 		}
 
 		if (
@@ -406,6 +414,10 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 				typeof (event.message as { timestamp?: unknown }).timestamp === "number"
 					? (event.message as { timestamp: number }).timestamp
 					: undefined
+			if (timestamp !== undefined && timestamp === thinkingMessageTimestamp) {
+				recordInterruptedThinking(timestamp, thinkingStartMs, Date.now(), thinkingContentIndex)
+				thinkingMessageTimestamp = undefined
+			}
 			clearActiveThinkingState(timestamp, ownerScopeKey)
 		}
 	})

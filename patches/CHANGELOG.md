@@ -15,6 +15,42 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-mcp-adapter 5.3.2 — tolerate duplicate tool listings and diagnose name conflicts
+
+A server may return the same original tool name more than once in `tools/list`.
+`buildToolMetadata`, `reconstructToolMetadata`, and the direct-tool surface now keep the
+first copy silently when the original name and invocation route match. The route is the
+server plus the resource URI, or neither for a plain tool, so two servers sharing one
+canonical name stay fail-closed along with distinct original names, tool/resource pairs,
+and different resource URIs. Startup and reconnect warnings report skipped names
+generically, bounded to 64 characters each, at most five names plus a remainder count.
+
+Names over 128 characters now end in an underscore and the first eight hexadecimal
+characters of the SHA-256 hash of the complete pre-truncation name. The head retains
+the remaining character budget, including the existing behavior that omits the server
+prefix when the tool portion alone reaches the limit. Short names are unchanged.
+Previously truncated names change once; approval rules using the old truncated names
+may need updating. Each overlong name logs one sanitized debug line per truncation
+instead of a warning.
+
+`resolveToolNameOwnership` in `types.ts` owns the shared selection rule, over a grouping
+helper shared with `resolveUniqueNameOwnership`. Its runtime, d`.ts`, and source map stay
+generated from the patched source, and the regression tests reach the source mirrors by
+relative path rather than through a test-only package export.
+
+Removal criterion: upstream keeps one copy of a repeated original tool with equivalent
+routing in live, cached, and direct metadata paths, uses stable collision-proof
+suffixes for long names on every naming path, retains fail-closed behavior for route
+and cross-name collisions, and renders bounded skipped-tool diagnostics. Then delete
+this feature's source and dist hunks and `src/extensions/mcp/tool-collision-patch.test.ts`.
+
+Rebase trap: live metadata uses the TypeScript source while
+`pi-mcp-adapter/metadata-cache` resolves to `dist/metadata-cache.js`; keep ownership,
+truncation hashing, and imports synchronized in both source and dist or cache-hit
+sessions will lose tools despite green live-discovery tests. Keep `dist/types.d.ts` and
+`dist/types.js.map` in the same patch as runtime helper changes so public TypeScript
+consumers and debugger mappings do not diverge.
+
 ## 1.6.0 — rebase from 1.3.0 (pi-schema validation, block-cached Markdown, readonly render)
 
 Rebased with `pnpm pi-upgrade bump` (mechanical: exact, then `patch --fuzz=3`) and the
