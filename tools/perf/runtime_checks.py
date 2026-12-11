@@ -12,7 +12,7 @@ import time
 import unittest.mock
 from types import SimpleNamespace
 
-from sampler import descendant_process_groups, reap_process_tree
+from sampler import delta, descendant_process_groups, reap_process_tree
 
 
 def state(pid):
@@ -370,7 +370,22 @@ def check_remap_sqlite_atomicity():
         shutil.rmtree(destination_home, ignore_errors=True)
 
 
+def check_tree_disk_counters():
+    main_before = {"disk_r": 70, "disk_w": 30, "logical_w": 12}
+    desc_before = {"cpu_ms": 0, "instr": 0, "cycles": 0, "disk_r": 90, "disk_w": 30, "logical_w": 4}
+    main_after = {"disk_r": 120, "disk_w": 60, "logical_w": 20, "footprint": 128}
+    desc_after = {"cpu_ms": 0, "instr": 0, "cycles": 0, "disk_r": 150, "disk_w": 70, "logical_w": 6}
+    for cgroup in ({}, {"instr": 500}):
+        result = delta({"main": main_before, "desc": desc_before, "cg": {}},
+                       {"main": main_after, "desc": desc_after, "cg": cgroup})
+        assert result["disk_r"] == 50, result
+        assert result.get("disk_tree_r") == 110, result
+        assert result.get("disk_tree_w") == 70, result
+        assert result.get("disk_tree_logical_w") == 10, result
+
+
 if __name__ == "__main__":
+    check_tree_disk_counters()
     check_independent_grandchild_session()
     check_remap_sqlite_atomicity()
     check_permission_errors_are_not_suppressed()
