@@ -47,16 +47,18 @@ import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
 	attachSession,
+	chatGoneNotice,
 	endedNotice,
 	leftNotice,
 	leftRunningNotice,
 	NO_TMUX_NOTICE,
 	newSessionName,
+	openSavedChat,
 	PREPARE_STEP,
 	startNewSession,
 	wakeActivityLabel,
 } from "./new-session.js"
-import type { WorkspaceTarget } from "./service.js"
+import type { SavedChatNode, WorkspaceTarget } from "./service.js"
 import type * as ConnectModule from "./sessions/connect.js"
 import { ConnectError } from "./sessions/connect.js"
 import type * as RemoteSshModule from "./sessions/remote-ssh.js"
@@ -67,11 +69,25 @@ const TARGET: WorkspaceTarget = { id: "w-1", name: "alpha", status: "active" }
 const CLONE = { httpsUrl: "https://github.com/acme/widgets.git", branch: "feat-x", dir: "widgets" }
 const PLAN = { clone: CLONE, repo: "acme/widgets", notices: ["Starting a session in alpha on acme/widgets (feat-x)."] }
 
+const CHAT: SavedChatNode = {
+	workspaceId: "w-1",
+	workspaceName: "alpha",
+	chatId: "01a263ff-b912-72d9-a558-a5bdb1047e9a",
+	title: "Fix",
+	cwd: "/home/sandbox/repo",
+}
+const CHAT_PATH = `/home/sandbox/.config/kimchi/harness/sessions/--x--/2026_${CHAT.chatId}.jsonl`
+
 interface FakeState {
 	prepare: string
 	/** Exit code of has-session. */
 	exists: number
 	create: ExecResult
+	/** What list-sessions prints. */
+	list: string
+	listResult?: () => Promise<ExecResult>
+	/** What the script that looks for a chat prints. */
+	locate: string
 	prepareResult?: () => Promise<ExecResult>
 	existsError?: Error
 }
@@ -93,7 +109,13 @@ function prepareOutput(over: { tmux?: string; kimchi?: string; clone?: string; c
 /** Answers the prepare, create and has-session calls from `state`. */
 function makeSsh() {
 	return {
-		exec: vi.fn(async (_target: unknown, command: string, _opts: ExecOptions): Promise<ExecResult> => {
+		exec: vi.fn(async (_target: unknown, command: string, opts: ExecOptions): Promise<ExecResult> => {
+			if (command === "bash -s" && opts.stdin?.includes("harness/sessions/")) {
+				return { stdout: state.locate, stderr: "", code: 0 }
+			}
+			if (command.includes(" list-sessions ")) {
+				return state.listResult ? state.listResult() : { stdout: state.list, stderr: "", code: 0 }
+			}
 			if (command === "bash -s") {
 				if (state.prepareResult) return state.prepareResult()
 				return { stdout: state.prepare, stderr: "", code: 0 }
@@ -151,7 +173,13 @@ beforeEach(() => {
 	for (const fn of Object.values(m.progress)) fn.mockReset()
 	vi.stubEnv("TMUX", "")
 	vi.stubEnv("TERM_PROGRAM", "ghostty")
-	state = { prepare: prepareOutput(), exists: 0, create: { stdout: "", stderr: "", code: 0 } }
+	state = {
+		prepare: prepareOutput(),
+		exists: 0,
+		create: { stdout: "", stderr: "", code: 0 },
+		list: "tmux=tmux 3.4\n",
+		locate: `path=${CHAT_PATH}\ncwd=/home/sandbox/repo\n`,
+	}
 	ssh = makeSsh()
 	host = createSideChatHost().host
 	m.createRemoteSsh.mockReturnValue(ssh)
@@ -209,7 +237,7 @@ describe("after-leave copy", () => {
 			"Left s-1 in alpha. It keeps running. Open /remote-workspace to return.",
 		)
 		expect(endedNotice("s-1", "alpha")).toBe(
-			"Session s-1 in alpha ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.",
+			"Session s-1 in alpha ended. To continue a saved chat, open /remote-workspace.",
 		)
 		expect(leftNotice("s-1", "alpha")).toBe("Left s-1 in alpha.")
 	})
@@ -684,6 +712,102 @@ describe("attachSession", () => {
 	it("refuses outside the interactive terminal", async () => {
 		const { ctx } = makeCtx({ mode: "print" })
 		await expect(attachSession(ctx, TARGET, SESSION)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(m.connectWorkspace).not.toHaveBeenCalled()
+	})
+})
+
+describe("openSavedChat", () => {
+	const row = (name: string) => `${name}\t1\t2\t0\t/home/sandbox/repo\n`
+
+	it("starts the chat in a new tmux session in its folder, and clones nothing", async () => {
+		const { ctx, ui } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
+		expect(m.planClone).not.toHaveBeenCalled()
+		expect(m.provisionWorkspace).toHaveBeenCalled()
+		const prepare = ssh.exec.mock.calls.find((c) => c[1] === "bash -s")
+		expect(prepare?.[2].stdin).not.toContain("git clone")
+		const create = execCommands().find((c) => c.includes(" new-session ")) ?? ""
+		expect(create).toMatch(/ -s 'repo-[a-z0-9]{6}' -c '\/home\/sandbox\/repo' /)
+		expect(create).toContain(`bash -lc 'exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`)
+		const name = /-s '([a-z0-9-]+)'/.exec(create)?.[1] ?? ""
+		expect(attachedCommand()).toContain(`attach-session -t '=${name}'`)
+		expect(notices(ui, "info").at(-1)).toBe(leftRunningNotice(name, "alpha"))
+	})
+
+	it("attaches when the chat runs already", async () => {
+		state.list = `tmux=tmux 3.4\n${row("busy")}${row("other")}chat=busy\t047e9a\n`
+		const { ctx } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
+		expect(execCommands().some((c) => c.includes(" new-session "))).toBe(false)
+		expect(attachedCommand()).toContain("attach-session -t '=busy'")
+	})
+
+	it("asks the caller when a running session's chat is unknown", async () => {
+		state.list = `tmux=tmux 3.4\n${row("other")}`
+		const { ctx } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("unknown")
+		expect(execCommands().some((c) => c.includes(" new-session "))).toBe(false)
+		expect(m.runChild).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("opens next to an unknown session when the caller allows it", async () => {
+		state.list = `tmux=tmux 3.4\n${row("other")}`
+		const { ctx } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT, { allowUnknown: true })).resolves.toBe("opened")
+		expect(execCommands().some((c) => c.includes(" new-session "))).toBe(true)
+	})
+
+	it("opens next to a session that runs another chat", async () => {
+		state.list = `tmux=tmux 3.4\n${row("other")}chat=other\tffffff\n`
+		const { ctx } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
+	})
+
+	it("warns and starts nothing when the chat is gone", async () => {
+		state.locate = "cwd=/home/sandbox\n"
+		const { ctx, ui } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("gone")
+		expect(notices(ui, "warning")).toEqual([chatGoneNotice("alpha")])
+		expect(chatGoneNotice("alpha")).toBe("This chat no longer exists in alpha.")
+		expect(m.runChild).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("runs over plain ssh without tmux, and looks for no sessions", async () => {
+		state.prepare = prepareOutput({ tmux: "none", clone: "none" })
+		const { ctx, ui } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
+		expect(execCommands().some((c) => c.includes("tmux"))).toBe(false)
+		expect(attachedCommand()).toContain(`exec bash -lc 'exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`)
+		expect(notices(ui, "warning")).toContain(NO_TMUX_NOTICE)
+	})
+
+	it("wakes a hibernated workspace", async () => {
+		const { ctx } = makeCtx()
+		await openSavedChat(ctx, { ...TARGET, status: "hibernated" }, CHAT)
+		expect(m.connectWorkspace).toHaveBeenCalled()
+		expect(m.createTeleportProgress.mock.calls[0]?.[1]).toMatchObject({ activityLabel: "Resuming remote workspace" })
+	})
+
+	it("refuses and starts nothing when the running sessions cannot be read", async () => {
+		state.listResult = async () => ({ stdout: "", stderr: "closed\n", code: 255 })
+		const { ctx, ui } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(notices(ui, "error")[0]).toBe("Could not list sessions: closed")
+		expect(m.runChild).not.toHaveBeenCalled()
+		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("refuses when kimchi is not installed", async () => {
+		state.prepare = prepareOutput({ kimchi: "none" })
+		const { ctx } = makeCtx()
+		await expect(openSavedChat(ctx, TARGET, CHAT)).rejects.toBeInstanceOf(TeleportRefusal)
+	})
+
+	it("refuses outside the interactive terminal", async () => {
+		const { ctx } = makeCtx({ mode: "print" })
+		await expect(openSavedChat(ctx, TARGET, CHAT)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
 	})
 })

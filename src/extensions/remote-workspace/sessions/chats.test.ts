@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from "vitest"
-import { listSavedChats, parseSessionList } from "./chats.js"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { listSavedChats, locateChat, parseSessionList } from "./chats.js"
 import type { LineIo, RemoteSsh, RemoteTarget } from "./remote-ssh.js"
 
 const ID = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
@@ -131,5 +135,89 @@ describe("listSavedChats", () => {
 		const { signal } = new AbortController()
 		await listSavedChats(ssh, TARGET, signal)
 		expect(converse.mock.calls[0]?.[2]).toMatchObject({ signal })
+	})
+})
+
+describe("locateChat", () => {
+	const CHAT = { id: ID, cwd: "/home/sandbox/it's" }
+	const PATH = `/home/sandbox/.config/kimchi/harness/sessions/--home-sandbox--/2026_${ID}.jsonl`
+
+	function fakeExec(stdout: string, over: { stderr?: string; code?: number } = {}) {
+		const exec = vi.fn(async (_t: unknown, _c: string, _o: { stdin?: string; signal?: AbortSignal }) => ({
+			stdout,
+			stderr: "",
+			code: 0,
+			...over,
+		}))
+		return { ssh: { exec } as unknown as RemoteSsh, exec }
+	}
+
+	it("finds the file and the folder", async () => {
+		const { ssh, exec } = fakeExec(`path=${PATH}\ncwd=/home/sandbox/it's\n`)
+		const { signal } = new AbortController()
+		await expect(locateChat(ssh, TARGET, CHAT, signal)).resolves.toEqual({ path: PATH, cwd: "/home/sandbox/it's" })
+		expect(exec.mock.calls[0]?.[1]).toBe("bash -s")
+		expect(exec.mock.calls[0]?.[2].stdin).toContain(`/.config/kimchi/harness/sessions/*/*_${ID}.jsonl`)
+		expect(exec.mock.calls[0]?.[2].stdin).toContain(`cwd='/home/sandbox/it'\\''s'`)
+		expect(exec.mock.calls[0]?.[2].signal).toBe(signal)
+	})
+
+	it("is undefined when the chat is gone", async () => {
+		await expect(locateChat(fakeExec("cwd=/home/sandbox\n").ssh, TARGET, CHAT)).resolves.toBeUndefined()
+	})
+
+	it.each([
+		["a relative path", "path=x.jsonl\ncwd=/home\n"],
+		["another file type", "path=/etc/passwd\ncwd=/home\n"],
+		["a control character", "path=/a\x1b[2J.jsonl\ncwd=/home\n"],
+		["no folder", `path=${PATH}\n`],
+	])("rejects %s", async (_name, stdout) => {
+		await expect(locateChat(fakeExec(stdout).ssh, TARGET, CHAT)).rejects.toThrow("Could not find the chat")
+	})
+
+	it("rejects with ssh's error", async () => {
+		const { ssh } = fakeExec("", { code: 255, stderr: "closed\n" })
+		await expect(locateChat(ssh, TARGET, CHAT)).rejects.toThrow("Could not find the chat: closed")
+	})
+
+	it("rejects an id that is not a UUID before ssh runs", async () => {
+		const { ssh, exec } = fakeExec("")
+		await expect(locateChat(ssh, TARGET, { ...CHAT, id: "$(x)" })).rejects.toThrow("Invalid chat id")
+		expect(exec).not.toHaveBeenCalled()
+	})
+
+	describe.skipIf(process.platform === "win32")("the real script", () => {
+		let home: string
+		beforeEach(() => {
+			home = mkdtempSync(join(tmpdir(), "locate chat-"))
+		})
+		afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+		const bash = (): RemoteSsh =>
+			({
+				exec: async (_t: unknown, _c: string, o: { stdin?: string }) => {
+					const r = spawnSync("bash", ["-s"], {
+						input: o.stdin,
+						env: { ...process.env, HOME: home },
+						encoding: "utf-8",
+					})
+					return { stdout: r.stdout, stderr: r.stderr, code: r.status ?? -1 }
+				},
+			}) as unknown as RemoteSsh
+
+		it("finds a file, and keeps a folder that exists", async () => {
+			const dir = join(home, ".config/kimchi/harness/sessions/--x--")
+			const cwd = join(home, "it's; $HOME")
+			mkdirSync(dir, { recursive: true })
+			mkdirSync(cwd)
+			const path = join(dir, `2026_${ID}.jsonl`)
+			writeFileSync(path, "")
+			await expect(locateChat(bash(), TARGET, { id: ID, cwd })).resolves.toEqual({ path, cwd })
+			await expect(locateChat(bash(), TARGET, { id: ID, cwd: "/no/such/dir" })).resolves.toEqual({ path, cwd: home })
+		})
+
+		it("finds nothing in an empty home", async () => {
+			await expect(locateChat(bash(), TARGET, { id: ID, cwd: home })).resolves.toBeUndefined()
+		})
 	})
 })

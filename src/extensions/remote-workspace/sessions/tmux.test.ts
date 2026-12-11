@@ -108,6 +108,18 @@ describe("command strings", () => {
 		expect(createCommand({ ...SPEC, resume: true })).toContain("-- bash -lc 'exec kimchi --resume' \\; set-option")
 	})
 
+	it("create opens a saved chat by its file", () => {
+		expect(createCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toContain(
+			`-- bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl' \\; set-option`,
+		)
+	})
+
+	it("plain attach opens a saved chat by its file", () => {
+		expect(plainAttachCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toBe(
+			`cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl'`,
+		)
+	})
+
 	it("create keeps the tmux separator outside quotes", () => {
 		expect(createCommand(SPEC)).toMatch(/' \\; set-option /)
 	})

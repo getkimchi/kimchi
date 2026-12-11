@@ -39,6 +39,8 @@ export interface StartSpec {
 	name: string
 	cwd: string
 	resume: boolean
+	/** The file of a saved chat to open. */
+	chatPath?: string
 	workspaceName: string
 }
 
@@ -73,7 +75,9 @@ export function isUsableTmux(version: TmuxVersion | undefined): boolean {
 	return version.minor >= MIN_TMUX.minor
 }
 
-function kimchiLaunch(resume: boolean): string {
+function kimchiLaunch({ resume, chatPath }: StartSpec, quote: (value: string) => string): string {
+	// The path is an argument of its own, so it is quoted only once.
+	if (chatPath !== undefined) return `bash -lc 'exec kimchi --session "$1"' kimchi ${quote(chatPath)}`
 	return resume ? "bash -lc 'exec kimchi --resume'" : "bash -lc 'exec kimchi'"
 }
 
@@ -117,7 +121,7 @@ export function createCommand(spec: StartSpec): string {
 	// so the trailing colon is needed to mean "session name".
 	return [
 		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${tmuxArg(spec.cwd)} -x 200 -y 50`,
-		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec.resume)}`,
+		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec, tmuxArg)}`,
 		`\\; set-option -t ${shellQuote(`=${spec.name}:`)} @kimchi_workspace ${tmuxArg(spec.workspaceName)}`,
 	].join(" ")
 }
@@ -167,7 +171,7 @@ export function stopCommand(name: string): string {
 /** Without tmux there is no message line, so the notice is printed before kimchi starts. */
 export function plainAttachCommand(spec: StartSpec, notice?: string): string {
 	assertSessionName(spec.name)
-	const launch = `cd ${shellQuote(spec.cwd)} && exec ${kimchiLaunch(spec.resume)}`
+	const launch = `cd ${shellQuote(spec.cwd)} && exec ${kimchiLaunch(spec, shellQuote)}`
 	const text = notice === undefined ? "" : oneLine(notice)
 	return text ? `printf '%s\\n\\n' ${shellQuote(text)}; ${launch}` : launch
 }
