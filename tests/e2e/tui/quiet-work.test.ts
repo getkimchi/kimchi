@@ -43,7 +43,7 @@ function seedFiles(workDir: string): void {
 const finishedRows = (text: string) => text.match(/✓ (Worked for|Done)[^\n]*/g) ?? []
 
 /** Row header lines in any state: running, finished or failed. */
-const rowLines = (text: string) => text.match(/[⟳✓✗] (Working for|Worked for|Done)[^\n]*/g) ?? []
+const rowLines = (text: string) => text.match(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✓✗] (Working for|Worked for|Done)[^\n]*/g) ?? []
 
 /** Think, note, one read; think, interim note, one read; final answer. */
 function twoStepResponses() {
@@ -77,6 +77,8 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 			)
 			const running = viewText(terminal)
 			expect(rowLines(running)).toHaveLength(1)
+			// No tool runs now, but the turn is not over.
+			expect(rowLines(running)[0]).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working for /)
 			expect(running).not.toContain(NOTE)
 			expect(running.indexOf(rowLines(running)[0] ?? "")).toBeLessThan(running.indexOf(INTERIM))
 			trace.step("while the turn runs, one row and the newest note under it")
@@ -92,6 +94,92 @@ test("quiet work all: the turn reads prompt, one row, answer", async ({ terminal
 			expect(view).not.toContain(INTERIM)
 			expect(view).not.toContain("Read a.txt")
 			trace.step("one row with thought and both reads, then the answer")
+		},
+	)
+})
+
+test("quiet work all: the row says Working while the model thinks between tools", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all-between-tools",
+			initialModel: "reasoner",
+			models: REASONING_MODELS,
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{ toolCalls: [read("r-a", 0, "a.txt")] },
+				{ thinking: ["one ", "two ", "three"], thinkingDelayMs: 1_000, toolCalls: [read("r-b", 0, "b.txt")] },
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read both files")
+			await waitForText(terminal, "read 1 file", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			let samples = 0
+			for (let view = viewText(terminal); /read 1 file/.test(view); view = viewText(terminal)) {
+				// A repaint can be caught half done, so a view without the row is not a sample.
+				const rows = rowLines(view)
+				if (view.includes(FINAL)) break
+				for (const row of rows) expect(row).toContain("Working")
+				samples += rows.length
+				await new Promise((resolve) => setTimeout(resolve, 200))
+			}
+			expect(samples).toBeGreaterThan(5)
+			trace.step("the row never says Worked while the model thinks")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })
+			expect(rowLines(viewText(terminal))).toHaveLength(1)
+			trace.step("the row finishes after the answer")
+		},
+	)
+})
+
+test("quiet work all: a failed call that the agent recovers from ends with a check mark", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all-recovered",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{ toolCalls: [read("r-missing", 0, "missing.txt")] },
+				{ toolCalls: [read("r-a", 0, "a.txt")] },
+				{ stream: [FINAL] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read a file")
+			await waitForText(terminal, FINAL, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })
+			const view = viewText(terminal)
+			expect(rowLines(view)).toHaveLength(1)
+			expect(rowLines(view)[0]).toMatch(/^✓ Worked for .*1 failed call/)
+			trace.step("one finished row with a check mark and the failed count")
+		},
+	)
+})
+
+test("quiet work all: a turn where every call failed ends with a cross", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-all-failed",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "all")
+			},
+			responses: [{ toolCalls: [read("r-missing", 0, "missing.txt")] }, { stream: [FINAL] }],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read a file")
+			await waitForText(terminal, FINAL, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, /✗ Worked for [^\n]*1 failed call/, { full: false })
+			expect(rowLines(viewText(terminal))).toHaveLength(1)
+			trace.step("one row with a cross")
 		},
 	)
 })
