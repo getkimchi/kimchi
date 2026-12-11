@@ -1,8 +1,8 @@
 // E2E for per-message model attribution (docs/acp-model-attribution.md): the
 // first chunk emitted for a messageId carries `_meta["kimchi.dev"]` naming
-// the served and requested models as provider refs. Later timestamped chunks
-// preserve that tuple, and a reloaded session replays it from the persisted
-// message tuple.
+// the served and requested models as provider refs. Later chunks omit an
+// unchanged tuple while independently carrying source time, and a reloaded
+// session replays attribution from the persisted message tuple.
 
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -73,7 +73,7 @@ describe("ACP integration — per-message model attribution", () => {
 			defaultModel: "auto",
 			models: MODELS,
 			// Two stream items → two agent_message_chunks sharing one
-			// messageId, source timestamp, and emitted model attribution.
+			// messageId and source timestamp; only the first repeats attribution.
 			responses: [{ stream: ["Hello", " attribution"], responseModel: "routed" }],
 		})
 
@@ -105,13 +105,7 @@ describe("ACP integration — per-message model attribution", () => {
 					sourceTimestamp,
 				},
 			},
-			{
-				"kimchi.dev": {
-					modelId: "kimchi-dev/openai/routed",
-					requestedModelId: "kimchi-dev/openai/auto",
-					sourceTimestamp,
-				},
-			},
+			{ "kimchi.dev": { sourceTimestamp } },
 		])
 	})
 

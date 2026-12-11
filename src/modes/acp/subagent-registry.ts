@@ -147,6 +147,14 @@ export class SubagentRegistry<T extends ChildProjectionRecord> {
 		return mapped?.get(toolCallId) ?? mapped?.get(upstreamId)
 	}
 
+	/** Resolve a child by stable manager identity independently of provider tool-call ids. */
+	childForAgent(parentSessionId: string, agentId: string): string | undefined {
+		for (const [childId, route] of this.live) {
+			if (route.parentSessionId === parentSessionId && route.original.agentId === agentId) return childId
+		}
+		return undefined
+	}
+
 	retireTool(parentSessionId: string, toolCallId: string): void {
 		const mapped = this.byParentTool.get(parentSessionId)
 		mapped?.delete(toolCallId)

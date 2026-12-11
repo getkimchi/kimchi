@@ -362,6 +362,35 @@ describe("subagent registry and child projection", () => {
 		])
 	})
 
+	it("does not apply a child steer rewrite to an earlier follow-up", async () => {
+		const { agent, updates } = await createRoot("parent")
+		agents.push(agent)
+		const child = new ProjectionFakeSession("native-child")
+		createChild(agent, childEvent("parent", child))
+		const route = subagentRegistry(agent).getLive(child.sessionId)
+		if (!route) throw new Error("Expected live child route")
+		updates.length = 0
+
+		child.emit({ type: "queue_update", steering: [], followUp: ["expanded source"] } as AgentSessionEvent)
+		Reflect.set(route.record, "steerEchoRewrites", [{ original: "/skill:review", rewritten: "expanded source" }])
+		child.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+		child.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+		emitUserSource(child, "expanded source", 20)
+		emitUserSource(child, "expanded source", 30)
+
+		const chunks = updates.filter((entry) => update(entry).sessionUpdate === "session_message_chunk")
+		expect(chunks.map((entry) => update(entry))).toMatchObject([
+			{
+				content: { type: "text", text: "expanded source" },
+				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
+			},
+			{
+				content: { type: "text", text: "/skill:review" },
+				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.030Z" } },
+			},
+		])
+	})
+
 	it("keeps only a genuine resumption on the parent after queue projection", async () => {
 		const { agent, updates } = await createRoot("parent")
 		agents.push(agent)
@@ -674,6 +703,58 @@ describe("subagent registry and child projection", () => {
 		})
 		const sessions = Reflect.get(agent, "sessions") as Map<string, { pendingAgentSessionLinks: Map<string, unknown> }>
 		expect(sessions.get("parent")?.pendingAgentSessionLinks.size).toBe(0)
+	})
+
+	it("retains early child links when duplicate Agent calls correlate later", async () => {
+		const { agent, root, updates } = await createRoot("parent")
+		agents.push(agent)
+		const first = new ProjectionFakeSession("early-child-a")
+		const second = new ProjectionFakeSession("early-child-b")
+		root.emit({ type: "agent_start" } as AgentSessionEvent)
+		for (const [text] of [["first background"], ["second background"]] as const) {
+			root.emit({
+				type: "tool_execution_start",
+				toolCallId: "duplicate-agent",
+				toolName: "Agent",
+				args: { description: text, prompt: "Investigate", run_in_background: true },
+			} as AgentSessionEvent)
+		}
+		for (const [text, agentId] of [
+			["first background", "run-early-child-a"],
+			["second background", "run-early-child-b"],
+		] as const) {
+			root.emit({
+				type: "tool_execution_end",
+				toolCallId: "duplicate-agent",
+				toolName: "Agent",
+				result: { content: [{ type: "text", text }], details: { status: "background", agentId } },
+				isError: false,
+			} as unknown as AgentSessionEvent)
+		}
+		createChild(agent, childEvent("parent", first, { background: true, toolCallId: "duplicate-agent" }))
+		createChild(agent, childEvent("parent", second, { background: true, toolCallId: "duplicate-agent" }))
+		emitToolResultSource(root, "duplicate-agent", "Agent", "first background", 11)
+		emitToolResultSource(root, "duplicate-agent", "Agent", "second background", 12)
+
+		const terminals = updates.filter((item) => update(item).status === "completed")
+		expect(terminals.map((item) => item.update)).toMatchObject([
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.Agent.0",
+				content: [
+					{ type: "content", content: { type: "text", text: "first background" } },
+					{ type: "session", sessionId: "early-child-a" },
+				],
+			},
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.Agent.1",
+				content: [
+					{ type: "content", content: { type: "text", text: "second background" } },
+					{ type: "session", sessionId: "early-child-b" },
+				],
+			},
+		])
 	})
 
 	it("drops an unregistered background link when the agent terminates", async () => {

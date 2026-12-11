@@ -62,20 +62,33 @@ time. Source times are composed by `kimchiDevMetaOf`, so model attribution,
   explicit thought block nor an ANSI-derived thought block has independent
   source-time evidence, so copying the enclosing assistant request start would
   invent a thought timestamp.
-- On a live top-level call, `tool_execution_end` immediately emits its one
-  terminal completed/failed update in execution order, without a result time.
-  The matching source `ToolResultMessage` at `message_end` then emits one
-  metadata-only patch carrying **`resultCreatedAt`**, its source
-  `ToolResultMessage.timestamp`. Omission preserves the terminal content,
-  status, raw input/output and ordinary fields. Only valid, unambiguously matched
-  timestamps are emitted: distinct and sequential same-id calls retain source
-  times, while overlapping repeated provider ids make terminal identity
-  ambiguous, so their result times are omitted. Terminal content/ID mapping is
-  unchanged. Nested `ctx.executeTool()`
-  calls have no standalone source result timestamp and remain immediate. A late
-  native-child session link uses a separate content patch, never another status.
+- On a live top-level call whose provider id identifies one active invocation,
+  `tool_execution_end` immediately emits its one terminal completed/failed update
+  without a result time. The matching source `ToolResultMessage` at `message_end`
+  then emits one metadata-only patch carrying **`resultCreatedAt`**, its source
+  `ToolResultMessage.timestamp`. Omission preserves the terminal content, status,
+  raw input/output and ordinary fields.
+- Overlapping invocations with the same provider id defer their terminal updates
+  instead of guessing an ACP row. Pi publishes source results in assistant start
+  order; Kimchi pairs the next source ordinal with a buffered raw execution result
+  only when its tool name, content, and error outcome match, using details or full
+  structural equality to disambiguate repeated content. Structurally cloned results
+  match by value, and identical payloads are interchangeable. The correctly identified
+  terminal and its actual source `ToolResultMessage.timestamp` are then emitted.
+  A missing, mismatched, or conflicting association stays `in_progress` until the
+  run boundary discards it; Kimchi does not invent an identity, status, or time.
+- Progress with a repeated provider id is forwarded only for a sole active
+  invocation or one unique prepared-args match. Indistinguishable partial output
+  is suppressed rather than shown on another invocation's row. Background
+  handoffs and late native-child links likewise wait for source correlation
+  before using the correct ACP row; an already-exited deferred handoff settles
+  from the process registry's retained snapshot. If no child identity is
+  available, no sibling link is invented. Ordinary nested `ctx.executeTool()` calls have no
+  standalone source result timestamp and remain immediate when their invocation
+  is identifiable. A late native-child session link uses a separate content
+  patch, never another status.
 - A running call never gets a fabricated result time. A source-missing,
-  incomplete, or interrupted live sequence has its source association drained at the applicable
+  incomplete, ambiguous, or interrupted live sequence has its source association drained at the applicable
   run, finalization, or failure boundary without another terminal status; closing clears
   pending associations. An unmatched result cannot satisfy a later call.
   Background handoffs and timeless custom settles do not supply or inherit a
@@ -120,10 +133,13 @@ These fields are not capability-gated. A client that ignores unknown `_meta`
 sees the same typed updates, statuses, content, `rawInput` and `rawOutput`,
 identifiers, ordering, and turn behavior as before. A willing client may read
 these Kimchi-specific fields without an initialize capability. Ordinary live
-updates receive optional source metadata in separate metadata-only patches,
-not additional terminal statuses; missing or invalid source times skip those
-patches. Metadata-only patches add vendor fields without changing ordinary
-terminal fields. There is no synthetic echo for an initial prompt.
+user/assistant chunks, including final unstreamed text, attach `sourceTimestamp`
+directly to their normal chunks. Only live tool-result delivery uses a later
+metadata-only patch for `resultCreatedAt` after a terminal update; replay may
+coalesce that metadata into its terminal update. Missing or invalid source times
+skip the empty patch. Metadata-only patches add vendor fields without changing
+ordinary terminal fields or adding another terminal status. There is no synthetic
+echo for an initial prompt.
 
 These are historical source-event times, not notification emission times and
 not session activity times. There is no generic timestamp for each

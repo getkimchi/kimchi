@@ -168,20 +168,30 @@ export type SessionRecord = {
 	 * patch is sent; foreground and failed results are never retained.
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
-	/** Active starts; overlapping repeated ids have no execution-specific ordinal. */
-	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number | undefined }[]
+	/**
+	 * Started invocations retained until their execution/source identity is known.
+	 * Args disambiguate progress; ordinals follow guaranteed assistant source order.
+	 */
+	activeToolExecutions: { piToolCallId: string; acpToolCallId: string; ordinal: number; args: unknown }[]
 	/** Assistant-start and source-result ordinal cursors, isolated per provider id and run. */
 	nextToolExecutionOrdinals: Map<string, number>
 	nextToolResultOrdinals: Map<string, number>
 	/**
-	 * Already-emitted terminal identities waiting for their corresponding source
-	 * ToolResultMessage ordinal. Each record owns its state so parent and
-	 * native-child streams cannot cross-pair.
+	 * Terminal results awaiting their source ToolResultMessage. Unambiguous results
+	 * are already published and need only source time; overlapping results retain
+	 * an update factory until raw/source correlation allocates their real ACP id.
+	 * Each record owns its state so parent and native-child streams cannot cross-pair.
 	 */
 	pendingTerminalToolUpdates: {
 		piToolCallId: string
-		executionOrdinal: number
-		update: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
+		toolName: string
+		executionOrdinal?: number
+		result: unknown
+		isError: boolean
+		makeUpdate: (acpToolCallId: string) => Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
+		publishedUpdate?: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>
+		resultTimestamp: boolean
+		afterPublish?: (update: Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>) => void
 	}[]
 	/**
 	 * Consumed queue echoes waiting for the actual source UserMessage. Raw

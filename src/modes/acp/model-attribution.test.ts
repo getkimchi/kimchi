@@ -7,7 +7,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { describe, expect, it } from "vitest"
 import { CAPABILITIES_KEY } from "./capabilities.js"
-import { emittedModelMetaFor, type ModelAttribution, modelAttributionFrom, modelMetaFor } from "./model-attribution.js"
+import { type ModelAttribution, modelAttributionFrom, modelMetaFor } from "./model-attribution.js"
 
 function message(fields: Partial<AssistantMessage>): AssistantMessage {
 	return {
@@ -93,22 +93,5 @@ describe("modelMetaFor", () => {
 	it("always attaches when it cannot dedup — no messageId or no seen-map", () => {
 		expect(modelMetaFor(new Map(), undefined, routed)).toEqual({ [CAPABILITIES_KEY]: routed })
 		expect(modelMetaFor(undefined, "km.0", routed)).toEqual({ [CAPABILITIES_KEY]: routed })
-	})
-})
-
-describe("emittedModelMetaFor", () => {
-	const routed: ModelAttribution = { modelId: "kimchi-dev/glm-5.3", requestedModelId: "kimchi-dev/auto" }
-
-	it("returns the actual emitted attribution for a later timestamped chunk", () => {
-		const seen = new Map<string, ModelAttribution>()
-		modelMetaFor(seen, "km.0", routed)
-		expect(emittedModelMetaFor(seen, "km.0")).toEqual({ [CAPABILITIES_KEY]: routed })
-	})
-
-	it("does not fabricate attribution for an unknown block or missing identity", () => {
-		const seen = new Map<string, ModelAttribution>()
-		expect(emittedModelMetaFor(seen, "km.0")).toBeUndefined()
-		expect(emittedModelMetaFor(seen, undefined)).toBeUndefined()
-		expect(emittedModelMetaFor(undefined, "km.0")).toBeUndefined()
 	})
 })

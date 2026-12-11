@@ -2950,6 +2950,45 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		await promptP
 	})
 
+	it("keeps a follow-up's expanded text when a matching steer is consumed later", async () => {
+		const { conn: recordingConn, updates } = createRecordingConnection()
+		const localAgent = new KimchiAcpAgent(recordingConn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		const { sessionId: sid } = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "queue_update", steering: [], followUp: ["expanded source"] } as AgentSessionEvent)
+			sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
+			fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+			fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+			fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 20 } })
+			fake.emit({ type: "message_start", message: { role: "user", content: "expanded source", timestamp: 30 } })
+			fake.emit(agentEnd())
+		}
+		const sessions = Reflect.get(localAgent, "sessions") as Map<
+			string,
+			{ steerEchoRewrites: Array<{ original: string; rewritten: string }> }
+		>
+		const promptP = localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "go" }] })
+		await promptP
+
+		const echoed = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
+		expect(echoed).toHaveLength(2)
+		expect(echoed.map((item) => item.update)).toMatchObject([
+			{
+				content: { type: "text", text: "expanded source" },
+				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.020Z" } },
+			},
+			{
+				content: { type: "text", text: "/skill:review" },
+				_meta: { "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.030Z" } },
+			},
+		])
+	})
+
 	// Arms a turn that hangs until abort() runs — emulating a still-running
 	// turn when session/cancel arrives. onAbort runs inside abortImpl after
 	// the hang flag flips, while prompt() is still parked.
@@ -4597,13 +4636,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{
-				"kimchi.dev": {
-					modelId: "kimchi-dev/glm-5.3",
-					requestedModelId: "kimchi-dev/auto",
-					sourceTimestamp: "1970-01-01T00:00:00.000Z",
-				},
-			},
+			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
 		])
 	})
 
@@ -4632,7 +4665,10 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				sourceTimestamp: "1970-01-01T00:00:00.000Z",
 			},
 		}
-		expect(metasFor("agent_message_chunk")).toEqual([expectedMeta, expectedMeta])
+		expect(metasFor("agent_message_chunk")).toEqual([
+			expectedMeta,
+			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
+		])
 	})
 
 	it("attaches the same _meta on the first agent_thought_chunk", async () => {
@@ -4682,13 +4718,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
-			{
-				"kimchi.dev": {
-					modelId: "kimchi-dev/glm-5.3",
-					requestedModelId: "kimchi-dev/auto",
-					sourceTimestamp: "1970-01-01T00:00:00.000Z",
-				},
-			},
+			{ "kimchi.dev": { sourceTimestamp: "1970-01-01T00:00:00.000Z" } },
 		])
 	})
 
@@ -6412,21 +6442,18 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		})
 	})
 
-	it.each([
-		{ label: "distinct", firstId: "provider-a", secondId: "provider-b" },
-		{ label: "repeated", firstId: "dup", secondId: "dup" },
-	])("emits immediate terminals and only unambiguous $label provider id source timestamps", async (fixture) => {
+	it("emits immediate terminals and source timestamps for distinct provider ids", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			for (const [toolCallId, text] of [
-				[fixture.firstId, "slow A"],
-				[fixture.secondId, "fast B"],
+				["provider-a", "slow A"],
+				["provider-b", "fast B"],
 			] as const) {
 				fake.emit({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: text } })
 			}
 			for (const [toolCallId, text] of [
-				[fixture.secondId, "fast B"],
-				[fixture.firstId, "slow A"],
+				["provider-b", "fast B"],
+				["provider-a", "slow A"],
 			] as const) {
 				fake.emit({
 					type: "tool_execution_end",
@@ -6436,72 +6463,99 @@ describe("KimchiAcpAgent tool execution stream", () => {
 					isError: false,
 				})
 			}
-
-			const immediateTerminals = updates.filter(
-				(notification) =>
-					notification.update.sessionUpdate === "tool_call_update" && notification.update.status === "completed",
-			)
-			expect(immediateTerminals.map((notification) => notification.update)).toMatchObject([
-				{
-					toolCallId: "kt.bash.1",
-					content: [{ content: { text: "fast B" } }],
-					_meta: { piToolCallId: fixture.secondId },
-				},
-				{
-					toolCallId: "kt.bash.0",
-					content: [{ content: { text: "slow A" } }],
-					_meta: { piToolCallId: fixture.firstId },
-				},
-			])
 			expect(
-				immediateTerminals.every(
-					(notification) =>
-						(notification.update._meta?.["kimchi.dev"] as { resultCreatedAt?: string } | undefined)?.resultCreatedAt ===
-						undefined,
-				),
-			).toBe(true)
-
-			// Pi's Promise.all publishes results in assistant start order, not end order.
-			toolResultSource(fake, fixture.firstId, "bash", "slow A", 101)
-			toolResultSource(fake, fixture.secondId, "bash", "fast B", 202)
+				updates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
+			).toHaveLength(2)
+			toolResultSource(fake, "provider-a", "bash", "slow A", 101)
+			toolResultSource(fake, "provider-b", "bash", "fast B", 202)
 			fake.emit(agentEnd())
 		}
 		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
 
-		const allUpdates = updates.filter((notification) => notification.update.sessionUpdate === "tool_call_update")
-		expect(
-			allUpdates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
-		).toHaveLength(2)
-		const timestampPatches = allUpdates.filter(
-			(notification) =>
-				(notification.update._meta?.["kimchi.dev"] as { resultCreatedAt?: string } | undefined)?.resultCreatedAt !==
-				undefined,
+		const terminal = updates.filter(
+			(notification) => (notification.update as { status?: string }).status === "completed",
 		)
-		const overlappingRepeatedId = fixture.firstId === fixture.secondId
-		expect(timestampPatches.map((notification) => notification.update)).toEqual(
-			overlappingRepeatedId
-				? []
-				: [
-						{
-							sessionUpdate: "tool_call_update",
-							toolCallId: "kt.bash.0",
-							_meta: {
-								piToolCallId: fixture.firstId,
-								"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" },
-							},
-						},
-						{
-							sessionUpdate: "tool_call_update",
-							toolCallId: "kt.bash.1",
-							_meta: {
-								piToolCallId: fixture.secondId,
-								"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" },
-							},
-						},
-					],
+		expect(terminal.map((notification) => notification.update)).toMatchObject([
+			{ toolCallId: "kt.bash.1", content: [{ content: { text: "fast B" } }] },
+			{ toolCallId: "kt.bash.0", content: [{ content: { text: "slow A" } }] },
+		])
+		const patches = updates.filter((notification) => notification.update._meta?.["kimchi.dev"] !== undefined)
+		expect(patches.map((notification) => notification.update)).toEqual([
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.bash.0",
+				_meta: { piToolCallId: "provider-a", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" } },
+			},
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.bash.1",
+				_meta: { piToolCallId: "provider-b", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" } },
+			},
+		])
+	})
+
+	it.each([
+		{ order: "FIFO", completion: ["slow A", "fast B"] },
+		{ order: "LIFO", completion: ["fast B", "slow A"] },
+	] as const)("correlates repeated-id $order completion by source result instead of completion order", async ({
+		completion,
+	}) => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			for (const text of ["slow A", "fast B"]) {
+				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: text } })
+			}
+			for (const text of completion) {
+				fake.emit({
+					type: "tool_execution_end",
+					toolCallId: "dup",
+					toolName: "bash",
+					result: { content: [{ type: "text", text }] },
+					isError: false,
+				})
+			}
+			// Neither completion can identify its ACP row until Pi publishes source results.
+			expect(
+				updates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
+			).toHaveLength(0)
+			toolResultSource(fake, "dup", "bash", "slow A", 101)
+			toolResultSource(fake, "dup", "bash", "fast B", 202)
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+
+		const terminal = updates.filter(
+			(notification) => (notification.update as { status?: string }).status === "completed",
 		)
-		for (const notification of timestampPatches) {
-			if (notification.update.sessionUpdate !== "tool_call_update") throw new Error("Expected tool update")
+		expect(terminal.map((notification) => notification.update)).toMatchObject([
+			{
+				toolCallId: "kt.bash.0",
+				content: [{ content: { text: "slow A" } }],
+				rawOutput: { content: [{ type: "text", text: "slow A" }] },
+				_meta: { piToolCallId: "dup" },
+			},
+			{
+				toolCallId: "kt.bash.1",
+				content: [{ content: { text: "fast B" } }],
+				rawOutput: { content: [{ type: "text", text: "fast B" }] },
+				_meta: { piToolCallId: "dup" },
+			},
+		])
+		expect(JSON.stringify(terminal)).not.toContain("resultCreatedAt")
+		const patches = updates.filter((notification) => notification.update._meta?.["kimchi.dev"] !== undefined)
+		expect(patches.map((notification) => notification.update)).toEqual([
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.bash.0",
+				_meta: { piToolCallId: "dup", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" } },
+			},
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "kt.bash.1",
+				_meta: { piToolCallId: "dup", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" } },
+			},
+		])
+		for (const notification of patches) {
 			expect(notification.update).not.toHaveProperty("status")
 			expect(notification.update).not.toHaveProperty("content")
 			expect(notification.update).not.toHaveProperty("rawInput")
@@ -6509,57 +6563,98 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		}
 	})
 
-	it("omits ambiguous repeated-id result times while retaining execution-order terminal content", async () => {
+	it("does not cross-associate different tool names with otherwise identical repeated-id results", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
-			const calls = [
-				["repeat", "first"],
-				["other", "other"],
-				["repeat", "second"],
-			] as const
-			for (const [id, text] of calls) {
-				fake.emit({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command: text } })
-			}
-			for (const [id, text] of [calls[2], calls[1], calls[0]]) {
+			fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "read", args: { path: "same" } })
+			fake.emit({
+				type: "tool_execution_start",
+				toolCallId: "dup",
+				toolName: "write",
+				args: { path: "/tmp/acp-repeated-id-tool-name", content: "new" },
+			})
+			for (const toolName of ["write", "read"]) {
 				fake.emit({
 					type: "tool_execution_end",
-					toolCallId: id,
-					toolName: "bash",
-					result: { content: [{ type: "text", text }] },
+					toolCallId: "dup",
+					toolName,
+					result: { content: [{ type: "text", text: "same result" }], details: {} },
 					isError: false,
 				})
 			}
-			// Pi emits source results in assistant start order: first, other, second.
-			toolResultSource(fake, "repeat", "bash", "first", 10)
-			toolResultSource(fake, "other", "bash", "other", 30)
-			toolResultSource(fake, "repeat", "bash", "second", 20)
+			toolResultSource(fake, "dup", "read", "same result", 10)
+			toolResultSource(fake, "dup", "write", "same result", 20)
 			fake.emit(agentEnd())
 		}
 		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+
 		const terminal = updates.filter(
-			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
+			(notification) => (notification.update as { status?: string }).status === "completed",
 		)
-		expect(terminal.map((u) => (u.update as { toolCallId: string }).toolCallId)).toEqual([
-			"kt.bash.2",
-			"kt.bash.1",
-			"kt.bash.0",
-		])
-		expect(
-			terminal.map((u) => (u.update as { content: Array<{ content: { text: string } }> }).content[0].content.text),
-		).toEqual(["second", "other", "first"])
-		expect(terminal.map((u) => u.update._meta)).toEqual([
-			{ piToolCallId: "repeat" },
-			{ piToolCallId: "other" },
-			{ piToolCallId: "repeat" },
-		])
-		const patches = updates.filter((u) => u.update._meta?.["kimchi.dev"] !== undefined)
-		expect(patches.map((u) => u.update)).toEqual([
+		expect(terminal.map((notification) => notification.update)).toMatchObject([
+			{ toolCallId: "kt.read.0", content: [{ type: "content", content: { text: "same result" } }] },
 			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.1",
-				_meta: { piToolCallId: "other", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.030Z" } },
+				toolCallId: "kt.write.1",
+				content: [
+					{ type: "content", content: { text: "same result" } },
+					{ type: "diff", path: "/tmp/acp-repeated-id-tool-name", oldText: null, newText: "new" },
+				],
 			},
 		])
+	})
+
+	it("routes repeated-id progress only when its prepared args identify one invocation", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			for (const text of ["slow A", "fast B"]) {
+				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: text } })
+			}
+			for (const text of ["slow A", "fast B"]) {
+				fake.emit({
+					type: "tool_execution_update",
+					toolCallId: "dup",
+					toolName: "bash",
+					args: { command: text },
+					partialResult: { content: [{ type: "text", text: `partial ${text}` }] },
+				})
+			}
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const progress = updates.filter(
+			(notification) =>
+				(notification.update as { status?: string }).status === "in_progress" &&
+				notification.update.sessionUpdate === "tool_call_update",
+		)
+		expect(progress.map((notification) => notification.update)).toMatchObject([
+			{ toolCallId: "kt.bash.0", content: [{ content: { text: "partial slow A" } }] },
+			{ toolCallId: "kt.bash.1", content: [{ content: { text: "partial fast B" } }] },
+		])
+	})
+
+	it("suppresses repeated-id progress when prepared args are indistinguishable", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			for (let index = 0; index < 2; index++) {
+				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: "same" } })
+			}
+			fake.emit({
+				type: "tool_execution_update",
+				toolCallId: "dup",
+				toolName: "bash",
+				args: { command: "same" },
+				partialResult: { content: [{ type: "text", text: "ambiguous partial" }] },
+			})
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		expect(
+			updates.some(
+				(notification) =>
+					notification.update.sessionUpdate === "tool_call_update" &&
+					(notification.update as { status?: string }).status === "in_progress",
+			),
+		).toBe(false)
 	})
 
 	it("ignores early, wrong, and duplicate source results and drains an orphan exactly once", async () => {
