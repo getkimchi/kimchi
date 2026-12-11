@@ -49,6 +49,7 @@ export function createSideChatHost(): {
 			selection = undefined
 		}),
 		requestRender: vi.fn(),
+		restoreTerminalTitle: vi.fn(),
 	} as unknown as SideChatHost
 	return {
 		host,
