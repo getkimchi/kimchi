@@ -14,7 +14,7 @@ function wakeCalls(fake: FakeRemoteWorkspace) {
 }
 
 test("search and drill into a workspace's sessions", async ({ terminal }) => {
-	// Newest first: the list sorts by last activity, which is the create time here.
+	// Newest first: the list sorts by the create time.
 	const fake = await startFakeRemoteWorkspace({
 		workspaces: [
 			{ id: "ws-store", description: "storefront-redesign", status: "ACTIVE", createTime: "2026-12-03T00:00:00Z" },

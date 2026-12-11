@@ -130,7 +130,8 @@ describe("RemoteWorkspacePanel", () => {
 			const text = textOf(panel)
 			expect(text).toContain("Remote workspaces")
 			expect(text).toContain("/ search")
-			expect(text).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+LAST ACTIVITY/)
+			expect(text).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+CREATED/)
+			expect(text).not.toContain("LAST ACTIVITY")
 			expect(text).toContain("alpha")
 			expect(text).toContain("beta")
 			expect(text).toContain(WORKSPACE_HINT_1)
@@ -1297,10 +1298,10 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel(treeNodes, { quota })
 			details(panel)
 			const lines = panel.render(120).map(stripTerminalSequences)
-			const lastActivity = lines.findIndex((l) => l.includes("Last activity"))
+			const created = lines.findIndex((l) => l.includes("Created "))
 			const you = lines.findIndex((l) => l.includes("you:"))
-			expect(lastActivity).toBeGreaterThan(-1)
-			expect(you).toBeGreaterThan(lastActivity)
+			expect(created).toBeGreaterThan(-1)
+			expect(you).toBeGreaterThan(created)
 			press(panel, ESC)
 			expect(summaryLine(panel)).toBeUndefined()
 		})
@@ -1626,6 +1627,47 @@ describe("RemoteWorkspacePanel", () => {
 		expect(textOf(panel, 64)).toContain("Hibernated: no running sessions. Saved chats are kept.")
 	})
 
+	describe("workspace creation date", () => {
+		// The API reports no workspace activity, so the list must not claim one.
+		const now = Date.now()
+		const used = node({
+			row: {
+				id: "ws-1",
+				name: "used",
+				status: "active",
+				sessionCount: 0,
+				createdAt: new Date(now - 3 * 86_400_000),
+				lastActivityAt: new Date(now - 60_000),
+			},
+		})
+
+		it("shows the creation date in the list, not the activity", () => {
+			const line = stripTerminalSequences(lineWith(makePanel([used]).panel, "used"))
+			expect(line).toContain("3d ago")
+			expect(line).not.toContain("1m ago")
+		})
+
+		it("shows the creation date in the details, with no activity", () => {
+			const { panel } = makePanel([used])
+			press(panel, "i")
+			expect(textOf(panel)).toMatch(/Created\s+3d ago \(\d{4}-\d\d-\d\d /)
+			expect(textOf(panel)).not.toContain("Last activity")
+		})
+
+		it("shows a dash without a date", () => {
+			const { panel } = makePanel([node({ row: { ...used.row, createdAt: undefined } })])
+			expect(stripTerminalSequences(lineWith(panel, "used"))).toMatch(/Active\s+-\s/)
+		})
+
+		it("keeps the activity of a session, which tmux reports", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain("LAST ACTIVITY")
+			press(panel, "i")
+			expect(textOf(panel)).toContain("Last activity")
+		})
+	})
+
 	describe("sessions level at common widths", () => {
 		for (const width of [120, 80, 40]) {
 			it(`shows the resume row and each note without overflow at width ${width}`, () => {
@@ -1673,15 +1715,15 @@ describe("RemoteWorkspacePanel", () => {
 
 		it("shows every column when there is room", () => {
 			const { panel } = makePanel(longNodes)
-			expect(header(panel, 60)).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+LAST ACTIVITY/)
+			expect(header(panel, 60)).toMatch(/WORKSPACE\s+SESSIONS\s+STATUS\s+CREATED/)
 		})
 
-		it("drops LAST ACTIVITY first", () => {
+		it("drops CREATED first", () => {
 			const { panel } = makePanel(longNodes)
-			const h = header(panel, 45)
+			const h = header(panel, 40)
 			expect(h).toContain("STATUS")
 			expect(h).toContain("SESSIONS")
-			expect(h).not.toContain("LAST")
+			expect(h).not.toContain("CREATED")
 		})
 
 		it("drops STATUS next", () => {

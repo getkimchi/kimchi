@@ -34,7 +34,7 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 ```
 ╭───────────────────────────── Remote workspaces ──────────────────────────────╮
 │ / search                                                                     │
-│   WORKSPACE               SESSIONS  STATUS      LAST ACTIVITY                │
+│   WORKSPACE               SESSIONS  STATUS      CREATED                      │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │   + Create new workspace                                                     │
@@ -51,6 +51,7 @@ last opened, changed or created in this kimchi process, or on the first one. Aft
 delete or stop, or when a session is no longer running, the panel opens again and shows the
 result above the key hints until the next key. The same text stays in the chat.
 The key hints name only the keys that work on the selected row.
+Workspaces are sorted by creation date, newest first. The API does not report their last activity.
 `›` after a name means the workspace has running sessions to show with `→`.
 
 Rows show the workspace name as you typed it, the same as the console (for example
@@ -158,8 +159,8 @@ Rename and delete keep you in the panel and refresh it. The panel opens again at
 level. Every other action closes it. `/sync` is no longer a key in this panel. Use the `/sync`
 command.
 
-In a narrow terminal the columns go away in this order: LAST ACTIVITY, STATUS, SESSIONS. Then the
-name is cut. The hint wraps onto more lines.
+In a narrow terminal the columns go away in this order: CREATED (LAST ACTIVITY on the session
+level), STATUS, SESSIONS. Then the name is cut. The hint wraps onto more lines.
 
 ## Statuses
 

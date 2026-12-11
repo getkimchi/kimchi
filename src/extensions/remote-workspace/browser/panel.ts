@@ -487,8 +487,7 @@ export class RemoteWorkspacePanel implements Component {
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
 				["Status", STATUS_LABEL[row.status]],
 				["Sessions", target.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
-				["Created", abs(row.createdAt)],
-				["Last activity", `${rel(row.lastActivityAt)} (${abs(row.lastActivityAt)})`],
+				["Created", `${rel(row.createdAt)} (${abs(row.createdAt)})`],
 			]
 		}
 		const session = target.node
@@ -506,7 +505,7 @@ export class RemoteWorkspacePanel implements Component {
 		]
 	}
 
-	private lastLabel(d: Date | undefined): string {
+	private ageLabel(d: Date | undefined): string {
 		return d ? formatRelativeTime(d, this.now) : "-"
 	}
 
@@ -622,19 +621,20 @@ export class RemoteWorkspacePanel implements Component {
 		const values: Record<string, (n: RemoteWorkspaceNode) => string> = {
 			sessions: (n) => String(n.row.sessionCount),
 			status: (n) => STATUS_LABEL[n.row.status],
-			last: (n) => this.lastLabel(n.row.lastActivityAt),
+			// Not the activity: the API reports none, and `lastActivityAt` only repeats this date.
+			created: (n) => this.ageLabel(n.row.createdAt),
 		}
 		const column = (id: string, header: string): TableColumn => ({
 			id,
 			header,
 			width: Math.max(visibleWidth(header), ...this.nodes.map((n) => visibleWidth(values[id]?.(n) ?? ""))),
 		})
-		const columns = [column("sessions", "SESSIONS"), column("status", "STATUS"), column("last", "LAST ACTIVITY")]
+		const columns = [column("sessions", "SESSIONS"), column("status", "STATUS"), column("created", "CREATED")]
 		const nameNatural = Math.max(
 			visibleWidth("WORKSPACE"),
 			...this.nodes.map((n) => visibleWidth(workspaceName(n) + sessionsMarker(n))),
 		)
-		const fit = fitColumns(contentW - 2, nameNatural, columns, ["last", "status", "sessions"])
+		const fit = fitColumns(contentW - 2, nameNatural, columns, ["created", "status", "sessions"])
 		const gap = " ".repeat(GAP)
 		const header = [cell("WORKSPACE", fit.nameW), ...fit.columns.map((c) => cell(c.header, c.width))].join(gap)
 
@@ -675,7 +675,7 @@ export class RemoteWorkspacePanel implements Component {
 				header: "LAST ACTIVITY",
 				width: Math.max(
 					visibleWidth("LAST ACTIVITY"),
-					...node.sessions.map((s) => visibleWidth(this.lastLabel(s.lastActivityAt))),
+					...node.sessions.map((s) => visibleWidth(this.ageLabel(s.lastActivityAt))),
 				),
 			},
 		]
@@ -698,7 +698,7 @@ export class RemoteWorkspacePanel implements Component {
 			const cells = fit.columns.map((c) =>
 				c.id === "status"
 					? cell(STATUS_LABEL[session.status], c.width, statusStyle(theme, session.status))
-					: cell(this.lastLabel(session.lastActivityAt), c.width),
+					: cell(this.ageLabel(session.lastActivityAt), c.width),
 			)
 			return [`${prefix}${name}`, ...cells].join(gap)
 		})
