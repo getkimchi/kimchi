@@ -39,7 +39,12 @@ import {
 	pinWorkContinuation,
 	readContinuationHistory,
 } from "./work-attribution/links.js"
-import { subscribeFileReconciliation } from "./work-attribution/reconcile-supervisor.js"
+import {
+	readReconciliationStatus,
+	reconciliationHealth,
+	reconciliationStaleWarning,
+} from "./work-attribution/reconcile-status.js"
+import { reconciliationStartedAt, subscribeFileReconciliation } from "./work-attribution/reconcile-supervisor.js"
 import {
 	captureWorkScope,
 	readWorkScope,
@@ -1214,6 +1219,9 @@ export function createWorkAttributionExtension(
 					// The work's issue comes first; other extensions add PR and lookup lines.
 					details.lines.push(...workIssueLines(readWorkIssue(getAgentDir(), details.workId)))
 					pi.events.emit(WORK_DETAILS_REQUEST_EVENT, details)
+					const startedAt = reconciliationStartedAt()
+					const health = reconciliationHealth(readReconciliationStatus(getAgentDir()), startedAt, Date.now())
+					const staleWarning = health.stale ? reconciliationStaleWarning(health.staleForMs) : undefined
 					const stopped =
 						matchingLimit && workMatchingEnabled()
 							? `Work matching skipped the last input: ${matchingLimit}. It stays in the current work, as with matching off.`
@@ -1221,6 +1229,7 @@ export function createWorkAttributionExtension(
 					if (stopped) details.lines.push(stopped)
 					// The terminal browses recent works; other modes and every subcommand print text.
 					if (!value && ctx.mode === "tui") {
+						if (staleWarning) notifyUser(ctx, staleWarning, "warning")
 						// The browser lists works, so say here that matching stopped.
 						if (stopped) notifyUser(ctx, stopped, "info")
 						const browser = await readWorkBrowser(getAgentDir(), details)
@@ -1232,7 +1241,13 @@ export function createWorkAttributionExtension(
 						return
 					}
 					details.lines.push(...workCostDetails(getAgentDir(), details.workId))
-					notifyUser(ctx, [...notice, `Work ID: ${details.workId}`, ...details.lines].join("\n"), "info")
+					notifyUser(
+						ctx,
+						[...(staleWarning ? [staleWarning] : []), ...notice, `Work ID: ${details.workId}`, ...details.lines].join(
+							"\n",
+						),
+						staleWarning ? "warning" : "info",
+					)
 				} catch (error) {
 					warnWorkAttribution(ctx, error)
 				}

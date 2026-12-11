@@ -1,5 +1,6 @@
 import type { PendingRepository, ReportingState } from "@getkimchi/kimchi-bridge/reconcile"
 import { describe, expect, it } from "vitest"
+import type { ReconciliationStatus } from "../work-attribution/reconcile-status.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const now = Date.UTC(2026, 9, 8, 12)
@@ -40,7 +41,85 @@ const state = (entries: [string, PendingRepository][], fields: Partial<Reporting
 	...fields,
 })
 
+const reconciliationStatus = (fields: Partial<ReconciliationStatus> = {}): ReconciliationStatus => ({
+	version: 1,
+	pid: process.pid,
+	mode: "worker",
+	lastPassOutcome: "completed",
+	recentCrashes: 0,
+	updatedAt: now,
+	...fields,
+})
+
 describe("/pr-reporting status", () => {
+	it("shows a live background worker and its last completed pass", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({ worker: { pid: 4242, build: "a".repeat(40) }, lastPassAt: now - 30_000 }),
+		})
+		expect(status.text).toContain("Reconciliation Background worker (pid 4242)")
+		expect(status.text).toContain("               Last pass 30 seconds ago")
+	})
+
+	it("shows worker mode without a live worker pid", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus(),
+		})
+		expect(status.text).toContain("Reconciliation Background worker\n")
+	})
+
+	it("explains inline reconciliation", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({ mode: "inline", inlineReason: "build-mismatch" }),
+		})
+		expect(status.text.replace(/\n\s+/g, " ")).toContain(
+			"In this session: the worker file belongs to another version (an update may be in progress)",
+		)
+	})
+
+	it("identifies a status file written by another session", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({ pid: process.pid + 1 }),
+		})
+		expect(status.text.replace(/\n\s+/g, " ")).toContain(`run by another Kimchi session (pid ${process.pid + 1})`)
+	})
+
+	it("shows Starting before the first status write", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+		})
+		expect(status.text).toContain("Reconciliation Starting")
+	})
+
+	it("omits the row when reconciliation is not running", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: false,
+			stale: false,
+			status: reconciliationStatus(),
+		})
+		expect(status.text).not.toContain("Reconciliation")
+	})
+
+	it("warns when no reconciliation pass has finished", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: true,
+			staleForMs: 181_000,
+		})
+		expect(status.warning).toBe(true)
+		expect(status.text.replace(/\n\s+/g, " ")).toContain(
+			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
+		)
+	})
+
 	it("keeps event delivery, retry failures and legacy repository counts separate", () => {
 		const status = statusText(state([], { enabled: false, error: undefined }), undefined, now, [
 			{
