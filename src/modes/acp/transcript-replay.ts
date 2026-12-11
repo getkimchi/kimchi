@@ -7,6 +7,7 @@ import { parseToolCallId } from "../../sandbox/worker/acp-protocol.js"
 import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from "../../shared/bash-background-settle.js"
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
+import { replayNativeCompactionEntry } from "./compaction-updates.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import type { SessionRecord } from "./session-record.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
@@ -40,6 +41,7 @@ export interface TranscriptReplayHost {
 		exposeManualHandoff: boolean,
 	): Record<string, unknown> | undefined
 	clientOptedIntoMcpOAuthTurn(): boolean
+	clientSupportsCompaction(): boolean
 	/** Same capability-gated Agent presentation (`name`/`kind`) the live path applies. */
 	presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate
 	/** Same native child-session link the live path appends to Agent content. */
@@ -217,8 +219,9 @@ function collectBashBackgroundSettles(entries: BranchEntry[]): Map<string, Repla
 // session/update notifications per content block — text, thinking, tool
 // calls. Tool results are paired with their originating toolCall by id so
 // the historical tool render shape (tool_call + terminal tool_call_update)
-// matches what live turns produce. Compaction / branch_summary /
-// model_change entries emit nothing — using getBranch() (raw entries)
+// matches what live turns produce. Compaction entries replay as native
+// updates only for clients with session.compaction; branch_summary /
+// model_change entries emit nothing. Using getBranch() (raw entries)
 // instead of buildSessionContext() avoids surfacing compaction summaries
 // as synthetic user messages. Custom entries: the artifact-recorder
 // extension's rows are adopted as the turn's exact artifacts (recorded
@@ -260,6 +263,7 @@ export function replayTranscript(
 	}
 
 	for (const entry of entries) {
+		if (host.clientSupportsCompaction() && replayNativeCompactionEntry(sessionId, entry, entries, host)) continue
 		if (entry && entry.type === "custom") {
 			const custom = entry as { customType?: unknown; data?: unknown }
 			if (custom.customType === COMPACT_COMMAND_ENTRY_TYPE && isCompactCommandEntryData(custom.data)) {

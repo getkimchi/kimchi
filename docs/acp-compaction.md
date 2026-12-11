@@ -1,12 +1,12 @@
 # ACP compaction wire contract
 
 How context compaction is driven, tracked, and reflected over the ACP wire —
-the `_kimchi.dev/compact` and `_kimchi.dev/compact_abort` ext methods, the
-`agent_activity` lifecycle notifications, and the post-compaction
-`usage_update` refresh. Everything here rides ACP's standard channels plus the
-`kimchi.dev` ext namespace; nothing is advertised in capabilities, so clients
-that ignore the extensions see a working session that simply never surfaces
-compaction progress.
+the `_kimchi.dev/compact` and `_kimchi.dev/compact_abort` ext methods, native
+ACP v1 compaction updates, the `agent_activity` lifecycle notifications, and
+the post-compaction `usage_update` refresh. Native lifecycle and summary
+updates require the client's `session.compaction: {}` capability. Clients that
+omit it retain the previous behavior: custom activity notifications and usage
+refreshes, with no native compaction updates or replay rows.
 
 ## Driving compaction: `_kimchi.dev/compact`
 
@@ -71,15 +71,37 @@ status on success ("Context compacted from N tokens.") or the
 cancelled/failed outcome. The full summary is deliberately NOT printed —
 mirroring the TUI's collapsed-by-default `[compaction]` row; ACP chat
 surfaces have no expand affordance — but stays available programmatically
-in the `_kimchi.dev/compact` ext-method response (and in the runtime's
-compaction entry). The PromptResponse carries `stopReason: "end_turn"` for
+in the `_kimchi.dev/compact` ext-method response, through native compaction
+summary updates for capable clients, and in the runtime's compaction entry.
+The PromptResponse carries `stopReason: "end_turn"` for
 `completed`/`failed`, or `cancelled` when the compaction was aborted.
 
-## Lifecycle: `_kimchi.dev/agent_activity`
+## Native lifecycle: `compaction_update` and `compaction_summary_chunk`
 
-Compaction streams no transcript or session-update traffic by design — the
-session's messages don't change until the summary commits. Progress rides the
-`agent_activity` ext notification, forwarded verbatim from pi session events:
+When `initialize` advertises `clientCapabilities.session.compaction: {}`, every
+manual or automatic compaction also becomes one ID-addressed ACP v1 timeline
+entity. `compaction_start` emits `compaction_update` with `status:
+"in_progress"`. `compaction_end` emits the terminal `completed`, `failed`, or
+`cancelled` status; failures include the human-readable `errorMessage` when pi
+provides one. A successful result emits one `compaction_summary_chunk`
+containing the complete retained summary before its `completed` update. Pi does
+not expose incremental summary deltas, so Kimchi deliberately does not invent
+smaller chunks.
+
+The ACP-owned ID is unique within the session and stable across `session/load`.
+Start and terminal facts are persisted before emission as metadata-only
+`acp-compaction-lifecycle` custom entries; terminal success rows reference Pi's
+compaction entry rather than duplicating its summary. Replay emits the same
+update/chunk sequence and ID. Compaction entries written before native support
+(or while the capability was absent) replay as a completed entity with a
+summary chunk, using an ID derived from the persisted entry ID. No lifecycle
+custom entries are written for clients without the capability.
+
+## Legacy lifecycle: `_kimchi.dev/agent_activity`
+
+The session's messages don't change until the summary commits. Independent of
+native capability support, progress also rides the `agent_activity` ext
+notification, forwarded verbatim from pi session events:
 
 | `kind`                         | fires when                                    | notable fields |
 | ------------------------------ | --------------------------------------------- | -------------- |
@@ -142,8 +164,11 @@ Semantics:
   (`tryParseCompactCommand`, `COMPACT_COMMAND_ENTRY_TYPE`),
   `src/modes/acp/server.ts` (`runCompactCommand`, `replayTranscript`)
 - Activity forwarding: `src/modes/acp/activity-updates.ts`
-- Lifecycle + value refresh: `src/modes/acp/server.ts`
-  (`onSessionEvent`, `emitPostCompactionUsage`)
-- Unit tests: `src/modes/acp/server.test.ts`
-  ("KimchiAcpAgent post-compaction usage_update", "compact command"); e2e:
-  `tests/e2e/acp/compaction.test.ts`
+- Native lifecycle persistence, emission + replay: `src/modes/acp/compaction-updates.ts`
+- Capability detection: `getClientSupportsCompaction` in `src/modes/acp/capabilities.ts`
+- Live dispatch + value refresh: `src/modes/acp/server.ts`
+  (`onSessionEvent`, `emitPostCompactionUsage`); replay integration:
+  `src/modes/acp/transcript-replay.ts`
+- Unit tests: `src/modes/acp/compaction-updates.test.ts`,
+  `src/modes/acp/server.test.ts` ("KimchiAcpAgent post-compaction
+  usage_update", "compact command"); e2e: `tests/e2e/acp/compaction.test.ts`

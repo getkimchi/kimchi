@@ -219,6 +219,7 @@ import {
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
 	getClientOptedIntoSessionMessages,
+	getClientSupportsCompaction,
 	getClientSupportsMethod,
 	kimchiDevMetaOf,
 	MCP_OAUTH_TURN_CAPABILITY,
@@ -235,6 +236,7 @@ import {
 	discoverSkillCommandsMap,
 	tryParseCompactCommand,
 } from "./commands.js"
+import { emitNativeCompactionEnd, emitNativeCompactionStart } from "./compaction-updates.js"
 import { handleAuthStatus } from "./ext-methods/auth-status.js"
 import { type CompactResponse, handleCompact } from "./ext-methods/compact.js"
 import { handleCompactAbort } from "./ext-methods/compact-abort.js"
@@ -554,6 +556,7 @@ export class KimchiAcpAgent {
 		toolResultContent,
 		wireSafeToolResult,
 		clientOptedIntoMcpOAuthTurn: () => getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
+		clientSupportsCompaction: () => getClientSupportsCompaction(this.clientCapabilities),
 		presentToolCall: (toolName, update) => this.presentToolCall(toolName, update),
 		agentContent: (sessionId, toolName, piToolCallId, content) =>
 			this.agentContent(sessionId, toolName, piToolCallId, content),
@@ -3022,11 +3025,17 @@ export class KimchiAcpAgent {
 		// see a prompt-owned turn (finalizeTurn and friends) read entry.turn
 		// directly.
 		const turn = entry.turn ?? entry.unsolicitedTurn
-		// Stall/retry/compaction events have no schema session-update type —
-		// forward them as a kimchi.dev activity notification so the client can
-		// pin a running turn's pause to its cause. No-op for transcript/tool
-		// events, which carry their own schema updates.
+		// Forward stall/retry/compaction causes through the legacy activity
+		// extension. Capable clients additionally receive native ACP compaction
+		// lifecycle updates below; transcript/tool events use their schema updates.
 		emitAgentActivityUpdate(this.conn, sessionId, event)
+		if (getClientSupportsCompaction(this.clientCapabilities)) {
+			if (event.type === "compaction_start") {
+				emitNativeCompactionStart(sessionId, entry, this.transcriptReplayHost)
+			} else if (event.type === "compaction_end") {
+				emitNativeCompactionEnd(sessionId, entry, event, this.transcriptReplayHost)
+			}
+		}
 		// Routed-model pick changes mirror the transcript entry as an ext
 		// notification; change-only, per the extension's dedup.
 		emitRoutedModelUpdate(this.conn, sessionId, event)
