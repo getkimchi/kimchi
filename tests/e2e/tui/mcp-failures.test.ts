@@ -324,6 +324,52 @@ test("keeps long gateway resource names distinct and callable", async ({ termina
 	)
 })
 
+test("routes same-named PHP resources through semantic aliases", async ({ terminal }) => {
+	const resources = [
+		{ name: "PHP", uri: "posthog://skills/error-tracking/php", description: "PostHog error tracking for PHP" },
+		{ name: "PHP", uri: "posthog://skills/integration/php", description: "PostHog integration for PHP" },
+	]
+	const calls = ["error_tracking", "integration"].map((category) =>
+		directMcpCall(`read_php_${category}`, {}, { serverName: "gateway" }),
+	)
+	await runMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-semantic-resource-aliases",
+			mcp: {
+				transport: "http",
+				serverName: "gateway",
+				directTools: true,
+				lifecycle: "eager",
+				exposeResources: true,
+				behavior: {
+					catalogResources: resources,
+					resources: resources.map((resource, index) => ({
+						uri: resource.uri,
+						response: { contents: [{ uri: resource.uri, mimeType: "text/plain", text: `php-guide-${index}` }] },
+					})),
+				},
+			},
+			responses: [...calls.map((call) => call.response), modelReply("Both PHP guides remained available.")],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Read the PHP error-tracking and integration guides")
+			await waitForText(terminal, "Both PHP guides remained available.", { timeoutMs: STREAM_TIMEOUT_MS })
+			for (const [index, resource] of resources.entries()) {
+				expect(fixture.mcp.hasEvent("resource_read", { uri: resource.uri })).toBe(true)
+				expect(toolResultText(fixture.fake.requests, calls[index])).toContain(`php-guide-${index}`)
+			}
+			const advertisedTools = JSON.stringify(fixture.fake.requests.map((request) => request.body))
+			expect(advertisedTools).toContain("gateway_read_php_error_tracking")
+			expect(advertisedTools).toContain("PostHog error tracking for PHP")
+			expect(advertisedTools).toContain("gateway_read_php_integration")
+			expect(advertisedTools).toContain("PostHog integration for PHP")
+			expect(fullText(terminal)).not.toContain("tools skipped")
+			trace.step("semantic names and descriptions selected two distinct PHP resources without a warning")
+		},
+	)
+})
+
 test("propagates agent-turn cancellation to an in-flight MCP request", async ({ terminal }) => {
 	const slow = gatewayMcpCall("slow")
 	await runMcpKimchiSession(

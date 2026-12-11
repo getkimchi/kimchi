@@ -74,6 +74,50 @@ test("uses cached MCP metadata to call a direct tool after restart", async ({ te
 	)
 })
 
+test("preserves semantic resource aliases and routes across restart", async ({ terminal }) => {
+	const first = directMcpCall("read_php_error_tracking", {})
+	const second = directMcpCall("read_php_integration", {})
+	const resources = [
+		{ name: "PHP", uri: "posthog://skills/error-tracking/php", description: "PostHog error tracking for PHP" },
+		{ name: "PHP", uri: "posthog://skills/integration/php", description: "PostHog integration for PHP" },
+	]
+	await runRestartableMcpKimchiSession(
+		terminal,
+		{
+			artifactName: "mcp-restart-resource-aliases",
+			mcp: {
+				directTools: ["read_php"],
+				lifecycle: "lazy",
+				exposeResources: true,
+				behavior: {
+					catalogResources: resources,
+					resources: resources.map((resource, index) => ({
+						uri: resource.uri,
+						response: { contents: [{ uri: resource.uri, mimeType: "text/plain", text: `restart-php-guide-${index}` }] },
+					})),
+				},
+			},
+			responses: [
+				first.response,
+				modelReply("The first PHP resource populated the cache."),
+				second.response,
+				modelReply("The second PHP resource used the same cached aliases."),
+			],
+		},
+		async (fixture, session, trace) => {
+			await session.turn("Read the PHP error-tracking guide", "The first PHP resource populated the cache.")
+			await fixture.mcp.waitForEvent("resource_read", { where: { uri: resources[0].uri } })
+			expect(toolResultText(fixture.fake.requests, first)).toContain("restart-php-guide-0")
+
+			await session.restart()
+			await session.turn("Read the PHP integration guide", "The second PHP resource used the same cached aliases.")
+			await fixture.mcp.waitForEvent("resource_read", { where: { uri: resources[1].uri } })
+			expect(toolResultText(fixture.fake.requests, second)).toContain("restart-php-guide-1")
+			trace.step("live and cached aliases routed each PHP resource to its distinct URI")
+		},
+	)
+})
+
 test("invalidates cached MCP metadata when the server config changes", async ({ terminal }) => {
 	const warmCache = gatewayMcpCall("echo", { message: "warm-config-cache" })
 	const searchAfterChange = searchMcpTools("fixture_echo", { serverName: "fixture" })
