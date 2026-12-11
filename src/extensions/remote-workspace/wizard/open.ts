@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { basename } from "node:path"
 import { resolveEndpoints } from "../../../config.js"
 import { withRawInputCapture } from "../../shared-input.js"
@@ -47,6 +48,7 @@ export interface ShowWizardOptions {
 export interface CreateWizardDeps {
 	client?: CreateClient
 	gitClient?: GitClient
+	newId?: () => string
 	showWizard?: (ctx: TeleportContext, options: ShowWizardOptions) => Promise<WizardExit>
 }
 
@@ -113,7 +115,12 @@ type CreateResult =
 	/** The workspace exists but is not usable yet; the user was told. */
 	| { kind: "stopped" }
 
-async function createAndWait(ctx: TeleportContext, client: CreateClient, state: WizardState): Promise<CreateResult> {
+async function createAndWait(
+	ctx: TeleportContext,
+	client: CreateClient,
+	id: string,
+	state: WizardState,
+): Promise<CreateResult> {
 	const name = state.name.trim()
 	const templateName = state.template?.kind === "template" ? state.template.template.name : undefined
 	const abort = new AbortController()
@@ -127,10 +134,9 @@ async function createAndWait(ctx: TeleportContext, client: CreateClient, state: 
 		},
 	})
 
-	let id: string
 	try {
 		progress.step("Creating workspace")
-		id = (await client.create({ name, templateName })).id
+		await client.create({ id, name, templateName })
 		progress.complete("Workspace created")
 	} catch (err) {
 		progress.stop()
@@ -189,6 +195,8 @@ export async function openCreateWizard(
 	}
 	const createIndex = WIZARD_STEPS.findIndex((step) => step.id === "create")
 
+	// One id for every retry: a failed create may still have made the workspace.
+	const id = (deps.newId ?? randomUUID)()
 	let state = initialWizardState({ firstWorkspace: opts.firstWorkspace, name: basename(ctx.cwd) })
 	while (true) {
 		const exit = await show(ctx, { initial: state, templates, gitApps, onOpenSecrets, gitClient })
@@ -204,7 +212,7 @@ export async function openCreateWizard(
 			return { kind: "handed-off" }
 		}
 
-		const result = await createAndWait(ctx, client, exit.state)
+		const result = await createAndWait(ctx, client, id, exit.state)
 		if (result.kind === "retry") {
 			// Keep every answer; only the error is new.
 			state = { ...goToStep(exit.state, createIndex, WIZARD_STEPS), createError: result.message }

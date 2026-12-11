@@ -28,7 +28,7 @@ function notices(ctx: TeleportContext, severity: string): string[] {
 function fakeClient(overrides: Partial<CreateClient> = {}): CreateClient {
 	return {
 		listTemplates: vi.fn(async () => [{ id: "t-1", name: "python", description: "Python" }]),
-		create: vi.fn(async () => ({ id: "ws-new" })),
+		create: vi.fn(async () => {}),
 		waitUntilReady: vi.fn(async (_id: string, _signal: AbortSignal, onStep: (step: "starting") => void) => {
 			onStep("starting")
 		}),
@@ -75,7 +75,7 @@ async function run(ctx: TeleportContext, deps: CreateWizardDeps, firstWorkspace 
 		ctx,
 		createFakeRemoteWorkspaceService({ orgId: "org-7" }),
 		{ firstWorkspace },
-		{ gitClient: fakeGitClient(), ...deps },
+		{ gitClient: fakeGitClient(), newId: () => "ws-new", ...deps },
 	)
 }
 
@@ -176,7 +176,7 @@ describe("openCreateWizard", () => {
 		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
 		const { showWizard } = scriptedWizard(submitWith({ name: "  shop  " }))
 		await run(ctx, { client, showWizard })
-		expect(client.create).toHaveBeenCalledWith({ name: "shop", templateName: "python" })
+		expect(client.create).toHaveBeenCalledWith({ id: "ws-new", name: "shop", templateName: "python" })
 		expect(client.waitUntilReady).toHaveBeenCalledWith("ws-new", expect.any(AbortSignal), expect.any(Function))
 	})
 
@@ -185,7 +185,7 @@ describe("openCreateWizard", () => {
 		const client = fakeClient()
 		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
 		await run(ctx, { client, showWizard: scriptedWizard(submitWith({ template: { kind: "default" } })).showWizard })
-		expect(client.create).toHaveBeenCalledWith({ name: "proj", templateName: undefined })
+		expect(client.create).toHaveBeenCalledWith({ id: "ws-new", name: "proj", templateName: undefined })
 	})
 
 	it.each([
@@ -215,7 +215,7 @@ describe("openCreateWizard", () => {
 		const create = vi
 			.fn()
 			.mockRejectedValueOnce(new RemoteQuotaError("Unable to provision workspace: user CPU limit exceeded", 429))
-			.mockResolvedValueOnce({ id: "ws-2" })
+			.mockResolvedValueOnce(undefined)
 		const client = fakeClient({ create })
 		const { showWizard, shown } = scriptedWizard(
 			submitWith({ name: "shop", credentialsDone: true, stepIndex: CREATE_TAB }),
@@ -230,7 +230,43 @@ describe("openCreateWizard", () => {
 			createError: "You've reached your workspace limit: user CPU limit exceeded.",
 		})
 		expect(client.waitUntilReady).toHaveBeenCalledTimes(1)
-		expect(outcome).toMatchObject({ kind: "created", workspace: { id: "ws-2" } })
+		expect(outcome).toMatchObject({ kind: "created", workspace: { id: "ws-new" } })
+	})
+
+	it("every retry uses the same id, so a lost reply cannot make a second workspace", async () => {
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		let n = 0
+		const newId = vi.fn(() => `ws-${++n}`)
+		const create = vi
+			.fn<CreateClient["create"]>()
+			.mockRejectedValueOnce(new Error("This operation was aborted"))
+			.mockRejectedValueOnce(new RemoteNetworkError("Missing uri in workspace response"))
+			.mockResolvedValueOnce(undefined)
+		const client = fakeClient({ create })
+		const { showWizard } = scriptedWizard(submitWith(), submitWith({ name: "renamed" }), submitWith())
+		const outcome = await run(ctx, { client, showWizard, newId })
+		expect(create.mock.calls.map(([input]) => input.id)).toEqual(["ws-1", "ws-1", "ws-1"])
+		expect(create.mock.calls[1]?.[0].name).toBe("renamed")
+		expect(client.waitUntilReady).toHaveBeenCalledWith("ws-1", expect.any(AbortSignal), expect.any(Function))
+		expect(outcome).toMatchObject({ kind: "created", workspace: { id: "ws-1" } })
+	})
+
+	it("mints a new uuid each time the wizard is opened", async () => {
+		const ids: string[] = []
+		for (let i = 0; i < 2; i++) {
+			const ctx = makeCtx()
+			vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+			const client = fakeClient({
+				create: vi.fn(async ({ id }) => {
+					ids.push(id)
+				}),
+			})
+			await run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard, newId: undefined })
+		}
+		expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/)
+		expect(ids[1]).toMatch(/^[0-9a-f-]{36}$/)
+		expect(ids[0]).not.toBe(ids[1])
 	})
 
 	it("a 403 shows the server message on the Create tab", async () => {

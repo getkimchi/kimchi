@@ -36,16 +36,15 @@ function bodyOf(init: RequestInit | undefined): unknown {
 }
 
 describe("createCreateClient", () => {
-	it("creates with a template: PUT to a fresh id with description and templateName", async () => {
+	it("creates with a template: PUT to the given id with description and templateName", async () => {
 		const fetch = fakeFetch()
 		const client = createCreateClient({
 			credentials: () => ({ token: "key" }),
 			endpoint: BASE,
 			orgId: ORG,
 			fetch,
-			newId: () => "id-1",
 		})
-		await expect(client.create({ name: "proj", templateName: "python" })).resolves.toEqual({ id: "id-1" })
+		await client.create({ id: "id-1", name: "proj", templateName: "python" })
 		const [put] = callsTo(fetch, "PUT")
 		expect(String(put?.[0])).toBe(`${WORKSPACES}/id-1`)
 		expect(bodyOf(put?.[1])).toEqual({ description: "proj", options: {}, templateName: "python" })
@@ -54,25 +53,23 @@ describe("createCreateClient", () => {
 	it("creates with Default: neither templateName nor spec", async () => {
 		const fetch = fakeFetch()
 		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
-		await client.create({ name: "proj" })
+		await client.create({ id: "id-1", name: "proj" })
 		const body = bodyOf(callsTo(fetch, "PUT")[0]?.[1])
 		expect(body).toEqual({ description: "proj", options: {} })
 	})
 
-	it("mints a new uuid for every create", async () => {
+	it("repeats the PUT to the same id when called again with it", async () => {
 		const fetch = fakeFetch()
 		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
-		const first = await client.create({ name: "a" })
-		const second = await client.create({ name: "b" })
-		expect(first.id).toMatch(/^[0-9a-f-]{36}$/)
-		expect(second.id).toMatch(/^[0-9a-f-]{36}$/)
-		expect(first.id).not.toBe(second.id)
+		await client.create({ id: "id-1", name: "a" })
+		await client.create({ id: "id-1", name: "b" })
+		expect(callsTo(fetch, "PUT").map(([url]) => String(url))).toEqual([`${WORKSPACES}/id-1`, `${WORKSPACES}/id-1`])
 	})
 
 	it("throws the server error of a failed create", async () => {
 		const fetch = vi.fn(async () => json({ message: "template required" }, 409))
 		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
-		await expect(client.create({ name: "a" })).rejects.toMatchObject({
+		await expect(client.create({ id: "id-1", name: "a" })).rejects.toMatchObject({
 			name: "RemoteAuthError",
 			statusCode: 409,
 			serverMessage: "template required",
@@ -137,7 +134,7 @@ describe("createCreateClient", () => {
 			waitForReady: vi.fn(async () => {}),
 		})
 		await client.listTemplates()
-		await client.create({ name: "a" })
+		await client.create({ id: "id-1", name: "a" })
 		await client.waitUntilReady("id-1", new AbortController().signal, () => {})
 		expect(credentials).toHaveBeenCalledTimes(3)
 		const auth = (i: number) => new Headers(fetch.mock.calls[i]?.[1]?.headers).get("Authorization")
