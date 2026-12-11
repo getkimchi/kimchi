@@ -78,6 +78,7 @@ describe("ACP handler registration", () => {
 			AGENT_METHODS.session_fork,
 			AGENT_METHODS.session_close,
 			AGENT_METHODS.session_set_config_option,
+			AGENT_METHODS.session_set_title,
 			AGENT_METHODS.session_prompt,
 		]
 		const supportedNotifications: string[] = [AGENT_METHODS.session_cancel]
@@ -91,7 +92,6 @@ describe("ACP handler registration", () => {
 			AGENT_METHODS.session_unarchive,
 			AGENT_METHODS.session_status,
 			AGENT_METHODS.session_options,
-			AGENT_METHODS.session_set_title,
 			AGENT_METHODS.auth_status,
 		]
 		const unsupportedNotifications: string[] = [AGENT_METHODS.mcp_message]

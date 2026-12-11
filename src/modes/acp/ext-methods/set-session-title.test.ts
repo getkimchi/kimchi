@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { BaseFakeAgentSession, makeAcpConn, makeAcpSessionFactory } from "../__mocks__/fake-agent-session.js"
 import { AVAILABLE_EXT_METHODS } from "../capabilities.js"
 import { KimchiAcpAgent } from "../server.js"
+import { normalizeSessionTitle } from "./set-session-title.js"
 
 class FakeAgentSession extends BaseFakeAgentSession {}
 
@@ -12,6 +13,36 @@ function makeAgent(session: FakeAgentSession) {
 		sessionFactory: makeAcpSessionFactory(session),
 	})
 }
+
+describe("normalizeSessionTitle", () => {
+	it("rejects a non-string title", () => {
+		expect(() => normalizeSessionTitle(123)).toThrow(/title is required and must be a string/)
+		expect(() => normalizeSessionTitle(undefined)).toThrow(/title is required and must be a string/)
+	})
+
+	it("rejects a title that is empty after normalization", () => {
+		expect(() => normalizeSessionTitle("   ")).toThrow(/title must not be empty/)
+		expect(() => normalizeSessionTitle("\n")).toThrow(/title must not be empty/)
+	})
+
+	it("rejects a title over the length limit", () => {
+		expect(() => normalizeSessionTitle("a".repeat(300))).toThrow(
+			/title must be no longer than 256 characters \(received: 300\)/,
+		)
+	})
+
+	it("accepts a title at the length limit", () => {
+		expect(normalizeSessionTitle("a".repeat(256))).toBe("a".repeat(256))
+	})
+
+	it("collapses whitespace and newlines into single spaces", () => {
+		expect(normalizeSessionTitle("  Fix   the\nlogin\r\nbug  ")).toBe("Fix the login bug")
+	})
+
+	it("allows an empty title when asked (the Kimchi extension clears the name)", () => {
+		expect(normalizeSessionTitle("   ", { allowEmpty: true })).toBe("")
+	})
+})
 
 describe("KimchiAcpAgent extMethod set_session_title", () => {
 	it("sets the session title for a known session", async () => {

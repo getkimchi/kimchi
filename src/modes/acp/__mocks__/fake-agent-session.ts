@@ -26,6 +26,10 @@ export class BaseFakeAgentSession {
 		getSessionDir: () => "/tmp",
 		getCwd: () => "/tmp",
 		appendCustomEntry: () => "entry-id",
+		// The ACP server reads the stored name back to answer session/set_title
+		// with the title it actually persisted. Overridden by suites that
+		// simulate a rename.
+		getSessionName: (): string | undefined => undefined,
 	}
 	setSessionName = vi.fn()
 	extensionRunner = { emit: async () => {} }
