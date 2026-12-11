@@ -477,7 +477,7 @@ describe("subagent registry and child projection", () => {
 		])
 	})
 
-	it("uses each parent and child record's own assistant and result timestamps for repeated ids", async () => {
+	it("uses each parent and child record's own assistant timestamps", async () => {
 		const { agent, root, updates } = await createRoot("parent")
 		agents.push(agent)
 		const child = new ProjectionFakeSession("native-child")
@@ -540,27 +540,7 @@ describe("subagent registry and child projection", () => {
 			["parent", { piToolCallId: "shared-provider-id" }],
 			["native-child", { piToolCallId: "shared-provider-id" }],
 		])
-		const timestampPatches = updates.filter(
-			(entry) =>
-				(update(entry)._meta as Record<string, { resultCreatedAt?: string }> | undefined)?.["kimchi.dev"]
-					?.resultCreatedAt !== undefined,
-		)
-		expect(timestampPatches.map((entry) => [entry.sessionId, update(entry)._meta])).toEqual([
-			[
-				"native-child",
-				{
-					piToolCallId: "shared-provider-id",
-					"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.444Z" },
-				},
-			],
-			[
-				"parent",
-				{
-					piToolCallId: "shared-provider-id",
-					"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.333Z" },
-				},
-			],
-		])
+		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
 	})
 
 	it("releases child subscriptions and tool links when the parent closes", async () => {
@@ -603,19 +583,11 @@ describe("subagent registry and child projection", () => {
 				result: { content: [{ type: "text", text: "done" }], details: {} },
 				isError: false,
 			} as unknown as AgentSessionEvent)
-			emitToolResultSource(root, "provider-agent-call", "Agent", "done", 404)
 		}
 		start()
 		createChild(agent, childEvent("parent", child))
 		finish()
-		const firstTerminal = updates.findLast((item) => update(item).status === "completed")
-		expect(JSON.stringify(firstTerminal)).toContain('{"type":"session","sessionId":"native-child"}')
-		expect(JSON.stringify(firstTerminal)).not.toContain("resultCreatedAt")
-		expect(
-			(update(updates.at(-1) as SessionNotification)._meta as Record<string, unknown> | undefined)?.["kimchi.dev"],
-		).toEqual({
-			resultCreatedAt: "1970-01-01T00:00:00.404Z",
-		})
+		expect(JSON.stringify(updates.at(-1))).toContain('{"type":"session","sessionId":"native-child"}')
 
 		updates.length = 0
 		start()

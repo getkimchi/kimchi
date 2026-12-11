@@ -267,13 +267,9 @@ import {
 	forwardUnsentMessageText as projectUnsentMessageText,
 } from "./live-message-projection.js"
 import {
-	beginLiveToolRun,
 	clearPendingLiveSourceBuffers,
 	drainPendingLiveSourceBuffers,
-	markToolExecutionEnd,
 	publishMatchingUserSourceEcho,
-	publishToolResultTimestamp,
-	trackToolExecutionStart,
 	userMessageText,
 } from "./live-source-buffers.js"
 import {
@@ -1076,7 +1072,6 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingToolResultTimes: new Map(),
 				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
@@ -1730,7 +1725,6 @@ export class KimchiAcpAgent {
 				nextToolCallId: 0,
 				toolCallIdMap: new Map(),
 				pendingAgentSessionLinks: new Map(),
-				pendingToolResultTimes: new Map(),
 				pendingUserSourceEchoes: [],
 				heldBackgroundToolCalls: new Map(),
 				skillCommands: new Map(),
@@ -2900,7 +2894,6 @@ export class KimchiAcpAgent {
 				entry.streamedText.clear()
 				entry.emittedModelMeta.clear()
 				entry.toolCallIdMap.clear()
-				beginLiveToolRun(entry)
 				// An unsolicited run started (no prompt owns it): allocate its
 				// passive bookkeeping so its streamed text, tool calls, and usage
 				// forward exactly like a prompt turn's. agent_start fires per
@@ -3158,10 +3151,6 @@ export class KimchiAcpAgent {
 			}
 			case "message_end": {
 				const msg = event.message
-				if (msg.role === "toolResult") {
-					publishToolResultTimestamp(entry, msg, (notification) => this.send(notification))
-					return
-				}
 				if (msg.role !== "assistant") return
 				// Unsolicited run (no active prompt — see forwardAssistantDelta):
 				// publish the resolved model pick, flush any text streaming never
@@ -3296,7 +3285,6 @@ export class KimchiAcpAgent {
 					turn.pendingFileChanges.set(event.toolCallId, fileChanges)
 				}
 				const acpToolCallId = this.getOrAllocateAcpToolCallId(entry, event.toolCallId, event.toolName)
-				trackToolExecutionStart(entry, event.toolCallId, acpToolCallId)
 				const rawInput = this.displayArgs(sessionId, event.toolName, event.args)
 				if (turn.announcedToolCallIds.has(event.toolCallId)) {
 					// Pending tool_call was already sent via toolcall_start → emit update
@@ -3471,8 +3459,6 @@ export class KimchiAcpAgent {
 					// the model may recycle the pi id later and a recycled id must get a
 					// FRESH ACP id, never the held one. Turn-scoped state goes too — the
 					// owning turn may finalize while the process is still running.
-					// A handoff has no terminal ToolResultMessage time: the outcome arrives later.
-					markToolExecutionEnd(entry, event.toolCallId, false)
 					this.retireToolCall(entry, turn, event.toolCallId, { removeFromHidden: true })
 					holdAndWatchBackgroundToolCall(
 						{
@@ -3534,8 +3520,6 @@ export class KimchiAcpAgent {
 					}),
 				)
 				this.send({ sessionId, update })
-				// Nested results carry no top-level source ToolResultMessage time.
-				markToolExecutionEnd(entry, event.toolCallId, !event.parentToolCallId)
 				const agentId = backgroundAgentIdFromResult(event.result)
 				if (
 					!event.isError &&

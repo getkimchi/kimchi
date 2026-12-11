@@ -128,7 +128,7 @@ function expectChunksUseOwnAssistantSources(
 	expect(chunks.map((chunk) => chunk._meta?.["kimchi.dev"]?.sourceTimestamp)).toEqual(expectedTimestamps)
 }
 
-function expectTerminalResultUsesOwnSource(
+function expectTerminalResultWithoutLiveTime(
 	fixture: AcpFixture,
 	sessionId: string,
 	messages: StoredMessage[],
@@ -156,18 +156,6 @@ function expectTerminalResultUsesOwnSource(
 	)
 	expect(update.status).toBe(sourceResult.isError === true ? "failed" : "completed")
 	expect(update._meta).toEqual({ piToolCallId })
-	const timestampPatches = updates.filter(
-		(notification) => notification.update._meta?.["kimchi.dev"]?.resultCreatedAt !== undefined,
-	)
-	expect(timestampPatches).toHaveLength(1)
-	expect(timestampPatches[0]?.update).toEqual({
-		sessionUpdate: "tool_call_update",
-		toolCallId: update.toolCallId,
-		_meta: { piToolCallId, "kimchi.dev": { resultCreatedAt: sourceIso(sourceResult) } },
-	})
-	expect(updates.indexOf(terminal[0] as (typeof updates)[number])).toBeLessThan(
-		updates.indexOf(timestampPatches[0] as (typeof updates)[number]),
-	)
 
 	// Live rawOutput is the execution result, not replay's persisted
 	// ToolResultMessage projection. Each scenario supplies its exact tool shape;
@@ -177,9 +165,8 @@ function expectTerminalResultUsesOwnSource(
 	expect(update.rawOutput).not.toHaveProperty("toolCallId")
 	expect(update.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 
+	// Live streaming sends no result time; replay carries resultCreatedAt.
 	for (const notification of updates) {
-		if (notification.update.sessionUpdate !== "tool_call_update") continue
-		if (terminal.includes(notification) || timestampPatches.includes(notification)) continue
 		expect(notification.update._meta?.["kimchi.dev"]?.resultCreatedAt).toBeUndefined()
 	}
 }
@@ -192,7 +179,7 @@ describe("ACP integration — live source timestamps", () => {
 	})
 
 	it(
-		"timestamps every assistant delta and pairs one terminal bash result with its persisted source",
+		"timestamps every assistant delta and sends one terminal bash result without a live result time",
 		async () => {
 			const sourceToolCallId = "live-source-bash"
 			const firstDeltas = ["Live ", "source ", "timestamps."]
@@ -224,7 +211,7 @@ describe("ACP integration — live source timestamps", () => {
 				`assistant tool call ${sourceToolCallId}`,
 			)
 			expectChunksUseOwnAssistantSources(fixture, sessionId, messages, [firstDeltas, finalDeltas])
-			expectTerminalResultUsesOwnSource(fixture, sessionId, messages, sourceToolCallId, (sourceResult) => ({
+			expectTerminalResultWithoutLiveTime(fixture, sessionId, messages, sourceToolCallId, (sourceResult) => ({
 				content: sourceResult.content,
 				details: sourceResult.details,
 			}))
@@ -378,7 +365,7 @@ describe("ACP integration — live source timestamps", () => {
 
 			expectChunksUseOwnAssistantSources(fixture, parentId, parentMessages, [parentFirstDeltas, parentFinalDeltas])
 			expectChunksUseOwnAssistantSources(fixture, childId, childMessages, [childFirstDeltas, childFinalDeltas])
-			expectTerminalResultUsesOwnSource(fixture, childId, childMessages, childToolCallId, (sourceResult) => ({
+			expectTerminalResultWithoutLiveTime(fixture, childId, childMessages, childToolCallId, (sourceResult) => ({
 				content: sourceResult.content,
 				structuredContent: childSource,
 			}))

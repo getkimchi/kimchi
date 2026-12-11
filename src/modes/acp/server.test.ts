@@ -652,27 +652,6 @@ function agentEnd(): AgentSessionEvent {
 	return { type: "agent_end", messages: [], willRetry: false }
 }
 
-function toolResultSource(
-	fake: FakeAgentSession,
-	toolCallId: string,
-	toolName: string,
-	text: string,
-	timestamp: number,
-	isError = false,
-): void {
-	const message = {
-		role: "toolResult" as const,
-		toolCallId,
-		toolName,
-		content: [{ type: "text" as const, text }],
-		details: {},
-		isError,
-		timestamp,
-	}
-	fake.emit({ type: "message_start", message })
-	fake.emit({ type: "message_end", message })
-}
-
 // Starts a session backed by a FakeAgentSession with the given model plus a
 // recording conn, for tests that assert on the emitted sessionUpdates.
 async function startRecordingSession(model: FakeModel): Promise<{
@@ -6258,7 +6237,6 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				result: { content: [{ type: "text", text: "a\n" }] },
 				isError: false,
 			})
-			toolResultSource(fake, "tc-multi-a", "bash", "a\n", 0)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-multi-b",
@@ -6272,7 +6250,6 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				result: { content: [{ type: "text", text: "b\n" }] },
 				isError: false,
 			})
-			toolResultSource(fake, "tc-multi-b", "bash", "b\n", 1)
 			fake.emit(agentEnd())
 		}
 
@@ -6309,6 +6286,7 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		expect(toolCallUpdates).toEqual([
 			expect.objectContaining({
 				update: expect.objectContaining({
+					sessionUpdate: "tool_call_update",
 					status: "in_progress",
 					toolCallId: acpA,
 					_meta: { piToolCallId: "tc-multi-a" },
@@ -6316,21 +6294,15 @@ describe("KimchiAcpAgent tool execution stream", () => {
 			}),
 			expect.objectContaining({
 				update: expect.objectContaining({
+					sessionUpdate: "tool_call_update",
 					status: "completed",
 					toolCallId: acpA,
 					_meta: { piToolCallId: "tc-multi-a" },
 				}),
 			}),
-			{
-				sessionId,
-				update: {
-					sessionUpdate: "tool_call_update",
-					toolCallId: acpA,
-					_meta: { piToolCallId: "tc-multi-a", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.000Z" } },
-				},
-			},
 			expect.objectContaining({
 				update: expect.objectContaining({
+					sessionUpdate: "tool_call_update",
 					status: "in_progress",
 					toolCallId: acpB,
 					_meta: { piToolCallId: "tc-multi-b" },
@@ -6338,26 +6310,16 @@ describe("KimchiAcpAgent tool execution stream", () => {
 			}),
 			expect.objectContaining({
 				update: expect.objectContaining({
+					sessionUpdate: "tool_call_update",
 					status: "completed",
 					toolCallId: acpB,
 					_meta: { piToolCallId: "tc-multi-b" },
 				}),
 			}),
-			{
-				sessionId,
-				update: {
-					sessionUpdate: "tool_call_update",
-					toolCallId: acpB,
-					_meta: { piToolCallId: "tc-multi-b", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.001Z" } },
-				},
-			},
 		])
 	})
 
-	it.each([
-		{ isError: false, status: "completed", timestamp: 1_700_000_100_001, iso: "2023-11-14T22:15:00.001Z" },
-		{ isError: true, status: "failed", timestamp: 1_700_000_100_002, iso: "2023-11-14T22:15:00.002Z" },
-	] as const)("pairs a $status terminal update with the final source result message_end", async (fixture) => {
+	it("sends live terminal tool updates without a result time", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			fake.emit({ type: "tool_execution_start", toolCallId: "tc-source", toolName: "bash", args: { command: "x" } })
@@ -6366,253 +6328,30 @@ describe("KimchiAcpAgent tool execution stream", () => {
 				toolCallId: "tc-source",
 				toolName: "bash",
 				result: { content: [{ type: "text", text: "captured result" }] },
-				isError: fixture.isError,
+				isError: false,
 			})
 			const message = {
 				role: "toolResult" as const,
 				toolCallId: "tc-source",
 				toolName: "bash",
-				content: [{ type: "text" as const, text: "persisted result" }],
+				content: [{ type: "text" as const, text: "captured result" }],
 				details: {},
-				isError: fixture.isError,
-				timestamp: fixture.timestamp,
+				isError: false,
+				timestamp: 1_700_000_100_001,
 			}
-			expect(updates.some((u) => (u.update as { status?: string }).status === fixture.status)).toBe(true)
-			expect(updates.at(-1)?.update._meta?.["kimchi.dev"]).toBeUndefined()
 			fake.emit({ type: "message_start", message })
 			fake.emit({ type: "message_end", message })
 			fake.emit(agentEnd())
 		}
 		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		const terminal = updates.filter((u) => (u.update as { status?: string }).status === fixture.status)
-		expect(terminal).toHaveLength(1)
-		expect(terminal[0].update).toMatchObject({
+		const toolUpdates = updates.filter((u) => u.update.sessionUpdate === "tool_call_update")
+		expect(toolUpdates.at(-1)?.update).toMatchObject({
 			toolCallId: "kt.bash.0",
-			content: [{ type: "content", content: { type: "text", text: "captured result" } }],
-			rawOutput: { content: [{ type: "text", text: "captured result" }] },
+			status: "completed",
 			_meta: { piToolCallId: "tc-source" },
 		})
-		expect(updates.findLast((u) => u.update._meta?.["kimchi.dev"] !== undefined)?.update).toEqual({
-			sessionUpdate: "tool_call_update",
-			toolCallId: "kt.bash.0",
-			_meta: { piToolCallId: "tc-source", "kimchi.dev": { resultCreatedAt: fixture.iso } },
-		})
-	})
-
-	it("emits immediate terminals and source timestamps for distinct provider ids", async () => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			for (const [toolCallId, text] of [
-				["provider-a", "slow A"],
-				["provider-b", "fast B"],
-			] as const) {
-				fake.emit({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: text } })
-			}
-			for (const [toolCallId, text] of [
-				["provider-b", "fast B"],
-				["provider-a", "slow A"],
-			] as const) {
-				fake.emit({
-					type: "tool_execution_end",
-					toolCallId,
-					toolName: "bash",
-					result: { content: [{ type: "text", text }] },
-					isError: false,
-				})
-			}
-			expect(
-				updates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
-			).toHaveLength(2)
-			toolResultSource(fake, "provider-a", "bash", "slow A", 101)
-			toolResultSource(fake, "provider-b", "bash", "fast B", 202)
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-
-		const terminal = updates.filter(
-			(notification) => (notification.update as { status?: string }).status === "completed",
-		)
-		expect(terminal.map((notification) => notification.update)).toMatchObject([
-			{ toolCallId: "kt.bash.1", content: [{ content: { text: "fast B" } }] },
-			{ toolCallId: "kt.bash.0", content: [{ content: { text: "slow A" } }] },
-		])
-		const patches = updates.filter((notification) => notification.update._meta?.["kimchi.dev"] !== undefined)
-		expect(patches.map((notification) => notification.update)).toEqual([
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.0",
-				_meta: { piToolCallId: "provider-a", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.101Z" } },
-			},
-			{
-				sessionUpdate: "tool_call_update",
-				toolCallId: "kt.bash.1",
-				_meta: { piToolCallId: "provider-b", "kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.202Z" } },
-			},
-		])
-	})
-
-	it.each([
-		{ order: "FIFO", completion: ["slow A", "fast B"] },
-		{ order: "LIFO", completion: ["fast B", "slow A"] },
-	] as const)("omits result times for overlapping same-id invocations completing $order", async ({ completion }) => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			for (const text of ["slow A", "fast B"]) {
-				fake.emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "bash", args: { command: text } })
-			}
-			for (const text of completion) {
-				fake.emit({
-					type: "tool_execution_end",
-					toolCallId: "dup",
-					toolName: "bash",
-					result: { content: [{ type: "text", text }] },
-					isError: false,
-				})
-			}
-			// Terminal delivery is unchanged: each end publishes immediately.
-			expect(
-				updates.filter((notification) => (notification.update as { status?: string }).status === "completed"),
-			).toHaveLength(2)
-			toolResultSource(fake, "dup", "bash", "slow A", 101)
-			toolResultSource(fake, "dup", "bash", "fast B", 202)
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-
-		// Completion order carries no start identity, so neither row gets a source time.
+		// Replay carries resultCreatedAt; live clients already know when the terminal arrived.
 		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
-	})
-
-	it("ignores early, wrong, and duplicate source results and drains an orphan exactly once", async () => {
-		fake.promptImpl = async () => {
-			toolResultSource(fake, "tc-orphan", "bash", "too early", 1)
-			fake.emit({ type: "agent_start" })
-			fake.emit({ type: "tool_execution_start", toolCallId: "tc-orphan", toolName: "bash", args: { command: "x" } })
-			fake.emit({
-				type: "tool_execution_end",
-				toolCallId: "tc-orphan",
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "actual" }] },
-				isError: false,
-			})
-			toolResultSource(fake, "wrong-id", "bash", "wrong", 2)
-			fake.emit({
-				type: "message_start",
-				message: {
-					role: "toolResult",
-					toolCallId: "tc-orphan",
-					toolName: "bash",
-					content: [{ type: "text", text: "start is not final" }],
-					details: {},
-					isError: false,
-					timestamp: 3,
-				},
-			})
-			fake.emit(agentEnd())
-			toolResultSource(fake, "tc-orphan", "bash", "too late", 4)
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		const terminal = updates.filter(
-			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
-		)
-		expect(terminal).toHaveLength(1)
-		expect(terminal[0].update._meta).toEqual({ piToolCallId: "tc-orphan" })
-	})
-
-	it("emits nested results immediately without consuming the outer result timestamp", async () => {
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			fake.emit({ type: "tool_execution_start", toolCallId: "outer", toolName: "bash", args: { command: "outer" } })
-			fake.emit({
-				type: "tool_execution_end",
-				toolCallId: "outer",
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "outer" }] },
-				isError: false,
-			})
-			fake.emit({
-				type: "tool_execution_start",
-				toolCallId: "nested",
-				toolName: "bash",
-				args: { command: "nested" },
-				parentToolCallId: "outer",
-			})
-			fake.emit({
-				type: "tool_execution_end",
-				toolCallId: "nested",
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "nested" }] },
-				isError: false,
-				parentToolCallId: "outer",
-			})
-			expect(updates.filter((u) => (u.update as { status?: string }).status === "completed")).toHaveLength(2)
-			toolResultSource(fake, "outer", "bash", "outer", 123)
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		const terminal = updates.filter(
-			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
-		)
-		expect(terminal).toHaveLength(2)
-		expect(terminal.map((u) => u.update._meta)).toEqual([{ piToolCallId: "outer" }, { piToolCallId: "nested" }])
-		expect(updates.findLast((u) => u.update._meta?.["kimchi.dev"] !== undefined)?.update._meta).toEqual({
-			piToolCallId: "outer",
-			"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.123Z" },
-		})
-	})
-
-	it("clears an unmatched result on cancellation without leaking it into a restarted run", async () => {
-		let aborted = false
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			fake.emit({ type: "tool_execution_start", toolCallId: "reused", toolName: "bash", args: { command: "old" } })
-			fake.emit({
-				type: "tool_execution_end",
-				toolCallId: "reused",
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "old" }] },
-				isError: false,
-			})
-			while (!aborted) await delay(5)
-			fake.emit(agentEnd())
-		}
-		fake.abortImpl = async () => {
-			aborted = true
-		}
-		const cancelled = agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
-		await waitFor(() => updates.some((u) => u.update.sessionUpdate === "tool_call"))
-		await agent.cancel({ sessionId })
-		await cancelled
-		let terminal = updates.filter(
-			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
-		)
-		expect(terminal).toHaveLength(1)
-		expect(terminal[0].update._meta).toEqual({ piToolCallId: "reused" })
-
-		updates.length = 0
-		fake.promptImpl = async () => {
-			fake.emit({ type: "agent_start" })
-			fake.emit({ type: "tool_execution_start", toolCallId: "reused", toolName: "bash", args: { command: "new" } })
-			fake.emit({
-				type: "tool_execution_end",
-				toolCallId: "reused",
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "new" }] },
-				isError: false,
-			})
-			toolResultSource(fake, "reused", "bash", "new", 456)
-			fake.emit(agentEnd())
-		}
-		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "again" }] })
-		terminal = updates.filter(
-			(u) => u.update.sessionUpdate === "tool_call_update" && (u.update as { status?: string }).status === "completed",
-		)
-		expect(terminal).toHaveLength(1)
-		expect(terminal[0].update._meta).toEqual({ piToolCallId: "reused" })
-		expect(updates.findLast((u) => u.update._meta?.["kimchi.dev"] !== undefined)?.update._meta).toEqual({
-			piToolCallId: "reused",
-			"kimchi.dev": { resultCreatedAt: "1970-01-01T00:00:00.456Z" },
-		})
 	})
 
 	// Helper to build a toolcall_delta message_update event with a given toolCallId,

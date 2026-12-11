@@ -1,8 +1,8 @@
 import type { SessionNotification } from "@agentclientprotocol/sdk/unstable"
-import type { ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
+import type { UserMessage } from "@earendil-works/pi-ai"
 import { CAPABILITIES_KEY, kimchiDevMetaOf } from "./capabilities.js"
 import type { SessionRecord } from "./session-record.js"
-import { sourceTimestampMeta, sourceTimestampPayload } from "./source-timestamps.js"
+import { sourceTimestampPayload } from "./source-timestamps.js"
 
 type SendNotification = (notification: SessionNotification) => void
 
@@ -49,64 +49,8 @@ export function publishMatchingUserSourceEcho(
 	}
 }
 
-/** Start a fresh run; result-time associations never cross a run boundary. */
-export function beginLiveToolRun(entry: SessionRecord): void {
-	entry.pendingToolResultTimes.clear()
-}
-
-/**
- * Record a started invocation's ACP row. Pi emits ToolResultMessages in start
- * order (sequential and parallel execution alike), so the head of a provider
- * id's queue owns that id's next source result. A second invocation starting
- * while one with the same provider id is still open makes every such entry
- * ambiguous: completion order carries no start identity, so none gets a time.
- */
-export function trackToolExecutionStart(entry: SessionRecord, piToolCallId: string, acpToolCallId: string): void {
-	const queue = entry.pendingToolResultTimes.get(piToolCallId) ?? []
-	const overlapping = queue.some((pending) => !pending.ended)
-	if (overlapping) for (const pending of queue) pending.ambiguous = true
-	queue.push({ acpToolCallId, ended: false, stamp: false, ambiguous: overlapping })
-	entry.pendingToolResultTimes.set(piToolCallId, queue)
-}
-
-/**
- * Close the open invocation for this provider id. `stamp` is false for results
- * without a terminal ToolResultMessage time of their own (background handoffs,
- * nested calls). Ambiguous entries never receive a time, whichever one ends.
- */
-export function markToolExecutionEnd(entry: SessionRecord, piToolCallId: string, stamp: boolean): void {
-	const open = entry.pendingToolResultTimes.get(piToolCallId)?.find((pending) => !pending.ended)
-	if (!open) return
-	open.ended = true
-	open.stamp = stamp && !open.ambiguous
-}
-
-/** Patch the already-published terminal row with its source ToolResultMessage time. */
-export function publishToolResultTimestamp(
-	entry: SessionRecord,
-	message: ToolResultMessage,
-	send: SendNotification,
-): void {
-	const queue = entry.pendingToolResultTimes.get(message.toolCallId)
-	const pending = queue?.shift()
-	if (queue?.length === 0) entry.pendingToolResultTimes.delete(message.toolCallId)
-	if (!pending?.ended || !pending.stamp) return
-	const resultMeta = sourceTimestampMeta({ field: "resultCreatedAt", value: message.timestamp })
-	if (resultMeta === undefined) return
-	send({
-		sessionId: entry.session.sessionId,
-		update: {
-			sessionUpdate: "tool_call_update",
-			toolCallId: pending.acpToolCallId,
-			// Omission preserves the terminal content/status/rawInput/rawOutput.
-			_meta: { piToolCallId: message.toolCallId, ...resultMeta },
-		},
-	})
-}
-
-/** Drop unmatched result-time associations and release buffered user echoes without a time. */
+/** Release buffered user echoes whose source message never arrived, without a time. */
 export function drainPendingLiveSourceBuffers(entry: SessionRecord, send: SendNotification): void {
-	entry.pendingToolResultTimes.clear()
 	const userEchoes = entry.pendingUserSourceEchoes.splice(0)
 	for (const pending of userEchoes) {
 		for (const notification of pending.notifications) send(notification)
@@ -115,7 +59,6 @@ export function drainPendingLiveSourceBuffers(entry: SessionRecord, send: SendNo
 
 /** Closed records must never leak pending work into a same-id replacement. */
 export function clearPendingLiveSourceBuffers(entry: SessionRecord): void {
-	entry.pendingToolResultTimes.clear()
 	entry.pendingUserSourceEchoes.length = 0
 }
 

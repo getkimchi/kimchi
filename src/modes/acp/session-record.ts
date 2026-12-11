@@ -172,12 +172,6 @@ export type SessionRecord = {
 	 */
 	pendingAgentSessionLinks: Map<string, { toolCallId: string; content?: ToolCallContent[] }>
 	/**
-	 * Started invocations awaiting their source ToolResultMessage time, FIFO per
-	 * provider id (Pi publishes results in start order). Each record owns its
-	 * queue so parent and native-child streams cannot cross-pair.
-	 */
-	pendingToolResultTimes: Map<string, { acpToolCallId: string; ended: boolean; stamp: boolean; ambiguous: boolean }[]>
-	/**
 	 * Consumed queue echoes waiting for the actual source UserMessage. Raw
 	 * queue text performs the match; notifications retain original/display
 	 * text and directed child identity already established at queue removal.
@@ -253,7 +247,6 @@ export function createProjectionSessionRecord(
 		nextToolCallId: 0,
 		toolCallIdMap: new Map(),
 		pendingAgentSessionLinks: new Map(),
-		pendingToolResultTimes: new Map(),
 		pendingUserSourceEchoes: [],
 		heldBackgroundToolCalls: new Map(),
 		skillCommands: new Map(),

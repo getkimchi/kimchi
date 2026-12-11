@@ -26,14 +26,14 @@ Two optional ISO 8601 fields under `_meta["kimchi.dev"]`:
   }
   ```
 
-- **`resultCreatedAt`** on completed or failed top-level tool calls. Live, it
-  arrives as a metadata-only `tool_call_update` right after the terminal update;
-  replay may put it on the terminal update itself:
+- **`resultCreatedAt`** on replayed completed or failed top-level tool calls,
+  on the terminal update itself:
 
   ```json
   {
     "sessionUpdate": "tool_call_update",
     "toolCallId": "kt.bash.0",
+    "status": "completed",
     "_meta": {
       "piToolCallId": "tool-1",
       "kimchi.dev": { "resultCreatedAt": "2024-01-01T00:00:00.456Z" }
@@ -52,7 +52,7 @@ receipt time, load time, or the current time.
 | User message chunk | `sourceTimestamp` | When the user message was created |
 | Assistant message chunk | `sourceTimestamp` | When the assistant request started |
 | Artifact chunk on a text block | `sourceTimestamp` | Same as its text block |
-| Completed/failed top-level tool call | `resultCreatedAt` | When the tool result was created |
+| Replayed completed/failed top-level tool call | `resultCreatedAt` | When the tool result was created |
 
 No time is added to thought chunks, running or in-progress tools, background
 handoffs and their later settles, nested `ctx.executeTool()` calls, initial
@@ -62,26 +62,22 @@ Queued steer and follow-up echoes are held until their user message arrives,
 then sent with its time. Pi emits both back to back, so the order a client sees
 does not change.
 
-## Live tool results
+## Why tool times are replay-only
 
-Pi always publishes tool results in the order the tools started, whether they
-ran one at a time or in parallel. Kimchi records each call's ACP row at start
-and gives the next result for that provider id to the oldest recorded row.
+Live, Kimchi sends a tool's completed/failed update at `tool_execution_end`,
+but Pi creates the `ToolResultMessage` and its timestamp only afterwards. A
+live client already knows when the tool finished, because that is when it
+received the update. Replay is where that time is otherwise lost, so replay
+reads the stored result's time and keeps it out of `rawOutput`.
 
-If two calls with the same provider id are running at the same time, Kimchi
-can't tell which result belongs to which, so neither gets `resultCreatedAt`.
-Their status and progress updates are unaffected.
-
-Pending associations are dropped at the end of a run, on failure, and when the
-session closes, so a stray result can never stamp a later call. Replay reads the
-stored result's time and keeps it out of `rawOutput`.
+For tools that ran in parallel, Pi creates every result only after the whole
+batch finishes, so a replayed `resultCreatedAt` is the batch's end time.
 
 ## Compatibility
 
 These fields need no capability opt-in. A client that ignores
 `_meta["kimchi.dev"]` sees the same content, ids, statuses, raw input/output,
-ordering and turn lifecycle as before. The only new update is the metadata-only
-`resultCreatedAt` patch, which changes no other fields.
+ordering and turn lifecycle as before; no new updates are sent.
 
 Kimchi keeps model attribution and `sourceTimestamp` in one `kimchi.dev` object.
 Under ACP v2 [Metadata Patches](https://agentclientprotocol.com/rfds/v2/meta-patches),
