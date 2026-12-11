@@ -568,6 +568,40 @@ describe("feedback drafts extension", () => {
 		expect(ctx.ui.setStatus).toHaveBeenCalledWith("feedback-drafts", "⚑ 1 feedback draft(s) · /feedback")
 	})
 
+	it("presents the next draft when a second settlement arrives during an open card", async () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const tool = harness.getRegisteredTool("draft_feedback")
+		const ctx = createToolContext({ mode: "tui" })
+		let closeFirst: (() => void) | undefined
+		const firstCard = new Promise<void>((resolve) => {
+			closeFirst = resolve
+		})
+		vi.mocked(ctx.ui.custom)
+			.mockReturnValueOnce(firstCard as never)
+			.mockResolvedValueOnce(undefined as never)
+		const queue = (index: number) =>
+			tool.execute(
+				`call-${index}`,
+				{ title: `Issue ${index}`, area: "ui", details: "Broken" },
+				new AbortController().signal,
+				undefined,
+				ctx,
+			)
+		await queue(1)
+		const settling = harness.emit("agent_settled", { aborted: false }, ctx)
+		await vi.waitFor(() => expect(ctx.ui.custom).toHaveBeenCalledTimes(1))
+		await queue(2)
+		await harness.emit("agent_settled", { aborted: false }, ctx)
+		expect(ctx.ui.custom).toHaveBeenCalledTimes(1)
+		closeFirst?.()
+		await settling
+		expect(ctx.ui.custom).toHaveBeenCalledTimes(2)
+		const drafts = createFeedbackDraftStore(directory).list()
+		expect(drafts).toHaveLength(2)
+		expect(drafts.map((draft) => draft.title)).toEqual(expect.arrayContaining(["Issue 1", "Issue 2"]))
+	})
+
 	it("discards a reviewed draft only after confirmation", async () => {
 		const store = createFeedbackDraftStore(directory)
 		const draft = await store.create(

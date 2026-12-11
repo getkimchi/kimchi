@@ -457,7 +457,7 @@ export default function feedbackDraftsExtension(
 		}
 	}
 
-	pi.on("agent_settled", async (_event, ctx) => {
+	const handleSettled = async (ctx: ExtensionContext) => {
 		const state = stateFor(ctx)
 		if (state.pendingIds.length === 0 || state.showingCard) return
 		if (state.settledNotices >= SETTLED_NOTICE_LIMIT) {
@@ -483,6 +483,11 @@ export default function feedbackDraftsExtension(
 		} finally {
 			state.showingCard = false
 		}
+		if (state.pendingIds.length > 0) await handleSettled(ctx)
+	}
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		await handleSettled(ctx)
 	})
 
 	pi.registerCommand("feedback", {
