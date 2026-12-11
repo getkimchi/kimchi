@@ -65,6 +65,10 @@ function toolResult(): AgentMessage {
 	} as unknown as AgentMessage
 }
 
+function systemMessage(text: string): AgentMessage {
+	return { role: "system", content: [{ type: "text", text }], timestamp: 6 } as unknown as AgentMessage
+}
+
 const model = {
 	id: "claude-opus-5-5",
 	name: "claude-opus-5-5",
@@ -82,7 +86,10 @@ interface WireMessage {
 	content?: Array<Record<string, unknown>>
 }
 
-async function captureMessages(messages: AgentMessage[]): Promise<WireMessage[]> {
+async function captureMessages(
+	messages: AgentMessage[],
+	modelOverride: Model<"anthropic-messages"> = model,
+): Promise<WireMessage[]> {
 	let capturedBody: string | undefined
 	const captureFetch = async (_url: unknown, init: unknown) => {
 		capturedBody = String((init as { body?: unknown })?.body ?? "")
@@ -93,7 +100,7 @@ async function captureMessages(messages: AgentMessage[]): Promise<WireMessage[]>
 	}
 	try {
 		const s = stream(
-			model,
+			modelOverride,
 			normalizeContext({
 				systemPrompt: "You are a serializer test.",
 				tools: [],
@@ -117,7 +124,7 @@ function thinkingBlocks(message: WireMessage | undefined): number {
 }
 
 describe("anthropic serializer: consecutive assistant turns with thinking", () => {
-	it("keeps thinking blocks only on the last assistant of a run", async () => {
+	it("should keep thinking blocks only on the last assistant of a run", async () => {
 		const messages = await captureMessages([
 			userMessage("hi"),
 			assistantStopTurn("one", "1"),
@@ -138,7 +145,7 @@ describe("anthropic serializer: consecutive assistant turns with thinking", () =
 		expect(result.some((block) => block.type === "tool_result")).toBe(true)
 	})
 
-	it("drops an assistant turn that was only thinking", async () => {
+	it("should drop an assistant turn that was only thinking", async () => {
 		const messages = await captureMessages([
 			userMessage("hi"),
 			{
@@ -158,10 +165,66 @@ describe("anthropic serializer: consecutive assistant turns with thinking", () =
 		expect(thinkingBlocks(assistants[0]), "the remaining turn keeps its thinking").toBe(1)
 	})
 
-	it("keeps thinking blocks in a normal alternating conversation", async () => {
+	it("should keep thinking blocks when assistant turns alternate with user turns", async () => {
 		const messages = await captureMessages([userMessage("hi"), assistantToolTurn("1"), toolResult()])
 		const assistants = messages.filter((m) => m.role === "assistant")
 		expect(assistants).toHaveLength(1)
 		expect(thinkingBlocks(assistants[0]), "a lone tool turn keeps its thinking").toBe(1)
+	})
+
+	it("should strip thinking from an earlier assistant separated only by a system message", async () => {
+		const midSystemModel = {
+			...model,
+			compat: { supportsMidConvoSystemMessages: true },
+		} as unknown as Model<"anthropic-messages">
+		const messages = await captureMessages(
+			[
+				userMessage("hi"),
+				assistantStopTurn("one", "1"),
+				systemMessage("a turn-driving reminder"),
+				assistantToolTurn("2"),
+				toolResult(),
+			],
+			midSystemModel,
+		)
+		const assistants = messages.filter((m) => m.role === "assistant")
+		expect(assistants, "both turns stay in the request").toHaveLength(2)
+		expect(thinkingBlocks(assistants[0]), "the system message does not break the run").toBe(0)
+		expect(thinkingBlocks(assistants[1]), "the last turn of the run keeps its thinking").toBe(1)
+		expect(
+			messages.some((m) => m.role === "system" && (m.content ?? []).length > 0),
+			"the transcript system message is preserved",
+		).toBe(true)
+	})
+
+	it("should place effort markers on the surviving turns after a drop", async () => {
+		const effortModel = {
+			...model,
+			compat: { supportsMidConvoEffort: true },
+		} as unknown as Model<"anthropic-messages">
+		const thinkingOnlyTurn = {
+			role: "assistant",
+			api: "anthropic-messages",
+			provider: "kimchi-dev/anthropic",
+			model: "claude-opus-5-5",
+			content: [thinkingBlock("only")],
+			providerThinkingLevel: "high",
+			stopReason: "stop",
+			timestamp: 7,
+		} as unknown as AgentMessage
+		const messages = await captureMessages(
+			[userMessage("hi"), thinkingOnlyTurn, { ...assistantToolTurn("1"), providerThinkingLevel: "high" }, toolResult()],
+			effortModel,
+		)
+		const assistants = messages.filter((m) => m.role === "assistant")
+		expect(assistants, "the thinking-only turn is dropped").toHaveLength(1)
+		expect(thinkingBlocks(assistants[0]), "the surviving turn keeps its thinking").toBe(1)
+		const markers = messages.filter((m) => m.role === "system" && (m.content ?? []).length === 0)
+		expect(markers, "one marker before the surviving turn, one at the end").toHaveLength(2)
+		const assistantIndex = messages.indexOf(assistants[0])
+		expect(
+			messages[assistantIndex - 1]?.role === "system" && (messages[assistantIndex - 1]?.content ?? []).length === 0,
+			"the marker sits directly before the surviving assistant turn",
+		).toBe(true)
 	})
 })
