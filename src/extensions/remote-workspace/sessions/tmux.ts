@@ -31,6 +31,8 @@ export interface RunningSession {
 	createdAt: Date
 	lastActivityAt: Date
 	attachedClients: number
+	/** `chatRefOf` the chat kimchi has open there. Unknown while it starts, or with kimchi before 1.43. */
+	chatRef?: string
 }
 
 export interface StartSpec {
@@ -40,6 +42,7 @@ export interface StartSpec {
 	workspaceName: string
 }
 
+const CHAT_REF_RE = /^[0-9a-f]{6}$/
 const SESSION_NAME_RE = /^[a-z0-9-]{1,64}$/
 
 // Real tab characters: tmux prints a backslash-t in a -F format literally.
@@ -83,8 +86,28 @@ function exactTarget(name: string): string {
 	return shellQuote(`=${name}`)
 }
 
+/** The name of the socket kimchi opens for a chat, see session-messages. */
+export function chatRefOf(chatId: string): string {
+	return chatId.slice(-6)
+}
+
+/**
+ * Prints `chat=<session>\t<ref>` for each session. kimchi does not tell tmux
+ * which chat it has open, but the pane's process holds a socket named after it.
+ */
+function chatLinksScript(): string {
+	return [
+		`${tmuxPrefix()} list-panes -a -F '#{session_name}\t#{pane_pid}' 2>/dev/null | while IFS='\t' read -r s p; do`,
+		`for f in /proc/$p/fd/*; do l=$(readlink "$f" 2>/dev/null);`,
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell expansion
+		'case "$l" in socket:*) i=${l#socket:?}; i=${i%?};',
+		`awk -v i="$i" -v s="$s" '$7==i && $8 ~ /\\/live-sessions\\/[0-9a-f]+\\.sock$/ {n=split($8,a,"/"); r=a[n]; sub(/\\.sock$/,"",r); print "chat=" s "\t" r}' /proc/net/unix 2>/dev/null;;`,
+		"esac; done; done; true",
+	].join(" ")
+}
+
 export function listCommand(): string {
-	return `command -v tmux >/dev/null 2>&1 || { echo "tmux=none"; exit 0; }; echo "tmux=$(tmux -V)"; ${tmuxPrefix()} list-sessions -F '${LIST_FORMAT}' 2>/dev/null || true`
+	return `command -v tmux >/dev/null 2>&1 || { echo "tmux=none"; exit 0; }; echo "tmux=$(tmux -V)"; ${tmuxPrefix()} list-sessions -F '${LIST_FORMAT}' 2>/dev/null || true; ${chatLinksScript()}`
 }
 
 export function createCommand(spec: StartSpec): string {
@@ -171,6 +194,7 @@ export function parseListOutput(stdout: string): { tmux?: TmuxVersion; sessions:
 	let tmux: TmuxVersion | undefined
 	let sawVersion = false
 	const sessions: RunningSession[] = []
+	const refs = new Map<string, Set<string>>()
 	for (const rawLine of stdout.split("\n")) {
 		const line = rawLine.replace(/\r$/, "")
 		if (line.startsWith("tmux=")) {
@@ -181,8 +205,18 @@ export function parseListOutput(stdout: string): { tmux?: TmuxVersion; sessions:
 			}
 			continue
 		}
+		if (line.startsWith("chat=")) {
+			const [name = "", ...rest] = line.slice("chat=".length).split("\t")
+			const ref = rest.join("\t")
+			if (CHAT_REF_RE.test(ref)) refs.set(name, (refs.get(name) ?? new Set()).add(ref))
+			continue
+		}
 		const session = parseSessionRow(line)
 		if (session) sessions.push(session)
+	}
+	for (const session of sessions) {
+		const found = refs.get(session.name)
+		if (found?.size === 1) session.chatRef = [...found][0]
 	}
 	return tmux ? { tmux, sessions } : { sessions }
 }
