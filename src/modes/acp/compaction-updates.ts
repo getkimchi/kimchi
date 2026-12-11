@@ -46,7 +46,7 @@ function sendLifecycleUpdate(
 	data: CompactionLifecycleData,
 	summary?: string,
 ): void {
-	if (data.status === "completed" && summary) {
+	if (data.status === "completed" && summary !== undefined) {
 		host.send({
 			sessionId,
 			update: {
@@ -67,11 +67,35 @@ function sendLifecycleUpdate(
 	})
 }
 
-function persistLifecycle(record: SessionRecord, data: CompactionLifecycleData): void {
-	record.session.sessionManager.appendCustomEntry(ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE, data)
+function reportLifecycleFailure(sessionId: string, operation: string, error: unknown): void {
+	const message = error instanceof Error ? error.message : String(error)
+	console.warn(`[acp-compaction] ${operation} failed for ${sessionId}; native replay may be incomplete: ${message}`)
 }
 
-function startCompaction(sessionId: string, record: SessionRecord, host: CompactionUpdateHost): string {
+function persistLifecycle(record: SessionRecord, sessionId: string, data: CompactionLifecycleData): boolean {
+	try {
+		record.session.sessionManager.appendCustomEntry(ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE, data)
+		return true
+	} catch (error) {
+		reportLifecycleFailure(sessionId, `persisting ${data.status} lifecycle`, error)
+		return false
+	}
+}
+
+function trySendLifecycleUpdate(
+	host: CompactionUpdateHost,
+	sessionId: string,
+	data: CompactionLifecycleData,
+	summary?: string,
+): void {
+	try {
+		sendLifecycleUpdate(host, sessionId, data, summary)
+	} catch (error) {
+		reportLifecycleFailure(sessionId, `sending ${data.status} lifecycle`, error)
+	}
+}
+
+function startCompaction(sessionId: string, record: SessionRecord, host: CompactionUpdateHost): string | undefined {
 	const existing = record.activeCompactionId
 	if (existing) return existing
 	const data: CompactionLifecycleData = {
@@ -80,9 +104,10 @@ function startCompaction(sessionId: string, record: SessionRecord, host: Compact
 		status: "in_progress",
 	}
 	// Persist before the first wire emission so replay can reproduce this exact entity.
-	persistLifecycle(record, data)
+	// Native reporting must never escape Pi's pre-try compaction_start listener.
+	if (!persistLifecycle(record, sessionId, data)) return undefined
 	record.activeCompactionId = data.compactionId
-	sendLifecycleUpdate(host, sessionId, data)
+	trySendLifecycleUpdate(host, sessionId, data)
 	return data.compactionId
 }
 
@@ -97,6 +122,7 @@ export function emitNativeCompactionEnd(
 	host: CompactionUpdateHost,
 ): void {
 	const compactionId = startCompaction(sessionId, record, host)
+	if (!compactionId) return
 	record.activeCompactionId = undefined
 	const succeeded = event.result !== undefined && !event.aborted
 	const status: NativeCompactionStatus = succeeded ? "completed" : event.aborted ? "cancelled" : "failed"
@@ -119,9 +145,10 @@ export function emitNativeCompactionEnd(
 		...(succeeded && event.result && !compactionEntry ? { summary: event.result.summary } : {}),
 		...(status === "failed" && event.errorMessage ? { error: event.errorMessage } : {}),
 	}
-	// The terminal fact is durable before either its summary chunk or status lands.
-	persistLifecycle(record, data)
-	sendLifecycleUpdate(host, sessionId, data, succeeded ? event.result?.summary : undefined)
+	// Attempt durable replay first, but never strand the already-announced live
+	// entity or the underlying compaction when native reporting fails.
+	persistLifecycle(record, sessionId, data)
+	trySendLifecycleUpdate(host, sessionId, data, succeeded ? event.result?.summary : undefined)
 }
 
 function legacyCompactionId(entry: CompactionEntry): string {

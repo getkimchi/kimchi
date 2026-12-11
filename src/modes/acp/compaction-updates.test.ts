@@ -1,6 +1,6 @@
 import type { ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSessionEvent, CompactionEntry, SessionEntry } from "@earendil-works/pi-coding-agent"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { getClientSupportsCompaction } from "./capabilities.js"
 import {
 	ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE,
@@ -118,6 +118,28 @@ describe("native ACP compaction updates", () => {
 		expect(replayed.updates).toEqual(live.updates)
 	})
 
+	it("emits and replays an empty successful summary chunk", () => {
+		const record = fakeRecord()
+		const live = recordingHost()
+		emitNativeCompactionEnd(
+			"session-1",
+			record,
+			compactionEnd({ result: { summary: "", firstKeptEntryId: "kept-entry-1", tokensBefore: 1000 } }),
+			live,
+		)
+		expect(live.updates.map((notification) => notification.update)).toEqual([
+			expect.objectContaining({ sessionUpdate: "compaction_update", status: "in_progress" }),
+			expect.objectContaining({
+				sessionUpdate: "compaction_summary_chunk",
+				content: { type: "text", text: "display:" },
+			}),
+			expect.objectContaining({ sessionUpdate: "compaction_update", status: "completed" }),
+		])
+		const replayed = recordingHost()
+		replay(record.session.sessionManager.getBranch(), replayed)
+		expect(replayed.updates).toEqual(live.updates)
+	})
+
 	it("maps aborts and failures to terminal statuses without summary content", () => {
 		for (const test of [
 			{ aborted: true, status: "cancelled", errorMessage: undefined },
@@ -209,6 +231,65 @@ describe("native ACP compaction updates", () => {
 		expect(replayed.updates.map((notification) => notification.update)).toEqual([
 			{ sessionUpdate: "compaction_update", compactionId, status: "in_progress" },
 		])
+	})
+
+	it("does not let a start-write failure escape the compaction listener", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const record = fakeRecord()
+			Object.defineProperty(record.session.sessionManager, "appendCustomEntry", {
+				value: () => {
+					throw new Error("ENOSPC")
+				},
+			})
+			const host = recordingHost()
+			expect(() => emitNativeCompactionStart("session-1", record, host)).not.toThrow()
+			expect(() => emitNativeCompactionEnd("session-1", record, compactionEnd(), host)).not.toThrow()
+			expect(record.activeCompactionId).toBeUndefined()
+			expect(host.updates).toEqual([])
+			expect(warn).toHaveBeenCalled()
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
+	it("clears active state and sends the live terminal update after a terminal-write failure", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const record = fakeRecord()
+			const host = recordingHost()
+			emitNativeCompactionStart("session-1", record, host)
+			Object.defineProperty(record.session.sessionManager, "appendCustomEntry", {
+				value: () => {
+					throw new Error("ENOSPC")
+				},
+			})
+			expect(() => emitNativeCompactionEnd("session-1", record, compactionEnd(), host)).not.toThrow()
+			expect(record.activeCompactionId).toBeUndefined()
+			expect(host.updates.map((notification) => notification.update)).toEqual([
+				expect.objectContaining({ sessionUpdate: "compaction_update", status: "in_progress" }),
+				expect.objectContaining({ sessionUpdate: "compaction_summary_chunk" }),
+				expect.objectContaining({ sessionUpdate: "compaction_update", status: "completed" }),
+			])
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
+	it("contains native send failures without retaining active compaction state", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const record = fakeRecord()
+			const host = recordingHost()
+			host.send = () => {
+				throw new Error("connection closed")
+			}
+			expect(() => emitNativeCompactionStart("session-1", record, host)).not.toThrow()
+			expect(() => emitNativeCompactionEnd("session-1", record, compactionEnd(), host)).not.toThrow()
+			expect(record.activeCompactionId).toBeUndefined()
+		} finally {
+			warn.mockRestore()
+		}
 	})
 
 	it("does not rescan the branch while replaying compaction rows", () => {
