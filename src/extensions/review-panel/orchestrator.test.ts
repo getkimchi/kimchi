@@ -291,6 +291,7 @@ describe("review prompts", () => {
 			"Never call a failure pre-existing without observing that same failure on base",
 			"Prepare your OWN orchestrator worktree first",
 			"lockfile-exact dependency installation",
+			"A recipe must not include whole-project type-checks, tests, or lint because it is replayed in every reviewer worktree; run those once in your own worktree",
 			"The coordinator rejects any recipe command you did not already run successfully",
 			"Do not set up individual lens worktrees yourself",
 			"File each setup-related environment gap once in your setup reason",
@@ -487,7 +488,10 @@ describe("review prompts", () => {
 			shared,
 		)
 		const followPrompt = followUpPrompt(target, "Verify one finding.", true, true, worktree, setupNote, shared)
+		const checkLimit =
+			"Do not run the full build, whole-project type-checks, or the full test suite; the orchestrator owns those checks."
 		for (const prompt of [lensPrompt, followPrompt]) {
+			expect(prompt).toContain(checkLimit)
 			expect(prompt).toContain('"artifacts": [')
 			expect(prompt).toContain("fixture/shared")
 			expect(prompt).toContain("run focused check")
