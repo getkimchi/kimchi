@@ -232,7 +232,7 @@ function itemTitle(item: SessionItem): string {
 
 function folderLabel(cwd: string | undefined): string {
 	if (!cwd) return "-"
-	return cwd === SANDBOX_HOME ? "~" : posix.basename(cwd) || cwd
+	return cwd === SANDBOX_HOME ? "~" : cleanRemoteText(posix.basename(cwd) || cwd)
 }
 
 /** The first real row, below a pinned one. */
@@ -636,7 +636,7 @@ export class RemoteWorkspacePanel implements Component {
 				["Workspace", chat.workspaceName || "-"],
 				["Workspace ID", workspaceId],
 				["Workspace Host", workspaceHost],
-				["Folder", chat.cwd],
+				["Folder", cleanRemoteText(chat.cwd)],
 				["Last activity", `${rel(chat.lastActivityAt)} (${abs(chat.lastActivityAt)})`],
 			]
 		}

@@ -34,12 +34,12 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 ```
 ╭───────────────────────────── Remote workspaces ──────────────────────────────╮
 │ / search                                                                     │
-│   WORKSPACE               SESSIONS  STATUS      CREATED                      │
+│   WORKSPACE               RUNNING  STATUS      CREATED                       │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │   + Create new workspace                                                     │
-│ > storefront-redesign ›   3         Active      15m ago                      │
-│   payments-api            ?         Hibernated  2d ago                       │
+│ > storefront-redesign ›   3        Active      15m ago                       │
+│   payments-api            ?        Hibernated  2d ago                        │
 │                                                                              │
 │   enter: open shell  →: sessions  n: new session  c: create                  │
 │   /: search  i: details  d: delete  r: rename  esc: close                    │
@@ -52,7 +52,7 @@ delete or stop, or when a session is no longer running, the panel opens again an
 result above the key hints until the next key. The same text stays in the chat.
 The key hints name only the keys that work on the selected row.
 Workspaces are sorted by creation date, newest first. The API does not report their last activity.
-`›` after a name means the workspace has running sessions to show with `→`.
+`›` after a name means that the workspace runs and was reached, so `→` can list its sessions.
 
 Rows show the workspace name as you typed it, the same as the console (for example
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
@@ -87,42 +87,57 @@ workspace, `Enter` and `n` show the same message and wake nothing. `d` still del
 ```
 ╭─────────────────── Remote workspace: storefront-redesign ────────────────────╮
 │ / search                                                                     │
-│   SESSION             STATUS        LAST ACTIVITY                            │
+│   SESSION                   FOLDER      STATUS        LAST ACTIVE            │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   + Resume a saved chat                                                      │
-│ > fix-flaky-checkout  Active        15m ago                                  │
-│   bundle-size         Disconnected  22m ago                                  │
+│ > Fix flaky checkout test   storefront  Active        15m ago                │
+│   Why is the bundle so big  storefront                1d ago                 │
+│   Plan the landing page     ~                         3d ago                 │
 │                                                                              │
 │   ←: workspaces  enter: open  n: new session  /: search                      │
 │   i: details  d: stop  esc: back                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The rows are the tmux sessions that run kimchi in the workspace. They come from the list
-kimchi made when the panel opened. `→` does not ask the workspace again. The
-`+ Resume a saved chat` row is always first, and stays visible while you search. The selection
-starts on the first session, or on the resume row when there is none.
+The rows are the chats saved in the workspace, from all folders. These are the chats that
+`/resume` shows there with `Tab`, without forked chats (see [Known limits](#known-limits)).
+Running sessions come first, then saved chats, each with the newest activity first. All chats
+are listed.
 
-When there are no sessions, a dim line under the resume row says why:
+- **SESSION** is the title of the chat, or `(untitled)`. A running session shows its tmux name
+  until kimchi knows its chat.
+- **FOLDER** is the last part of the chat's folder, or `~` for the workspace home. The details
+  (`i`) show the full path.
+- **STATUS** is `Active` or `Disconnected` for a running session, and empty for a saved chat.
 
-| Workspace | Line |
+`→` asks the workspace's kimchi for the list over ssh. This takes a few seconds and wakes
+nothing. The running sessions show at once, and all keys work during the load. Going back
+cancels it. A loaded list stays until the panel closes. A failed load runs again on the next `→`.
+
+| Workspace | What you see |
 |---|---|
-| Running, with tmux | `(no sessions in this workspace)` |
-| Running, without tmux 3.2 or newer | `Running sessions need tmux in the workspace.` |
-| Hibernated | `Hibernated: no running sessions. Saved chats are kept.` |
-| Starting | `This workspace is still starting. Its sessions show when it is ready.` |
+| The list loads | The running sessions and `Loading saved chats…` |
+| No chats | `(no sessions in this workspace)` |
+| The list fails, or takes more than 15 seconds | The running sessions, the `+ Resume a saved chat` row, and `Could not list saved chats: <reason>. Press ← then → to try again.` |
+| Hibernated | The `+ Resume a saved chat` row and `Hibernated: no running sessions. Saved chats are kept.` |
+| Starting | The `+ Resume a saved chat` row and `This workspace is still starting. Its sessions show when it is ready.` |
 
 | Key | Action |
 |---|---|
 | `↑` / `↓` (or `k` / `j`) | Move between rows |
-| `Enter` on a session | Attach to it (see [Attached to a session](#attached-to-a-session)). Wakes the workspace if needed. If the session ended since the list was read, kimchi says `Session <name> is no longer running.` and shows the list again |
+| `Enter` on a running session | Attach to it (see [Attached to a session](#attached-to-a-session)). Wakes the workspace if needed. If the session ended since the list was read, kimchi says `Session <name> is no longer running.` and shows the list again |
+| `Enter` on a saved chat | Open it in a new tmux session, in the chat's folder, or in the workspace home when that folder is gone. Nothing is cloned. When the chat runs by now, kimchi attaches to it. If the chat was deleted, kimchi says `This chat no longer exists in <workspace>.` and shows the list again |
 | `Enter` on `+ Resume a saved chat` | Start a new session that runs `kimchi --resume` in the workspace. It starts in `~/<repo>` when your current repo is already cloned there, otherwise in the workspace home. Nothing is cloned. The remote kimchi's own `/resume` picker then lists the chats saved in that folder: from this command, from Kimchi Studio and from plain ssh. `Tab` shows the chats of every folder |
 | `n` | Start a new kimchi session in this workspace |
-| `d` | Stop the selected session, after a confirmation (see below). Does nothing on the resume row |
-| `i` | Show details of the selected session, with its folder. Does nothing on the resume row |
+| `d` | Stop the selected session, after a confirmation (see below). Only for a running session |
+| `i` | Show details of the selected session or chat, with its full folder. Does nothing on the resume row |
 | `/` | Search (see below) |
 | `←` / `Esc` / `Ctrl+C` / `q` / `x` | Back to the workspace level, with the same workspace selected |
+
+Kimchi does not always know which chat a running session has open: for example with a remote
+kimchi older than 1.43, or while it waits at a startup question. Then `Enter` on a saved chat
+asks first: `A running session may already use this chat. Opening it twice can split it. Open
+anyway?` It lists `Cancel` first, then `Open anyway`.
 
 Stopping a session ends its tmux session, so the remote kimchi exits. Its chat stays saved in
 the workspace, and `/resume` there finds it. The confirm is titled `Stop session` and asks
@@ -132,8 +147,8 @@ then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi s
 
 ### Search
 
-`/` focuses the search line on either level. Typing filters the rows by name (workspace name or
-session name, case-insensitive substring). While the search line has focus, letters are text,
+`/` focuses the search line on either level. Typing filters the rows (case-insensitive
+substring): workspaces by name, sessions by title, full folder and tmux name. While the search line has focus, letters are text,
 not shortcuts.
 
 | Key | Action |
@@ -152,15 +167,15 @@ When the query is cleared (`Esc` or `Ctrl+U`), the selected row stays selected. 
 matched, the first row is selected.
 
 The create row stays visible while you search. Without a match the panel says
-`No workspaces match.` or `No sessions match.` The resume row stays too. A query you leave with `→` stays in place when you
+`No workspaces match.` or `No sessions match.` The resume row, where it shows, stays too. A query you leave with `→` stays in place when you
 come back with `←`. Then the first `Esc` clears it, and the next one closes the panel.
 
 Rename and delete keep you in the panel and refresh it. The panel opens again at the workspace
 level. Every other action closes it. `/sync` is no longer a key in this panel. Use the `/sync`
 command.
 
-In a narrow terminal the columns go away in this order: CREATED (LAST ACTIVITY on the session
-level), STATUS, SESSIONS. Then the name is cut. The hint wraps onto more lines.
+In a narrow terminal the columns go away in this order: CREATED, STATUS, RUNNING. On the session
+level: LAST ACTIVE, FOLDER, STATUS. Then the name is cut. The hint wraps onto more lines.
 
 ## Statuses
 
@@ -169,24 +184,24 @@ Workspace rows use the same words as the web console. Session rows are not a con
 | Status | Row | Meaning |
 |---|---|---|
 | **Active** | workspace | The workspace is running |
-| **Starting** | workspace | The workspace is still starting. It is not contacted, and its session count is `?` |
-| **Hibernated** | workspace | The workspace is suspended. Its session count is `?` until you wake it |
+| **Starting** | workspace | The workspace is still starting. It is not contacted, and its running session count is `?` |
+| **Hibernated** | workspace | The workspace is suspended. Its running session count is `?` until you wake it |
 | **Deleting** | workspace | The workspace is being deleted. Nothing can run in it |
 | **Failed**, **Terminated** | workspace | The workspace stopped with an error. Delete it, or open the console for details |
 | **Idle** | workspace | Shown when the backend reports an unknown status |
 | **Active** | session | A client is attached to the tmux session (you, or another terminal). After a local terminal is killed while attached, the row can stay Active for a few minutes, until the workspace notices the lost connection |
 | **Disconnected** | session | kimchi runs in the tmux session, and no client is attached |
+| (empty) | session | A saved chat that does not run in tmux |
 
 Deleted workspaces are not in the list. The console shows them under "Recently deleted", and
 restores them for 30 days.
 
-The SESSIONS column shows how many tmux sessions run kimchi in a workspace. It shows `?` when
+The RUNNING column shows how many tmux sessions run kimchi in a workspace. It shows `?` when
 kimchi did not ask (Starting, Hibernated, Deleting, Failed, Terminated). When kimchi asked and
 could not reach a running workspace (ssh failed or took longer than 8 seconds), the row keeps
 its console status and the `?` is red. The details view (`i`) then says
 `Could not reach this workspace.` It shows `-` when the workspace has no tmux 3.2 or newer: a
-session there stops when you disconnect, so there is nothing to count. The `/terminal` picker
-shows the same column.
+session there stops when you disconnect, so there is nothing to count.
 
 ## States you can reach
 
@@ -372,7 +387,7 @@ When ssh returns, local kimchi asks tmux whether the session still runs and show
 | Outcome | Notice |
 |---|---|
 | Still running | `Left <session> in <workspace>. It keeps running. Open /remote-workspace to return.` |
-| Ended | `Session <session> in <workspace> ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.` |
+| Ended | `Session <session> in <workspace> ended. To continue a saved chat, open /remote-workspace.` |
 | Unknown (ssh failed) | `Left <session> in <workspace>.` |
 
 Kimchi cannot show notices while ssh owns the terminal. So information from before the
@@ -384,7 +399,7 @@ failed clone replaces the bottom line for 4 seconds, or until you press a key, w
 of the failed clone and the missing tmux is printed before kimchi starts.
 
 A hibernated workspace stops every process, so its tmux sessions end too. The chats stay
-saved: use `+ Resume a saved chat` to continue one. A workspace hibernates after a period
+saved. While the workspace hibernates, use `+ Resume a saved chat` to continue one. A workspace hibernates after a period
 without activity that the platform measures. An agent that works in tmux while nobody is
 connected may not count as activity.
 
@@ -396,8 +411,8 @@ When the workspace has no tmux 3.2 or newer, kimchi runs over plain ssh
 The same text is printed in the workspace before kimchi starts. The warning stays on screen
 after you come back. The session ends when you leave, so the
 notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
-leave with `/quit`. The session level shows only the resume row and
-`Running sessions need tmux in the workspace.`
+leave with `/quit`. The session level lists the saved chats, and
+`Enter` opens one the same way.
 
 ### The remote contract
 
@@ -409,13 +424,25 @@ gets sessions that `/remote-workspace` lists and attaches, and the other way aro
   own copy of the config with the same content. The config includes the bottom line.
 - Session names match `^[a-z0-9-]{1,64}$`. The session option `@kimchi_workspace` holds the
   workspace display name.
-- The pane runs `bash -lc 'exec kimchi'`, or `bash -lc 'exec kimchi --resume'`, in the
-  session's folder.
+- The pane runs `bash -lc 'exec kimchi'`, `bash -lc 'exec kimchi --resume'`, or
+  `bash -lc 'exec kimchi --session "$1"' kimchi <chat file>`, in the session's folder.
+- A client can link a session to its chat: the pane's process holds the socket
+  `~/.config/kimchi/live-sessions/<ref>.sock`, where `<ref>` is the last 6 characters of the
+  chat ID. Without the socket the chat is unknown.
 - The environment has `KIMCHI_TMUX=1`, `KIMCHI_WORKSPACE_NAME=<name>` and
   `COLORTERM=truecolor`.
 - Listing uses `list-sessions -F` with the fields session name, created, last activity,
   attached clients and pane folder, separated by tab characters.
 - Chats are in the remote kimchi's normal session store. No client writes there.
+
+### Known limits
+
+- A chat that is open in Kimchi Studio or in a manual ssh shell looks like a saved chat. Opening
+  it again runs two kimchis on one chat, and the chat can split into two branches.
+- Forked chats are not in the list. Use `/resume` in the workspace for them.
+- Chats in a custom session folder (`--session-dir`) cannot be opened from the list.
+- Listing starts kimchi in the workspace for a moment, so it can write its usual config and
+  cache files there.
 
 ## Seeing that you are remote
 

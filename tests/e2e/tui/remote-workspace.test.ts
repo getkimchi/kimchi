@@ -41,6 +41,8 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				// Workspace rows use the web console's words.
 				expect(view).toMatch(/sleepy-box\s+\?\s+Hibernated/)
 				expect(view).toMatch(/awake-box ›\s+1\s+Active/)
+				expect(ssh?.read().log).toHaveLength(1)
+				expect(ssh?.read().log[0]).toContain(" list-sessions ")
 				trace.step("both workspaces are listed")
 
 				// Selection starts on awake-box, the first real workspace.
@@ -48,18 +50,17 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				await waitForText(terminal, "proj-abc123", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("the running session is listed inside its workspace")
 				terminal.keyLeft()
-				await waitForText(terminal, /WORKSPACE\s+SESSIONS/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, /WORKSPACE\s+RUNNING/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
 				// Rows: create row, awake-box, sleepy-box.
 				terminal.keyPress("j")
 				terminal.keyPress("i")
-				await waitForText(terminal, /Sessions\s+\?/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, /Running\s+\?/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).toContain("sleepy-box")
 				trace.step("the hibernated workspace shows an unknown session count")
 
 				expect(wakeCalls(fake)).toEqual([])
 				const remote = ssh?.read().log ?? []
-				expect(remote.filter((c) => c.includes(" list-sessions "))).toHaveLength(1)
 				expect(remote.some((c) => c.includes(" new-session ") || c.includes(" kill-session "))).toBe(false)
 				expect(fake.calls.some((c) => c.path.startsWith("/w/ws-sleepy/"))).toBe(false)
 				trace.step(
@@ -67,7 +68,7 @@ test("opening /remote-workspace lists workspaces without waking a hibernated one
 				)
 
 				terminal.keyEscape()
-				await waitForText(terminal, /WORKSPACE\s+SESSIONS/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, /WORKSPACE\s+RUNNING/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.keyEscape()
 				await waitForText(terminal, (text) => !text.includes(PANEL_HINT), {
 					timeoutMs: INPUT_TIMEOUT_MS,

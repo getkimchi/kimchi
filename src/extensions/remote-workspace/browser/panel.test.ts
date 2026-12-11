@@ -1801,6 +1801,13 @@ describe("RemoteWorkspacePanel", () => {
 			expect(textOf(panel)).toMatch(/tmux-1\s+storefront\s+Active/)
 		})
 
+		it("shows a folder without invisible characters", async () => {
+			const { panel } = await loaded({ sessions: [], saved: [saved({ cwd: "/x/a\u202eb" })] }, [BETA])
+			expect(textOf(panel)).toMatch(/\?\s+ab\s/)
+			press(panel, "i")
+			expect(textOf(panel)).toMatch(/Folder\s+\/x\/ab\s/)
+		})
+
 		it("says when there are no chats, without a resume row", async () => {
 			const { panel, done } = await loaded({ sessions: [], saved: [] }, [BETA])
 			expect(textOf(panel)).toContain(NO_SESSIONS_NOTE)
