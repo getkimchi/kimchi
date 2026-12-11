@@ -1,6 +1,7 @@
+import { readFileSync, writeFileSync } from "node:fs"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -69,25 +70,37 @@ test("theme selector escape cancels and restores prompt", async ({ terminal }) =
 	)
 })
 
-test("theme selector enter confirms selection and returns to prompt", async ({ terminal }) => {
+test("theme selector can select and save the bundled brown theme", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
-		{ artifactName: "theme-selector-confirm", responses: [] },
-		async (_fixture, trace) => {
+		{
+			artifactName: "theme-selector-brown",
+			responses: [],
+			seedHome(homeDir) {
+				const path = harnessSettingsPath(homeDir)
+				const settings = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>
+				writeFileSync(path, JSON.stringify({ ...settings, theme: "system" }), "utf-8")
+			},
+		},
+		async ({ homeDir }, trace) => {
 			terminal.write("/theme")
 			await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
 			trace.step("typed /theme")
 			terminal.submit("")
-			await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
-			trace.step("theme selector open")
+			await waitForText(terminal, "→ system", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
-			// Confirm selection on the pre-highlighted (current) theme.
+			// The picker lists system first, then the other themes alphabetically.
+			terminal.keyDown()
+			await waitForText(terminal, "→ brown", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("highlighted brown")
+
 			terminal.submit("")
-			await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+			await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			trace.step("enter confirmed — prompt restored")
 
-			// No error overlay after a valid selection.
 			expect(terminal.getByText("Error")).not.toBeVisible()
+			const settings = JSON.parse(readFileSync(harnessSettingsPath(homeDir), "utf-8")) as Record<string, unknown>
+			expect(settings.theme).toBe("brown")
 		},
 	)
 })
