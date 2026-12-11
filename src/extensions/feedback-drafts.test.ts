@@ -6,8 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext, createContext, createToolContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { deliveryDeps } from "./bug-report.js"
-import feedbackDraftsExtension, { createFeedbackDraftStore } from "./feedback-drafts.js"
+import installFeedbackDraftsExtension, { createFeedbackDraftStore } from "./feedback-drafts.js"
 import * as redaction from "./pii-redaction/redactor.js"
+
+function feedbackDraftsExtension(...args: Parameters<typeof installFeedbackDraftsExtension>) {
+	const [api, options] = args
+	installFeedbackDraftsExtension(api, {
+		io: { stdinIsTTY: true, stdoutIsTTY: true },
+		...options,
+	})
+}
 
 const environment = { version: "dev", os: "darwin arm64" }
 
@@ -71,6 +79,164 @@ describe("feedback draft store", () => {
 		expect(store.list()[0]).toEqual(updated)
 	})
 
+	it("removes paths and request IDs before disk storage and the local GitHub handoff", async () => {
+		const workspacePath = "/home/alice/project/file.ts"
+		const exportPath = "C:/Users/alice/feedback.json"
+		const requestId = "req-12345"
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{
+				title: "Preserve diagnostics",
+				area: "tools",
+				details:
+					'Failed to read "/Users/Alice Smith/project/file.ts": permission denied; home ~alice/project/data.json',
+				evidence: `Export ${exportPath}; source /Users/alice/Library/Application Support/Kimchi/session.json; escaped /Users/alice/My\\ Project/report.json; x-request-id: trace_abc123`,
+				secondThoughts: "Review the local redacted report.",
+				source: "agent",
+			},
+			environment,
+		)
+		// Simulate persisted metadata originating outside the typed interface.
+		const untrustedDraft = {
+			...draft,
+			transcript: "private transcript",
+			sessionFile: "/local/private/session.jsonl",
+		}
+		const updated = await store.update(untrustedDraft)
+		const persisted = readFileSync(join(directory, `${draft.id}.json`), "utf8")
+		for (const forbidden of [
+			workspacePath,
+			exportPath,
+			requestId,
+			"trace_abc123",
+			"private transcript",
+			"sessionFile",
+			"Smith/project",
+			"project/data.json",
+			"Support/Kimchi",
+			"My\\ Project",
+		]) {
+			expect(persisted).not.toContain(forbidden)
+		}
+		expect(persisted).toContain("[REDACTED_PATH]")
+		expect(persisted).toContain("requestId=[REDACTED_REQUEST_ID]")
+		expect(updated.details).toBe("Failed to read [REDACTED_PATH]: permission denied; home [REDACTED_PATH]")
+
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined)
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[tools] Preserve diagnostics · ${draft.id}`)
+			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		const call = openUrl.mock.calls[0]
+		if (!call) throw new Error("Expected an explicit GitHub handoff")
+		const url = new URL(call[0])
+		const payload = Array.from(url.searchParams.values()).join("\n")
+		for (const forbidden of [workspacePath, exportPath, requestId, "trace_abc123", "private transcript"]) {
+			expect(payload).not.toContain(forbidden)
+		}
+		expect(payload).toContain("Failed to read [REDACTED_PATH]")
+		expect(payload).toContain("requestId=[REDACTED_REQUEST_ID]")
+	})
+
+	it("rejects malformed persisted fields and preserves valid legacy omissions", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Schema", area: "tools", details: "Failure", source: "agent" },
+			environment,
+		)
+		const path = join(directory, `${draft.id}.json`)
+		const invalidDrafts: Record<string, unknown>[] = [
+			{ ...draft, environment: null },
+			{ ...draft, environment: { ...environment, model: 42 } },
+			{ ...draft, evidence: 42 },
+			{ ...draft, secondThoughts: [] },
+			{ ...draft, title: "x".repeat(121) },
+			{ ...draft, area: "x".repeat(41) },
+			{ ...draft, details: "x".repeat(6001) },
+			{ ...draft, trigger: { kind: "consecutive_tool_failures", toolNames: [42], failureCount: 3 } },
+			{ ...draft, trigger: { kind: "consecutive_tool_failures", toolNames: ["read"], failureCount: -1 } },
+			{ ...draft, trigger: { kind: "consecutive_tool_failures", toolNames: ["read"], failureCount: 1.5 } },
+		]
+		for (const invalid of [...invalidDrafts, null]) {
+			writeFileSync(path, JSON.stringify(invalid))
+			expect(store.list()).toEqual([])
+			expect(readdirSync(directory)).not.toContain(`${draft.id}.json`)
+		}
+		writeFileSync(path, "not JSON")
+		expect(store.list()).toEqual([])
+		expect(readdirSync(directory)).not.toContain(`${draft.id}.json`)
+
+		const legacy: Record<string, unknown> = { ...draft }
+		legacy.trigger = undefined // JSON persistence omits this optional legacy field.
+		writeFileSync(path, JSON.stringify(legacy))
+		expect(store.list()).toEqual([
+			{
+				id: draft.id,
+				createdAt: draft.createdAt,
+				title: draft.title,
+				area: draft.area,
+				details: draft.details,
+				source: draft.source,
+				environment: draft.environment,
+			},
+		])
+	})
+
+	it("redacts restored legacy drafts before rendering and GitHub handoff", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Schema", area: "tools", details: "Failure", source: "agent" },
+			environment,
+		)
+		const path = join(directory, `${draft.id}.json`)
+		const legacy: Record<string, unknown> = {
+			...draft,
+			title: 'See "/Users/Alice Smith/project/file.ts"',
+			area: "Feedback /home/alice/ui",
+			details: 'Review "/Users/Alice Smith/project/file.ts"',
+			evidence: "Request ID: legacy_trace_913; /private/Kimchi/session.json",
+			secondThoughts: 'Open "~alice/Library/Application Support/legacy-private-notes.jsonl"',
+		}
+		legacy.trigger = undefined // JSON persistence omits this optional legacy field.
+		writeFileSync(path, JSON.stringify(legacy))
+
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined)
+		vi.mocked(ctx.ui.select)
+			.mockImplementationOnce((_message, options) => Promise.resolve(options[0]))
+			.mockResolvedValueOnce("Open GitHub issue")
+		vi.mocked(ctx.ui.confirm).mockResolvedValueOnce(true)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+
+		const call = openUrl.mock.calls[0]
+		if (!call) throw new Error("Expected an explicit GitHub handoff")
+		const url = new URL(call[0])
+		const payload = ["title", "description", "version", "os"].map((key) => url.searchParams.get(key) ?? "").join("\n")
+		const rendered = JSON.stringify([vi.mocked(ctx.ui.select).mock.calls, vi.mocked(ctx.ui.confirm).mock.calls])
+		const persisted = readFileSync(path, "utf8")
+		for (const secret of [
+			"Alice Smith",
+			"project/file.ts",
+			"legacy_trace_913",
+			"legacy-private-notes.jsonl",
+			"home/alice",
+		]) {
+			expect(rendered).not.toContain(secret)
+			expect(persisted).not.toContain(secret)
+			expect(payload).not.toContain(secret)
+		}
+		expect(rendered).toContain("[REDACTED_PATH]")
+		expect(persisted).toContain("[REDACTED_PATH]")
+		expect(payload).toContain("[REDACTED_PATH]")
+		expect(payload).toContain("requestId=[REDACTED_REQUEST_ID]")
+	})
+
 	it("expires drafts after thirty days and removes malformed files", async () => {
 		let time = Date.parse("2026-12-01T00:00:00.000Z")
 		const store = createFeedbackDraftStore(directory, () => time)
@@ -78,6 +244,19 @@ describe("feedback draft store", () => {
 		time += 31 * 24 * 60 * 60 * 1000
 		expect(store.list()).toEqual([])
 		expect(readdirSync(directory)).toEqual([])
+	})
+
+	it("propagates file read failures without deleting a valid draft", async () => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{ title: "Preserve on I/O error", area: "tools", details: "Valid local report", source: "agent" },
+			environment,
+		)
+		const interruptedStore = createFeedbackDraftStore(directory, Date.now, undefined, () => {
+			throw new Error("EIO")
+		})
+		expect(() => interruptedStore.list()).toThrow("EIO")
+		expect(store.list()).toEqual([draft])
 	})
 
 	it("fails closed when redaction cannot run", async () => {
@@ -185,6 +364,7 @@ describe("feedback drafts extension", () => {
 	it.each([
 		["--mode", "acp"],
 		["--mode", "rpc"],
+		["--mode", "json"],
 		["--print"],
 	])("does not register outside the interactive TUI: %s", (...argv) => {
 		const harness = createExtensionApi()
@@ -192,6 +372,26 @@ describe("feedback drafts extension", () => {
 		expect(harness.getRegisteredTools()).toEqual([])
 		expect(harness.getHandlers("tool_result")).toEqual([])
 		expect(harness.registerCommand).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{ stdinIsTTY: false, stdoutIsTTY: true },
+		{ stdinIsTTY: true, stdoutIsTTY: false },
+		{ stdinIsTTY: false, stdoutIsTTY: false },
+	])("does not register without a terminal: %o", (io) => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], io, directory })
+		expect(harness.getRegisteredTools()).toEqual([])
+		expect(harness.getHandlers("tool_result")).toEqual([])
+		expect(harness.registerCommand).not.toHaveBeenCalled()
+	})
+
+	it("registers draft, failure, and review controls for explicit terminal text mode", () => {
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: ["--mode", "text"], directory })
+		expect(harness.getRegisteredTools().map((tool) => tool.name)).toEqual(["draft_feedback"])
+		expect(harness.getHandlers("tool_result")).toHaveLength(1)
+		expect(harness.getRegisteredCommand("feedback")).toBeDefined()
 	})
 
 	it("saves model-authored reports locally without submitting them", async () => {
@@ -413,6 +613,40 @@ describe("feedback drafts extension", () => {
 		expect(url.searchParams.has("session-file")).toBe(false)
 		expect(url.searchParams.has("json-event-stream")).toBe(false)
 		expect(url.searchParams.toString()).not.toContain("%2Fcwd")
+	})
+
+	it.each([
+		["title", 1],
+		["area", 2],
+		["details", 3],
+		["evidence", 4],
+		["second thoughts", 5],
+	])("cancelling the %s editor saves no earlier edits", async (_field, editorsBeforeCancel) => {
+		const store = createFeedbackDraftStore(directory)
+		const draft = await store.create(
+			{
+				title: "Keep original",
+				area: "ui",
+				details: "Original details",
+				evidence: "Original evidence",
+				secondThoughts: "Original caveat",
+				source: "agent",
+			},
+			environment,
+		)
+		const harness = createExtensionApi()
+		feedbackDraftsExtension(harness.api, { argv: [], directory })
+		const ctx = createCommandContext()
+		vi.mocked(ctx.ui.select)
+			.mockResolvedValueOnce(`[ui] Keep original · ${draft.id}`)
+			.mockResolvedValueOnce("Review / edit")
+		for (let index = 1; index < editorsBeforeCancel; index++) {
+			vi.mocked(ctx.ui.editor).mockResolvedValueOnce(`Unsaved edit ${index}`)
+		}
+		vi.mocked(ctx.ui.editor).mockResolvedValueOnce(undefined)
+		await harness.getRegisteredCommand("feedback").handler("", ctx)
+		expect(ctx.ui.editor).toHaveBeenCalledTimes(editorsBeforeCancel)
+		expect(store.list()[0]).toEqual(draft)
 	})
 
 	it("shows the complete local report before an approved GitHub handoff", async () => {

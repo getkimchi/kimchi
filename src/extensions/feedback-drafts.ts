@@ -4,8 +4,9 @@ import { arch, platform } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
-import { Type } from "typebox"
-import { getCliModeArg, hasPrintFlag } from "../cli-modes.js"
+import { type Static, Type } from "typebox"
+import { Value } from "typebox/value"
+import { isTerminalUiMode } from "../cli-args.js"
 import { acquireUpdaterLock } from "../update/lock.js"
 import { getDetectedVersion } from "../utils.js"
 import { deliveryDeps, GITHUB_ISSUES_BASE } from "./bug-report.js"
@@ -22,24 +23,36 @@ const DETAILS_LIMIT = 6000
 const ISSUE_URL_LIMIT = 8000
 const DRAFT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-interface DraftEnvironment {
-	version: string
-	os: string
-	model?: string
-}
+const DraftEnvironmentSchema = Type.Object({
+	version: Type.String(),
+	os: Type.String(),
+	model: Type.Optional(Type.String()),
+})
 
-export interface FeedbackDraft {
-	id: string
-	createdAt: string
-	title: string
-	area: string
-	details: string
-	evidence?: string
-	secondThoughts?: string
-	source: "agent" | "failures"
-	trigger?: { kind: "agent" } | { kind: "consecutive_tool_failures"; toolNames: string[]; failureCount: number }
-	environment: DraftEnvironment
-}
+export const FeedbackDraftSchema = Type.Object({
+	id: Type.String({ pattern: DRAFT_ID_PATTERN.source }),
+	createdAt: Type.String(),
+	title: Type.String({ minLength: 1, maxLength: TITLE_LIMIT }),
+	area: Type.String({ maxLength: AREA_LIMIT }),
+	details: Type.String({ maxLength: DETAILS_LIMIT }),
+	evidence: Type.Optional(Type.String({ maxLength: DETAILS_LIMIT })),
+	secondThoughts: Type.Optional(Type.String({ maxLength: DETAILS_LIMIT })),
+	source: Type.Union([Type.Literal("agent"), Type.Literal("failures")]),
+	trigger: Type.Optional(
+		Type.Union([
+			Type.Object({ kind: Type.Literal("agent") }),
+			Type.Object({
+				kind: Type.Literal("consecutive_tool_failures"),
+				toolNames: Type.Array(Type.String()),
+				failureCount: Type.Integer({ minimum: 0 }),
+			}),
+		]),
+	),
+	environment: DraftEnvironmentSchema,
+})
+
+type DraftEnvironment = Static<typeof DraftEnvironmentSchema>
+export type FeedbackDraft = Static<typeof FeedbackDraftSchema>
 
 type DraftInput = Pick<
 	FeedbackDraft,
@@ -51,38 +64,41 @@ function bounded(value: string, limit: number): string {
 }
 
 function isDraft(value: unknown): value is FeedbackDraft {
-	if (!value || typeof value !== "object") return false
-	const draft = value as Partial<FeedbackDraft>
-	return (
-		typeof draft.id === "string" &&
-		DRAFT_ID_PATTERN.test(draft.id) &&
-		typeof draft.createdAt === "string" &&
-		typeof draft.title === "string" &&
-		typeof draft.area === "string" &&
-		typeof draft.details === "string" &&
-		(draft.source === "agent" || draft.source === "failures") &&
-		typeof draft.environment?.version === "string" &&
-		typeof draft.environment.os === "string" &&
-		(draft.evidence === undefined || typeof draft.evidence === "string") &&
-		(draft.secondThoughts === undefined || typeof draft.secondThoughts === "string") &&
-		(draft.trigger === undefined ||
-			draft.trigger.kind === "agent" ||
-			(draft.trigger.kind === "consecutive_tool_failures" &&
-				Array.isArray(draft.trigger.toolNames) &&
-				draft.trigger.toolNames.every((name) => typeof name === "string") &&
-				Number.isInteger(draft.trigger.failureCount) &&
-				draft.trigger.failureCount >= 0))
-	)
+	return Value.Check(FeedbackDraftSchema, value)
+}
+
+const absolutePathStart = String.raw`(?:\/|~(?:[^\\/\s]+)?[\\/]|\\\\|[A-Za-z]:[\\/])`
+const quotedPath = new RegExp(`"${absolutePathStart}[^"\r\n]*"|'${absolutePathStart}[^'\r\n]*'`, "g")
+const unquotedPath = new RegExp(
+	String.raw`(^|[^A-Za-z0-9])(${absolutePathStart}(?:\\ |[^\s"'\`]| +[^\s"'\`]+[\\/])*)`,
+	"g",
+)
+
+function sanitizeFeedbackText(value: string): string {
+	return value
+		.replace(quotedPath, "[REDACTED_PATH]")
+		.replace(unquotedPath, "$1[REDACTED_PATH]")
+		.replace(
+			/\b(?:x[-_])?req(?:uest)?[-_ ]?id\s*[:=]\s*["'`]?[A-Za-z0-9][A-Za-z0-9._:/-]*/gi,
+			"requestId=[REDACTED_REQUEST_ID]",
+		)
 }
 
 async function sanitize(input: DraftInput) {
-	return redactObjectStringsStrict({
+	const redacted = await redactObjectStringsStrict({
 		title: bounded(input.title, TITLE_LIMIT),
 		area: bounded(input.area, AREA_LIMIT),
 		details: bounded(input.details, DETAILS_LIMIT),
 		evidence: input.evidence === undefined ? undefined : bounded(input.evidence, DETAILS_LIMIT),
 		secondThoughts: input.secondThoughts === undefined ? undefined : bounded(input.secondThoughts, DETAILS_LIMIT),
 	})
+	return {
+		title: sanitizeFeedbackText(redacted.title),
+		area: sanitizeFeedbackText(redacted.area),
+		details: sanitizeFeedbackText(redacted.details),
+		evidence: redacted.evidence === undefined ? undefined : sanitizeFeedbackText(redacted.evidence),
+		secondThoughts: redacted.secondThoughts === undefined ? undefined : sanitizeFeedbackText(redacted.secondThoughts),
+	}
 }
 
 function writeDraftInDirectory(directory: string, draft: FeedbackDraft): void {
@@ -101,6 +117,7 @@ export function createFeedbackDraftStore(
 	directory = join(getAgentDir(), "feedback", "drafts"),
 	now = Date.now,
 	writeDraft = writeDraftInDirectory,
+	readDraftFile: (path: string) => string = (path) => readFileSync(path, "utf8"),
 ) {
 	function list(): FeedbackDraft[] {
 		mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -108,8 +125,9 @@ export function createFeedbackDraftStore(
 		for (const file of readdirSync(directory)) {
 			if (!file.endsWith(".json")) continue
 			const path = join(directory, file)
+			const contents = readDraftFile(path)
 			try {
-				const draft: unknown = JSON.parse(readFileSync(path, "utf8"))
+				const draft: unknown = JSON.parse(contents)
 				if (!isDraft(draft) || !Number.isFinite(Date.parse(draft.createdAt))) {
 					rmSync(path, { force: true })
 					continue
@@ -172,7 +190,14 @@ export function createFeedbackDraftStore(
 		async update(draft: FeedbackDraft): Promise<FeedbackDraft> {
 			const sanitized = await sanitize(draft)
 			if (!sanitized.title || !sanitized.area || !sanitized.details) throw new Error("Feedback fields cannot be empty")
-			const updated = { ...draft, ...sanitized }
+			const updated: FeedbackDraft = {
+				id: draft.id,
+				createdAt: draft.createdAt,
+				...sanitized,
+				source: draft.source,
+				trigger: draft.trigger,
+				environment: draft.environment,
+			}
 			const release = await acquireLock()
 			try {
 				if (!existsSync(join(directory, `${draft.id}.json`))) throw new Error("Feedback draft no longer exists.")
@@ -257,10 +282,21 @@ function issueUrl(draft: FeedbackDraft): string {
 
 export default function feedbackDraftsExtension(
 	pi: ExtensionAPI,
-	options: { argv?: string[]; directory?: string; now?: () => number } = {},
+	options: {
+		argv?: string[]
+		io?: { stdinIsTTY: boolean; stdoutIsTTY: boolean }
+		directory?: string
+		now?: () => number
+	} = {},
 ): void {
 	const argv = options.argv ?? process.argv
-	if (getCliModeArg(argv) !== undefined || hasPrintFlag(argv)) return
+	const io = options.io ?? {
+		stdinIsTTY: process.stdin.isTTY === true,
+		stdoutIsTTY: process.stdout.isTTY === true,
+	}
+	// TUI-only beta: ACP work remains in PR #2044. Its fallback editor returns
+	// undefined without pi_editor, so review controls must not register there.
+	if (!isTerminalUiMode(argv, io)) return
 
 	const store: FeedbackDraftStore = createFeedbackDraftStore(options.directory, options.now)
 	const sessions = new Map<string, SessionState>()
@@ -281,29 +317,8 @@ export default function feedbackDraftsExtension(
 			"Draft a local Kimchi bug report for user review. Call only for repeated harness/tool failures, " +
 			"a self-caught harness mistake, a capability gap, or an explicit user report about Kimchi. " +
 			"Do not use for ordinary code or test failures you can fix. Nothing is sent automatically.",
-		parameters: Type.Object({
-			title: Type.String({ description: "Short, specific bug title", maxLength: TITLE_LIMIT }),
-			area: Type.String({
-				description: "Subsystem, for example bash, MCP, UI, model, or sessions",
-				maxLength: AREA_LIMIT,
-			}),
-			details: Type.String({
-				description: "Diagnosis: what happened and expected versus actual behavior",
-				maxLength: DETAILS_LIMIT,
-			}),
-			evidence: Type.Optional(
-				Type.String({
-					description:
-						"Redacted tool excerpts or proportional environment details; no raw transcript or filesystem paths",
-					maxLength: DETAILS_LIMIT,
-				}),
-			),
-			secondThoughts: Type.Optional(
-				Type.String({
-					description: "Optional corrected diagnosis or caveat discovered after the first analysis",
-					maxLength: DETAILS_LIMIT,
-				}),
-			),
+		parameters: Type.Pick(FeedbackDraftSchema, ["title", "area", "details", "evidence", "secondThoughts"], {
+			additionalProperties: false,
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const draft = await store.create({ ...params, source: "agent", trigger: { kind: "agent" } }, environment(ctx))
@@ -385,7 +400,8 @@ export default function feedbackDraftsExtension(
 	pi.registerCommand("feedback", {
 		description: "Review local Kimchi feedback drafts",
 		handler: async (_args, ctx) => {
-			const drafts = store.list()
+			// Sanitize restored legacy drafts before any preview or browser handoff.
+			const drafts = await Promise.all(store.list().map((draft) => store.update(draft)))
 			if (drafts.length === 0) {
 				ctx.ui.notify("No feedback drafts queued.", "info")
 				return
@@ -404,10 +420,15 @@ export default function feedbackDraftsExtension(
 				])
 				if (action === "Review / edit") {
 					const title = await ctx.ui.editor("Feedback title", draft.title)
+					if (title === undefined) continue
 					const area = await ctx.ui.editor("Feedback area", draft.area)
+					if (area === undefined) continue
 					const details = await ctx.ui.editor("Feedback details", draft.details)
+					if (details === undefined) continue
 					const evidence = await ctx.ui.editor("Feedback evidence (empty to omit)", draft.evidence ?? "")
+					if (evidence === undefined) continue
 					const secondThoughts = await ctx.ui.editor("Second thoughts (empty to omit)", draft.secondThoughts ?? "")
+					if (secondThoughts === undefined) continue
 					try {
 						draft = await store.update({
 							...draft,

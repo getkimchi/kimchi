@@ -11,6 +11,7 @@ test("draft_feedback opens a local queue that supports editing and confirmed dis
 		terminal,
 		{
 			artifactName: "feedback-drafts-queue",
+			extraArgs: ["--mode", "text"],
 			responses: [
 				{
 					toolCalls: [
