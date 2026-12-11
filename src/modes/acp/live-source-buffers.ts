@@ -6,9 +6,16 @@ import { sourceTimestampPayload } from "./source-timestamps.js"
 
 type SendNotification = (notification: SessionNotification) => void
 
-function kimchiDevPayloadOf(meta: Record<string, unknown> | null | undefined): object {
+type Meta = Record<string, unknown> | null | undefined
+
+function kimchiDevPayloadOf(meta: Meta): object {
 	const payload = meta?.[CAPABILITIES_KEY]
 	return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
+}
+
+/** Add the source time inside `kimchi.dev`, keeping sibling root keys and existing vendor fields. */
+function withSourceTimestamp(meta: Meta, timestamp: object): Record<string, unknown> {
+	return { ...meta, ...kimchiDevMetaOf({ ...kimchiDevPayloadOf(meta), ...timestamp }) }
 }
 
 /** Buffer one consumed queue projection until Pi emits its source user message. */
@@ -30,22 +37,14 @@ export function publishMatchingUserSourceEcho(
 	const index = entry.pendingUserSourceEchoes.findIndex((pending) => pending.sourceText === sourceText)
 	if (index < 0) return
 	const [pending] = entry.pendingUserSourceEchoes.splice(index, 1)
+	const timestamp = sourceTimestampPayload("sourceTimestamp", message.timestamp)
 	for (const notification of pending.notifications) {
-		const rootMeta = notification.update._meta
-		const timestamp = sourceTimestampPayload("sourceTimestamp", message.timestamp)
-		send({
-			...notification,
-			update: {
-				...notification.update,
-				_meta:
-					timestamp === undefined
-						? rootMeta
-						: {
-								...rootMeta,
-								...kimchiDevMetaOf({ ...kimchiDevPayloadOf(rootMeta), ...timestamp }),
-							},
-			},
-		})
+		if (timestamp === undefined) {
+			send(notification)
+			continue
+		}
+		const _meta = withSourceTimestamp(notification.update._meta, timestamp)
+		send({ ...notification, update: { ...notification.update, _meta } })
 	}
 }
 
