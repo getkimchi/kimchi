@@ -1,7 +1,8 @@
 // A fake `ssh` on PATH for the /remote-workspace e2e tests. kimchi spawns
 // `ssh` by name, so a script earlier on PATH stands in for the workspace:
 // it answers the prepare, list, create, has-session and kill calls from a
-// JSON state file, and an interactive attach shows one line until Ctrl+\.
+// JSON state file, and an interactive attach shows one line (plus the notice
+// kimchi asked the remote side to show) until Ctrl+\.
 
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
@@ -91,6 +92,9 @@ if (command === "bash -s") {
 	}
 	mark(true)
 	process.stdout.write("FAKE REMOTE KIMCHI " + name + "\r\n")
+	// The notice kimchi asks the remote side to show: tmux display-message, or printf before plain kimchi.
+	const quoted = /display-message -d \d+ '((?:[^']|'\\'')*)'$/.exec(command) || /^printf '%s\\n\\n' '((?:[^']|'\\'')*)';/.exec(command)
+	if (quoted) process.stdout.write("FAKE NOTICE " + quoted[1].replace(/'\\''/g, "'") + "\r\n")
 	if (process.stdin.isTTY) process.stdin.setRawMode(true)
 	process.stdin.resume()
 	process.stdin.on("data", (chunk) => {

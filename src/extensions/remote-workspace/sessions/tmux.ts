@@ -102,11 +102,29 @@ export function featuresFlag(features: ClientFeatures): string | undefined {
 	return names.length > 0 ? names.join(",") : undefined
 }
 
-export function attachCommand(spec: StartSpec, features: ClientFeatures): string {
+/** How long a notice stays on the remote screen after attach. */
+export const NOTICE_DISPLAY_MS = 8000
+
+/** One line: tmux shows a message on a single status line. */
+function oneLine(text: string): string {
+	return text.replace(/\s*\n\s*/g, " ").trim()
+}
+
+/**
+ * `notice` is something the user must see inside the session (the local TUI
+ * is hidden while attached). It replaces the attach hook's detach hint, so the
+ * hint is repeated after it.
+ */
+export function attachCommand(spec: StartSpec, features: ClientFeatures, notice?: string): string {
 	assertSessionName(spec.name)
 	const flag = featuresFlag(features)
 	const featuresPart = flag === undefined ? "" : ` -T ${shellQuote(flag)}`
-	return `exec ${tmuxPrefix()}${featuresPart} attach-session -t ${exactTarget(spec.name)}`
+	const attach = `exec ${tmuxPrefix()}${featuresPart} attach-session -t ${exactTarget(spec.name)}`
+	const text = notice === undefined ? "" : oneLine(notice)
+	if (!text) return attach
+	// tmux expands `#` formats and `%` time codes in a message, so literal ones are doubled.
+	const message = `${text} · ${DETACH_HINT}`.replace(/[#%]/g, "$&$&")
+	return `${attach} \\; display-message -d ${NOTICE_DISPLAY_MS} ${shellQuote(message)}`
 }
 
 export function existsCommand(name: string): string {
@@ -119,9 +137,12 @@ export function stopCommand(name: string): string {
 	return `${tmuxPrefix()} kill-session -t ${exactTarget(name)}`
 }
 
-export function plainAttachCommand(spec: StartSpec): string {
+/** Without tmux there is no message line, so the notice is printed before kimchi starts. */
+export function plainAttachCommand(spec: StartSpec, notice?: string): string {
 	assertSessionName(spec.name)
-	return `cd ${shellQuote(spec.cwd)} && exec ${kimchiLaunch(spec.resume)}`
+	const launch = `cd ${shellQuote(spec.cwd)} && exec ${kimchiLaunch(spec.resume)}`
+	const text = notice === undefined ? "" : oneLine(notice)
+	return text ? `printf '%s\\n\\n' ${shellQuote(text)}; ${launch}` : launch
 }
 
 const DIGITS_RE = /^\d+$/

@@ -140,7 +140,7 @@ function execCommands(): string[] {
 
 /** The remote command of the one interactive ssh call. */
 function attachedCommand(): string {
-	const args = m.runChild.mock.calls[0]?.[0]?.args as string[] | undefined
+	const args = m.runChild.mock.calls.at(-1)?.[0]?.args as string[] | undefined
 	return args?.[1] ?? ""
 }
 
@@ -209,7 +209,7 @@ describe("after-leave copy", () => {
 			"Left s-1 in alpha. It keeps running. Open /remote-workspace to return.",
 		)
 		expect(endedNotice("s-1", "alpha")).toBe(
-			"Session s-1 in alpha ended. Its chat is saved: start kimchi there and use /resume.",
+			"Session s-1 in alpha ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.",
 		)
 		expect(leftNotice("s-1", "alpha")).toBe("Left s-1 in alpha.")
 	})
@@ -289,7 +289,7 @@ describe("startNewSession: tmux", () => {
 		state.exists = 1
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
-		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. Its chat is saved/)
+		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. To continue a saved chat/)
 	})
 
 	it.each([
@@ -339,8 +339,11 @@ describe("startNewSession: plain ssh", () => {
 		await startNewSession(ctx, TARGET)
 		expect(warnedBefore).toBe(true)
 		expect(execCommands()).toEqual(["bash -s"])
-		expect(attachedCommand()).toBe("cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi'")
-		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. Its chat is saved/)
+		// The local warning is hidden during the session, so the remote screen prints it first.
+		expect(attachedCommand()).toBe(
+			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi'`,
+		)
+		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. To continue a saved chat/)
 	})
 })
 
@@ -368,6 +371,40 @@ describe("startNewSession: prepare results", () => {
 		])
 		expect(execCommands()[1]).toContain(" -c '/home/sandbox' ")
 		expect(m.runChild).toHaveBeenCalledTimes(1)
+	})
+
+	it("shows the clone failure on the remote screen, where the user is while attached", async () => {
+		state.prepare = prepareOutput({
+			clone: "failed",
+			cwd: "/home/sandbox",
+			extra: "clone_error=fatal: repository not found",
+		})
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toMatch(
+			/attach-session -t '=sandbox-[a-z0-9]{6}' \\; display-message -d 8000 'Could not clone acme\/widgets: fatal: repository not found\. The session started in the workspace home\. · Ctrl\+\\ leaves · kimchi keeps running'$/,
+		)
+	})
+
+	it("joins the clone failure and the no-tmux notice into one line before kimchi starts", async () => {
+		state.prepare = prepareOutput({
+			tmux: "none",
+			clone: "failed",
+			cwd: "/home/sandbox",
+			extra: "clone_error=fatal: repository not found",
+		})
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toBe(
+			`printf '%s\\n\\n' 'Could not clone acme/widgets: fatal: repository not found. The session started in the workspace home. · ${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'exec kimchi'`,
+		)
+	})
+
+	it("shows no remote notice when the existing folder was reused", async () => {
+		state.prepare = prepareOutput({ clone: "existing" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).not.toContain("display-message")
 	})
 
 	it("says 'unknown error' when a failed clone left no error text", async () => {
@@ -447,7 +484,9 @@ describe("startNewSession: resume", () => {
 		state.prepare = prepareOutput({ tmux: "none", clone: "none", cwd: "/home/sandbox" })
 		const { ctx } = makeCtx()
 		await startNewSession(ctx, TARGET, { resume: true })
-		expect(attachedCommand()).toBe("cd '/home/sandbox' && exec bash -lc 'exec kimchi --resume'")
+		expect(attachedCommand()).toBe(
+			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'exec kimchi --resume'`,
+		)
 	})
 })
 
@@ -457,16 +496,19 @@ describe("startNewSession: local tmux hint", () => {
 		const first = makeCtx()
 		await startNewSession(first.ctx, TARGET)
 		expect(notices(first.ui, "info").at(-1)?.split("\n").at(-1)).toBe(LOCAL_TMUX_HINT)
+		expect(attachedCommand()).toContain(`display-message -d 8000 '${LOCAL_TMUX_HINT} · `)
 
 		const second = makeCtx()
 		await startNewSession(second.ctx, TARGET)
 		expect(notices(second.ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+		expect(attachedCommand()).not.toContain("display-message")
 	})
 
 	it("shows no hint outside tmux", async () => {
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
 		expect(notices(ui, "info").join("\n")).not.toContain(LOCAL_TMUX_HINT)
+		expect(attachedCommand()).not.toContain("display-message")
 	})
 })
 
@@ -631,5 +673,6 @@ describe("attachSession", () => {
 		const { ctx, ui } = makeCtx()
 		await attachSession(ctx, TARGET, SESSION)
 		expect(notices(ui, "info")).toEqual([`${leftRunningNotice("fix-login", "alpha")}\n${LOCAL_TMUX_HINT}`])
+		expect(attachedCommand()).toContain(`display-message -d 8000 '${LOCAL_TMUX_HINT} · `)
 	})
 })

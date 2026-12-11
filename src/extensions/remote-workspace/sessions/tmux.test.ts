@@ -10,6 +10,7 @@ import {
 	isValidSessionName,
 	listCommand,
 	MIN_TMUX,
+	NOTICE_DISPLAY_MS,
 	PASSTHROUGH_CONFIG_LINE,
 	parseListOutput,
 	parseTmuxVersion,
@@ -133,6 +134,44 @@ describe("command strings", () => {
 		expect(attachCommand({ ...SPEC, resume: true }, NO_FEATURES)).toBe(attachCommand(SPEC, NO_FEATURES))
 	})
 
+	it("attach with a notice shows it after attach, then the detach hint", () => {
+		expect(attachCommand(SPEC, NO_FEATURES, "Could not clone acme/widgets.")).toBe(
+			`exec ${T} attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Could not clone acme/widgets. · ${DETACH_HINT}'`,
+		)
+	})
+
+	it("attach with a notice keeps the features flag", () => {
+		expect(attachCommand(SPEC, ALL_FEATURES, "Note.")).toBe(
+			`exec ${T} -T 'RGB,extkeys,clipboard' attach-session -t '=fix-login-1' \\; display-message -d ${NOTICE_DISPLAY_MS} 'Note. · ${DETACH_HINT}'`,
+		)
+	})
+
+	it("attach doubles # so tmux shows it and does not expand it", () => {
+		expect(attachCommand(SPEC, NO_FEATURES, "fatal: issue #12 #{session_name}")).toContain(
+			"'fatal: issue ##12 ##{session_name} · ",
+		)
+	})
+
+	it("attach doubles % so tmux shows it and does not read a time code", () => {
+		expect(attachCommand(SPEC, NO_FEATURES, "disk 100% full, %H")).toContain("'disk 100%% full, %%H · ")
+	})
+
+	it("attach quotes a notice with a single quote", () => {
+		expect(attachCommand(SPEC, NO_FEATURES, "can't clone")).toContain(`'can'\\''t clone · `)
+	})
+
+	it("attach puts a multi-line notice on one line", () => {
+		expect(attachCommand(SPEC, NO_FEATURES, "first\n  second\n")).toContain(`'first second · ${DETACH_HINT}'`)
+	})
+
+	it.each([
+		["undefined", undefined],
+		["empty", ""],
+		["blank", "  \n "],
+	])("attach with an %s notice adds no message", (_label, notice) => {
+		expect(attachCommand(SPEC, NO_FEATURES, notice)).toBe(`exec ${T} attach-session -t '=fix-login-1'`)
+	})
+
 	it("exists", () => {
 		expect(existsCommand("fix-login-1")).toBe(`${T} has-session -t '=fix-login-1'`)
 	})
@@ -149,6 +188,25 @@ describe("command strings", () => {
 		expect(plainAttachCommand({ ...SPEC, resume: true })).toBe(
 			"cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --resume'",
 		)
+	})
+
+	it("plain attach with a notice prints it before kimchi starts", () => {
+		expect(plainAttachCommand(SPEC, "No tmux here.")).toBe(
+			"printf '%s\\n\\n' 'No tmux here.'; cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'",
+		)
+	})
+
+	it("plain attach quotes the notice and keeps # as is", () => {
+		expect(plainAttachCommand(SPEC, "can't #1\nnext")).toBe(
+			"printf '%s\\n\\n' 'can'\\''t #1 next'; cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'",
+		)
+	})
+
+	it.each([
+		["empty", ""],
+		["blank", " \n"],
+	])("plain attach with an %s notice prints nothing", (_label, notice) => {
+		expect(plainAttachCommand(SPEC, notice)).toBe("cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'")
 	})
 
 	it("plain attach quotes a cwd with a single quote", () => {

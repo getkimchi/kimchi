@@ -17,6 +17,7 @@ import {
 	pickRemoteWorkspace,
 	RESUME_ROW,
 	RemoteWorkspacePanel,
+	STARTING_NOTE,
 	UNREACHABLE_HINT,
 } from "./panel.js"
 
@@ -511,6 +512,26 @@ describe("RemoteWorkspacePanel", () => {
 			expect(done).not.toHaveBeenCalled()
 		})
 
+		it("opens a starting workspace with only the resume row and says why", () => {
+			const { panel, done } = makePanel([
+				node({ row: { id: "ws-s", name: "gamma", status: "starting", sessionCount: "?" } }),
+			])
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(text).toContain("Remote workspace: gamma")
+			expect(selectedLine(panel)).toContain(RESUME_ROW)
+			expect(lineWith(panel, STARTING_NOTE)).toContain(testTheme.fg("dim", `  ${STARTING_NOTE}`))
+			expect(text).not.toContain(NO_SESSIONS_NOTE)
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("Enter on a starting workspace's resume row resolves resume-chat", () => {
+			const starting = node({ row: { id: "ws-s", name: "gamma", status: "starting", sessionCount: "?" } })
+			const { panel, done } = makePanel([starting])
+			press(panel, RIGHT, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "resume-chat", node: starting })
+		})
+
 		it("does nothing on the create row", () => {
 			const { panel } = makePanel()
 			press(panel, "k", RIGHT)
@@ -525,7 +546,6 @@ describe("RemoteWorkspacePanel", () => {
 		})
 
 		it.each([
-			["starting", ARROW_MESSAGE.starting],
 			["failed", ARROW_MESSAGE.failed],
 			["terminated", ARROW_MESSAGE.failed],
 			["deleting", ARROW_MESSAGE.deleting],
@@ -549,7 +569,6 @@ describe("RemoteWorkspacePanel", () => {
 
 		it("uses the exact copy for each message", () => {
 			expect(ARROW_MESSAGE).toEqual({
-				starting: "This workspace is still starting. Try again in a moment.",
 				failed: "This workspace failed. Delete it, or open the console for details.",
 				deleting: "This workspace is being deleted.",
 				unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
@@ -559,21 +578,21 @@ describe("RemoteWorkspacePanel", () => {
 		it("clears the message on the next key", () => {
 			const { panel } = makePanel([
 				node(),
-				node({ row: { id: "ws-x", name: "gamma", status: "starting", sessionCount: "?" } }),
+				node({ row: { id: "ws-x", name: "gamma", status: "deleting", sessionCount: "?" } }),
 			])
 			press(panel, "j", RIGHT)
-			expect(textOf(panel)).toContain(ARROW_MESSAGE.starting)
+			expect(textOf(panel)).toContain(ARROW_MESSAGE.deleting)
 			press(panel, "k")
-			expect(textOf(panel)).not.toContain(ARROW_MESSAGE.starting)
+			expect(textOf(panel)).not.toContain(ARROW_MESSAGE.deleting)
 		})
 
-		it("still runs Enter and n on a starting workspace after the message", () => {
+		it("runs Enter and n on a starting workspace from the list", () => {
 			const starting = node({ row: { id: "ws-x", name: "gamma", status: "starting", sessionCount: "?" } })
 			const first = makePanel([starting])
-			press(first.panel, RIGHT, ENTER)
+			press(first.panel, ENTER)
 			expect(first.done).toHaveBeenCalledWith({ action: "open-terminal", node: starting })
 			const second = makePanel([starting])
-			press(second.panel, RIGHT, "n")
+			press(second.panel, "n")
 			expect(second.done).toHaveBeenCalledWith({ action: "new-session", node: starting })
 		})
 
@@ -1043,10 +1062,10 @@ describe("RemoteWorkspacePanel", () => {
 			}
 		})
 
-		it("→ on a starting match shows the message and leaves search", () => {
-			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status: "starting", sessionCount: "?" } })])
+		it("→ on a deleting match shows the message and leaves search", () => {
+			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status: "deleting", sessionCount: "?" } })])
 			press(panel, "/", "g", RIGHT)
-			expect(textOf(panel)).toContain(ARROW_MESSAGE.starting)
+			expect(textOf(panel)).toContain(ARROW_MESSAGE.deleting)
 			expect(textOf(panel)).toContain(WORKSPACE_HINT_1)
 		})
 
@@ -1471,6 +1490,7 @@ describe("RemoteWorkspacePanel", () => {
 					],
 					[node({ row: { id: "ws-2", name: "b", status: "active", sessionCount: "-" }, keeper: "plain" }), PLAIN_NOTE],
 					[node({ row: { id: "ws-3", name: "c", status: "hibernated", sessionCount: "?" } }), HIBERNATED_NOTE],
+					[node({ row: { id: "ws-4", name: "d", status: "starting", sessionCount: "?" } }), STARTING_NOTE],
 				]
 				for (const [n, note] of cases) {
 					const { panel } = makePanel([n])

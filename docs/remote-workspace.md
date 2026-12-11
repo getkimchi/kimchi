@@ -66,14 +66,13 @@ its ID. Search matches both the name and the SSH alias.
 | `/` | Search (see below) |
 | `Esc` / `Ctrl+C` / `q` / `x` | Close details, then the panel |
 
-`→` on a hibernated workspace opens its session level with only the resume row (see below).
-It wakes nothing. `→` does not open other workspaces whose sessions kimchi did not list. It
+`→` on a hibernated or starting workspace opens its session level with only the resume row
+(see below). It wakes nothing. `→` does not open other workspaces whose sessions kimchi did not list. It
 shows a message instead, and the next key clears it. On a failed, terminated or deleting
 workspace, `Enter` and `n` show the same message and wake nothing. `d` still deletes it.
 
 | Workspace | Message |
 |---|---|
-| Starting | `This workspace is still starting. Try again in a moment.` |
 | Failed, Terminated | `This workspace failed. Delete it, or open the console for details.` |
 | Deleting | `This workspace is being deleted.` |
 | Could not be reached | `Could not reach this workspace. Press Enter to wake it and open a shell.` |
@@ -107,6 +106,7 @@ When there are no sessions, a dim line under the resume row says why:
 | Running, with tmux | `(no sessions in this workspace)` |
 | Running, without tmux 3.2 or newer | `Running sessions need tmux in the workspace.` |
 | Hibernated | `No running sessions. A hibernated workspace stops them.` |
+| Starting | `This workspace is still starting. Its sessions show when it is ready.` |
 
 | Key | Action |
 |---|---|
@@ -121,7 +121,7 @@ When there are no sessions, a dim line under the resume row says why:
 
 Stopping a session ends its tmux session, so the remote kimchi exits. Its chat stays saved in
 the workspace, and `/resume` there finds it. The confirm is titled `Stop session` and asks
-`Stop session <name> in <workspace>? kimchi exits. Its chat is saved.` It lists `Cancel` first,
+`Stop session <name> in <workspace>? kimchi exits. Saved chats stay in the workspace.` It lists `Cancel` first,
 then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi says
 `Stopped <name>` and shows the list again. If the stop fails, it warns with tmux's reason.
 
@@ -169,7 +169,7 @@ Workspace rows use the same words as the web console. Session rows are not a con
 | **Deleting** | workspace | The workspace is being deleted. Nothing can run in it |
 | **Failed**, **Terminated** | workspace | The workspace stopped with an error. Delete it, or open the console for details |
 | **Idle** | workspace | Shown when the backend reports an unknown status |
-| **Active** | session | A client is attached to the tmux session (you, or another terminal) |
+| **Active** | session | A client is attached to the tmux session (you, or another terminal). After a local terminal is killed while attached, the row can stay Active for a few minutes, until the workspace notices the lost connection |
 | **Disconnected** | session | kimchi runs in the tmux session, and no client is attached |
 
 Deleted workspaces are not in the list. The console shows them under "Recently deleted", and
@@ -349,19 +349,25 @@ you attach, tmux shows `Ctrl+\ leaves · kimchi keeps running` at the bottom.
 - Quitting kimchi (`/quit`, `Ctrl+C` twice) ends the session. Its chat stays saved.
 - The terminal title is `<session> · <workspace> (remote)`.
 - Closing your terminal or losing the network is a detach too. Reattach from
-  `/remote-workspace`.
+  `/remote-workspace`. The session can still show **Active** for a few minutes after that,
+  because the workspace only later notices that the connection is gone.
 
 When ssh returns, local kimchi asks tmux whether the session still runs and shows one notice:
 
 | Outcome | Notice |
 |---|---|
 | Still running | `Left <session> in <workspace>. It keeps running. Open /remote-workspace to return.` |
-| Ended | `Session <session> in <workspace> ended. Its chat is saved: start kimchi there and use /resume.` |
+| Ended | `Session <session> in <workspace> ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.` |
 | Unknown (ssh failed) | `Left <session> in <workspace>.` |
 
 Kimchi cannot show notices while ssh owns the terminal. So information from before the
 handover that is not a warning (`Using the existing folder ~/<repo>.`, the local tmux hint)
 is added to this notice.
+
+What you need to know inside the session is also shown on the remote screen. These are a
+failed clone, the missing tmux and the local tmux hint. With tmux, they replace the detach
+hint at the bottom for 8 seconds, followed by `Ctrl+\ leaves · kimchi keeps running`. Without
+tmux, they are printed before kimchi starts.
 
 If your local terminal runs inside tmux, the first notice of the kimchi process also says
 `You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux.`
@@ -375,8 +381,9 @@ connected may not count as activity.
 
 When the workspace has no tmux 3.2 or newer, kimchi runs over plain ssh
 (`cd <folder> && exec kimchi`) and warns first:
-`This workspace has no tmux 3.2+, so the session stops when you disconnect. Your chat is saved.`
-The warning stays on screen after you come back. The session ends when you leave, so the
+`This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.`
+The same text is printed in the workspace before kimchi starts. The warning stays on screen
+after you come back. The session ends when you leave, so the
 notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
 leave with `/quit`. The session level shows only the resume row and
 `Running sessions need tmux in the workspace.`

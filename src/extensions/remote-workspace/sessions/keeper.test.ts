@@ -79,6 +79,12 @@ describe("TmuxKeeper", () => {
 		expect(new TmuxKeeper(fakeSsh()).attachCommand(SPEC, FEATURES)).toBe(attachCommand(SPEC, FEATURES))
 	})
 
+	it("attachCommand passes the notice to the tmux attach command", () => {
+		expect(new TmuxKeeper(fakeSsh()).attachCommand(SPEC, FEATURES, "Note.")).toBe(
+			attachCommand(SPEC, FEATURES, "Note."),
+		)
+	})
+
 	it("list sends the list command with an 8 s timeout and parses sessions", async () => {
 		const ssh = fakeSsh({ stdout: "tmux=tmux 3.4\nfix-login\t10\t20\t1\t/home/sandbox/repo\n" })
 		const sessions = await new TmuxKeeper(ssh).list(TARGET)
@@ -179,5 +185,9 @@ describe("PlainKeeper", () => {
 		expect(keeper.attachCommand({ ...SPEC, resume: true }, FEATURES)).toBe(
 			"cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --resume'",
 		)
+	})
+
+	it("attachCommand passes the notice to the plain command", () => {
+		expect(keeper.attachCommand(SPEC, FEATURES, "Note.")).toBe(plainAttachCommand(SPEC, "Note."))
 	})
 })

@@ -37,7 +37,7 @@ export const PROGRESS_TITLE = "Remote workspace"
 export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
-	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Your chat is saved."
+	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
 export const LOCAL_TMUX_HINT = "You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux."
 
 const INTERACTIVE_ONLY = "/remote-workspace needs the interactive terminal."
@@ -72,7 +72,8 @@ export function leftRunningNotice(session: string, workspace: string): string {
 }
 
 export function endedNotice(session: string, workspace: string): string {
-	return `Session ${session} in ${workspace} ended. Its chat is saved: start kimchi there and use /resume.`
+	// A session may end before any chat was made, so the text does not claim one exists.
+	return `Session ${session} in ${workspace} ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.`
 }
 
 export function leftNotice(session: string, workspace: string): string {
@@ -90,6 +91,11 @@ function lastLine(text: string): string {
 		.map((line) => line.trim())
 		.filter((line) => line.length > 0)
 	return lines[lines.length - 1] ?? ""
+}
+
+/** The remote screen shows one message line, so the notices share it. */
+function sessionNotice(lines: string[]): string | undefined {
+	return lines.length > 0 ? lines.join(" · ") : undefined
 }
 
 // Once per kimchi process: the hint does not change between sessions.
@@ -295,18 +301,29 @@ export async function startNewSession(
 		progress.stop()
 	}
 
+	// `notes` join the notice after leaving. `inSession` is shown on the remote
+	// screen, because the local TUI is hidden while the user is attached.
 	const notes: string[] = []
+	const inSession: string[] = []
 	if (plan?.clone && prepared.clone === "failed") {
 		const reason = lastLine(prepared.cloneError ?? "") || "unknown error"
-		warn(ctx, `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`)
+		const cloneFailed = `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`
+		warn(ctx, cloneFailed)
+		inSession.push(cloneFailed)
 	} else if (plan?.clone && prepared.clone === "existing") {
 		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
 	}
 	// A warning, not info: it stays visible after the session ends and explains why it ended.
-	if (keeper.kind === "plain") warn(ctx, NO_TMUX_NOTICE)
-	notes.push(...takeLocalTmuxHint())
+	if (keeper.kind === "plain") {
+		warn(ctx, NO_TMUX_NOTICE)
+		inSession.push(NO_TMUX_NOTICE)
+	}
+	const hint = takeLocalTmuxHint()
+	notes.push(...hint)
+	inSession.push(...hint)
 
-	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	const attach = keeper.attachCommand(spec, localClientFeatures(), sessionNotice(inSession))
+	await handOver(ctx, tui, ssh, remote, attach)
 	await afterLeave(ctx, keeper, remote, spec.name, notes)
 }
 
@@ -353,7 +370,7 @@ export async function attachSession(
 		workspaceName: target.name,
 	}
 	const notes = takeLocalTmuxHint()
-	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures(), sessionNotice(notes)))
 	await afterLeave(ctx, keeper, remote, session.sessionName, notes)
 	return "attached"
 }

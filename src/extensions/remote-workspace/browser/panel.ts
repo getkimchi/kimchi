@@ -44,6 +44,7 @@ export const RESUME_ROW = "+ Resume a saved chat"
 export const NO_SESSIONS_NOTE = "(no sessions in this workspace)"
 export const PLAIN_NOTE = "Running sessions need tmux in the workspace."
 export const HIBERNATED_NOTE = "No running sessions. A hibernated workspace stops them."
+export const STARTING_NOTE = "This workspace is still starting. Its sessions show when it is ready."
 
 const ESCAPE = "\x1b"
 
@@ -54,7 +55,6 @@ export const UNREACHABLE_HINT = "Could not reach this workspace."
 
 /** Shown in the modal when `→` cannot open a workspace's sessions. */
 export const ARROW_MESSAGE = {
-	starting: "This workspace is still starting. Try again in a moment.",
 	failed: "This workspace failed. Delete it, or open the console for details.",
 	deleting: "This workspace is being deleted.",
 	unreachable: "Could not reach this workspace. Press Enter to wake it and open a shell.",
@@ -138,9 +138,7 @@ function blockedMessage(node: RemoteWorkspaceNode): string | undefined {
 
 /** Why `→` cannot open this workspace's sessions, or undefined when it can. */
 function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
-	const { status } = node.row
-	// A hibernated workspace opens: its sessions level offers the saved chats.
-	if (status === "starting") return ARROW_MESSAGE.starting
+	// Hibernated and starting workspaces open: their sessions level offers the saved chats.
 	const blocked = blockedMessage(node)
 	if (blocked) return blocked
 	if (node.unreachable) return ARROW_MESSAGE.unreachable
@@ -149,6 +147,7 @@ function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
 
 function emptySessionsNote(node: RemoteWorkspaceNode): string {
 	if (node.row.status === "hibernated") return HIBERNATED_NOTE
+	if (node.row.status === "starting") return STARTING_NOTE
 	if (node.keeper === "plain") return PLAIN_NOTE
 	return NO_SESSIONS_NOTE
 }

@@ -174,6 +174,24 @@ describe("runTerminal", () => {
 		expect(runChild.mock.calls[0][0].env.KIMCHI_ORGANIZATION_ID).toBeUndefined()
 	})
 
+	it("names the workspace by a short ID in the connecting line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to 33333333…", "info")
+	})
+
+	it("names the workspace by the name the caller passes in the connecting line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to QA Ssh 1…", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("Connecting to 33333333…", "info")
+	})
+
 	it("builds the expected ssh argv and env, returning on exit 0", async () => {
 		const { ctx } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)

@@ -5,5 +5,5 @@ import type { WorkspaceTarget } from "./service.js"
 
 /** runTerminal already wakes the workspace, waits until it is ready and shows progress. */
 export async function openShell(ctx: TeleportContext, target: WorkspaceTarget): Promise<void> {
-	await runTerminal(target.id, ctx, { progressTitle: PROGRESS_TITLE })
+	await runTerminal(target.id, ctx, { progressTitle: PROGRESS_TITLE, workspaceName: target.name })
 }

@@ -53,10 +53,14 @@ test("d stops a running session after a confirm that starts on Cancel", async ({
 			terminal.keyRight()
 			await waitForText(terminal, /fix-login\s+Disconnected/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			terminal.keyPress("d")
-			await waitForText(terminal, "Stop session fix-login in QA Fix 1? kimchi exits. Its chat is saved.", {
-				timeoutMs: INPUT_TIMEOUT_MS,
-				full: false,
-			})
+			await waitForText(
+				terminal,
+				"Stop session fix-login in QA Fix 1? kimchi exits. Saved chats stay in the workspace.",
+				{
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				},
+			)
 			expect(viewText(terminal)).toMatch(/→ Cancel/)
 			expect(viewText(terminal)).toContain("Stop fix-login")
 			trace.step("d asks first, with Cancel selected")
@@ -96,11 +100,17 @@ test("without tmux the session runs over plain ssh and ends when you leave", asy
 		await waitForText(terminal, REMOTE_SCREEN, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		const log = ssh().read().log
 		expect(log.some((c) => c.includes(" new-session "))).toBe(false)
-		expect(log.at(-1)).toBe("cd '/home/sandbox' && exec bash -lc 'exec kimchi'")
-		trace.step("n runs kimchi over plain ssh without tmux")
+		expect(log.at(-1)).toBe(
+			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && exec bash -lc 'exec kimchi'",
+		)
+		await waitForText(terminal, "FAKE NOTICE This workspace has no tmux 3.2+", {
+			timeoutMs: INPUT_TIMEOUT_MS,
+			full: false,
+		})
+		trace.step("n runs kimchi over plain ssh without tmux, and the remote screen says why it ends on leave")
 
 		terminal.write(CTRL_BACKSLASH)
-		await waitForText(terminal, "Its chat is saved: start kimchi there and use /resume.", {
+		await waitForText(terminal, "To continue a saved chat, use + Resume a saved chat in /remote-workspace.", {
 			timeoutMs: INPUT_TIMEOUT_MS,
 			full: false,
 		})

@@ -25,6 +25,8 @@ export interface RunTerminalInternals {
 export interface RunTerminalOptions extends RunTerminalInternals {
 	/** Lets another command keep its own name on the progress overlay. */
 	progressTitle?: string
+	/** The workspace name for the connecting line; the caller knows it, /terminal only has the ID. */
+	workspaceName?: string
 }
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
@@ -136,7 +138,7 @@ export async function runTerminal(
 		...buildSshProxyEnv({ credentials: ctx.credentials }),
 	}
 
-	info(ctx, `Connecting to ${workspaceId.slice(0, 8)}…`)
+	info(ctx, `Connecting to ${options.workspaceName ?? workspaceId.slice(0, 8)}…`)
 	let code = 0
 	try {
 		code = await runChild({

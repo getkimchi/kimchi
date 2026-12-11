@@ -427,7 +427,7 @@ describe("runRemoteWorkspace: actions", () => {
 		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(ui.select).toHaveBeenCalledWith(
-			"Stop session\nStop session s-1 in alpha? kimchi exits. Its chat is saved.",
+			"Stop session\nStop session s-1 in alpha? kimchi exits. Saved chats stay in the workspace.",
 			["Cancel", "Stop s-1"],
 		)
 		expect(service.callsTo("stopSession")).toEqual([[{ id: "w-1", name: "alpha", status: "active" }, "s-1", undefined]])

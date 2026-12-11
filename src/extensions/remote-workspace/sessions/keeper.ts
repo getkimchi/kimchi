@@ -25,7 +25,8 @@ export type KeeperKind = "tmux" | "plain"
 export interface SessionKeeper {
 	readonly kind: KeeperKind
 	create(target: RemoteTarget, spec: StartSpec, signal?: AbortSignal): Promise<void>
-	attachCommand(spec: StartSpec, features: ClientFeatures): string
+	/** `notice` is shown to the user inside the session, after attach. */
+	attachCommand(spec: StartSpec, features: ClientFeatures, notice?: string): string
 	list(target: RemoteTarget, signal?: AbortSignal): Promise<RunningSession[]>
 	exists(target: RemoteTarget, name: string, signal?: AbortSignal): Promise<boolean | undefined>
 	stop(target: RemoteTarget, name: string, signal?: AbortSignal): Promise<void>
@@ -81,8 +82,8 @@ export class TmuxKeeper implements SessionKeeper {
 		}
 	}
 
-	attachCommand(spec: StartSpec, features: ClientFeatures): string {
-		return attachCommand(spec, features)
+	attachCommand(spec: StartSpec, features: ClientFeatures, notice?: string): string {
+		return attachCommand(spec, features, notice)
 	}
 
 	async list(target: RemoteTarget, signal?: AbortSignal): Promise<RunningSession[]> {
@@ -120,8 +121,8 @@ export class PlainKeeper implements SessionKeeper {
 
 	async create(): Promise<void> {}
 
-	attachCommand(spec: StartSpec, _features: ClientFeatures): string {
-		return plainAttachCommand(spec)
+	attachCommand(spec: StartSpec, _features: ClientFeatures, notice?: string): string {
+		return plainAttachCommand(spec, notice)
 	}
 
 	async list(): Promise<RunningSession[]> {
