@@ -24,6 +24,7 @@ import {
 	SHELLS_STATUS_KEY,
 	SHORTCUT_TAIL,
 	StatusLine,
+	type StatusLineBuildContext,
 	StatusLineScript,
 } from "./status-line.js"
 
@@ -150,6 +151,31 @@ function createMockStatusLineData(opts?: {
 		getGitBranch: vi.fn(() => (opts?.gitBranch === undefined ? "feature" : opts.gitBranch)),
 	} as unknown as ReadonlyFooterDataProvider
 }
+
+describe("model segment styling", () => {
+	it.each([
+		["standard footer", (context: StatusLineBuildContext) => buildStatusLineSegments(context, new Set())],
+		["custom-script controls", (context: StatusLineBuildContext) => buildControlsLineSegments(context)],
+	])("uses dim styling in the %s without changing its text or compaction", (_name, build) => {
+		const theme = createMockTheme()
+		const context = {
+			ctx: createMockContext({ modelId: "claude-opus-4-6" }),
+			theme,
+			statusLineData: createMockStatusLineData(),
+		}
+		const model = build(context).find((segment) => segment.id === "model")
+
+		expect(model?.text).toBe("\x1b[2mclaude-opus-4-6\x1b[0m \x1b[2m→ ctrl+p\x1b[0m")
+		expect(model?.text).not.toContain("\x1b[36m")
+		expect(stripAnsi(model?.text ?? "")).toBe("claude-opus-4-6 → ctrl+p")
+		expect(model?.width).toBe(visibleWidth("claude-opus-4-6 → ctrl+p"))
+
+		const compact = renderFittedLine(model ? [model] : [], visibleWidth("claude-opus-4-6"), theme)
+		expect(compact).toBe("\x1b[2mclaude-opus-4-6\x1b[0m")
+		expect(stripAnsi(compact)).toBe("claude-opus-4-6")
+		expect(visibleWidth(compact)).toBe(visibleWidth("claude-opus-4-6"))
+	})
+})
 
 describe("work-tree segment", () => {
 	it("names the active worktree directory in the status line, not under custom scripts", () => {
