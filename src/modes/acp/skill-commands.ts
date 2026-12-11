@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { dirname } from "node:path"
 import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent"
 import { stripFrontmatter } from "@earendil-works/pi-coding-agent"
@@ -94,6 +95,7 @@ export interface SkillCommandRewrite {
 	readonly skillName: string
 	readonly remainingText: string
 	readonly skillContent: string
+	readonly skillDir: string
 }
 
 /**
@@ -123,7 +125,7 @@ export async function tryParseSkillCommand(
 	}
 
 	const skillContent = stripFrontmatter(rawContent).trim()
-	return { skillName: skill.name, remainingText: remaining, skillContent }
+	return { skillName: skill.name, remainingText: remaining, skillContent, skillDir: dirname(skill.filePath) }
 }
 
 /**
@@ -131,8 +133,14 @@ export async function tryParseSkillCommand(
  * content is injected as a clear prefix so the model applies it for this turn.
  */
 export function buildSkillCommandPrompt(rewrite: SkillCommandRewrite): string {
-	const { skillName, remainingText, skillContent } = rewrite
+	const { skillName, remainingText, skillContent, skillDir } = rewrite
 	const header = `${SKILL_INVOKE_PREFIX}${skillName}`
-	const prefix = [header, "", skillContent].join("\n")
+	const prefix = [
+		header,
+		`Skill directory: ${skillDir}`,
+		`References are relative to ${skillDir}.`,
+		"",
+		skillContent,
+	].join("\n")
 	return remainingText ? `${prefix}\n\n${remainingText}` : prefix
 }

@@ -233,6 +233,7 @@ describe("skill invocation title input", () => {
 			skillName: "diagnosing-bugs",
 			remainingText: args,
 			skillContent,
+			skillDir: "/skills/diagnosing-bugs",
 		})
 		expect(expanded.length).toBeGreaterThan(500)
 		const ctx = createMockCtx([{ type: "message", message: { role: "user", content: expanded } }])
@@ -250,6 +251,7 @@ describe("skill invocation title input", () => {
 			skillName: "gatekeeper",
 			remainingText: "",
 			skillContent,
+			skillDir: "/skills/gatekeeper",
 		})
 		const ctx = createMockCtx([{ type: "message", message: { role: "user", content: expanded } }])
 		const hint = extractFirstUserMessage(ctx as never) ?? ""
@@ -267,6 +269,7 @@ describe("skill invocation title input", () => {
 			skillName: "gatekeeper",
 			remainingText: "",
 			skillContent: "Skill instructions. ".repeat(200),
+			skillDir: "/skills/gatekeeper",
 		})
 		const ctx = createMockCtx([
 			{ type: "message", message: { role: "user", content: "Fix the resume menu jumping on scroll" } },
@@ -284,6 +287,7 @@ describe("skill invocation title input", () => {
 			skillName: "diagnosing-bugs",
 			remainingText: args,
 			skillContent: "Skill instructions. ".repeat(200),
+			skillDir: "/skills/diagnosing-bugs",
 		})
 		const ctx = createMockCtx([
 			{ type: "message", message: { role: "user", content: "First task about refactoring the parser module" } },
