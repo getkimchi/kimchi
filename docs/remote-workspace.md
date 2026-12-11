@@ -46,7 +46,10 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The `+ Create new workspace` row is always first. The selection starts on the first workspace.
+The `+ Create new workspace` row is always first. The selection starts on the workspace you
+last opened, changed or created in this kimchi process, or on the first one. After a rename,
+delete or stop, or when a session is no longer running, the panel opens again and shows the
+result above the key hints until the next key. The same text stays in the chat.
 `›` after a name means the workspace has running sessions to show with `→`.
 
 Rows show the workspace name as you typed it, the same as the console (for example

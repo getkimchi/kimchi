@@ -77,6 +77,10 @@ export function endedNotice(session: string, workspace: string): string {
 	return `Session ${session} in ${workspace} ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.`
 }
 
+export function goneNotice(session: string): string {
+	return `Session ${session} is no longer running.`
+}
+
 export function leftNotice(session: string, workspace: string): string {
 	return `Left ${session} in ${workspace}.`
 }
@@ -369,7 +373,7 @@ export async function attachSession(
 	}
 
 	if (running === false) {
-		warn(ctx, `Session ${session.sessionName} is no longer running.`)
+		warn(ctx, goneNotice(session.sessionName))
 		return "gone"
 	}
 

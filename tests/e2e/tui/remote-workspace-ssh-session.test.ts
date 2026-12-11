@@ -73,7 +73,10 @@ test("d stops a running session after a confirm that starts on Cancel", async ({
 			expect(remote.sessions).toEqual([])
 			trace.step("Stop ends the tmux session and the refreshed list counts none")
 
-			// The browser opens again over the notice; close it to read the notice.
+			expect(viewText(terminal)).toMatch(/│\s+Stopped fix-login\s+│/)
+			trace.step("the browser says what was stopped")
+
+			// The browser covers the same notice in the chat; close it to read that one.
 			terminal.keyEscape()
 			await waitForText(terminal, (text) => !text.includes(LIST_HINT) && text.includes("Stopped fix-login"), {
 				timeoutMs: INPUT_TIMEOUT_MS,

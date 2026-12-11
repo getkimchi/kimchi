@@ -27,7 +27,8 @@ import { createFakeRemoteWorkspaceService } from "../__mocks__/remote-workspace-
 import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import type * as PanelModule from "./browser/panel.js"
-import { LOADING_TEXT, LOADING_WIDGET, runRemoteWorkspace } from "./flow.js"
+import type { RemoteWorkspaceResult } from "./browser/panel.js"
+import { LOADING_TEXT, LOADING_WIDGET, resetLastWorkspace, runRemoteWorkspace } from "./flow.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode } from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
@@ -79,6 +80,7 @@ function chooseDelete(ui: ExtensionUIContext): void {
 }
 
 beforeEach(() => {
+	resetLastWorkspace()
 	pickMock.mockReset().mockResolvedValue(undefined)
 	startNewSessionMock.mockReset().mockResolvedValue(undefined)
 	openShellMock.mockReset().mockResolvedValue(undefined)
@@ -167,7 +169,7 @@ describe("runRemoteWorkspace: loading", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]], quota })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise))
+		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), {})
 		await expect(pickMock.mock.calls[0]?.[2]).resolves.toBe(quota)
 	})
 
@@ -481,6 +483,158 @@ describe("runRemoteWorkspace: actions", () => {
 		const { ctx } = makeCtx()
 		await expect(runRemoteWorkspace(ctx, service)).rejects.toThrow(/Unhandled remote workspace action/)
 		expect(service.callsTo("stopSession")).toEqual([])
+	})
+})
+
+/** What the n-th browser (from 0) was told to select and say. */
+function panelStart(n: number): PanelModule.PanelStart {
+	return pickMock.mock.calls[n]?.[3]
+}
+
+describe("runRemoteWorkspace: the next browser selects the last workspace", () => {
+	const BETA = workspace({ id: "w-2", name: "beta" })
+	const IN_BETA = session({ workspaceId: "w-2", workspaceName: "beta" })
+	const actions: RemoteWorkspaceResult[] = [
+		{ action: "open-terminal", node: BETA },
+		{ action: "new-session", node: BETA },
+		{ action: "resume-chat", node: BETA },
+		{ action: "open-session", node: IN_BETA },
+		{ action: "rename-workspace", node: BETA },
+		{ action: "delete-workspace", node: BETA },
+		{ action: "stop-session", node: IN_BETA },
+	]
+
+	async function run(...results: (RemoteWorkspaceResult | undefined)[]): Promise<void> {
+		for (const result of results) pickMock.mockResolvedValueOnce(result)
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA, BETA]] }))
+	}
+
+	it("selects nothing special the first time", async () => {
+		await run()
+		expect(panelStart(0).selectedId).toBeUndefined()
+	})
+
+	// The select and input mocks resolve undefined, so rename, delete and stop are cancelled here.
+	it.each(actions)("after $action, also in a later command", async (result) => {
+		await run(result)
+		const before = pickMock.mock.calls.length
+		await run()
+		expect(panelStart(before).selectedId).toBe("w-2")
+	})
+
+	it.each(actions.slice(4))("after a cancelled $action, in the same command", async (result) => {
+		await run(result)
+		expect(panelStart(1).selectedId).toBe("w-2")
+	})
+
+	it("after a session that could not start", async () => {
+		startNewSessionMock.mockRejectedValueOnce(new TeleportRefusal("no"))
+		await expect(run({ action: "new-session", node: BETA })).rejects.toBeInstanceOf(TeleportRefusal)
+		await run()
+		expect(panelStart(1).selectedId).toBe("w-2")
+	})
+
+	it.each(["session", "shell", "done"])("after the wizard created a workspace (next: %s)", async (next) => {
+		openCreateWizardMock.mockResolvedValue({
+			kind: "created",
+			workspace: { id: "w-9", name: "fresh", status: "active" },
+			next,
+		})
+		await run({ action: "create-workspace" })
+		await run()
+		expect(panelStart(1).selectedId).toBe("w-9")
+	})
+
+	it("keeps the earlier workspace after a cancelled wizard", async () => {
+		await run({ action: "open-terminal", node: BETA })
+		openCreateWizardMock.mockResolvedValue({ kind: "cancelled" })
+		await run({ action: "create-workspace" })
+		await run()
+		expect(panelStart(2).selectedId).toBe("w-2")
+	})
+
+	it("keeps the workspace of the last action, not of the first", async () => {
+		await run({ action: "open-terminal", node: BETA })
+		await run({ action: "open-terminal", node: ALPHA })
+		await run()
+		expect(panelStart(2).selectedId).toBe("w-1")
+	})
+})
+
+describe("runRemoteWorkspace: the next browser shows the result", () => {
+	const RENAME: RemoteWorkspaceResult = { action: "rename-workspace", node: ALPHA }
+	const DELETE: RemoteWorkspaceResult = { action: "delete-workspace", node: ALPHA }
+	const STOP: RemoteWorkspaceResult = { action: "stop-session", node: session() }
+
+	it.each([
+		{ result: RENAME, fails: undefined, text: "Renamed to new-name", severity: "info" },
+		{ result: DELETE, fails: undefined, text: "Deleted alpha", severity: "info" },
+		{ result: STOP, fails: undefined, text: "Stopped s-1", severity: "info" },
+		{
+			result: RENAME,
+			fails: "renameWorkspace" as const,
+			text: "Could not rename workspace: 500 down",
+			severity: "warning",
+		},
+		{
+			result: DELETE,
+			fails: "deleteWorkspace" as const,
+			text: "Could not delete workspace: 500 down",
+			severity: "warning",
+		},
+		{ result: STOP, fails: "stopSession" as const, text: "Could not stop session: 500 down", severity: "warning" },
+	])("$text", async ({ result, fails, text, severity }) => {
+		pickMock.mockResolvedValueOnce(result)
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[ALPHA]],
+			failures: fails ? { [fails]: new Error("500 down") } : {},
+		})
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		vi.mocked(ui.input).mockResolvedValue("new-name")
+		await runRemoteWorkspace(ctx, service)
+		expect(panelStart(1).message).toEqual({ text, severity })
+		// It also stays in the chat, for after the browser closes.
+		expect(ui.notify).toHaveBeenCalledWith(text, severity)
+	})
+
+	it("shows tmux's own stop failure without a second prefix", async () => {
+		pickMock.mockResolvedValueOnce(STOP)
+		const text = "Could not stop session s-1: permission denied"
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[ALPHA]],
+			failures: { stopSession: new KeeperError(text, "", 1) },
+		})
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		await runRemoteWorkspace(ctx, service)
+		expect(panelStart(1).message).toEqual({ text, severity: "warning" })
+	})
+
+	it("says that a session is no longer running", async () => {
+		attachSessionMock.mockResolvedValueOnce("gone")
+		pickMock.mockResolvedValueOnce({ action: "open-session", node: session() })
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(panelStart(1).message).toEqual({ text: "Session s-1 is no longer running.", severity: "warning" })
+	})
+
+	it.each([RENAME, DELETE, STOP])("says nothing after a cancelled $action", async (result) => {
+		pickMock.mockResolvedValueOnce(result)
+		const { ctx } = makeCtx()
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(pickMock).toHaveBeenCalledTimes(2)
+		expect(panelStart(1).message).toBeUndefined()
+	})
+
+	it("does not repeat the result in the browser after the next one", async () => {
+		pickMock.mockResolvedValueOnce(RENAME).mockResolvedValueOnce(STOP)
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue("new-name")
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(panelStart(1).message).toBeDefined()
+		expect(panelStart(2).message).toBeUndefined()
 	})
 })
 

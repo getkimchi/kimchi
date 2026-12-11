@@ -13,6 +13,7 @@ import {
 	createRemoteWorkspacePanel,
 	HIBERNATED_NOTE,
 	NO_SESSIONS_NOTE,
+	type PanelStart,
 	PLAIN_NOTE,
 	pickRemoteWorkspace,
 	RESUME_ROW,
@@ -90,14 +91,14 @@ const treeNodes: RemoteWorkspaceNode[] = [
 
 function makePanel(
 	nodes: RemoteWorkspaceNode[] = treeNodes,
-	opts?: { termRows?: number; termCols?: number; quota?: QuotaInput },
+	opts?: { termRows?: number; termCols?: number; quota?: QuotaInput; start?: PanelStart },
 ) {
 	const tui = {
 		requestRender: vi.fn(),
 		terminal: { rows: opts?.termRows ?? 40, cols: opts?.termCols ?? 120 },
 	}
 	const done = vi.fn()
-	const panel = createRemoteWorkspacePanel(nodes, tui, testTheme, done, opts?.quota)
+	const panel = createRemoteWorkspacePanel(nodes, tui, testTheme, done, opts?.quota, opts?.start)
 	return { panel, tui, done }
 }
 
@@ -1478,6 +1479,83 @@ describe("RemoteWorkspacePanel", () => {
 				expect(panel.render(width).length).toBe(baseline)
 			})
 		}
+	})
+
+	describe("start selection", () => {
+		const start = (selectedId?: string): { start: PanelStart } => ({ start: { selectedId } })
+
+		it("selects the given workspace when it is not the first", () => {
+			const { panel, done } = makePanel(treeNodes, start("ws-bbbbbbbb-2"))
+			expect(selectedLine(panel)).toContain("beta")
+			press(panel, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "open-terminal", node: treeNodes[1] })
+		})
+
+		it("selects the given workspace when it is the first", () => {
+			expect(selectedLine(makePanel(treeNodes, start("ws-aaaaaaaa-1")).panel)).toContain("alpha")
+		})
+
+		it("scrolls to the given workspace", () => {
+			const nodes = Array.from({ length: 20 }, (_, i) =>
+				node({ row: { id: `ws-${i}`, name: `n-${i}`, status: "active", sessionCount: 0 } }),
+			)
+			const { panel } = makePanel(nodes, { termRows: 18, ...start("ws-19") })
+			expect(selectedLine(panel)).toContain("n-19")
+		})
+
+		it.each([["ws-gone"], [undefined]])("selects the first workspace for %s", (id) => {
+			expect(selectedLine(makePanel(treeNodes, start(id)).panel)).toContain("alpha")
+		})
+
+		it("selects the create row in an empty list", () => {
+			expect(selectedLine(makePanel([], start("ws-gone")).panel)).toContain(CREATE_ROW)
+		})
+	})
+
+	describe("start message", () => {
+		const start = (text: string, severity: "info" | "warning" = "info"): { start: PanelStart } => ({
+			start: { message: { text, severity } },
+		})
+
+		it.each([
+			["info", "text"],
+			["warning", "warning"],
+		] as const)("shows an %s message in the %s color", (severity, color) => {
+			const { panel } = makePanel(treeNodes, start("Stopped s-1", severity))
+			expect(lineWith(panel, "Stopped s-1")).toContain(testTheme.fg(color, "Stopped s-1"))
+		})
+
+		it("goes away on the next key, which still acts", () => {
+			const { panel } = makePanel(treeNodes, start("Stopped s-1"))
+			press(panel, "j")
+			expect(textOf(panel)).not.toContain("Stopped s-1")
+			expect(selectedLine(panel)).toContain("beta")
+		})
+
+		it("closes the panel with one Esc", () => {
+			const { panel, done } = makePanel(treeNodes, start("Stopped s-1"))
+			press(panel, ESC)
+			expect(done).toHaveBeenCalledWith(undefined)
+		})
+
+		it.each([
+			["short", "Stopped s-1"],
+			["long", `Could not stop session: ${"reason ".repeat(30)}`],
+			["multi-line", "Could not rename workspace: one\ntwo\nthree"],
+		])("keeps the height and the width with a %s message", (_label, text) => {
+			for (const width of [1, 4, 20, 40, 80, 140]) {
+				const plain = makePanel(treeNodes, { termRows: 24 }).panel.render(width)
+				const lines = makePanel(treeNodes, { termRows: 24, ...start(text, "warning") }).panel.render(width)
+				expect(lines.length).toBe(plain.length)
+				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			}
+		})
+
+		it("shows every line of a multi-line message", () => {
+			const text = textOf(makePanel(treeNodes, start("one\ntwo")).panel)
+			expect(text).toMatch(/│\s+one\s+│/)
+			expect(text).toMatch(/│\s+two\s+│/)
+		})
 	})
 
 	describe("sessions level at common widths", () => {

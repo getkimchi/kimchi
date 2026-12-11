@@ -33,6 +33,19 @@ export type RemoteWorkspaceResult =
 	| { action: "resume-chat"; node: RemoteWorkspaceNode }
 	| { action: "create-workspace" }
 
+export interface PanelMessage {
+	text: string
+	severity: "info" | "warning"
+}
+
+/** What the panel shows when it opens. */
+export interface PanelStart {
+	/** The workspace to select; the first one when it is not in the list. */
+	selectedId?: string
+	/** The result of the last action, until the next key. */
+	message?: PanelMessage
+}
+
 interface PickerTui {
 	requestRender(force?: boolean): void
 	terminal: { rows: number; cols?: number }
@@ -176,8 +189,8 @@ export class RemoteWorkspacePanel implements Component {
 	private sessionIndex = 0
 	/** Details view for the selected row, toggled with `i`. */
 	private showDetails = false
-	/** One-key notice from `→`; the next key clears it. */
-	private message: string | undefined
+	/** The last action's result, or why a key did nothing; the next key clears it. */
+	private message: PanelMessage | undefined
 	private quota: QuotaUsage | undefined
 	private disposed = false
 	private finished = false
@@ -191,6 +204,7 @@ export class RemoteWorkspacePanel implements Component {
 		 *  in-flight (pre-caught) fetch that fills it when it settles.
 		 *  Undefined omits it. */
 		quota?: QuotaInput,
+		start: PanelStart = {},
 	) {
 		settleQuota(quota, {
 			isDisposed: () => this.disposed,
@@ -199,8 +213,13 @@ export class RemoteWorkspacePanel implements Component {
 			},
 			requestRender: () => this.tui.requestRender(),
 		})
-		// The create row comes first, but the selection starts on the first workspace.
-		this.workspaceIndex = nodes.length > 0 ? 1 : 0
+		this.message = start.message
+		// The create row comes first, but the selection starts on a workspace.
+		const startIndex = Math.max(
+			0,
+			nodes.findIndex((n) => n.row.id === start.selectedId),
+		)
+		this.workspaceIndex = nodes.length > 0 ? startIndex + 1 : 0
 	}
 
 	private workspaceItems(): WorkspaceItem[] {
@@ -242,6 +261,10 @@ export class RemoteWorkspacePanel implements Component {
 	private finish(result: RemoteWorkspaceResult | undefined): void {
 		this.finished = true
 		this.done(result)
+	}
+
+	private warn(text: string): void {
+		this.message = { text, severity: "warning" }
 	}
 
 	handleInput(data: string): void {
@@ -402,14 +425,14 @@ export class RemoteWorkspacePanel implements Component {
 		if (item?.kind === "create") this.finish({ action: "create-workspace" })
 		else if (item) {
 			const blocked = blockedMessage(item.node)
-			if (blocked) this.message = blocked
+			if (blocked) this.warn(blocked)
 			else this.finish({ action: "open-terminal", node: item.node })
 		}
 	}
 
 	private startSession(node: RemoteWorkspaceNode): void {
 		const blocked = blockedMessage(node)
-		if (blocked) this.message = blocked
+		if (blocked) this.warn(blocked)
 		else this.finish({ action: "new-session", node })
 	}
 
@@ -419,7 +442,7 @@ export class RemoteWorkspacePanel implements Component {
 		if (!node) return
 		const message = arrowMessage(node)
 		if (message) {
-			this.message = message
+			this.warn(message)
 			return
 		}
 		this.level = { kind: "sessions", node }
@@ -490,7 +513,7 @@ export class RemoteWorkspacePanel implements Component {
 		const overlayMaxRows = Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT)
 		const baseViewport = Math.max(1, overlayMaxRows - FIXED_CHROME_LINES - hintRows)
 		// A long message borrows rows from the list, so the height stays the same.
-		const messageLines = this.message ? wrapTextWithAnsi(this.message, hintW).slice(0, baseViewport) : []
+		const messageLines = this.message ? wrapTextWithAnsi(this.message.text, hintW).slice(0, baseViewport) : []
 		const viewportRows = baseViewport - Math.max(0, messageLines.length - 1)
 
 		const lines: string[] = []
@@ -541,8 +564,9 @@ export class RemoteWorkspacePanel implements Component {
 			lines.push(...this.renderList(table.rows, table.selected, table.note, viewportRows).map(row))
 		}
 
-		if (messageLines.length > 0) {
-			for (const line of messageLines) lines.push(row(`  ${theme.fg("warning", line)}`))
+		if (this.message) {
+			const color = this.message.severity === "info" ? "text" : "warning"
+			for (const line of messageLines) lines.push(row(`  ${theme.fg(color, line)}`))
 		} else {
 			lines.push(blank())
 		}
@@ -683,20 +707,22 @@ export function createRemoteWorkspacePanel(
 	theme: Theme,
 	done: (result: RemoteWorkspaceResult | undefined) => void,
 	quota?: QuotaInput,
+	start?: PanelStart,
 ): RemoteWorkspacePanel {
-	return new RemoteWorkspacePanel(nodes, tui, theme, done, quota)
+	return new RemoteWorkspacePanel(nodes, tui, theme, done, quota, start)
 }
 
 export function pickRemoteWorkspace(
 	ctx: TeleportContext,
 	nodes: RemoteWorkspaceNode[],
 	quota?: QuotaInput,
+	start?: PanelStart,
 ): Promise<RemoteWorkspaceResult | undefined> {
 	// Without the claim, kimchi's global Ctrl+C listener takes the key first, and a
 	// second press inside its exit window quits kimchi.
 	return withRawInputCapture(() =>
 		ctx.ui.custom<RemoteWorkspaceResult | undefined>(
-			(tui, theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, theme, done, quota),
+			(tui, theme, _kb, done) => new RemoteWorkspacePanel(nodes, tui, theme, done, quota, start),
 			{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
 		),
 	)
