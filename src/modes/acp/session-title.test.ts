@@ -11,12 +11,14 @@ import {
 	PROTOCOL_VERSION,
 	type Stream,
 } from "@agentclientprotocol/sdk/unstable"
+import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it } from "vitest"
-import { BaseFakeAgentSession, makeAcpSessionFactory } from "./__mocks__/fake-agent-session.js"
+import { asSession, BaseFakeAgentSession, makeAcpSessionFactory } from "./__mocks__/fake-agent-session.js"
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { KimchiAcpAgent, registerAcpAgentHandlers } from "./server.js"
 import { encodeCwdDir } from "./session-file.js"
-import { setPersistedSessionTitle } from "./session-title.js"
+import { appendSessionTitle, setPersistedSessionTitle } from "./session-title.js"
+import type { SubagentSessionCreatedEvent } from "./subagents.js"
 
 class FakeAgentSession extends BaseFakeAgentSession {
 	// The ACP server reads the stored name back to answer the canonical
@@ -44,6 +46,15 @@ function makeAgent(session: FakeAgentSession, agentDir = "/tmp/fake-agent-dir") 
 		sessionFactory: makeAcpSessionFactory(session),
 	})
 	return { agent, updates }
+}
+
+/** A manually released loader barrier for rename/load race regressions. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+	let resolve!: () => void
+	const promise = new Promise<void>((done) => {
+		resolve = done
+	})
+	return { promise, resolve }
 }
 
 /** Record the name the server persisted, the way pi's session manager does. */
@@ -160,6 +171,124 @@ describe("ACP session/set_title", () => {
 		expect(entries.filter((entry) => entry.type === "message")).toHaveLength(1)
 	})
 
+	it("rejects a persisted subagent session without mutating its file", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-child-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "child-session")
+		const before = readFileSync(path, "utf8")
+		const root = new FakeAgentSession("root-session")
+		const { agent } = makeAgent(root, agentDir)
+		await agent.initialize({ protocolVersion: 1, clientCapabilities: { subagents: {} } })
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		const child = new FakeAgentSession("child-session")
+		const event: SubagentSessionCreatedEvent = {
+			agentId: "child-run",
+			sessionId: child.sessionId,
+			parentSessionId: root.sessionId,
+			toolCallId: "agent-call",
+			prompt: "Investigate",
+			description: "Child investigation",
+			cwd: "/tmp/child",
+			visibility: "user",
+			remote: false,
+			status: "running",
+			background: false,
+			agentSession: asSession(child),
+		}
+		Reflect.get(agent, "onSubagentSessionCreated").call(agent, event)
+
+		await expect(
+			agent.setSessionTitle({ sessionId: child.sessionId, title: "Must not persist" }),
+		).rejects.toMatchObject({
+			code: -32602,
+		})
+		expect(readFileSync(path, "utf8")).toBe(before)
+		expect(child.setSessionName).not.toHaveBeenCalled()
+	})
+
+	it("applies a rename through the runtime when it overlaps a successful load", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-loading-"))
+		directories.push(agentDir)
+		writeSavedSession(agentDir, "loading-session")
+		const loaded = new FakeAgentSession("loading-session")
+		trackStoredName(loaded)
+		const started = deferred()
+		const release = deferred()
+		const { conn } = createRecordingConnection()
+		const agent = new KimchiAcpAgent(conn, {
+			extensionFactories: [],
+			agentDir,
+			sessionFactory: makeAcpSessionFactory(loaded),
+			sessionLoader: async () => {
+				started.resolve()
+				await release.promise
+				return asSession(loaded)
+			},
+		})
+
+		const loading = agent.loadSession({ sessionId: loaded.sessionId, cwd: "/tmp", mcpServers: [] })
+		await started.promise
+		let renameSettled = false
+		const renaming = agent.setSessionTitle({ sessionId: loaded.sessionId, title: "Renamed during load" }).then(
+			(value) => {
+				renameSettled = true
+				return value
+			},
+			(error: unknown) => {
+				renameSettled = true
+				throw error
+			},
+		)
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		const settledBeforeLoad = renameSettled
+		release.resolve()
+
+		await Promise.all([loading, renaming])
+		expect(settledBeforeLoad).toBe(false)
+		expect(loaded.setSessionName).toHaveBeenCalledWith("Renamed during load")
+		expect(loaded.sessionName).toBe("Renamed during load")
+	})
+
+	it("persists a rename after an overlapping load fails", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-load-failure-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "failed-load-session")
+		const started = deferred()
+		const release = deferred()
+		const { conn } = createRecordingConnection()
+		const agent = new KimchiAcpAgent(conn, {
+			extensionFactories: [],
+			agentDir,
+			sessionFactory: makeAcpSessionFactory(new FakeAgentSession("unused")),
+			sessionLoader: async () => {
+				started.resolve()
+				await release.promise
+				throw new Error("load failed")
+			},
+		})
+
+		const loading = agent.loadSession({ sessionId: "failed-load-session", cwd: "/tmp", mcpServers: [] })
+		await started.promise
+		let renameSettled = false
+		const renaming = agent
+			.setSessionTitle({ sessionId: "failed-load-session", title: "Durable fallback" })
+			.then((value) => {
+				renameSettled = true
+				return value
+			})
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		const settledBeforeLoad = renameSettled
+		release.resolve()
+
+		await expect(loading).rejects.toThrow("load failed")
+		await expect(renaming).resolves.toEqual({ title: "Durable fallback" })
+		expect(settledBeforeLoad).toBe(false)
+		expect(parseSessionEntries(readFileSync(path, "utf8")).at(-1)).toMatchObject({
+			type: "session_info",
+			name: "Durable fallback",
+		})
+	})
+
 	it("advertises the title capability at initialize", async () => {
 		const session = new FakeAgentSession("sess-1")
 		const { agent } = makeAgent(session)
@@ -255,6 +384,59 @@ describe("setPersistedSessionTitle", () => {
 		directories.push(agentDir)
 
 		expect(setPersistedSessionTitle(agentDir, "nope", "Title")).toBeNull()
+	})
+
+	it("preserves a valid final record without a trailing newline", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-unterminated-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "saved-unterminated")
+		writeFileSync(path, readFileSync(path, "utf8").trimEnd(), "utf8")
+		const sessionDir = join(path, "..")
+
+		setPersistedSessionTitle(agentDir, "saved-unterminated", "Recovered title")
+
+		const [listed] = await SessionManager.list(join(agentDir, "project"), sessionDir)
+		expect(listed).toMatchObject({ name: "Recovered title", messageCount: 1 })
+	})
+
+	it("keeps a new title separate from a partial trailing record", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-partial-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "saved-partial")
+		const sessionDir = join(path, "..")
+		writeFileSync(path, `${readFileSync(path, "utf8")}{"type":"message","id":"truncated`, "utf8")
+
+		setPersistedSessionTitle(agentDir, "saved-partial", "After partial write")
+
+		const [listed] = await SessionManager.list(join(agentDir, "project"), sessionDir)
+		expect(listed).toMatchObject({ name: "After partial write", messageCount: 1 })
+		expect(parseSessionEntries(readFileSync(path, "utf8")).at(-1)).toMatchObject({
+			type: "session_info",
+			parentId: "entry0001",
+			name: "After partial write",
+		})
+	})
+
+	it("uses the same session_info shape as pi", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-parity-"))
+		directories.push(agentDir)
+		const path = writeSavedSession(agentDir, "saved-parity")
+		const original = readFileSync(path, "utf8")
+		const pi = SessionManager.inMemory(join(agentDir, "project"), undefined, parseSessionEntries(original))
+		pi.appendSessionInfo("Same title")
+		const piEntry = pi.getLeafEntry()
+
+		appendSessionTitle(path, "Same title")
+		const appended = parseSessionEntries(readFileSync(path, "utf8")).at(-1)
+
+		expect(appended?.type).toBe("session_info")
+		expect(piEntry?.type).toBe("session_info")
+		if (appended?.type !== "session_info" || piEntry?.type !== "session_info") {
+			throw new Error("Expected both append paths to produce a session_info entry")
+		}
+		const { id: appendedId, timestamp: appendedTimestamp, ...appendedRest } = appended
+		const { id: piId, timestamp: piTimestamp, ...piRest } = piEntry
+		expect(appendedRest).toEqual(piRest)
 	})
 
 	it("appends the entry to the newest session_info wins the title", () => {

@@ -20,6 +20,8 @@
 import { randomUUID } from "node:crypto"
 import { appendFileSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { parseSessionEntries, type SessionInfoEntry } from "@earendil-works/pi-coding-agent"
+import { resolveSessionPathById } from "./session-file.js"
 
 /** Resolve the JSONL file for a session id anywhere under the sessions root. */
 export function findSessionPathById(sessionsRoot: string, sessionId: string): string | null {
@@ -31,47 +33,32 @@ export function findSessionPathById(sessionsRoot: string, sessionId: string): st
 	} catch {
 		return null
 	}
-	const suffix = `_${sessionId}.jsonl`
-	const bare = `${sessionId}.jsonl`
 	for (const dir of dirs) {
-		let files: string[]
 		try {
-			files = readdirSync(dir)
+			const match = resolveSessionPathById(dir, sessionId)
+			if (match) return match
 		} catch {
-			continue
+			// An unreadable project directory must not hide sessions elsewhere.
 		}
-		const match = files.find((file) => file === bare || file.endsWith(suffix))
-		if (match) return join(dir, match)
 	}
 	return null
 }
-
-type RawEntry = { type?: unknown; id?: unknown }
 
 /**
  * The id of the last entry in a session file, which is the leaf a new entry
  * attaches to, plus every id already in the file so a fresh id cannot
  * collide. The leaf is `null` when the file holds only its header.
  *
- * Lines are parsed individually so a partially written trailing line (a
- * concurrent append) does not hide the leaf that came before it.
+ * Pi's parser skips malformed lines, so a partially written trailing line
+ * (a concurrent append) does not hide the leaf that came before it.
  */
 function readLeaf(content: string): { id: string | null; taken: Set<string> } {
 	const taken = new Set<string>()
 	let leafId: string | null = null
-	for (const line of content.split("\n")) {
-		const trimmed = line.trim()
-		if (!trimmed) continue
-		let entry: RawEntry
-		try {
-			entry = JSON.parse(trimmed) as RawEntry
-		} catch {
-			continue
-		}
-		if (!entry || typeof entry !== "object") continue
-		if (typeof entry.id !== "string") continue
+	for (const entry of parseSessionEntries(content)) {
+		if (entry.type === "session") continue
 		taken.add(entry.id)
-		if (entry.type !== "session") leafId = entry.id
+		leafId = entry.id
 	}
 	return { id: leafId, taken }
 }
@@ -95,14 +82,17 @@ function generateEntryId(taken: Set<string>): string {
 export function appendSessionTitle(sessionPath: string, title: string): string {
 	const content = readFileSync(sessionPath, "utf-8")
 	const leaf = readLeaf(content)
-	const entry = {
+	const entry: SessionInfoEntry = {
 		type: "session_info",
 		id: generateEntryId(leaf.taken),
 		parentId: leaf.id,
 		timestamp: new Date().toISOString(),
 		name: title,
 	}
-	appendFileSync(sessionPath, `${JSON.stringify(entry)}\n`, "utf8")
+	// A valid final JSONL record may be unterminated. Keep it separate from
+	// the new entry instead of concatenating two objects on one line.
+	const separator = content && !content.endsWith("\n") ? "\n" : ""
+	appendFileSync(sessionPath, `${separator}${JSON.stringify(entry)}\n`, "utf8")
 	return title
 }
 

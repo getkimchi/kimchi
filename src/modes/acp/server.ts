@@ -1446,7 +1446,14 @@ export class KimchiAcpAgent {
 	 */
 	async setSessionTitle(params: SetSessionTitleRequest): Promise<SetSessionTitleResponse> {
 		const sessionId = params.sessionId
+		this.rejectSubagentMutation(sessionId)
 		const title = normalizeSessionTitle(params.title)
+
+		// A load owns the runtime registration until publication completes.
+		// Waiting here makes a successful load take the live path (including
+		// its session_info_update notification); the tracked completion absorbs
+		// loader failures, so a failed load still uses the durable file append.
+		await this.parentSessionLoads.get(sessionId)
 
 		const record = this.sessions.get(sessionId)
 		if (record) {
