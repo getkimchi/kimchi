@@ -1018,12 +1018,12 @@ async function cliMain(): Promise<void> {
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
 				orgPolicyBindingExtension,
-				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
-				runOutcomeTracker.earlyObserver,
-				// Also before every other input handler: takes the session's submit mark so
-				// perf.run can include the pre-run phase; the perf extension (registered
-				// last) confirms it.
+				// First input observer: takes the session's submit mark so perf.run can
+				// include the pre-run phase. The perf extension (registered last) confirms it.
 				perfSubmitObserver,
+				// Immediately after the clock-only perf observer and before every other
+				// input/tool_call handler; see RunOutcomeTracker.earlyObserver.
+				runOutcomeTracker.earlyObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
 				// emit a conflict warning; ACP loads no pi built-ins at all.

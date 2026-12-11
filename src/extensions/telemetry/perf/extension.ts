@@ -18,6 +18,17 @@ export function perfExtension(pi: ExtensionAPI): void {
 		return retained
 	}
 
+	pi.on("before_agent_start", (event, ctx) => {
+		const lane = getPerfLane()
+		if (event.messageType !== "custom" || !lane.active || isInProcessAgentWorker()) return
+		try {
+			// A custom wake starts at its own agent_start, never at an abandoned prompt.
+			lane.discardSubmitMark(ctx.sessionManager.getSessionId())
+		} catch {
+			// Telemetry must not interrupt the agent lifecycle.
+		}
+	})
+
 	pi.on("agent_start", (_event, ctx) => {
 		const lane = getPerfLane()
 		if (!lane.active || mark !== undefined) return

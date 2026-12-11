@@ -86,6 +86,7 @@ describe("perfSubmitObserver", () => {
 		// Pre-prompt compaction and before_agent_start handlers happen next.
 		s.clock.now += 3_000
 		s.clock.cpuUs += 500_000
+		await s.emit("before_agent_start", { messageType: "user" })
 		await s.emit("agent_start", {})
 		s.clock.now += 10_000
 		s.clock.cpuUs += 2_000_000
@@ -93,6 +94,45 @@ describe("perfSubmitObserver", () => {
 		expect(runs(s)).toHaveLength(1)
 		expect(attrs(s)["perf.duration_ms"]).toBe("15000")
 		expect(attrs(s)["perf.cpu_ms"]).toBe("4000")
+	})
+
+	it("a custom wake discards an abandoned prompt's submit mark", async () => {
+		const s = setup()
+		s.clock.now = 1_000
+		s.clock.cpuUs = 100_000
+		await s.submitInput("interactive") // Confirmed, but its run never reaches agent_start.
+		s.clock.now = 10_000
+		s.clock.cpuUs = 4_000_000
+		await s.emit("before_agent_start", { messageType: "custom" })
+		s.clock.now = 12_000
+		s.clock.cpuUs = 4_500_000
+		await s.emit("agent_start", {})
+		s.clock.now += 5_000
+		s.clock.cpuUs += 2_000_000
+		await s.emit("agent_settled", { aborted: false })
+		// From the wake's own agent_start (12_000), not the abandoned prompt (1_000).
+		expect(attrs(s)["perf.duration_ms"]).toBe("5000")
+		expect(attrs(s)["perf.cpu_ms"]).toBe("2000")
+	})
+
+	it("an extension-sourced user input discards an abandoned prompt's submit mark", async () => {
+		const s = setup()
+		s.clock.now = 1_000
+		s.clock.cpuUs = 100_000
+		await s.submitInput("interactive") // Confirmed, but its run never reaches agent_start.
+		s.clock.now = 8_000
+		s.clock.cpuUs = 3_000_000
+		await s.submitInput("extension")
+		s.clock.now = 10_000
+		s.clock.cpuUs = 3_500_000
+		await s.emit("before_agent_start", { messageType: "user" })
+		await s.emit("agent_start", {})
+		s.clock.now += 4_000
+		s.clock.cpuUs += 1_500_000
+		await s.emit("agent_settled", { aborted: false })
+		// From the user run's agent_start (10_000), not the abandoned prompt (1_000).
+		expect(attrs(s)["perf.duration_ms"]).toBe("4000")
+		expect(attrs(s)["perf.cpu_ms"]).toBe("1500")
 	})
 
 	it("an rpc input takes a mark too", async () => {
