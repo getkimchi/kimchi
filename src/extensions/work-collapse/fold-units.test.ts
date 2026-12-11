@@ -76,7 +76,7 @@ describe("collectFoldUnits", () => {
 
 	it("maps a user-decision tool to a breaker", () => {
 		const plan = tool("p", { toolName: "submit_plan" })
-		expect(collectFoldUnits([plan], false)).toEqual([{ kind: "breaker", ref: plan }])
+		expect(collectFoldUnits([plan], false)).toEqual([{ kind: "breaker", ref: plan, decision: true }])
 	})
 
 	it("splits an assistant message into its tagged parts", () => {
@@ -237,6 +237,39 @@ describe("getFoldPlan", () => {
 		const children = [new UserMessageComponent("go"), assistant([label])]
 		expect(getFoldPlan({ children }, "tools", closed, false, true).roleOf(label)).toEqual({ kind: "hidden" })
 		expect(getFoldPlan({ children }, "tools", closed, true, true).roleOf(label)).toEqual({ kind: "normal" })
+	})
+
+	it("finishes rows of a separate-run container even while the main agent runs", () => {
+		const container = { children: [tool("a"), tool("b")] }
+		markSeparateRun(container)
+		expect(getFoldPlan(container, "tools", closed, false, false).segments[0]?.inProgress).toBe(false)
+	})
+
+	it("does not restart a finished row when a run starts without new tools", () => {
+		const children = [tool("a"), tool("b")]
+		const working = () => getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress
+		expect(working()).toBe(true)
+		expect(getFoldPlan({ children }, "tools", closed, true, false).segments[0]?.inProgress).toBe(false)
+		invalidateFoldPlans()
+		expect(working()).toBe(false)
+		children.push(tool("c"))
+		expect(working()).toBe(true)
+	})
+
+	it("forgets finished rows on a session reset", () => {
+		const children = [tool("a"), tool("b")]
+		getFoldPlan({ children }, "tools", closed, true, false)
+		resetFoldPlanCache()
+		expect(getFoldPlan({ children }, "tools", closed, false, false).segments[0]?.inProgress).toBe(true)
+	})
+
+	it("a separate-run container does not mark the main row finished", () => {
+		const side = { children: [tool("a"), tool("b")] }
+		markSeparateRun(side)
+		getFoldPlan(side, "tools", closed, true, false)
+		expect(
+			getFoldPlan({ children: [tool("a"), tool("b")] }, "tools", closed, false, false).segments[0]?.inProgress,
+		).toBe(true)
 	})
 
 	it("reports no rows after a frame without rows", async () => {

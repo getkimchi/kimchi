@@ -21,13 +21,14 @@ export type FoldToolUnit = {
 /**
  * `live`: its message is still streaming, so the user must see it.
  * `turnStart`: a user prompt, so the work after it is the current turn.
+ * `decision`: a tool that waits for the user, so the work before it is done.
  * Thinking `collapsed`, `label`, `startedAt`, `endedAt`: see `ThinkingPartInfo`.
  */
 export type FoldUnit =
 	| ({ kind: "thinking"; ref: object; live: boolean } & Partial<ThinkingPartInfo>)
 	| { kind: "text"; ref: object; live: boolean }
 	| FoldToolUnit
-	| { kind: "breaker"; ref: object; turnStart?: true }
+	| { kind: "breaker"; ref: object; turnStart?: true; decision?: true }
 
 export interface FoldSegment {
 	/** Key of the first tool. Stable across renders, so row state survives. */
@@ -35,6 +36,7 @@ export interface FoldSegment {
 	/** In transcript order: thinking, tools, and in "all" mode folded text. */
 	members: FoldUnit[]
 	tools: FoldToolUnit[]
+	/** A tool runs, or the agent may still add work to this row. */
 	inProgress: boolean
 	failedCount: number
 	interruptedCount: number
@@ -65,10 +67,13 @@ export interface FoldPlan {
 /**
  * `quiet`: quiet work is on, so every tool run is a row and collapsed thinking
  * folds into rows. `turnActive`: the agent still works on the last turn.
+ * `settledTool`: key of the newest row's last tool when the agent was last
+ * idle. A run can start without a user prompt, and that row must stay finished.
  */
 export interface FoldOptions {
 	quiet: boolean
 	turnActive: boolean
+	settledTool?: string
 }
 
 export const DEFAULT_FOLD_OPTIONS: FoldOptions = { quiet: false, turnActive: false }
@@ -244,6 +249,17 @@ function thoughtOf(units: readonly FoldUnit[]): FoldSegment["thought"] {
 	return found ? thought : undefined
 }
 
+/**
+ * Between two tools nothing runs, but the work goes on. So the newest row of
+ * the current turn counts as working until the run ends or waits for the user.
+ */
+function newestRowStillWorks(units: readonly FoldUnit[], newest: FoldSegment, options: FoldOptions): boolean {
+	const lastTool = newest.tools.at(-1)
+	if (!options.turnActive || !lastTool || lastTool.key === options.settledTool) return false
+	const after = units.slice(units.indexOf(lastTool) + 1)
+	return !after.some((unit) => unit.kind === "breaker" && (unit.turnStart || unit.decision))
+}
+
 export function planFold(
 	units: readonly FoldUnit[],
 	mode: FoldMode,
@@ -289,6 +305,9 @@ export function planFold(
 		for (const member of rest) roles.set(member.ref, open || isLive(member, options.quiet) ? NORMAL : HIDDEN)
 		for (const member of visible) roles.set(member.ref, NORMAL)
 	}
+
+	const newest = segments.at(-1)
+	if (newest && newestRowStillWorks(units, newest, options)) newest.inProgress = true
 
 	// Rows of earlier turns are often far up in scrollback, where an "open"
 	// step would change nothing the user can see.

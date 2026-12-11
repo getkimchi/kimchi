@@ -23,6 +23,8 @@ const th = (id = "th", live = false): FoldUnit => ({ kind: "thinking", ref: { id
 const br = (id = "br"): FoldUnit => ({ kind: "breaker", ref: { id } })
 const user = (id = "user"): FoldUnit => ({ kind: "breaker", ref: { id }, turnStart: true })
 
+const decision = (id = "dec"): FoldUnit => ({ kind: "breaker", ref: { id }, decision: true })
+
 const closed = () => false
 
 /** Role summary by unit id: "row", "row+self", "hidden" or "normal". */
@@ -846,5 +848,29 @@ describe("planFold with quiet work: one row per turn under the kept note", () =>
 		const p = qplan(units, "all")
 		expect(segmentIds(p)).toEqual([["A", "between"], ["B"]])
 		expect(roles(units, p)).toEqual({ A: "row", between: "normal", ask: "normal", B: "row" })
+	})
+})
+
+describe("planFold: which rows are still working", () => {
+	const live: FoldOptions = { quiet: true, turnActive: true }
+	const u = () => user()
+	const cases: Array<[string, FoldUnit[], FoldMode, FoldOptions, boolean[]]> = [
+		["between tools", [u(), t("A"), t("B")], "all", live, [true]],
+		["while the answer streams", [u(), t("A"), t("B"), x("ans", true)], "all", live, [true]],
+		["run ended", [u(), t("A"), t("B"), x()], "all", { ...live, turnActive: false }, [false]],
+		["older row in tools mode", [u(), t("A"), x(), t("B")], "tools", live, [false, true]],
+		["text after the newest row in tools mode", [u(), t("A"), x()], "tools", live, [true]],
+		["status line after the row", [u(), t("A"), br()], "all", live, [true]],
+		["user decision after the row", [u(), t("A"), decision()], "all", live, [false]],
+		["new work after a decision", [u(), t("A"), decision(), t("B")], "all", live, [false, true]],
+		["row of an earlier turn", [user("u1"), t("A"), user("u2")], "all", live, [false]],
+		["no user message at all", [t("A"), t("B")], "all", live, [true]],
+		["quiet work off", [u(), t("A"), t("B")], "all", { quiet: false, turnActive: true }, [true]],
+		["settled row stays finished", [u(), t("A"), br()], "all", { ...live, settledTool: "A" }, [false]],
+		["new tool in a settled row", [u(), t("A"), t("B")], "all", { ...live, settledTool: "A" }, [true]],
+		["running tool in a settled row", [u(), t("A", { running: true })], "all", { ...live, settledTool: "A" }, [true]],
+	]
+	it.each(cases)("%s", (_name, units, mode, options, expected) => {
+		expect(planFold(units, mode, closed, options).segments.map((s) => s.inProgress)).toEqual(expected)
 	})
 })

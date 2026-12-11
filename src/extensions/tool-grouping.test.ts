@@ -1080,6 +1080,13 @@ describe("fold render patches", () => {
 	async function startSession(fullOutput: () => boolean, isIdle: () => boolean = () => false): Promise<void> {
 		await groupingApi.emit("session_start", {}, createContext({ ui: { getToolsExpanded: fullOutput }, isIdle }))
 	}
+	/** These tests check finished rows, so no run may be active. */
+	async function startIdleSession(): Promise<void> {
+		await startSession(
+			() => false,
+			() => true,
+		)
+	}
 	async function endSession(): Promise<void> {
 		await groupingApi.emit("session_start", {}, createContext({ hasUI: false }))
 	}
@@ -1178,7 +1185,8 @@ describe("fold render patches", () => {
 		}
 	})
 
-	it("tools mode gives two rows, keeps the notes in normal colour and hides later thinking", () => {
+	it("tools mode gives two rows, keeps the notes in normal colour and hides later thinking", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const { parent, m1, m2 } = typicalTurn()
 		const out = text(parent.render(80))
@@ -1245,7 +1253,8 @@ describe("fold render patches", () => {
 		await endSession()
 	})
 
-	it("all mode folds the interstitial note and keeps the final answer", () => {
+	it("all mode folds the interstitial note and keeps the final answer", async () => {
+		await startIdleSession()
 		settings.mode = "all"
 		const { parent } = typicalTurn()
 		const out = text(parent.render(80))
@@ -1336,7 +1345,8 @@ describe("fold render patches", () => {
 		expect(middle.render(80)).toEqual([])
 	})
 
-	it("a message without text owns the row and ends with it", () => {
+	it("a message without text owns the row and ends with it", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const m = message([th("plan"), call("A"), call("B")])
 		const a = tool("A")
@@ -1357,7 +1367,8 @@ describe("fold render patches", () => {
 		expect(note.render(80)).toEqual([])
 	})
 
-	it("ctrl+o open shows member headers without full output", () => {
+	it("ctrl+o open shows member headers without full output", async () => {
+		await startIdleSession()
 		settings.mode = "tools"
 		const { parent } = typicalTurn()
 		applyExpandStep({ level: "open" })
@@ -1455,7 +1466,8 @@ describe("fold render patches", () => {
 		expect(out).not.toContain("call-B")
 	})
 
-	it("decision tools never fold", () => {
+	it("decision tools never fold", async () => {
+		await startIdleSession()
 		settings.mode = "all"
 		const plan = tool("P")
 		plan.toolName = "submit_plan"
@@ -1479,17 +1491,23 @@ describe("fold render patches", () => {
 		expect(a.render(80)).toEqual(classicToolRender.call(a, 80))
 	})
 
-	it("shows the thinking of a streaming message after finished tools, and folds it once streaming ends", () => {
+	it("shows the thinking of a streaming message after finished tools, and folds it once streaming ends", async () => {
+		let idle = false
+		await startSession(
+			() => false,
+			() => idle,
+		)
 		settings.mode = "tools"
 		const msg = assistantMessage([th("live thought")])
 		const live = messageOf(msg)
 		live.updateContent(msg, true)
 		const parent = chat(message([x("intro")]), tool("A"), tool("B"), live)
 		const streaming = text(parent.render(80))
-		expect(streaming).toContain("Done · read 2 files")
+		expect(streaming).toContain("Working… · read 2 files")
 		expect(text(live.render(80))).toContain("THINKING_LABEL")
 
 		live.updateContent(msg, false)
+		idle = true
 		resetFoldPlanCache()
 		expect(text(parent.render(80))).toContain("Done · read 2 files")
 		expect(live.render(80)).toEqual([])
@@ -1586,7 +1604,8 @@ describe("fold render patches", () => {
 			expect(text(m.render(80))).toContain("THINKING_LABEL")
 		})
 
-		it("still toggles the row on a header click", () => {
+		it("still toggles the row on a header click", async () => {
+			await startIdleSession()
 			settings.mode = "tools"
 			applyExpandStep({ level: "open" })
 			const { m, parent, spy } = ownedRow()
@@ -1634,7 +1653,8 @@ describe("fold render patches", () => {
 			return fake
 		}
 
-		it("draws only the folded row when it owns the row", () => {
+		it("draws only the folded row when it owns the row", async () => {
+			await startIdleSession()
 			settings.mode = "tools"
 			const a = selfShell("A")
 			expect(a.getRenderShell()).toBe("self")

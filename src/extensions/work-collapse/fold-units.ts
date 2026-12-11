@@ -43,7 +43,7 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 			// Hidden blocks render nothing, so they must not count or split.
 			if (isHiddenToolBlockName(child.toolName)) continue
 			if (isUserDecisionTool(child.toolName)) {
-				units.push({ kind: "breaker", ref: child })
+				units.push({ kind: "breaker", ref: child, decision: true })
 				continue
 			}
 			const pending = child.isPartial === true
@@ -95,6 +95,9 @@ interface CachedPlan {
 	plan: FoldPlan
 }
 
+// Outlives the one-tick cache: the main chat's `FoldOptions.settledTool`.
+let settledTool: string | undefined
+
 // Every component asks for the plan while one frame renders, and a frame
 // renders synchronously. So the cache lives for one tick only and can never
 // serve a stale plan to the next frame.
@@ -127,7 +130,7 @@ export function getFoldPlan(
 	const { children } = container
 	const separate = separateRuns.has(container)
 	const idle = agentIdle && !separate
-	const options: FoldOptions = { quiet: quiet && !separate, turnActive: !idle }
+	const options: FoldOptions = { quiet: quiet && !separate, turnActive: !idle && !separate, settledTool }
 	// The length guards against a child added and rendered in the same tick.
 	const hit = cache.find(
 		(c) =>
@@ -140,6 +143,7 @@ export function getFoldPlan(
 	if (hit) return hit.plan
 	const plan = planFold(collectFoldUnits(children, idle), mode, isRowOpen, options)
 	cache.push({ children, length: children.length, mode, agentIdle: idle, quiet: options.quiet, plan })
+	if (idle) settledTool = plan.segments.at(-1)?.tools.at(-1)?.key
 	if (plan.hasCurrentTurnRow && !separate) rowsThisFrame = true
 	if (!clearScheduled) {
 		clearScheduled = true
@@ -155,6 +159,7 @@ export function lastFrameHadCurrentTurnRow(): boolean {
 
 export function resetFoldPlanCache(): void {
 	cache = []
+	settledTool = undefined
 	rowsThisFrame = false
 	rowsLastFrame = false
 }
