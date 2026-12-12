@@ -209,14 +209,14 @@ describe("confirm_todos", () => {
 		expect(duplicateId.content[0].text).toContain("duplicate id 1")
 	})
 
-	it("confirms an explicit scope outside auto-scope and rejects the ferment phase scope", async () => {
+	it("confirms the global scope", async () => {
 		const tools = registeredTools()
 		const ctx = fakeCtx("session")
 		await tools.update_todos.execute(
 			"u-1",
 			{
-				scope: { kind: "ferment-step", phaseId: "p", stepId: "s" },
-				todos: [{ content: "step task", status: "in_progress" }],
+				scope: { kind: "global" },
+				todos: [{ content: "global task", status: "in_progress" }],
 			},
 			undefined,
 			undefined,
@@ -226,7 +226,7 @@ describe("confirm_todos", () => {
 		const ok = await tools.confirm_todos.execute(
 			"confirm-1",
 			{
-				scope: { kind: "ferment-step", phaseId: "p", stepId: "s" },
+				scope: { kind: "global" },
 				inputRevision: 0,
 				expected: [{ id: 1, status: "in_progress" }],
 			},
@@ -234,20 +234,7 @@ describe("confirm_todos", () => {
 			undefined,
 			ctx,
 		)
-		expect(ok.content[0].text).toContain("Confirmed 1 todos in step p/s")
-
-		const phaseScope = await tools.confirm_todos.execute(
-			"confirm-2",
-			{
-				scope: { kind: "ferment", phaseId: "p" },
-				inputRevision: 0,
-				expected: [],
-			},
-			undefined,
-			undefined,
-			ctx,
-		)
-		expect(phaseScope.content[0].text).toContain("managed by the ferment lifecycle")
+		expect(ok.content[0].text).toContain("Confirmed 1 todos in global")
 	})
 })
 
@@ -329,6 +316,12 @@ describe("todo tools", () => {
 			"clear_todos",
 			CONFIRM_TODOS_TOOL_NAME,
 		])
+	})
+
+	it("advertises only the global scope for omitted and explicit writes", () => {
+		const scope = registeredTools()[UPDATE_TODOS_TOOL_NAME].parameters.properties.scope
+		expect(scope.description).toContain("New writes accept only global")
+		expect(scope.description).not.toContain("ferment")
 	})
 
 	it("returns a structured error when reducer validation fails", async () => {

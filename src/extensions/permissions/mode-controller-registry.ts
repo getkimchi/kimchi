@@ -10,7 +10,6 @@ import type { SessionPermissionFlagController } from "./types.js"
  * - Tool-call gating decisions
  * - /permissions mode command
  * - Questionnaire auto-plan
- * - Ferment yolo mode
  */
 
 // MULTI-OWNER slots: concurrent same-id attaches (load+resume coalesce

@@ -150,11 +150,9 @@ export function getPersistedPermissionMode(
 
 /**
  * Append a permission_mode custom entry if its mode or owner differs from the
- * last logged value. Comparison is against the truly-last entry (including
- * ferment-owned ones): comparing only against user entries would re-append a
- * ferment elevation on every turn, since the resume read skips those entries;
- * comparing only the mode would swallow a user override of an active ferment
- * elevation and lose it on resume.
+ * last logged value, including entries written by older harness versions.
+ * Comparing only the mode would swallow a user override that changes ownership
+ * without changing the effective mode.
  * Returns true when a new entry was written.
  */
 export function persistPermissionModeIfChanged(
@@ -212,6 +210,8 @@ export function resolveInitialPermissionModeDetailed(
 	const effectiveRuntime =
 		runtimeMode ?? (inheritedMode ? { mode: inheritedMode, source: "runtime", initiatedBy: "user" } : undefined)
 
+	// Historical V1 elevations are inert on replay; the previous user-owned
+	// mode, if any, is the only persisted mode that may initialize a session.
 	const persistedMode = getPersistedPermissionMode(sessionManager, (state) => state.initiatedBy === "user")
 	const resolved = resolveMode({
 		runtime: effectiveRuntime,

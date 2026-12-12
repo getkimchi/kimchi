@@ -1,17 +1,10 @@
 /**
  * Planning stop-nudge logic.
  *
- * Used by:
- * - Plan mode (permissions extension): the model made tool calls, then ended
- *   with stopReason "stop" without calling `submit_plan`.
- * - Ferment scoping (ferment extension): the model made tool calls during
- *   draft scoping, then ended with stopReason "stop" without calling
- *   scope_ferment or propose_ferment_scoping.
+ * Used by Plan mode (permissions extension): the model made tool calls, then
+ * ended with stopReason "stop" without calling `submit_plan`.
  *
  * Without a nudge the session stalls silently.
- *
- * Note: ferment worker sessions do NOT need this nudge — a worker stopping
- * with stopReason "stop" means it finished its assigned task normally.
  *
  * This module is pi-agnostic: it exports the decision logic and message text.
  * The caller owns the pi.sendMessage wiring.
@@ -60,57 +53,11 @@ export const PLAN_MODE_STOP_NUDGE = markHarnessSteer(
 )
 
 /**
- * Nudge text for interactive ferment scoping. Instructs the model to continue
- * toward calling propose_ferment_scoping.
- */
-export const FERMENT_SCOPING_STOP_NUDGE_INTERACTIVE = markHarnessSteer(
-	"You stopped during ferment scoping without finalising the plan. Continue now:\n" +
-		"- If you still need more orientation or exploration, take the next concrete tool call to gather it.\n" +
-		"- If you have enough context to plan, call `propose_ferment_scoping` with the complete payload: goal, success_criteria, constraints, assumptions, phases, and the P1/P2/P3 gates array.\n" +
-		"- Do NOT stop again until you have called the scoping tool or made progress toward it.",
-)
-
-/**
- * Nudge text for one-shot ferment scoping. Instructs the model to continue
- * toward calling scope_ferment directly (no interactive tools available).
- */
-export const FERMENT_SCOPING_STOP_NUDGE_ONESHOT = markHarnessSteer(
-	"You stopped during ferment scoping without finalising the plan. Continue now:\n" +
-		"- If you still need information, call `ask_user` — questions route automatically to the judge.\n" +
-		"- If you have enough context to plan, call `scope_ferment` with the complete payload: goal, success_criteria, constraints, assumptions, phases, and the P1/P2/P3 gates array.\n" +
-		"- Do NOT stop again until you have called scope_ferment or made progress toward it.",
-)
-
-/**
- * @deprecated Use FERMENT_SCOPING_STOP_NUDGE_INTERACTIVE or FERMENT_SCOPING_STOP_NUDGE_ONESHOT.
- * Kept for backwards compatibility with callers that don't know their mode yet.
- */
-export const FERMENT_SCOPING_STOP_NUDGE = FERMENT_SCOPING_STOP_NUDGE_INTERACTIVE
-
-/**
  * Returns true if the turn's tool calls include `submit_plan` — the adhoc
- * plan-mode completion signal. Mirrors {@link hasFermentScopingCompletionSignal}.
+ * plan-mode completion signal.
  */
 export function hasPlanSubmitToolCall(toolNames: string[]): boolean {
 	return toolNames.includes("submit_plan")
-}
-
-/**
- * Tool names whose presence in a turn signals ferment scoping progress.
- * A turn that calls one of these is considered a completion signal for the
- * scoping stop-nudge (no nudge needed).
- */
-const FERMENT_SCOPING_COMPLETION_TOOLS = new Set([
-	"scope_ferment",
-	"propose_ferment_scoping",
-	"confirm_ferment_completion_criteria",
-])
-
-/**
- * Returns true if any tool call in the turn signals ferment scoping progress.
- */
-export function hasFermentScopingCompletionSignal(toolNames: string[]): boolean {
-	return toolNames.some((name) => FERMENT_SCOPING_COMPLETION_TOOLS.has(name))
 }
 
 /**

@@ -834,7 +834,7 @@ describe("buildSystemPrompt", () => {
 		})
 
 		it("drops Working Practices in plain --print single-model sessions", () => {
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({
@@ -845,7 +845,7 @@ describe("buildSystemPrompt", () => {
 					mode: "single",
 				})
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).not.toContain("## Working Practices")
 			expect(result).not.toContain("When implementing")
@@ -861,7 +861,7 @@ describe("buildSystemPrompt", () => {
 		})
 
 		it("keeps role guidelines in subagent mode even in --print sessions", () => {
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({
@@ -872,7 +872,7 @@ describe("buildSystemPrompt", () => {
 					mode: "subagent",
 				})
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).toContain("## Working Practices")
 			expect(result).toContain("When implementing")
@@ -988,12 +988,12 @@ describe("buildSystemPrompt", () => {
 
 		it("replaces user-presence-only sections in userless sessions", () => {
 			// Userless sessions are typically --print runs, which also skip Working Practices.
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({ tools, env: testEnv, mode: "single", hasUserLoop: false })
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).not.toContain("## Consent & Irreversible Actions")
 			expect(result).not.toContain("## Harness Notes and Approval")

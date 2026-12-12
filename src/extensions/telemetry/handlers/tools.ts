@@ -100,13 +100,11 @@ const NESTED_TOOL_ALLOWLIST = new Set([
 	"submit_plan",
 	"bash_control",
 	"questionnaire",
-	"ask_user",
 	"web_search",
 	"web_fetch",
 	"memory_search",
 	"skill_view",
 	"tool_search",
-	"list_ferments",
 	...TODO_TOOL_NAMES,
 	...FERMENT_V2_TOOL_NAMES,
 	// models.* methods reachable from codemode scripts.

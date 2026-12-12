@@ -76,14 +76,6 @@ describe("remoteRunExtension", () => {
 		})
 	})
 
-	it("does not lift the print suppression for ferment-oneshot runs", async () => {
-		await withPrintGate({ print: true, fermentOneshot: true }, () => {
-			const { pi, tools } = makePi()
-			remoteRunExtension(pi)
-			expect(tools).toEqual([])
-		})
-	})
-
 	it("/remote-run shows usage on empty args", async () => {
 		const { pi, commands } = makePi()
 		remoteRunExtension(pi)

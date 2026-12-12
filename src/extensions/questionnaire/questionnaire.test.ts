@@ -376,9 +376,8 @@ describe("questionnaire environment behavior", () => {
 
 	// ─── before_agent_start: autonomous-mode prompt injection ────────────────
 
-	it("injects autonomous-mode instruction when headless and not ferment-oneshot", () => {
+	it("injects autonomous-mode instruction when headless", () => {
 		const pi = makePi(["questionnaire"])
-		pi.getFlag = vi.fn(() => undefined) // not ferment-oneshot
 		questionnaireExtension(pi as unknown as ExtensionAPI)
 
 		const result = pi._beforeAgentStart?.({ systemPrompt: "BASE" }, { hasUI: false }) as
@@ -397,16 +396,6 @@ describe("questionnaire environment behavior", () => {
 		questionnaireExtension(pi as unknown as ExtensionAPI)
 
 		const result = pi._beforeAgentStart?.({ systemPrompt: "BASE" }, { hasUI: true })
-
-		expect(result).toBeUndefined()
-	})
-
-	it("does not inject when ferment-oneshot is true (judge handles questions)", () => {
-		const pi = makePi(["questionnaire"])
-		pi.getFlag = vi.fn((name: string) => (name === "ferment-oneshot" ? true : undefined))
-		questionnaireExtension(pi as unknown as ExtensionAPI)
-
-		const result = pi._beforeAgentStart?.({ systemPrompt: "BASE" }, { hasUI: false })
 
 		expect(result).toBeUndefined()
 	})

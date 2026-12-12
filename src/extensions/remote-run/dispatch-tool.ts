@@ -9,7 +9,7 @@
  * unsupervised agent should trigger on its own). The
  * execute-time `no_ui` refusal below stays as defense-in-depth for UI-less
  * sessions under interactive launches (e.g. subagent workers). The tool is part of the default tool set; plan
- * mode and ferment profiles swap it out via the tool catalog, so it is only
+ * mode swaps it out via the tool catalog, so it is only
  * callable when direct dispatch is valid.
  *
  * Consent is structural and lives HERE, in the tool: the model may recognize
@@ -21,7 +21,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { withWorkingHidden } from "../ferment/prompt-ui.js"
+import { withWorkingHidden } from "../ui.js"
 import { runCloudAgent } from "./runner.js"
 
 export const DISPATCH_TO_CLOUD_AGENT_TOOL = "dispatch_to_cloud_agent"
@@ -84,7 +84,7 @@ export function registerDispatchToCloudAgentTool(pi: ExtensionAPI): void {
 			// full briefing in chat before calling (see description), and the
 			// transcript is the only sane reading surface; recapping here would
 			// be neither readable nor a meaningful integrity check.
-			const confirmed = await withWorkingHidden(ctx.ui, () =>
+			const confirmed = await withWorkingHidden(ctx, () =>
 				ctx.ui.confirm(
 					"Dispatch to remote agent?",
 					"A self-contained task brief will be sent to the remote agent. Conversation history is not transferred. Your local changes will be synced to the sandbox.",

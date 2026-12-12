@@ -8,7 +8,10 @@ vi.mock("./runner.js", () => ({
 	isRemoteRunEnabled: vi.fn(() => true),
 }))
 
-vi.mock("../ferment/prompt-ui.js", () => ({ withWorkingHidden: vi.fn((_ui, fn) => fn()) }))
+vi.mock("../ui.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../ui.js")>()
+	return { ...actual, withWorkingHidden: vi.fn((_ctx, fn) => fn()) }
+})
 
 interface RegisteredTool {
 	name: string

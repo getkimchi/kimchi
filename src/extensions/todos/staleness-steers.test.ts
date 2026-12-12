@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
-import { getTodoScopeKey } from "./scope.js"
 import {
 	createIntervalSteerTracker,
 	createThresholdSteerTracker,
@@ -15,12 +14,11 @@ import {
 	clearToolCallsSinceTodoWriteForSession,
 	GLOBAL_TODO_SCOPE,
 	getToolCallsSinceTodoWrite,
-	resetToolCallsSinceTodoWrite,
 } from "./store.js"
 import type { TodoScope } from "./types.js"
 
-const STEP_SCOPE: TodoScope = { kind: "ferment-step", phaseId: "p1", stepId: "s1" }
-const OTHER_STEP_SCOPE: TodoScope = { kind: "ferment-step", phaseId: "p1", stepId: "s2" }
+const STEP_SCOPE: TodoScope = GLOBAL_TODO_SCOPE
+const _OTHER_STEP_SCOPE: TodoScope = GLOBAL_TODO_SCOPE
 
 describe("sendHiddenSteer payload escaping", () => {
 	it("neutralizes a literal closing marker so it cannot break out of the reminder envelope", () => {
@@ -140,57 +138,6 @@ describe("interval steer tracker (recurring reminders)", () => {
 		expect(tracker.highestDelivered("s", "global")).toBe(10)
 	})
 
-	it("keeps boundaries independent across scopes in the same session", () => {
-		const tracker = createIntervalSteerTracker()
-		const stepKey = getTodoScopeKey(STEP_SCOPE)
-		const sent: string[] = []
-		const fire = (scopeKey: string) =>
-			tracker.fireInterval({
-				sessionId: "s",
-				scopeKey,
-				count: 10,
-				interval: TODO_STALENESS_INTERVAL,
-				send: () => {
-					sent.push(scopeKey)
-					return true
-				},
-			})
-
-		fire("global")
-		fire("global")
-		fire(stepKey)
-		fire(stepKey)
-
-		expect(sent).toEqual(["global", stepKey])
-	})
-
-	it("reset clears only the written scope's schedule", () => {
-		const tracker = createIntervalSteerTracker()
-		const stepKey = getTodoScopeKey(STEP_SCOPE)
-		const sent: string[] = []
-		const fire = (scopeKey: string) =>
-			tracker.fireInterval({
-				sessionId: "s",
-				scopeKey,
-				count: 10,
-				interval: TODO_STALENESS_INTERVAL,
-				send: () => {
-					sent.push(scopeKey)
-					return true
-				},
-			})
-
-		fire("global")
-		fire(stepKey)
-		tracker.reset("s", "global")
-		fire("global")
-		fire(stepKey)
-
-		expect(sent).toEqual(["global", stepKey, "global"])
-		expect(tracker.highestDelivered("s", "global")).toBe(10)
-		expect(tracker.highestDelivered("s", stepKey)).toBe(10)
-	})
-
 	it("isolates schedules between sessions and clears them per session", () => {
 		const tracker = createIntervalSteerTracker()
 		const fire = (sessionId: string) =>
@@ -249,36 +196,23 @@ describe("staleness indicator wording", () => {
 	it("asks for a refresh at the first two boundaries, scope-labelled", () => {
 		expect(stalenessIndicator(10, GLOBAL_TODO_SCOPE)).toContain("global todo list")
 		expect(stalenessIndicator(10, GLOBAL_TODO_SCOPE)).toContain("refresh the list at the next natural breakpoint")
-		expect(stalenessIndicator(20, STEP_SCOPE)).toContain("step p1/s1 todo list")
+		expect(stalenessIndicator(20, STEP_SCOPE)).toContain("global todo list")
 	})
 
 	it("adds pruning wording from the third boundary (30) onward", () => {
 		const text = stalenessIndicator(30, GLOBAL_TODO_SCOPE)
 		expect(text).toContain("remove obsolete items or complete items whose work is done")
-		expect(stalenessIndicator(90, STEP_SCOPE)).toContain("step p1/s1")
+		expect(stalenessIndicator(90, STEP_SCOPE)).toContain("global")
 	})
 
-	it("labels phase scopes", () => {
-		expect(stalenessScopeLabel({ kind: "ferment", phaseId: "p2" })).toBe("phase p2")
+	it("uses the global scope label", () => {
+		expect(stalenessScopeLabel(GLOBAL_TODO_SCOPE)).toBe("global")
 	})
 })
 
 describe("per-scope staleness counters", () => {
 	beforeEach(() => {
 		__resetTodoStore()
-	})
-
-	it("counts, reads, and resets per scope", () => {
-		expect(bumpToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "sess")).toBe(1)
-		expect(bumpToolCallsSinceTodoWrite(STEP_SCOPE, "sess")).toBe(1)
-		expect(bumpToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "sess")).toBe(2)
-
-		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "sess")).toBe(2)
-		expect(getToolCallsSinceTodoWrite(STEP_SCOPE, "sess")).toBe(1)
-
-		resetToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "sess")
-		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "sess")).toBe(0)
-		expect(getToolCallsSinceTodoWrite(STEP_SCOPE, "sess")).toBe(1)
 	})
 
 	it("isolates counters between sessions", () => {
@@ -300,26 +234,5 @@ describe("per-scope staleness counters", () => {
 		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "a")).toBe(0)
 		expect(getToolCallsSinceTodoWrite(STEP_SCOPE, "a")).toBe(0)
 		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "b")).toBe(1)
-	})
-
-	it("equal boundaries in different scopes each fire once", () => {
-		const tracker = createIntervalSteerTracker()
-		const sent: string[] = []
-		for (const scopeKey of ["global", getTodoScopeKey(STEP_SCOPE), getTodoScopeKey(OTHER_STEP_SCOPE)]) {
-			for (let count = 1; count <= 12; count++) {
-				tracker.fireInterval({
-					sessionId: "s",
-					scopeKey,
-					count,
-					interval: TODO_STALENESS_INTERVAL,
-					send: () => {
-						sent.push(scopeKey)
-						return true
-					},
-				})
-			}
-		}
-
-		expect(sent).toHaveLength(3)
 	})
 })

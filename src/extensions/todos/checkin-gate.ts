@@ -20,7 +20,7 @@
  */
 import { getInputRevision, isScopeReconciledForRevision } from "./reconciliation.js"
 import { getTodoScopeKey } from "./scope.js"
-import { GLOBAL_TODO_SCOPE, getTodosForScope, resolveTodoScope } from "./store.js"
+import { GLOBAL_TODO_SCOPE, getTodosForScope } from "./store.js"
 import { TODO_STATUS, type TodoScope } from "./types.js"
 
 /** Work-call count at which a neglected list escalates to the gate. */
@@ -145,24 +145,12 @@ function notify(sessionId: string, change: CheckinGateChange): void {
 	}
 }
 
-/** Relevant lists for the check-in gate: the deduplicated global +
- *  active-step set, restricted to lists with unfinished items (pending,
- *  in_progress, or blocked). Empty and fully completed lists, phase lists,
- *  and inactive historical step lists are excluded. */
+/** The global list when it has unfinished items (pending, in_progress, or
+ *  blocked). Empty and fully completed lists create no check-in gate. */
 export function getRelevantCheckinScopes(sessionId: string): TodoScope[] {
-	const scopes = new Map<string, TodoScope>()
-	scopes.set(getTodoScopeKey(GLOBAL_TODO_SCOPE), GLOBAL_TODO_SCOPE)
-	const active = resolveTodoScope(sessionId)
-	if (active.kind !== "global") {
-		scopes.set(getTodoScopeKey(active), active)
-	}
-	const result: TodoScope[] = []
-	for (const scope of scopes.values()) {
-		if (getTodosForScope(scope, sessionId).some((todo) => todo.status !== TODO_STATUS.COMPLETED)) {
-			result.push(scope)
-		}
-	}
-	return result
+	return getTodosForScope(GLOBAL_TODO_SCOPE, sessionId).some((todo) => todo.status !== TODO_STATUS.COMPLETED)
+		? [GLOBAL_TODO_SCOPE]
+		: []
 }
 
 /** Mark scopes as requiring reconciliation against `inputRevision`.

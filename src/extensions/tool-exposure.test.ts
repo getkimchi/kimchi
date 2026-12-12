@@ -490,12 +490,10 @@ describe("tool exposure at session start", () => {
 		})
 	})
 
-	it("print + ferment-oneshot keeps submit_plan registered (planning catalog)", async () => {
-		await withPrintGate({ print: true, fermentOneshot: true }, async () => {
-			const harness = createExposureHarness()
-			await instantiateAllExtensions(harness)
-			expect(harness.registered.has("submit_plan"), "submit_plan must register in ferment-oneshot --print").toBe(true)
-		})
+	it("ordinary planning keeps submit_plan registered", async () => {
+		const harness = createExposureHarness()
+		await instantiateAllExtensions(harness)
+		expect(harness.registered.has("submit_plan"), "submit_plan must register for ordinary planning").toBe(true)
 	})
 
 	it("drift guard: every registered tool is either visible or explicitly deferred, and vice versa", async () => {

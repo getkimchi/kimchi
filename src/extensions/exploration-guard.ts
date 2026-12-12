@@ -237,24 +237,11 @@ export default function explorationGuardExtension(pi: ExtensionAPI, options?: Ex
 
 	const guard = new ExplorationGuard({
 		...options,
-		// Disabled during plan-permission mode (e.g. ferment build phase) and
-		// during active ferment scoping — both contexts mandate deep exploration.
+		// Disabled during plan-permission mode, which mandates deep exploration.
 		isEnabled: () => {
 			const sessionId = ctx?.sessionManager.getSessionId()
 			if (!sessionId) return false
-			if (getPermissionMode(sessionId)?.mode === "plan") return false
-			try {
-				// Avoid a hard import cycle: ferment state is optional.
-				// eslint-disable-next-line @typescript-eslint/no-require-imports
-				const s: typeof import("./ferment/state.js") = require("./ferment/state.js")
-				const { isScopingInteractive, getActiveFermentId } = s
-				const fermentId = getActiveFermentId()
-				if (fermentId && isScopingInteractive(fermentId)) return false
-				// Keep guard active during ferment execution phases — scoping is done.
-			} catch {
-				// ferment state module unavailable — ignore
-			}
-			return true
+			return getPermissionMode(sessionId)?.mode !== "plan"
 		},
 		// Subagent terminate: call isAgentWorker() per-event so the
 		// AsyncLocalStorage context is respected (each tool call / turn

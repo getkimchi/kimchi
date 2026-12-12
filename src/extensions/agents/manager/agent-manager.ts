@@ -24,7 +24,6 @@ import type {
 	AgentOutcome,
 	AgentRecord,
 	AgentResumeAttempt,
-	AgentTaskRef,
 	AgentVisibility,
 	IsolationMode,
 	SubagentType,
@@ -32,17 +31,7 @@ import type {
 } from "../personas/types.js"
 import { isActiveStatus } from "../personas/types.js"
 import type { RemoteRunState } from "../remote-run-persistence.js"
-import { FERMENT_WORKER_BUDGETS } from "../worker-budget-policy.js"
-import type { WorkerReportSubmission } from "../worker-report.js"
-import {
-	type InactivityMode,
-	MIN_FINALIZE_TOKEN_BUDGET,
-	MIN_TOKEN_BUDGET,
-	type RunResult,
-	resumeAgent,
-	runAgent,
-	type ToolActivity,
-} from "./agent-runner.js"
+import { type InactivityMode, type RunResult, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js"
 import {
 	attachRemoteAgent,
 	continueRemoteAgent,
@@ -65,9 +54,6 @@ export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; toke
 
 /** Default max concurrent background agents. */
 const DEFAULT_MAX_CONCURRENT = 4
-const DEFAULT_MAX_CONTINUATION_RESUMES = 2
-const DEFAULT_MAX_REPORT_FINALIZERS = 1
-const REPORT_FINALIZATION_LIMITS = { maxTurns: 2, maxDuration: 30, tokenBudget: 8192 } as const
 
 /** Result shape returned by `_runRemote()`, mirroring `RunResult` from agent-runner.ts. */
 type RemoteRunResult = Omit<RunResult, "session"> & { session: AgentSession }
@@ -125,7 +111,6 @@ export interface SpawnOptions {
 	sessionDir?: string
 	signal?: AbortSignal
 	tokenBudget?: number
-	taskRef?: AgentTaskRef
 	inactivityTimeout?: number
 	maxDuration?: number
 	onToolActivity?: (activity: ToolActivity) => void
@@ -148,25 +133,6 @@ export interface QueuedAgentHandoff {
 	options: SpawnOptions
 }
 
-function formatTaskRef(ref: AgentTaskRef): string {
-	return JSON.stringify(ref)
-}
-
-function cumulativeTokenBudget(taskRef: AgentTaskRef): number {
-	return FERMENT_WORKER_BUDGETS[taskRef.budget_tier ?? "standard"].cumulativeTokenBudget
-}
-
-function applyLinkedWorkerLimits(options: SpawnOptions): SpawnOptions {
-	if (!options.taskRef) return options
-	const budget = FERMENT_WORKER_BUDGETS[options.taskRef.budget_tier ?? "standard"]
-	return {
-		...options,
-		maxTurns: Math.min(options.maxTurns ?? budget.maxTurns, budget.maxTurns),
-		maxDuration: Math.min(options.maxDuration ?? budget.maxDuration, budget.maxDuration),
-		tokenBudget: Math.min(options.tokenBudget ?? budget.tokenBudget, budget.tokenBudget),
-	}
-}
-
 /** Pin the work-attribution segment onto a ctx copy for a local run. Copy
  *  descriptors like Pi's createCommandContext(): a spread would freeze Pi's
  *  lazy getters (model, sessionManager, signal, ...) at spawn and bypass its
@@ -181,33 +147,6 @@ function pinWorkContext(ctx: ExtensionContext, remote: boolean | undefined): Ext
 			segment: { value: getWorkSegment(ctx) ?? null, enumerable: true },
 		},
 	) as ExtensionContext
-}
-
-function withAgentReportProtocol(prompt: string, taskRef: AgentTaskRef | undefined): string {
-	if (!taskRef) return prompt
-	return `You are a Ferment-linked worker Agent.
-
-Task ref: ${formatTaskRef(taskRef)}
-
-Call submit_agent_report alone as your final action. The host binds the report to this worker and ends the run after accepting it, so finish all intended edits and verification before calling it. Report factual progress only:
-- status "completed" when the assigned work is complete
-- status "partial" when useful work remains
-- status "blocked" when external input or an unresolved blocker prevents progress
-- steps_completed: concrete steps you finished
-- remaining_steps: concrete work still left, or [] when complete
-- blockers: blockers only, not generic uncertainty
-
-If you receive a budget warning, use the remaining headroom deliberately. If there is enough room to safely finish and verify the current unit, do that first, then call submit_agent_report. If the budget is nearly exhausted or uncertain, stop work and submit your current state immediately.
-
-${prompt}`
-}
-
-function reportFinalizationPrompt(taskRef: AgentTaskRef): string {
-	return `You are finalizing the report for this Ferment-linked worker attempt.
-
-Task ref: ${formatTaskRef(taskRef)}
-
-Do not perform more task work, edit files, explore, or run verification. Based only on the work already present in this session, call submit_agent_report alone as your next and final action. Report factual progress. Use status "completed" only if the assigned work is complete; otherwise use "partial" or "blocked", with concrete remaining_steps or blockers.`
 }
 
 export class AgentManager {
@@ -287,7 +226,7 @@ export class AgentManager {
 	}
 
 	spawn(pi: ExtensionAPI, ctx: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): string {
-		const effectiveOptions = applyLinkedWorkerLimits(options)
+		const effectiveOptions = options
 		// Steer prompts assume sandbox context — never default to a local run.
 		if (effectiveOptions.continuation && !effectiveOptions.remote) {
 			throw new Error("SpawnOptions.continuation requires remote: true")
@@ -305,7 +244,6 @@ export class AgentManager {
 			startedAt: Date.now(),
 			abortController,
 			sessionFile: effectiveOptions.sessionFile,
-			taskRef: effectiveOptions.taskRef,
 			currentAttemptId: 0,
 			maxTurns: effectiveOptions.maxTurns,
 			resumeAttempts: [],
@@ -326,7 +264,7 @@ export class AgentManager {
 			pi,
 			ctx: workContext,
 			type,
-			prompt: withAgentReportProtocol(prompt, effectiveOptions.taskRef),
+			prompt,
 			options: effectiveOptions,
 		}
 
@@ -388,25 +326,6 @@ export class AgentManager {
 					isolateProjectConfiguration: options.isolateProjectConfiguration,
 					agentId: record.id,
 					description: record.description,
-					workerReport: record.taskRef
-						? {
-								isAccepted: () => record.agentReport?.attempt_id === record.currentAttemptId,
-								// Report acceptance goes through the RECORD, not a manager
-								// lookup: after a session replacement the outgoing manager
-								// no longer holds the record, and the report must still
-								// land (see extractRunningLocal/adoptRecords).
-								submit: (report) => {
-									const accepted = this.acceptWorkerReport(record, report)
-									return {
-										accepted,
-										message: accepted
-											? "Agent report recorded. Worker run complete."
-											: "Agent report rejected because this worker is no longer active.",
-									}
-								},
-							}
-						: undefined,
-					hardTurnLimit: record.taskRef?.kind === "ferment_step",
 					shouldTerminateAfterTool: options.shouldTerminateAfterTool,
 					isolated: options.isolated,
 					inheritContext: options.inheritContext,
@@ -898,7 +817,7 @@ export class AgentManager {
 
 	async resume(
 		id: string,
-		prompt: string | undefined,
+		prompt: string,
 		options: {
 			signal?: AbortSignal
 			maxTurns?: number
@@ -906,7 +825,6 @@ export class AgentManager {
 			inactivityTimeout?: number
 			inactivityMode?: InactivityMode
 			maxDuration?: number
-			purpose?: "continuation" | "finalize_report"
 			/** Ends the resumed session once the named tool completes and this returns true. */
 			shouldTerminateAfterTool?: (toolName: string) => boolean
 		} = {},
@@ -915,27 +833,9 @@ export class AgentManager {
 		if (!record?.session) return undefined
 		// Hoisted: the runAsAgentWorker closure below would drop the narrowing.
 		const session = record.session
-		const purpose = options.purpose ?? "continuation"
-		if (this.getResumeBlockReason(id, purpose)) return record
-		const tierBudget = record.taskRef ? FERMENT_WORKER_BUDGETS[record.taskRef.budget_tier ?? "standard"] : undefined
-		const attemptLimits =
-			purpose === "finalize_report"
-				? REPORT_FINALIZATION_LIMITS
-				: tierBudget
-					? {
-							...options,
-							maxTurns: Math.min(options.maxTurns ?? tierBudget.maxTurns, tierBudget.maxTurns),
-							maxDuration: Math.min(options.maxDuration ?? tierBudget.maxDuration, tierBudget.maxDuration),
-							tokenBudget: Math.min(options.tokenBudget ?? tierBudget.tokenBudget, tierBudget.tokenBudget),
-						}
-					: options
-		const remainingTokenBudget = record.taskRef
-			? Math.max(0, cumulativeTokenBudget(record.taskRef) - record.lifetimeUsage.output)
-			: undefined
-		const attemptTokenBudget =
-			remainingTokenBudget == null
-				? attemptLimits.tokenBudget
-				: Math.min(attemptLimits.tokenBudget ?? remainingTokenBudget, remainingTokenBudget)
+		if (this.getResumeBlockReason(id)) return record
+		const attemptLimits = options
+		const attemptTokenBudget = attemptLimits.tokenBudget
 
 		record.status = "running"
 		record.completedAt = undefined
@@ -945,11 +845,10 @@ export class AgentManager {
 		record.maxTurns = attemptLimits.maxTurns
 		record.lastTurnCount = 0
 		record.currentAttemptId++
-		record.agentReport = undefined
 		const attemptStartedAt = Date.now()
 		const attempt: AgentResumeAttempt = {
 			attempt_id: record.currentAttemptId,
-			purpose,
+			purpose: "continuation",
 			startedAt: attemptStartedAt,
 			maxTurns: attemptLimits.maxTurns,
 			tokenBudget: attemptTokenBudget,
@@ -962,16 +861,12 @@ export class AgentManager {
 		if (options.signal?.aborted) abortController.abort()
 		else options.signal?.addEventListener("abort", onCallerAbort, { once: true })
 
-		const attemptPrompt =
-			purpose === "finalize_report" && record.taskRef
-				? reportFinalizationPrompt(record.taskRef)
-				: withAgentReportProtocol(prompt ?? "", record.taskRef)
 		// Resume gets a fresh async store for its watchdog hold. The worker-session
 		// binding restores the retained parent ID for telemetry; prompt identity
 		// remains in the existing worker permission role.
-		if (purpose === "continuation") this.onSessionResumed?.(record, session, prompt ?? "")
+		this.onSessionResumed?.(record, session, prompt)
 		const resumePromise = runAsAgentWorker(() =>
-			resumeAgent(session, attemptPrompt, {
+			resumeAgent(session, prompt, {
 				onToolActivity: (activity) => {
 					if (activity.status === "completed" || activity.status === "failed") record.toolUses++
 				},
@@ -988,14 +883,10 @@ export class AgentManager {
 				signal: abortController.signal,
 				maxTurns: attemptLimits.maxTurns,
 				tokenBudget: attemptTokenBudget,
-				minTokenBudget: purpose === "finalize_report" ? MIN_FINALIZE_TOKEN_BUDGET : undefined,
 				inactivityTimeout: options.inactivityTimeout,
 				inactivityMode: options.inactivityMode,
 				maxDuration: attemptLimits.maxDuration,
-				hardTurnLimit: record.taskRef?.kind === "ferment_step",
-				shouldTerminateAfterTool: (toolName) =>
-					(toolName === "submit_agent_report" && record.agentReport?.attempt_id === record.currentAttemptId) ||
-					options.shouldTerminateAfterTool?.(toolName) === true,
+				shouldTerminateAfterTool: options.shouldTerminateAfterTool,
 				onRuntimeCleanupRegistered: (cleanup) => {
 					this.runtimeCleanups.set(record, cleanup)
 				},
@@ -1032,56 +923,10 @@ export class AgentManager {
 		return record
 	}
 
-	getResumeBlockReason(id: string, purpose: "continuation" | "finalize_report"): string | undefined {
+	getResumeBlockReason(id: string): string | undefined {
 		const record = this.agents.get(id)
 		if (!record?.session) return `Agent "${id}" has no active session to resume.`
-		if (purpose === "finalize_report" && record.taskRef?.kind !== "ferment_step") {
-			return `Agent "${id}" is not a Ferment-linked worker and cannot finalize a worker report.`
-		}
-		if (record.agentReport?.attempt_id === record.currentAttemptId && record.agentReport.status === "completed") {
-			return `Agent "${id}" already has an accepted completed report for its current attempt.`
-		}
-		const attemptsForPurpose = record.resumeAttempts?.filter((attempt) => attempt.purpose === purpose).length ?? 0
-		const attemptLimit =
-			purpose === "finalize_report" ? DEFAULT_MAX_REPORT_FINALIZERS : DEFAULT_MAX_CONTINUATION_RESUMES
-		if (record.taskRef?.kind === "ferment_step" && attemptsForPurpose >= attemptLimit) {
-			return `Agent "${id}" has already used the Ferment worker ${purpose} resume limit (${attemptLimit}). Spawn a new linked worker for remaining work.`
-		}
-		if (record.taskRef && record.lifetimeUsage.output >= cumulativeTokenBudget(record.taskRef)) {
-			return `Agent "${id}" exhausted the cumulative ${record.taskRef.budget_tier ?? "standard"} Ferment worker output budget (${cumulativeTokenBudget(record.taskRef)} tokens).`
-		}
-		if (record.taskRef) {
-			const remaining = cumulativeTokenBudget(record.taskRef) - record.lifetimeUsage.output
-			const minBudget = purpose === "finalize_report" ? MIN_FINALIZE_TOKEN_BUDGET : MIN_TOKEN_BUDGET
-			if (remaining < minBudget) {
-				return purpose === "finalize_report"
-					? `Agent "${id}" has only ${remaining} output tokens remaining, below the minimum report-finalization budget (${minBudget} tokens). The session retains its work but cannot produce a structured report. Inspect the raw output and either spawn a replacement worker or stop and report the step as incomplete.`
-					: `Agent "${id}" has only ${remaining} output tokens remaining, below the minimum enforceable resume budget (${minBudget} tokens). Spawn a new linked worker for remaining work.`
-			}
-		}
 		return undefined
-	}
-
-	/** Record a Ferment worker's submitted report on ITS record object.
-	 *  Deliberately record-addressed, not manager-addressed: a record adopted
-	 *  by a replacement session's manager is gone from this manager's map,
-	 *  yet the worker's submit closure (created at spawn) must still be able
-	 *  to deliver. */
-	private acceptWorkerReport(record: AgentRecord, report: WorkerReportSubmission): boolean {
-		if (record.visibility === "system" || record.taskRef?.kind !== "ferment_step") return false
-		record.agentReport = {
-			...report,
-			attempt_id: record.currentAttemptId,
-			submitted_at: Date.now(),
-		}
-		record.latestOutcome = buildAgentOutcome(record)
-		return true
-	}
-
-	submitReport(agentId: string, report: WorkerReportSubmission): AgentRecord | undefined {
-		const record = this.agents.get(agentId)
-		if (!record || !this.acceptWorkerReport(record, report)) return undefined
-		return record
 	}
 
 	getRecord(id: string): AgentRecord | undefined {
@@ -1332,7 +1177,6 @@ export class AgentManager {
 			remoteSession: state.remoteSession,
 			acpSessionId: state.acpSessionId,
 			remoteOrigin: state.remoteOrigin,
-			fermentId: state.fermentId,
 			gitWorkflow: state.gitWorkflow,
 			outputFile: state.outputFile,
 			spawnCtx: ctx,
@@ -1691,23 +1535,23 @@ async function resolveGitCredential(
 	return token ? { host, token } : undefined
 }
 
-function buildRemainingWorkGuidance(
+/** Supported recovery instructions shared by completion notices and AgentOutcome. */
+export function buildAgentRecoveryGuidance(
 	outcome: AgentOutcome["outcome"],
 	reason: AgentOutcome["reason"],
 ): string | undefined {
 	if (outcome === "budget_exhausted") {
-		return `Inspect the worker report before deciding what to do. Do not assume that steps_completed is correct or that remaining_steps is necessary. Compare both with the assigned step, success criteria, files touched, and verification evidence. Then choose:
-- Call resume_subagent with a fresh, bounded budget if it only needs to continue valid work using the same approach.
-- Call resume_subagent once with explicit new instructions if its approach was wrong but its context is still useful.
-- Spawn a new linked Agent if the necessary remaining work is a separate, narrower task.
-- Stop and report if the work is unnecessary, out of scope, or going in the wrong direction.
-If the report is missing, call resume_subagent with purpose finalize_report before deciding.`
+		return `Inspect agent_outcome.summary and compare it with the assigned task and verification evidence. Do not assume partial results are complete. Then choose:
+- Call resume_subagent with a bounded budget and steering prompt to continue valid work using the same approach.
+- Call resume_subagent once with bounded, explicit new instructions if its approach was wrong but its context is still useful.
+- Spawn a new linked Agent if the remaining work is a separate, narrower task.
+- Stop and report if the work is unnecessary, out of scope, or going in the wrong direction.`
 	}
 	if (outcome === "failed" && (reason === "max_duration" || reason === "inactivity")) {
-		return "Inspect the worker report before acting; this may indicate a hang, blocked command, or stalled investigation. Resume only with a steering prompt that avoids the stalled operation and continues the same thread. Otherwise spawn a narrower linked replacement Agent, or stop/report the blocker."
+		return "Inspect agent_outcome.summary before acting; this may indicate a hang, blocked command, or stalled investigation. Resume only with a bounded steering prompt that avoids the stalled operation and continues the same thread. Otherwise spawn a narrower linked replacement Agent, or stop/report the blocker."
 	}
 	if (outcome === "failed") {
-		return "Inspect the failure and worker report before acting. Spawn a corrected replacement Agent when remaining_steps have a clear task boundary, or stop/report if the failure is not recoverable through bounded delegation."
+		return "Inspect agent_outcome.summary and the failure before acting. Spawn a corrected replacement Agent for a clear, narrower task boundary, or stop/report if the failure is not recoverable through bounded delegation."
 	}
 	return undefined
 }
@@ -1717,14 +1561,8 @@ export function buildAgentOutcome(record: AgentRecord): AgentOutcome {
 	const reason = record.status === "error" ? "error" : record.abortReason
 	const durationMs = (record.completedAt ?? Date.now()) - record.startedAt
 	const text = record.result?.trim() || record.error?.trim()
-	const resumable =
-		record.session != null &&
-		outcome !== "completed" &&
-		outcome !== "stopped" &&
-		(record.taskRef?.kind !== "ferment_step" ||
-			(record.resumeAttempts?.filter((attempt) => attempt.purpose === "continuation").length ?? 0) <
-				DEFAULT_MAX_CONTINUATION_RESUMES)
-	const recoveryGuidance = buildRemainingWorkGuidance(outcome, reason)
+	const resumable = record.session != null && outcome !== "completed" && outcome !== "stopped"
+	const recoveryGuidance = buildAgentRecoveryGuidance(outcome, reason)
 	return {
 		agent_id: record.id,
 		status: record.status,
@@ -1735,10 +1573,8 @@ export function buildAgentOutcome(record: AgentRecord): AgentOutcome {
 		max_turns: record.maxTurns,
 		token_usage: { ...record.lifetimeUsage },
 		duration_ms: durationMs,
-		report: record.agentReport?.attempt_id === record.currentAttemptId ? record.agentReport : undefined,
-		summary: record.agentReport?.attempt_id === record.currentAttemptId ? undefined : text,
+		summary: text,
 		recovery_guidance: recoveryGuidance,
-		task_ref: record.taskRef,
 		resume_attempts: record.resumeAttempts?.length ?? 0,
 	}
 }

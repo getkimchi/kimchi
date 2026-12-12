@@ -176,30 +176,6 @@
 		}
 	},
 	{
-		"tool": "start_ferment_step",
-		"message": "Cannot start new step — step \"step-3\" is already running (non-parallel). Recommended next action: complete_ferment_step (phaseId=phase-1, stepId=step-3) — mark the running step as complete.\n\nNext action: call `complete_ferment_step` with worker_agent_id after the linked worker for step 3/5 — \"",
-		"expect": {
-			"kind": "blocked",
-			"message": "Ferment state guard"
-		}
-	},
-	{
-		"tool": "complete_ferment_step",
-		"message": "Event \"complete_step\" is not valid in state \"PHASE_ACTIVE\". No step is currently running. Call start_ferment_step to begin a step before completing it. Recommended next action: start_ferment_step (phaseId=phase-1, stepId=step-4) — start the next pending step.\n\nNext action: call `start_ferment_step",
-		"expect": {
-			"kind": "blocked",
-			"message": "Ferment state guard"
-		}
-	},
-	{
-		"tool": "complete_ferment_phase",
-		"message": "Ferment not found.",
-		"expect": {
-			"kind": "blocked",
-			"message": "Ferment state guard"
-		}
-	},
-	{
 		"tool": "write",
 		"message": "Declined by user",
 		"expect": {
@@ -341,14 +317,6 @@
 		"expect": {
 			"kind": "model_mistake",
 			"message": "Tool arguments unparseable JSON"
-		}
-	},
-	{
-		"tool": "ask_user",
-		"message": "ask_user could not route the question (user_cancelled): User cancelled the prompt.",
-		"expect": {
-			"kind": "declined",
-			"message": "Question cancelled"
 		}
 	},
 	{
@@ -536,22 +504,6 @@
 		}
 	},
 	{
-		"tool": "start_ferment_step",
-		"message": "Event \"start_step\" is not valid in state \"PHASE_ACTIVE\". No step is currently running.",
-		"expect": {
-			"kind": "blocked",
-			"message": "Ferment state guard"
-		}
-	},
-	{
-		"tool": "add_ferment_memory",
-		"message": "Ferment not found: ferm-123",
-		"expect": {
-			"kind": "blocked",
-			"message": "Ferment state guard"
-		}
-	},
-	{
 		"tool": "edit",
 		"message": "edits[1] and edits[2] overlap in /home/dev/project/apps/api/src/lib/server/services/errors.ts. Merge them into one edit or target disjoint regions.",
 		"expect": {
@@ -640,30 +592,6 @@
 		}
 	},
 	{
-		"tool": "propose_ferment_scoping",
-		"message": "Field \"phases\" was a string, but it did not contain a valid JSON array. Emit phases as a real array, not prose or malformed JSON text.",
-		"expect": {
-			"kind": "model_mistake",
-			"message": "Ferment argument not valid JSON"
-		}
-	},
-	{
-		"tool": "complete_ferment",
-		"message": "Every gate object requires {id, verdict, rationale, evidence}. Fix these and retry:\nS1: missing \"verdict\"",
-		"expect": {
-			"kind": "model_mistake",
-			"message": "Ferment gate objects invalid"
-		}
-	},
-	{
-		"tool": "complete_ferment",
-		"message": "complete_ferment refused — agent self-flagged on 1 ferment gate(s):\n\n  ⛔ Gate C1: Four of five success criteria met: baseline recognition incomplete",
-		"expect": {
-			"kind": "model_mistake",
-			"message": "Ferment self-flagged"
-		}
-	},
-	{
 		"tool": "edit",
 		"message": "Could not edit file: /home/dev/project/src/app.ts. Error code: EACCES.",
 		"expect": {
@@ -709,22 +637,6 @@
 		"expect": {
 			"kind": "model_mistake",
 			"message": "Search target error"
-		}
-	},
-	{
-		"tool": "scope_ferment",
-		"message": "Cannot scope ferment — agent self-flagged on 2 plan gate(s):\n\n  ⛔ Gate P1: phases lack a verifiable success signal",
-		"expect": {
-			"kind": "model_mistake",
-			"message": "Ferment self-flagged"
-		}
-	},
-	{
-		"tool": "complete_ferment_step",
-		"message": "Step 3: \"Add the export button\" cannot complete - agent self-flagged on 1 step gate(s):\n\n  ⛔ Gate S2: no evidence attached",
-		"expect": {
-			"kind": "model_mistake",
-			"message": "Ferment self-flagged"
 		}
 	},
 	{

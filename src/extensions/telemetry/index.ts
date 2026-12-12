@@ -12,22 +12,6 @@ import {
 	type BashToolGuardWarnPayload,
 } from "../bash-tool-guard-events.js"
 import {
-	FERMENT_EVENTS,
-	type FermentAbandonedPayload,
-	type FermentCompletedPayload,
-	type FermentPhaseCompletedPayload,
-	type FermentPhaseStartedPayload,
-	type FermentScopingCompletedPayload,
-	type FermentScopingResumedPayload,
-	type FermentStalledPayload,
-	type FermentStartedPayload,
-	type FermentSteeringPayload,
-	type FermentStepCompletedPayload,
-	type FermentStepFailedPayload,
-	type FermentStepStartedPayload,
-	type UserUnblockedPayload,
-} from "../ferment/domain-events.js"
-import {
 	FERMENT_V2_EVENTS,
 	type FermentV2ContextChangedPayload,
 	type FermentV2EvaluatedPayload,
@@ -71,7 +55,7 @@ import { getAcpAttributes } from "./handlers/utils.js"
 import { handleWorkflowEvent } from "./handlers/workflows.js"
 import { getPerfLane, ownsCliMainSession } from "./perf/lane.js"
 import { TELEMETRY_PROVIDER_HEADER_NAMES } from "./provider-headers.js"
-import { type TelemetryAttributes, TelemetryContext } from "./session-context.js"
+import { TelemetryContext } from "./session-context.js"
 import { startSettingsChangeWatcher } from "./settings-change-emitter.js"
 import {
 	emitSurveyAnswered,
@@ -81,7 +65,6 @@ import {
 	type SurveyDismissedTelemetry,
 	type SurveyShownTelemetry,
 } from "./survey.js"
-import { cleanupFermentTrackingEntries, resetFermentTrackingState, type TokenSnapshot } from "./tracking-state.js"
 import { WORKFLOW_TELEMETRY_CHANNEL } from "./workflow-events.js"
 
 // ---------------------------------------------------------------------------
@@ -172,7 +155,6 @@ export function _isTelemetryEnabled(): boolean {
 export function _resetFermentTrackingState(): void {
 	const ctx = _telemetryCtx
 	if (!ctx) return
-	resetFermentTrackingState(ctx.fermentTracking)
 	ctx.fermentV2Context = undefined
 }
 
@@ -180,69 +162,6 @@ export function _resetFermentTrackingState(): void {
 export function _getBashGuardCounts(): { warn: number; block: number; allowedByUserRequest: number } {
 	const counts = _telemetryCtx?.bashGuardCounts
 	return counts ? { ...counts } : { warn: 0, block: 0, allowedByUserRequest: 0 }
-}
-
-// ---------------------------------------------------------------------------
-// Token snapshot helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Capture the current cumulative token/cost counters for a phase.
- * Called at phase activation via the ferment:phase_started domain event.
- */
-function captureSnapshot(ctx: TelemetryContext): TokenSnapshot {
-	const { tokensByModel, costByModel } = ctx.cumulative
-	const snapshot: TokenSnapshot = { inputByModel: {}, outputByModel: {}, costByModel: {} }
-	for (const [model, t] of Object.entries(tokensByModel)) {
-		snapshot.inputByModel[model] = t.input
-		snapshot.outputByModel[model] = t.output
-	}
-	for (const [model, c] of Object.entries(costByModel)) {
-		snapshot.costByModel[model] = c
-	}
-	return snapshot
-}
-
-function diffSnapshot(
-	ctx: TelemetryContext,
-	snapshot: TokenSnapshot,
-): { deltaInput: number; deltaOutput: number; deltaCost: number } {
-	const { tokensByModel, costByModel } = ctx.cumulative
-	let deltaInput = 0
-	let deltaOutput = 0
-	let deltaCost = 0
-	for (const [model, t] of Object.entries(tokensByModel)) {
-		deltaInput += t.input - (snapshot.inputByModel[model] ?? 0)
-		deltaOutput += t.output - (snapshot.outputByModel[model] ?? 0)
-	}
-	for (const [model, c] of Object.entries(costByModel)) {
-		deltaCost += c - (snapshot.costByModel[model] ?? 0)
-	}
-	return {
-		deltaInput: Math.max(0, deltaInput),
-		deltaOutput: Math.max(0, deltaOutput),
-		deltaCost: Math.max(0, deltaCost),
-	}
-}
-
-function snapshotPhaseTokens(ctx: TelemetryContext, fermentId: string, phaseId: string): void {
-	ctx.fermentTracking.phaseTokenSnapshots.set(`${fermentId}:${phaseId}`, captureSnapshot(ctx))
-}
-
-/**
- * Compute the token/cost delta since the snapshot taken at phase activation.
- * Removes the snapshot. Returns zeros when no snapshot exists.
- */
-function consumePhaseTokenDelta(
-	ctx: TelemetryContext,
-	fermentId: string,
-	phaseId: string,
-): { deltaInput: number; deltaOutput: number; deltaCost: number } {
-	const key = `${fermentId}:${phaseId}`
-	const snapshot = ctx.fermentTracking.phaseTokenSnapshots.get(key)
-	ctx.fermentTracking.phaseTokenSnapshots.delete(key)
-	if (!snapshot) return { deltaInput: 0, deltaOutput: 0, deltaCost: 0 }
-	return diffSnapshot(ctx, snapshot)
 }
 
 // ---------------------------------------------------------------------------
@@ -357,26 +276,6 @@ function onFermentRunTelemetry(ctx: TelemetryContext, raw: unknown): void {
 	ctx.emit(event.name, event.attributes)
 }
 
-function onFermentStarted(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentStartedPayload
-	const tracking = ctx.fermentTracking
-	tracking.fermentStartTimes.set(payload.fermentId, Date.now())
-	// Capture a scoping snapshot at ferment start so we can compute token/cost
-	// deltas for the scoping phase (before any phase is activated).
-	tracking.scopingTokenSnapshots.set(payload.fermentId, captureSnapshot(ctx))
-	// Initialise the running phase-delta accumulator. Totals are summed as
-	// each phase completes rather than diffing the session accumulator at
-	// ferment start/end (which over-counts scoping-conversation tokens).
-	tracking.fermentTokenTotals.set(payload.fermentId, { input: 0, output: 0 })
-	ctx.emitWithIds("ferment.started", {
-		ferment_id: payload.fermentId,
-		ferment_name: payload.name,
-		phase_count: payload.phaseCount,
-		model: ctx.currentModel,
-	})
-}
-
 function externalFermentV2EventName(eventName: FermentV2EventName): string | undefined {
 	switch (eventName) {
 		case FERMENT_V2_EVENTS.STARTED:
@@ -481,253 +380,6 @@ function fermentV2EvaluatedTelemetryHandler(ctx: TelemetryContext, raw: unknown)
 		cache_write_tokens: usage?.cacheWrite ?? 0,
 		total_tokens: usage?.totalTokens ?? 0,
 		total_cost_usd: usage?.costUsd ?? 0,
-	})
-}
-
-function onFermentScopingResumed(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentScopingResumedPayload
-	const tracking = ctx.fermentTracking
-	if (!tracking.fermentStartTimes.has(payload.fermentId))
-		tracking.fermentStartTimes.set(payload.fermentId, payload.startedAtMs)
-	if (!tracking.scopingTokenSnapshots.has(payload.fermentId)) {
-		tracking.scopingTokenSnapshots.set(payload.fermentId, captureSnapshot(ctx))
-	}
-	if (!tracking.fermentTokenTotals.has(payload.fermentId)) {
-		tracking.fermentTokenTotals.set(payload.fermentId, { input: 0, output: 0 })
-	}
-}
-
-function onFermentCompleted(ctx: TelemetryContext, raw: unknown): void {
-	const payload = raw as FermentCompletedPayload
-	const tracking = ctx.fermentTracking
-	// Read all tracking state BEFORE cleanup — cleanup deletes the
-	// maps, so lookups after it return undefined.
-	const startMs = tracking.fermentStartTimes.get(payload.fermentId) ?? 0
-	const durationMs = startMs > 0 ? Date.now() - startMs : 0
-	const steeringCount = tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0
-	const totals = tracking.fermentTokenTotals.get(payload.fermentId) ?? { input: 0, output: 0 }
-	// Clean up all tracking state unconditionally — steering counts accumulate
-	// regardless of whether telemetry is enabled, so cleanup must always run.
-	cleanupFermentTrackingEntries(tracking, payload.fermentId)
-	if (!isCtxEnabled(ctx)) return
-
-	// Totals are the sum of per-phase deltas accumulated in onPhaseCompleted.
-	// Using phase-delta sums (rather than a session-accumulator diff) avoids
-	// counting scoping-conversation tokens that occur before phases start.
-	const totalInput = totals.input
-	const totalOutput = totals.output
-
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		ferment_name: payload.name,
-		phase_count: payload.phaseCount,
-		duration_ms: durationMs,
-		total_input_tokens: totalInput,
-		total_output_tokens: totalOutput,
-		steering_count: steeringCount,
-		block_retries: payload.blockRetries,
-	}
-	if (payload.grade) attrs.grade = payload.grade
-	ctx.emitWithIds("ferment.completed", attrs)
-}
-
-function onFermentAbandoned(ctx: TelemetryContext, raw: unknown): void {
-	const payload = raw as FermentAbandonedPayload
-	const tracking = ctx.fermentTracking
-	// Read steering count BEFORE cleanup — cleanup deletes it.
-	const steeringCount = tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0
-	// Clean up unconditionally — steering counts accumulate regardless of enabled state.
-	cleanupFermentTrackingEntries(tracking, payload.fermentId)
-	if (!isCtxEnabled(ctx)) return
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		ferment_name: payload.name,
-		lifecycle_stage: payload.lifecycleStage,
-		scoping_complete: payload.scopingComplete,
-		completed_phases: payload.completedPhases,
-		total_phases: payload.totalPhases,
-		phase_completion_ratio: payload.phaseCompletionRatio,
-		step_failure_count: payload.stepFailureCount,
-		duration_ms: payload.durationMs,
-		steering_count: steeringCount,
-	}
-	if (payload.reason) attrs.reason = payload.reason
-	if (payload.lastActivePhaseIndex !== undefined) attrs.last_active_phase_index = payload.lastActivePhaseIndex
-	ctx.emitWithIds("ferment.abandoned", attrs)
-}
-
-function onFermentStalled(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentStalledPayload
-	// No per-ferment Maps to clean up for stalled — ferment remains accessible.
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		ferment_name: payload.name,
-		lifecycle_stage: payload.lifecycleStage,
-		idle_duration_ms: payload.idleDurationMs,
-		completed_phases: payload.completedPhases,
-		total_phases: payload.totalPhases,
-		phase_completion_ratio: payload.phaseCompletionRatio,
-	}
-	ctx.emitWithIds("ferment.stalled", attrs)
-}
-
-function onPhaseStarted(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentPhaseStartedPayload
-	const tracking = ctx.fermentTracking
-	const phaseKey = `${payload.fermentId}:${payload.phaseId}`
-	tracking.phaseStartTimes.set(phaseKey, Date.now())
-	tracking.phaseSteeringSnapshots.set(phaseKey, tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0)
-	snapshotPhaseTokens(ctx, payload.fermentId, payload.phaseId)
-	ctx.emitWithIds("ferment.phase.started", {
-		ferment_id: payload.fermentId,
-		phase_id: payload.phaseId,
-		phase_index: payload.phaseIndex,
-		phase_name: payload.phaseName,
-		model: ctx.currentModel,
-	})
-}
-
-function onPhaseCompleted(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentPhaseCompletedPayload
-	const tracking = ctx.fermentTracking
-	const phaseKey = `${payload.fermentId}:${payload.phaseId}`
-	const phaseStartMs = tracking.phaseStartTimes.get(phaseKey) ?? 0
-	tracking.phaseStartTimes.delete(phaseKey)
-	const steeringAtStart = tracking.phaseSteeringSnapshots.get(phaseKey) ?? 0
-	tracking.phaseSteeringSnapshots.delete(phaseKey)
-	const steeringCount = (tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0) - steeringAtStart
-	const { deltaInput, deltaOutput } = consumePhaseTokenDelta(ctx, payload.fermentId, payload.phaseId)
-	// Accumulate into the ferment-level running total.
-	const ft = tracking.fermentTokenTotals.get(payload.fermentId)
-	if (ft) {
-		ft.input += deltaInput
-		ft.output += deltaOutput
-	}
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		phase_id: payload.phaseId,
-		phase_index: payload.phaseIndex,
-		phase_name: payload.phaseName,
-		duration_ms: phaseStartMs > 0 ? Date.now() - phaseStartMs : 0,
-		delta_input_tokens: deltaInput,
-		delta_output_tokens: deltaOutput,
-		block_retries: payload.blockRetries,
-		steering_count: steeringCount,
-	}
-	if (payload.grade) attrs.grade = payload.grade
-	ctx.emitWithIds("ferment.phase.completed", attrs)
-}
-
-function onStepStarted(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentStepStartedPayload
-	const tracking = ctx.fermentTracking
-	const key = `${payload.fermentId}:${payload.phaseId}:${payload.stepId}`
-	tracking.stepStartTimes.set(key, Date.now())
-	tracking.stepSteeringSnapshots.set(key, tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0)
-	ctx.emitWithIds("ferment.step.started", {
-		ferment_id: payload.fermentId,
-		phase_id: payload.phaseId,
-		step_id: payload.stepId,
-		step_index: payload.stepIndex,
-		model: ctx.currentModel,
-	})
-}
-
-function onStepCompleted(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentStepCompletedPayload
-	const tracking = ctx.fermentTracking
-	const key = `${payload.fermentId}:${payload.phaseId}:${payload.stepId}`
-	const startMs = tracking.stepStartTimes.get(key) ?? Date.now()
-	tracking.stepStartTimes.delete(key)
-	const steeringAtStart = tracking.stepSteeringSnapshots.get(key) ?? 0
-	tracking.stepSteeringSnapshots.delete(key)
-	const steeringCount = (tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0) - steeringAtStart
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		phase_id: payload.phaseId,
-		step_id: payload.stepId,
-		step_index: payload.stepIndex,
-		duration_ms: Date.now() - startMs,
-		success: payload.success,
-		steering_count: steeringCount,
-	}
-	if (payload.grade) attrs.grade = payload.grade
-	ctx.emitWithIds("ferment.step.completed", attrs)
-}
-
-function onStepFailed(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentStepFailedPayload
-	const tracking = ctx.fermentTracking
-	const key = `${payload.fermentId}:${payload.phaseId}:${payload.stepId}`
-	tracking.stepStartTimes.delete(key)
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		phase_id: payload.phaseId,
-		step_id: payload.stepId,
-		step_index: payload.stepIndex,
-	}
-	if (payload.reason) attrs.reason = payload.reason.slice(0, 300)
-	ctx.emitWithIds("ferment.step.failed", attrs)
-}
-
-function onFermentSteering(ctx: TelemetryContext, raw: unknown): void {
-	// Accumulate regardless of telemetry enabled — count is emitted at
-	// ferment.completed / ferment.abandoned which are gated on isCtxEnabled().
-	const payload = raw as FermentSteeringPayload
-	const tracking = ctx.fermentTracking
-	const current = tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0
-	tracking.fermentSteeringCounts.set(payload.fermentId, current + 1)
-}
-
-function onScopingComplete(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as FermentScopingCompletedPayload
-	const tracking = ctx.fermentTracking
-	// In normal flows, STARTED initialized the baseline before scope fires.
-	// If no baseline exists (unexpected path), we emit zeros for duration
-	// and deltas rather than skipping the event entirely.
-	const startMs = tracking.fermentStartTimes.get(payload.fermentId) ?? 0
-	const durationMs = startMs > 0 ? Date.now() - startMs : 0
-	const steeringCount = tracking.fermentSteeringCounts.get(payload.fermentId) ?? 0
-	const snapshot = tracking.scopingTokenSnapshots.get(payload.fermentId)
-	let deltaInput = 0
-	let deltaOutput = 0
-	let deltaCost = 0
-	if (snapshot) {
-		const diff = diffSnapshot(ctx, snapshot)
-		deltaInput = diff.deltaInput
-		deltaOutput = diff.deltaOutput
-		deltaCost = diff.deltaCost
-	}
-	tracking.scopingTokenSnapshots.delete(payload.fermentId)
-	const attrs: TelemetryAttributes & { ferment_id: string } = {
-		ferment_id: payload.fermentId,
-		session_id: ctx.resolveSessionId(),
-		duration_ms: durationMs,
-		steering_count: steeringCount,
-		delta_input_tokens: deltaInput,
-		delta_output_tokens: deltaOutput,
-		delta_cost_usd: deltaCost,
-		block_retries: Math.max(0, payload.proposeIterations - 1),
-		model: ctx.currentModel,
-	}
-	ctx.emitWithIds("ferment.scoping.complete", attrs)
-}
-
-function onUserUnblocked(ctx: TelemetryContext, raw: unknown): void {
-	if (!isCtxEnabled(ctx)) return
-	const payload = raw as UserUnblockedPayload
-	ctx.emitWithIds("user.unblock_time", {
-		ferment_id: payload.fermentId,
-		session_id: ctx.resolveSessionId(),
-		duration_ms: payload.durationMs,
 	})
 }
 
@@ -921,16 +573,6 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		// handlers used to read a module-global pointer, so a concurrent
 		// session's (or a subagent's) context could steal the records of
 		// events emitted on this session's bus.
-		pi.events.on(FERMENT_EVENTS.STARTED, (raw) => onFermentStarted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.COMPLETED, (raw) => onFermentCompleted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.ABANDONED, (raw) => onFermentAbandoned(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.STALLED, (raw) => onFermentStalled(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.PHASE_STARTED, (raw) => onPhaseStarted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.PHASE_COMPLETED, (raw) => onPhaseCompleted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.STEP_STARTED, (raw) => onStepStarted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.STEP_COMPLETED, (raw) => onStepCompleted(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.STEP_FAILED, (raw) => onStepFailed(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.STEERING, (raw) => onFermentSteering(telemetryCtx, raw))
 		pi.events.on(FERMENT_V3_TELEMETRY_CHANNEL, (raw) => onFermentRunTelemetry(telemetryCtx, raw))
 		pi.events.on(FERMENT_V2_EVENTS.STARTED, (raw) =>
 			fermentV2LifecycleTelemetryHandler(telemetryCtx, FERMENT_V2_EVENTS.STARTED, raw),
@@ -967,9 +609,6 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		)
 		pi.events.on(FERMENT_V2_EVENTS.CONTEXT_CHANGED, (raw) => fermentV2ContextChangedTelemetryHandler(telemetryCtx, raw))
 		pi.events.on(FERMENT_V2_EVENTS.EVALUATED, (raw) => fermentV2EvaluatedTelemetryHandler(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.SCOPING_RESUMED, (raw) => onFermentScopingResumed(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.SCOPING_COMPLETE, (raw) => onScopingComplete(telemetryCtx, raw))
-		pi.events.on(FERMENT_EVENTS.USER_UNBLOCKED, (raw) => onUserUnblocked(telemetryCtx, raw))
 
 		// Subscribe to bash-tool-guard domain events. The guard publishes
 		// facts; telemetry translates them into OTLP records for analytics.

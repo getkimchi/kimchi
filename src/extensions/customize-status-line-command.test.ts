@@ -12,8 +12,9 @@ import {
 } from "../config/status-line-config.js"
 import * as AGENTS from "./agents/index.js"
 import customizeStatusLineExtension, { CustomizeStatusLineComponent } from "./customize-status-line-command.js"
-import * as FERMENT from "./ferment/index.js"
 import * as TAGS from "./tags.js"
+
+let _fermentV2Status: string | undefined
 
 // ── Real status-line-config backed by in-memory JSON storage ──────────────────
 // We don't mock status-line-config.js itself — tests go through the real read/write
@@ -127,8 +128,7 @@ beforeEach(() => {
 	theme = createMockTheme()
 	restorePlatform = stubPlatform("darwin")
 	vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-	vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-	vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+	_fermentV2Status = undefined
 	vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 })
 
@@ -158,6 +158,7 @@ describe("status line bar: default content", () => {
 
 	it("shows agents count when agents are active (pinned by default)", () => {
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(2)
+
 		expect(renderStatusLine()).toContain("2 agents")
 	})
 
@@ -187,17 +188,7 @@ describe("status line bar: toggling", () => {
 	})
 
 	it("pinning ferment with an active ferment shows it in the status line", () => {
-		const ferment = {
-			id: "f-1",
-			name: "my-ferment",
-			status: "running",
-			mode: "yolo",
-			phases: [],
-			activePhaseId: undefined,
-		} as unknown as ReturnType<typeof FERMENT.getActiveFerment>
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(ferment)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getFermentContinuationPolicy").mockReturnValue("manual")
+		_fermentV2Status = "Ferment: my-ferment"
 		setStatusLineElementPinned("ferment", true)
 		expect(renderStatusLine()).toContain("Ferment:")
 	})
@@ -238,17 +229,7 @@ describe("customize-status-line popover", () => {
 	})
 
 	it("pressing space on ferment pins it: popover shows '● Ferment' AND status line bar shows ferment", () => {
-		const ferment = {
-			id: "f-1",
-			name: "my-ferment",
-			status: "running",
-			mode: "yolo",
-			phases: [],
-			activePhaseId: undefined,
-		} as unknown as ReturnType<typeof FERMENT.getActiveFerment>
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(ferment)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getFermentContinuationPolicy").mockReturnValue("manual")
+		_fermentV2Status = "Ferment: my-ferment"
 
 		const component = makeComponent(3) // ferment at STATUS_LINE_ELEMENTS index 3
 		component.handleInput(" ") // pin ferment
@@ -318,6 +299,7 @@ describe("customize-status-line popover: LSP/DAP opt-in rows", () => {
 		const visible = strip(new StatusLine(createMockContext(), theme, data).render(200).at(-1) ?? "")
 
 		expect(visible).toContain("typescript-language-server")
+
 		expect(visible).not.toContain("js-debug")
 	})
 

@@ -40,10 +40,8 @@ export interface RemoteRunState {
 	/** The ACP session id — session/load attaches by id, never by name;
 	 *  without it the run cannot be resumed. */
 	acpSessionId: string
-	/** Origin label for completion handling ("plan", "ferment plan", ...). */
+	/** Origin label for completion handling. */
 	remoteOrigin?: string
-	/** Ferment id when the run executes a ferment plan. */
-	fermentId?: string
 	/** Git intent (PR-first runs) + captured baseline. Absent for plain runs. */
 	gitWorkflow?: PersistedGitWorkflow
 	/** The agent's local transcript file. */

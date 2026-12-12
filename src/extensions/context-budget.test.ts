@@ -148,7 +148,7 @@ function canonicalSurfaces() {
 		hasUserLoop: true,
 	})
 	// Headless means --print here, which skips the ## Working Practices payload.
-	setPrintGate(true, false)
+	setPrintGate(true)
 	let systemPromptHeadless: string
 	try {
 		systemPromptHeadless = buildSystemPrompt({
@@ -160,7 +160,7 @@ function canonicalSurfaces() {
 			hasUserLoop: false,
 		})
 	} finally {
-		setPrintGate(false, false)
+		setPrintGate(false)
 	}
 	const skillsRoot = join(repoRoot(), "resources", "skills")
 	const skills = readdirSync(skillsRoot, { withFileTypes: true })

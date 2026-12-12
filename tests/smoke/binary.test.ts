@@ -149,6 +149,18 @@ describe("binary smoke tests", () => {
 		expect(result.stdout).toContain("platform:")
 	})
 
+	it.each(["--ferment-oneshot", "--init-git"])("rejects retired flag %s with Unknown option", (flag) => {
+		const result = runBinary({
+			args: [flag],
+			extraEnv: { KIMCHI_API_KEY: "smoke-test-dummy" },
+			throwOnError: false,
+		})
+		const output = result.stdout + result.stderr
+
+		expect(result.status).toBe(1)
+		expect(output).toContain(`Unknown option: ${flag}`)
+	})
+
 	it("unknown arg falls through to the harness (pi prints the unrecognised-flag warning)", () => {
 		// Pi treats unknown flags as extension flags and surfaces a diagnostic.
 		// We just need to assert the dispatcher didn't intercept — the easiest
