@@ -126,15 +126,21 @@ export function isAwaitingUserAnswer(message: AssistantMessage): boolean {
 	return text.includes("?") || AWAITING_USER_PHRASES.some((r) => r.test(text))
 }
 
+function isBareDoneText(text: string): boolean {
+	const trimmed = text.trim()
+	return trimmed === DONE_SIGNAL || trimmed === `${DONE_SIGNAL}</done>`
+}
+
 /** True when the message's joined text is exactly the done signal — a bare
- *  protocol acknowledgement. Prose containing the token ("Done. <done>")
- *  and tool-bearing responses must not match. */
+ *  protocol acknowledgement, including the empty-element `<done></done>` form.
+ *  Prose containing the token ("Done. <done>") and tool-bearing responses
+ *  must not match. */
 export function isBareDoneSignal(message: AssistantMessage): boolean {
 	const text = message.content
 		.filter((c) => c.type === "text")
 		.map((c) => c.text)
 		.join("")
-	return text.trim() === DONE_SIGNAL
+	return isBareDoneText(text)
 }
 
 /** Post-turn state machine for the "text-only drift" nudge.
@@ -237,7 +243,7 @@ export class ContinuationNudge {
 	}
 
 	isDoneSignalReceived(): boolean {
-		return this.accumulatedResponseText.trim() === DONE_SIGNAL
+		return isBareDoneText(this.accumulatedResponseText)
 	}
 
 	/** Clears the pending recovery state (flag and accumulated response
