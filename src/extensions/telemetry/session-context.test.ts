@@ -21,10 +21,6 @@ vi.mock("../../api/me.js", () => ({
 	getMe: vi.fn().mockResolvedValue({ id: "test-user", email: "test@example.com" }),
 }))
 
-vi.mock("../ferment/index.js", () => ({
-	getActiveFerment: vi.fn(() => undefined),
-}))
-
 // Partial mock: only the version seam differs from the real module, so the
 // cli_version assertions can distinguish the detected version from the
 // package-dir version ("dev" in this environment).
@@ -248,9 +244,6 @@ describe("SessionContext", () => {
 	})
 
 	it("emit appends source and session_type to every event", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("test.event", { custom: "value", count: 42 })
 		ctx.flushLogBuffer()
@@ -267,15 +260,12 @@ describe("SessionContext", () => {
 
 		expect(attrMap.source).toBe("cli")
 		expect(attrMap.session_type).toBe("coding")
-		expect(attrMap.ferment_id).toBe("")
+		expect(attrMap.ferment_id).toBeUndefined()
 		expect(attrMap.custom).toBe("value")
 		expect(attrMap.count).toBe("42")
 	})
 
 	it("emit includes all four OS metadata keys", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("test.event", { custom: "value" })
 		ctx.flushLogBuffer()
@@ -309,8 +299,6 @@ describe("SessionContext", () => {
 			"telemetry.host_os": "win32",
 			"telemetry.is_wsl": true,
 		})
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
 
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("test.event", { custom: "value" })
@@ -354,9 +342,6 @@ describe("SessionContext", () => {
 	})
 
 	it("first emit seeds lastSessionType without firing session.type_changed", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("test.event", {})
 		ctx.flushLogBuffer()
@@ -372,16 +357,9 @@ describe("SessionContext", () => {
 	})
 
 	it("emits session.type_changed before the original event on transition", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		// emit() calls getActiveFerment() twice per call (getSessionType + ferment lookup)
-		vi.mocked(getActiveFerment)
-			.mockReturnValueOnce(undefined) // emit 1, call 1
-			.mockReturnValueOnce(undefined) // emit 1, call 2
-			.mockReturnValueOnce({ id: "f-1" } as never) // emit 2, call 1
-			.mockReturnValueOnce({ id: "f-1" } as never) // emit 2, call 2
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("event.first", {})
+		ctx.fermentV2Context = { id: "f-v2", revision: 2, status: "active" }
 		ctx.emit("event.second", {})
 		ctx.flushLogBuffer()
 		await Promise.allSettled([...ctx.inFlight])
@@ -391,7 +369,6 @@ describe("SessionContext", () => {
 		const body = JSON.parse(options.body)
 		const records = body.resourceLogs[0].scopeLogs[0].logRecords
 		expect(records).toHaveLength(3)
-
 		expect(records[0].eventName).toBe("event.first")
 		expect(records[1].eventName).toBe("session.type_changed")
 		expect(records[2].eventName).toBe("event.second")
@@ -401,16 +378,13 @@ describe("SessionContext", () => {
 		)
 		expect(changeAttrs.session_type).toBe("ferment")
 		expect(changeAttrs.previous_session_type).toBe("coding")
-		expect(changeAttrs.ferment_id).toBe("f-1")
+		expect(changeAttrs.ferment_id).toBe("f-v2")
+		expect(changeAttrs.ferment_v2_id).toBe("f-v2")
 		expect(changeAttrs.source).toBe("cli")
-		// the type_changed record reports the detected version, not the package-dir one
 		expect(changeAttrs["telemetry.cli_version"]).toBe("9.9.9-dev")
 	})
 
 	it("reports the detected version on every emitted event's telemetry.cli_version", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("test.event", { custom: "value" })
 		ctx.flushLogBuffer()
@@ -428,9 +402,7 @@ describe("SessionContext", () => {
 		expect(attrs["telemetry.cli_version"]).toBe("9.9.9-dev")
 	})
 
-	it("prefers active Ferment V2 attribution over legacy Ferment on ambient events", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue({ id: "f-v1" } as never)
+	it("uses active Ferment V2 attribution on ambient events", async () => {
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.fermentV2Context = { id: "fv2-active", revision: 7, status: "paused" } as TelemetryFermentV2Context
 		ctx.emit("test.event", {})
@@ -476,10 +448,7 @@ describe("SessionContext", () => {
 		expect(attrMap["error.message"]).toBeUndefined()
 	})
 
-	it("keeps legacy error message fields when no V2 context is active", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue({ id: "f-v1" } as never)
-
+	it("keeps error message fields on ordinary ambient events", async () => {
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("message.error", {
 			error_message: "legacy raw error",
@@ -495,16 +464,13 @@ describe("SessionContext", () => {
 		const attrMap = Object.fromEntries(
 			attrs.map((a: { key: string; value: { stringValue: string } }) => [a.key, a.value.stringValue]),
 		)
-		expect(attrMap.ferment_id).toBe("f-v1")
+		expect(attrMap.ferment_id).toBeUndefined()
 		expect(attrMap.ferment_version).toBeUndefined()
 		expect(attrMap.error_message).toBe("legacy raw error")
 		expect(attrMap["error.message"]).toBe("legacy nested raw error")
 	})
 
 	it("does not emit session.type_changed when type stays the same", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
-
 		const ctx = new TelemetryContext(makeConfig())
 		ctx.emit("event.a", {})
 		ctx.emit("event.b", {})
@@ -735,8 +701,6 @@ describe("SessionContext", () => {
 	})
 
 	it("emit adds session.parent_id when running inside a subagent", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
 		process.env.KIMCHI_SUBAGENT = "1"
 		process.env[PARENT_SESSION_ID_ENV_KEY] = "parent-session-1"
 
@@ -759,8 +723,6 @@ describe("SessionContext", () => {
 	})
 
 	it("emit omits session.parent_id for non-subagent events even when the env var is set", async () => {
-		const { getActiveFerment } = await import("../ferment/index.js")
-		vi.mocked(getActiveFerment).mockReturnValue(undefined)
 		// KIMCHI_PARENT_SESSION_ID is process-global and set during a subagent run.
 		// Events emitted OUTSIDE a subagent run must not be tagged with it — the
 		// parent session is not a parent of itself.

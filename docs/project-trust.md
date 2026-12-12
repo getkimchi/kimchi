@@ -45,6 +45,8 @@ any of:
 | `.pi/agent/skills` | kimchi's default skill discovery also reads this pi-style project location (gated on trust like the others) |
 | any ancestor | `.agents/skills/`, `.agents/rules/`, plus the `.kimchi/`/`.claude/` entries above — detection walks cwd and its ancestors (the skills/tags/agent-rules readers walk ancestors, so detection must match), with the user's home directory excluded |
 
+`ferments/` is retained only as conservative trust gating for untouched historical files. The current runtime has no V1 store reader and does not resume or migrate that data.
+
 Custom relative skill paths configured in the user's global config (beyond the
  defaults above) resolve under the project cwd at runtime and are gated on
  trust the same way — but a repo shipping only such a directory cannot be
@@ -89,8 +91,6 @@ reader of project scope calls `isProjectScopeAllowed(cwd)`:
   `agents/memory/memory.ts`, and the `/agents` menu's project file reads —
   project agents settings, personas, memory
 - `src/config/tags.ts` — project `.kimchi/tags.json`
-- `src/ferment/store.ts` — project `.kimchi/ferments` (falls back to the
-  user-global store while untrusted)
 - `src/extensions/ferment-v2/objective-file.ts` — project `.kimchi/plans` objective files
 
 ## When trust takes effect

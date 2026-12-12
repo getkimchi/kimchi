@@ -35,7 +35,6 @@ import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
 import { getEffectiveModel } from "../../auto-model/state.js"
 import { DAP_ENTRY_TOOL_NAMES, DAP_SESSION_TOOL_NAMES } from "../../dap/tools.js"
 import dapExtension from "../../dap.js"
-import { FERMENT_TOOL_NAMES } from "../../ferment/tool-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
@@ -75,7 +74,6 @@ import { buildParentContext, extractText } from "../prompt/context.js"
 import { buildAgentPrompt, formatTokenBudget, type PromptExtras } from "../prompt/prompts.js"
 import { preloadSkills } from "../prompt/skill-loader.js"
 import { createSubagentBashClampExtension, subagentBashDefaultTimeoutExtension } from "../subagent-bash-clamp.js"
-import { createWorkerReportExtension, WORKER_REPORT_TOOL_NAME, type WorkerReportCapability } from "../worker-report.js"
 import { forwardAbortSignal, hardAbort } from "./abort-signal.js"
 import { prepareAgentWorkerSession } from "./agent-worker-session.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
@@ -98,11 +96,8 @@ import {
  *
  * - Agent / get_subagent_result / steer_subagent: subagents must not spawn
  *   further nested subagents (the orchestrator owns delegation).
- * - All ferment lifecycle and planning tools: subagents must not mutate
- *   ferment state. The discovery tool (list_ferments)
- *   are also excluded — they are only meaningful to the top-level planner.
  */
-const EXCLUDED_TOOL_NAMES = ["Agent", "resume_subagent", "get_subagent_result", "steer_subagent", ...FERMENT_TOOL_NAMES]
+const EXCLUDED_TOOL_NAMES = ["Agent", "resume_subagent", "get_subagent_result", "steer_subagent"]
 
 const WORKER_PERMISSIONS_EXTENSION_NAME = "kimchi-worker-permissions"
 const WORKER_PERMISSIONS_EXTENSION_PATH = `<inline:${WORKER_PERMISSIONS_EXTENSION_NAME}>`
@@ -218,22 +213,10 @@ const DEFAULT_MAX_DURATION = 900
  * Floor enforced on any non-null per-attempt token budget. Prevents a caller
  * from passing a sub-thousand budget that the runner would silently raise to
  * this value, masking a cumulative-budget overshoot. Shared with the manager,
- * which refuses to resume a Ferment worker whose remaining cumulative budget
- * falls below this floor.
+ * which refuses an attempt whose remaining cumulative budget falls below this
+ * floor.
  */
 export const MIN_TOKEN_BUDGET = 1024
-
-/**
- * Lower floor for report-finalization resumes. `finalize_report` is a bounded
- * operation (maxTurns: 2, maxDuration: 30) that only emits a structured
- * `submit_agent_report` payload — it needs a few hundred tokens, not a full
- * thousand. Using the continuation floor here would block workers that are
- * near-exhaustion but still capable of producing their report, leaving the
- * orchestrator unable to complete the step (no structured report →
- * `complete_ferment_step` hard-rejects). The overshoot is bounded to ≤ this
- * value against the cumulative budget.
- */
-export const MIN_FINALIZE_TOKEN_BUDGET = 256
 
 /** Get the grace turns value. */
 export function getGraceTurns(): number {
@@ -347,9 +330,7 @@ export interface RunOptions extends SessionResourceFlags {
 	inactivityTimeout?: number
 	/** Maximum wall-clock duration in seconds. The agent is aborted when this limit is exceeded. */
 	maxDuration?: number
-	/** Host-bound report capability. Present only for Ferment-linked workers. */
-	workerReport?: WorkerReportCapability
-	/** Ends the session once the named tool completes and this returns true (an accepted terminal report). */
+	/** Ends the session when this accepts completion of the named tool. */
 	shouldTerminateAfterTool?: (toolName: string) => boolean
 	/** Enforce maxTurns as a hard cap instead of allowing ordinary-agent grace turns. */
 	hardTurnLimit?: boolean
@@ -379,7 +360,7 @@ export interface RunResult {
 	abortReason?: AgentAbortReason
 	/** True when a turn-limited attempt continued once for submission wrap-up. */
 	wrappedUp?: true
-	/** True when an accepted terminal report deliberately ended the run. */
+	/** True when an accepted completion tool deliberately ended the run. */
 	acceptedTermination?: boolean
 	/** True if the agent was steered to wrap up (hit soft turn limit) but finished in time. */
 	steered: boolean
@@ -579,7 +560,7 @@ async function runAgentInner(
 	const parentSystemPrompt = ctx.getSystemPrompt()
 
 	const extensions = options.isolated ? false : config.extensions
-	const effectiveExtensions = options.workerReport && extensions === false ? [] : extensions
+	const effectiveExtensions = extensions
 	// A parent run with --no-skills hands its subagents no skills either.
 	const skills = options.isolated || options.noSkills || getParsedCliArgs().options["no-skills"] ? false : config.skills
 
@@ -730,7 +711,6 @@ ${skillLines}`
 		workerPermissionsExtension,
 		model,
 		toolNames,
-		workerReport: options.workerReport,
 		memoryOverrideSessionManager: ctx.sessionManager,
 		costPerPrEnabled: isResourceEnabled(COST_PER_PR_RESOURCE_ID),
 		mcpAppsEnabled: isResourceEnabled("plugins.mcp-apps"),
@@ -898,18 +878,6 @@ ${skillLines}`
 			disallowedSet,
 		)
 		if (dropped.length > 0) droppedToolNames = dropped
-		// upstream pi: only ACTIVE tools are callable (registered-but-inactive now
-		// fails tool lookup at execution time). The report tool registers for a
-		// ferment-linked worker but the extension-prefix filter above drops it
-		// because workerReport makes effectiveExtensions an empty list — keep it
-		// active explicitly so the worker can submit its report.
-		if (
-			options.workerReport &&
-			!activeTools.includes(WORKER_REPORT_TOOL_NAME) &&
-			session.getToolDefinition(WORKER_REPORT_TOOL_NAME)
-		) {
-			activeTools.push(WORKER_REPORT_TOOL_NAME)
-		}
 		systemPrompt = buildSystemPrompt(activeTools)
 		// No loader.reload() here: SubagentResourceLoader reads the prompt live
 		// on every getSystemPrompt() call, so reassigning `systemPrompt` above
@@ -1039,10 +1007,7 @@ ${skillLines}`
 		}
 		if (event.type === "tool_execution_end") {
 			options.onToolActivity?.({ status: "completed", toolName: event.toolName, rawOutput: event.result })
-			if (
-				(event.toolName === WORKER_REPORT_TOOL_NAME && options.workerReport?.isAccepted()) ||
-				options.shouldTerminateAfterTool?.(event.toolName)
-			) {
+			if (options.shouldTerminateAfterTool?.(event.toolName)) {
 				reportAccepted = true
 				queueMicrotask(() => hardAbort(session))
 			}
@@ -1220,8 +1185,6 @@ export interface InlineExtensionFactoryDeps {
 	model: Model<Api> | undefined
 	/** Persona tool allowlist; debug_/step_ tool names gate the DAP extension via shouldRegisterDapForTools. */
 	toolNames: string[]
-	/** Host-bound report capability. Present only for Ferment-linked workers. */
-	workerReport?: WorkerReportCapability
 	/** Whether the cost-per-PR resource is enabled; false drops the work-attribution extension. */
 	costPerPrEnabled: boolean
 	/**
@@ -1235,11 +1198,10 @@ export interface InlineExtensionFactoryDeps {
 	/** Work segment inherited from the parent session. */
 	inheritedSegment?: WorkSegment
 	/**
-	 * Post-workerReport-adjustment extensions gate resolved by the caller
-	 * (`options.workerReport && extensions === false ? [] : extensions`).
-	 * `false` marks an isolated child, which stays bare — no MCP tools. The
+	 * Extensions gate resolved by the caller. `false` marks an isolated child,
+	 * which stays bare — no MCP tools. The
 	 * MCP adapter registers only for `true` or an allowlist containing "mcp";
-	 * allowlists without "mcp" (including the worker-report `[]` edge) skip it.
+	 * allowlists without "mcp" skip it.
 	 */
 	effectiveExtensions: true | string[] | false
 	/** Parent's live memory toggle key. Per-worker transcript capture uses the child's own manager. */
@@ -1261,7 +1223,7 @@ export interface InlineExtensionFactoryDeps {
  * bash clamp deadline. Assembles the factories in the canonical order —
  * telemetry, work-attribution, request-timing, auto-model routing + prompt
  * rebuild, bash clamp/default-timeout, infrastructure breaker, DAP,
- * worker-report, MCP adapter, worker permission gate, perf.
+ * MCP adapter, worker permission gate, perf.
  */
 export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps): InlineExtension[] {
 	// The subagent budget clamp must be wired with the deadline computed
@@ -1318,14 +1280,11 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	if (shouldRegisterDapForTools(deps.toolNames)) {
 		extensionFactories.push(dapExtension)
 	}
-	if (deps.workerReport) {
-		extensionFactories.push(createWorkerReportExtension(deps.workerReport))
-	}
 	// Non-isolated children get MCP tools (LLM-4465): repo-native extensions are
 	// invisible to a child session's resource loader, so the adapter must be
 	// registered inline. Gated on the persona asking for MCP — `true` (inherit
 	// everything) or an allowlist containing "mcp" — so an allowlist that
-	// excludes MCP (and the worker-report `[]` edge) never starts the adapter
+	// excludes MCP never starts the adapter
 	// or spawns servers merely to filter its tool out afterwards. Appended
 	// last on purpose; the DAP × MCP ordering was verified safe for LLM-4472
 	// (per-session profile state, no ordering interaction).
@@ -1375,10 +1334,10 @@ export async function resumeAgent(
 		inactivityTimeout?: number
 		inactivityMode?: InactivityMode
 		maxDuration?: number
-		hardTurnLimit?: boolean
 		/** Replace the active tools after the resume lifecycle restarts extensions. */
 		activeToolNames?: readonly string[]
 		shouldTerminateAfterTool?: (toolName: string) => boolean
+		hardTurnLimit?: boolean
 		/** Registers a hard-fallback cleanup for runner-owned resources. */
 		onRuntimeCleanupRegistered?: (cleanup: () => void) => void
 	} = {},

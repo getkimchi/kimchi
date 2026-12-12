@@ -7,8 +7,8 @@
  * - Kimchi extension tool registrations by instantiating each extension factory with
  *   a capture API that records tools and honors registered flag defaults.
  *   Registration-time registration only — tools that need a live session
- *   (worker report tools, ferment runtime tools) cannot be measured this way and are
- *   listed as deliberate exclusions.
+ *   and runtime-managed tools cannot be measured this way and are listed as
+ *   deliberate exclusions.
  *
  * Tool definitions are never executed here; only description/parameter sizes are read.
  */
@@ -223,15 +223,11 @@ async function measureExtensionTools(
 // instead.
 export const EXPECTED_UNRENDERABLE: ReadonlyArray<{ source: string; reason: string }> = [
 	{
-		source: "ferment",
-		reason: "ferment suite tools are registered by the ferment manager with runtime state and do not render headlessly",
-	},
-	{
 		source: "daemon",
 		reason: "experimental-gated (cli.ts:598) — out of scope for the default surface by design",
 	},
 	{
-		source: "worker-report",
+		source: "workflow-report",
 		reason: "workflow_submit_result/workflow_submit_questions are registered per report step, not at extension load",
 	},
 	{

@@ -278,7 +278,6 @@ import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {

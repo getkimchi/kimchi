@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { runAsAgentWorker } from "../agent-worker-context.js"
 import {
 	__resetTodoStore,
 	applyTodoMutation,
@@ -9,8 +8,6 @@ import {
 	getTodoCountsForScope,
 	getTodoState,
 	getTodosForScope,
-	registerActiveTodoScopeProvider,
-	resolveTodoScope,
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
@@ -83,6 +80,106 @@ describe("todo store", () => {
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([])
 	})
 
+	it("merges each latest historical scope into a single global list", () => {
+		const historical = (scope: unknown, todos: unknown[]) =>
+			JSON.parse(
+				JSON.stringify({ schemaVersion: 1, scope, todos, updatedAt: "2026-01-01T00:00:00.000Z" }),
+			) as WriteTodosDetails
+		restoreTodoStoreFromDetails(
+			[
+				historical({ kind: "global" }, [{ id: 9, content: "global work", status: "completed" }]),
+				historical({ kind: "ferment", phaseId: "phase-1" }, [{ id: 1, content: "phase work", status: "pending" }]),
+				historical("ferment-step:phase-1:step-2", [{ id: 1, content: "step work", status: "in_progress" }]),
+			],
+			TEST_SESSION_ID,
+		)
+
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
+			{ id: 1, content: "global work", status: "completed" },
+			{ id: 2, content: "phase work", status: "pending" },
+			{ id: 3, content: "step work", status: "in_progress" },
+		])
+		expect(Object.keys(getTodoState(TEST_SESSION_ID).byScope)).toEqual(["global"])
+	})
+
+	it("preserves IDs and full replacement semantics for repeated ordinary global writes", () => {
+		const details = [
+			{
+				schemaVersion: 1,
+				scope: { kind: "global" },
+				todos: [{ id: 9, content: "old item", status: "completed" }],
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				schemaVersion: 1,
+				scope: { kind: "global" },
+				todos: [{ id: 12, content: "current item", status: "pending" }],
+				updatedAt: "2026-01-01T00:00:01.000Z",
+			},
+		] as unknown as WriteTodosDetails[]
+		restoreTodoStoreFromDetails(details, TEST_SESSION_ID)
+
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
+			{ id: 12, content: "current item", status: "pending" },
+		])
+	})
+
+	it("rejects malformed and unknown history without overwriting valid global todos", () => {
+		const details = (scope: unknown, todos: unknown[]) =>
+			JSON.parse(
+				JSON.stringify({ schemaVersion: 1, scope, todos, updatedAt: "2026-01-01T00:00:00.000Z" }),
+			) as WriteTodosDetails
+		restoreTodoStoreFromDetails(
+			[details("unknown:foreign", [{ id: 1, content: "unknown item", status: "pending" }])],
+			TEST_SESSION_ID,
+		)
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([])
+
+		restoreTodoStoreFromDetails(
+			[
+				details({ kind: "global" }, [{ id: 17, content: "keep valid", status: "pending" }]),
+				details({ kind: "ferment-step", phaseId: "phase-1" }, [
+					{ id: 3, content: "malformed step", status: "pending" },
+				]),
+			],
+			TEST_SESSION_ID,
+		)
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
+			{ id: 1, content: "keep valid", status: "pending" },
+		])
+	})
+
+	it("does not let a historical global clear erase a different legacy scope", () => {
+		const details = [
+			{ schemaVersion: 1, scope: { kind: "global" }, todos: [], updatedAt: "2026-01-01T00:00:00.000Z" },
+			{
+				schemaVersion: 1,
+				scope: { kind: "ferment-step", phaseId: "phase-1", stepId: "step-1" },
+				todos: [{ id: 1, content: "historical step", status: "pending" }],
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		] as unknown as WriteTodosDetails[]
+		restoreTodoStoreFromDetails(details, TEST_SESSION_ID)
+
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID).map((todo) => todo.content)).toEqual([
+			"historical step",
+		])
+
+		restoreTodoStoreFromDetails(
+			[
+				{
+					schemaVersion: 1,
+					scope: { kind: "global" },
+					todos: [{ id: 1, content: "keep global", status: "pending" }],
+					updatedAt: "2026-01-01T00:00:01.000Z",
+				},
+				{ ...details[1], todos: [] },
+			],
+			TEST_SESSION_ID,
+		)
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID).map((todo) => todo.content)).toEqual(["keep global"])
+	})
+
 	it("clearTodoStore(sessionId) clears only that session", () => {
 		applyWriteTodos({ todos: [{ content: "keep", status: "pending" }] }, "session-a")
 		applyWriteTodos({ todos: [{ content: "drop", status: "pending" }] }, "session-b")
@@ -108,95 +205,6 @@ describe("todo store", () => {
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID).map((todo) => todo.content)).toEqual([
 			"explicit session",
 		])
-	})
-
-	it("uses providers only when scope is omitted", () => {
-		const first = vi.fn(() => undefined)
-		const second = vi.fn(() => GLOBAL_TODO_SCOPE)
-		registerActiveTodoScopeProvider(TEST_SESSION_ID, first)
-		registerActiveTodoScopeProvider(TEST_SESSION_ID, second)
-
-		applyWriteTodos({ todos: [{ content: "from provider", status: "pending" }] }, TEST_SESSION_ID)
-		expect(first).toHaveBeenCalledTimes(1)
-		expect(second).toHaveBeenCalledTimes(1)
-
-		first.mockClear()
-		second.mockClear()
-		applyWriteTodos({ scope: { kind: "global" }, todos: [{ content: "explicit", status: "pending" }] }, TEST_SESSION_ID)
-		expect(first).not.toHaveBeenCalled()
-		expect(second).not.toHaveBeenCalled()
-	})
-
-	it("treats empty scope placeholders as omitted and lets providers auto-scope", () => {
-		const fermentScope = { kind: "ferment-step" as const, phaseId: "phase-1", stepId: "step-1" }
-		const unregister = registerActiveTodoScopeProvider(TEST_SESSION_ID, () => fermentScope)
-		try {
-			// Omission resolves through the provider — baseline behaviour.
-			expect(resolveTodoScope(TEST_SESSION_ID)).toEqual(fermentScope)
-			// Empty string resolves through providers as if omitted.
-			expect(resolveTodoScope(TEST_SESSION_ID, "")).toEqual(fermentScope)
-			// GLM-style literal "{}" resolves through providers as if omitted.
-			expect(resolveTodoScope(TEST_SESSION_ID, "{}")).toEqual(fermentScope)
-			// Empty object resolves through providers as if omitted.
-			expect(resolveTodoScope(TEST_SESSION_ID, {})).toEqual(fermentScope)
-			// A real scope argument is still honoured verbatim.
-			expect(resolveTodoScope(TEST_SESSION_ID, "global")).toEqual(GLOBAL_TODO_SCOPE)
-		} finally {
-			unregister()
-		}
-	})
-
-	it("falls back to global in subagent workers regardless of registered providers", async () => {
-		const fermentScope = {
-			kind: "ferment-step" as const,
-			phaseId: "phase-1",
-			stepId: "step-1",
-		}
-		const unregister = registerActiveTodoScopeProvider(TEST_SESSION_ID, () => fermentScope)
-		try {
-			// Parent (non-worker) still resolves to the provider's scope.
-			expect(resolveTodoScope(TEST_SESSION_ID)).toEqual(fermentScope)
-
-			// Inside the AsyncLocalStorage worker context the provider is
-			// skipped — scope-less resolution must stay global.
-			await runAsAgentWorker(async () => {
-				expect(resolveTodoScope(TEST_SESSION_ID)).toEqual(GLOBAL_TODO_SCOPE)
-			})
-		} finally {
-			unregister()
-		}
-	})
-
-	it("unregisters active scope providers", () => {
-		const provider = vi.fn(() => GLOBAL_TODO_SCOPE)
-		const unregister = registerActiveTodoScopeProvider(TEST_SESSION_ID, provider)
-		unregister()
-
-		applyWriteTodos({ todos: [{ content: "global", status: "pending" }] }, TEST_SESSION_ID)
-		expect(provider).not.toHaveBeenCalled()
-	})
-
-	it("consults only the querying session's providers, never another session's", () => {
-		const stepScope = { kind: "ferment-step" as const, phaseId: "phase-1", stepId: "step-1" }
-		// Session A (e.g. a ferment session with one running step) registers a
-		// provider under its own session id.
-		const unregister = registerActiveTodoScopeProvider("session-a", () => stepScope)
-		try {
-			// A's own scope-less resolution targets its running step...
-			expect(resolveTodoScope("session-a")).toEqual(stepScope)
-			// ...while session B — sharing the process — still resolves global:
-			// A's ferment-step scope must never leak into B's resolution
-			// (regression: it used to suppress B's plan-submission check-in).
-			expect(resolveTodoScope("session-b")).toEqual(GLOBAL_TODO_SCOPE)
-			// B's scope-less writes stay global, not A's step scope.
-			applyWriteTodos({ todos: [{ content: "B task", status: "pending" }] }, "session-b")
-			expect(getTodosForScope(stepScope, "session-b")).toHaveLength(0)
-			expect(getTodosForScope(GLOBAL_TODO_SCOPE, "session-b")).toHaveLength(1)
-		} finally {
-			unregister()
-		}
-		// Unregistration is scoped too: A's bucket is gone, B never had one.
-		expect(resolveTodoScope("session-a")).toEqual(GLOBAL_TODO_SCOPE)
 	})
 
 	it("notifies subscribers with write details", () => {

@@ -43,27 +43,11 @@ const KNOWN_REGISTRARS: BlockRegistrar[] = [
 			"its own dynamic block, so this file carries zero volatile imports",
 	},
 	{
-		file: "src/extensions/todos/ferment-prompt-block.ts",
-		owner: "todos",
-		blockId: "todo-guidance-ferment",
-		expectedStability: "dynamic",
-		reason:
-			"ferment todo supplement appears only while a ferment is active; " +
-			"id sorts immediately after the base todo-guidance block in the assembled prompt",
-	},
-	{
 		file: "src/extensions/ferment-v3/index.ts",
 		owner: "ferment-v3",
 		blockId: "ferment-run",
 		expectedStability: "dynamic",
 		reason: "the research-gate block is present only while a V3 run is active",
-	},
-	{
-		file: "src/extensions/ferment/index.ts",
-		owner: "ferment",
-		blockId: "ferment-planning-block",
-		expectedStability: "dynamic",
-		reason: "ferment planner supplement legitimately changes with ferment lifecycle status",
 	},
 	{
 		file: "src/extensions/permissions/index.ts",
@@ -248,7 +232,6 @@ describe("system-prompt block cache contract (source)", () => {
 
 	it("keeps the todos system-prompt block static and reintroducing todo-state impossible by omission", () => {
 		const promptBlock = readSource("src/extensions/todos/prompt-block.ts")
-		const fermentBlock = readSource("src/extensions/todos/ferment-prompt-block.ts")
 		const index = readSource("src/extensions/todos/index.ts")
 
 		expect(promptBlock).toContain('id: "todo-guidance"')
@@ -262,16 +245,12 @@ describe("system-prompt block cache contract (source)", () => {
 		expect(promptBlock).not.toContain("appendTodoPromptBlockIfMissing")
 		expect(index).not.toContain("appendTodoPromptBlockIfMissing")
 
-		expect(fermentBlock).toContain('id: "todo-guidance-ferment"')
-
 		expect(index).toContain("registerTodoStatePersistence(pi)")
-		expect(index).toContain("registerFermentTodoPromptBlock(pi)")
 		expect(index).not.toContain("registerTodoStateBlock")
 	})
 
 	it("delivers dynamic state via persist-on-change, never via tail-push", () => {
 		const contextState = readSource("src/extensions/todos/context-state.ts")
-		const lifecycleContext = readSource("src/extensions/ferment/lifecycle-context.ts")
 		const stateMarkdown = readSource("src/extensions/todos/state-markdown.ts")
 		const todosIndex = readSource("src/extensions/todos/index.ts")
 
@@ -283,7 +262,6 @@ describe("system-prompt block cache contract (source)", () => {
 		expect(sharedPersistence).toContain("isStateBlockEntry")
 		expect(contextState).toContain("registerStateBlockPersistence")
 		expect(contextState).toContain("renderTodoStateMarkdown")
-		expect(lifecycleContext).toContain("registerStateBlockPersistence")
 
 		// Tail-push ban: no writes to the message array inside a context handler.
 		// The context handlers in these files are strip-only (drop superseded
@@ -291,8 +269,6 @@ describe("system-prompt block cache contract (source)", () => {
 		// tail permanently poisons the provider cache breakpoint.
 		expect(contextState).not.toContain("messages.push")
 		expect(contextState).not.toContain("event.messages.push")
-		expect(lifecycleContext).not.toContain("messages.push")
-		expect(lifecycleContext).not.toContain("event.messages.push")
 		expect(sharedPersistence).not.toContain("messages.push")
 		expect(sharedPersistence).not.toContain("event.messages.push")
 

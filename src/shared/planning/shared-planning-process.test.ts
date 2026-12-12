@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { SCOPING_DISCOVERY_GUIDANCE } from "../../extensions/ferment/constants.js"
 import { SHARED_PLANNING_PROCESS } from "./shared-planning-process.js"
 
 describe("SHARED_PLANNING_PROCESS", () => {
@@ -197,14 +196,6 @@ describe("SHARED_PLANNING_PROCESS", () => {
 		)
 		expect(SHARED_PLANNING_PROCESS).toContain(
 			"If you cannot see how to fit a step within that budget, split it into smaller steps",
-		)
-	})
-
-	it("flows the step-sizing guidance into the ferment scoping prompt", () => {
-		// SCOPING_DISCOVERY_GUIDANCE embeds SHARED_PLANNING_PROCESS, so the same
-		// step-sizing sentence reaches the ferment planner.
-		expect(SCOPING_DISCOVERY_GUIDANCE).toContain(
-			"every step should fit within ~25% of the active model's context window when implemented",
 		)
 	})
 

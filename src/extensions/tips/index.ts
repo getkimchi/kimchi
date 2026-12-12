@@ -3,7 +3,6 @@ import { readHideTips, writeHideTips } from "../../config.js"
 import { AUTO_UPDATE_TIP } from "../auto-update/tips.js"
 import { subscribeBillingStatus } from "../billing/status.js"
 import { createBillingTipProvider } from "../billing/tips.js"
-import { FERMENT_TIPS } from "../ferment/tips.js"
 import { isReviewWidgetMounted, subscribeReviewWidgetVisibility } from "../review-command/progress-widget.js"
 import { createGeneralTipProvider, GENERAL_TIPS } from "./general-tips.js"
 import { TipPresenter } from "./presenter.js"
@@ -244,9 +243,8 @@ export default function tipsExtension(options: TipsExtensionOptions = {}): Exten
 
 /**
  * Collect all known tips — both static definitions and dynamically registered
- * third-party providers. Static tip arrays (GENERAL_TIPS, FERMENT_TIPS) are
- * always included regardless of runtime state, so the /tips panel shows the
- * full catalog.
+ * third-party providers. Static tip arrays are always included regardless of
+ * runtime state, so the /tips panel shows the full catalog.
  */
 function collectAllTips(registry: TipRegistry): TipCandidate[] {
 	const seen = new Set<string>()
@@ -256,12 +254,6 @@ function collectAllTips(registry: TipRegistry): TipCandidate[] {
 	for (const tip of GENERAL_TIPS) {
 		seen.add(tip.id)
 		all.push({ ...tip, source: "kimchi.general" })
-	}
-
-	// Static ferment tips — all of them, regardless of ferment state
-	for (const tip of Object.values(FERMENT_TIPS)) {
-		seen.add(tip.id)
-		all.push({ ...tip, source: "kimchi.ferment" })
 	}
 
 	// Static auto-update tip — always shown in the catalog regardless of

@@ -45,7 +45,6 @@ import { isAutoRoutedModel } from "../auto-model/constants.js"
 import { getEffectiveModel } from "../auto-model/state.js"
 import { getConfiguredSkillResourcePaths, hasConfiguredClaudeCodeSkillPaths } from "../claude-code-skills/definition.js"
 import { loadEnabledNativeSkillPaths } from "../claude-code-skills/enabled-natives.js"
-import { bumpStallCounter, fireStepStallSteerIfStalled } from "../ferment/todo-sync.js"
 import {
 	ASSISTANT_OUTPUT_WITHHELD,
 	brandUnmarkedSteers,
@@ -551,12 +550,6 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				const sessionId = ctx.sessionManager.getSessionId()
 				const continuationNudge = getContinuationNudge(sessionId)
 				const emptyTurnNudge = getEmptyTurnNudge(sessionId)
-
-				// Track stall: increment counter each turn so the headless prompt
-				// block can detect when the orchestrator hasn't updated step todos.
-				// Scoped to this session so concurrent sessions do not share a counter.
-				bumpStallCounter(sessionId)
-				fireStepStallSteerIfStalled(pi, sessionId, { interactive: ctx.hasUI })
 
 				// Mark each delegation tool call so the continuation nudge stays
 				// suppressed until all delegated-agent results have been received.

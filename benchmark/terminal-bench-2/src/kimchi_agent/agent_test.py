@@ -136,7 +136,6 @@ async def test_run_uses_shell_process_group_cleanup_on_cancellation(tmp_path: Pa
     agent = RecordingKimchi(
         logs_dir=tmp_path / "jobs" / "run-1" / "task__trial" / "agent",
         model_name="kimchi-dev/kimi-k2.6",
-        **{"ferment-oneshot": True},
     )
 
     with pytest.raises(asyncio.CancelledError):
@@ -150,7 +149,6 @@ async def test_run_uses_shell_process_group_cleanup_on_cancellation(tmp_path: Pa
     assert CONTAINER_AGENT_PGID_FILE in agent.agent_commands[0]
     assert f"rm -f {CONTAINER_AGENT_PGID_FILE}" in agent.agent_commands[0]
     assert "--session /logs/agent/sessions/main.jsonl" in agent.agent_commands[0]
-    assert "KIMCHI_FERMENTS_DIR" in agent.agent_envs[0]
 
     assert len(agent.root_commands) == 1
     assert f"cat {CONTAINER_AGENT_PGID_FILE}" in agent.root_commands[0]

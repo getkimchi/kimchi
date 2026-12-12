@@ -54,7 +54,12 @@ import {
 	trySessionId,
 } from "../telemetry/index.js"
 import { canWakeForegroundCompletionAfterTurn, registerForegroundJoinGate } from "./foreground-continuation.js"
-import { AgentManager, buildAgentOutcome } from "./manager/agent-manager.js"
+import {
+	AgentManager,
+	buildAgentOutcome,
+	buildAgentRecoveryGuidance,
+	classifyAgentOutcome,
+} from "./manager/agent-manager.js"
 import {
 	getAgentConversation,
 	getDefaultMaxTurns,
@@ -102,7 +107,6 @@ import {
 	type AgentConfig,
 	type AgentOutcome,
 	type AgentRecord,
-	type AgentTaskRef,
 	type AgentVisibility,
 	isActiveStatus,
 	type JoinMode,
@@ -493,56 +497,10 @@ function getStatusNote(status: string, abortReason?: AgentAbortReason): string {
 	return ""
 }
 
-/** Continuation prompt used by the harness-side auto-resume for ferment step
- * workers killed by their own budget. Bounded, finish-oriented, and bans
- * re-reading (the worker already holds its context from attempt 1). */
-const FERMENT_WORKER_AUTO_RESUME_PROMPT =
-	"The harness resumed you with a fresh budget after your previous attempt was killed by its turn/duration limit mid-task. Continue the SAME assigned step immediately — do not restart, re-plan, or re-read files you already know. If the attempt stalled on a hanging or blocked command, avoid that specific operation and reach the goal differently. Finish the remaining work, run the declared verification, then call submit_agent_report and stop."
-
-export interface AutoResumeShape {
-	status: string
-	abortReason?: AgentAbortReason
-	session?: unknown
-	taskRef?: { kind: string }
-	resumeAttempts?: unknown[]
-}
-
-/** Builds the auto-resume note from the WORKER'S PRE-RESUME abort reason.
- * The reason must be captured before `manager.resume` mutates the record
- * (resume clears `abortReason` on success) — passing the post-resume reason
- * yields `undefined` and silently drops the note. Exported for unit testing. */
-export function buildAutoResumeNote(beforeAbortReason: AgentAbortReason | undefined): string {
-	if (!beforeAbortReason) return ""
-	return `\nThe harness auto-resumed this worker once with a fresh budget after its attempt hit the ${beforeAbortReason === "max_turns" ? "turn" : "duration"} limit — the outcome below reflects the resumed attempt, so do NOT resume again on the same budget; if it is still incomplete, try a narrower replacement Agent or the complex tier.`
-}
-
-/** True when a ferment step worker was killed by its own budget on a first
- * attempt and still holds a live session — the auto-resume gate. Exported for
- * unit testing; the Agent tool handler uses it inline. */
-export function shouldAutoResumeFermentWorker(record: AutoResumeShape): boolean {
-	return (
-		record.status === "aborted" &&
-		(record.abortReason === "max_turns" || record.abortReason === "max_duration") &&
-		record.session != null &&
-		record.taskRef?.kind === "ferment_step" &&
-		(record.resumeAttempts ?? []).length === 0
-	)
-}
-
-function getStatusInstruction(status: string, abortReason?: AgentAbortReason): string {
-	if (status === "aborted" && abortReason === "token_budget") {
-		return "\nThe agent ran out of its token budget. Inspect the worker report before acting. Use resume_subagent with a bounded steering prompt when remaining_steps are a direct continuation; spawn a narrower replacement Agent when remaining_steps have a clean task boundary; use resume_subagent with purpose finalize_report if the report is missing; or stop/report if blocked. Do not blindly retry the same prompt."
-	}
-	if (status === "aborted" && abortReason === "inactivity") {
-		return "\nThe agent stopped producing output and was terminated. Inspect the worker report before acting; this may indicate a stall. Resume only with a steering prompt that continues the same thread while avoiding the stalled operation, or spawn a narrower replacement Agent if remaining_steps have a clean task boundary."
-	}
-	if (status === "aborted" && abortReason === "max_duration") {
-		return "\nThe agent exceeded its maximum allowed wall-clock duration and was terminated. Inspect the worker report before acting; this may indicate a hang or blocked command. Resume only with a bounded steering prompt that avoids the stalled operation and directly continues the same thread, or spawn a follow-up Agent scoped to a narrower task boundary."
-	}
-	if (status === "aborted" && abortReason === "max_turns") {
-		return "\nThe agent exhausted its turn budget. Do not mark delegated work complete from an aborted result. Inspect the worker report first: use resume_subagent with a bounded steering prompt when remaining_steps are a direct continuation; spawn a narrower linked replacement Agent when remaining_steps have a clean task boundary; use resume_subagent with purpose finalize_report if the report is missing; or stop/report if blocked."
-	}
-	return ""
+export function getStatusInstruction(record: Pick<AgentRecord, "status" | "abortReason">): string {
+	if (record.status !== "aborted" || record.abortReason === undefined) return ""
+	const guidance = buildAgentRecoveryGuidance(classifyAgentOutcome(record), record.abortReason)
+	return guidance ? `\n${guidance}` : ""
 }
 
 function escapeXml(s: string): string {
@@ -672,12 +630,8 @@ export interface SpawnRemoteAgentOptions {
 	/** When true, spawn as a background agent — returns immediately with the agent ID.
 	 *  The caller will be notified on completion. Default: false (foreground). */
 	background?: boolean
-	/** Origin label for the remote completion steer message (e.g. "plan", "ferment plan"). Default: "plan". */
+	/** Origin label for the remote completion steer message. Default: "plan". */
 	origin?: string
-	/** Ferment ID when the cloud agent is executing a ferment plan. Used to
-	 *  pause the ferment during cloud execution and complete/resume it on
-	 *  completion. */
-	fermentId?: string
 	/**
 	 * Git intent captured at dispatch (PR-first flow): the branch the remote
 	 * agent commits on. Threaded into the agent record + persisted
@@ -732,8 +686,7 @@ export function clearSubagentMessengersForTest(): void {
 	messengers.clear()
 }
 
-/** Test seam: inject a fake manager so spawnGraderAgent can be unit-tested
- *  without booting the agents extension. */
+/** Test seam: inject a fake manager without booting the agents extension. */
 export function setActiveManagerForTest(manager: AgentManager | undefined): void {
 	activeManager = manager
 }
@@ -795,64 +748,6 @@ export async function runWithOverlay<T>(description: string, fn: () => Promise<T
 		activeWidget?.markFinished(id)
 		activeWidget?.update()
 	}
-}
-
-/** Spawn a Grader subagent (read-only + bash, bounded turns) and wait for its
- *  result. Returns the agent's final text response and status. Used by the
- *  ferment grader to independently verify agent claims with tool access.
- *
- *  Returns undefined when the agent system is not active (e.g. unit tests,
- *  non-TUI contexts) so callers can fall back to a single-shot LLM call. */
-export async function spawnGraderAgent(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	prompt: string,
-): Promise<{ text: string; status: string } | undefined> {
-	if (!activeManager) return undefined
-	const AGENT_GRADER_TYPE = "Grader"
-
-	// Prepare a persisted session file so the grader's transcript is saved
-	// alongside the parent session for post-mortem analysis.
-	let sessionFile: string | undefined
-	let sessionDir: string | undefined
-	try {
-		const parentSessionDir = ctx.sessionManager.getSessionDir()
-		const parentSessionFile = ctx.sessionManager.getSessionFile()
-		if (parentSessionDir && parentSessionFile) {
-			const prepared = prepareAgentSessionFile(parentSessionDir, parentSessionFile, ctx.cwd, AGENT_GRADER_TYPE)
-			sessionFile = prepared?.sessionFile
-			sessionDir = parentSessionDir
-		}
-	} catch {
-		// Session file creation is best-effort — the grader can still run
-		// without a persisted session, it just won't have a transcript file.
-	}
-
-	// Allow the grader to be cancelled when the parent session shuts down.
-	const abortController = new AbortController()
-
-	const record = await activeManager.spawnAndWait(pi, ctx, AGENT_GRADER_TYPE, prompt, {
-		description: "Ferment grader",
-		visibility: "system",
-		sessionFile,
-		sessionDir,
-		signal: abortController.signal,
-	})
-	// Collect all assistant text from the session — the grade JSON may appear
-	// in an earlier turn, not just the final response.
-	let fullText = record.result ?? ""
-	if (record.session) {
-		// Collect all assistant text — the grade JSON may appear in an earlier
-		// turn, not just the final response.
-		const assistantText = (record.session?.messages ?? [])
-			.filter((msg) => msg.role === "assistant")
-			.flatMap((msg) => msg.content)
-			.filter((part): part is { type: "text"; text: string } => part.type === "text")
-			.map((part) => part.text)
-			.join("\n\n")
-		fullText = assistantText || fullText
-	}
-	return { text: fullText, status: record.status }
 }
 
 /** Result of one Ferment V2 verifier agent run (spawn or resume). */
@@ -1019,27 +914,6 @@ export async function resumeFermentV2VerifierAgent(
 	})
 	if (!record) return undefined
 	return verifierRunFromRecord(record)
-}
-
-function readAgentTaskRef(params: Record<string, unknown>): AgentTaskRef | undefined {
-	const ref = params.task_ref as Partial<AgentTaskRef> | undefined
-	if (
-		ref?.kind === "ferment_step" &&
-		typeof ref.ferment_id === "string" &&
-		typeof ref.phase_id === "string" &&
-		typeof ref.step_id === "string"
-	) {
-		return {
-			kind: "ferment_step",
-			ferment_id: ref.ferment_id,
-			phase_id: ref.phase_id,
-			step_id: ref.step_id,
-			...(ref.budget_tier === "narrow" || ref.budget_tier === "standard" || ref.budget_tier === "complex"
-				? { budget_tier: ref.budget_tier }
-				: {}),
-		}
-	}
-	return undefined
 }
 
 export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {}) {
@@ -1558,7 +1432,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 					remoteSession: record.remoteSession,
 					acpSessionId: record.acpSessionId,
 					remoteOrigin: record.remoteOrigin,
-					fermentId: record.fermentId,
 					gitWorkflow: record.gitWorkflow,
 					outputFile: record.outputFile,
 					startedAt: record.startedAt,
@@ -1642,15 +1515,13 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 					// Errored runs have no result to review/sync — no completion
 					// dropdown. handleRemoteFailure notifies the user (or steers a
 					// headless agent, which would otherwise see nothing) and resumes
-					// the ferment paused for cloud execution. Guarded: a stale runtime
-					// means the spawning session was replaced mid-run — resumeFerment
-					// (first statement, no ctx access) still ran, and the dead
-					// session's notification surface is correctly dropped.
+					// its failure to the spawning session. Guarded: remote failure
+					// handling must not throw when the spawning session was replaced;
+					// the dead session's notification surface remains correctly dropped.
 					try {
 						handleRemoteFailure(pi, completionCtx, record.remoteOrigin ?? "plan", {
 							error: record.error,
 							recoveryNote: record.recoveryNote,
-							fermentId: record.fermentId,
 							stoppedByUser: record.status === "stopped",
 						})
 					} catch (err) {
@@ -1662,7 +1533,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 						agentId: record.id,
 						remoteSession: record.remoteSession,
 						acpSessionId: record.acpSessionId,
-						fermentId: record.fermentId,
 						gitWorkflow: record.gitWorkflow,
 						recoveryNote: record.recoveryNote,
 					})
@@ -1680,23 +1550,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 						})
 				} else if (!userAbortedRun) {
 					currentUi?.notify("Remote agent completed but result could not be surfaced (no active context).", "warning")
-				} else if (record.fermentId) {
-					// Suppressed by a user abort — no dropdown, no steer, no state change.
-					// Esc is the product's ferment-pause signal (the ferment extension
-					// pauses and says "Run /ferment resume to continue"), so the ferment
-					// stays paused. Only leave a breadcrumb so the finished run isn't
-					// forgotten. Guarded: a stale spawnCtx (session replaced mid-run)
-					// must not turn this suppressed completion into an onComplete throw —
-					// the manager chain would mark the successful run as failed and skip
-					// its queue draining. On stale, the breadcrumb still reaches
-					// currentUi (the live session's surface).
-					let ui: ExtensionUIContext | undefined = currentUi
-					try {
-						if (completionCtx?.hasUI) ui = completionCtx.ui
-					} catch (err) {
-						if (!isStaleCtxError(err)) throw err
-					}
-					ui?.notify("Cloud agent finished after abort; ferment stays paused — /ferment resume to continue.", "info")
 				}
 				agentActivity.delete(record.id)
 				widget.markFinished(record.id)
@@ -1778,7 +1631,7 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 			return `Agent ${agentId} is ${record.status}; send the message again once it runs.`
 		}
 		if (record.status === "stopped") return `Agent ${agentId} was stopped and takes no messages.`
-		const blocked = manager.getResumeBlockReason(agentId, "continuation")
+		const blocked = manager.getResumeBlockReason(agentId)
 		if (blocked) return blocked
 		if (!record.session) return `Agent "${agentId}" has no session to resume.`
 		// A finished agent resumes in the background with the message as its prompt,
@@ -2009,7 +1862,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 					remoteSession: meta,
 					acpSessionId,
 					remoteOrigin: opts?.origin ?? "plan",
-					fermentId: opts?.fermentId,
 					gitWorkflow: rec?.gitWorkflow,
 					outputFile: rec?.outputFile,
 					startedAt: rec?.startedAt ?? Date.now(),
@@ -2023,7 +1875,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		if (record) {
 			record.spawnCtx = ctx
 			record.remoteOrigin = opts?.origin ?? "plan"
-			record.fermentId = opts?.fermentId
 			record.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId(), parentSessionDir)
 			writeInitialEntry(record.outputFile, id, promptText, ctx.cwd)
 			setOutputPath(record.outputFile, id)
@@ -2399,17 +2250,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 						description: "If true, fork parent conversation into the agent. Default: false (fresh context).",
 					}),
 				),
-				task_ref: Type.Optional(
-					Type.Object({
-						kind: Type.Literal("ferment_step"),
-						ferment_id: Type.String(),
-						phase_id: Type.String(),
-						step_id: Type.String(),
-						budget_tier: Type.Optional(
-							Type.Union([Type.Literal("narrow"), Type.Literal("standard"), Type.Literal("complex")]),
-						),
-					}),
-				),
 			}),
 
 			renderCall(args, theme, context) {
@@ -2597,17 +2437,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				const thinking = resolvedConfig.thinking
 				const inheritContext = resolvedConfig.inheritContext
 				const isolated = resolvedConfig.isolated
-				const taskRef = readAgentTaskRef(params)
-				if (taskRef && (params.max_turns == null || params.max_duration == null || params.token_budget == null)) {
-					return textResult(
-						"Ferment-linked Agent calls require explicit max_turns, max_duration, and token_budget from the shared worker budget policy.",
-					)
-				}
-				if (taskRef && isolated) {
-					return textResult(
-						"Agent task_ref cannot be used with isolated: true. Ferment-linked workers must have extension tools enabled so they can call submit_agent_report.",
-					)
-				}
 				// The `visibility` field is intentionally NOT exposed in this tool's public schema -
 				// LLMs and personas cannot create hidden agents. Internal kimchi callers (e.g. permission
 				// classifiers, future MCP adapters) spawn hidden agents directly via `AgentManager.spawn(..., { visibility: "system" })`,
@@ -2690,7 +2519,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 							model: model as Parameters<typeof manager.spawn>[4]["model"],
 							maxTurns: effectiveMaxTurns,
 							tokenBudget: resolvedConfig.tokenBudget,
-							taskRef,
 							maxDuration: resolvedConfig.maxDuration,
 							isolated,
 							inheritContext,
@@ -2843,7 +2671,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 						model: model as Parameters<typeof manager.spawn>[4]["model"],
 						maxTurns: effectiveMaxTurns,
 						tokenBudget: resolvedConfig.tokenBudget,
-						taskRef,
 						maxDuration: resolvedConfig.maxDuration,
 						isolated,
 						inheritContext,
@@ -2984,33 +2811,6 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 					widget.markFinished(fgId)
 				}
 
-				// Ferment step worker killed by its OWN budget (turns/duration) on a
-				// first attempt: auto-resume once so the worker finishes instead of the
-				// orchestrator patching the remaining work on the main thread — the
-				// exact residue workers exist to keep out. Measured run 019ff5cc: 8/17
-				// Builders aborted at the hard cap with no report and every one was
-				// finished by main-thread edits. First abort only (resumeAttempts
-				// empty); a second exhaustion returns to the planner as before.
-				const autoResumeCandidate = shouldAutoResumeFermentWorker(record)
-				let autoResumedFromReason: AgentAbortReason | undefined
-				if (autoResumeCandidate) {
-					// Capture the pre-resume state — manager.resume mutates record in
-					// place (clears abortReason on success), so reading it after the call
-					// loses the reason the note exists to report.
-					const beforeAbortReason = record.abortReason
-					try {
-						await manager.resume(record.id, FERMENT_WORKER_AUTO_RESUME_PROMPT, {})
-						autoResumedFromReason = beforeAbortReason
-					} catch {
-						// Fall back to the normal aborted-agent summary/instruction below
-						// instead of surfacing an unhandled tool error.
-					}
-					// The summary note/instruction below reads record.status/abortReason,
-					// so it describes the post-resume state automatically.
-				}
-
-				// Built AFTER the auto-resume block so they reflect the post-resume
-				// state (resume mutates record/fgState: status, abortReason, counters).
 				const tokenText = formatLifetimeTokens(fgState)
 				const details = buildDetails(detailBase, record, fgState, { tokens: tokenText })
 
@@ -3042,12 +2842,11 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				appendSubagentRecordSafe(record)
 
 				const timeTaken = formatMs(durationMs)
-				const autoResumeNote = buildAutoResumeNote(autoResumedFromReason)
 				const note = getStatusNote(record.status, record.abortReason)
-				const instruction = getStatusInstruction(record.status, record.abortReason)
+				const instruction = getStatusInstruction(record)
 				const outcomeBlock = formatAgentOutcomeBlock(record.latestOutcome)
 				return textResult(
-					`Agent ${outcome} in ${timeTaken} (${statsParts.join(", ")})${note}.${instruction}${autoResumeNote}\n\n${record.result?.trim() || "No output."}${outcomeBlock}`,
+					`Agent ${outcome} in ${timeTaken} (${statsParts.join(", ")})${note}.${instruction}\n\n${record.result?.trim() || "No output."}${outcomeBlock}`,
 					details,
 				)
 			},

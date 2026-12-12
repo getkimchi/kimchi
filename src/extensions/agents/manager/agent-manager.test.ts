@@ -4,7 +4,6 @@ vi.mock("./agent-runner.js", () => ({
 	runAgent: vi.fn(),
 	resumeAgent: vi.fn(),
 	MIN_TOKEN_BUDGET: 1024,
-	MIN_FINALIZE_TOKEN_BUDGET: 256,
 }))
 
 vi.mock("../../../config.js", () => ({
@@ -290,13 +289,15 @@ describe("AgentManager", () => {
 			reason: "token_budget",
 			resumable: true,
 		})
-		expect(record.latestOutcome?.recovery_guidance).toContain("Do not assume that steps_completed is correct")
-		expect(record.latestOutcome?.recovery_guidance).toContain("remaining_steps is necessary")
-		expect(record.latestOutcome?.recovery_guidance).toContain("fresh, bounded budget")
+		expect(record.latestOutcome?.recovery_guidance).toContain("Inspect agent_outcome.summary")
+		expect(record.latestOutcome?.recovery_guidance).toContain("bounded budget")
 		expect(record.latestOutcome?.recovery_guidance).toContain("explicit new instructions")
 		expect(record.latestOutcome?.recovery_guidance).toContain("separate, narrower task")
 		expect(record.latestOutcome?.recovery_guidance).toContain("going in the wrong direction")
-		expect(record.latestOutcome?.recovery_guidance).toContain("resume_subagent with purpose finalize_report")
+		expect(record.latestOutcome?.recovery_guidance).toContain("steering prompt")
+		expect(record.latestOutcome?.recovery_guidance).not.toMatch(
+			/worker report|steps_completed|remaining_steps|finalize_report/,
+		)
 	})
 
 	it("invokes completion for a yielded foreground record without converting it to background", async () => {
@@ -324,149 +325,6 @@ describe("AgentManager", () => {
 		expect(onComplete).toHaveBeenCalledTimes(1)
 		expect(onComplete).toHaveBeenCalledWith(record)
 		expect(record.isBackground).toBe(false)
-	})
-
-	it("threads task_ref and max_turns into the structured outcome", async () => {
-		mockRunAgent.mockResolvedValueOnce({
-			responseText: "done",
-			session: { dispose: vi.fn() } as unknown as AgentSession,
-			aborted: false,
-			steered: false,
-			turnsUsed: 3,
-			maxTurns: 5,
-		})
-		manager = new AgentManager()
-
-		const taskRef = { kind: "ferment_step" as const, ferment_id: "f1", phase_id: "phase-1", step_id: "step-1" }
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			maxTurns: 5,
-			taskRef,
-		})
-
-		expect(record.latestOutcome).toMatchObject({
-			outcome: "completed",
-			turns_used: 3,
-			max_turns: 5,
-			task_ref: taskRef,
-		})
-		expect(mockRunAgent).toHaveBeenCalledWith(
-			expect.anything(),
-			"Explore",
-			expect.not.stringContaining("Report token:"),
-			expect.anything(),
-		)
-		expect(mockRunAgent).toHaveBeenCalledWith(
-			expect.anything(),
-			"Explore",
-			expect.stringContaining("Call submit_agent_report alone as your final action"),
-			expect.anything(),
-		)
-		expect(mockRunAgent.mock.calls[0]?.[3].workerReport).toBeDefined()
-	})
-
-	it("enforces the selected worker tier on the initial linked run", async () => {
-		mockRunAgent.mockResolvedValueOnce({
-			responseText: "done",
-			session: { dispose: vi.fn() } as unknown as AgentSession,
-			aborted: false,
-			steered: false,
-		})
-		manager = new AgentManager()
-
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			maxTurns: 999,
-			maxDuration: 999,
-			tokenBudget: 999_999,
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-
-		expect(record.maxTurns).toBe(10)
-		expect(mockRunAgent).toHaveBeenCalledWith(
-			expect.anything(),
-			"Explore",
-			expect.any(String),
-			expect.objectContaining({ maxTurns: 10, maxDuration: 180, tokenBudget: 50_000 }),
-		)
-	})
-
-	it("stores submitted reports on the structured outcome", async () => {
-		mockRunAgent.mockResolvedValueOnce({
-			responseText: "done",
-			session: { dispose: vi.fn() } as unknown as AgentSession,
-			aborted: false,
-			steered: false,
-		})
-		manager = new AgentManager()
-		const taskRef = { kind: "ferment_step" as const, ferment_id: "f1", phase_id: "phase-1", step_id: "step-1" }
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef,
-		})
-
-		manager.submitReport(record.id, {
-			status: "completed",
-			summary: "implemented step",
-			steps_completed: ["implemented"],
-			remaining_steps: [],
-		})
-
-		expect(record.latestOutcome).toMatchObject({
-			report: {
-				status: "completed",
-				summary: "implemented step",
-				remaining_steps: [],
-			},
-		})
-		expect(record.latestOutcome?.summary).toBeUndefined()
-	})
-
-	it("does not resume a worker whose current attempt has an accepted completed report", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "done", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: { kind: "ferment_step", ferment_id: "f1", phase_id: "p1", step_id: "s1" },
-		})
-		manager.submitReport(record.id, {
-			status: "completed",
-			summary: "implemented step",
-			steps_completed: ["implemented"],
-			remaining_steps: [],
-		})
-		const snapshot = structuredClone({
-			status: record.status,
-			result: record.result,
-			error: record.error,
-			completedAt: record.completedAt,
-			currentAttemptId: record.currentAttemptId,
-			agentReport: record.agentReport,
-			latestOutcome: record.latestOutcome,
-			resumeAttempts: record.resumeAttempts,
-		})
-
-		const resumed = await manager.resume(record.id, "continue", { maxTurns: 1 })
-
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(resumed).toBe(record)
-		expect({
-			status: record.status,
-			result: record.result,
-			error: record.error,
-			completedAt: record.completedAt,
-			currentAttemptId: record.currentAttemptId,
-			agentReport: record.agentReport,
-			latestOutcome: record.latestOutcome,
-			resumeAttempts: record.resumeAttempts,
-		}).toEqual(snapshot)
 	})
 
 	it("resumes the same session with a fresh max_turns window and records budget exhaustion", async () => {
@@ -539,21 +397,6 @@ describe("AgentManager", () => {
 		expect(resumed?.status).toBe("completed")
 	})
 
-	it("does not run report finalization for an ordinary agent", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "done", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-		})
-
-		const result = await manager.resume(record.id, undefined, { purpose: "finalize_report" })
-
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(result).toBe(record)
-		expect(manager.getResumeBlockReason(record.id, "finalize_report")).toContain("not a Ferment-linked worker")
-	})
-
 	it("non-Ferment agent resumed 2+ times still has resumable === true in latestOutcome", async () => {
 		const session = { dispose: vi.fn() } as unknown as AgentSession
 		mockRunAgent.mockResolvedValueOnce({
@@ -597,250 +440,6 @@ describe("AgentManager", () => {
 		expect(resumed?.latestOutcome?.resumable).toBe(true)
 	})
 
-	it("caps Ferment-linked worker resumes", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({
-			responseText: "checkpoint",
-			session,
-			aborted: false,
-			steered: false,
-		})
-		manager = new AgentManager()
-		const taskRef = { kind: "ferment_step" as const, ferment_id: "f1", phase_id: "phase-1", step_id: "step-1" }
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef,
-		})
-		record.resumeAttempts = [
-			{ attempt_id: 1, purpose: "continuation", startedAt: 1 },
-			{ attempt_id: 2, purpose: "continuation", startedAt: 2 },
-		]
-		const previousStatus = record.status
-		const previousOutcome = record.latestOutcome
-		const previousCompletedAt = record.completedAt
-
-		const resumed = await manager.resume(record.id, "continue", { maxTurns: 1 })
-
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(resumed?.status).toBe(previousStatus)
-		expect(resumed?.latestOutcome).toBe(previousOutcome)
-		expect(resumed?.completedAt).toBe(previousCompletedAt)
-		expect(resumed?.error).toBeUndefined()
-	})
-
-	it("preserves worker state when its tier cumulative output budget rejects a resume", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-		record.lifetimeUsage.output = 100_000
-		const previousOutcome = record.latestOutcome
-
-		const resumed = await manager.resume(record.id, "continue", { maxTurns: 1 })
-
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(resumed?.status).toBe("completed")
-		expect(resumed?.latestOutcome).toBe(previousOutcome)
-		expect(resumed?.error).toBeUndefined()
-	})
-
-	it("enforces the selected worker tier on continuation attempts", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
-		mockResumeAgent.mockResolvedValueOnce({
-			responseText: "continued",
-			session,
-			aborted: false,
-			steered: false,
-			maxTurns: 10,
-		})
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-
-		await manager.resume(record.id, "continue", {
-			maxTurns: 999,
-			maxDuration: 999,
-			tokenBudget: 999_999,
-		})
-
-		expect(mockResumeAgent).toHaveBeenCalledWith(
-			session,
-			expect.any(String),
-			expect.objectContaining({ maxTurns: 10, maxDuration: 180, tokenBudget: 50_000 }),
-		)
-	})
-
-	it("does not resume a Ferment worker when remaining cumulative budget is below the runner floor", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({
-			responseText: "checkpoint",
-			session,
-			aborted: true,
-			abortReason: "token_budget",
-			steered: false,
-		})
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-		record.lifetimeUsage.output = 99_500
-
-		const resumed = await manager.resume(record.id, "continue", { tokenBudget: 999_999 })
-
-		expect(resumed).toBe(record)
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(record.resumeAttempts).toHaveLength(0)
-	})
-
-	it("allows finalize_report when remaining budget is below the continuation floor but above the finalize floor", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
-		mockResumeAgent.mockResolvedValueOnce({ responseText: "reported", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-		// Narrow tier has a 100k cumulative budget. 99_700 used → 300 remaining:
-		// below the continuation floor (1024) but above the finalize floor (256).
-		record.lifetimeUsage.output = 99_700
-
-		const resumed = await manager.resume(record.id, undefined, { purpose: "finalize_report" })
-
-		expect(resumed).toBe(record)
-		expect(mockResumeAgent).toHaveBeenCalledOnce()
-		expect(mockResumeAgent.mock.calls[0]?.[2]).toEqual(
-			expect.objectContaining({ minTokenBudget: 256, tokenBudget: 300 }),
-		)
-	})
-
-	it("publishes only the original continuation prompt for a Ferment worker", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
-		mockResumeAgent.mockResolvedValueOnce({ responseText: "continued", session, aborted: false, steered: false })
-		const observed: Array<{ session: AgentSession; prompt: string }> = []
-		manager = new AgentManager(undefined, undefined, undefined, undefined, undefined, (_record, native, prompt) => {
-			observed.push({ session: native, prompt })
-		})
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: { kind: "ferment_step", ferment_id: "f1", phase_id: "p1", step_id: "s1" },
-		})
-
-		await manager.resume(record.id, "Continue exactly this request.")
-
-		expect(observed).toEqual([{ session, prompt: "Continue exactly this request." }])
-		expect(mockResumeAgent.mock.calls[0]?.[1]).not.toBe("Continue exactly this request.")
-	})
-
-	it("blocks finalize_report when remaining budget is below the finalize floor", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: {
-				kind: "ferment_step",
-				ferment_id: "f1",
-				phase_id: "p1",
-				step_id: "s1",
-				budget_tier: "narrow",
-			},
-		})
-		// 99_900 used → 100 remaining: below the finalize floor (256).
-		record.lifetimeUsage.output = 99_900
-
-		const resumed = await manager.resume(record.id, undefined, { purpose: "finalize_report" })
-
-		expect(resumed).toBe(record)
-		expect(mockResumeAgent).not.toHaveBeenCalled()
-		expect(record.resumeAttempts).toHaveLength(0)
-		expect(manager.getResumeBlockReason(record.id, "finalize_report")).toContain("report-finalization budget")
-	})
-
-	it("does not charge report finalization against the continuation resume quota", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "done", session, aborted: false, steered: false })
-		mockResumeAgent.mockResolvedValueOnce({ responseText: "reported", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: { kind: "ferment_step", ferment_id: "f1", phase_id: "p1", step_id: "s1" },
-		})
-		record.resumeAttempts = [
-			{ attempt_id: 1, purpose: "continuation", startedAt: 1 },
-			{ attempt_id: 2, purpose: "continuation", startedAt: 2 },
-		]
-
-		const resumed = await manager.resume(record.id, undefined, { purpose: "finalize_report" })
-
-		expect(mockResumeAgent).toHaveBeenCalledOnce()
-		expect(mockResumeAgent).toHaveBeenCalledWith(
-			session,
-			expect.stringContaining("Do not perform more task work"),
-			expect.objectContaining({ maxTurns: 2, maxDuration: 30, tokenBudget: 8192 }),
-		)
-		expect(resumed?.status).toBe("completed")
-		expect(resumed?.resumeAttempts?.at(-1)?.purpose).toBe("finalize_report")
-		expect(resumed?.resumeAttempts?.at(-1)).toMatchObject({ maxTurns: 2, tokenBudget: 8192 })
-	})
-
-	it("clears stale reports when a new execution attempt starts", async () => {
-		const session = { dispose: vi.fn() } as unknown as AgentSession
-		mockRunAgent.mockResolvedValueOnce({ responseText: "done", session, aborted: false, steered: false })
-		mockResumeAgent.mockResolvedValueOnce({ responseText: "continued", session, aborted: false, steered: false })
-		manager = new AgentManager()
-		const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-			description: "inspect",
-			taskRef: { kind: "ferment_step", ferment_id: "f1", phase_id: "p1", step_id: "s1" },
-		})
-		// NB: status must be "partial" (not "completed") so this report doesn't trigger
-		// the "accepted completed report" resume guard added alongside tiered budgets.
-		manager.submitReport(record.id, {
-			status: "partial",
-			summary: "old attempt",
-			steps_completed: ["old work"],
-			remaining_steps: [],
-		})
-
-		const resumed = await manager.resume(record.id, "continue", { maxTurns: 1, maxDuration: 30 })
-
-		expect(resumed?.currentAttemptId).toBe(1)
-		expect(resumed?.agentReport).toBeUndefined()
-		expect(resumed?.latestOutcome?.report).toBeUndefined()
-	})
-
 	it("stops a resumed worker through its fresh attempt controller", async () => {
 		const session = { dispose: vi.fn() } as unknown as AgentSession
 		mockRunAgent.mockResolvedValueOnce({ responseText: "checkpoint", session, aborted: false, steered: false })
@@ -880,110 +479,6 @@ describe("AgentManager", () => {
 
 		expect(resumed?.status).toBe("stopped")
 		expect(resumed?.error).toBeUndefined()
-	})
-
-	describe("submitReport", () => {
-		it("returns undefined for unknown agent ID", async () => {
-			manager = new AgentManager()
-
-			const result = manager.submitReport("nonexistent-id", {
-				status: "completed",
-				summary: "done",
-				steps_completed: ["step1"],
-				remaining_steps: [],
-			})
-
-			expect(result).toBeUndefined()
-		})
-
-		it("returns undefined for system-visibility agents", async () => {
-			mockRunAgent.mockResolvedValueOnce({
-				responseText: "done",
-				session: { dispose: vi.fn() } as unknown as AgentSession,
-				aborted: false,
-				steered: false,
-			})
-			manager = new AgentManager()
-			const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-				description: "system agent",
-				visibility: "system",
-			})
-
-			const result = manager.submitReport(record.id, {
-				status: "completed",
-				summary: "done",
-				steps_completed: ["step1"],
-				remaining_steps: [],
-			})
-
-			expect(result).toBeUndefined()
-			expect(record.agentReport).toBeUndefined()
-		})
-
-		it("stores report on record and returns the record", async () => {
-			mockRunAgent.mockResolvedValueOnce({
-				responseText: "done",
-				session: { dispose: vi.fn() } as unknown as AgentSession,
-				aborted: false,
-				steered: false,
-			})
-			manager = new AgentManager()
-			const taskRef = { kind: "ferment_step" as const, ferment_id: "f1", phase_id: "p1", step_id: "s1" }
-			const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-				description: "inspect",
-				taskRef,
-			})
-
-			const report = {
-				status: "completed" as const,
-				summary: "implemented feature",
-				steps_completed: ["wrote code", "ran tests"],
-				remaining_steps: [],
-			}
-			const result = manager.submitReport(record.id, report)
-
-			expect(result).toBe(record)
-			expect(record.agentReport).toMatchObject({ ...report, attempt_id: 0 })
-			expect(record.latestOutcome?.report).toMatchObject({ ...report, attempt_id: 0 })
-			expect(record.latestOutcome?.summary).toBeUndefined()
-		})
-
-		it("second submission overwrites the first report", async () => {
-			mockRunAgent.mockResolvedValueOnce({
-				responseText: "done",
-				session: { dispose: vi.fn() } as unknown as AgentSession,
-				aborted: false,
-				steered: false,
-			})
-			manager = new AgentManager()
-			const taskRef = { kind: "ferment_step" as const, ferment_id: "f1", phase_id: "p1", step_id: "s1" }
-			const record = await manager.spawnAndWait(fakePi(), fakeCtx(), "Explore", "inspect", {
-				description: "inspect",
-				taskRef,
-			})
-
-			const firstReport = {
-				status: "partial" as const,
-				summary: "halfway there",
-				steps_completed: ["step1"],
-				remaining_steps: ["step2"],
-			}
-			const secondReport = {
-				status: "completed" as const,
-				summary: "all done",
-				steps_completed: ["step1", "step2"],
-				remaining_steps: [],
-			}
-
-			manager.submitReport(record.id, firstReport)
-			const result = manager.submitReport(record.id, secondReport)
-
-			expect(result).toBe(record)
-			expect(record.agentReport).toMatchObject({ ...secondReport, attempt_id: 0 })
-			expect(record.latestOutcome?.report).toMatchObject({ ...secondReport, attempt_id: 0 })
-			expect(record.agentReport?.status).toBe("completed")
-			expect(record.agentReport?.summary).toBe("all done")
-		})
 	})
 
 	it("describes max_duration failures as stalled work instead of budget exhaustion", () => {
@@ -2462,6 +1957,52 @@ describe("AgentManager session hand-off", () => {
 		vi.clearAllMocks()
 	})
 
+	it("adopts historical V1 task refs and reports as inert record data", () => {
+		const historical = JSON.parse(
+			JSON.stringify({
+				id: "legacy-v1-worker",
+				type: "General-Purpose",
+				description: "legacy V1 worker",
+				visibility: "user",
+				status: "completed",
+				currentAttemptId: 1,
+				toolUses: 7,
+				startedAt: 1_000,
+				completedAt: 2_000,
+				result: "legacy result",
+				taskRef: { kind: "ferment_step", ferment_id: "ferment-1", phase_id: "phase-1", step_id: "step-1" },
+				agentReport: {
+					attempt_id: 1,
+					status: "completed",
+					summary: "historical summary",
+					steps_completed: ["legacy step"],
+					remaining_steps: [],
+					files_touched: ["legacy.ts"],
+					verification: ["legacy verification"],
+					submitted_at: 2_000,
+				},
+			}),
+		)
+		const reportBeforeAdoption = structuredClone(historical.agentReport)
+		const completed = vi.fn()
+		const manager = new AgentManager(completed)
+
+		manager.adoptRecords([historical], [], new Set(), fakePi(), fakeCtx())
+
+		expect(manager.getRecord(historical.id)).toBe(historical)
+		expect(historical.taskRef).toEqual({
+			kind: "ferment_step",
+			ferment_id: "ferment-1",
+			phase_id: "phase-1",
+			step_id: "step-1",
+		})
+		expect(historical.agentReport).toEqual(reportBeforeAdoption)
+		expect(historical.result).toBe("legacy result")
+		expect(completed).not.toHaveBeenCalled()
+		expect(runAgent).not.toHaveBeenCalled()
+		manager.dispose()
+	})
+
 	it("moves a running background agent A→B: completion lands in B, ids unchanged", async () => {
 		const runResult = deferred<Awaited<ReturnType<typeof runAgent>>>()
 		mockRunAgent.mockImplementationOnce(() => runResult.promise)
@@ -2762,50 +2303,6 @@ describe("AgentManager session hand-off", () => {
 			steered: false,
 		})
 		await vi.waitFor(() => expect(completionsInB).toBe(2))
-		b.dispose()
-	})
-
-	it("accepts a Ferment worker report after adoption (review C1: submit closure outlives the manager)", async () => {
-		const runResult = deferred<Awaited<ReturnType<typeof runAgent>>>()
-		mockRunAgent.mockImplementationOnce(() => runResult.promise)
-
-		const a = new AgentManager()
-		const id = a.spawn(fakePi(), fakeCtx(), "Builder", "do the step", {
-			description: "ferment step",
-			isBackground: true,
-			taskRef: { kind: "ferment_step", ferment_id: "f", phase_id: "p", step_id: "s" } as never,
-		})
-		// The closure runAgent received at spawn (holds the record directly).
-		const workerReport = (
-			mockRunAgent.mock.calls[0]?.[3] as {
-				workerReport?: { submit: (report: unknown) => { accepted: boolean }; isAccepted: () => boolean }
-			}
-		)?.workerReport
-		expect(workerReport).toBeDefined()
-
-		// Session replacement: the OLD manager no longer holds the record.
-		const { records, queued, midResumeIds } = a.extractRunningLocal()
-		a.dispose()
-		const b = new AgentManager()
-		b.adoptRecords(records, queued, midResumeIds, fakePi(), fakeCtx())
-
-		const res = (workerReport as NonNullable<typeof workerReport>).submit({
-			status: "completed",
-			summary: "step finished",
-			steps_completed: ["one"],
-			remaining_steps: [],
-		})
-		expect(res.accepted).toBe(true) // the pre-fix blocker: false (record gone from old manager)
-		expect(b.getRecord(id)?.agentReport).toMatchObject({ attempt_id: 0, submitted_at: expect.any(Number) })
-		const reported = workerReport as NonNullable<typeof workerReport>
-		expect(reported.isAccepted()).toBe(true)
-		runResult.resolve({
-			responseText: "done",
-			session: { dispose: vi.fn() } as unknown as AgentSession,
-			aborted: false,
-			steered: false,
-		})
-		await new Promise((r) => setTimeout(r, 20))
 		b.dispose()
 	})
 
