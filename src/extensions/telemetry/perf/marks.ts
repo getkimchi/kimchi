@@ -6,6 +6,14 @@ export interface StartMark {
 	cpu: { user: number; system: number }
 }
 
+/** Readings taken when a submitted prompt enters pi's `input` hooks, before every other handler. */
+export interface SubmitMark {
+	t: number
+	cpu: { user: number; system: number }
+	/** End-of-input readings, taken by the perf extension's own last `input` handler when no earlier handler handled the input. */
+	confirmed: { t: number; cpu: { user: number; system: number } } | undefined
+}
+
 export function sessionBytes(file: string | undefined, statSize: (path: string) => number): number | undefined {
 	if (file === undefined) return 0
 	try {
@@ -26,6 +34,8 @@ export interface RunMark extends StartMark {
 	io: { rchar: number; wchar: number } | undefined
 	/** cutime + cstime, in clock ticks. */
 	childTicks: number | undefined
+	/** Pre-run deltas for a consumed confirmed submit mark; undefined for runs without one. CPU values are microseconds. */
+	preRun: { inputMs: number; inputCpuUs: number; prepareMs: number; prepareCpuUs: number } | undefined
 }
 
 /** Takes the text after the last `)`: index 0 is the state, cutime is 13, cstime is 14. */

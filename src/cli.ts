@@ -204,6 +204,7 @@ import telemetryExtension from "./extensions/telemetry/index.js"
 import { perfExtension } from "./extensions/telemetry/perf/extension.js"
 import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
 import { shouldSkipStartupLoad } from "./extensions/telemetry/perf/startup-skip.js"
+import { perfSubmitObserver } from "./extensions/telemetry/perf/submit-mark.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -1017,7 +1018,11 @@ async function cliMain(): Promise<void> {
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
 				orgPolicyBindingExtension,
-				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
+				// First input observer: takes the session's submit mark so perf.run can
+				// include the pre-run phase. The perf extension (registered last) confirms it.
+				perfSubmitObserver,
+				// Immediately after the clock-only perf observer and before every other
+				// input/tool_call handler; see RunOutcomeTracker.earlyObserver.
 				runOutcomeTracker.earlyObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
