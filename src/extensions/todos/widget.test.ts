@@ -2,8 +2,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
-import { __resetTodoStore, applyWriteTodos, registerActiveTodoScopeProvider } from "./store.js"
-import type { TodoScope } from "./types.js"
+import { __resetTodoStore, applyWriteTodos } from "./store.js"
 import {
 	__resetTodoCrowding,
 	__test_buildTodoLines,
@@ -555,45 +554,6 @@ describe("todo widget helpers", () => {
 		expect(globalLines).toContain("  2.  ✓ global done")
 	})
 
-	it("renders ferment-scoped todos with phase header and step prefixes", () => {
-		const fermentScope: TodoScope = { kind: "ferment", phaseId: "phase-1" }
-
-		// Register a scope provider that returns the ferment scope
-		const unregister = registerActiveTodoScopeProvider(TEST_SESSION_ID, () => fermentScope)
-
-		try {
-			applyWriteTodos(
-				{
-					scope: fermentScope,
-					todos: [
-						{ content: "[Phase 1] Setup", status: "in_progress", activeForm: "Setup" },
-						{ content: "↳ Install dependencies", status: "completed" },
-						{ content: "↳ Configure build", status: "in_progress" },
-						{ content: "↳ Run tests", status: "blocked" },
-						{ content: "↳ Deploy", status: "pending" },
-					],
-				},
-				TEST_SESSION_ID,
-			)
-
-			const lines = __test_buildTodoLines(theme, TEST_SESSION_ID)
-
-			// Scope header shows ferment
-			expect(lines[0]).toBe("Todos · Ferment (phase-1)")
-
-			// Phase header is bold and uses activeForm
-			expect(lines).toContain("  1.  ⠋ Setup")
-
-			// Steps have the ↳ prefix (which is dimmed in actual rendering)
-			expect(lines.some((line) => line.includes("↳ Install dependencies"))).toBe(true)
-			expect(lines.some((line) => line.includes("↳ Configure build"))).toBe(true)
-			expect(lines.some((line) => line.includes("↳ Run tests"))).toBe(true)
-			expect(lines.some((line) => line.includes("↳ Deploy"))).toBe(true)
-		} finally {
-			unregister()
-		}
-	})
-
 	it("renders global-scope items with standard styling regardless of content prefix", () => {
 		// Edge case: ferment-formatted todos accidentally written to global scope.
 		// These should get standard global styling, NOT ferment-specific styling
@@ -617,72 +577,15 @@ describe("todo widget helpers", () => {
 		expect(lines.some((line) => line.includes("↳ Step 1"))).toBe(true)
 	})
 
-	it("shows all scopes together: ferment phase, step sub-tasks, and global", () => {
-		// Populate all three scopes simultaneously
-		applyWriteTodos(
-			{
-				scope: { kind: "ferment", phaseId: "phase-1" },
-				todos: [
-					{ content: "[Phase 1] Build", status: "in_progress", activeForm: "Build" },
-					{ content: "↳ Write code", status: "completed" },
-					{ content: "↳ Run tests", status: "in_progress" },
-				],
-			},
-			TEST_SESSION_ID,
-		)
-		applyWriteTodos(
-			{
-				scope: { kind: "ferment-step", phaseId: "phase-1", stepId: "step-2" },
-				todos: [
-					{ content: "check output", status: "pending" },
-					{ content: "fix lint", status: "in_progress" },
-				],
-			},
-			TEST_SESSION_ID,
-		)
-		applyWriteTodos(
-			{
-				scope: { kind: "global" },
-				todos: [{ content: "review PR", status: "pending" }],
-			},
-			TEST_SESSION_ID,
-		)
-
-		const lines = __test_buildTodoLines(theme, TEST_SESSION_ID)
-
-		// All three scope headers should appear
-		expect(lines).toContain("Todos · Ferment (phase-1)")
-		expect(lines).toContain("Todos · Step (phase-1/step-2)")
-		expect(lines).toContain("Todos · Global")
-
-		// Ferment phase todos
-		expect(lines.some((l) => l.includes("Build"))).toBe(true)
-		expect(lines.some((l) => l.includes("↳ Write code"))).toBe(true)
-		expect(lines.some((l) => l.includes("↳ Run tests"))).toBe(true)
-
-		// Step sub-tasks
-		expect(lines.some((l) => l.includes("check output"))).toBe(true)
-		expect(lines.some((l) => l.includes("fix lint"))).toBe(true)
-
-		// Global todo
-		expect(lines.some((l) => l.includes("review PR"))).toBe(true)
-	})
-
 	it("status bar counts todos across all scopes", () => {
 		applyWriteTodos(
 			{
-				scope: { kind: "ferment", phaseId: "phase-1" },
-				todos: [
-					{ content: "[Phase 1] Build", status: "in_progress" },
-					{ content: "↳ Step 1", status: "completed" },
-				],
-			},
-			TEST_SESSION_ID,
-		)
-		applyWriteTodos(
-			{
 				scope: { kind: "global" },
-				todos: [{ content: "global task", status: "pending" }],
+				todos: [
+					{ id: 1, content: "Build", status: "in_progress" },
+					{ id: 2, content: "Write tests", status: "completed" },
+					{ id: 3, content: "global task", status: "pending" },
+				],
 			},
 			TEST_SESSION_ID,
 		)
@@ -1026,33 +929,6 @@ describe("todo widget — single-line header and auto-collapse", () => {
 		const lines = renderWidget(setWidget)
 		expect(lines).toContain("▼ Todos · Global · 0/1 (F7 to collapse)")
 		expect(lines.filter((line) => line === "Todos · Global")).toEqual([])
-	})
-
-	it("labels each scope group when multiple scopes have todos", () => {
-		const setWidget = vi.fn()
-		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
-		applyWriteTodos(
-			{
-				scope: { kind: "ferment-step", phaseId: "phase-1", stepId: "step-1" },
-				todos: [{ content: "step task", status: "in_progress" }],
-			},
-			TEST_SESSION_ID,
-		)
-		applyWriteTodos({ todos: [{ content: "global task", status: "pending" }] }, TEST_SESSION_ID)
-
-		openTodoWidget(ctx)
-
-		// On a 3-row-budget terminal the global row rolls out of view; a tall
-		// terminal (5-row budget) still shows both scope groups in full.
-		const component = setWidget.mock.calls[0][1]
-		setTodoAgentActive(ctx, true)
-		const tall = component({ requestRender: vi.fn(), terminal: { rows: 80 } }, theme).render(80)
-		// Aggregate header counts both scopes (no single scope name)
-		expect(tall).toContain("▼ Todos · 0/2 · ⠋ 1 running (F7 to collapse)")
-		expect(tall).toContain("Todos · Step (phase-1/step-1)")
-		expect(tall).toContain("Todos · Global")
-		expect(tall).toContain("  ⠋ step task")
-		expect(tall).toContain("  ○ global task")
 	})
 
 	it("renders a one-line empty state", () => {

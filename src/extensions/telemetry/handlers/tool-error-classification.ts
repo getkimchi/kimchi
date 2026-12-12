@@ -37,7 +37,6 @@
  * text; canonicalization guarantees apply to recognized families only.
  */
 
-import { isFermentToolName } from "../../ferment/tool-names.js"
 import {
 	CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON,
 	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
@@ -462,8 +461,8 @@ function classifyEngineValidationError(fullMsg: string): ToolErrorClassification
 
 /**
  * Classify a tool error message for telemetry. Pure — no I/O, never throws.
- * Tool scoping matters: edit/read/path/ferment/ask_user families only apply
- * to the tools their producers serve; harness gates and engine validation
+ * Tool scoping matters: edit/read/path families only apply to the tools
+ * their producers serve; harness gates and engine validation
  * are the one cross-tool exception. Ordering is most-specific first, with
  * bash terminal status resolved before gate-like output prefixes.
  */
@@ -543,44 +542,6 @@ export function classifyToolError(toolName: string, fullMsg: string): ToolErrorC
 	// stays in the error funnel with a canonical message.
 	if (msg === "Permission mode changed too many times during prompt") {
 		return { kind: "failure", message: "Permission mode flap" }
-	}
-
-	if (isFermentToolName(toolName)) {
-		if (
-			/^Event "[^"]+" is not valid in state "/.test(msg) ||
-			msg.startsWith("Cannot start new step — ") ||
-			/^Ferment not found[.:]/.test(msg)
-		) {
-			return { kind: "blocked", message: "Ferment state guard" }
-		}
-		// Ferment argument-validation families (ferment/tools/lifecycle.ts
-		// parseJsonArray + gate-validation.ts): the model passed malformed
-		// or failing arguments — agent friction, not anomalies. All three
-		// parseJsonArray variants plus the gate-object shape check.
-		const fermentField = msg.match(
-			/^Field "([a-z0-9_.]+)" (?:must be an array|was a JSON string, but it did not decode to an array|was a string, but it did not contain a valid JSON array)\./,
-		)
-		if (fermentField)
-			return { kind: "model_mistake", message: "Ferment argument not valid JSON", attrs: { field: fermentField[1] } }
-		if (msg.startsWith("Every gate object requires {id, verdict, rationale, evidence}. Fix these and retry:")) {
-			return { kind: "model_mistake", message: "Ferment gate objects invalid" }
-		}
-		if (
-			/^complete_ferment refused — agent self-flagged on \d+ ferment gate\(s\):/.test(msg) ||
-			/^Call refused — agent self-flagged on \d+ gate\(s\):/.test(msg)
-		) {
-			return { kind: "model_mistake", message: "Ferment self-flagged" }
-		}
-		// The remaining self-flagged refusals share one harness-owned core —
-		// `agent self-flagged on N (plan|ferment|step) gate(s):` — under five
-		// different producer prefixes (lifecycle.ts scope/complete/propose,
-		// steps.ts with model-authored step text before the core, and the
-		// ASCII-hyphen step variant). Matching the core instead of per-shape
-		// literals keeps future wording drift from leaking the free-text
-		// gate lines into the raw fallback.
-		if (/agent self-flagged on \d+ (?:plan |ferment |step )?gate\(s\):/.test(msg)) {
-			return { kind: "model_mistake", message: "Ferment self-flagged" }
-		}
 	}
 
 	// Declines — user decisions, by definition not failures.

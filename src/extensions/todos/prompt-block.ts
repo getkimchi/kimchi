@@ -8,8 +8,7 @@ Use mark_todo as the default for status changes, create_todos for the initial li
 
 /** Static system-prompt block: the todo-usage guidance. Content is constant —
  *  live todo state is injected per-turn via the transient `context` event
- *  (`context-state.ts`), and the ferment-specific supplement lives in its own
- *  dynamic block (`ferment-prompt-block.ts`). This file must stay free of
+ *  (`context-state.ts`). This file must stay free of
  *  volatile-store imports; the cache-stability contract test enforces it. */
 export function renderTodoPromptBlock(): string {
 	return TODO_GUIDANCE

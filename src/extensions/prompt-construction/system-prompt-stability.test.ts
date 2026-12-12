@@ -1,28 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { createEventBus } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Ferment } from "../../ferment/types.js"
 import { createContext } from "../__mocks__/context.js"
 import { TriggerEngine } from "../behaviours/engine.js"
 import type { ResolverIO } from "../behaviours/session-context.js"
 import { tool } from "../behaviours/triggers.js"
 import type { TriggeredBehaviour } from "../behaviours/types.js"
 import { BEHAVIOUR_BODY_TYPE, wireBehaviours } from "../behaviours/wiring.js"
-import { emitFermentDomainEvent } from "../ferment/domain-events-emitter.js"
-import { registerFermentLifecycleContext } from "../ferment/lifecycle-context.js"
-import { buildFermentPromptBlock } from "../ferment/prompt-block.js"
-import { createDefaultFermentRuntime } from "../ferment/runtime.js"
-import { setActive } from "../ferment/state.js"
-import { registerFermentTodoSync } from "../ferment/todo-sync.js"
 import { buildPlanModeSupplementBlock } from "../permissions/index.js"
 import type { PermissionModeState } from "../permissions/types.js"
 import { TODO_CUSTOM_ENTRY_TYPE } from "../todos/constants.js"
-import { FERMENT_TODO_GUIDANCE } from "../todos/ferment-prompt-block.js"
 import todosExtension, { TODO_EARLY_NUDGE_THRESHOLD } from "../todos/index.js"
 import { __resetTodoStore, applyWriteTodos } from "../todos/store.js"
 import { createSystemPromptBlocks } from "./index.js"
 import { buildSystemPrompt, type EnvironmentInfo } from "./system-prompt.js"
-import { renderSystemPromptBlocks } from "./system-prompt-blocks.js"
 
 type ExtensionHandler = (event: unknown, ctx: ExtensionContext) => unknown | Promise<unknown>
 
@@ -40,7 +31,7 @@ interface MessageLike {
 
 /** Custom types whose persisted history entries are multi-copy suppressed by
  *  the deterministic context-view strip (keep newest only). */
-const SUPPRESSED_STATE_TYPES = new Set(["todo-state", "ferment-lifecycle"])
+const SUPPRESSED_STATE_TYPES = new Set(["todo-state"])
 
 function nonStateMessages(view: MessageLike[]): MessageLike[] {
 	return view.filter((m) => !SUPPRESSED_STATE_TYPES.has(String(m.customType)))
@@ -67,41 +58,13 @@ const tools = [
 	{ name: "bash", description: "Execute bash commands" },
 ]
 
-function makeFerment(overrides: Partial<Ferment> = {}): Ferment {
-	return {
-		id: "ferment-stability-test",
-		name: "System Prompt Stability Ferment",
-		status: "running",
-		worktree: { path: "/tmp" },
-		scoping: {},
-		phases: [
-			{
-				id: "phase-1",
-				index: 1,
-				name: "Implementation",
-				goal: "do the work",
-				status: "active",
-				steps: [
-					{ id: "step-1", index: 1, description: "Write the code", status: "running" },
-					{ id: "step-2", index: 2, description: "Run the tests", status: "pending" },
-				],
-			},
-		],
-		decisions: [],
-		memories: [],
-		createdAt: new Date().toISOString(),
-		updatedAt: new Date().toISOString(),
-		...overrides,
-	}
-}
-
 function extractTodoContextText(result: ContextResult): string {
 	return (result?.messages ?? [])
 		.map((message) => (typeof message.content === "string" ? message.content : JSON.stringify(message.content)))
 		.join("\n")
 }
 
-type WorkflowSurface = "non-ferment" | "ferment-interactive" | "ferment-oneshot"
+type WorkflowSurface = "non-ferment"
 
 interface TestHarness {
 	surface: WorkflowSurface
@@ -123,10 +86,6 @@ interface TestHarness {
 
 function createHarness(surface: WorkflowSurface): TestHarness {
 	const handlers = new Map<string, ExtensionHandler[]>()
-	const isOneshot = surface === "ferment-oneshot"
-	const activeFerment = surface === "non-ferment" ? undefined : makeFerment()
-
-	const runtime = createDefaultFermentRuntime()
 
 	// Messages sent via pi.sendMessage persist into session history in
 	// production (custom_message entries); the harness mirrors that append so
@@ -146,7 +105,7 @@ function createHarness(surface: WorkflowSurface): TestHarness {
 		sendUserMessage: vi.fn(),
 		getActiveTools: vi.fn(() => []),
 		getAllTools: vi.fn(() => []),
-		getFlag: vi.fn((name: string) => (name === "ferment-oneshot" ? isOneshot : undefined)),
+		getFlag: vi.fn(),
 		setFlag: vi.fn(),
 		on: vi.fn((event: string, handler: ExtensionHandler) => {
 			const list = handlers.get(event) ?? []
@@ -163,19 +122,7 @@ function createHarness(surface: WorkflowSurface): TestHarness {
 		},
 	})
 
-	// Register the ferment planning block per test (from beforeEach), NOT at
-	// construction time: createSystemPromptBlocks installs its pi-level
-	// session_start binding listener only on the first call, so block
-	// registration must follow a defined order after todosExtension.
-	function registerPlanningBlock(): void {
-		if (!activeFerment) return
-		createSystemPromptBlocks(pi, "ferment").register({
-			id: "ferment-planning-block",
-			suppress: () => new Set(),
-			render: () => buildFermentPromptBlock(ctx, pi, runtime),
-		})
-		registerFermentLifecycleContext(pi, runtime)
-	}
+	function registerPlanningBlock(): void {}
 
 	async function fire(event: string, payload: unknown): Promise<unknown> {
 		let result: unknown
@@ -268,7 +215,7 @@ function createHarness(surface: WorkflowSurface): TestHarness {
  *  in each afterEach, so no state can leak between tests. */
 describe("system prompt stability contract", () => {
 	describe("global todo volatility across all workflows", () => {
-		for (const surface of ["non-ferment", "ferment-interactive", "ferment-oneshot"] as WorkflowSurface[]) {
+		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
 			describe(`workflow: ${surface}`, () => {
 				let harness: TestHarness
 				let unsubscribeTodoSync: (() => void) | undefined
@@ -276,10 +223,8 @@ describe("system prompt stability contract", () => {
 				beforeEach(async () => {
 					harness = createHarness(surface)
 					__resetTodoStore()
-					setActive(surface === "non-ferment" ? undefined : makeFerment())
 					todosExtension(harness.pi)
 					harness.registerPlanningBlock()
-					unsubscribeTodoSync = registerFermentTodoSync(harness.pi, SESSION_ID)
 					await harness.fire("session_start", { reason: "new" })
 				})
 
@@ -287,7 +232,6 @@ describe("system prompt stability contract", () => {
 					await harness.fire("session_shutdown", {})
 					unsubscribeTodoSync?.()
 					unsubscribeTodoSync = undefined
-					setActive(undefined)
 					__resetTodoStore()
 				})
 
@@ -295,13 +239,6 @@ describe("system prompt stability contract", () => {
 					const promptBefore = await harness.buildFinalSystemPrompt()
 					expect(promptBefore).toContain("## Todos")
 					expect(await harness.buildContextText()).not.toContain("## Current Todos")
-
-					if (surface !== "non-ferment") {
-						// Production emits phase activation before the first running-phase
-						// turn; the lifecycle block arrives via that persisted event.
-						emitFermentDomainEvent(harness.pi.events, { type: "activate_phase", phaseId: "phase-1" }, makeFerment())
-						expect(await harness.buildContextText()).toContain("## Current lifecycle state")
-					}
 
 					applyWriteTodos({ todos: [{ content: "initial task", status: "pending" }] }, SESSION_ID)
 					const afterAdd = await harness.buildContextText()
@@ -325,7 +262,7 @@ describe("system prompt stability contract", () => {
 	})
 
 	describe("persisted state delivery", () => {
-		for (const surface of ["non-ferment", "ferment-interactive", "ferment-oneshot"] as WorkflowSurface[]) {
+		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
 			describe(`workflow: ${surface}`, () => {
 				let harness: TestHarness
 				let unsubscribeTodoSync: (() => void) | undefined
@@ -333,10 +270,8 @@ describe("system prompt stability contract", () => {
 				beforeEach(async () => {
 					harness = createHarness(surface)
 					__resetTodoStore()
-					setActive(surface === "non-ferment" ? undefined : makeFerment())
 					todosExtension(harness.pi)
 					harness.registerPlanningBlock()
-					unsubscribeTodoSync = registerFermentTodoSync(harness.pi, SESSION_ID)
 					await harness.fire("session_start", { reason: "new" })
 				})
 
@@ -344,7 +279,6 @@ describe("system prompt stability contract", () => {
 					await harness.fire("session_shutdown", {})
 					unsubscribeTodoSync?.()
 					unsubscribeTodoSync = undefined
-					setActive(undefined)
 					__resetTodoStore()
 				})
 
@@ -405,7 +339,7 @@ describe("system prompt stability contract", () => {
 	})
 
 	describe("request-level prefix containment", () => {
-		for (const surface of ["non-ferment", "ferment-interactive", "ferment-oneshot"] as WorkflowSurface[]) {
+		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
 			describe(`workflow: ${surface}`, () => {
 				let harness: TestHarness
 				let unsubscribeTodoSync: (() => void) | undefined
@@ -413,10 +347,8 @@ describe("system prompt stability contract", () => {
 				beforeEach(async () => {
 					harness = createHarness(surface)
 					__resetTodoStore()
-					setActive(surface === "non-ferment" ? undefined : makeFerment())
 					todosExtension(harness.pi)
 					harness.registerPlanningBlock()
-					unsubscribeTodoSync = registerFermentTodoSync(harness.pi, SESSION_ID)
 					await harness.fire("session_start", { reason: "new" })
 				})
 
@@ -424,7 +356,6 @@ describe("system prompt stability contract", () => {
 					await harness.fire("session_shutdown", {})
 					unsubscribeTodoSync?.()
 					unsubscribeTodoSync = undefined
-					setActive(undefined)
 					__resetTodoStore()
 				})
 
@@ -501,193 +432,18 @@ describe("system prompt stability contract", () => {
 		}
 	})
 
-	describe("ferment todo-sync volatility", () => {
-		for (const surface of ["ferment-interactive", "ferment-oneshot"] as WorkflowSurface[]) {
-			describe(`workflow: ${surface}`, () => {
-				let harness: TestHarness
-				let unsubscribeTodoSync: (() => void) | undefined
-				let ferment: Ferment
-
-				beforeEach(async () => {
-					harness = createHarness(surface)
-					__resetTodoStore()
-					ferment = makeFerment()
-					setActive(ferment)
-					todosExtension(harness.pi)
-					harness.registerPlanningBlock()
-					unsubscribeTodoSync = registerFermentTodoSync(harness.pi, SESSION_ID)
-					await harness.fire("session_start", { reason: "new" })
-				})
-
-				afterEach(async () => {
-					await harness.fire("session_shutdown", {})
-					unsubscribeTodoSync?.()
-					unsubscribeTodoSync = undefined
-					setActive(undefined)
-					__resetTodoStore()
-				})
-
-				it("keeps the assembled system prompt stable while ferment-scoped todo state changes", async () => {
-					emitFermentDomainEvent(harness.pi.events, { type: "activate_phase", phaseId: "phase-1" }, ferment)
-					emitFermentDomainEvent(
-						harness.pi.events,
-						{ type: "start_step", phaseId: "phase-1", stepId: "step-1" },
-						ferment,
-					)
-
-					applyWriteTodos({ todos: [{ content: "write parser", status: "in_progress" }] }, SESSION_ID)
-
-					const promptBefore = await harness.buildFinalSystemPrompt()
-					const contextBefore = await harness.buildContextText()
-					expect(promptBefore).toContain("## Todos")
-					expect(contextBefore).toContain("## Current Todos")
-					expect(contextBefore).toContain("## Current lifecycle state")
-					expect(contextBefore).toContain("write parser")
-
-					// State blocks must have arrived via persistence, not context pushes.
-					expect(
-						harness
-							.getSentMessages()
-							.map((call) => (call.message as { customType?: string }).customType)
-							.filter((type) => type === "todo-state" || type === "ferment-lifecycle"),
-					).not.toHaveLength(0)
-
-					const completedStepFerment: Ferment = {
-						...ferment,
-						phases: ferment.phases.map((phase) => ({
-							...phase,
-							steps: phase.steps.map((step) => (step.id === "step-1" ? { ...step, status: "done" as const } : step)),
-						})),
-					}
-					setActive(completedStepFerment)
-					emitFermentDomainEvent(
-						harness.pi.events,
-						{ type: "complete_step", phaseId: "phase-1", stepId: "step-1" },
-						completedStepFerment,
-					)
-
-					const promptAfter = await harness.buildFinalSystemPrompt()
-					const contextAfter = await harness.buildContextText()
-
-					expect(promptAfter).toBe(promptBefore)
-					expect(contextAfter).not.toBe(contextBefore)
-				})
-
-				it("keeps the assembled system prompt stable when a ferment phase completes", async () => {
-					emitFermentDomainEvent(harness.pi.events, { type: "activate_phase", phaseId: "phase-1" }, ferment)
-					emitFermentDomainEvent(
-						harness.pi.events,
-						{ type: "start_step", phaseId: "phase-1", stepId: "step-1" },
-						ferment,
-					)
-					applyWriteTodos({ todos: [{ content: "ship change", status: "pending" }] }, SESSION_ID)
-
-					const promptBefore = await harness.buildFinalSystemPrompt()
-					const contextBefore = await harness.buildContextText()
-
-					const completedStepFerment: Ferment = {
-						...ferment,
-						phases: ferment.phases.map((phase) => ({
-							...phase,
-							steps: phase.steps.map((step) => (step.id === "step-1" ? { ...step, status: "done" as const } : step)),
-						})),
-					}
-					setActive(completedStepFerment)
-					emitFermentDomainEvent(
-						harness.pi.events,
-						{ type: "complete_step", phaseId: "phase-1", stepId: "step-1" },
-						completedStepFerment,
-					)
-
-					const completedPhaseFerment: Ferment = {
-						...completedStepFerment,
-						phases: completedStepFerment.phases.map((phase) => ({
-							...phase,
-							status: "completed" as const,
-						})),
-					}
-					setActive(completedPhaseFerment)
-					emitFermentDomainEvent(
-						harness.pi.events,
-						{ type: "complete_phase", phaseId: "phase-1", summary: "done" },
-						completedPhaseFerment,
-					)
-
-					const promptAfter = await harness.buildFinalSystemPrompt()
-					const contextAfter = await harness.buildContextText()
-
-					expect(promptAfter).toBe(promptBefore)
-					expect(contextAfter).not.toBe(contextBefore)
-					expect(contextAfter).not.toContain("ship change")
-				})
-			})
-		}
-	})
-
-	describe("todo-guidance vs ferment supplement split", () => {
-		let harness: TestHarness
-
-		beforeEach(async () => {
-			harness = createHarness("non-ferment")
-			__resetTodoStore()
-			setActive(undefined)
-			todosExtension(harness.pi)
-			await harness.fire("session_start", { reason: "new" })
-		})
-
-		afterEach(async () => {
-			await harness.fire("session_shutdown", {})
-			setActive(undefined)
-			__resetTodoStore()
-		})
-
-		it("holds the static todo-guidance block byte-identical while the supplement appears and disappears with ferment activation", async () => {
-			const blocksBefore = renderSystemPromptBlocks(SESSION_ID, { mode: "single" })
-			expect(blocksBefore.map((b) => `${b.owner}/${b.id}`)).toEqual(["todos/todo-guidance"])
-			const promptBefore = await harness.buildFinalSystemPrompt()
-			expect(promptBefore).toContain("## Todos")
-			expect(promptBefore).not.toContain(FERMENT_TODO_GUIDANCE)
-
-			setActive(makeFerment())
-
-			const blocksActive = renderSystemPromptBlocks(SESSION_ID, { mode: "single" })
-			expect(blocksActive.map((b) => `${b.owner}/${b.id}`)).toEqual([
-				"todos/todo-guidance",
-				"todos/todo-guidance-ferment",
-			])
-			// The static block is byte-identical — activation mutates only the supplement.
-			expect(blocksActive[0]?.content).toBe(blocksBefore[0]?.content)
-			expect(blocksActive[1]?.content).toBe(FERMENT_TODO_GUIDANCE)
-
-			const promptActive = await harness.buildFinalSystemPrompt()
-			// The supplement renders immediately after the base guidance (sorted
-			// block ids), so the prompt contains the exact guidance+supplement
-			// sequence as one contiguous run of todo instructions.
-			expect(promptActive).toContain(`${blocksBefore[0]?.content}\n\n${FERMENT_TODO_GUIDANCE}`)
-
-			setActive(undefined)
-
-			expect(renderSystemPromptBlocks(SESSION_ID, { mode: "single" })).toEqual(blocksBefore)
-			// Full byte-identity restored: ferment activation leaves no residue in
-			// the prompt a cached prefix would see.
-			expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
-		})
-	})
-
 	describe("todo early-nudge trigger boundary", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
 			harness = createHarness("non-ferment")
 			__resetTodoStore()
-			setActive(undefined)
 			todosExtension(harness.pi)
 			await harness.fire("session_start", { reason: "new" })
 		})
 
 		afterEach(async () => {
 			await harness.fire("session_shutdown", {})
-			setActive(undefined)
 			__resetTodoStore()
 		})
 
@@ -781,7 +537,6 @@ describe("system prompt stability contract", () => {
 		beforeEach(async () => {
 			harness = createHarness("non-ferment")
 			__resetTodoStore()
-			setActive(undefined)
 			todosExtension(harness.pi)
 			wireBehaviours(harness.pi, [glabBehaviour], { resolverIO: stubResolverIO })
 			await harness.fire("session_start", { reason: "new" })
@@ -789,7 +544,6 @@ describe("system prompt stability contract", () => {
 
 		afterEach(async () => {
 			await harness.fire("session_shutdown", {})
-			setActive(undefined)
 			__resetTodoStore()
 		})
 
@@ -837,7 +591,6 @@ describe("system prompt stability contract", () => {
 		beforeEach(async () => {
 			harness = createHarness("non-ferment")
 			__resetTodoStore()
-			setActive(undefined)
 			mode = { mode: "plan", initiatedBy: "user", source: "runtime" }
 			todosExtension(harness.pi)
 			createSystemPromptBlocks(harness.pi, "permissions").register(buildPlanModeSupplementBlock(() => mode))
@@ -846,7 +599,6 @@ describe("system prompt stability contract", () => {
 
 		afterEach(async () => {
 			await harness.fire("session_shutdown", {})
-			setActive(undefined)
 			__resetTodoStore()
 		})
 
@@ -889,7 +641,6 @@ describe("system prompt stability contract", () => {
 		beforeEach(async () => {
 			harness = createHarness("non-ferment")
 			__resetTodoStore()
-			setActive(undefined)
 			engine = new TriggerEngine([behaviour])
 			todosExtension(harness.pi)
 			const behaviourBlocks = createSystemPromptBlocks(harness.pi, "behaviours")
@@ -906,7 +657,6 @@ describe("system prompt stability contract", () => {
 
 		afterEach(async () => {
 			await harness.fire("session_shutdown", {})
-			setActive(undefined)
 			__resetTodoStore()
 		})
 

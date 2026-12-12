@@ -17,8 +17,6 @@ import { getActiveAgentCount } from "../extensions/agents/index.js"
 import { isAutoRoutedModel } from "../extensions/auto-model/constants.js"
 import { getBillingStatusLine } from "../extensions/billing/status.js"
 import { formatBudgetStatusLine, formatCreditsStatusLine } from "../extensions/billing/status-line-format.js"
-import { getActiveFerment, getFermentContinuationPolicy } from "../extensions/ferment/index.js"
-import { formatFermentStatusLineDisplay } from "../extensions/ferment/status-line.js"
 import { formatCount } from "../extensions/format.js"
 import { getPermissionMode } from "../extensions/permissions/mode-controller.js"
 import { peekActiveTags } from "../extensions/tags.js"
@@ -49,15 +47,10 @@ export type SegmentId =
 
 /** Raw inputs preserved on segments that have compact forms, so compaction
  *  steps can rebuild the colorized text without round-tripping through ANSI.
- *
- *  `ferment` is the odd one out: instead of storing inputs and rebuilding the
- *  whole segment, it just stashes the leading colorized `Ferment: ` substring
- *  so the compaction step can slice it off in place. Cheaper than a rebuild
- *  and the segment's tail is identical in both forms anyway. */
+ */
 type SegmentRaw =
 	| { kind: "context"; percent: number; pctColor?: "error" | "warning" }
 	| { kind: "budget"; percentage: string }
-	| { kind: "ferment"; prefix: string; prefixWidth: number }
 	| { kind: "ferment-v2"; state: string }
 	| { kind: "work-pr"; compact: string }
 
@@ -302,19 +295,6 @@ export function buildContextCompact(ctx: CompactionContext, percent: number, pct
 	}
 }
 
-/** Compaction action for ferment: drop the leading colorized `ferment:`
- *  substring in place. The rest of the segment is unchanged, so no rebuild. */
-function dropFermentPrefix(segs: Segment[]): boolean {
-	const idx = segs.findIndex((s) => s.id === "ferment")
-	if (idx === -1) return false
-	const seg = segs[idx]
-	if (seg.raw?.kind !== "ferment") return false
-	if (!seg.text.startsWith(seg.raw.prefix)) return false
-	const newText = seg.text.slice(seg.raw.prefix.length)
-	segs[idx] = { id: seg.id, text: newText, width: seg.width - seg.raw.prefixWidth }
-	return true
-}
-
 /** Regex to strip trailing shortcut hints like "→ shift+tab" or "→ option+tab"
  *  from segments that have them. Tolerates compound SGR runs on both sides:
  *  pi 1.3 dim tokens open as `\x1b[<color>m\x1b[2m` and close as `\x1b[22;39m`, so a
@@ -378,10 +358,6 @@ const STEPS: CompactionStep[] = [
 	{
 		name: "drop-shortcut-hints",
 		apply: (segs) => stripShortcutHintsAcross(segs, ["permissions", "model", "ferment"]),
-	},
-	{
-		name: "drop-ferment-prefix",
-		apply: (segs) => dropFermentPrefix(segs),
 	},
 	{
 		name: "compact-ferment-v2",
@@ -776,30 +752,10 @@ function buildFermentSegment(
 			raw: { kind: "ferment-v2", state: runStatus.split(" · ")[0] },
 		}
 	}
-	const display = formatFermentStatusLineDisplay(getActiveFerment(), getFermentContinuationPolicy(), {
-		dim: (s) => dimText(theme, s),
-		accent: (s) => accentText(theme, s),
-	})
-	// No active ferment: only show the placeholder when the user has
-	// explicitly pinned the segment (so they can see it's wired up but
-	// idle). Unpinned, hide it entirely — "Ferment: —" is noise when no
-	// ferment is running.
-	if (!display) {
-		if (!pinned) return null
-		const text = `${dimText(theme, "Ferment:")} ${dimText(theme, "—")}`
-		return { id: "ferment", text, width: visibleWidth(text) }
-	}
-
-	// Active ferment: always render, even when unpinned. The status line is
-	// the primary surface for ferment progress and must not be hidden by
-	// default. This matches the ScriptFooter path (ui.ts) which shows the
-	// ferment segment unconditionally when there is one.
-	return {
-		id: "ferment",
-		text: display.text,
-		width: display.width,
-		raw: { kind: "ferment", prefix: display.prefix, prefixWidth: display.prefixWidth },
-	}
+	// No active V2 run: show the placeholder only when the user pinned it.
+	if (!pinned) return null
+	const text = `${dimText(theme, "Ferment:")} ${dimText(theme, "—")}`
+	return { id: "ferment", text, width: visibleWidth(text) }
 }
 
 export interface StatusLineBuildContext {

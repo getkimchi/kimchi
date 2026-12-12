@@ -151,7 +151,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `ferment_v3.ended` | A V3 run verifies its PR, stops, is replaced, or ends with its session | `run_id`, `outcome` (`pr_opened` / `stopped` / `replaced` / `session_ended`), `duration_ms` |
 
 > **Privacy:** `remote_execution.*` events carry only the `origin` enum
-> (`"plan"` / `"plan-mode"` / `"ferment plan"`) plus numeric aggregates
+> (`"plan"` / `"plan-mode"`) plus numeric aggregates
 > (durations, counts, token totals). Plan text, prompts, results,
 > and file paths are never emitted.
 

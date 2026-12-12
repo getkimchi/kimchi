@@ -12,6 +12,9 @@ import type { RiskScore, Rule } from "./types.js"
 
 export { withWorkingHidden }
 
+export const EXECUTE_LOCAL_DECISION_OPTION = "Execute the plan locally"
+export const CLOUD_DECISION_OPTION = "Execute the plan in a remote workspace"
+
 export type ApprovalOutcome =
 	| { kind: "allow-once" }
 	| { kind: "allow-remember"; rules: Rule[] }

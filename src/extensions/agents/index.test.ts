@@ -8,50 +8,18 @@ import { getForegroundJoinGate } from "./foreground-continuation.js"
 import {
 	AGENT_MODEL_PARAMETER_DESCRIPTION,
 	buildAgentToolGuidelines,
-	buildAutoResumeNote,
 	buildRunInBackgroundParameterDescription,
 	clearSubagentMessengersForTest,
+	getStatusInstruction,
 	hasBudgetRetryCandidateForTest,
 	listSubagents,
 	messageSubagent,
 	resumeFermentV2VerifierAgent,
 	setActiveManagerForTest,
-	shouldAutoResumeFermentWorker,
 	spawnFermentV2VerifierAgent,
-	spawnGraderAgent,
 	summaryForStatus,
 } from "./index.js"
-
-describe("shouldAutoResumeFermentWorker", () => {
-	const base = {
-		status: "aborted",
-		abortReason: "max_turns" as const,
-		session: {},
-		taskRef: { kind: "ferment_step" },
-		resumeAttempts: [],
-	}
-	it("fires for a ferment step worker killed by turns or duration on first attempt", () => {
-		expect(shouldAutoResumeFermentWorker({ ...base })).toBe(true)
-		expect(shouldAutoResumeFermentWorker({ ...base, abortReason: "max_duration" as const })).toBe(true)
-	})
-	it("does NOT fire on second exhaustion, non-ferment agents, or non-budget aborts", () => {
-		expect(shouldAutoResumeFermentWorker({ ...base, resumeAttempts: [{}] })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, taskRef: { kind: "other" } })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, taskRef: undefined })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, abortReason: "token_budget" as const })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, abortReason: "inactivity" as const })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, status: "completed" })).toBe(false)
-		expect(shouldAutoResumeFermentWorker({ ...base, session: null })).toBe(false)
-	})
-})
-
-describe("buildAutoResumeNote", () => {
-	it("labels the limit from the PRE-resume abort reason (review regression: resume clears abortReason)", () => {
-		expect(buildAutoResumeNote("max_turns")).toContain("hit the turn limit")
-		expect(buildAutoResumeNote("max_duration")).toContain("hit the duration limit")
-		expect(buildAutoResumeNote(undefined)).toBe("")
-	})
-})
+import { buildAgentRecoveryGuidance, classifyAgentOutcome } from "./manager/agent-manager.js"
 
 describe("summaryForStatus", () => {
 	it("labels token-budget aborts distinctly from max-turn aborts", () => {
@@ -207,9 +175,10 @@ vi.mock("./manager/agent-manager.js", () => {
 		buildAgentOutcome: vi.fn().mockReturnValue({
 			outcome: "completed",
 			reason: undefined,
-			remaining_steps: [],
 			recovery_guidance: undefined,
 		}),
+		classifyAgentOutcome: vi.fn(),
+		buildAgentRecoveryGuidance: vi.fn(),
 	}
 })
 
@@ -745,44 +714,15 @@ describe("Agent tool fail-closed type validation (issue #1678)", () => {
 		expect(tool.description).toContain("General-Purpose")
 	})
 })
-describe("spawnGraderAgent", () => {
-	const JUDGE_MODEL = { provider: "kimchi-dev", id: "judge-model", name: "judge-model" }
-	const PARENT_MODEL = { provider: "kimchi-dev", id: "parent-model", name: "Parent" }
-	afterEach(() => {
-		setActiveManagerForTest(undefined)
-	})
-
-	it("runs the Grader on the session model (no model option)", async () => {
-		const registry = {
-			find: (provider: string, modelId: string) =>
-				[JUDGE_MODEL, PARENT_MODEL].find((m) => m.provider === provider && m.id === modelId),
-			getAvailable: () => [JUDGE_MODEL, PARENT_MODEL],
-		}
-		const ctx = createContext({ model: { id: "parent-model" }, modelRegistry: registry })
-		const spawnAndWait = vi.fn(
-			async (
-				_pi: unknown,
-				_ctx: unknown,
-				_type: string,
-				_prompt: string,
-				_options: { model?: unknown },
-			): Promise<{ result: string; status: string }> => ({ result: "", status: "completed" }),
-		)
-		setActiveManagerForTest({ spawnAndWait } as unknown as MockedAgentManager)
-
-		const pi = makeMockPi()
-		await spawnGraderAgent(pi, ctx, "grade this ferment")
-
-		expect(spawnAndWait).toHaveBeenCalledTimes(1)
-		const options = spawnAndWait.mock.calls[0]?.[4] as { model?: unknown }
-		expect(options.model).toBeUndefined()
-	})
-})
 
 describe("spawnFermentV2VerifierAgent", () => {
 	const verifierModel = { provider: "kimchi-dev", id: "glm-5.3", name: "glm" } as Parameters<
 		typeof spawnFermentV2VerifierAgent
 	>[3]["model"]
+
+	beforeEach(() => {
+		setActiveManagerForTest(undefined)
+	})
 
 	afterEach(() => {
 		setActiveManagerForTest(undefined)
@@ -1088,26 +1028,6 @@ describe("user abort suppresses the remote completion dropdown", () => {
 		manager.onComplete(makeCloudRecord(5_000))
 
 		expect(vi.mocked(handleRemoteCompletion)).not.toHaveBeenCalled()
-	})
-
-	it("leaves a breadcrumb instead of resuming when the user aborted a ferment cloud run", () => {
-		vi.setSystemTime(10_000)
-		const pi = makeMockPi()
-		agentsExtension(pi)
-		const manager = currentManager()
-
-		// Agent started at t=5000; the user aborts the turn at t=10000 (mid-run).
-		const notify = vi.fn()
-		const record = {
-			...makeCloudRecord(5_000),
-			fermentId: "ferment-1",
-			spawnCtx: { hasUI: true, sessionManager: { getSessionId: () => "spawn-session" }, ui: { notify } },
-		}
-		fireTurnEnd(pi, "aborted")
-		manager.onComplete(record)
-
-		expect(vi.mocked(handleRemoteCompletion)).not.toHaveBeenCalled()
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("/ferment resume"), "info")
 	})
 
 	it("still shows the dropdown when no abort happened", () => {
@@ -2647,7 +2567,7 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		expect(piMock.getAppendedEntries("remote_run:state")).toEqual([])
 	})
 
-	it("a user-aborted remote ferment completion does not throw out of onComplete when the session was replaced", async () => {
+	it("a user-aborted remote completion does not throw out of onComplete when the session was replaced", async () => {
 		const piMock = createExtensionApi()
 		agentsExtension(piMock.api)
 		const manager = latestManagerInstance()
@@ -2665,7 +2585,6 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 			remoteSession: { sessionName: "sandbox-1" },
 			isBackground: true,
 			triggersRemoteCompletion: true,
-			fermentId: "ferment-1",
 			startedAt: Date.now() - 5000,
 			spawnCtx: live.ctx,
 		})
@@ -2682,9 +2601,8 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 		live.invalidate()
 		piMock.invalidate()
 
-		// The userAbortedRun + fermentId branch reads completionCtx.hasUI — a
-		// stale read here would escape onComplete, and the manager's
-		// then-chain would mark this SUCCESSFUL run as failed and skip its
+		// Completion processing reads the original context on this user-aborted
+		// turn. A stale read would mark the successful run as failed and skip
 		// queue draining.
 		expect(() => manager.onComplete(record)).not.toThrow()
 	})
@@ -2703,6 +2621,22 @@ describe("Agent foreground path under mid-run session invalidation", () => {
 
 		const record = makeRunningRecord({ status: "completed", result: "done", completedAt: Date.now() })
 		expect(() => manager.onComplete(record)).toThrowError("transcript disk full")
+	})
+})
+
+describe("completion recovery guidance", () => {
+	it("uses the canonical budget category for max-turns aborts", () => {
+		const record = { status: "aborted", abortReason: "max_turns" } as const
+		vi.mocked(classifyAgentOutcome).mockReturnValueOnce("budget_exhausted")
+		vi.mocked(buildAgentRecoveryGuidance).mockReturnValueOnce("Inspect summary; use bounded continuation.")
+
+		expect(getStatusInstruction(record)).toBe("\nInspect summary; use bounded continuation.")
+		expect(classifyAgentOutcome).toHaveBeenCalledWith(record)
+		expect(buildAgentRecoveryGuidance).toHaveBeenCalledWith("budget_exhausted", "max_turns")
+	})
+
+	it("preserves no-guidance behavior for an aborted attempt with no recorded reason", () => {
+		expect(getStatusInstruction({ status: "aborted", abortReason: undefined })).toBe("")
 	})
 })
 

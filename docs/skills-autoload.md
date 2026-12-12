@@ -53,7 +53,7 @@ The registry is built once per session, at the first matching-capable prompt (ha
 
 Subagent task briefs are matched at spawn time, not via the `input` event: when the orchestrator spawns an `Agent` whose brief matches a skill's triggers, the matched skills (same grammar, same tier policy, same per-brief cap of 2) are injected into the child's system prompt as `# Preloaded Skill:` blocks — compaction-safe by construction, no steer needed. The child is told the skill is already in context so it does not re-load it via `skill_view`.
 
-- Only `skills: true` personas participate. `skills: false` (Researcher, Debugger, Grader) and explicit `skills: [csv]` preloads are never supplemented; `inherit_context` agents skip the match (the forked parent history already carries the parent's loaded skills); isolated agents get nothing.
+- Only `skills: true` personas participate. `skills: false` personas (Researcher and Debugger) and explicit `skills: [csv]` preloads are never supplemented; `inherit_context` agents skip the match (the forked parent history already carries the parent's loaded skills); isolated agents get nothing.
 - `agent_created` harness skills, `disable-model-invocation` skills, and `requires-resource` skills with the toggle off are excluded, exactly as on the parent path. Untrusted project roots contribute nothing.
 - The registry covers the same roots as the child's `Available Skills` list (bundled, harness, config, project). npm/`skillPaths`-discovered skills are absent from that list today, so they do not trigger for subagents either.
 - Local spawns only: cloud-agent runs execute on the sandbox worker and never go through the local spawn path, so their briefs are not matched there and no result note appears.

@@ -41,7 +41,6 @@ import {
 import { registerTodosCommand } from "./command.js"
 import { TODO_CLOSURE_CUSTOM_TYPE, TODO_CUSTOM_ENTRY_TYPE } from "./constants.js"
 import { registerTodoStatePersistence } from "./context-state.js"
-import { registerFermentTodoPromptBlock } from "./ferment-prompt-block.js"
 import { registerTodoPromptBlock } from "./prompt-block.js"
 import {
 	advanceInputRevision,
@@ -95,7 +94,6 @@ import {
 export * from "./checkin-gate.js"
 export * from "./command.js"
 export * from "./constants.js"
-export * from "./ferment-prompt-block.js"
 export * from "./prompt-block.js"
 export * from "./reconciliation.js"
 export * from "./reducer.js"
@@ -109,11 +107,8 @@ export * from "./widget.js"
 /** An aborted or errored turn has no follow-up model turn to correct todo
  *  bookkeeping, so any item left in_progress would keep rendering "N running"
  *  (and the spinner) even though nothing is executing anymore. Demote model-
- *  writable scopes (global, ferment-step) back to pending and persist the
- *  correction as a hidden entry (same mechanism the ferment bridge uses), so
- *  session restore replays the demoted state too. The ferment phase list is
- *  bridge-owned — its statuses derive from the ferment lifecycle — and is
- *  deliberately left untouched. */
+ *  model-writable global todos back to pending and persist the correction as
+ *  a hidden entry, so session restore replays the demoted state too. */
 function demoteStaleInProgress(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
 	const sessionId = ctx.sessionManager.getSessionId()
 	let changed = false
@@ -126,7 +121,6 @@ function demoteStaleInProgress(pi: ExtensionAPI, ctx: ExtensionContext): boolean
 		} catch {
 			continue
 		}
-		if (scope.kind === "ferment") continue
 		const demoted = todos.map((todo) =>
 			todo.status === TODO_STATUS.IN_PROGRESS ? { ...todo, status: TODO_STATUS.PENDING } : todo,
 		)
@@ -362,7 +356,6 @@ function hiddenTodoMessage(text: string) {
 export default function todosExtension(pi: ExtensionAPI): void {
 	registerTodosTool(pi)
 	registerTodoPromptBlock(pi)
-	registerFermentTodoPromptBlock(pi)
 
 	registerTodoStatePersistence(pi)
 
@@ -922,12 +915,9 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			}
 		}
 
-		// Per-scope staleness pressure, computed from the same relevance set as
-		// the check-in gate (global + active step, unfinished items only) so
-		// the two policies cannot drift: updating one list must not silence
-		// pressure on another, inactive historical step lists and
-		// lifecycle-managed phase lists do not age, and a step resumes its
-		// counter when active.
+		// Global-list staleness pressure, computed from the same check-in
+		// relevance set so the two policies cannot drift. A write to the global
+		// list clears its own accumulated pressure.
 		for (const scope of getRelevantCheckinScopes(sessionId)) {
 			const count = bumpToolCallsSinceTodoWrite(scope, sessionId)
 			const scopeKey = getTodoScopeKey(scope)

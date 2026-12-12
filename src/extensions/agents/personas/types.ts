@@ -7,7 +7,6 @@ import type { ModelRole, ModelTier } from "../../orchestration/model-registry/ty
 import type { RemoteSessionMeta } from "../manager/remote-agent-runner.js"
 import type { LifetimeUsage } from "../manager/usage.js"
 import type { PersistedGitWorkflow } from "../remote-run-persistence.js"
-import type { FermentWorkerBudgetTier } from "../worker-budget-policy.js"
 
 /** Thinking/reasoning level for models that support it. */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
@@ -15,37 +14,15 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 export type AgentAbortReason = "max_turns" | "token_budget" | "inactivity" | "max_duration"
 export type AgentOutcomeKind = "completed" | "budget_exhausted" | "failed" | "stopped"
 
-export interface AgentTaskRef {
-	kind: "ferment_step"
-	ferment_id: string
-	phase_id: string
-	step_id: string
-	budget_tier?: FermentWorkerBudgetTier
-}
-
 export interface AgentResumeAttempt {
 	attempt_id: number
-	purpose: "continuation" | "finalize_report"
+	purpose: "continuation"
 	startedAt: number
 	completedAt?: number
 	maxTurns?: number
 	tokenBudget?: number
 	outcome?: AgentOutcomeKind
 	reason?: AgentAbortReason | "error"
-}
-
-export interface AgentReport {
-	/** Host-assigned execution attempt. Workers cannot choose this value. */
-	attempt_id: number
-	status: "completed" | "partial" | "blocked"
-	summary: string
-	steps_completed: string[]
-	remaining_steps: string[]
-	files_touched?: string[]
-	verification?: string[]
-	blockers?: string[]
-	notes?: string
-	submitted_at: number
 }
 
 export interface AgentOutcome {
@@ -61,10 +38,8 @@ export interface AgentOutcome {
 	token_usage: LifetimeUsage
 	/** Total agent lifetime in milliseconds (completedAt - startedAt), NOT per-resume duration. Per-attempt timing is tracked in AgentResumeAttempt. */
 	duration_ms: number
-	report?: AgentReport
 	summary?: string
 	recovery_guidance?: string
-	task_ref?: AgentTaskRef
 	resume_attempts: number
 }
 
@@ -82,7 +57,6 @@ export const AGENT_RESEARCHER = "Researcher"
 export const AGENT_BUILDER = "Builder"
 export const AGENT_REVIEWER = "Reviewer"
 export const AGENT_FIXER = "Fixer"
-export const AGENT_GRADER = "Grader"
 export const AGENT_DEBUGGER = "Debugger"
 export const AGENT_FERMENT_VERIFIER = "Verifier"
 
@@ -95,7 +69,6 @@ export const DEFAULT_AGENT_NAMES = [
 	AGENT_BUILDER,
 	AGENT_REVIEWER,
 	AGENT_FIXER,
-	AGENT_GRADER,
 	AGENT_DEBUGGER,
 	AGENT_FERMENT_VERIFIER,
 ] as const
@@ -171,9 +144,7 @@ export interface AgentRecord {
 	status: "queued" | "running" | "reconnecting" | "completed" | "steered" | "aborted" | "stopped" | "error"
 	modelId?: string
 	abortReason?: AgentAbortReason
-	taskRef?: AgentTaskRef
 	currentAttemptId: number
-	agentReport?: AgentReport
 	latestOutcome?: AgentOutcome
 	resumeAttempts?: AgentResumeAttempt[]
 	lastTurnCount?: number
@@ -237,13 +208,10 @@ export interface AgentRecord {
 	/** ExtensionContext captured at spawn time — used by the completion handler when
 	 *  currentCtx is undefined (background agent completing between turns). */
 	spawnCtx?: ExtensionContext
-	/** Origin label for the remote completion steer message (e.g. "plan", "ferment plan"). */
+	/** Origin label for the remote completion steer message. */
 	remoteOrigin?: string
 	/** Set when this remote background agent should trigger handleRemoteCompletion on completion. */
 	triggersRemoteCompletion?: boolean
-	/** Ferment ID when the cloud agent is executing a ferment plan. Used to
-	 *  pause the ferment during cloud execution and complete/resume it on completion. */
-	fermentId?: string
 	/** Git intent for PR-first remote runs (branch + captured baseline). Set at
 	 *  spawn from SpawnRemoteAgentOptions; baseSha/dirtyFiles are filled in by
 	 *  _runRemote's onReady baseline capture (sandbox-git.ts). */

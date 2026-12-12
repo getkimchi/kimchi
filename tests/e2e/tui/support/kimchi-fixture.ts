@@ -197,20 +197,18 @@ export interface CreateKimchiFixtureOptions {
 	 */
 	extraArgs?: string[]
 	/**
-	 * Extra environment variables merged into the launched process env (alongside
-	 * HOME, PI_PACKAGE_DIR, KIMCHI_PERMISSIONS, TERM). Used to seed e.g.
-	 * `KIMCHI_ACTIVE_FERMENT` so session_start auto-resumes a pre-seeded draft
-	 * without the model having to create one.
+	 * Extra environment variables merged into the launched process env alongside
+	 * HOME, PI_PACKAGE_DIR, KIMCHI_PERMISSIONS, and TERM.
 	 */
 	env?: Record<string, string>
 	/**
 	 * Runs AFTER homeDir/workDir are created (and git init, if requested) but
-	 * BEFORE kimchi is launched. Use to seed on-disk state (ferment event
-	 * store, sidecar files) that the session must see at startup. Receives the
+	 * BEFORE kimchi is launched. Use to seed on-disk state that the session
+	 * must see at startup, such as configuration or fixture files. Receives the
 	 * resolved homeDir and workDir, plus the fake server's base URL for records
 	 * that name it. May return `{ env, data }` where `env` is
-	 * merged into the launched process env (e.g. `KIMCHI_ACTIVE_FERMENT`) and
-	 * `data` is exposed on the fixture as `seedResult`. Returning a plain
+	 * merged into the launched process env, and `data` is exposed on the
+	 * fixture as `seedResult`. Returning a plain
 	 * object without this shape is treated as `data` for back-compat.
 	 */
 	seedHome?: (homeDir: string, workDir: string, fakeBaseUrl: string) => SeedHomeResult | unknown
@@ -258,8 +256,7 @@ export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
 	startupText?: string
 	/**
 	 * Optional hook that runs AFTER launch but BEFORE the PROMPT_READY wait.
-	 * Use to dismiss startup dialogs (e.g. a ferment resume dialog triggered
-	 * by KIMCHI_ACTIVE_FERMENT) that would otherwise block PROMPT_READY.
+	 * Use to dismiss startup dialogs that would otherwise block PROMPT_READY.
 	 * The hook receives the terminal so it can interact with the UI.
 	 */
 	beforeReady?: (terminal: Terminal) => Promise<void>

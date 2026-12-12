@@ -11,15 +11,10 @@ function setupManager() {
 		session: {},
 		result: "continued",
 		latestOutcome: { outcome: "completed" },
-		agentReport: undefined as { attempt_id: number; status: "completed" } | undefined,
 	}
 	const manager = {
 		getRecord: vi.fn(() => record),
-		getResumeBlockReason: vi.fn(() =>
-			record.agentReport?.attempt_id === record.currentAttemptId && record.agentReport.status === "completed"
-				? `Agent "${record.id}" already has an accepted completed report for its current attempt.`
-				: undefined,
-		),
+		getResumeBlockReason: vi.fn(() => undefined),
 		resume: vi.fn(async () => record),
 	} as unknown as AgentManager
 	const registerTool = vi.fn()
@@ -60,12 +55,13 @@ describe("resume_subagent", () => {
 			undefined,
 		)
 
+		expect(manager.getResumeBlockReason).toHaveBeenCalledWith("agent-1")
 		expect(manager.resume).toHaveBeenCalledWith("agent-1", "finish tests", {
 			signal: undefined,
 			maxTurns: 3,
 			maxDuration: 60,
+
 			tokenBudget: 4096,
-			purpose: "continuation",
 		})
 		expect(result.details).toMatchObject({
 			agentId: "agent-1",
@@ -91,41 +87,14 @@ describe("resume_subagent", () => {
 			undefined,
 		)
 
+		expect(manager.getResumeBlockReason).toHaveBeenCalledWith("agent-1")
 		expect(manager.resume).toHaveBeenCalledWith("agent-1", "finish tests", {
 			signal: undefined,
 			maxTurns: 3,
 			maxDuration: 60,
+
 			tokenBudget: undefined,
-			purpose: "continuation",
 		})
-	})
-
-	it("finalizes a report without caller-supplied prompt or budgets", async () => {
-		const { manager, tool } = setupManager()
-		expect(tool.parameters.required).toEqual(["agent_id"])
-
-		await tool.execute("call-1", { agent_id: "agent-1", purpose: "finalize_report" }, undefined, undefined, undefined)
-
-		expect(manager.resume).toHaveBeenCalledWith("agent-1", undefined, {
-			signal: undefined,
-			purpose: "finalize_report",
-		})
-	})
-
-	it("clearly refuses to resume an accepted completed report", async () => {
-		const { manager, record, tool } = setupManager()
-		record.agentReport = { attempt_id: 0, status: "completed" }
-
-		const result = await tool.execute(
-			"call-1",
-			{ agent_id: "agent-1", prompt: "continue", max_turns: 2, max_duration: 30 },
-			undefined,
-			undefined,
-			undefined,
-		)
-
-		expect(manager.resume).not.toHaveBeenCalled()
-		expect(result.content[0]?.text).toContain("already has an accepted completed report")
 	})
 
 	it("returns a clear refusal when host policy blocks the resume", async () => {

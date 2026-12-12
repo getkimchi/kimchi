@@ -190,7 +190,6 @@ function isPlanningMode(pi: ExtensionAPI, ctx: ExtensionContext, parentSessionId
 	const permissionMode = getPermissionMode(sessionId)?.mode
 	const explicitPlan = getParsedCliArgs().options.plan === true
 
-	if (profile === "planning-ferment") return true
 	if (permissionMode !== undefined) return permissionMode === "plan"
 
 	// Before permission state is initialized, fall back to startup/profile
@@ -441,8 +440,7 @@ function createUpstreamApi(
 					const preserveProxy =
 						policy.suppressedToolNames.has(MCP_PROXY_TOOL) ||
 						getParsedCliArgs().options.plan === true ||
-						profile === "planning-adhoc" ||
-						profile === "planning-ferment"
+						profile === "planning-adhoc"
 					const added: string[] = []
 					const removed: string[] = []
 					for (const name of registeredToolNames) {

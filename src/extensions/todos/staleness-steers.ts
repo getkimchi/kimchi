@@ -35,9 +35,7 @@ export const TODO_STALENESS_INTERVAL = 10
 
 /** Human-readable scope label for staleness text, so the model knows which
  *  list to reconcile. */
-export function stalenessScopeLabel(scope: TodoScope): string {
-	if (scope.kind === "ferment-step") return `step ${scope.phaseId}/${scope.stepId}`
-	if (scope.kind === "ferment") return `phase ${scope.phaseId}`
+export function stalenessScopeLabel(_scope: TodoScope): string {
 	return "global"
 }
 

@@ -3,10 +3,9 @@ import { classifyLLMGatewayError, type LLMGatewayErrorReason, type ModelRetiredI
 /**
  * Where the sanitized message is going to be shown. Each context gets a
  * different action tail: interactive sessions tell the user to retry their
- * request; ferment runs point at `/ferment resume`; one-shot / subagent
- * contexts have no user to hand control back to.
+ * request; one-shot / subagent contexts have no user to hand control back to.
  */
-export type ErrorSurfaceContext = "ferment" | "interactive" | "oneshot" | "subagent"
+export type ErrorSurfaceContext = "interactive" | "oneshot" | "subagent"
 
 export interface FormatSanitizedErrorOptions {
 	/**
@@ -131,7 +130,6 @@ function resolveReasonInfo(
 }
 
 const CONTEXT_TAIL: Record<ErrorSurfaceContext, string> = {
-	ferment: ". Run /ferment resume to continue.",
 	interactive: ". Please retry your request.",
 	oneshot: ".",
 	subagent: ".",

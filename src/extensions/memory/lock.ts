@@ -2,7 +2,7 @@
  * The capture drain lock — serializes capture workers and management
  * resets against the memory root. proper-lockfile resolves the target with
  * realpath (which requires the file to exist), so the lock target is
- * touched first — same pattern as src/ferment/event-store.ts.
+ * touched first before the lock is acquired.
  *
  * Fail-fast under live contention: a competing worker tries once; if the
  * lock is held by a LIVE holder (sidecar pid alive), the caller gets null

@@ -51,8 +51,6 @@ import { enterAgentPersonaEnv, isAgentWorker, runAsAgentWorker } from "../agent-
 import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import { BUILTIN_TOOL_NAMES } from "../agents/personas/agent-types.js"
 import { DEFAULT_AGENTS } from "../agents/personas/default-agents.js"
-import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { FERMENT_TOOLS } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { registerFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
 import { FERMENT_RUN_ENTRY, type FermentRun, setCurrentFermentRun } from "../ferment-v3/state.js"
@@ -92,7 +90,6 @@ import permissionsExtension, {
 	createWorkerPermissionsExtension,
 	getPermissionsExtensionOptions,
 	handleCompoundConfirm,
-	notifyFermentActive,
 	type PermissionsExtensionOptions,
 	type WorkerPermissionsOptions,
 } from "./index.js"
@@ -103,6 +100,7 @@ import { getParentSurface, registerParentSurface, unregisterParentSurface } from
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import { getPermissionPolicySource } from "./policy-source-registry.js"
 import type { PermissionRequest, ToolPermissionPrompter } from "./prompter.js"
+import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "./prompts.js"
 import { type RequesterHooks, registerRequesterHooks } from "./requester-registry.js"
 import { isReadOnlyTool } from "./taxonomy.js"
 
@@ -190,7 +188,6 @@ vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
 }))
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {
@@ -2708,28 +2705,9 @@ describe("permission mode CLI booleans", () => {
 
 describe("permissions plan-mode tool visibility", () => {
 	afterEach(() => {
-		notifyFermentActive(false)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${TEST_SESSION_ID}`)
 		vi.unstubAllEnvs()
-	})
-
-	it("ferment activation leaves plan mode and restores agent tools for scoping", async () => {
-		vi.stubEnv(PERMISSIONS_ENV_KEY, "plan")
-		const harness = createPermissionsHarness(["read", "agent", "bash", "write", "grep"])
-		await harness.fire("session_start", {}, createMockContext([]))
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "env", initiatedBy: "user" })
-		expect(harness.activeTools().sort()).toEqual(["bash", "grep", "read"])
-
-		notifyFermentActive(true)
-
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "ferment" })
-		expect(harness.activeTools().sort()).toEqual(["agent", "bash", "grep", "read", "write"])
-
-		notifyFermentActive(false)
-
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "env", initiatedBy: "user" })
-		expect(harness.activeTools().sort()).toEqual(["bash", "grep", "read"])
 	})
 
 	it("applies tool and status side effects for session-controller mode changes", async () => {
@@ -2776,7 +2754,7 @@ describe("permissions plan-mode tool visibility", () => {
 		// Enter plan mode for real — recording, vote disable, and the restricted
 		// active surface — then let the session die mid-plan: no exit transition
 		// ever runs.
-		setPermissionMode(TEST_SESSION_ID, { mode: "plan", initiatedBy: "ferment", source: "runtime" })
+		setPermissionMode(TEST_SESSION_ID, { mode: "plan", initiatedBy: "user", source: "runtime" })
 		expect(ToolProfileManager.getCurrentProfile(harness.pi)).toBe("planning-adhoc")
 		expect(harness.activeTools().sort()).toEqual(["bash", "grep", "read"])
 
@@ -2828,20 +2806,6 @@ describe("permissions plan-mode tool visibility", () => {
 		unregister()
 	})
 
-	it("session_start self-heals a stale planning-ferment profile when no ferment is active", async () => {
-		notifyFermentActive(false)
-		const harness = createPermissionsHarness(["read", "bash", "write", "grep"])
-		// Simulate a prior session that ended during ferment planning.
-		ToolProfileManager.apply("planning-ferment", "ferment", harness.pi)
-		expect(ToolProfileManager.getCurrentProfile(harness.pi)).toBe("planning-ferment")
-
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		// No active ferment and not starting in plan mode: the ferment planning
-		// recording is stale and must be dropped, not re-imposed by resyncs.
-		expect(ToolProfileManager.getCurrentProfile(harness.pi)).toBeUndefined()
-	})
-
 	it("plan-mode bash block states the session state and tells the model not to retry", async () => {
 		const harness = createPermissionsHarness(["read", "bash", "write"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
@@ -2856,22 +2820,6 @@ describe("permissions plan-mode tool visibility", () => {
 		const reason = (result as { reason?: string }).reason ?? ""
 		expect(reason).toContain("Blocked: the session is in plan mode (read-only)")
 		expect(reason).toContain("Do not retry")
-	})
-
-	it("hides and blocks propose_ferment_scoping under explicit --plan", async () => {
-		const harness = createPermissionsHarness(["read", "bash", FERMENT_TOOLS.PROPOSE_SCOPING], { plan: true })
-
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		expect(harness.activeTools().sort()).toEqual(["bash", "read"])
-		const result = await harness.fire(
-			"tool_call",
-			{ toolName: FERMENT_TOOLS.PROPOSE_SCOPING, input: { prompt: "plan it" } },
-			createMockContext([]),
-		)
-
-		expect(result).toEqual(expect.objectContaining({ block: true }))
-		expect(JSON.stringify(result)).toContain("Blocked: the session is in plan mode")
 	})
 
 	it("keeps todo tools visible and allowed under explicit --plan", async () => {
@@ -2899,7 +2847,7 @@ describe("permissions plan-mode tool visibility", () => {
 		await harness.fire("session_start", {}, createMockContext([]))
 
 		expect(harness.activeTools().sort()).toEqual(["bash", "read", ...TODO_TOOL_NAMES, ...FERMENT_V2_TOOL_NAMES].sort())
-		for (const toolName of [FERMENT_TOOLS.PROPOSE_SCOPING, "edit", "write"]) {
+		for (const toolName of ["propose_ferment_scoping", "edit", "write"]) {
 			expect(harness.activeTools()).not.toContain(toolName)
 		}
 	})
@@ -3323,21 +3271,6 @@ describe("plan mode assumption detection", () => {
 		} finally {
 			vi.unstubAllEnvs()
 		}
-	})
-
-	it("oneshot sessions skip the plan-complete dropdown entirely", async () => {
-		const harness = createPermissionsHarness(["read", "bash"], { plan: true })
-		// Simulate a oneshot session: pi.getFlag returns true for ferment-oneshot.
-		;(harness.pi as { getFlag?: (n: string) => unknown }).getFlag = (n: string) =>
-			n === "ferment-oneshot" ? true : undefined
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		const planText = "# Plan\n\n## Goal\nAdd caching layer.\n\n## Chunks\n- Chunk 1\nImplement cache."
-		const ctx = createMockContext([])
-		await submitPlan(harness, planText, ctx)
-
-		// The dropdown must NOT have been shown — oneshot sessions bypass it.
-		expect(ctx.ui.select).not.toHaveBeenCalled()
 	})
 
 	describe("plan file persistence", () => {
@@ -3843,55 +3776,6 @@ describe("permissions internal tool classification", () => {
 			await expect(harness.fire("tool_call", { toolName, input: {} }, ctx)).resolves.toBeUndefined()
 		}
 		expect(ctx.ui.select).not.toHaveBeenCalled()
-	})
-
-	it("allows ferment tools in auto mode without invoking the classifier", async () => {
-		const harness = createPermissionsHarness([FERMENT_TOOLS.PROPOSE_SCOPING], { auto: true })
-		const ctx = createClassifierContext()
-		await harness.fire("session_start", {}, ctx)
-
-		const result = await harness.fire(
-			"tool_call",
-			{ toolName: FERMENT_TOOLS.PROPOSE_SCOPING, input: { prompt: "plan it" } },
-			ctx,
-		)
-
-		expect(result).toBeUndefined()
-		expect(classifyToolCall).not.toHaveBeenCalled()
-	})
-
-	it("bypasses user deny rules for ferment tools (internal state-management)", async () => {
-		const harness = createPermissionsHarness([FERMENT_TOOLS.PROPOSE_SCOPING], {
-			auto: true,
-			"deny-tool": FERMENT_TOOLS.PROPOSE_SCOPING,
-		})
-		const ctx = createClassifierContext()
-		await harness.fire("session_start", {}, ctx)
-
-		const result = await harness.fire(
-			"tool_call",
-			{ toolName: FERMENT_TOOLS.PROPOSE_SCOPING, input: { prompt: "plan it" } },
-			ctx,
-		)
-
-		expect(result).toBeUndefined()
-		expect(classifyToolCall).not.toHaveBeenCalled()
-	})
-
-	it("does NOT bypass user deny rules for ask_user (user-facing tool)", async () => {
-		const harness = createPermissionsHarness([FERMENT_TOOLS.ASK_USER], {
-			"deny-tool": FERMENT_TOOLS.ASK_USER,
-		})
-		const ctx = createClassifierContext()
-		await harness.fire("session_start", {}, ctx)
-
-		const result = await harness.fire(
-			"tool_call",
-			{ toolName: FERMENT_TOOLS.ASK_USER, input: { ferment_id: "x", question: "?" } },
-			ctx,
-		)
-
-		expect(result).toEqual(expect.objectContaining({ block: true }))
 	})
 
 	it("continues to classify unknown non-ferment tools in auto mode", async () => {
@@ -5621,9 +5505,7 @@ describe("subagent inherits parent session permission mode", () => {
 	const CHILD_SESSION_ID = "child-subagent-session-99"
 
 	afterEach(() => {
-		notifyFermentActive(false)
 		unregisterSessionPermissionFlagController(CHILD_SESSION_ID)
-		Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${PARENT_SESSION_ID}`)
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${CHILD_SESSION_ID}`)
 		Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
@@ -5750,7 +5632,6 @@ describe("subagent inherits parent session permission mode", () => {
 
 describe("permission mode session-log persistence", () => {
 	afterEach(() => {
-		notifyFermentActive(false)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${TEST_SESSION_ID}`)
@@ -5810,51 +5691,6 @@ describe("permission mode session-log persistence", () => {
 		await resumed.fire("session_start", {}, ctx)
 		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
 		expect(resumed.activeTools()).not.toContain("write")
-	})
-
-	it("persists a same-mode user override of temporary Ferment ownership immediately", async () => {
-		const sessionEntries = makeSessionEntries(["plan"])
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries })
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		vi.mocked(harness.pi.appendEntry).mockImplementation((customType, data) => {
-			sessionEntries.push({ type: "custom", customType, data })
-		})
-		await harness.fire("session_start", {}, ctx)
-		notifyFermentActive(true)
-		await harness.fire("before_agent_start", { prompt: "work" }, ctx)
-		setPermissionMode(TEST_SESSION_ID, { mode: "yolo", source: "runtime", initiatedBy: "user" })
-		expect(getPersistedPermissionMode(ctx.sessionManager)).toEqual({
-			mode: "yolo",
-			source: "runtime",
-			initiatedBy: "user",
-		})
-		notifyFermentActive(false)
-		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
-		await harness.fire("session_shutdown", {}, ctx)
-		cleanPermissionEnv()
-		const resumed = createPermissionsHarness(["read", "bash", "write"])
-		await resumed.fire("session_start", {}, ctx)
-		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
-	})
-
-	it("immediately persists the user mode restored after temporary Ferment elevation", async () => {
-		const sessionEntries = makeSessionEntries(["plan"])
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries })
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		vi.mocked(harness.pi.appendEntry).mockImplementation((customType, data) => {
-			sessionEntries.push({ type: "custom", customType, data })
-		})
-		await harness.fire("session_start", {}, ctx)
-		notifyFermentActive(true)
-		await harness.fire("before_agent_start", { prompt: "work" }, ctx)
-		expect(getPersistedPermissionMode(ctx.sessionManager)?.initiatedBy).toBe("ferment")
-		notifyFermentActive(false)
-		expect(getPersistedPermissionMode(ctx.sessionManager)).toEqual({
-			mode: "plan",
-			source: "runtime",
-			initiatedBy: "user",
-			reason: "ferment_restore",
-		})
 	})
 
 	it("resumes a session from the last persisted permission_mode entry", async () => {
@@ -5962,28 +5798,7 @@ describe("permission mode session-log persistence", () => {
 		])
 	})
 
-	it("persists ferment auto-yolo elevation", async () => {
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
-
-		await harness.fire("session_start", {}, ctx)
-		;(harness.pi.appendEntry as ReturnType<typeof vi.fn>).mockClear()
-
-		notifyFermentActive(true)
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "ferment" })
-
-		await harness.fire("before_agent_start", { prompt: "hello" }, ctx)
-
-		const calls = (harness.pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls as [string, PermissionModeState][]
-		const modeEntries = calls.filter(([type]) => type === PERMISSION_MODE_SESSION_ENTRY_TYPE)
-		expect(modeEntries).toHaveLength(1)
-		expect(modeEntries[0]).toEqual([
-			PERMISSION_MODE_SESSION_ENTRY_TYPE,
-			{ mode: "yolo", source: "runtime", initiatedBy: "ferment" },
-		])
-	})
-
-	it("resumes to the previous user mode when the session log ends in ferment yolo", async () => {
+	it("resumes the preceding user mode instead of a historical ferment elevation", async () => {
 		const harness = createPermissionsHarness(["read", "bash", "write"])
 		const ctx = createMockContext([], TEST_SESSION_ID, {
 			sessionEntries: [
@@ -6137,25 +5952,6 @@ describe("permission mode session-log persistence", () => {
 		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "plan", source: "runtime", initiatedBy: "user" })
 	})
 
-	it("ferment activation persists yolo at before_agent_start", async () => {
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
-
-		await harness.fire("session_start", {}, ctx)
-		notifyFermentActive(true)
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "ferment" })
-
-		await harness.fire("before_agent_start", { prompt: "hello" }, ctx)
-
-		const calls = (harness.pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls as [string, PermissionModeState][]
-		const modeEntries = calls.filter(([type]) => type === PERMISSION_MODE_SESSION_ENTRY_TYPE)
-		expect(modeEntries).toHaveLength(1)
-		expect(modeEntries[0]).toEqual([
-			PERMISSION_MODE_SESSION_ENTRY_TYPE,
-			{ mode: "yolo", source: "runtime", initiatedBy: "ferment" },
-		])
-	})
-
 	it("mid-conversation mode change applies immediately to subsequent tool gating", async () => {
 		const harness = createPermissionsHarness(["read", "bash", "write"])
 		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
@@ -6230,66 +6026,6 @@ describe("permission mode session-log persistence", () => {
 			Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${TEST_SESSION_ID}`)
 			unregisterSessionPermissionFlagController(childSessionId)
 		}
-	})
-
-	it("does not write duplicate ferment yolo entries on subsequent turns", async () => {
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		const sessionEntries: unknown[] = []
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries })
-		await harness.fire("session_start", {}, ctx)
-
-		// Mirror production: appended entries become visible to subsequent readers,
-		// so the next before_agent_start sees the entry the previous one wrote.
-		const appendMock = harness.pi.appendEntry as ReturnType<typeof vi.fn>
-		appendMock.mockImplementation((customType: string, data: PermissionModeState) => {
-			sessionEntries.push({ type: "custom", customType, data })
-		})
-		const modeEntries = () =>
-			(appendMock.mock.calls as [string, PermissionModeState][]).filter(
-				([type]) => type === PERMISSION_MODE_SESSION_ENTRY_TYPE,
-			)
-
-		notifyFermentActive(true)
-		await harness.fire("before_agent_start", { prompt: "turn 1" }, ctx)
-		await harness.fire("before_agent_start", { prompt: "turn 2" }, ctx)
-		await harness.fire("before_agent_start", { prompt: "turn 3" }, ctx)
-
-		// The elevation is written exactly once, not on every turn.
-		expect(modeEntries()).toEqual([
-			[PERMISSION_MODE_SESSION_ENTRY_TYPE, { mode: "yolo", source: "runtime", initiatedBy: "ferment" }],
-		])
-
-		// When the ferment clears, the restored user mode diverges from the last
-		// logged entry and is written once, preserving its original source.
-		notifyFermentActive(false)
-		await harness.fire("before_agent_start", { prompt: "turn 4" }, ctx)
-
-		expect(modeEntries()).toEqual([
-			[PERMISSION_MODE_SESSION_ENTRY_TYPE, { mode: "yolo", source: "runtime", initiatedBy: "ferment" }],
-			[
-				PERMISSION_MODE_SESSION_ENTRY_TYPE,
-				{ mode: "default", source: "config", initiatedBy: "user", reason: "ferment_restore" },
-			],
-		])
-	})
-
-	it("keeps a manual mode change made mid-ferment when the ferment clears", async () => {
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
-		await harness.fire("session_start", {}, ctx)
-
-		notifyFermentActive(true)
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "ferment" })
-
-		// The user explicitly overrides the ferment elevation.
-		const command = harness.commands.get("permissions")
-		expect(command).toBeDefined()
-		await command?.handler("mode auto", ctx)
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", source: "runtime", initiatedBy: "user" })
-
-		// Clearing the ferment must not snap back to the pre-ferment mode.
-		notifyFermentActive(false)
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", source: "runtime", initiatedBy: "user" })
 	})
 
 	it("a new session does not inherit the previous session's persisted mode", async () => {
@@ -7771,22 +7507,6 @@ describe("permissions:tool_decision emissions", () => {
 		])
 	})
 
-	it("internal ferment tools emit accept/config/ferment_internal", async () => {
-		const harness = createPermissionsHarness(["bash", "agent", FERMENT_TOOLS.LIST])
-		const decisions = collectDecisions(harness)
-		await harness.fire("session_start", {}, createMockContext([]))
-
-		expect(await harness.fire("tool_call", tcall(FERMENT_TOOLS.LIST, {}), createMockContext([]))).toBeUndefined()
-
-		expect(decisions).toEqual([
-			expect.objectContaining({
-				toolName: FERMENT_TOOLS.LIST,
-				decision: "accept",
-				sourceDetail: "ferment_internal",
-			}),
-		])
-	})
-
 	it("questionnaire in default mode emits accept/config/questionnaire_promotion", async () => {
 		const harness = createPermissionsHarness(["questionnaire"])
 		const ctx = createMockContext([])
@@ -8820,7 +8540,6 @@ describe("inline worker permissions", () => {
 				"bash",
 				"Skill",
 				"questionnaire",
-				"submit_agent_report",
 				"confirm_todos",
 				"create_todos",
 				"web_search",
@@ -8910,7 +8629,7 @@ describe("inline worker permissions", () => {
 
 	describe("host pre-approval folded into the worker gate", () => {
 		const preApproved = (toolName: string, input: Record<string, unknown>) =>
-			toolName === "submit_agent_report" || (toolName === "write" && input.path === "probe.test.ts")
+			toolName === "workflow_submit_result" || (toolName === "write" && input.path === "probe.test.ts")
 
 		it("accepts a pre-approved call without the classifier and records it as preapproved", async () => {
 			const { worker, workerCtx } = await setup({}, { preApproved })
@@ -10492,7 +10211,7 @@ describe("inline worker permissions", () => {
 	it.each(["plan", "default"] as const)("keeps control-plane and inspection tools free in %s mode", async (mode) => {
 		const { worker, workerCtx } = await setup(mode === "plan" ? { plan: true } : {})
 		for (const toolName of [
-			"submit_agent_report",
+			"workflow_submit_result",
 			"confirm_todos",
 			"create_todos",
 			"Skill",

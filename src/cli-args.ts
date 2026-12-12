@@ -83,14 +83,6 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		hidden: true,
 		description: "Print enriched prompts in the UI (default: hidden)",
 	},
-	"ferment-oneshot": {
-		type: "boolean",
-		description: "Bootstrap the initial prompt as an automated one-shot ferment.",
-	},
-	"init-git": {
-		type: "boolean",
-		description: "When the ferment cwd is not a git repo, run `git init` instead of skipping.",
-	},
 	provider: {
 		type: "string",
 		description: "Provider (default: kimchi-dev)",
@@ -448,9 +440,8 @@ export function parseCliArgs(args: string[]): SessionCliArgs {
 	})
 	// node:util parseArgs with strict:false returns the raw string for
 	// `--flag=value` even when the flag is declared boolean. Validate every
-	// catalogued boolean, not only cached ones, so a typo such as
-	// --ferment-oneshot=junk fails early instead of reaching a gate that
-	// does not parse it.
+	// catalogued boolean, not only cached ones, so invalid explicit values
+	// fail early instead of reaching their consumers as raw strings.
 	for (const [name, def] of Object.entries(CLI_OPTIONS)) {
 		const value = values[name]
 		if (def.type === "boolean" && typeof value === "string" && value !== "true" && value !== "false") {
@@ -556,13 +547,6 @@ export function isTerminalUiMode(args: string[], io: { stdinIsTTY: boolean; stdo
 
 export function isExperimentalFeaturesArg(args: string[]): boolean {
 	return args.includes("--enable-experimental-features")
-}
-
-/** True when argv requests a ferment one-shot `--ferment-oneshot[=true]` or the
- * bare kwarg form. A headless one-shot planner still needs the ferment suite,
- * so suppression must compose. */
-export function hasFermentOneshotArg(args: readonly string[]): boolean {
-	return args.some((a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true")
 }
 
 export function stripExperimentalFeaturesArg(args: string[]): string[] {

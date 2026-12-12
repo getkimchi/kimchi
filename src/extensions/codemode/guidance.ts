@@ -67,9 +67,8 @@ export function createGuidedCodemodeExtension(): ExtensionFactory {
 		)
 		// Pi force-activates extension-registered tools past the defaultTools
 		// filter (see settings-watcher.ts), so `-codemode` is enforced here
-		// instead. This mirrors the filter ferment's idle snapshot already
-		// applies, so a defaultTools list that does not name codemode keeps the
-		// tool off exactly as before — now on every surface, ferment or not.
+		// instead, so an explicit defaultTools exclusion works on every surface,
+		// including sessions where an extension restores its idle tool snapshot.
 		// Runs after settingsTrustSyncExtension (first in the shared list) has
 		// recorded the session's cwd/trust for isDefaultToolEnabled.
 		pi.on("session_start", async () => {

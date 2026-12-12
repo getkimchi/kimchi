@@ -17,7 +17,7 @@ import { PERMISSION_EVENTS } from "../permissions/permissions-events.js"
 import { holdPromptSummary } from "../prompt-summary.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { registerTodoCommandMutationHandler } from "../todos/command-mutation.js"
-import { getTodoScopeKey, normalizeTodoScope } from "../todos/scope.js"
+import { getTodoReplayScopeIdentity, getTodoScopeKey } from "../todos/scope.js"
 import { getWriteTodosDetails, isTodoWriteToolName, isWriteTodosDetails } from "../todos/session.js"
 import { GLOBAL_TODO_SCOPE, getTodosForScope, resolveTodoScope } from "../todos/store.js"
 import { TODO_TOOL_NAMES } from "../todos/tool.js"
@@ -2709,7 +2709,7 @@ function restoreFermentV2Runtime(
 		}
 
 		const details = getWriteTodosDetails(entry)
-		if (!fermentV2 || !details || getTodoScopeKey(normalizeTodoScope(details.scope)) !== expectedScopeKey) continue
+		if (!fermentV2 || !details || getTodoReplayScopeIdentity(details.scope) !== expectedScopeKey) continue
 		lessons = updateFermentV2Lessons(lessons, details.todos)
 		const counts = todoCounts(details.todos)
 		todoState = {
@@ -2746,7 +2746,7 @@ function todoResultState(
 	if (!isRecord(result) || !isWriteTodosDetails(result.details)) return undefined
 	const details = result.details
 	try {
-		if (getTodoScopeKey(normalizeTodoScope(details.scope)) !== expectedScopeKey) return undefined
+		if (getTodoReplayScopeIdentity(details.scope) !== expectedScopeKey) return undefined
 	} catch {
 		return undefined
 	}

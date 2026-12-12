@@ -28,18 +28,14 @@
  * ## Consumer contract
  *
  * All callers that need to set the full tool profile MUST go through `apply()`
- * rather than calling `pi.setActiveTools()` directly.  The two initial callers
- * are:
- * - `applyPlanModeTools` (`src/extensions/permissions/index.ts:279-298`)
- * - `FermentToolScope.applyProfile` (`src/extensions/ferment/tool-scope.ts:97-130`)
+ * rather than calling `pi.setActiveTools()` directly.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { BASH_CONTROL_TOOL_NAME } from "../../extensions/bash-background/bash-control-tool.js"
-import { isFermentOnlyToolName } from "../../extensions/ferment/tool-names.js"
 import { getDisabledToolNames } from "../../extensions/prompt-construction/tool-visibility.js"
 import { isDefaultToolEnabled } from "../../settings-watcher.js"
-import { getToolsForProfile, isAdhocOnlyToolName, SHARED_CORE_TOOLS, type ToolProfile } from "./tool-catalog.js"
+import { getToolsForProfile, SHARED_CORE_TOOLS, type ToolProfile } from "./tool-catalog.js"
 import { getToolSessionScope } from "./tool-session-scope.js"
 
 // ---------------------------------------------------------------------------
@@ -149,11 +145,6 @@ function setBaseline(scope: object, pi: ExtensionAPI, names: string[]): void {
 /** What caused a tool-profile snapshot: a deliberate apply, or a deferred resnapshot. */
 export type ProfileApplyTrigger = "apply" | "resnapshot"
 
-/** Active tool names carried over — only on the resnapshot path; a deliberate apply replaces. */
-function carryOverNames(trigger: ProfileApplyTrigger, pi: ExtensionAPI): string[] {
-	return trigger === "resnapshot" ? pi.getActiveTools() : []
-}
-
 /** Whether KIMCHI_DEBUG_TOOL_SURFACE=1 requests active-set transition logging. */
 function isToolSurfaceDebugEnabled(): boolean {
 	return process.env.KIMCHI_DEBUG_TOOL_SURFACE === "1"
@@ -167,29 +158,16 @@ export function debugToolSurface(line: () => string): void {
 
 /**
  * Core logic for `apply()` — sets the active tool list from the catalog and
- * sets the snapshot-applied flag. Exported separately so `FermentToolScope`
- * can call the tool-setting logic without triggering the cooperative-layer
- * no-op guard in `applyCooperativeTweak()`.
+ * sets the snapshot-applied flag. Exported separately for the tool-profile
+ * layer to use without triggering the cooperative-layer no-op guard in
+ * `applyCooperativeTweak()`.
  *
- * Two profiles sample `pi.getAllTools()` in addition to the fixed catalog:
+ * Idle restores the captured pre-profile baseline plus names the session
+ * gained and minus names it lost. Registered is not active: extension tools
+ * such as `tool_search` can register `defaultActive: false`, and an idle
+ * snapshot must not activate them merely because the profile manager ran.
  *
- * - `"idle"` does NOT use the registry as its base. Deliberate applies
- *   restore the captured pre-profile baseline plus names the session gained
- *   since the last snapshot, minus names it lost; resnapshots carry the live
- *   surface. Minus ferment-only tools. Registered is not active — extension
- *   tools such as `tool_search` register `defaultActive: false`, and an idle
- *   snapshot must not activate them merely because the profile manager ran.
- *   Intentionally default-active tools such as codemode belong to the
- *   captured surface instead. Exiting a ferment restores the surface the user
- *   had before the ferment, not the implementation-widened one.
- *
- * - `"implementation-ferment"`: full registered toolset plus the required
- *   ferment lifecycle tools added defensively (so they are always present
- *   even if not in `pi.getAllTools()`). Planning/scoping is constrained by
- *   the catalog; implementation is the phase where the agent needs the full
- *   execution surface including any extensions the user has installed.
- *
- * @internal — not for direct use outside the tool-profile and ferment layers.
+ * @internal — not for direct use outside the tool-profile layer.
  */
 export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: ProfileApplyTrigger = "apply"): void {
 	installTurnBoundaryReset(pi)
@@ -235,26 +213,21 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 	// Registry-derived profiles rebuild additively on resnapshot, mirroring
 	// upstream's `_refreshToolRegistry` (previous active set + newly registered
 	// tools): sampling `getAllTools()` alone can persist a partial registry
-	// during an async registration wave. Only the resnapshot trigger unions;
-	// a deliberate profile apply replaces. Filters (ferment-only, adhoc-only,
-	// visibility votes) still win. Planning profiles never sample the registry.
+	// during an async registration wave. Planning profiles never sample it.
 	let allowedNames: string[]
 	if (profile === "idle") {
-		// Idle = no active ferment, no plan mode. The restore surface is
-		// baseline + admissions − removals, never the raw registry: registered
-		// is not active, and `tool_search` registers `defaultActive: false`,
-		// so a registry union would activate it without any user opt-in. Default-
-		// active tools such as codemode come from the captured baseline. Minus
-		// ferment-only tools so exiting a ferment never leaks its lifecycle
-		// surface.
+		// Idle restores baseline + admissions − removals, never the raw registry:
+		// registered is not active, and `tool_search` registers
+		// `defaultActive: false`, so a registry union would activate it without
+		// any user opt-in. Default-active tools come from the captured baseline.
 		if (trigger === "resnapshot") {
 			// Stale-registry guard: carry the mid-turn surface exactly, without
 			// sampling the registry, so a mid-rebuild can't shrink it.
-			allowedNames = previousActive.filter((name) => !isFermentOnlyToolName(name) && !disabled.has(name))
+			allowedNames = previousActive.filter((name) => !disabled.has(name))
 		} else {
 			// Deliberate restore (exiting a profile or the per-turn idle
 			// re-assert): baseline ∪ gained − lost, still registered, never
-			// ferment-only, never vote-disabled. Ephemeral profile-admitted
+			// vote-disabled. Ephemeral profile-admitted
 			// names (planning read-only providers) are not registry entries and
 			// leave with the profile that admitted them. Names the session lost
 			// since the last snapshot stay lost — a user/adapter deactivation
@@ -270,23 +243,8 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 					: new Set(lastApplied.filter((n) => !previousActive.includes(n)))
 			const registered = new Set(pi.getAllTools().map((t) => t.name))
 			const restorable = [...new Set([...(surfaceBaselineByScope.get(scope) ?? previousActive), ...gained])]
-			allowedNames = restorable.filter(
-				(name) => !lost.has(name) && registered.has(name) && !isFermentOnlyToolName(name) && !disabled.has(name),
-			)
+			allowedNames = restorable.filter((name) => !lost.has(name) && registered.has(name) && !disabled.has(name))
 		}
-	} else if (profile === "implementation-ferment") {
-		// Implementation phase: keep the previously active and full registered
-		// toolset so MCP/custom/third-party tools are preserved, then merge in
-		// the required ferment catalog tools defensively (they may not be
-		// registered in the mock/test environment, but must always be present).
-		// First-party adhoc-only tools (e.g. `questionnaire`) are excluded — the
-		// ferment interactive-question surface is `ask_user`.
-		const carriedNames = carryOverNames(trigger, pi)
-		const registeredNames = pi.getAllTools().map((t) => t.name)
-		const catalogTools = getToolsForProfile(profile).map((t) => t.name)
-		allowedNames = [...new Set([...carriedNames, ...registeredNames, ...catalogTools])].filter(
-			(name) => !isAdhocOnlyToolName(name) && !disabled.has(name),
-		)
 	} else {
 		const tools = getToolsForProfile(profile)
 		allowedNames = tools.map((t) => t.name)
@@ -301,8 +259,7 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 
 		// Filter out tools that the cooperative visibility layer has voted to
 		// hide.  Without this, a snapshot apply would re-surface tools that
-		// another extension disabled (e.g. ask_user / confirm_ferment_completion_
-		// criteria hidden when no UI is attached), undoing the cooperative vote.
+		// another extension disabled, undoing the cooperative vote.
 		allowedNames = allowedNames.filter((name) => !disabled.has(name))
 	}
 
@@ -347,20 +304,13 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 /**
  * Apply a full tool-profile snapshot via `pi.setActiveTools()`.
  *
- * @param profile - Which tool profile to activate (e.g. `"planning-adhoc"`,
- *                  `"implementation-ferment"`).
- * @param mode    - Execution mode: `"adhoc"` or `"ferment"`.  Passed here for
- *                  forward-compatibility, but currently has no runtime effect:
- *                  `getToolsForProfile` does not yet accept a `mode` argument,
- *                  and the catalog encodes mode into the profile name instead
- *                  (e.g. `"planning-adhoc"` vs `"planning-ferment"`).
+ * @param profile - Which supported tool profile to activate.
+ * @param mode    - The ordinary adhoc execution mode.
  * @param pi      - The pi-mono `ExtensionAPI` instance.  Imported from the
  *                  same path as all other extensions:
  *                  `"@earendil-works/pi-coding-agent"`.
  */
-export function apply(profile: ToolProfile, mode: "adhoc" | "ferment", pi: ExtensionAPI): void {
-	// Deferred: `getToolsForProfile` currently accepts only `profile`.  Once
-	// it grows a `mode` parameter, pass `mode` here to take advantage of it.
+export function apply(profile: ToolProfile, mode: "adhoc", pi: ExtensionAPI): void {
 	void mode
 	applyCore(profile, pi)
 }
