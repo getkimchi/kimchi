@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
-import { readReportingConsentSnapshot, setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
+import { readReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	__resetPrReportingConflictFallbacksForTest,
@@ -15,6 +15,10 @@ import {
 } from "../../config.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, decidePrReportingSync, reconcilePrReportingConsent } from "./consent-migration.js"
+import {
+	seedLegacyReportingEnabled as setReportingEnabled,
+	writeLegacyReportingConsent,
+} from "./legacy-state-fixture.js"
 
 installKimchiHostPorts()
 
@@ -28,6 +32,9 @@ beforeEach(() => {
 	configPath = join(directory, "config.json")
 	writeFileSync(configPath, "{}\n")
 	__resetPrReportingConflictFallbacksForTest()
+	// Public consent writes need Bun's ledger runtime. Keep reads and the tested
+	// application logic in Node, and preserve per-test failure overrides.
+	vi.spyOn(bridge, "setReportingConsent").mockImplementation(writeLegacyReportingConsent)
 })
 
 afterEach(() => {
