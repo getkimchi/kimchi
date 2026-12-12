@@ -1296,6 +1296,7 @@ describe("worker mode", () => {
 		["SQLITE_BUSY", Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })],
 		["LedgerBusyError", Object.assign(new Error("ledger busy"), { name: "LedgerBusyError" })],
 	])("skips and releases a pass when the writer grant reports %s", async (_name, busyError) => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
 		mockedAcquireEpoch.mockImplementationOnce(() => {
 			throw busyError
 		})
@@ -1306,12 +1307,13 @@ describe("worker mode", () => {
 		expect(workerPassCalls()).toBe(0)
 		expect(mockedAcquireEpoch).toHaveBeenCalledOnce()
 
-		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
 		await vi.waitFor(() => expect(passInputs).toHaveLength(1))
 		expect(mockedAcquireEpoch).toHaveBeenCalledTimes(2)
 	})
 
 	it("keeps a live worker idle when a later writer grant is busy", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
 		enableWorker()
 		const releases = trackPassReleases()
 		subscribe()
@@ -1328,7 +1330,7 @@ describe("worker mode", () => {
 		expect(worker.alive).toBe(true)
 		expect(worker.kill).not.toHaveBeenCalled()
 
-		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
 		await vi.waitFor(() => expect(workerPassCalls()).toBe(2))
 	})
 
