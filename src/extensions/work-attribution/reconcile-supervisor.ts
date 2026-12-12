@@ -442,7 +442,10 @@ function drainDurableUpdates(agentDir: string, owner: Supervisor): void {
 				drainDurableUpdates(agentDir, owner)
 			})
 			.catch((error) => {
-				if (!owner.controller.signal.aborted) reportError(owner, error)
+				// A new supervisor may inherit the previous generation's already-aborted
+				// hydration. Its cancellation is not an error for the new session.
+				const aborted = error instanceof Error && error.name === "AbortError"
+				if (!aborted && !owner.controller.signal.aborted) reportError(owner, error)
 			})
 			.finally(() => {
 				owner.hydration = undefined

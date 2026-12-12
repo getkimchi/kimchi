@@ -1775,11 +1775,14 @@ describe("incremental pull-request delivery", () => {
 		enableWorker()
 		const releases = trackPassReleases()
 		const onPullRequest = vi.fn()
+		const secondSubscriber = vi.fn()
 		stops.push(subscribePullRequestReconciliation({ onPullRequest }))
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: secondSubscriber }))
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		mockedReadChanges.mockReturnValueOnce([update])
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+		expect(secondSubscriber).toHaveBeenCalledExactlyOnceWith(update)
 	})
 
 	it("does not read changes before hydration completes", async () => {
@@ -1799,6 +1802,28 @@ describe("incremental pull-request delivery", () => {
 		expect(mockedReadChanges).toHaveBeenCalledOnce()
 	})
 
+	it("does not report the previous supervisor's aborted hydration to a new session", async () => {
+		let rejectHydration!: (error: unknown) => void
+		mockedHydrate.mockReturnValueOnce(
+			new Promise<void>((_resolve, reject) => {
+				rejectHydration = reject
+			}),
+		)
+		const stop = subscribePullRequestReconciliation({ onPullRequest: () => {} })
+		await vi.waitFor(() => expect(mockedHydrate).toHaveBeenCalledOnce())
+		await stop()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		mockedHydrate.mockResolvedValue(undefined)
+		const abort = Object.assign(new Error("previous session aborted"), { name: "AbortError" })
+		rejectHydration(abort)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(onError).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		expect(onError).not.toHaveBeenCalled()
+	})
+
 	it("aborts hydration and delivers nothing after the last subscriber stops", async () => {
 		let hydrate!: () => void
 		mockedHydrate.mockReturnValue(
@@ -1816,6 +1841,19 @@ describe("incremental pull-request delivery", () => {
 		await Promise.resolve()
 		await Promise.resolve()
 		expect(onPullRequest).not.toHaveBeenCalled()
+	})
+
+	it("retries a rejected hydration without leaking an unhandled rejection", async () => {
+		mockedHydrate.mockRejectedValueOnce(new Error("temporary ledger read failure"))
+		const onError = vi.fn()
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest, onError }))
+		await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce())
+		mockedHydrate.mockResolvedValue(undefined)
+		mockedSnapshot.mockReturnValue([update])
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+		expect(onError).toHaveBeenCalledOnce()
 	})
 })
 
@@ -1852,5 +1890,31 @@ describe("non-blocking writer retries", () => {
 		})
 		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
 		await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledTimes(WRITER_BUSY_RETRY_LIMIT + 3))
+	})
+
+	it("requeues behind a busy retry without overlapping the previous scan's release", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
+		const actualLock = locks.lock
+		let releaseHeld!: () => void
+		vi.spyOn(locks, "lock").mockImplementationOnce(async (...args) => {
+			const release = await actualLock(...args)
+			return async () => {
+				await new Promise<void>((resolve) => {
+					releaseHeld = resolve
+				})
+				await release()
+			}
+		})
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
+		})
+		subscribe()
+		await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledOnce())
+		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
+		expect(mockedAcquireEpoch).toHaveBeenCalledOnce()
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		releaseHeld()
+		await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledTimes(2))
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
 	})
 })
