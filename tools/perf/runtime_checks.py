@@ -288,7 +288,23 @@ def check_zombie_cleanup():
     proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     group = os.getpgid(proc.pid)
     try:
-        state = sampler.wait_zombie(proc.pid, 10)
+        if sampler.IS_MACOS:
+            import ctypes
+            import errno
+            real_waitid = sampler.libc.waitid
+            calls = 0
+            def interrupted_once(*args):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    ctypes.set_errno(errno.EINTR)
+                    return -1
+                return real_waitid(*args)
+            with unittest.mock.patch.object(sampler.libc, "waitid", side_effect=interrupted_once):
+                state = sampler.wait_zombie(proc.pid, 10)
+            assert calls >= 2, "EINTR was not retried"
+        else:
+            state = sampler.wait_zombie(proc.pid, 10)
         assert state is not False, "child did not exit"
         status = subprocess.check_output(["ps", "-p", str(proc.pid), "-o", "stat="], text=True).strip()
         assert status.startswith("Z"), status

@@ -24,7 +24,7 @@ on:
         default: "worker"
         required: false
       gate_scenarios:
-        description: "Scenarios to measure: standard (four gate lanes) or ledger (heavy only)"
+        description: "Scenarios to measure: standard (five gate lanes) or ledger (heavy only)"
         type: choice
         options:
           - standard
@@ -109,7 +109,7 @@ jobs:
           # is expanded by GitHub before bash parses it, so a crafted value breaks out of argv.
           REPS: ${{ inputs.reps }}
           CALIBRATE: ${{ inputs.calibrate }}
-          GATE_SCENARIOS: ${{ inputs.gate_scenarios == 'ledger' && 'ledger' || 'cold,session,resume,idle' }}
+          GATE_SCENARIOS: ${{ inputs.gate_scenarios == 'ledger' && 'ledger' || 'cold,session,skills,resume,idle' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ matrix.entry.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
           KIMCHI_PERF_RECONCILE_MODE: ${{ matrix.entry.reconcile_mode }}

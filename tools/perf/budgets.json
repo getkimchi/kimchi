@@ -42,6 +42,12 @@
    "budget_note": "Enter to message-entry (blocking pre-request work); dormant until the binary carries the submit-timing marks"
   }
  },
+ "skills": {
+  "instr": {
+   "limit": 1000000000000000,
+   "budget_note": "PROVISIONAL NON-CALIBRATED SENTINEL, not a measured limit: replace via the CI-runner calibrate dispatch before merge; gates whole first-prompt session work with 160 user skills"
+  }
+ },
  "resume": {
   "load_instr": {
    "limit": 8908548752,
