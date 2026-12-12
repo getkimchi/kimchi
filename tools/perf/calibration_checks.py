@@ -16,11 +16,15 @@ def base_record(scenario, rep=0):
     row = {"scenario": scenario, "ok": True, "counter": "cgroup-instructions",
            "version": "fixture", "git": "fixture", "rep": rep,
            "keylat_p95_ms": 5.0, "keylat_max_ms": 7.0, "peak_mem": 100e6}
-    if scenario == "session":
+    if scenario in ("session", "skills"):
         row["total"] = {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6,
                         "disk_r": 1e6, "logical_w": 0, "peak_mem": 100e6}
-        row["think_instr"] = 6e9
-        row["submit_timing"] = False
+        if scenario == "session":
+            row["think_instr"] = 6e9
+            row["submit_timing"] = False
+        else:
+            row["submit_timing"] = True
+            row["submit_echo_max_ms"] = 42.0
     elif scenario == "resume":
         row["load"] = {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_r": 5e6}
         row["turn"] = {"instr": 100, "cycles": 0, "cpu_ms": 0}
@@ -177,7 +181,7 @@ def check_cases():
     changed = json.load(open(budget_path))
     if changed["_meta"]["ledger_generation"] != fixtures.LEDGER_GENERATION:
         raise AssertionError("measured generation was not preserved")
-    for section in ("session", "resume", "idle"):
+    for section in ("session", "skills", "resume", "idle"):
         if changed[section] != before[section]:
             raise AssertionError(f"non-ledger section {section} was rewritten")
     shutil.rmtree(root, ignore_errors=True)

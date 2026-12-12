@@ -13,6 +13,7 @@ backend; macOS (libproc rusage) remains for local development runs.
 """
 import ctypes
 import ctypes.util
+import errno
 import fcntl
 import os
 import pty
@@ -38,7 +39,7 @@ def enable_child_subreaper():
 
 if IS_MACOS:
     libproc = ctypes.CDLL(ctypes.util.find_library("proc"))
-    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 
     class RUsageV4(ctypes.Structure):
         _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in (
@@ -606,10 +607,25 @@ def wait_zombie(pid, timeout):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            if IS_MACOS:
+                # macOS Python has no os.waitid wrapper, but libc provides the
+                # same WNOWAIT operation. WNOHANG reports no event as si_pid=0.
+                # Darwin siginfo starts with three 32-bit fields, then si_pid.
+                raw_info = ctypes.create_string_buffer(256)
+                if libc.waitid(os.P_PID, pid, raw_info,
+                               os.WEXITED | os.WNOWAIT | os.WNOHANG) != 0:
+                    error = ctypes.get_errno()
+                    if error == errno.EINTR:
+                        continue
+                    if error == errno.ECHILD:
+                        raise ChildProcessError()
+                    raise OSError(error, os.strerror(error))
+                info = struct.unpack_from("i", raw_info.raw, 12)[0]
+            else:
+                info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
         except ChildProcessError:
             return None
-        if info is not None:
+        if info:
             # On Linux the zombie's /proc files are gone or unreadable; the
             # last background sample carries the near-final numbers.
             final = rusage(pid)

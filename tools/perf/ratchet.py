@@ -24,9 +24,9 @@ from typing import Callable
 from gate import (ABS, ADD, EXTRACTORS, NIGHTLY_REPS, RATCHET_EXCLUDED, RATCHET_STEP,
                   aggregate, collect, dump_budgets, budget_limit)
 
-# Only these three scenarios are compared by the ratchet.
-# Ledger and any future scenarios are silently ignored.
-SCENARIOS = ("session", "resume", "idle")
+# Only these ordinary calibrated scenarios are compared by the ratchet.
+# Cold and ledger have separate comparison rules and are ignored.
+SCENARIOS = ("session", "skills", "resume", "idle")
 MIN_VALID_NIGHTS = 5
 
 
@@ -152,7 +152,7 @@ def invalid_reason(
     only raise the week max, and a failed scenario already shows as a failed
     or missing rep.
     """
-    # Check 1: all three scenarios must be present.
+    # Check 1: every ordinary calibrated scenario must be present.
     for sc in SCENARIOS:
         if sc not in night.records:
             return f"missing scenario: {sc}"

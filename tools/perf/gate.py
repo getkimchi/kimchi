@@ -67,6 +67,7 @@ NIGHTLY_REPS = 2
 # from measured run-to-run ranges.
 RATCHET_STEP = {
     "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+    "skills": {"instr": 0.03},
     # load is a small number with the widest spread (6.95-7.17G across runs and
     # both SoCs); turn is the large, stable side (71.7-72.1G).
     "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
@@ -126,6 +127,12 @@ EXTRACTORS = {
         # so the SKIP can never mask a measurement failure.
         "submit_echo_max_ms": (lambda r: r.get("submit_echo_max_ms"), "ms",
                                  "Enter to message-entry (blocking pre-request work)", (ABS, 1000.0)),
+    },
+    "skills": {
+        "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
+                                (r.get("total") or {}).get("cpu_ms")), "work units",
+                  "whole first-prompt session work with 160 user skills; catches superlinear skill-registry construction",
+                  (RATIO, WORK)),
     },
     "resume": {
         # load ends at READY, so it covers the work of opening the session and
@@ -276,6 +283,9 @@ def run_selfcheck():
                     "total": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
                               "logical_w": 0, "peak_mem": 100e6},
                     "think_instr": 6e9, "submit_timing": False},
+        "skills": {"scenario": "skills", "ok": True, "counter": "cgroup-instructions",
+                   "total": {"instr": 100, "cycles": 0, "cpu_ms": 0},
+                   "submit_timing": True, "submit_echo_max_ms": 42.0},
         "resume": {"scenario": "resume", "ok": True, "counter": "cgroup-instructions",
                    "load": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_r": 5e6},
                    "turn": {"instr": 100, "cycles": 0, "cpu_ms": 0}, "peak_mem": 100e6},
@@ -346,6 +356,16 @@ def run_selfcheck():
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):
         problems.append("session: a 2x instr breach did not fail")
+    # The many-skills lane gates work but keeps wall-clock submit timing advisory.
+    skills_metrics, skills_advisory = collect([rec_tpl["skills"]])
+    if skills_metrics.get("instr") != [100] or set(skills_metrics) != {"instr"}:
+        problems.append(f"skills: work was not the sole gated metric: {skills_metrics}")
+    if skills_advisory.get("submit_echo_max_ms") != [42.0]:
+        problems.append(f"skills: submit echo was not advisory: {skills_advisory}")
+    _, fails = classify("skills", dict(rec_tpl["skills"], total={"instr": 200, "cycles": 0, "cpu_ms": 0}),
+                        budgets_for({("skills", "instr"): 100}))
+    if not any(f[1] == "instr" for f in fails):
+        problems.append("skills: a 2x instr breach did not fail")
     # 3. A zero counter reading fails as broken, never passes.
     zero = dict(rec_tpl["session"])
     zero["total"] = {"instr": 0, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
@@ -514,6 +534,15 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
                                     or (r.get("startup") or {}).get("cpu_ms")),
         "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
         "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
+    },
+    "skills": {
+        "ready_s": lambda r: r.get("ready_s"),
+        "startup_instr": lambda r: ((r.get("startup") or {}).get("instr")
+                                    or (r.get("startup") or {}).get("cycles")
+                                    or (r.get("startup") or {}).get("cpu_ms")),
+        "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
+        "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
+        "submit_echo_max_ms": lambda r: r.get("submit_echo_max_ms"),
     },
     "resume": {"ready_s": lambda r: r.get("ready_s"), "turn_s": lambda r: r.get("turn_s"),
                "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6},
@@ -709,7 +738,7 @@ def main():
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
     ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
-    ap.add_argument("--scenarios", default="cold,session,resume,idle")
+    ap.add_argument("--scenarios", default="cold,session,skills,resume,idle")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
                     help="idle stuck-queue phase window (s): retries retired past the window, work must collapse")

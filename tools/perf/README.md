@@ -25,6 +25,7 @@ Gated scenarios, one per shipped regression class plus opt-in heavy-install scal
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
+| `skills` | clean HOME with 160 real user skills, one fake-LLM prompt, then quit | work units | superlinear first-prompt skill-registry construction (#2070); submit echo is advisory |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 | `ledger` | 1M work records in ~1,000 journals, 600k retained outbox events across three accounts, live appends to the largest journal, 180 s | work units, MB read/written, peak MB, keystroke p95 | full-history reconciliation, delivery-status aggregation, journal-prefix event-loop holds |
@@ -125,7 +126,7 @@ The ordinary gate compares against the matching fixture generation.
 Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
-The ordinary gate covers `session`, `resume`, and `idle`. The `ledger`
+The ordinary gate covers `session`, `skills`, `resume`, and `idle`. The `ledger`
 comparison is opt-in until its new generation has budgets from exactly two
 complete, passing repetitions of the actual source PR. For a local same-tree
 comparison, provide its measurement identities explicitly:
@@ -182,6 +183,13 @@ deliberate feature cost, runner-class migration), regenerate via
 `pnpm run perf:budgets` (or the workflow's calibrate dispatch) and put the
 reason in the commit message.
 
+`skills.instr` is currently a clearly marked **provisional, non-calibrated
+sentinel**, not a measured limit. Replace it through the perf workflow's
+calibrate dispatch on the pinned Linux arm64 CI runner before merge. Until
+that calibration lands, a green `skills` comparison is not evidence of a
+calibrated gate. The sentinel is deliberately far above plausible work so
+the new metric does not block the calibration run that replaces it.
+
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
 context (arch, commit, runner, counter tier). Every gated work metric
@@ -197,8 +205,8 @@ backend is for local runs only.
 Budgets only go down, and a weekly workflow proposes the change.
 
 The perf gate runs every night on master at 02:43 UTC. Each run uploads
-a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
-`idle.jsonl`. The ratchet reads these artifacts.
+a `perf-gate-runs` artifact with `session.jsonl`, `skills.jsonl`, `resume.jsonl`
+and `idle.jsonl`. The ratchet reads these artifacts.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
 master runs created in the exact 7 days before it starts. The window
@@ -324,6 +332,19 @@ translation pass, rather than a large set of already-settled rows. Its
 selfcheck asserts both counts before launch. Idle homes retain the default
 zero markers.
 
+The skills fixture reuses the ordinary clean HOME and adds exactly 160 user
+skill directories under `.config/kimchi/user-skills`, also named explicitly
+in `skillPaths`. This deliberately uses the discovered tier, not the managed
+harness/bundled roots excluded from the first-prompt command-derived registry
+seed whose construction this lane measures. Every directory contains a real
+`SKILL.md` whose `name`
+matches its directory and whose YAML frontmatter has a nonempty `description`.
+The selfcheck asserts the exact names and contents, exact 160-skill count,
+discovery configuration, and byte-identical regeneration, then smoke-runs the
+same launch/prompt/submit-timing/quit lifecycle as `session` with one prompt
+and no tools or thinking turns. Its `submit_echo_max_ms` remains advisory:
+the gated regression signal is `skills.instr` work, not wall-clock latency.
+
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the
 transcription in the same PR that bumps the schema.
@@ -339,6 +360,16 @@ post-regression one (or, for the idle detector, a code-level fault):
 | resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over their then-current budgets (pre-READY boundary) |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
+| skills | local three-rep A/B; provisional CI budget | master-based quadratic registry vs #2070 linear registry | DETECTED: 4.09x median work, 3.11x median CPU |
+
+The skills detection proof ran three repetitions per binary on an Apple M4
+Pro using the macOS `instructions` tier. The unfixed build measured
+43.447-43.739G instructions and 4.049-4.284s CPU; #2070 measured
+10.579-10.663G and 1.244-1.423s. Median ratios were 4.089x work and 3.113x
+CPU. Submit echo was 39-43 ms unfixed and 39-422 ms fixed (43 ms median),
+and is deliberately advisory for this lane. These are detector-engagement
+measurements, not a calibrated budget: the CI-runner calibrate dispatch is
+still required before merge.
 
 The resume figures are historical: they were measured before the READY
 boundary and have not been re-run against it.

@@ -44,9 +44,9 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
     produces nonzero output without needing a real binary run.
     """
     host = {"arch": arch, "cpu_model": cpu}
-    if scenario == "session":
+    if scenario in ("session", "skills"):
         return {
-            "scenario": "session",
+            "scenario": scenario,
             "ok": ok,
             "counter": counter,
             "host": host,
@@ -201,6 +201,7 @@ class StepTableChecks(unittest.TestCase):
         """Test that RATCHET_STEP has the exact required values."""
         self.assertEqual(gate.RATCHET_STEP, {
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+            "skills": {"instr": 0.03},
             "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
         })
@@ -236,7 +237,7 @@ class NightChecks(unittest.TestCase):
     _META = {"counter": "cgroup-instructions", "arch": "aarch64"}
 
     def test_loads_index_and_records(self):
-        """load_nights returns 2 nights sorted by created_at, each with 3 scenarios."""
+        """load_nights returns 2 nights sorted by created_at, each with 4 scenarios."""
         with tempfile.TemporaryDirectory() as tmp:
             e1 = make_night(tmp, "r1", "sha1", created_at="2024-01-02T00:00:00Z")
             e2 = make_night(tmp, "r2", "sha2", created_at="2024-01-01T00:00:00Z")
@@ -247,7 +248,7 @@ class NightChecks(unittest.TestCase):
             self.assertEqual(nights[0].run_id, "r2")
             self.assertEqual(nights[1].run_id, "r1")
             for n in nights:
-                self.assertEqual(set(n.records.keys()), {"session", "resume", "idle"})
+                self.assertEqual(set(n.records.keys()), {"session", "skills", "resume", "idle"})
                 for sc in _SCENARIOS:
                     self.assertEqual(len(n.records[sc]), 2)
 
@@ -751,6 +752,9 @@ class DecideChecks(unittest.TestCase):
             "peak_mem_mb": {"limit": 200.0},
             "think_instr": {"limit": 40e9},
             "submit_echo_max_ms": {"limit": 1000.0},
+        },
+        "skills": {
+            "instr": {"limit": 2_000_000},
         },
         "resume": {
             "load_instr": {"limit": 2_000_000},

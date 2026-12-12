@@ -116,14 +116,30 @@ def js(obj):
 INITIAL_SURVEY_ID = "019e87cc-5033-0000-d9bd-5e6501640b6e"
 
 
-def seed_clean_home(home, base_url):
-    """A minimal, migration-complete kimchi HOME against the fake provider."""
+def seed_clean_home(home, base_url, skill_count=0):
+    """A minimal, migration-complete kimchi HOME against the fake provider.
+
+    When requested, seed real discovered-tier user skills outside the managed
+    harness/bundled roots and make their root explicit in skillPaths. This is
+    the tier included in the first-prompt command-derived registry seed.
+    """
     cfg_dir = os.path.join(home, ".config", "kimchi")
     agent = os.path.join(cfg_dir, "harness")
     os.makedirs(agent, exist_ok=True)
     with open(os.path.join(home, ".gitconfig"), "w") as g:
         g.write("[user]\n\tname = bench\n\temail = bench@example.com\n[init]\n\tdefaultBranch = main\n")
-    cfg = {"apiKey": "fake", "llmEndpoint": base_url, "skillPaths": [], "migrationState": "done",
+    skill_root = os.path.join(cfg_dir, "user-skills")
+    for i in range(skill_count):
+        name = f"perf-skill-{i:03d}"
+        skill_dir = os.path.join(skill_root, name)
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as skill:
+            skill.write(f"---\nname: {name}\n"
+                        f"description: Deterministic perf fixture skill {i:03d} for first-prompt discovery.\n"
+                        f"---\n\n# Perf fixture skill {i:03d}\n\n"
+                        "Synthetic user skill for the first-prompt performance gate.\n")
+    cfg = {"apiKey": "fake", "llmEndpoint": base_url,
+           "skillPaths": [".config/kimchi/user-skills"] if skill_count else [], "migrationState": "done",
            "onboarding": {"hideSessionModeDialog": True},
            "telemetry": {"enabled": True, "endpoint": f"{base_url}/telemetry/logs",
                         "metricsEndpoint": f"{base_url}/telemetry/metrics"},
