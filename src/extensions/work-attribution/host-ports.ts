@@ -18,6 +18,16 @@ import { trackPRCostMetric } from "../telemetry/pr-cost.js"
  */
 const BRIDGE_E2E_SEAMS = new Set(["KIMCHI_E2E_COST_REPORT_REFRESH_MS"])
 
+/** The e2e seams the bridge reads, with their current values, for a worker's hello message. */
+export function bridgeE2eSeams(): Record<string, string> {
+	const seams: Record<string, string> = {}
+	for (const name of BRIDGE_E2E_SEAMS) {
+		const value = readE2eSeam(name)
+		if (value !== undefined) seams[name] = value
+	}
+	return seams
+}
+
 /**
  * Kimchi's in-process HostPorts: the bridge's ledger and reconcile code
  * (moved in the reconcile-out-of-process plan) resolves credentials, endpoints,

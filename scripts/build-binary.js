@@ -212,3 +212,6 @@ if (target.os === "darwin" && platform() === "darwin") {
 }
 
 run("copy resources", "node scripts/copy-resources.js")
+
+// The binary starts its reconciliation worker from this file, so a build without it silently runs in-process.
+run("bundle reconciliation worker", "bun scripts/bundle-bridge-worker.mjs")

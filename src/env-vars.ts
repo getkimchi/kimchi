@@ -174,6 +174,8 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_TREE_SITTER_BASH_WASM_PATH",
 	"KIMCHI_BRIDGE_BIN_DIR",
 	"KIMCHI_BRIDGE_PREFIX",
+	// set on the reconciliation worker child so the binary runs the worker script
+	"BUN_BE_BUN",
 	"KIMCHI_LSP_IDLE_EVICT_MS",
 	"KIMCHI_MANAGES_MCP_PROJECT_TRUST",
 	"PI_PACKAGE_DIR",
@@ -278,6 +280,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_E2E_STATIC_TODO_SPINNER",
 	"KIMCHI_E2E_RECONCILIATION_INTERVAL_MS",
 	"KIMCHI_E2E_FIRST_TICK_DELAY_MS",
+	"KIMCHI_E2E_RECONCILE_INLINE",
 	// Read by the kimchi-bridge library through the HostPorts e2eSeam port
 	// (see BRIDGE_E2E_SEAMS in src/extensions/work-attribution/host-ports.ts).
 	"KIMCHI_E2E_COST_REPORT_REFRESH_MS",

@@ -28,7 +28,12 @@ test("pending work survives a GitHub login error and finds a PR while coding con
 			gitInit: true,
 			extraArgs,
 			// Shorten the 30 s reconciliation tick so the discovered-PR flip arrives in seconds.
-			env: { KIMCHI_E2E_RECONCILIATION_INTERVAL_MS: "1000" },
+			env: {
+				KIMCHI_E2E_RECONCILIATION_INTERVAL_MS: "1000",
+				// The fake Git provider replaces fetch inside the Kimchi process only; the reconciliation
+				// worker is a separate process and would reach the real provider. Keep this pass in-process.
+				KIMCHI_E2E_RECONCILE_INLINE: "1",
+			},
 			responses: [{ stream: ["You can keep coding while GitHub is unavailable."] }],
 			seedHome(home, cwd) {
 				const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()

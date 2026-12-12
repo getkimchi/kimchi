@@ -140,6 +140,51 @@ describe("accumulateToolUsage", () => {
 })
 
 describe("collectMetrics", () => {
+	it("emits worker failure and fallback sums with outcome decisions", () => {
+		const state = createCumulativeState()
+		state.prCost = {
+			startTimeUnixNano: "100000000000",
+			matching: {},
+			delivery: {},
+			workerFailure: { crash: 2, protocol: 1 },
+			workerFallback: { spawn: 1, crashes: 1 },
+		}
+		expect(collectMetrics(state)).toEqual([
+			{
+				name: "kimchi.pr_cost.worker.failure.count",
+				type: "Sum",
+				value: 2,
+				attrs: { decision: "crash" },
+				scope: "aggregate",
+				startTimeUnixNano: "100000000000",
+			},
+			{
+				name: "kimchi.pr_cost.worker.failure.count",
+				type: "Sum",
+				value: 1,
+				attrs: { decision: "protocol" },
+				scope: "aggregate",
+				startTimeUnixNano: "100000000000",
+			},
+			{
+				name: "kimchi.pr_cost.worker.fallback.count",
+				type: "Sum",
+				value: 1,
+				attrs: { decision: "spawn" },
+				scope: "aggregate",
+				startTimeUnixNano: "100000000000",
+			},
+			{
+				name: "kimchi.pr_cost.worker.fallback.count",
+				type: "Sum",
+				value: 1,
+				attrs: { decision: "crashes" },
+				scope: "aggregate",
+				startTimeUnixNano: "100000000000",
+			},
+		])
+	})
+
 	it("returns empty array for empty state", () => {
 		const state = createCumulativeState()
 		expect(collectMetrics(state)).toEqual([])

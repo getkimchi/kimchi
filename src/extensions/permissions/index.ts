@@ -1,9 +1,11 @@
 import { lstat, realpath } from "node:fs/promises"
-import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
+import { resolveAuxiliaryFilesDir } from "../../auxiliary-files/resolver.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { onOrgPolicyChange } from "../../org-policy.js"
@@ -851,6 +853,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	// the script, not the model); this root backs the write/edit denial that
 	// keeps the load path unplantable.
 	let bundledSkillCliRoot: string | null = null
+	let bridgeBundleRoot: string | null = null
 	let appliedPermissionMode: PermissionModeState | undefined
 	let applyingPermissionMode = false
 	let preFermentMode: PermissionModeState | undefined
@@ -1350,6 +1353,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	let unsubscribePolicy: (() => void) | undefined
 	pi.on("session_start", async (_event, ctx) => {
 		bundledSkillCliRoot = resolveBundledSkillsDir()
+		const bridgeDir = join(resolveAuxiliaryFilesDir(process.env, homedir(), process.execPath), "bridge")
+		bridgeBundleRoot = bridgeDir
 		if (isWorker) {
 			// Keep child approvals and the last parent snapshot across runs of the
 			// same child. Resume may follow fork adoption, when the old parent
@@ -2196,6 +2201,25 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				return {
 					block: true,
 					reason: `Blocked: ${toolName} inside the bundled skills directory is not allowed — it is the trust anchor for auto-allowed skill commands.`,
+				}
+			}
+		}
+
+		// The reconciliation worker starts from this folder and receives the user's
+		// tokens, so the agent must never populate or overwrite it with file tools.
+		// Coverage is write/edit-only, like the skills tree above; shell writes stay
+		// behind the classifier.
+		if ((toolName === "write" || toolName === "edit") && bridgeBundleRoot !== null) {
+			const bundleRoot = bridgeBundleRoot
+			if (
+				writeEditTargetPaths(input).some((target) =>
+					isUnderBundledSkillsDir(target, bundleRoot, ctx.cwd, { allowMissingRoot: true }),
+				)
+			) {
+				emitToolDecision(pi, event, getRuntimePermissionMode().mode, "reject", "bridge_bundle_dir_deny")
+				return {
+					block: true,
+					reason: `Blocked: ${toolName} inside the bundled work-reporting directory is not allowed — Kimchi loads its reconciliation worker from it.`,
 				}
 			}
 		}

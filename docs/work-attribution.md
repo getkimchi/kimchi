@@ -522,6 +522,14 @@ Saved records can be recalculated offline. An air-gapped client still needs actu
 
 The footer and Ferment budgets have different token scopes. Ferment V2 counts parent turns, while children and evaluation have their own requests. Local model rates can be zero even for billed requests. The work total uses the API's charged USD, including the price components already included in each returned total.
 
+## Where the matching runs
+
+The matching and upload described above normally run in a separate process, off the thread that handles typing. Before each round of matching, the session itself briefly takes the ledger's write lock; if another Kimchi process is writing at that moment, this can pause typing for up to a quarter of a second. The installed `kimchi` binary starts that process itself, from the worker file shipped in its `share/kimchi/bridge/lib` folder, and stops it when the session ends. There is nothing to configure: when Cost per PR is on, the worker does this work; when it is off, nothing runs.
+
+Kimchi does the work inside its own process instead when it cannot use the worker: in a run from source, when the worker file is missing or belongs to another release (for example in the middle of an update), when the worker could not be started, when the ledger's write lock could not be taken for a reason other than a busy ledger, or after it has crashed three times within ten minutes. In those cases the work can delay typing, as it did before the worker existed. The result is the same either way.
+
+After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker or ran inline and why, the live worker's pid and build, and when the last pass finished. `/pr-reporting status` shows this in a `Reconciliation` row. `/pr-reporting status` and `/work` warn when no reconciliation pass has finished for three minutes.
+
 ## Turning Cost per PR off
 
 Cost per PR is listed in `/resources` like other built-in extensions and is on by default. Disabling it there, or with `kimchi resources disable extensions.cost-per-pr`, takes effect at the next start: Kimchi records no work, looks up no PRs, shows no `/work` or PR/MR status and uploads no PR cost reports. Other extensions stop recording work at once. Records already saved stay on disk.

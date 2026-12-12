@@ -23,6 +23,7 @@ vi.mock("../work-attribution/reconcile-supervisor.js", () => ({
 	subscribeFileReconciliation: vi.fn(),
 	subscribeCostReconciliation: vi.fn(),
 	subscribePullRequestReconciliation: vi.fn(),
+	reconciliationStartedAt: vi.fn(() => undefined),
 	RECONCILIATION_INTERVAL_MS: 30_000,
 }))
 vi.mock("./branch-status.js", () => ({
