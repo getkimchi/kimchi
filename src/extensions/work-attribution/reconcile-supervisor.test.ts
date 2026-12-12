@@ -12,8 +12,10 @@ import type {
 } from "@getkimchi/kimchi-bridge/reconcile"
 import {
 	debugWorkAttribution,
-	readWorkPullRequestUpdates,
+	hydrateWorkPullRequestUpdates,
+	readWorkPullRequestChanges,
 	runReconciliationPass,
+	workPullRequestSnapshot,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PassResult } from "@getkimchi/kimchi-bridge/worker-protocol"
 import * as locks from "proper-lockfile"
@@ -39,6 +41,8 @@ import {
 	subscribeReportingReconciliation,
 	WORKER_CRASH_WINDOW_MS,
 	WORKER_PASS_DEADLINE_MS,
+	WRITER_BUSY_RETRY_LIMIT,
+	WRITER_BUSY_RETRY_MS,
 } from "./reconcile-supervisor.js"
 import {
 	type ReconcileWorkerOptions,
@@ -95,8 +99,10 @@ vi.mock("@getkimchi/kimchi-bridge/ledger", async (original) => ({
 vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => ({
 	...(await original<typeof import("@getkimchi/kimchi-bridge/reconcile")>()),
 	debugWorkAttribution: vi.fn(),
-	readWorkPullRequestUpdates: vi.fn(),
+	hydrateWorkPullRequestUpdates: vi.fn(),
+	readWorkPullRequestChanges: vi.fn(),
 	runReconciliationPass: vi.fn(),
+	workPullRequestSnapshot: vi.fn(),
 	setDefaultHostPorts: vi.fn(),
 }))
 vi.mock("proper-lockfile", async (original) => ({ ...(await original<typeof locks>()) }))
@@ -112,7 +118,9 @@ vi.mock("./reconcile-worker.js", async (original) => ({
 
 const mockedAcquireEpoch = vi.mocked(acquireLedgerWriterEpoch)
 const mockedDebug = vi.mocked(debugWorkAttribution)
-const mockedReadUpdates = vi.mocked(readWorkPullRequestUpdates)
+const mockedHydrate = vi.mocked(hydrateWorkPullRequestUpdates)
+const mockedReadChanges = vi.mocked(readWorkPullRequestChanges)
+const mockedSnapshot = vi.mocked(workPullRequestSnapshot)
 const mockedResolveWorkerLaunch = vi.mocked(resolveWorkerLaunchOrReason)
 const mockedTrackPRCostMetric = vi.mocked(trackPRCostMetric)
 const mockedRunPass = vi.mocked(runReconciliationPass)
@@ -213,7 +221,9 @@ beforeEach(() => {
 	passBody = undefined
 	passError = undefined
 	passResult = { channels: okChannels(), progress: {} }
-	mockedReadUpdates.mockReset().mockReturnValue([])
+	mockedHydrate.mockReset().mockResolvedValue(undefined)
+	mockedSnapshot.mockReset().mockReturnValue([])
+	mockedReadChanges.mockReset().mockReturnValue([])
 	mockedRunPass.mockReset().mockImplementation(async (input, _host, io) => {
 		passInputs.push(input)
 		if (passBody) await passBody(input, io)
@@ -339,7 +349,7 @@ describe("KIMCHI_E2E_FIRST_TICK_DELAY_MS seam", () => {
 		vi.stubEnv("KIMCHI_E2E_FIRST_TICK_DELAY_MS", "60000")
 		const first = vi.fn()
 		const second = vi.fn()
-		mockedReadUpdates.mockReturnValue([
+		mockedReadChanges.mockReturnValue([
 			{
 				workId: "11111111-1111-4111-8111-111111111111",
 				sessionId: "session-1",
@@ -708,7 +718,7 @@ describe("shared file reconciliation", () => {
 		subscribe()
 		await vi.waitFor(() => expect(passInputs.length).toBe(1))
 		expect(passInputs[0].pullRequests).toBeUndefined()
-		expect(mockedReadUpdates).not.toHaveBeenCalled()
+		expect(mockedReadChanges).not.toHaveBeenCalled()
 	})
 	it("stops only PR network work while local reconciliation remains subscribed", async () => {
 		let prSignal: AbortSignal | undefined
@@ -745,7 +755,7 @@ describe("shared file reconciliation", () => {
 			pullRequests: [],
 			prLookup: { status: "pending" as const, checkedAt: new Date().toISOString() },
 		}
-		mockedReadUpdates.mockReturnValue([update])
+		mockedReadChanges.mockReturnValue([update])
 		const onPullRequest = vi.fn()
 		const stop = subscribePullRequestReconciliation({ onPullRequest })
 		stops.push(stop)
@@ -756,7 +766,7 @@ describe("shared file reconciliation", () => {
 				...update,
 				prLookup: { status: "error" as const, checkedAt: new Date().toISOString(), error: "Run gh auth login" },
 			}
-			mockedReadUpdates.mockReturnValue([failed])
+			mockedReadChanges.mockReturnValue([failed])
 			await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 			await vi.waitFor(() => expect(onPullRequest).toHaveBeenLastCalledWith(failed))
 			expect(mockedRunPass).not.toHaveBeenCalled()
@@ -1484,7 +1494,7 @@ describe("worker mode", () => {
 			sha: "a".repeat(40),
 			pullRequests: [],
 		}
-		mockedReadUpdates.mockReturnValue([update])
+		mockedReadChanges.mockReturnValue([update])
 		finish({ outcome: "ok", channels: {} })
 		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
 	})
@@ -1726,5 +1736,121 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(workerMock.instances).toHaveLength(2))
 		expect(workerMock.instances[0].runPass).toHaveBeenCalledOnce()
 		expect(workerMock.instances[1].runPass).toHaveBeenCalledOnce()
+	})
+})
+
+describe("incremental pull-request delivery", () => {
+	const update: WorkPullRequestUpdate = {
+		workId: "11111111-1111-4111-8111-111111111111",
+		sessionId: "session-1",
+		cwd: "/repository",
+		repository: "/repository/.git",
+		worktree: "/repository",
+		sha: "a".repeat(40),
+		pullRequests: [],
+	}
+
+	it("delivers an unchanged snapshot once, with no repeat on later ticks", async () => {
+		mockedSnapshot.mockReturnValue([update])
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest }))
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS * 2)
+		expect(onPullRequest).toHaveBeenCalledOnce()
+		expect(mockedSnapshot).toHaveBeenCalledOnce()
+	})
+
+	it("gives a late subscriber the snapshot without rebroadcasting it", async () => {
+		mockedSnapshot.mockReturnValue([update])
+		const first = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: first }))
+		await vi.waitFor(() => expect(first).toHaveBeenCalledOnce())
+		const second = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: second }))
+		await vi.waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith(update))
+		expect(first).toHaveBeenCalledOnce()
+	})
+
+	it("delivers a durable change after a worker pass", async () => {
+		enableWorker()
+		const releases = trackPassReleases()
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest }))
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		mockedReadChanges.mockReturnValueOnce([update])
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+	})
+
+	it("does not read changes before hydration completes", async () => {
+		let hydrate!: () => void
+		mockedHydrate.mockReturnValue(
+			new Promise<void>((resolve) => {
+				hydrate = resolve
+			}),
+		)
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest }))
+		await Promise.resolve()
+		expect(mockedReadChanges).not.toHaveBeenCalled()
+		mockedSnapshot.mockReturnValue([update])
+		hydrate()
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
+		expect(mockedReadChanges).toHaveBeenCalledOnce()
+	})
+
+	it("aborts hydration and delivers nothing after the last subscriber stops", async () => {
+		let hydrate!: () => void
+		mockedHydrate.mockReturnValue(
+			new Promise<void>((resolve) => {
+				hydrate = resolve
+			}),
+		)
+		const onPullRequest = vi.fn()
+		const stop = subscribePullRequestReconciliation({ onPullRequest })
+		await vi.waitFor(() => expect(mockedHydrate).toHaveBeenCalledOnce())
+		await stop()
+		expect(mockedHydrate.mock.calls[0][1]?.aborted).toBe(true)
+		mockedSnapshot.mockReturnValue([update])
+		hydrate()
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(onPullRequest).not.toHaveBeenCalled()
+	})
+})
+
+describe("non-blocking writer retries", () => {
+	it("uses a zero busy window, retries at most five consecutive times, and resets after success", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] })
+		const busy = Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
+		mockedAcquireEpoch.mockImplementation(() => {
+			throw busy
+		})
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		for (let attempts = 2; attempts <= WRITER_BUSY_RETRY_LIMIT; attempts++) {
+			await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
+			await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledTimes(attempts))
+			await vi.waitFor(() => expect(releases()).toBe(attempts), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		}
+		expect(mockedAcquireEpoch).toHaveBeenCalledWith(directory, { busyMs: 0 })
+		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS * 5)
+		expect(mockedAcquireEpoch).toHaveBeenCalledTimes(WRITER_BUSY_RETRY_LIMIT)
+		expect(mockedRunPass).not.toHaveBeenCalled()
+
+		mockedAcquireEpoch.mockReturnValue(7)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
+		mockedAcquireEpoch.mockImplementationOnce(() => {
+			throw busy
+		})
+		requestWorkReconciliation()
+		await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledTimes(WRITER_BUSY_RETRY_LIMIT + 2))
+		await vi.waitFor(() => expect(releases()).toBe(WRITER_BUSY_RETRY_LIMIT + 2), {
+			timeout: RECONCILIATION_WAIT_TIMEOUT_MS,
+		})
+		await vi.advanceTimersByTimeAsync(WRITER_BUSY_RETRY_MS)
+		await vi.waitFor(() => expect(mockedAcquireEpoch).toHaveBeenCalledTimes(WRITER_BUSY_RETRY_LIMIT + 3))
 	})
 })
