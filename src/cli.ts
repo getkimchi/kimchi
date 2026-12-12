@@ -28,6 +28,7 @@ import {
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
+import { FERMENT_V2_MANAGED_EXTENSION, FERMENT_V3_MANAGED_EXTENSION } from "./cli-ferment-extensions.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
@@ -113,9 +114,6 @@ import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
-import fermentV2Extension from "./extensions/ferment-v2/index.js"
-import fermentV3Extension from "./extensions/ferment-v3/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -1081,9 +1079,7 @@ async function cliMain(): Promise<void> {
 				...policyManagedExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...policyManagedExtensionFactories([
-					{ id: "extensions.ferment", factory: fermentV3Extension },
-				] satisfies ManagedExtensionFactory[]),
+				...policyManagedExtensionFactories([FERMENT_V3_MANAGED_EXTENSION]),
 				...policyManagedExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1136,9 +1132,7 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...policyManagedExtensionFactories([
-					{ id: FERMENT_V2_RESOURCE_ID, factory: fermentV2Extension },
-				] satisfies ManagedExtensionFactory[]),
+				...policyManagedExtensionFactories([FERMENT_V2_MANAGED_EXTENSION]),
 				helpExtension,
 				themeSelectorExtension,
 				customizeStatusLineExtension,
