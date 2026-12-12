@@ -480,6 +480,44 @@ test("quiet work: a single operation expands to its result before and after comp
 	)
 })
 
+test("quiet work all: a suppressed done marker preserves the final explanation", async ({ terminal }) => {
+	const explanation = "Instead, I made a premature comparison."
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-done-preserves-explanation",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{ toolCalls: [read("read-before-answer", 0, "a.txt")], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+				{
+					stream: [explanation],
+					toolCalls: [
+						{
+							id: "confirm-after-explanation",
+							function: {
+								name: "confirm_todos",
+								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{ stream: ["<done></done>"], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Give me the final explanation")
+			await waitForText(terminal, "read 1 file, ran 1 operation", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).toContain(explanation)
+			expect(viewText(terminal)).not.toContain("<done>")
+			trace.step("the final explanation stays visible instead of the protocol marker")
+		},
+	)
+})
+
 test("quiet work: ctrl+t shows thinking text again", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
