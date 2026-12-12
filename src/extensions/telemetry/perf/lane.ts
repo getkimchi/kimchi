@@ -59,7 +59,7 @@ export interface PerfLane {
 	dropRun(mark: RunMark | undefined): void
 	/** Takes the session's submit mark: an input entered pi's input hooks, before every other handler. Replaces any previous mark; nothing is taken when a run of the session is open (the input joins it). */
 	noteSubmit(sessionId: string): void
-	/** Confirms the session's newest submit mark: its input reached the perf extension's own input handler, so nothing earlier handled it. */
+	/** Confirms the session's newest submit mark and records end-of-input readings: nothing earlier handled the input. */
 	confirmSubmit(sessionId: string): void
 	/** Discards the session's submit mark (session_shutdown). */
 	discardSubmitMark(sessionId: string): void
@@ -324,12 +324,23 @@ class ActiveLane implements PerfLane {
 		if (this.stopped) return undefined
 		try {
 			const now = this.deps.nowMs()
+			const nowCpu = this.deps.cpuUsage()
 			// A confirmed submit mark moves the measured start to the prompt's submit point; the run itself opens now.
 			const submit = this.submitMarks.get(sessionId)
-			const start = submit?.confirmed ? submit : undefined
+			const confirmed = submit?.confirmed
+			const start = confirmed ? submit : undefined
 			if (start) this.submitMarks.delete(sessionId)
-			const cpu = start ? start.cpu : this.deps.cpuUsage()
+			const cpu = start ? start.cpu : nowCpu
 			const t = start ? start.t : now
+			const preRun =
+				start && confirmed
+					? {
+							inputMs: confirmed.t - start.t,
+							inputCpuUs: confirmed.cpu.user + confirmed.cpu.system - start.cpu.user - start.cpu.system,
+							prepareMs: now - confirmed.t,
+							prepareCpuUs: nowCpu.user + nowCpu.system - confirmed.cpu.user - confirmed.cpu.system,
+						}
+					: undefined
 			const io = attempt(() => this.deps.readProcIo())
 			const stat = attempt(() => this.deps.readProcStat())
 			const count = this.runCountOf(sessionId)
@@ -348,6 +359,7 @@ class ActiveLane implements PerfLane {
 				runIndex,
 				io,
 				childTicks: stat ? stat.cutime + stat.cstime : undefined,
+				preRun,
 			}
 		} catch {
 			return undefined
@@ -381,12 +393,17 @@ class ActiveLane implements PerfLane {
 			this.submitMarks.delete(sessionId)
 			return
 		}
-		this.submitMarks.set(sessionId, { t: this.deps.nowMs(), cpu: this.deps.cpuUsage(), confirmed: false })
+		this.submitMarks.set(sessionId, { t: this.deps.nowMs(), cpu: this.deps.cpuUsage(), confirmed: undefined })
 	}
 
 	confirmSubmit(sessionId: string): void {
 		const mark = this.submitMarks.get(sessionId)
-		if (mark !== undefined) mark.confirmed = true
+		if (mark === undefined) return
+		try {
+			mark.confirmed = { t: this.deps.nowMs(), cpu: this.deps.cpuUsage() }
+		} catch {
+			// A failed reading leaves the mark unconfirmed without interrupting the input pipeline.
+		}
 	}
 
 	discardSubmitMark(sessionId: string): void {
@@ -506,6 +523,12 @@ class ActiveLane implements PerfLane {
 		const stat = attempt(() => this.deps.readProcStat())
 		const overlapped = this.reg.isOverlapped(mark.key)
 		const optional: Record<string, string | undefined> = { "session.parent_id": mark.parentId }
+		if (mark.preRun) {
+			optional["perf.input_ms"] = formatInt(mark.preRun.inputMs)
+			optional["perf.input_cpu_ms"] = formatInt(mark.preRun.inputCpuUs / 1000)
+			optional["perf.prepare_ms"] = formatInt(mark.preRun.prepareMs)
+			optional["perf.prepare_cpu_ms"] = formatInt(mark.preRun.prepareCpuUs / 1000)
+		}
 		if (mark.io && io) {
 			optional["perf.read_bytes"] = formatInt(io.rchar - mark.io.rchar)
 			optional["perf.write_bytes"] = formatInt(io.wchar - mark.io.wchar)

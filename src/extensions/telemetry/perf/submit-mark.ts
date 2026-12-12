@@ -7,8 +7,9 @@ import { getPerfLane } from "./lane.js"
  * `perf.run` can include the pre-run phase (pi's `input` hooks, pre-prompt
  * compaction, `before_agent_start`). Registered in `src/cli.ts` immediately before
  * `runOutcomeTracker.earlyObserver`; the perf extension's own `input` handler
- * (registered last) confirms the mark, and `openRun` consumes it at
- * `agent_start`. Extension-sourced input discards any stale mark.
+ * (registered last) confirms the mark and takes the end-of-input readings used
+ * to split the pre-run phase. `openRun` consumes it at `agent_start`.
+ * Extension-sourced input discards any stale mark.
  */
 export function perfSubmitObserver(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {

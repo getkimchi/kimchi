@@ -325,7 +325,7 @@ One record per agent run, sent at `agent_settled`. A run starts at its first `ag
 
 For a run started by a submitted prompt, the period starts at that prompt's **submit mark**: readings taken when the prompt enters pi's `input` hooks, by an observer registered before every other `input` handler. Only inputs not sourced from an extension take a mark (TUI `interactive`, ACP `rpc`, print mode). The mark is confirmed only when the input reaches the perf extension's own `input` handler, registered last — an input an earlier handler returns as `handled` never reaches it, so it leaves no mark. At `agent_start` a confirmed mark is consumed and becomes the run's start; a new input replaces the session's previous mark, and a mark is discarded at `session_shutdown` or when its input arrives while a run is already open (that prompt joins the open run). Extension-triggered wake runs always start at their own `agent_start`, and extension-sourced input discards any stale mark, so neither inherits an abandoned prompt's submit mark. Every other period runs from the first `agent_start` to `agent_settled`, so retries and continues are inside it.
 
-`perf.duration_ms` and `perf.cpu_ms` of a submit-marked run therefore include the pre-run phase: pi's `input` hooks (for example the skill auto-loader building its trigger registry on the first prompt), pre-prompt compaction and `before_agent_start` handlers. `perf.duration_ms` is mostly model wait. `perf.cpu_ms` is the part kimchi spends itself.
+`perf.duration_ms` and `perf.cpu_ms` of a submit-marked run therefore include the pre-run phase: pi's `input` hooks (for example the skill auto-loader building its trigger registry on the first prompt), pre-prompt compaction and `before_agent_start` handlers. `perf.duration_ms` is mostly model wait. `perf.cpu_ms` is the part kimchi spends itself. For submit-marked runs, `perf.duration_ms - perf.input_ms - perf.prepare_ms` gives the period from `agent_start` to `agent_settled`, comparable with releases before the submit mark; the equivalent subtraction applies to CPU.
 
 The perf extension observes runs in main sessions, ACP sessions and in-process subagent sessions. A run still open at `session_shutdown` is dropped without a record. Side-chat sessions load no kimchi extensions, so their runs are not observed.
 
@@ -338,6 +338,10 @@ The perf extension observes runs in main sessions, ACP sessions and in-process s
 | `perf.aborted` | bool | yes | `agent_settled.aborted` |
 | `perf.overlapped` | bool | yes | See [run_index](#run_index-and-overlapped) |
 | `perf.rss_end_bytes` | integer | yes | RSS at `agent_settled` |
+| `perf.input_ms` | integer | submit-marked runs only | Wall time from the submit mark to the perf extension's own last `input` handler (the end of pi's `input` hooks) |
+| `perf.input_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.input_ms` |
+| `perf.prepare_ms` | integer | submit-marked runs only | Wall time from the end of pi's `input` hooks to `agent_start` (pre-prompt compaction and `before_agent_start` handlers) |
+| `perf.prepare_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.prepare_ms` |
 | `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes. Assumes `CLK_TCK == 100` |
 | `perf.read_bytes`, `perf.write_bytes` | integer | Linux only | `rchar` / `wchar` delta over the run |
 

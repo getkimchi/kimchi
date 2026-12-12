@@ -55,6 +55,11 @@ function setup(opts: { between?: (api: ExtensionAPI, clock: { now: number; cpuUs
 
 const runs = (s: Setup): LogRecord[] => s.sent.filter((r) => r.eventName === "perf.run")
 const attrs = (s: Setup): Record<string, string> => attrsOf(runs(s)[0])
+const PRE_RUN_ATTRS = ["perf.input_ms", "perf.input_cpu_ms", "perf.prepare_ms", "perf.prepare_cpu_ms"] as const
+
+function expectNoPreRunPhases(a: Record<string, string>): void {
+	for (const key of PRE_RUN_ATTRS) expect(a[key]).toBeUndefined()
+}
 
 beforeEach(() => {
 	vi.useFakeTimers()
@@ -72,7 +77,7 @@ afterEach(() => {
 })
 
 describe("perfSubmitObserver", () => {
-	it("measures a user-prompt run from the submit mark, including work before agent_start", async () => {
+	it("reports input and prepare phases while measuring a user-prompt run from its submit mark", async () => {
 		const s = setup({
 			// A slow input handler between the early observer and the perf extension.
 			between: (api, clock) => {
@@ -94,6 +99,10 @@ describe("perfSubmitObserver", () => {
 		expect(runs(s)).toHaveLength(1)
 		expect(attrs(s)["perf.duration_ms"]).toBe("15000")
 		expect(attrs(s)["perf.cpu_ms"]).toBe("4000")
+		expect(attrs(s)["perf.input_ms"]).toBe("2000")
+		expect(attrs(s)["perf.input_cpu_ms"]).toBe("1500")
+		expect(attrs(s)["perf.prepare_ms"]).toBe("3000")
+		expect(attrs(s)["perf.prepare_cpu_ms"]).toBe("500")
 	})
 
 	it("a custom wake discards an abandoned prompt's submit mark", async () => {
@@ -113,6 +122,7 @@ describe("perfSubmitObserver", () => {
 		// From the wake's own agent_start (12_000), not the abandoned prompt (1_000).
 		expect(attrs(s)["perf.duration_ms"]).toBe("5000")
 		expect(attrs(s)["perf.cpu_ms"]).toBe("2000")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("an extension-sourced user input discards an abandoned prompt's submit mark", async () => {
@@ -133,6 +143,7 @@ describe("perfSubmitObserver", () => {
 		// From the user run's agent_start (10_000), not the abandoned prompt (1_000).
 		expect(attrs(s)["perf.duration_ms"]).toBe("4000")
 		expect(attrs(s)["perf.cpu_ms"]).toBe("1500")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("an rpc input takes a mark too", async () => {
@@ -144,6 +155,10 @@ describe("perfSubmitObserver", () => {
 		s.clock.now = 5_000
 		await s.emit("agent_settled", { aborted: false })
 		expect(attrs(s)["perf.duration_ms"]).toBe("4000")
+		expect(attrs(s)["perf.input_ms"]).toBe("0")
+		expect(attrs(s)["perf.input_cpu_ms"]).toBe("0")
+		expect(attrs(s)["perf.prepare_ms"]).toBe("3000")
+		expect(attrs(s)["perf.prepare_cpu_ms"]).toBe("0")
 	})
 
 	it("an input an earlier handler returns as handled leaves no mark: a later run without a prompt starts at agent_start", async () => {
@@ -160,6 +175,7 @@ describe("perfSubmitObserver", () => {
 		await s.emit("agent_settled", { aborted: false })
 		// From agent_start (20_000), not from the handled input (5_000).
 		expect(attrs(s)["perf.duration_ms"]).toBe("5000")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("an extension-sourced input takes no mark", async () => {
@@ -171,6 +187,7 @@ describe("perfSubmitObserver", () => {
 		s.clock.now = 25_000
 		await s.emit("agent_settled", { aborted: false })
 		expect(attrs(s)["perf.duration_ms"]).toBe("5000")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("a new input replaces the session's previous, unconfirmed mark", async () => {
@@ -191,6 +208,8 @@ describe("perfSubmitObserver", () => {
 		await s.emit("agent_settled", { aborted: false })
 		// From the second input (100), not the first (0).
 		expect(attrs(s)["perf.duration_ms"]).toBe("500")
+		expect(attrs(s)["perf.input_ms"]).toBe("0")
+		expect(attrs(s)["perf.prepare_ms"]).toBe("200")
 	})
 
 	it("an input while a run of the session is open changes neither that run nor the next one", async () => {
@@ -208,10 +227,25 @@ describe("perfSubmitObserver", () => {
 		await s.emit("agent_settled", { aborted: false })
 		const all = runs(s).map((r) => attrsOf(r))
 		expect(all).toHaveLength(2)
-		// The first run still spans submit (0) to settled (8_000); the steer did not restart it.
+		// The first run still spans submit (0) to settled (8_000); the steer did not restart it or replace its phases.
 		expect(all[0]["perf.duration_ms"]).toBe("8000")
+		expect(all[0]["perf.input_ms"]).toBe("0")
+		expect(all[0]["perf.prepare_ms"]).toBe("4000")
 		// The second run starts at its own agent_start (9_000), not at the steer (6_000).
 		expect(all[1]["perf.duration_ms"]).toBe("3000")
+		expectNoPreRunPhases(all[1])
+	})
+
+	it("an input joining an unmarked open run adds no pre-run attributes", async () => {
+		const s = setup()
+		s.clock.now = 1_000
+		await s.emit("agent_start", {})
+		s.clock.now = 2_000
+		await s.submitInput("interactive")
+		s.clock.now = 3_000
+		await s.emit("agent_settled", { aborted: false })
+		expect(attrs(s)["perf.duration_ms"]).toBe("2000")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("a run with no prompt (wake) is unchanged", async () => {
@@ -223,6 +257,7 @@ describe("perfSubmitObserver", () => {
 		await s.emit("agent_settled", { aborted: false })
 		expect(attrs(s)["perf.duration_ms"]).toBe("7000")
 		expect(attrs(s)["perf.cpu_ms"]).toBe("3000")
+		expectNoPreRunPhases(attrs(s))
 	})
 
 	it("discards the session's submit mark at session_shutdown", async () => {
@@ -236,5 +271,6 @@ describe("perfSubmitObserver", () => {
 		await s.emit("agent_settled", { aborted: false })
 		// From agent_start (5_000), not from the discarded submit mark (0).
 		expect(attrs(s)["perf.duration_ms"]).toBe("1000")
+		expectNoPreRunPhases(attrs(s))
 	})
 })
