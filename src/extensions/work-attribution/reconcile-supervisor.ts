@@ -6,10 +6,12 @@ import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import {
 	type ContinuationProgress,
 	debugWorkAttribution as debug,
+	hydrateWorkPullRequestUpdates,
 	type PassInput,
-	readWorkPullRequestUpdates,
+	readWorkPullRequestChanges,
 	runReconciliationPass,
 	type WorkPullRequestUpdate,
+	workPullRequestSnapshot,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PassChannels } from "@getkimchi/kimchi-bridge/worker-protocol"
 import { lock } from "proper-lockfile"
@@ -65,6 +67,9 @@ export const WORKER_CRASH_LIMIT = 3
 export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
 /** How many consecutive passes with late heartbeats are rerun silently. */
 export const WORKER_STALL_RERUN_LIMIT = 2
+/** A contended ledger writer never blocks the event loop; the pass retries asynchronously. */
+export const WRITER_BUSY_RETRY_MS = 1_000
+export const WRITER_BUSY_RETRY_LIMIT = 5
 
 /** Worker health for this process: off after a failed start, or after too many crashes. */
 const workerHealth = {
@@ -116,6 +121,10 @@ interface Supervisor {
 	channels: Map<ChannelKind, Channel>
 	/** True while an in-flight pass has built its PassInput: the subscriber snapshot is frozen. */
 	passFrozen?: boolean
+	hydrated?: boolean
+	hydration?: Promise<void>
+	busyRetries?: number
+	busyRetry?: ReturnType<typeof setTimeout>
 }
 interface ReconciliationSubscriber {
 	kind: "files" | ChannelKind
@@ -180,9 +189,19 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 	let launchReason: WorkerUnavailableReason | undefined
 	try {
 		try {
-			epoch = acquireLedgerWriterEpoch(agentDir)
+			epoch = acquireLedgerWriterEpoch(agentDir, { busyMs: 0 })
+			owner.busyRetries = 0
 		} catch (error) {
 			if (isLedgerWriterBusy(error)) {
+				owner.busyRetries = Math.min(WRITER_BUSY_RETRY_LIMIT, (owner.busyRetries ?? 0) + 1)
+				if (owner.busyRetries < WRITER_BUSY_RETRY_LIMIT) {
+					owner.busyRetry = setTimeout(() => {
+						owner.busyRetry = undefined
+						if (owner.running) owner.requested = true
+						else tick(agentDir, owner)
+					}, WRITER_BUSY_RETRY_MS)
+					owner.busyRetry.unref()
+				}
 				debug("The ledger writer is busy; skipping this reconciliation pass")
 				return
 			}
@@ -410,13 +429,29 @@ function reportError(owner: Supervisor, error: unknown): void {
 	if (!reported) debug("Reconciliation unavailable:", error)
 }
 
-/** Cheap local refresh: surface durable pull-request updates the session already holds. */
+/** Surface durable pull-request updates without a historical scan on the input event loop. */
 function drainDurableUpdates(agentDir: string, owner: Supervisor): void {
-	if (owner.controller.signal.aborted) return
+	if (owner.controller.signal.aborted || !owner.channels.has("pull-requests")) return
+	if (!owner.hydrated) {
+		owner.hydration ??= hydrateWorkPullRequestUpdates(agentDir, owner.controller.signal)
+			.then(() => {
+				owner.hydrated = true
+				if (owner.controller.signal.aborted || !owner.channels.has("pull-requests")) return
+				for (const update of workPullRequestSnapshot(agentDir))
+					for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+				drainDurableUpdates(agentDir, owner)
+			})
+			.catch((error) => {
+				if (!owner.controller.signal.aborted) reportError(owner, error)
+			})
+			.finally(() => {
+				owner.hydration = undefined
+			})
+		return
+	}
 	try {
-		if (owner.channels.has("pull-requests"))
-			for (const update of readWorkPullRequestUpdates(agentDir))
-				for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+		for (const update of readWorkPullRequestChanges(agentDir))
+			for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
 	} catch (error) {
 		reportError(owner, error)
 	}
@@ -427,7 +462,7 @@ function tick(agentDir: string, owner: Supervisor): void {
 	// Every process can display durable results, even while another process owns
 	// the lease for Git and GitHub queries.
 	drainDurableUpdates(agentDir, owner)
-	if (owner.running) return
+	if (owner.running || owner.busyRetry) return
 	owner.hadPass = true
 	// A pass has run: the delayed first tick is moot. Clearing it (not just guarding it) lets a
 	// subscriber joining now tick immediately — the startup window is over in substance.
@@ -512,6 +547,15 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 	// A channel-kind subscriber joining mid-pass was absent from the frozen input: requeue it.
 	if (owner.passFrozen && subscriber.kind !== "files") owner.requested = true
 	if (subscriber.kind === "reporting") refreshReportingChannel(owner)
+	// A late PR subscriber needs the current state once, before the shared tick. Its own
+	// snapshot must not rebroadcast that state to subscribers already attached.
+	if (subscription.kind === "pull-requests" && owner.hydrated) {
+		try {
+			for (const update of workPullRequestSnapshot(agentDir)) subscription.onPullRequest?.(update)
+		} catch (error) {
+			reportError(owner, error)
+		}
+	}
 	if (owner.firstTick === undefined || owner.hadPass) tick(agentDir, owner)
 	// A subscriber joining inside the delayed first-pass window — before any pass has run — skips
 	// the expensive scan (that is the point of the delay) but still receives the durable pull-request
@@ -540,6 +584,8 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 			return
 		}
 		clearInterval(current.timer)
+		clearTimeout(current.busyRetry)
+		current.busyRetry = undefined
 		if (current.firstTick !== undefined) {
 			clearTimeout(current.firstTick)
 			current.firstTick = undefined
