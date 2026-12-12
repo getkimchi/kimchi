@@ -1804,23 +1804,26 @@ describe("incremental pull-request delivery", () => {
 
 	it("does not report the previous supervisor's aborted hydration to a new session", async () => {
 		let rejectHydration!: (error: unknown) => void
-		mockedHydrate.mockReturnValueOnce(
-			new Promise<void>((_resolve, reject) => {
-				rejectHydration = reject
-			}),
-		)
+		const sharedHydration = new Promise<void>((_resolve, reject) => {
+			rejectHydration = reject
+		})
+		mockedHydrate.mockReturnValue(sharedHydration)
 		const stop = subscribePullRequestReconciliation({ onPullRequest: () => {} })
 		await vi.waitFor(() => expect(mockedHydrate).toHaveBeenCalledOnce())
 		await stop()
 		const onError = vi.fn()
-		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
-		mockedHydrate.mockResolvedValue(undefined)
-		const abort = Object.assign(new Error("previous session aborted"), { name: "AbortError" })
-		rejectHydration(abort)
+		const onPullRequest = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest, onError }))
+		expect(mockedHydrate).toHaveBeenCalledTimes(2)
+		expect(mockedHydrate.mock.results[0].value).toBe(mockedHydrate.mock.results[1].value)
+		rejectHydration(Object.assign(new Error("previous session aborted"), { name: "AbortError" }))
 		await Promise.resolve()
 		await Promise.resolve()
 		expect(onError).not.toHaveBeenCalled()
+		mockedHydrate.mockResolvedValue(undefined)
+		mockedSnapshot.mockReturnValue([update])
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
 		expect(onError).not.toHaveBeenCalled()
 	})
 
