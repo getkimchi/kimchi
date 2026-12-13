@@ -54,6 +54,7 @@ const COMPACTION_CANCELLED_MESSAGE = "Compaction cancelled"
 export async function handleCompact(
 	getTarget: (sessionId: string) => SessionTurnTarget | undefined,
 	params: Record<string, unknown>,
+	beforeCompact?: (target: SessionTurnTarget) => void,
 ): Promise<CompactResponse> {
 	const sessionId = params.sessionId
 	if (typeof sessionId !== "string" || sessionId.length === 0) {
@@ -82,6 +83,7 @@ export async function handleCompact(
 		)
 	}
 
+	beforeCompact?.(target)
 	try {
 		const compact = target.session.compact.bind(target.session) as SessionCompactWithForce
 		const result = await compact(instructions, force ?? false)

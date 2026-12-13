@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { McpSettings } from "pi-mcp-adapter/types"
 import type { FakeResponseScript, RecordedRequest } from "./fake-openai-server.js"
 
@@ -21,6 +22,18 @@ interface McpCallOptions {
 }
 
 let generatedCallId = 0
+
+/** Stable hash-qualified semantic alias expected from the resource collision implementation. */
+export function semanticResourceToolName(
+	canonicalName: string,
+	serverName: string,
+	resourceUri: string,
+	qualifier: string,
+): string {
+	const route = `${serverName}\0${resourceUri}`
+	const hash = createHash("sha256").update(route, "utf8").digest("hex").slice(0, 8)
+	return `${canonicalName}_${qualifier}_${hash}`
+}
 
 function nextCallId(label: string): string {
 	generatedCallId += 1

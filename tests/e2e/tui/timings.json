@@ -24,6 +24,8 @@
 		"codemode-outcome": 11.2,
 		"codemode-outcome-fallback": 10.3,
 		"collapse-work": 21,
+		"collapse-work-default": 10.6,
+		"collapse-work-migration": 11.2,
 		"context-overflow-recovery": 8.7,
 		"continuation-nudge-stop-wait": 20.7,
 		"continue-read-image": 8.7,

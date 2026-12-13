@@ -2065,6 +2065,21 @@ describe("redaction policy — categories/entities/customEntities settings", () 
 		expect(result).toContain(fx.ipAddress)
 	})
 
+	it("updates a warmed redactor when managed policy changes or is removed", async () => {
+		writeSettings({ entities: { EMAIL_ADDRESS: "off" } })
+		await setOrgPolicyForTests({ redaction: { entities: { EMAIL_ADDRESS: "KIMCHI_REDACTION_STATE_ON" } } })
+		expect(await redactTextOrThrow(fx.email)).toContain("[REDACTED-EMAIL_ADDRESS]")
+		await setOrgPolicyForTests({
+			redaction: {
+				entities: { EMAIL_ADDRESS: "KIMCHI_REDACTION_STATE_OFF", PHONE_NUMBER: "KIMCHI_REDACTION_STATE_ON" },
+			},
+		})
+		expect(await redactTextOrThrow(fx.email)).toBe(fx.email)
+		expect(await redactTextOrThrow(`Call ${fx.phone}`)).toContain("[REDACTED-PHONE_NUMBER]")
+		await setOrgPolicyForTests(undefined)
+		expect(await redactTextOrThrow(`Call ${fx.phone}`)).toBe(`Call ${fx.phone}`)
+	})
+
 	it("a local entity toggle can name a managed custom entity", async () => {
 		writeSettings({ entities: { ACME_EMPLOYEE_ID: "off" } })
 		await setOrgPolicyForTests({

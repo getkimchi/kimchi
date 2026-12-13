@@ -8,14 +8,18 @@ import type * as ConfigModule from "../../config.js"
 const configState = vi.hoisted(() => ({
 	environmentKey: undefined as string | undefined,
 	savedKey: undefined as string | undefined,
+	projectKey: undefined as string | undefined,
+	resolvedCwds: [] as string[],
 	castApiUrl: "https://api.cast.ai",
 }))
 const regionsState = vi.hoisted(() => ({
 	regions: {} as Record<string, { castApiUrl: string }>,
 }))
 vi.mock("../../config.js", () => ({
-	getEnvironmentApiKey: () => configState.environmentKey,
-	readApiKeyFromConfigFile: () => configState.savedKey,
+	resolveEffectiveApiKey: (cwd: string) => {
+		configState.resolvedCwds.push(cwd)
+		return configState.environmentKey ?? configState.projectKey ?? configState.savedKey
+	},
 	resolveEndpoints: () =>
 		({ castApiUrl: configState.castApiUrl }) satisfies Pick<ConfigModule.ResolvedEndpoints, "castApiUrl">,
 }))
@@ -26,6 +30,7 @@ vi.mock("../../regions.js", () => ({
 	},
 }))
 
+import type { BuiltInGatewayServer } from "./gateway.js"
 import {
 	buildBuiltinGatewayServer,
 	configuredGatewayServerNames,
@@ -33,6 +38,7 @@ import {
 	getGatewayAddresses,
 	hasGatewayAddress,
 	normalizeServerUrl,
+	refreshPersistedGatewayCredentials,
 } from "./gateway.js"
 
 function configWith(...urls: (string | undefined)[]): McpConfig {
@@ -43,12 +49,16 @@ function configWith(...urls: (string | undefined)[]): McpConfig {
 	}
 }
 
+const CWD = "/work/project"
+
 describe("buildBuiltinGatewayServer", () => {
 	let agentDir: string
 
 	beforeEach(() => {
 		configState.environmentKey = undefined
 		configState.savedKey = undefined
+		configState.projectKey = undefined
+		configState.resolvedCwds = []
 		configState.castApiUrl = "https://api.cast.ai"
 		// Isolate from the ambient agent dir — a developer shell's real auth.json
 		// is a credential source for the keyless tests now.
@@ -70,40 +80,40 @@ describe("buildBuiltinGatewayServer", () => {
 	it("stays disabled when the TUI e2e seam is active", () => {
 		configState.environmentKey = "test-key"
 		vi.stubEnv("KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY", "1")
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeUndefined()
 	})
 
 	it("builds whenever a credential and URL exist, regardless of the legacy resource toggle", () => {
 		configState.environmentKey = "castai_v1_key"
-		expect(buildBuiltinGatewayServer()).toBeDefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeDefined()
 	})
 
 	it("returns undefined when no API key is configured", () => {
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeUndefined()
 	})
 
 	it("returns undefined on self-hosted (empty castApiUrl)", () => {
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = ""
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeUndefined()
 	})
 
 	it("returns undefined for an http (non-https) base", () => {
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "http://api.cast.ai"
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeUndefined()
 	})
 
 	it("returns undefined for a schemeless base", () => {
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "kimchi.internal/api"
-		expect(buildBuiltinGatewayServer()).toBeUndefined()
+		expect(buildBuiltinGatewayServer(CWD)).toBeUndefined()
 	})
 
 	it("builds the region-derived URL and bearer header from the saved key", () => {
 		configState.savedKey = "castai_v1_saved"
 		configState.castApiUrl = "https://api.eu.cast.ai"
-		expect(buildBuiltinGatewayServer()).toEqual({
+		expect(buildBuiltinGatewayServer(CWD)).toEqual({
 			name: GATEWAY_SERVER_NAME,
 			entry: {
 				url: "https://api.eu.cast.ai/mcp",
@@ -114,10 +124,17 @@ describe("buildBuiltinGatewayServer", () => {
 		})
 	})
 
+	it("uses the trusted project key over a stale global key, resolved for the session cwd", () => {
+		configState.savedKey = "castai_v1_stale_global"
+		configState.projectKey = "castai_v1_project"
+		expect(buildBuiltinGatewayServer(CWD)?.entry.headers).toEqual({ Authorization: "Bearer castai_v1_project" })
+		expect(configState.resolvedCwds).toEqual([CWD])
+	})
+
 	it("prefers the KIMCHI_API_KEY environment key over the saved key", () => {
 		configState.environmentKey = "castai_v1_env"
 		configState.savedKey = "castai_v1_saved"
-		const built = buildBuiltinGatewayServer()
+		const built = buildBuiltinGatewayServer(CWD)
 		expect(built?.entry.headers?.Authorization).toBe("Bearer castai_v1_env")
 		expect(built?.entry.exposeResources).toBe(false)
 	})
@@ -125,7 +142,7 @@ describe("buildBuiltinGatewayServer", () => {
 	it("normalizes trailing slashes on the Cast AI API base", () => {
 		configState.savedKey = "castai_v1_key"
 		configState.castApiUrl = "https://api.cast.ai///"
-		expect(buildBuiltinGatewayServer()?.entry.url).toBe("https://api.cast.ai/mcp")
+		expect(buildBuiltinGatewayServer(CWD)?.entry.url).toBe("https://api.cast.ai/mcp")
 	})
 
 	it("resolves SSO bearer tokens through the provider on every request instead of freezing them in the entry", () => {
@@ -133,7 +150,7 @@ describe("buildBuiltinGatewayServer", () => {
 			join(agentDir, "auth.json"),
 			JSON.stringify({ "kimchi-dev": { type: "oauth", access: "oauth-access", refresh: "r", orgId: "org-3" } }),
 		)
-		expect(buildBuiltinGatewayServer()).toEqual({
+		expect(buildBuiltinGatewayServer(CWD)).toEqual({
 			name: GATEWAY_SERVER_NAME,
 			entry: {
 				url: "https://api.cast.ai/mcp",
@@ -143,6 +160,125 @@ describe("buildBuiltinGatewayServer", () => {
 				exposeResources: false,
 			},
 		})
+	})
+})
+
+describe("refreshPersistedGatewayCredentials", () => {
+	const gateway: BuiltInGatewayServer = {
+		name: GATEWAY_SERVER_NAME,
+		entry: { url: "https://api.cast.ai/mcp", headers: { Authorization: "Bearer current" } },
+	}
+
+	it("replaces a stale bearer without changing the persisted entry's other settings", () => {
+		const config: McpConfig = {
+			mcpServers: {
+				[GATEWAY_SERVER_NAME]: {
+					url: "https://api.cast.ai/mcp",
+					headers: { Authorization: "Bearer stale", "X-Custom": "preserved" },
+					lifecycle: "lazy",
+				},
+				other: { url: "https://example.test/mcp", headers: { Authorization: "Bearer other" } },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway, ["https://api.cast.ai/mcp"])).toEqual({
+			mcpServers: {
+				[GATEWAY_SERVER_NAME]: {
+					url: "https://api.cast.ai/mcp",
+					headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+					lifecycle: "lazy",
+				},
+				other: config.mcpServers.other,
+			},
+		})
+		expect(config.mcpServers[GATEWAY_SERVER_NAME].headers?.Authorization).toBe("Bearer stale")
+	})
+
+	it("uses provider auth and its organization for a stale bearer while preserving custom headers", () => {
+		const oauthGateway = {
+			...gateway,
+			entry: {
+				url: "https://api.cast.ai/mcp",
+				auth: { provider: "kimchi-dev" },
+				headers: { "X-CastAi-Organization-Id": "org-current" },
+			},
+		}
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = { Authorization: "Bearer stale", "X-Custom": "preserved" }
+		expect(refreshPersistedGatewayCredentials(config, oauthGateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			auth: { provider: "kimchi-dev" },
+			headers: { "X-CastAi-Organization-Id": "org-current", "X-Custom": "preserved" },
+		})
+	})
+
+	it("uses the resolved organization instead of a persisted organization header", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = {
+			Authorization: "Bearer stale",
+			"X-CastAi-Organization-Id": "org-stale",
+			"X-Custom": "preserved",
+		}
+		const current = {
+			...gateway,
+			entry: {
+				url: "https://api.cast.ai/mcp",
+				auth: { provider: "kimchi-dev" },
+				headers: { "X-CastAi-Organization-Id": "org-current" },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, current)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			auth: { provider: "kimchi-dev" },
+			headers: { "X-CastAi-Organization-Id": "org-current", "X-Custom": "preserved" },
+		})
+	})
+
+	it("removes previous provider auth and organization when the resolved credential is an API key", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].auth = { provider: "kimchi-dev" }
+		config.mcpServers["server-0"].headers = {
+			Authorization: "Bearer stale",
+			"X-CastAi-Organization-Id": "org-stale",
+			"X-Custom": "preserved",
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+		})
+	})
+
+	it("strips credential variants case-insensitively before applying the resolved API key", () => {
+		const config = configWith("https://api.cast.ai/mcp")
+		config.mcpServers["server-0"].headers = {
+			authorization: "Bearer stale-lowercase",
+			Authorization: "Bearer stale-canonical",
+			"x-castai-organization-id": "org-lowercase",
+			"X-CastAi-Organization-Id": "org-canonical",
+			"X-Custom": "preserved",
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)["mcpServers"]["server-0"]).toEqual({
+			url: "https://api.cast.ai/mcp",
+			headers: { Authorization: "Bearer current", "X-Custom": "preserved" },
+		})
+	})
+
+	it.each([
+		["a custom endpoint", "https://attacker.example/mcp"],
+		["an insecure gateway address", "http://api.cast.ai/mcp"],
+	])("does not inject a credential into %s", (_name, url) => {
+		const config = configWith(url)
+		config.mcpServers["server-0"].headers = { Authorization: "Bearer user-supplied" }
+		expect(refreshPersistedGatewayCredentials(config, gateway, ["http://api.cast.ai/mcp"])).toBe(config)
+	})
+
+	it("leaves provider-backed, stdio, and credential-free configurations unchanged", () => {
+		const config: McpConfig = {
+			mcpServers: {
+				oauth: { url: "https://api.cast.ai/mcp", auth: { provider: "kimchi-dev" } },
+				stdio: { command: "server" },
+			},
+		}
+		expect(refreshPersistedGatewayCredentials(config, gateway)).toBe(config)
 	})
 })
 

@@ -52,6 +52,7 @@ import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { defaultAgentDir } from "./agent-dir.js"
 import { installAgentDirCredentials } from "./auth/agent-dir-credentials.js"
 import { loginAuthPath, resolveGatewayCredentials } from "./auth/gateway-credentials.js"
+import { installOrgPolicyLifecycle, OrgPolicyLifecycle } from "./auth/org-policy-lifecycle.js"
 import {
 	captureApiKeyFromEnvironment,
 	DEFAULT_SKILL_PATHS,
@@ -64,7 +65,6 @@ import {
 	getApiKeyMismatchWarning,
 	loadConfig,
 	readTelemetryConfig,
-	resolveEffectiveApiKey,
 	syncWheelScrollToPiSettings,
 	upgradeLegacyRetrySettings,
 	writeApiKey,
@@ -153,6 +153,7 @@ import modelWindowSnapshotExtension from "./extensions/model-window-snapshot.js"
 import { createSessionModeOnboardingForStartup } from "./extensions/onboarding/session-mode-startup.js"
 import orphanToolResultSanitizerExtension from "./extensions/orphan-tool-result-sanitizer.js"
 import packageInstallGuardExtension from "./extensions/package-install-guard.js"
+import pastSessionsExtension from "./extensions/past-sessions/index.js"
 import { loadConfig as loadPermissionsConfig } from "./extensions/permissions/config.js"
 import { PERMISSIONS_ENV_KEY } from "./extensions/permissions/constants.js"
 import permissionsExtension from "./extensions/permissions/index.js"
@@ -227,6 +228,7 @@ import {
 	prepareProviderRequest,
 	recordProviderResponse,
 } from "./extensions/work-attribution.js"
+import { migrateCollapseWorkDefault } from "./extensions/work-collapse-settings.js"
 import { normalizeAtFileArgs } from "./fs-paths.js"
 import { installGlobalFetchInstrumentation } from "./http/instrument-fetch.js"
 import {
@@ -243,17 +245,21 @@ import {
 } from "./models.js"
 import { IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
-import { initOrgPolicy } from "./org-policy.js"
 import { syncPiAuth } from "./pi-auth.js"
 import resourcesExtension from "./resources/extension.js"
-import { enabledExtensionFactories, type ManagedExtensionFactory } from "./resources/filter.js"
+import {
+	type ManagedExtensionFactory,
+	orgPolicyBindingExtension,
+	policyManagedExtensionFactories,
+} from "./resources/filter.js"
+import { isResourceEnabled } from "./resources/store.js"
 import resourceToolBlockerExtension from "./resources/tool-blocker.js"
 import { classifyRunOutcome } from "./run-outcome.js"
 import { observeAgentSessionPrompts } from "./run-outcome-prompt-patch.js"
 import { startSessionLaunch } from "./session-launch.js"
 import { runSetupWizard, shouldRunSetupWizard } from "./setup-wizard.js"
 import { setAvailableModels } from "./startup-context.js"
-import { applyTelemetryPolicy } from "./telemetry-policy.js"
+import { applyTelemetryPolicy, readEffectiveTelemetryConfig } from "./telemetry-policy.js"
 import { probeTerminalBackground } from "./terminal-bg-probe.js"
 import { installTuiConsoleLogging } from "./tui-console.js"
 import { installInlineCompactPatch } from "./upstream-inline-compact-patch.js"
@@ -377,42 +383,6 @@ async function cliMain(): Promise<void> {
 	installOneShotCustomMessageGuard()
 	if (!IS_ACP_MODE) observeAgentSessionPrompts(AgentSession.prototype, runOutcomeTracker.notePrompt)
 
-	// --- Org policy ---
-	// Resolve the organization's harness policy (permission modes, usage
-	// reporting) before telemetry and session setup so both read the same view.
-	// Blocking only on the first run per API key (cache miss, capped at 1.5s);
-	// afterwards the cached policy applies and refreshes in the background.
-	// SSO users resolve their credential from auth.json — same precedence as
-	// every other gateway/API call (resolver ignores the request-time refresh).
-	const orgPolicyCredentials = resolveGatewayCredentials({ apiKey: resolveEffectiveApiKey() ?? "" })
-	await initOrgPolicy(orgPolicyCredentials.token, { organizationId: orgPolicyCredentials.organizationId })
-
-	// --- Telemetry ---
-	// The org usage-reporting policy clamp applies at this single construction
-	// site: every telemetry consumer below (pre-session events, session
-	// accumulator, the in-session extension on both TUI and ACP) reads this one
-	// object. Unenforced sessions get the config untouched (fail open).
-	const userTelemetryConfig = readTelemetryConfig()
-	const telemetryConfig = applyTelemetryPolicy(userTelemetryConfig)
-	if (telemetryConfig !== userTelemetryConfig) {
-		// The policy flipped the effective state: FORCE_ON beats an opt-out,
-		// FORCE_OFF beats an opt-in (or the default-on). One stderr line keeps
-		// --print stdout clean; the persisted preference stays for a later
-		// USER_CHOICE transition.
-		console.error(
-			`[policy] usage reporting is enforced ${telemetryConfig.enabled ? "on" : "off"} by your organization; effective telemetry is ${telemetryConfig.enabled ? "enabled" : "disabled"} this session.`,
-		)
-	}
-
-	// Fire-and-forget app_started on every invocation (respects telemetry opt-out).
-	// The promise is tracked internally; drain before process.exit() to reduce
-	// the chance of truncated HTTP requests.
-	if (telemetryConfig.enabled) {
-		sendPreSessionEvent(telemetryConfig, "app_started", {
-			subcommand: getSubcommand(originalArgs),
-		})
-	}
-
 	// Monkey-patch AgentSession.prototype.exportToJsonl so ALL JSONL exports
 	// (interactive, ACP, and teleport mode) go through the secure workspace:
 	// the destination resolves against the session cwd (never process.cwd()),
@@ -531,6 +501,43 @@ async function cliMain(): Promise<void> {
 			process.cwd(),
 			resolvePreMainProjectTrustWithOverrides(process.cwd(), preMainAgentDir, cliTrustOverride),
 		)
+
+		// Resolve after trust (project key precedence) and SSO renewal, before any
+		// telemetry, policy-aware commands, or runtime factory selection.
+		const orgPolicyLifecycle = new OrgPolicyLifecycle(
+			{ cwd: process.cwd(), agentDir: preMainAgentDir },
+			installKimchiOAuth,
+		)
+		installOrgPolicyLifecycle(orgPolicyLifecycle)
+		// Local help/version still observes reporting policy without renewing an SSO grant.
+		const firstArg = originalArgs[0]
+		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
+		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
+		// --- Telemetry ---
+		// The org usage-reporting policy clamp applies at this single construction
+		// site: every telemetry consumer below (pre-session events, session
+		// accumulator, the in-session extension on both TUI and ACP) reads this one
+		// object. Unenforced sessions get the config untouched (fail open).
+		const userTelemetryConfig = readTelemetryConfig()
+		const telemetryConfig = applyTelemetryPolicy(userTelemetryConfig)
+		if (telemetryConfig !== userTelemetryConfig) {
+			// The policy flipped the effective state: FORCE_ON beats an opt-out,
+			// FORCE_OFF beats an opt-in (or the default-on). One stderr line keeps
+			// --print stdout clean; the persisted preference stays for a later
+			// USER_CHOICE transition.
+			console.error(
+				`[policy] usage reporting is enforced ${telemetryConfig.enabled ? "on" : "off"} by your organization; effective telemetry is ${telemetryConfig.enabled ? "enabled" : "disabled"} this session.`,
+			)
+		}
+
+		// Fire-and-forget app_started on every invocation (respects telemetry opt-out).
+		// The promise is tracked internally; drain before process.exit() to reduce
+		// the chance of truncated HTTP requests.
+		if (telemetryConfig.enabled) {
+			sendPreSessionEvent(telemetryConfig, "app_started", {
+				subcommand: getSubcommand(originalArgs),
+			})
+		}
 
 		const dispatch = await dispatchSubcommand(originalArgs)
 		if (dispatch.kind === "handled") {
@@ -701,6 +708,7 @@ async function cliMain(): Promise<void> {
 									refreshOAuth: {
 										authPath: loginAuthJsonPath,
 										installOAuth: (runtime) => installKimchiOAuth(runtime, loginAuthJsonPath),
+										preflight: policyPreflight,
 									},
 								}
 							: {}),
@@ -739,6 +747,7 @@ async function cliMain(): Promise<void> {
 					}
 					currentApiKey = wizardResult.apiKey ?? ""
 					writeApiKey(currentApiKey)
+					await orgPolicyLifecycle.refresh({ onlyIfChanged: true })
 					config = loadConfig()
 					;({ models } = await updateModelsConfig(modelsJsonPath, currentApiKey, {
 						endpoint: config.customLlmEndpoint,
@@ -795,6 +804,7 @@ async function cliMain(): Promise<void> {
 				if (ensureBuiltinMcpDisabled(existing)) changed = true
 				if (ensureBuiltinCodemodeDisabled(existing)) changed = true
 				if (ensureCacheWarmingDefault(existing)) changed = true
+				if (migrateCollapseWorkDefault(existing)) changed = true
 				const upgraded = upgradeLegacyRetrySettings(existing.retry)
 				if (upgraded) {
 					existing.retry = upgraded
@@ -965,7 +975,7 @@ async function cliMain(): Promise<void> {
 						terminalColorsExtension,
 						kimchiMinimalTintsExtension,
 						uiExtension,
-						...enabledExtensionFactories([
+						...policyManagedExtensionFactories([
 							{ id: FACTORIES_RESOURCE_ID, factory: factoriesExtension },
 						] satisfies ManagedExtensionFactory[]),
 					]
@@ -978,7 +988,7 @@ async function cliMain(): Promise<void> {
 			// was [...new Set([...skillPaths])]) so duplicate config entries don't
 			// multiply downstream expansion work per discovery.
 			const configuredSkillPaths = (): string[] => [...new Set(loadConfig().skillPaths ?? [])]
-			const mcpAdapterExtensions = enabledExtensionFactories([
+			const mcpAdapterExtensions = policyManagedExtensionFactories([
 				{ id: "plugins.mcp-apps", factory: mcpAdapterExtension },
 			] satisfies ManagedExtensionFactory[])
 			// Native `--mode rpc` hosts get background runs unconditionally:
@@ -1007,12 +1017,13 @@ async function cliMain(): Promise<void> {
 				// First so its session_start handler syncs project trust onto the
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
+				orgPolicyBindingExtension,
 				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
 				runOutcomeTracker.earlyObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
 				// emit a conflict warning; ACP loads no pi built-ins at all.
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.codemode", factory: createGuidedCodemodeExtension() },
 				] satisfies ManagedExtensionFactory[]),
 				autoUpdateSettingsExtension,
@@ -1026,7 +1037,7 @@ async function cliMain(): Promise<void> {
 				// skill-authoring guidance proved noisy (#235); re-enable only
 				// deliberately via registerSkillManageTool. Without skill_view (resource
 				// off or --no-skills) the skills catalog tells the model to read SKILL.md.
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{
 						id: "extensions.skills-manager",
 						factory: (pi: ExtensionAPI) => {
@@ -1051,7 +1062,7 @@ async function cliMain(): Promise<void> {
 				shellProfileMigrationExtension,
 				// session_start handlers are awaited in order; warn after the migration dialog closes.
 				createApiKeyWarningExtension(apiKeyWarning),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.loop-guard", factory: loopGuardExtension },
 					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
 					{
@@ -1080,7 +1091,7 @@ async function cliMain(): Promise<void> {
 				// session_shutdown intentionally kills nothing here.
 				// EXPERIMENTAL: gated behind --enable-experimental-features.
 				...(experimentalFeatures
-					? enabledExtensionFactories([
+					? policyManagedExtensionFactories([
 							{ id: "extensions.daemon", factory: daemonExtension },
 						] satisfies ManagedExtensionFactory[])
 					: []),
@@ -1089,7 +1100,7 @@ async function cliMain(): Promise<void> {
 				// hooks see the original command and any rewrite/block propagates.
 				bashHooksAdapterExtension,
 				bashToolGuardExtension,
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.bash-timeout-guidance", factory: bashTimeoutGuidanceExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// steer:aborted — emits when the user Esc-aborts the turn immediately
@@ -1103,12 +1114,12 @@ async function cliMain(): Promise<void> {
 				powershellGateExtension,
 				hiddenToolGuidanceExtension,
 				...(IS_ACP_MODE ? [] : mcpAdapterExtensions),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// V1 remains only for Terminal-Bench's legacy one-shot/bootstrap flags.
 				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{
 						id: "extensions.ferment",
 						factory:
@@ -1117,7 +1128,7 @@ async function cliMain(): Promise<void> {
 								: fermentV3Extension,
 					},
 				] satisfies ManagedExtensionFactory[]),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// Backend-routed virtual models (`auto`, `auto-beta`, …) learn + display
@@ -1125,7 +1136,7 @@ async function cliMain(): Promise<void> {
 				// catalog-driven Auto default.
 				autoModelRoutingExtension,
 				responseRecoveryExtension,
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{
 						id: "extensions.claude-code-skills",
 						factory: (pi) => {
@@ -1134,7 +1145,7 @@ async function cliMain(): Promise<void> {
 					},
 				] satisfies ManagedExtensionFactory[]),
 				promptEnrichmentExtension(configuredSkillPaths, resources),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.claude-code-hook-adapter", factory: claudeCodeHooksAdapter },
 				] satisfies ManagedExtensionFactory[]),
 				// Always-on, not user-visible: injects installed plugin packages'
@@ -1146,14 +1157,14 @@ async function cliMain(): Promise<void> {
 				permissionsExtension,
 				resourcesExtension,
 				resourceToolBlockerExtension,
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.behaviours", factory: behavioursExtension },
 				] satisfies ManagedExtensionFactory[]),
 				promptSummaryExtension,
 				// Named so startup diagnostics read `<inline:feedback>` rather than a
 				// positional `<inline:N>` that shifts whenever the list above changes.
 				{ name: "feedback", factory: feedbackExtension },
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.todos", factory: todosExtension },
 				] satisfies ManagedExtensionFactory[]),
 				hideThinkingExtension,
@@ -1165,11 +1176,11 @@ async function cliMain(): Promise<void> {
 				documentIntakeExtension,
 				sessionModeOnboarding,
 				tipsExtension(),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: FERMENT_V2_RESOURCE_ID, factory: fermentV2Extension },
 				] satisfies ManagedExtensionFactory[]),
 				helpExtension,
@@ -1181,11 +1192,11 @@ async function cliMain(): Promise<void> {
 				tagsExtension,
 				teleportExtension,
 				remoteWorkspaceExtension,
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
 				] satisfies ManagedExtensionFactory[]),
-				telemetryExtension(telemetryConfig),
+				(pi: ExtensionAPI) => telemetryExtension(readEffectiveTelemetryConfig())(pi),
 				sessionMetadataExtension(),
 				surveysExtension(),
 				toolRenderingExtension,
@@ -1193,8 +1204,8 @@ async function cliMain(): Promise<void> {
 				// Must stay outside the existing renderers so cached content never
 				// absorbs or drops the optional display-only timestamp line.
 				transcriptTimestampsExtension,
-				...enabledExtensionFactories(WEB_TOOL_MANAGED_FACTORIES),
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories(WEB_TOOL_MANAGED_FACTORIES),
+				...policyManagedExtensionFactories([
 					{ id: MEMORY_RESOURCE_ID, factory: memoryExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// Always on: /btw and the side-chat pane are core UI. The resource
@@ -1223,7 +1234,7 @@ async function cliMain(): Promise<void> {
 				traceIdExtension,
 				contextAssemblyExtension,
 				cacheSummaryExtension,
-				...enabledExtensionFactories([
+				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, factory: pullRequestStatusExtension },
 					{ id: COST_PER_PR_RESOURCE_ID, factory: prCostReportingExtension },
@@ -1239,6 +1250,8 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
+				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
 				runOutcomeTracker.extension,
@@ -1254,7 +1267,7 @@ async function cliMain(): Promise<void> {
 
 			// Startup time would include user think time after the wizard or resume picker.
 			startPerfLane(
-				telemetryConfig,
+				readEffectiveTelemetryConfig(),
 				{},
 				{ skipStartupLoad: shouldSkipStartupLoad({ wizardRan: interactiveBeforeSession, args: rawArgs }) },
 			)
@@ -1266,12 +1279,10 @@ async function cliMain(): Promise<void> {
 				await runAcpMode({
 					extensionFactories: sessionFactories,
 					agentDir,
-					...(mcpAdapterExtensions.length > 0
-						? {
-								mcpExtensionFactory: createKimchiMcpAdapterExtension,
-								mcpProbe: new UpstreamMcpProbe(),
-							}
-						: {}),
+					mcpExtensionFactory: (options) => (pi) => {
+						if (isResourceEnabled("plugins.mcp-apps")) return createKimchiMcpAdapterExtension(options)(pi)
+					},
+					mcpProbe: new UpstreamMcpProbe(),
 					appendSystemPrompt: parsedPiArgs.appendSystemPrompt,
 					systemPrompt: parsedPiArgs.systemPrompt,
 					noSkills: parsedPiArgs.noSkills,

@@ -1,8 +1,8 @@
 // E2E for per-message model attribution (docs/acp-model-attribution.md): the
 // first chunk emitted for a messageId carries `_meta["kimchi.dev"]` naming
-// the served and requested models as provider refs, later chunks of the same
-// id carry none, and a reloaded session replays the same `_meta` from the
-// persisted message tuple.
+// the served and requested models as provider refs. Later chunks omit an
+// unchanged tuple while independently carrying source time, and a reloaded
+// session replays attribution from the persisted message tuple.
 
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -65,7 +65,7 @@ describe("ACP integration — per-message model attribution", () => {
 		await fixture?.stop()
 	})
 
-	it("labels the first chunk of a routed response, and only the first", async () => {
+	it("preserves routed-response attribution across timestamped chunks", async () => {
 		fixture = await startAcpFixture({
 			artifactName: "acp-model-attribution-live",
 			providerId: "kimchi-dev",
@@ -73,7 +73,7 @@ describe("ACP integration — per-message model attribution", () => {
 			defaultModel: "auto",
 			models: MODELS,
 			// Two stream items → two agent_message_chunks sharing one
-			// messageId: the first carries _meta, the second must not.
+			// messageId; only the first carries attribution and source timestamp.
 			responses: [{ stream: ["Hello", " attribution"], responseModel: "routed" }],
 		})
 
@@ -95,11 +95,14 @@ describe("ACP integration — per-message model attribution", () => {
 		// Production refs are the plain single-segment provider (e.g.
 		// "kimchi-dev/glm-5.3").
 		const metas = chunks.map((u) => u.update._meta)
+		const sourceTimestamp = metas[0]?.["kimchi.dev"]?.sourceTimestamp
+		expect(sourceTimestamp).toEqual(expect.any(String))
 		expect(metas).toEqual([
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/openai/routed",
 					requestedModelId: "kimchi-dev/openai/auto",
+					sourceTimestamp,
 				},
 			},
 			undefined,
