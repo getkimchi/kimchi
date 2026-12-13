@@ -1,4 +1,4 @@
-// /remote-workspace is TUI only: an ACP client must not see it in the palette.
+// /remote-workspaces is TUI only: an ACP client must not see it in the palette.
 
 import { setTimeout as delay } from "node:timers/promises"
 import { expect, it } from "vitest"
@@ -7,7 +7,7 @@ import { commandNames, newSession } from "./support/scenarios.js"
 
 const PALETTE_TIMEOUT_MS = 20_000
 
-it("does not advertise /remote-workspace to ACP clients", async () => {
+it("does not advertise /remote-workspaces to ACP clients", async () => {
 	const fixture = await startAcpFixture({ artifactName: "remote-workspace-not-advertised", responses: [] })
 	try {
 		const sessionId = await newSession(fixture, fixture.workDir)
@@ -18,6 +18,7 @@ it("does not advertise /remote-workspace to ACP clients", async () => {
 			await delay(100)
 		}
 		const names = commandNames(fixture, sessionId)
+		expect(names).not.toContain("remote-workspaces")
 		expect(names).not.toContain("remote-workspace")
 		expect(names).not.toContain("remote-sessions")
 	} finally {

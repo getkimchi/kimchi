@@ -44,5 +44,5 @@ export function createErrorMessage(err: unknown): string {
  */
 export function startErrorMessage(err: unknown): string {
 	if (isReadinessTimeout(err)) return NOT_READY_MESSAGE
-	return `The workspace was created, but kimchi could not reach it: ${errorText(err)}. Try again from /remote-workspace.`
+	return `The workspace was created, but kimchi could not reach it: ${errorText(err)}. Try again from /remote-workspaces.`
 }

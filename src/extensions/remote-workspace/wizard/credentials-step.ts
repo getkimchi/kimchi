@@ -5,6 +5,7 @@ import {
 	type CredentialStepRow,
 	credentialCursorRow,
 	credentialStepRows,
+	credentialTitle,
 	goToStep,
 	type WizardState,
 	type WizardStep,
@@ -38,7 +39,8 @@ function withoutFullStop(text: string): string {
 }
 
 function detailText(credential: CredentialRow): string {
-	return [credential.name, credential.host].filter(Boolean).join(" · ")
+	if (!credential.name) return credential.host ?? ""
+	return [credential.env, credential.host].filter(Boolean).join(" · ")
 }
 
 function renderRow(
@@ -54,7 +56,7 @@ function renderRow(
 	if (stepRow.kind === "continue") return [line(label(CREDENTIALS_CONTINUE_ROW))]
 	if (stepRow.kind === "add") return [line(label(CREDENTIALS_ADD_ROW)), detail(CREDENTIALS_ADD_NOTE, "")]
 	const text = detailText(stepRow.credential)
-	const lines = [line(label(`${checked ? "[x]" : "[ ]"} ${stepRow.credential.env}`))]
+	const lines = [line(label(`${checked ? "[x]" : "[ ]"} ${credentialTitle(stepRow.credential)}`))]
 	if (text) lines.push(detail(text, "    "))
 	return lines
 }

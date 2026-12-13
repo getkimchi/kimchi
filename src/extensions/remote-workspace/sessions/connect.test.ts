@@ -253,7 +253,7 @@ describe("connectWorkspace", () => {
 		expect(err).toBeInstanceOf(ConnectError)
 		expect(err).toMatchObject({
 			kind: "not-ready",
-			message: "The workspace did not start in time. Try again from /remote-workspace.",
+			message: "The workspace did not start in time. Try again from /remote-workspaces.",
 		})
 		expect(events).toEqual(["step:Authenticating", "done:Authenticated", "step:Preparing sandbox"])
 	})

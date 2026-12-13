@@ -36,6 +36,8 @@ export interface FakeRemoteWorkspaceOptions {
 	oauthApps?: FakeOAuthApp[]
 	/** The user's credentials. */
 	secrets?: FakeSecret[]
+	/** startupcompletedz answers 503 until releaseStartup(), so a test can see a wake in progress. */
+	startupHeld?: boolean
 }
 
 export interface FakeSecret {
@@ -84,6 +86,8 @@ export interface FakeRemoteWorkspace {
 	baseUrl: string
 	/** Every request, including unknown routes (they answer 404). */
 	calls: Array<{ method: string; path: string; body: unknown }>
+	/** Lets startupcompletedz answer 200 again. */
+	releaseStartup(): void
 	close(): Promise<void>
 }
 
@@ -97,6 +101,7 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const templates = options.templates ?? []
 	const secrets = options.secrets ?? []
 	let createFailure = options.createFailure
+	let startupHeld = options.startupHeld ?? false
 	const oauthApps = (options.oauthApps ?? []).map((a) => ({
 		...a,
 		callerState: a.callerState ?? "CONNECTION_STATE_UNSPECIFIED",
@@ -228,7 +233,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			const worker = workerPath.exec(path)
 			if (worker && find(worker[1])) {
 				const route = worker[2]
-				if (method === "GET" && route === "/api/startupcompletedz") return reply(200, {})
+				if (method === "GET" && route === "/api/startupcompletedz") {
+					return startupHeld ? reply(503, { message: "starting" }) : reply(200, {})
+				}
 				if (method === "GET" && route === "/api/session") {
 					const map = Object.fromEntries(
 						(sessions[worker[1] as string] ?? []).map((s) => [
@@ -274,6 +281,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	return {
 		baseUrl,
 		calls,
+		releaseStartup: () => {
+			startupHeld = false
+		},
 		close: () =>
 			new Promise<void>((resolve, reject) => {
 				for (const client of sockets.clients) client.terminate()

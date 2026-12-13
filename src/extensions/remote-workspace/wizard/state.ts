@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import type { GitApp } from "../git-connect/client.js"
-import { canSignIn, type GitRow, gitRows } from "../git-connect/rows.js"
+import { canSignIn, doneHosts, type GitRow, gitRows } from "../git-connect/rows.js"
 
 /** Keys after the component decoded the raw terminal input. */
 export type WizardKey =
@@ -30,6 +30,11 @@ export interface CredentialRow {
 	secretId: string
 	name?: string
 	host?: string
+}
+
+/** The title a credential row shows: the name reads better than the env var, so it leads when there is one. */
+export function credentialTitle(credential: CredentialRow): string {
+	return credential.name || credential.env
 }
 
 export type CredentialsState =
@@ -110,10 +115,14 @@ function rowsFor(git: GitAppsState): GitRow[] {
 	return gitRows(git.status === "loaded" ? git.apps : [])
 }
 
-/** The first row that needs a sign-in, or Continue when none does. */
+/**
+ * The first app of a host without a token, or Continue when every host has one. Enter can still
+ * sign in to a second app of a host, but the cursor does not suggest it.
+ */
 export function nextSignInCursor(git: GitAppsState): number {
 	const rows = rowsFor(git)
-	const first = rows.findIndex((r) => canSignIn(r))
+	const done = doneHosts(git.status === "loaded" ? git.apps : [])
+	const first = rows.findIndex((r) => canSignIn(r) && !done.has(r.app.host))
 	return first === -1 ? rows.length - 1 : first
 }
 

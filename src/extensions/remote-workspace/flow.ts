@@ -9,6 +9,7 @@ import {
 	type RemoteWorkspaceResult,
 	workspaceLabel,
 } from "./browser/panel.js"
+import { forgetChats, forgetWorkspace, keptChats, keptNodes, startListing } from "./listing.js"
 import { attachSession, chatGoneNotice, goneNotice, openSavedChat, startNewSession } from "./new-session.js"
 import type {
 	RemoteSessionNode,
@@ -47,6 +48,10 @@ function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err)
 }
 
+function refreshFailedText(err: unknown): string {
+	return `Could not refresh the list: ${errorText(err).replace(/\.+$/, "")}. It may be out of date.`
+}
+
 /** The PUT on wake sends the name back, so an unnamed workspace keeps a readable one. */
 function fallbackName(ctx: TeleportContext): string {
 	return basename(ctx.cwd) || "kimchi"
@@ -54,6 +59,20 @@ function fallbackName(ctx: TeleportContext): string {
 
 function targetOf(ctx: TeleportContext, node: RemoteWorkspaceNode): WorkspaceTarget {
 	return { id: node.row.id, name: node.row.name || fallbackName(ctx), status: node.row.status }
+}
+
+/**
+ * The wake row of the browser: resume the workspace, then list its sessions.
+ * The kept list catches up on the next open; the panel shows the woken node itself.
+ */
+async function wakeAndProbe(
+	ctx: TeleportContext,
+	service: RemoteWorkspaceService,
+	node: RemoteWorkspaceNode,
+	signal: AbortSignal,
+): Promise<RemoteWorkspaceNode> {
+	await service.wakeWorkspace(targetOf(ctx, node), ctx.cwd, signal)
+	return service.probeWorkspace({ ...node, row: { ...node.row, status: "active" } }, signal)
 }
 
 /** Esc and Cancel both keep the item; only the confirm option acts. */
@@ -98,7 +117,7 @@ async function actOnWizard(ctx: TeleportContext, outcome: CreateWizardOutcome): 
 }
 
 /**
- * `/remote-workspace`: list the user's workspaces without waking any, show the
+ * `/remote-workspaces`: list the user's workspaces without waking any, show the
  * browser, run the picked action, and show the browser again for actions that
  * stay in it (rename, delete).
  */
@@ -108,41 +127,66 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 	try {
 		await service.identity()
 	} catch (err) {
-		hideLoading(ctx)
 		refuse(ctx, `Could not verify your credentials: ${errorText(err)}`)
+	} finally {
+		// A kept list opens the panel at once, and a line left under it would look stale.
+		hideLoading(ctx)
 	}
 
 	let firstRound = true
 	let message: PanelMessage | undefined
 	while (true) {
-		showLoading(ctx)
 		// The quota footer fills in when this settles; a slow or failed quota
 		// call must never delay or break the browser.
 		const quotaPromise = service.quota(ctx.signal).catch(() => undefined)
-		let nodes: RemoteWorkspaceNode[]
-		try {
-			nodes = await service.listWorkspaceTree(ctx.signal)
-		} catch (err) {
-			refuse(ctx, `Could not list workspaces: ${errorText(err)}`)
-		} finally {
-			hideLoading(ctx)
-		}
+		// The panel's background work stops when it closes: the picked action may need the network.
+		const round = new AbortController()
+		const signal = ctx.signal ? AbortSignal.any([ctx.signal, round.signal]) : round.signal
+		const listing = startListing(service, signal)
+		// An empty kept list shows nothing useful, and the first-workspace wizard must stay reachable.
+		const kept = keptNodes()
+		const showKept = kept !== undefined && (kept.length > 0 || !firstRound)
 
-		// Only the first round sends a user without workspaces to create one.
-		// After deleting the last workspace, the empty browser stays, and `c` still works.
-		if (nodes.length === 0 && firstRound) {
-			await actOnWizard(ctx, await openCreateWizard(ctx, service, { firstWorkspace: true }))
-			return
+		let nodes: RemoteWorkspaceNode[]
+		if (showKept) {
+			nodes = kept
+			listing.fresh.catch((err) => listing.post({ text: refreshFailedText(err), severity: "warning" }))
+		} else {
+			showLoading(ctx)
+			try {
+				nodes = await listing.fresh
+			} catch (err) {
+				round.abort()
+				refuse(ctx, `Could not list workspaces: ${errorText(err)}`)
+			} finally {
+				hideLoading(ctx)
+			}
+			// Only a fresh list on the first round sends a user without workspaces to create one.
+			// After deleting the last workspace, the empty browser stays, and `c` still works.
+			if (nodes.length === 0 && firstRound) {
+				round.abort()
+				await actOnWizard(ctx, await openCreateWizard(ctx, service, { firstWorkspace: true }))
+				return
+			}
 		}
 		firstRound = false
 
-		const result = await pickRemoteWorkspace(ctx, nodes, quotaPromise, {
-			selectedId: lastWorkspaceId,
-			message,
-			loadChats: (node, signal) => service.listChats(node, signal),
-		})
+		let result: RemoteWorkspaceResult | undefined
+		try {
+			result = await pickRemoteWorkspace(ctx, nodes, quotaPromise, {
+				selectedId: lastWorkspaceId,
+				message,
+				loadChats: listing.loadChats,
+				cachedChats: keptChats,
+				feed: listing.feed,
+				wake: (node, wakeSignal) => wakeAndProbe(ctx, service, node, wakeSignal),
+			})
+		} finally {
+			round.abort()
+		}
 		if (!result) return
-		const next = await handleAction(ctx, service, nodes, result)
+		// The panel may have shown a newer list than it opened with.
+		const next = await handleAction(ctx, service, keptNodes() ?? nodes, result)
 		if (next === "done") return
 		message = next?.message
 	}
@@ -165,6 +209,16 @@ async function handleAction(
 	if (result.action === "open-terminal") {
 		await openShell(ctx, targetOf(ctx, result.node))
 		return "done"
+	}
+
+	// These change the sessions of the workspace, so the kept ones would be out of date.
+	if (
+		result.action === "open-session" ||
+		result.action === "open-chat" ||
+		result.action === "new-session" ||
+		result.action === "resume-chat"
+	) {
+		forgetChats("row" in result.node ? result.node.row.id : result.node.workspaceId)
 	}
 
 	if (result.action === "open-session") {
@@ -227,6 +281,7 @@ async function handleAction(
 		if (!(await confirmChoice(ctx, "Delete workspace", question, `Delete ${label}`))) return undefined
 		try {
 			await service.deleteWorkspace(row.id)
+			forgetWorkspace(row.id)
 			return { message: report(ctx, "info", `Deleted ${label}`) }
 		} catch (err) {
 			return { message: report(ctx, "warning", `Could not delete workspace: ${errorText(err)}`) }
@@ -243,6 +298,7 @@ async function handleAction(
 		if (!(await confirmChoice(ctx, "Stop session", question, `Stop ${name}`))) return undefined
 		try {
 			await service.stopSession(target, name, ctx.signal)
+			forgetChats(target.id)
 			return { message: report(ctx, "info", `Stopped ${name}`) }
 		} catch (err) {
 			// tmux's own failure already says "Could not stop session <name>: …".

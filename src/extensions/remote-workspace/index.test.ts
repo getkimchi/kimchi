@@ -67,11 +67,11 @@ afterEach(() => {
 })
 
 describe("remoteWorkspaceExtension", () => {
-	it.each(["Linux", "Darwin"])("registers /remote-workspace on %s", (os) => {
+	it.each(["Linux", "Darwin"])("registers /remote-workspaces on %s", (os) => {
 		m.osType.mockReturnValue(os)
 		const registerCommand = register()
 		expect(registerCommand).toHaveBeenCalledTimes(1)
-		expect(registerCommand.mock.calls[0]?.[0]).toBe("remote-workspace")
+		expect(registerCommand.mock.calls[0]?.[0]).toBe("remote-workspaces")
 		expect(handlerOf(registerCommand).description).toBe("Access remote workspaces and their kimchi sessions")
 	})
 
@@ -88,7 +88,7 @@ describe("remoteWorkspaceExtension", () => {
 	it.each(["rpc", "json", "print"] as const)("explains that %s mode cannot run it", async (mode) => {
 		const ctx = { ...createCommandContext(), mode, hasUI: true }
 		await handlerOf(register()).handler("", ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith("/remote-workspace needs the interactive terminal.", "error")
+		expect(ctx.ui.notify).toHaveBeenCalledWith("/remote-workspaces needs the interactive terminal.", "error")
 		expect(m.runRemoteWorkspace).not.toHaveBeenCalled()
 	})
 

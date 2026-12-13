@@ -234,10 +234,10 @@ describe("wakeActivityLabel", () => {
 describe("after-leave copy", () => {
 	it("uses the exact text for each outcome", () => {
 		expect(leftRunningNotice("s-1", "alpha")).toBe(
-			"Left s-1 in alpha. It keeps running. Open /remote-workspace to return.",
+			"Left s-1 in alpha. It keeps running. Open /remote-workspaces to return.",
 		)
 		expect(endedNotice("s-1", "alpha")).toBe(
-			"Session s-1 in alpha ended. To continue a saved chat, open /remote-workspace.",
+			"Session s-1 in alpha ended. To continue a saved chat, open /remote-workspaces.",
 		)
 		expect(leftNotice("s-1", "alpha")).toBe("Left s-1 in alpha.")
 	})
@@ -609,7 +609,7 @@ describe("startNewSession: terminal and handover", () => {
 	it("refuses outside the interactive terminal before planning anything", async () => {
 		const { ctx, ui } = makeCtx({ mode: "rpc" })
 		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["/remote-workspace needs the interactive terminal."])
+		expect(notices(ui, "error")).toEqual(["/remote-workspaces needs the interactive terminal."])
 		expect(m.planClone).not.toHaveBeenCalled()
 	})
 
@@ -617,7 +617,7 @@ describe("startNewSession: terminal and handover", () => {
 		m.getSideChatHost.mockReturnValue(undefined)
 		const { ctx, ui } = makeCtx()
 		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
-		expect(notices(ui, "error")).toEqual(["/remote-workspace needs the interactive terminal."])
+		expect(notices(ui, "error")).toEqual(["/remote-workspaces needs the interactive terminal."])
 	})
 
 	it("names the missing harness members when the build cannot reach the screen", async () => {
@@ -626,7 +626,7 @@ describe("startNewSession: terminal and handover", () => {
 		const { ctx, ui } = makeCtx()
 		await expect(startNewSession(ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(notices(ui, "error")).toEqual([
-			"/remote-workspace cannot reach the Kimchi screen in this build (missing ui, editor). Update kimchi.",
+			"/remote-workspaces cannot reach the Kimchi screen in this build (missing ui, editor). Update kimchi.",
 		])
 	})
 

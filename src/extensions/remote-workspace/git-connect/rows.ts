@@ -1,12 +1,14 @@
 import type { GitApp, GitProvider } from "./client.js"
 
-export type GitRowStatus = "connected" | "not-needed" | "reconnect" | "not-connected"
+export type GitRowStatus = "connected" | "reconnect" | "not-connected"
 
-export type GitRow = { kind: "app"; app: GitApp; label: string; status: GitRowStatus } | { kind: "continue" }
+/** An app row: the app name as the title, its host as the description. */
+export type GitRow =
+	| { kind: "app"; app: GitApp; title: string; description: string; status: GitRowStatus }
+	| { kind: "continue" }
 
 export const GIT_STATUS_TEXT: Record<GitRowStatus, string> = {
 	connected: "✓ connected",
-	"not-needed": "not needed",
 	reconnect: "reconnect",
 	"not-connected": "not connected",
 }
@@ -15,33 +17,35 @@ export function providerName(provider: Exclude<GitProvider, "other">): string {
 	return provider === "github" ? "GitHub" : "GitLab"
 }
 
-/** A host is done when any app for it is connected: its token reaches new workspaces. */
+/** A host has a token when any app for it is connected: that token reaches new workspaces. */
 export function doneHosts(apps: readonly GitApp[]): Set<string> {
 	return new Set(apps.filter((app) => app.state === "connected").map((app) => app.host))
 }
 
-function rowStatus(app: GitApp, done: Set<string>): GitRowStatus {
+function rowStatus(app: GitApp): GitRowStatus {
 	if (app.state === "connected") return "connected"
-	if (done.has(app.host)) return "not-needed"
 	if (app.state === "disconnected" || app.state === "error") return "reconnect"
 	return "not-connected"
 }
 
-/** One row per app, then Continue. */
+/**
+ * One row per app, then Continue. A host can have several apps, and each one is connected on its own,
+ * so a row shows only the state of its own app.
+ */
 export function gitRows(apps: readonly GitApp[]): GitRow[] {
-	const done = doneHosts(apps)
 	return [
 		...apps.map((app) => ({
 			kind: "app" as const,
 			app,
-			label: `${app.name} · ${app.host}`,
-			status: rowStatus(app, done),
+			title: app.name,
+			description: app.host,
+			status: rowStatus(app),
 		})),
 		{ kind: "continue" },
 	]
 }
 
-/** Enter starts a sign-in only where one is needed: a connected host is never asked again. */
+/** Enter starts a sign-in on any app that is not connected, also when another app for its host is. */
 export function canSignIn(row: GitRow | undefined): row is Extract<GitRow, { kind: "app" }> {
 	return row?.kind === "app" && (row.status === "not-connected" || row.status === "reconnect")
 }

@@ -8,13 +8,13 @@ import { runRemoteWorkspace } from "./flow.js"
 import { createRemoteWorkspaceService } from "./service.js"
 
 export const COMMAND_DESCRIPTION = "Access remote workspaces and their kimchi sessions"
-export const NOT_TUI_MESSAGE = "/remote-workspace needs the interactive terminal."
+export const NOT_TUI_MESSAGE = "/remote-workspaces needs the interactive terminal."
 export const NO_CREDENTIALS_MESSAGE = "Sign in first: run /login."
 
 /** TUI only: ACP does not advertise this command (its command list is fixed). */
 export default function remoteWorkspaceExtension(pi: ExtensionAPI): void {
 	if (!isRemoteWorkspaceAvailable()) return
-	pi.registerCommand("remote-workspace", {
+	pi.registerCommand("remote-workspaces", {
 		description: COMMAND_DESCRIPTION,
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") {

@@ -155,7 +155,7 @@ describe("openCreateWizard", () => {
 		const client = fakeClient()
 		const { showWizard } = scriptedWizard(() => ({ kind: "cancel" }))
 		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
-		expect(notices(ctx, "info")).toEqual(["No workspace was created. Run /remote-workspace when you're ready."])
+		expect(notices(ctx, "info")).toEqual(["No workspace was created. Run /remote-workspaces when you're ready."])
 		expect(client.create).not.toHaveBeenCalled()
 	})
 
@@ -165,7 +165,7 @@ describe("openCreateWizard", () => {
 		const { showWizard } = scriptedWizard((o) => ({ kind: "open-templates-console", state: o.initial }))
 		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "handed-off" })
 		expect(notices(ctx, "info")).toEqual([
-			"Opening the Kimchi console in your browser: https://console.example.com/workspace-templates/new?org=org-7\nCreate the template in the console, then run /remote-workspace again.",
+			"Opening the Kimchi console in your browser: https://console.example.com/workspace-templates/new?org=org-7\nCreate the template in the console, then run /remote-workspaces again.",
 		])
 		expect(client.create).not.toHaveBeenCalled()
 	})
@@ -309,7 +309,7 @@ describe("openCreateWizard", () => {
 			// Connections starts on Continue; the app is the row above.
 			await vi.waitFor(() => expect(text()).toContain("> Continue"))
 			press("\x1b[A")
-			await vi.waitFor(() => expect(text()).toContain("> Github · github.com"))
+			await vi.waitFor(() => expect(text()).toMatch(/> Github {2}not connected\n {7}github\.com/))
 			press("\r")
 			await vi.waitFor(() => expect(text()).toContain("✓ connected"))
 			press(RIGHT)
@@ -436,7 +436,7 @@ describe("openCreateWizard", () => {
 		})
 		const { showWizard } = scriptedWizard(submitWith())
 		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
-		expect(notices(ctx, "warning")).toEqual(["The workspace did not start in time. Try again from /remote-workspace."])
+		expect(notices(ctx, "warning")).toEqual(["The workspace did not start in time. Try again from /remote-workspaces."])
 		expect(client.create).toHaveBeenCalledTimes(1)
 		expect(showWizard).toHaveBeenCalledTimes(1)
 		expect(ctx.ui.select).not.toHaveBeenCalled()
@@ -449,7 +449,7 @@ describe("openCreateWizard", () => {
 		})
 		await run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })
 		expect(notices(ctx, "warning")).toEqual([
-			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspace.",
+			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspaces.",
 		])
 	})
 
@@ -466,7 +466,7 @@ describe("openCreateWizard", () => {
 			kind: "cancelled",
 		})
 		expect(notices(ctx, "info")).toEqual([
-			'Workspace "proj" was created and is still starting. Open it later from /remote-workspace.',
+			'Workspace "proj" was created and is still starting. Open it later from /remote-workspaces.',
 		])
 		expect(notices(ctx, "warning")).toEqual([])
 	})

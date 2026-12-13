@@ -12,16 +12,30 @@ import {
 	CREATE_ROW,
 	chatsFailedNote,
 	createRemoteWorkspacePanel,
-	HIBERNATED_NOTE,
-	LOADING_CHATS_NOTE,
+	LOADING_SESSIONS_NOTE,
+	NEW_SESSION_ROW,
 	NO_SESSIONS_NOTE,
 	type PanelStart,
+	type PanelUpdate,
+	PENDING_COUNT,
 	pickRemoteWorkspace,
 	RESUME_ROW,
 	RemoteWorkspacePanel,
-	STARTING_NOTE,
+	SEARCH_SESSIONS,
+	SEARCH_WORKSPACES,
 	UNREACHABLE_HINT,
+	WORKSPACE_GONE,
 } from "./panel.js"
+import {
+	HIBERNATED_NOTE,
+	STARTING_NOTE,
+	WAIT_ROW,
+	WAITING_NOTE,
+	WAKE_ROW,
+	WAKING_NOTE,
+	WOKEN_UNREACHABLE,
+	wakeFailedNote,
+} from "./wake.js"
 
 const NOW = new Date("2026-05-17T12:00:00Z")
 
@@ -41,6 +55,7 @@ const SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  →: open  esc:
 const SESSION_SEARCH_HINT = "type to filter  ↑/↓: move  enter: open  ←: back  esc: clear search"
 const RESUME_HINT_1 = "←: workspaces  enter: open  n: new session  /: search"
 const CREATE_HINT = "enter: create  /: search  esc: close"
+const NEW_SESSION_HINT_1 = "←: workspaces  enter: start  /: search"
 const CTRL_U = "\x15"
 const CTRL_C = "\x03"
 
@@ -130,8 +145,8 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			const text = textOf(panel)
 			expect(text).toContain("Remote workspaces")
-			expect(text).toContain("/ search")
-			expect(text).toMatch(/WORKSPACE\s+RUNNING\s+STATUS\s+CREATED/)
+			expect(text).toContain(SEARCH_WORKSPACES)
+			expect(text).toMatch(/WORKSPACE\s+RUNNING SESSIONS\s+STATUS\s+CREATED/)
 			expect(text).not.toContain("LAST ACTIVE")
 			expect(text).toContain("alpha")
 			expect(text).toContain("beta")
@@ -204,7 +219,7 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, "i")
 			const text = textOf(panel)
 			expect(text).toMatch(/Status\s+Active/)
-			expect(text).toMatch(/Running\s+\?\s+Could not reach this workspace\./)
+			expect(text).toMatch(/Running sessions\s+\?\s+Could not reach this workspace\./)
 		})
 
 		it("shows a plain session count for reachable workspaces", () => {
@@ -227,12 +242,15 @@ describe("RemoteWorkspacePanel", () => {
 			const marker = status === "idle" ? " ›" : ""
 			const { panel } = makePanel([node(), node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
 			const row = lineWith(panel, "gamma")
-			expect(stripTerminalSequences(row)).toMatch(new RegExp(`gamma${marker}\\s+\\?\\s+${label}`))
+			// kimchi did not ask this workspace, so the count cell stays empty.
+			expect(stripTerminalSequences(row)).toMatch(new RegExp(`gamma${marker}\\s+${label}`))
+			expect(stripTerminalSequences(row)).not.toContain("?")
 			expect(row).toContain(testTheme.fg("dim", label))
 			expect(row).not.toContain(testTheme.fg("error", "?"))
 			press(panel, "j", "i")
 			const details = textOf(panel)
 			expect(details).toMatch(new RegExp(`Status\\s+${label}`))
+			expect(details).toMatch(/Running sessions\s+-\s+│/)
 			expect(details).not.toContain(UNREACHABLE_HINT)
 		})
 
@@ -244,12 +262,33 @@ describe("RemoteWorkspacePanel", () => {
 			expect(lineWith(panel, "gamma")).toContain(testTheme.fg("accent", "Active"))
 		})
 
-		it("shows an unknown session count for a starting workspace in details", () => {
+		it("shows no session count for a starting workspace in details", () => {
 			const { panel } = makePanel([node({ row: { id: "ws-s", name: "delta", status: "starting", sessionCount: "?" } })])
 			press(panel, "i")
 			const text = textOf(panel)
 			expect(text).toMatch(/Status\s+Starting/)
-			expect(text).toMatch(/Running\s+\?\s+│/)
+			expect(text).toMatch(/Running sessions\s+-\s+│/)
+			expect(text).not.toContain("?")
+		})
+
+		it("shows the probed session count in details", () => {
+			const { panel } = makePanel([node()])
+			press(panel, "i")
+			expect(textOf(panel)).toMatch(/Running sessions\s+2\s+│/)
+		})
+
+		it.each([
+			"hibernated",
+			"starting",
+			"failed",
+			"deleting",
+			"terminated",
+		] as const)("leaves the count cell of a %s workspace empty", (status) => {
+			const { panel } = makePanel([node({ row: { id: "ws-x", name: "gamma", status, sessionCount: "?" } })])
+			const header = stripTerminalSequences(lineWith(panel, "WORKSPACE"))
+			const row = stripTerminalSequences(lineWith(panel, "gamma"))
+			const at = header.indexOf("RUNNING SESSIONS")
+			expect(row.slice(at, at + "RUNNING SESSIONS".length).trim()).toBe("")
 		})
 
 		it("shows resource values in the details view only, not in the table", () => {
@@ -426,7 +465,7 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, "/", "b", "e", CTRL_C)
 			expect(done).not.toHaveBeenCalled()
 			const text = textOf(panel)
-			expect(text).toContain("/ search")
+			expect(text).toContain(SEARCH_WORKSPACES)
 			expect(text).toContain("alpha")
 		})
 
@@ -448,8 +487,8 @@ describe("RemoteWorkspacePanel", () => {
 			expect(text).toContain("Remote workspace: alpha")
 			expect(text).not.toContain("Remote workspaces")
 			expect(text).toMatch(/SESSION\s+FOLDER\s+STATUS\s+LAST ACTIVE/)
-			expect(text).toMatch(/pty-abc12\s+-\s+Active\s+\S/)
-			expect(text).toMatch(/pty-def34\s+-\s+Disconnected/)
+			expect(text).toMatch(/pty-abc12\s+-\s+Running\s+\S/)
+			expect(text).toMatch(/pty-def34\s+-\s+Running\s+\S/)
 			expect(text).toContain(SESSION_HINT_1)
 			expect(text).toContain(SESSION_HINT_2)
 			expect(text).not.toContain(CREATE_ROW)
@@ -466,26 +505,46 @@ describe("RemoteWorkspacePanel", () => {
 			expect(resume).toBeLessThan(first)
 		})
 
-		it("selects the resume row when the workspace has no sessions", () => {
-			const { panel } = makePanel()
-			press(panel, "j", RIGHT)
-			expect(selectedLine(panel)).toContain(RESUME_ROW)
-		})
-
-		it("colours session statuses: Active accent, Disconnected warning", () => {
+		it("pins the Start new session row above the resume row and the sessions", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT)
-			expect(lineWith(panel, "pty-abc12")).toContain(testTheme.fg("accent", "Active"))
-			expect(lineWith(panel, "pty-def34")).toContain(testTheme.fg("warning", "Disconnected"))
+			const lines = textOf(panel).split("\n")
+			const start = lines.findIndex((l) => l.includes(NEW_SESSION_ROW))
+			const resume = lines.findIndex((l) => l.includes(RESUME_ROW))
+			const first = lines.findIndex((l) => l.includes("pty-abc12"))
+			expect(start).toBeGreaterThan(0)
+			expect(start).toBe(resume - 1)
+			expect(resume).toBeLessThan(first)
+			// No other cells, like the create row.
+			expect(lines[start]).toMatch(/^│\s+\+ Start new session\s+│$/)
+			expect(lineWith(panel, NEW_SESSION_ROW)).toContain(testTheme.fg("accent", NEW_SESSION_ROW))
+		})
+
+		it("selects the Start new session row when the workspace has no sessions", () => {
+			const { panel } = makePanel()
+			press(panel, "j", RIGHT)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+		})
+
+		it("shows Running in the text colour for attached and detached sessions", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT)
+			for (const name of ["pty-abc12", "pty-def34"]) {
+				const line = lineWith(panel, name)
+				expect(line).toContain(testTheme.fg("text", "Running"))
+				expect(line).not.toContain(testTheme.fg("warning", "Running"))
+				expect(stripTerminalSequences(line)).not.toMatch(/Active|Disconnected|attached/i)
+			}
 		})
 
 		it.each([
 			["idle", "Idle"],
 			["completed", "Completed"],
-		] as const)("dims the %s session status", (status, label) => {
+		] as const)("shows Running for a %s session, not its tmux state", (status, label) => {
 			const { panel } = makePanel([node({ sessions: [session({ sessionName: "s-1", status })] })])
 			press(panel, RIGHT)
-			expect(lineWith(panel, "s-1")).toContain(testTheme.fg("dim", label))
+			expect(lineWith(panel, "s-1")).toContain(testTheme.fg("text", "Running"))
+			expect(stripTerminalSequences(lineWith(panel, "s-1"))).not.toContain(label)
 		})
 
 		it.each([ESC, LEFT, "q", "x"])("goes back to the workspace list with %j, keeping the workspace selected", (key) => {
@@ -517,26 +576,28 @@ describe("RemoteWorkspacePanel", () => {
 			expect(text).not.toContain("tmux")
 		})
 
-		it("opens a hibernated workspace with only the resume row and says why", () => {
+		it("opens a hibernated workspace with only the pinned rows and says why", () => {
 			const { panel, done } = makePanel([
 				node({ row: { id: "ws-h", name: "gamma", status: "hibernated", sessionCount: "?" } }),
 			])
 			press(panel, RIGHT)
 			const text = textOf(panel)
 			expect(text).toContain("Remote workspace: gamma")
-			expect(selectedLine(panel)).toContain(RESUME_ROW)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			expect(text.indexOf(NEW_SESSION_ROW)).toBeLessThan(text.indexOf(RESUME_ROW))
 			expect(lineWith(panel, HIBERNATED_NOTE)).toContain(testTheme.fg("dim", `  ${HIBERNATED_NOTE}`))
 			expect(done).not.toHaveBeenCalled()
 		})
 
-		it("opens a starting workspace with only the resume row and says why", () => {
+		it("opens a starting workspace with only the pinned rows and says why", () => {
 			const { panel, done } = makePanel([
 				node({ row: { id: "ws-s", name: "gamma", status: "starting", sessionCount: "?" } }),
 			])
 			press(panel, RIGHT)
 			const text = textOf(panel)
 			expect(text).toContain("Remote workspace: gamma")
-			expect(selectedLine(panel)).toContain(RESUME_ROW)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			expect(text.indexOf(NEW_SESSION_ROW)).toBeLessThan(text.indexOf(RESUME_ROW))
 			expect(lineWith(panel, STARTING_NOTE)).toContain(testTheme.fg("dim", `  ${STARTING_NOTE}`))
 			expect(text).not.toContain(NO_SESSIONS_NOTE)
 			expect(done).not.toHaveBeenCalled()
@@ -545,7 +606,7 @@ describe("RemoteWorkspacePanel", () => {
 		it("Enter on a starting workspace's resume row resolves resume-chat", () => {
 			const starting = node({ row: { id: "ws-s", name: "gamma", status: "starting", sessionCount: "?" } })
 			const { panel, done } = makePanel([starting])
-			press(panel, RIGHT, ENTER)
+			press(panel, RIGHT, "j", ENTER)
 			expect(done).toHaveBeenCalledWith({ action: "resume-chat", node: starting })
 		})
 
@@ -715,8 +776,28 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, "j", RIGHT, "d", "i")
 			expect(done).not.toHaveBeenCalled()
 			expect(textOf(panel)).toContain(NO_SESSIONS_NOTE)
-			press(panel, ENTER)
+			press(panel, "j", ENTER)
 			expect(done).toHaveBeenCalledWith({ action: "resume-chat", node: treeNodes[1] })
+		})
+
+		it("Enter on the Start new session row resolves action='new-session' for the workspace", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "k", "k", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
+		})
+
+		it("Enter starts a session in a workspace without sessions", () => {
+			const { panel, done } = makePanel()
+			press(panel, "j", RIGHT, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[1] })
+		})
+
+		it("'d' and 'i' do nothing on the Start new session row", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "k", "k", "d", "i")
+			expect(done).not.toHaveBeenCalled()
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			expect(textOf(panel)).not.toContain("Type")
 		})
 
 		it("Enter and 'd' are no-ops on a session without a name", () => {
@@ -725,11 +806,15 @@ describe("RemoteWorkspacePanel", () => {
 			expect(done).not.toHaveBeenCalled()
 		})
 
-		it("moves and clamps between the resume row and the sessions", () => {
+		it("moves and clamps between the pinned rows and the sessions", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT, "k")
 			expect(selectedLine(panel)).toContain(RESUME_ROW)
 			press(panel, "k")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			press(panel, "k")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			press(panel, "j")
 			expect(selectedLine(panel)).toContain(RESUME_ROW)
 			press(panel, "j")
 			expect(selectedLine(panel)).toContain("pty-abc12")
@@ -890,7 +975,7 @@ describe("RemoteWorkspacePanel", () => {
 			expect(done).not.toHaveBeenCalled()
 			expect(textOf(panel)).toContain("workspace: alpha")
 			press(panel, ESC)
-			expect(textOf(panel)).toContain("/ search")
+			expect(textOf(panel)).toContain(SEARCH_WORKSPACES)
 			expect(selectedLine(panel)).toContain("alpha")
 		})
 
@@ -898,7 +983,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			const baseline = panel.render(120).length
 			press(panel, "i")
-			expect(textOf(panel)).not.toContain("/ search")
+			expect(textOf(panel)).not.toContain(SEARCH_WORKSPACES)
 			expect(panel.render(120).length).toBe(baseline)
 		})
 
@@ -906,7 +991,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT, "i")
 			expect(textOf(panel)).toContain("session: pty-abc12")
-			expect(textOf(panel)).not.toContain("/ search")
+			expect(textOf(panel)).not.toContain(SEARCH_SESSIONS)
 		})
 
 		it("hides a kept query in details and shows it again after", () => {
@@ -925,6 +1010,51 @@ describe("RemoteWorkspacePanel", () => {
 		})
 	})
 
+	describe("search line", () => {
+		const searchLine = (panel: RemoteWorkspacePanel) => panel.render(120)[1] ?? ""
+
+		it("reads '/ Search workspaces…' in the text colour on the workspace level", () => {
+			const { panel } = makePanel()
+			expect(SEARCH_WORKSPACES).toBe("/ Search workspaces…")
+			expect(searchLine(panel)).toContain(testTheme.fg("text", SEARCH_WORKSPACES))
+		})
+
+		it("reads '/ Search sessions…' in the text colour on the session level", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT)
+			expect(SEARCH_SESSIONS).toBe("/ Search sessions…")
+			expect(searchLine(panel)).toContain(testTheme.fg("text", SEARCH_SESSIONS))
+			expect(textOf(panel)).not.toContain(SEARCH_WORKSPACES)
+		})
+
+		it("shows a kept query in the text colour", () => {
+			const { panel } = makePanel()
+			press(panel, "/", "a", "l", RIGHT, LEFT)
+			expect(searchLine(panel)).toContain(testTheme.fg("text", "/ al"))
+		})
+
+		it("shows the cursor while focused", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "p")
+			expect(stripTerminalSequences(searchLine(panel))).toContain("/ p█")
+			expect(textOf(panel)).not.toContain(SEARCH_SESSIONS)
+		})
+
+		it.each([
+			["empty", []],
+			["focused", ["/", "a"]],
+			["kept", ["/", "a", "l", RIGHT, LEFT]],
+			["in details", ["i"]],
+			["on the session level", [RIGHT]],
+		])("puts a divider right under the search line when %s", (_label, keys) => {
+			const { panel } = makePanel()
+			press(panel, ...keys)
+			const lines = panel.render(60).map(stripTerminalSequences)
+			expect(lines[2]).toBe(`├${"─".repeat(58)}┤`)
+			expect(lines[3]).toMatch(/WORKSPACE|SESSION|workspace:/)
+		})
+	})
+
 	describe("search", () => {
 		it("'/' focuses the search line", () => {
 			const { panel } = makePanel()
@@ -932,7 +1062,7 @@ describe("RemoteWorkspacePanel", () => {
 			const text = textOf(panel)
 			expect(text).toContain("/ █")
 			expect(text).toContain(SEARCH_HINT)
-			expect(text).not.toContain("/ search")
+			expect(text).not.toContain(SEARCH_WORKSPACES)
 		})
 
 		it("filters workspaces by name, case-insensitive, and keeps the create row", () => {
@@ -1011,7 +1141,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel, done } = makePanel()
 			press(panel, "/", "b", "e", ESC)
 			const text = textOf(panel)
-			expect(text).toContain("/ search")
+			expect(text).toContain(SEARCH_WORKSPACES)
 			expect(text).toContain("alpha")
 			expect(text).toContain("beta")
 			expect(selectedLine(panel)).toContain("beta")
@@ -1049,7 +1179,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			press(panel, "/", "a", "l", RIGHT)
 			expect(textOf(panel)).toContain("Remote workspace: alpha")
-			expect(textOf(panel)).toContain("/ search")
+			expect(textOf(panel)).toContain(SEARCH_SESSIONS)
 			press(panel, LEFT)
 			const text = textOf(panel)
 			expect(text).toContain("/ al")
@@ -1064,7 +1194,7 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, "/", "a", "l", RIGHT, LEFT, ESC)
 			expect(done).not.toHaveBeenCalled()
 			const text = textOf(panel)
-			expect(text).toContain("/ search")
+			expect(text).toContain(SEARCH_WORKSPACES)
 			expect(text).toContain("beta")
 			expect(selectedLine(panel)).toContain("alpha")
 			press(panel, ESC)
@@ -1095,21 +1225,42 @@ describe("RemoteWorkspacePanel", () => {
 			expect(selectedLine(panel)).toContain("pty-def34")
 		})
 
-		it("says when no session matches, keeps the resume row and selects it", () => {
+		it("says when no session matches, keeps the pinned rows and selects the first", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT, "/", "z")
 			const text = textOf(panel)
 			expect(text).toContain("No sessions match.")
+			expect(text).toContain(NEW_SESSION_ROW)
 			expect(text).toContain(RESUME_ROW)
-			expect(selectedLine(panel)).toContain(RESUME_ROW)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
 		})
 
-		it("never filters out the resume row", () => {
+		it("never filters out the pinned rows", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT, "/", "d", "e", "f")
 			const text = textOf(panel)
+			expect(text).toContain(NEW_SESSION_ROW)
 			expect(text).toContain(RESUME_ROW)
 			expect(text).not.toContain("pty-abc12")
+		})
+
+		it("Esc after no session match selects the first session", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "z", ESC)
+			expect(selectedLine(panel)).toContain("pty-abc12")
+		})
+
+		it("Enter on the Start new session row in search starts a session", () => {
+			const { panel, done } = makePanel()
+			press(panel, RIGHT, "/", "z", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: treeNodes[0] })
+		})
+
+		it("Esc keeps the Start new session row when the user moved onto it", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "/", "d", UP, UP, ESC)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			expect(textOf(panel)).toContain("pty-abc12")
 		})
 
 		it("Enter on the resume row in search resumes a saved chat", () => {
@@ -1245,7 +1396,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel()
 			press(panel, RIGHT, "/", "d", "e", "f", LEFT, RIGHT)
 			const text = textOf(panel)
-			expect(text).toContain("/ search")
+			expect(text).toContain(SEARCH_SESSIONS)
 			expect(text).toContain("pty-abc12")
 		})
 	})
@@ -1593,6 +1744,27 @@ describe("RemoteWorkspacePanel", () => {
 			expect(textOf(panel)).not.toContain("d: stop")
 		})
 
+		it("shows only working keys on the Start new session row", () => {
+			const { panel } = makePanel()
+			press(panel, RIGHT, "k", "k")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			const text = textOf(panel)
+			expect(text).toContain(NEW_SESSION_HINT_1)
+			expect(text).toContain("esc: back")
+			for (const hint of [...DEAD_ON_PINNED, "n: new session", "enter: open"]) expect(text).not.toContain(hint)
+		})
+
+		it("keeps the hint at two rows or fewer at width 80", () => {
+			const { panel } = makePanel(treeNodes, { termRows: 30 })
+			const before = panel.render(80).length
+			press(panel, RIGHT, "k", "k")
+			expect(panel.render(80).length).toBe(before)
+			const hintLines = textOf(panel, 80)
+				.split("\n")
+				.filter((l) => l.includes("enter: start") || l.includes("esc: back"))
+			expect(hintLines).toHaveLength(2)
+		})
+
 		it("shows only working keys on the create row", () => {
 			const { panel } = makePanel()
 			press(panel, "k")
@@ -1637,7 +1809,7 @@ describe("RemoteWorkspacePanel", () => {
 		const { panel } = makePanel([node({ row: { id: "ws-3", name: "c", status: "hibernated", sessionCount: "?" } })])
 		press(panel, RIGHT)
 		// The overlay takes 80% of the terminal.
-		expect(textOf(panel, 64)).toContain("Hibernated: no running sessions. Saved chats are kept.")
+		expect(textOf(panel, 64).replace(/[│\s]+/g, " ")).toContain(HIBERNATED_NOTE)
 	})
 
 	describe("workspace creation date", () => {
@@ -1705,8 +1877,9 @@ describe("RemoteWorkspacePanel", () => {
 					for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 					const text = lines.map(stripTerminalSequences).join("\n")
 					expect(text).toContain(RESUME_ROW)
-					// At 40 columns the note is cut with an ellipsis; its start stays readable.
-					expect(text).toContain(note.slice(0, Math.min(note.length, width - 10)))
+					// The long notes wrap; the short ones are cut at 40 columns, and their start stays readable.
+					const flat = text.replace(/[│\s]+/g, " ")
+					expect(flat).toContain(note.slice(0, Math.min(note.length, width - 10)))
 				}
 			})
 		}
@@ -1779,8 +1952,8 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, RIGHT)
 			const text = textOf(panel)
 			expect(text).toContain("tmux-1")
-			expect(LOADING_CHATS_NOTE).toBe("Loading saved chats…")
-			expect(text).toContain(LOADING_CHATS_NOTE)
+			expect(LOADING_SESSIONS_NOTE).toBe("Loading sessions…")
+			expect(text).toContain(LOADING_SESSIONS_NOTE)
 			expect(text).not.toContain(RESUME_ROW)
 			expect(selectedLine(panel)).toContain("tmux-1")
 			expect(loads).toHaveLength(1)
@@ -1791,16 +1964,18 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel, tui } = await loaded()
 			expect(tui.requestRender).toHaveBeenCalledTimes(2)
 			const text = textOf(panel)
-			expect(text).toMatch(/Fix flaky checkout test\s+storefront\s+Active/)
-			expect(text).toMatch(/Why is the bundle so big\?\s+storefront\s+2d ago/)
-			expect(text).toMatch(/\(untitled\)\s+~\s+2d ago/)
+			expect(text).toMatch(/Fix flaky checkout test\s+storefront\s+Running/)
+			expect(text).toMatch(/Why is the bundle so big\?\s+storefront\s+Saved\s+2d ago/)
+			expect(text).toMatch(/\(untitled\)\s+~\s+Saved\s+2d ago/)
+			expect(lineWith(panel, "Why is the bundle")).toContain(testTheme.fg("dim", "Saved"))
+			expect(lineWith(panel, "Fix flaky")).toContain(testTheme.fg("text", "Running"))
 			expect(text.indexOf("Fix flaky")).toBeLessThan(text.indexOf("Why is"))
-			for (const gone of ["tmux-1", LOADING_CHATS_NOTE, RESUME_ROW]) expect(text).not.toContain(gone)
+			for (const gone of ["tmux-1", LOADING_SESSIONS_NOTE, RESUME_ROW]) expect(text).not.toContain(gone)
 		})
 
 		it("shows the tmux name of a running session without a known chat", async () => {
 			const { panel } = await loaded({ sessions: [running], saved: [saved()] })
-			expect(textOf(panel)).toMatch(/tmux-1\s+storefront\s+Active/)
+			expect(textOf(panel)).toMatch(/tmux-1\s+storefront\s+Running/)
 		})
 
 		it("shows a folder without invisible characters", async () => {
@@ -1815,8 +1990,11 @@ describe("RemoteWorkspacePanel", () => {
 			expect(textOf(panel)).toContain(NO_SESSIONS_NOTE)
 			expect(textOf(panel)).not.toContain(RESUME_ROW)
 			expect(textOf(panel)).not.toContain("enter: open")
-			press(panel, ENTER, "d", "i", "j", "k")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			press(panel, "d", "i", "j", "k")
 			expect(done).not.toHaveBeenCalled()
+			press(panel, ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: BETA })
 		})
 
 		it("keeps the running rows and offers the resume row when the load fails", async () => {
@@ -1831,6 +2009,10 @@ describe("RemoteWorkspacePanel", () => {
 			)
 			expect(text).toContain(chatsFailedNote("ssh timed out."))
 			expect(selectedLine(panel)).toContain("tmux-1")
+			const lines = textOf(panel).split("\n")
+			const start = lines.findIndex((l) => l.includes(NEW_SESSION_ROW))
+			expect(lines[start + 1]).toContain(RESUME_ROW)
+			expect(lines.findIndex((l) => l.includes("tmux-1"))).toBe(start + 2)
 			press(panel, "k", ENTER)
 			expect(done).toHaveBeenCalledWith({ action: "resume-chat", node: ALPHA })
 		})
@@ -1849,7 +2031,7 @@ describe("RemoteWorkspacePanel", () => {
 			await loads[0]?.reject(new Error("x"))
 			press(panel, LEFT, RIGHT)
 			expect(loads).toHaveLength(2)
-			expect(textOf(panel)).toContain(LOADING_CHATS_NOTE)
+			expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
 			await loads[1]?.resolve(CHATS)
 			press(panel, LEFT, RIGHT)
 			expect(loads).toHaveLength(2)
@@ -1878,7 +2060,7 @@ describe("RemoteWorkspacePanel", () => {
 			press(panel, "j", RIGHT)
 			await loads[0]?.resolve(CHATS)
 			expect(textOf(panel)).toContain("Remote workspace: beta")
-			expect(textOf(panel)).toContain(LOADING_CHATS_NOTE)
+			expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
 			expect(textOf(panel)).not.toContain("Why is the bundle")
 			await loads[1]?.resolve({ sessions: [], saved: [saved({ title: "Beta chat" })] })
 			expect(textOf(panel)).toContain("Beta chat")
@@ -1890,7 +2072,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel, loads } = loadable()
 			press(panel, RIGHT, LEFT, RIGHT)
 			await loads[0]?.reject(new Error("aborted"))
-			expect(textOf(panel)).toContain(LOADING_CHATS_NOTE)
+			expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
 		})
 
 		it("'n' during a load starts a session and aborts the load", () => {
@@ -1955,6 +2137,22 @@ describe("RemoteWorkspacePanel", () => {
 			expect(selectedLine(panel)).toContain("Why is the bundle")
 		})
 
+		it("keeps the Start new session row selected when the chats arrive", async () => {
+			const { panel, loads } = loadable()
+			press(panel, RIGHT, "k")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			await loads[0]?.resolve(CHATS)
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+		})
+
+		it("keeps the Start new session row first after the chats arrive", async () => {
+			const { panel } = await loaded()
+			const lines = textOf(panel).split("\n")
+			const start = lines.findIndex((l) => l.includes(NEW_SESSION_ROW))
+			expect(start).toBeGreaterThan(0)
+			expect(start).toBeLessThan(lines.findIndex((l) => l.includes("Fix flaky")))
+		})
+
 		it("closes the details of a session that ended during the load", async () => {
 			const { panel, loads, done } = loadable()
 			press(panel, RIGHT, "i")
@@ -1989,6 +2187,7 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = await loaded()
 			press(panel, "/", "z", "z")
 			expect(textOf(panel)).toContain("No sessions match.")
+			expect(textOf(panel)).toContain(NEW_SESSION_ROW)
 			press(panel, ESC)
 			expect(selectedLine(panel)).toContain("Fix flaky")
 		})
@@ -1996,7 +2195,7 @@ describe("RemoteWorkspacePanel", () => {
 		it("says that it loads when no running row matches yet", () => {
 			const { panel } = loadable()
 			press(panel, RIGHT, "/", "z")
-			expect(textOf(panel)).toContain(LOADING_CHATS_NOTE)
+			expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
 			expect(textOf(panel)).not.toContain("No sessions match.")
 		})
 
@@ -2055,7 +2254,690 @@ describe("RemoteWorkspacePanel", () => {
 						check()
 						press(panel, "i")
 						check()
+						press(panel, "i", "k", "k", "k")
+						check()
 					}
+					const hibernated = node({ row: { id: "ws-h", name: "h", status: "hibernated", sessionCount: "?" } })
+					const { panel } = loadable([hibernated], termRows)
+					const height = panel.render(width).length
+					press(panel, RIGHT)
+					expect(panel.render(width).length).toBe(height)
+					press(panel, "j")
+					expect(panel.render(width).length).toBe(height)
+				})
+			}
+		}
+	})
+
+	describe("updates while open", () => {
+		const PENDING_ALPHA: RemoteWorkspaceNode = {
+			...node({ row: { id: "ws-a", name: "alpha", status: "active", sessionCount: "?" } }),
+			pending: true,
+		}
+		const SETTLED_ALPHA = node({
+			row: { id: "ws-a", name: "alpha", status: "active", sessionCount: 1 },
+			sessions: [session({ workspaceId: "ws-a", sessionName: "tmux-a" })],
+			keeper: "tmux",
+		})
+		const BETA = node({ row: { id: "ws-b", name: "beta", status: "active", sessionCount: 0 } })
+		const GAMMA = node({ row: { id: "ws-c", name: "gamma", status: "idle", sessionCount: 2 } })
+		const CHATS: WorkspaceChats = {
+			sessions: [session({ workspaceId: "ws-a", sessionName: "tmux-a", title: "Fix the build" })],
+			saved: [],
+		}
+		const FRESH: WorkspaceChats = {
+			sessions: [session({ workspaceId: "ws-a", sessionName: "tmux-a", title: "Fix the build" })],
+			saved: [
+				{ workspaceId: "ws-a", workspaceName: "alpha", chatId: "c-1", title: "Plan the release", cwd: "/home/sandbox" },
+			],
+		}
+
+		/** A panel with a feed the test drives, and chat loads the test settles. */
+		function fed(nodes: RemoteWorkspaceNode[], start: Omit<PanelStart, "feed"> = {}) {
+			let listener: ((update: PanelUpdate) => void) | undefined
+			const unsubscribe = vi.fn(() => {
+				listener = undefined
+			})
+			const feed = {
+				subscribe: vi.fn((next: (update: PanelUpdate) => void) => {
+					listener = next
+					return unsubscribe
+				}),
+			}
+			const loads: { signal: AbortSignal; resolve(chats: WorkspaceChats): void; reject(err: unknown): void }[] = []
+			const loadChats = vi.fn(
+				(_n: RemoteWorkspaceNode, signal: AbortSignal) =>
+					new Promise<WorkspaceChats>((resolve, reject) => {
+						loads.push({ signal, resolve, reject })
+					}),
+			)
+			const made = makePanel(nodes, { start: { loadChats, ...start, feed } })
+			const send = (update: PanelUpdate) => listener?.(update)
+			return { ...made, feed, unsubscribe, send, loads, loadChats }
+		}
+
+		const tick = () => new Promise((r) => setTimeout(r, 0))
+
+		function deferred<T>() {
+			let resolve: (value: T) => void = () => {}
+			let reject: (err: unknown) => void = () => {}
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res
+				reject = rej
+			})
+			return { promise, resolve, reject }
+		}
+
+		it("shows a dim … while a running workspace is asked, with the › marker", () => {
+			const { panel } = fed([PENDING_ALPHA, BETA])
+			expect(PENDING_COUNT).toBe("…")
+			expect(textOf(panel)).toMatch(/alpha ›\s+…\s+Active/)
+			expect(lineWith(panel, "alpha")).toContain(testTheme.fg("dim", "…"))
+			press(panel, "i")
+			expect(textOf(panel)).toMatch(/Running sessions\s+…/)
+		})
+
+		it("lets → open a pending workspace, and loads its chats", () => {
+			const { panel, loadChats } = fed([PENDING_ALPHA])
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: alpha")
+			expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
+			expect(loadChats).toHaveBeenCalledTimes(1)
+		})
+
+		it("fills in the count when the probe settles and keeps the selection", () => {
+			const { panel, send, tui } = fed([BETA, PENDING_ALPHA])
+			press(panel, "j")
+			expect(selectedLine(panel)).toContain("alpha")
+			send({ kind: "node", node: SETTLED_ALPHA })
+			expect(textOf(panel)).toMatch(/alpha ›\s+1\s+Active/)
+			expect(textOf(panel)).not.toMatch(/alpha ›\s+…/)
+			expect(selectedLine(panel)).toContain("alpha")
+			expect(tui.requestRender).toHaveBeenCalled()
+		})
+
+		it("shows a red ? when the probe settles unreachable", () => {
+			const { panel, send } = fed([PENDING_ALPHA])
+			send({ kind: "node", node: { ...PENDING_ALPHA, pending: undefined, unreachable: true } })
+			expect(lineWith(panel, "alpha")).toContain(testTheme.fg("error", "?"))
+			expect(textOf(panel)).not.toContain("alpha ›")
+		})
+
+		it("ignores an update for a workspace it does not list", () => {
+			const { panel, send } = fed([BETA])
+			send({ kind: "node", node: SETTLED_ALPHA })
+			expect(textOf(panel)).not.toContain("alpha")
+		})
+
+		it("keeps the selected workspace by ID when a fresh list arrives", () => {
+			const { panel, send } = fed([BETA, GAMMA])
+			press(panel, "j")
+			expect(selectedLine(panel)).toContain("gamma")
+			send({ kind: "nodes", nodes: [SETTLED_ALPHA, BETA, { ...GAMMA, row: { ...GAMMA.row, name: "gamma-2" } }] })
+			expect(selectedLine(panel)).toContain("gamma-2")
+		})
+
+		it("selects the first workspace when the selected one is gone", () => {
+			const { panel, send } = fed([BETA, GAMMA])
+			press(panel, "j")
+			send({ kind: "nodes", nodes: [SETTLED_ALPHA, BETA] })
+			expect(selectedLine(panel)).toContain("alpha")
+		})
+
+		it("keeps the details open while the selected workspace stays listed", () => {
+			const { panel, send } = fed([BETA, GAMMA])
+			press(panel, "i")
+			send({ kind: "nodes", nodes: [SETTLED_ALPHA, { ...BETA, row: { ...BETA.row, host: "new.example" } }] })
+			expect(textOf(panel)).toMatch(/Host\s+new\.example/)
+		})
+
+		it("closes the details when the selected workspace is gone", () => {
+			const { panel, send } = fed([BETA, GAMMA])
+			press(panel, "i")
+			expect(textOf(panel)).toContain("workspace: beta")
+			send({ kind: "nodes", nodes: [GAMMA] })
+			expect(textOf(panel)).not.toContain("workspace: gamma")
+			expect(selectedLine(panel)).toContain("gamma")
+		})
+
+		it("closes the session details when the shown workspace is gone", async () => {
+			const { panel, send, loads } = fed([SETTLED_ALPHA, BETA])
+			press(panel, RIGHT)
+			loads[0]?.resolve(CHATS)
+			await tick()
+			press(panel, "i")
+			expect(textOf(panel)).toContain("session: tmux-a")
+			send({ kind: "nodes", nodes: [BETA] })
+			expect(textOf(panel)).not.toContain("session: tmux-a")
+			expect(textOf(panel)).toContain(WORKSPACE_GONE)
+		})
+
+		it("keeps the create row selected", () => {
+			const { panel, send } = fed([BETA])
+			press(panel, "k")
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+			send({ kind: "nodes", nodes: [SETTLED_ALPHA, BETA] })
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+		})
+
+		it("shows (no workspaces) when the fresh list is empty, and c still creates", () => {
+			const { panel, send, done } = fed([BETA])
+			send({ kind: "nodes", nodes: [] })
+			expect(textOf(panel)).toContain("(no workspaces)")
+			expect(selectedLine(panel)).toContain(CREATE_ROW)
+			press(panel, "c")
+			expect(done).toHaveBeenCalledWith({ action: "create-workspace" })
+		})
+
+		it("goes back to the workspaces with a message when the shown workspace is gone", () => {
+			const { panel, send, loads } = fed([SETTLED_ALPHA, BETA])
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain("Remote workspace: alpha")
+			send({ kind: "nodes", nodes: [BETA] })
+			const text = textOf(panel)
+			expect(text).toContain("Remote workspaces")
+			expect(WORKSPACE_GONE).toBe("This workspace no longer exists.")
+			expect(text).toContain(WORKSPACE_GONE)
+			expect(lineWith(panel, WORKSPACE_GONE)).toContain(testTheme.fg("warning", WORKSPACE_GONE))
+			expect(selectedLine(panel)).toContain("beta")
+			expect(loads[0]?.signal.aborted).toBe(true)
+		})
+
+		it("stays on the sessions of a workspace that is still listed, and shows its new name", () => {
+			const { panel, send } = fed([SETTLED_ALPHA, BETA])
+			press(panel, RIGHT)
+			send({ kind: "nodes", nodes: [{ ...SETTLED_ALPHA, row: { ...SETTLED_ALPHA.row, name: "alpha-2" } }, BETA] })
+			expect(textOf(panel)).toContain("Remote workspace: alpha-2")
+			press(panel, LEFT)
+			expect(selectedLine(panel)).toContain("alpha-2")
+		})
+
+		it("forgets the chats of a workspace that left the list", async () => {
+			const { panel, send, loads, loadChats } = fed([SETTLED_ALPHA, BETA])
+			press(panel, RIGHT)
+			loads[0]?.resolve(CHATS)
+			await tick()
+			press(panel, LEFT)
+			send({ kind: "nodes", nodes: [BETA] })
+			send({ kind: "nodes", nodes: [SETTLED_ALPHA, BETA] })
+			press(panel, "k", RIGHT)
+			expect(loadChats).toHaveBeenCalledTimes(2)
+		})
+
+		it("shows the probed sessions when the probe of the shown workspace settles, and keeps the load", () => {
+			const { panel, send, loadChats } = fed([PENDING_ALPHA])
+			press(panel, RIGHT)
+			expect(textOf(panel)).not.toContain("tmux-a")
+			send({ kind: "node", node: SETTLED_ALPHA })
+			expect(textOf(panel)).toContain("tmux-a")
+			expect(selectedLine(panel)).toContain("tmux-a")
+			expect(loadChats).toHaveBeenCalledTimes(1)
+		})
+
+		it("starts the chat load when the shown workspace turns out to be running", () => {
+			const failedFirst = { ...PENDING_ALPHA, pending: undefined, unreachable: true }
+			const { panel, send, loadChats } = fed([PENDING_ALPHA])
+			press(panel, RIGHT)
+			// The load was cancelled: as if it had not started.
+			press(panel, LEFT)
+			send({ kind: "node", node: failedFirst })
+			press(panel, RIGHT)
+			expect(loadChats).toHaveBeenCalledTimes(1)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			send({ kind: "node", node: SETTLED_ALPHA })
+			press(panel, RIGHT)
+			expect(loadChats).toHaveBeenCalledTimes(2)
+		})
+
+		it("shows a message sent through the feed until the next key", () => {
+			const { panel, send } = fed([BETA])
+			send({
+				kind: "message",
+				message: { text: "Could not refresh the list: down. It may be out of date.", severity: "warning" },
+			})
+			expect(textOf(panel)).toContain("Could not refresh the list: down. It may be out of date.")
+			press(panel, "j")
+			expect(textOf(panel)).not.toContain("Could not refresh the list")
+		})
+
+		it("unsubscribes when it closes", () => {
+			const { panel, send, unsubscribe, done } = fed([BETA])
+			press(panel, ESC)
+			expect(done).toHaveBeenCalledWith(undefined)
+			expect(unsubscribe).toHaveBeenCalledTimes(1)
+			send({ kind: "message", message: { text: "late", severity: "info" } })
+			expect(textOf(panel)).not.toContain("late")
+		})
+
+		it("unsubscribes when it is disposed", () => {
+			const { panel, unsubscribe } = fed([BETA])
+			panel.dispose()
+			panel.dispose()
+			expect(unsubscribe).toHaveBeenCalledTimes(1)
+		})
+
+		it("subscribes after it is ready, so updates handed over at once apply", () => {
+			const feed = {
+				subscribe: (next: (update: PanelUpdate) => void) => {
+					next({ kind: "node", node: SETTLED_ALPHA })
+					return () => {}
+				},
+			}
+			const { panel } = makePanel([PENDING_ALPHA], { start: { feed } })
+			expect(textOf(panel)).toMatch(/alpha ›\s+1\s+Active/)
+		})
+
+		it("keeps the height while pending and after the updates", () => {
+			for (const width of [20, 60, 120]) {
+				const { panel, send } = fed([PENDING_ALPHA, BETA])
+				const height = panel.render(width).length
+				send({ kind: "node", node: SETTLED_ALPHA })
+				expect(panel.render(width).length).toBe(height)
+				send({
+					kind: "message",
+					message: { text: "Could not refresh the list: down. It may be out of date.", severity: "warning" },
+				})
+				expect(panel.render(width).length).toBe(height)
+				send({ kind: "nodes", nodes: [] })
+				expect(panel.render(width).length).toBe(height)
+			}
+		})
+
+		describe("chats kimchi already has", () => {
+			it("shows them at once, says that they refresh, then shows the fresh rows", async () => {
+				const cachedChats = vi.fn((id: string) => (id === "ws-a" ? CHATS : undefined))
+				const { panel, loads } = fed([SETTLED_ALPHA], { cachedChats })
+				press(panel, RIGHT)
+				expect(cachedChats).toHaveBeenCalledWith("ws-a")
+				let text = textOf(panel)
+				expect(text).toContain("Fix the build")
+				expect(text).not.toContain("tmux-a")
+				expect(text).toContain(LOADING_SESSIONS_NOTE)
+				expect(selectedLine(panel)).toContain("Fix the build")
+				expect(loads).toHaveLength(1)
+
+				loads[0]?.resolve(FRESH)
+				await tick()
+				text = textOf(panel)
+				expect(text).toContain("Plan the release")
+				expect(text).not.toContain(LOADING_SESSIONS_NOTE)
+				expect(selectedLine(panel)).toContain("Fix the build")
+			})
+
+			it("keeps the rows and shows why when the refresh fails, and → tries again", async () => {
+				const { panel, loads, loadChats } = fed([SETTLED_ALPHA], { cachedChats: () => CHATS })
+				press(panel, RIGHT)
+				loads[0]?.reject(new Error("no such store."))
+				await tick()
+				const text = textOf(panel)
+				expect(text).toContain("Fix the build")
+				expect(text).toContain(chatsFailedNote("no such store."))
+				expect(text).not.toContain(RESUME_ROW)
+				press(panel, LEFT, RIGHT)
+				expect(loadChats).toHaveBeenCalledTimes(2)
+				expect(textOf(panel)).toContain("Fix the build")
+				expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
+			})
+
+			it("keeps the rows when ← stops the refresh, and refreshes again on the next →", () => {
+				const { panel, loads, loadChats } = fed([SETTLED_ALPHA], { cachedChats: () => CHATS })
+				press(panel, RIGHT, LEFT)
+				expect(loads[0]?.signal.aborted).toBe(true)
+				press(panel, RIGHT)
+				expect(textOf(panel)).toContain("Fix the build")
+				expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
+				expect(loadChats).toHaveBeenCalledTimes(2)
+			})
+
+			it("does not ask for the chats again once they loaded in this panel", async () => {
+				const cachedChats = vi.fn(() => CHATS)
+				const { panel, loads, loadChats } = fed([SETTLED_ALPHA], { cachedChats })
+				press(panel, RIGHT)
+				loads[0]?.resolve(FRESH)
+				await tick()
+				press(panel, LEFT, RIGHT)
+				expect(loadChats).toHaveBeenCalledTimes(1)
+				expect(cachedChats).toHaveBeenCalledTimes(1)
+				expect(textOf(panel)).toContain("Plan the release")
+			})
+
+			it("loads as before when kimchi has none", () => {
+				const { panel } = fed([SETTLED_ALPHA], { cachedChats: () => undefined })
+				press(panel, RIGHT)
+				expect(textOf(panel)).toContain("tmux-a")
+				expect(textOf(panel)).toContain(LOADING_SESSIONS_NOTE)
+			})
+
+			it("keeps the height while it refreshes and after a failed refresh", async () => {
+				const { panel, loads } = fed([SETTLED_ALPHA], { cachedChats: () => CHATS })
+				const height = panel.render(60).length
+				press(panel, RIGHT)
+				expect(panel.render(60).length).toBe(height)
+				loads[0]?.reject(new Error("a long reason that wraps over more than one line of the narrow panel"))
+				await tick()
+				expect(panel.render(60).length).toBe(height)
+			})
+		})
+	})
+
+	describe("the wake row", () => {
+		const SLEEPY = node({ row: { id: "ws-z", name: "sleepy", status: "hibernated", sessionCount: "?" } })
+		const STARTING = node({ row: { id: "ws-z", name: "sleepy", status: "starting", sessionCount: "?" } })
+		const WOKEN = node({
+			row: { id: "ws-z", name: "sleepy", status: "active", sessionCount: 1 },
+			sessions: [session({ workspaceId: "ws-z", sessionName: "tmux-z" })],
+			keeper: "tmux",
+		})
+		const WOKEN_CHATS: WorkspaceChats = {
+			sessions: [session({ workspaceId: "ws-z", sessionName: "tmux-z", title: "Fix the build" })],
+			saved: [
+				{
+					workspaceId: "ws-z",
+					workspaceName: "sleepy",
+					chatId: "c-z",
+					title: "Plan the release",
+					cwd: "/home/sandbox",
+				},
+			],
+		}
+		const tick = () => new Promise((r) => setTimeout(r, 0))
+
+		function deferred<T>() {
+			let resolve: (value: T) => void = () => {}
+			let reject: (err: unknown) => void = () => {}
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res
+				reject = rej
+			})
+			return { promise, resolve, reject }
+		}
+
+		/** A panel whose wakes and chat loads the test settles itself. */
+		function wakeable(nodes: RemoteWorkspaceNode[] = [SLEEPY], opts: { termRows?: number } = {}) {
+			const wakes: {
+				node: RemoteWorkspaceNode
+				signal: AbortSignal
+				resolve(node: RemoteWorkspaceNode): Promise<void>
+				reject(err: unknown): Promise<void>
+			}[] = []
+			const wake = vi.fn((n: RemoteWorkspaceNode, signal: AbortSignal) => {
+				const { promise, resolve, reject } = deferred<RemoteWorkspaceNode>()
+				wakes.push({
+					node: n,
+					signal,
+					resolve: async (woken) => {
+						resolve(woken)
+						await tick()
+					},
+					reject: async (err) => {
+						reject(err)
+						await tick()
+					},
+				})
+				return promise
+			})
+			const loads: { node: RemoteWorkspaceNode; resolve(chats: WorkspaceChats): Promise<void> }[] = []
+			const loadChats = vi.fn((n: RemoteWorkspaceNode) => {
+				const { promise, resolve } = deferred<WorkspaceChats>()
+				loads.push({
+					node: n,
+					resolve: async (chats) => {
+						resolve(chats)
+						await tick()
+					},
+				})
+				return promise
+			})
+			return { ...makePanel(nodes, { start: { wake, loadChats }, termRows: opts.termRows }), wake, wakes, loads }
+		}
+
+		it("shows the hibernated note, the wake row and the new row, with the wake row selected", () => {
+			const { panel, wake } = wakeable()
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(selectedLine(panel)).toContain(`> ${WAKE_ROW}`)
+			expect(text).not.toContain(`+ ${WAKE_ROW}`)
+			expect(text.indexOf(WAKE_ROW)).toBeLessThan(text.indexOf(NEW_SESSION_ROW))
+			expect(text).not.toContain(RESUME_ROW)
+			expect(lineWith(panel, HIBERNATED_NOTE)).toContain(testTheme.fg("dim", `  ${HIBERNATED_NOTE}`))
+			expect(lineWith(panel, WAKE_ROW)).toContain(testTheme.fg("accent", WAKE_ROW))
+			// `→` alone never wakes the workspace.
+			expect(wake).not.toHaveBeenCalled()
+		})
+
+		it("shows the starting words for a starting workspace", () => {
+			const { panel } = wakeable([STARTING])
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(selectedLine(panel)).toContain(`> ${WAIT_ROW}`)
+			expect(text).toContain(STARTING_NOTE)
+			expect(text).not.toContain(WAKE_ROW)
+			expect(text).not.toContain(RESUME_ROW)
+		})
+
+		it("names the keys of the wake row in its hint", () => {
+			const { panel } = wakeable()
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(text).toContain("←: workspaces  enter: resume  n: new session  /: search")
+			expect(text).toContain("esc: back")
+			press(panel, "j")
+			expect(textOf(panel)).toContain(NEW_SESSION_HINT_1)
+		})
+
+		it("keeps the wake row while searching", () => {
+			const { panel } = wakeable()
+			press(panel, RIGHT, "/", "x", "y", "z")
+			expect(textOf(panel)).toContain(WAKE_ROW)
+			press(panel, ENTER)
+			expect(textOf(panel)).toContain(WAKING_NOTE)
+		})
+
+		it("wakes once on Enter and shows the waking note, without closing the panel", () => {
+			const { panel, wake, wakes, done } = wakeable()
+			press(panel, RIGHT, ENTER)
+			expect(wake).toHaveBeenCalledTimes(1)
+			expect(wakes[0]?.node).toBe(SLEEPY)
+			expect(wakes[0]?.signal.aborted).toBe(false)
+			const text = textOf(panel)
+			expect(text).toContain(WAKING_NOTE)
+			expect(text).not.toContain(HIBERNATED_NOTE)
+			expect(selectedLine(panel)).toContain(WAKE_ROW)
+			press(panel, ENTER)
+			expect(wake).toHaveBeenCalledTimes(1)
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("shows the waiting note for a starting workspace", () => {
+			const { panel } = wakeable([STARTING])
+			press(panel, RIGHT, ENTER)
+			expect(textOf(panel)).toContain(WAITING_NOTE)
+			expect(textOf(panel)).not.toContain(STARTING_NOTE)
+		})
+
+		it("keeps the other keys working while it wakes", () => {
+			const { panel, done } = wakeable()
+			press(panel, RIGHT, ENTER, "j")
+			expect(selectedLine(panel)).toContain(NEW_SESSION_ROW)
+			expect(textOf(panel)).toContain(WAKING_NOTE)
+			press(panel, "n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: SLEEPY })
+		})
+
+		it("'n' on the wake row starts a new session, as before", () => {
+			const { panel, done, wake } = wakeable()
+			press(panel, RIGHT, "n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: SLEEPY })
+			expect(wake).not.toHaveBeenCalled()
+		})
+
+		it("fills in the sessions and saved chats after the wake, and the workspace reads Active", async () => {
+			const { panel, wakes, loads, tui, done } = wakeable()
+			press(panel, RIGHT, ENTER)
+			tui.requestRender.mockClear()
+			await wakes[0]?.resolve(WOKEN)
+			expect(tui.requestRender).toHaveBeenCalled()
+			expect(loads).toHaveLength(1)
+			expect(loads[0]?.node).toBe(WOKEN)
+			let text = textOf(panel)
+			expect(text).not.toContain(WAKE_ROW)
+			expect(text).not.toContain(WAKING_NOTE)
+			expect(text).toContain(LOADING_SESSIONS_NOTE)
+			expect(text).toContain("tmux-z")
+			await loads[0]?.resolve(WOKEN_CHATS)
+			text = textOf(panel)
+			expect(text).toContain("Fix the build")
+			expect(text).toContain("Plan the release")
+			expect(selectedLine(panel)).toContain("Fix the build")
+			press(panel, LEFT)
+			const row = stripTerminalSequences(lineWith(panel, "sleepy"))
+			expect(row).toContain("Active")
+			expect(row).toMatch(/sleepy ›\s+1\s/)
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("shows why the wake failed, keeps the row, and tries again on Enter", async () => {
+			const { panel, wake, wakes } = wakeable()
+			press(panel, RIGHT, ENTER)
+			await wakes[0]?.reject(new Error("Authentication failed: 403."))
+			const note = wakeFailedNote("Authentication failed: 403")
+			expect(note).toBe("Could not resume the workspace: Authentication failed: 403. Press Enter to try again.")
+			expect(textOf(panel)).toContain(note)
+			expect(selectedLine(panel)).toContain(WAKE_ROW)
+			expect(stripTerminalSequences(lineWith(panel, WAKE_ROW))).not.toContain("+")
+			press(panel, ENTER)
+			expect(wake).toHaveBeenCalledTimes(2)
+			expect(textOf(panel)).toContain(WAKING_NOTE)
+			expect(textOf(panel)).not.toContain(note)
+			await wakes[1]?.resolve(WOKEN)
+			expect(textOf(panel)).toContain("tmux-z")
+		})
+
+		it("cleans escape codes out of the failure reason", async () => {
+			const { panel, wakes } = wakeable()
+			press(panel, RIGHT, ENTER)
+			await wakes[0]?.reject(new Error("bad \x1b[31mred\x1b[0m answer"))
+			expect(textOf(panel)).toContain(wakeFailedNote("bad red answer"))
+		})
+
+		it("reports a woken workspace that kimchi cannot reach as a failed wake", async () => {
+			const { panel, wakes, loads } = wakeable()
+			press(panel, RIGHT, ENTER)
+			await wakes[0]?.resolve({ ...WOKEN, sessions: [], unreachable: true })
+			expect(textOf(panel)).toContain(wakeFailedNote(WOKEN_UNREACHABLE))
+			expect(selectedLine(panel)).toContain(WAKE_ROW)
+			expect(loads).toHaveLength(0)
+		})
+
+		it.each([
+			["←", LEFT],
+			["Esc", ESC],
+			["Ctrl+C", CTRL_C],
+		])("%s during the wake stops waiting, and a late result is ignored", async (_name, key) => {
+			const { panel, wakes, loads, done } = wakeable()
+			press(panel, RIGHT, ENTER, key)
+			expect(wakes[0]?.signal.aborted).toBe(true)
+			expect(textOf(panel)).toContain("Remote workspaces")
+			await wakes[0]?.resolve(WOKEN)
+			expect(loads).toHaveLength(0)
+			expect(stripTerminalSequences(lineWith(panel, "sleepy"))).toContain("Hibernated")
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain(HIBERNATED_NOTE)
+			expect(textOf(panel)).not.toContain(WAKING_NOTE)
+			expect(selectedLine(panel)).toContain(WAKE_ROW)
+			expect(done).not.toHaveBeenCalled()
+		})
+
+		it("ignores a late failure after going back", async () => {
+			const { panel, wakes } = wakeable()
+			press(panel, RIGHT, ENTER, LEFT)
+			await wakes[0]?.reject(new Error("boom"))
+			press(panel, RIGHT)
+			expect(textOf(panel)).toContain(HIBERNATED_NOTE)
+			expect(textOf(panel)).not.toContain("boom")
+		})
+
+		it("forgets a failure after going back, so the next visit starts fresh", async () => {
+			const { panel, wakes } = wakeable()
+			press(panel, RIGHT, ENTER)
+			await wakes[0]?.reject(new Error("boom"))
+			press(panel, LEFT, RIGHT)
+			expect(textOf(panel)).toContain(HIBERNATED_NOTE)
+			expect(textOf(panel)).not.toContain("boom")
+		})
+
+		it("stops waiting when the panel closes", async () => {
+			const { panel, wakes, tui } = wakeable()
+			press(panel, RIGHT, ENTER)
+			panel.dispose()
+			expect(wakes[0]?.signal.aborted).toBe(true)
+			tui.requestRender.mockClear()
+			await wakes[0]?.resolve(WOKEN)
+			expect(tui.requestRender).not.toHaveBeenCalled()
+		})
+
+		it("stops waiting when an action closes the panel", () => {
+			const { panel, wakes, done } = wakeable()
+			press(panel, RIGHT, ENTER, "n")
+			expect(done).toHaveBeenCalledWith({ action: "new-session", node: SLEEPY })
+			expect(wakes[0]?.signal.aborted).toBe(true)
+		})
+
+		it("shows the resume row and no wake row without a wake function", () => {
+			const { panel, done } = makePanel([SLEEPY])
+			press(panel, RIGHT)
+			const text = textOf(panel)
+			expect(text).toContain(RESUME_ROW)
+			expect(text).not.toContain(WAKE_ROW)
+			press(panel, "j", ENTER)
+			expect(done).toHaveBeenCalledWith({ action: "resume-chat", node: SLEEPY })
+		})
+
+		it("offers no wake row for a running workspace", () => {
+			const { panel } = wakeable([WOKEN])
+			press(panel, RIGHT)
+			expect(textOf(panel)).not.toContain(WAKE_ROW)
+		})
+
+		it("wraps the long notes in an 80-column terminal", async () => {
+			const { panel, wakes } = wakeable()
+			press(panel, RIGHT)
+			const flat = () => textOf(panel, 64).replace(/[│\s]+/g, " ")
+			expect(flat()).toContain(HIBERNATED_NOTE)
+			press(panel, ENTER)
+			expect(flat()).toContain(WAKING_NOTE)
+			await wakes[0]?.reject(new Error("The workspace did not start in time. Try again from /remote-workspaces."))
+			expect(flat()).toContain(
+				wakeFailedNote("The workspace did not start in time. Try again from /remote-workspaces."),
+			)
+		})
+
+		for (const width of [1, 10, 40, 64, 96]) {
+			for (const termRows of [5, 14, 30]) {
+				it(`keeps the height in every wake state at ${width}x${termRows}`, async () => {
+					const { panel, wakes, loads } = wakeable([SLEEPY], { termRows })
+					const height = panel.render(width).length
+					const check = () => {
+						const lines = panel.render(width)
+						expect(lines.length).toBe(height)
+						for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+					}
+					press(panel, RIGHT)
+					check()
+					press(panel, ENTER)
+					check()
+					await wakes[0]?.reject(new Error("a long reason ".repeat(20)))
+					check()
+					press(panel, "j")
+					check()
+					press(panel, "k", ENTER)
+					check()
+					await wakes[1]?.resolve(WOKEN)
+					check()
+					await loads[0]?.resolve(WOKEN_CHATS)
+					check()
+					press(panel, LEFT)
+					check()
 				})
 			}
 		}
@@ -2080,25 +2962,25 @@ describe("RemoteWorkspacePanel", () => {
 
 		it("shows every column when there is room", () => {
 			const { panel } = makePanel(longNodes)
-			expect(header(panel, 60)).toMatch(/WORKSPACE\s+RUNNING\s+STATUS\s+CREATED/)
+			expect(header(panel, 60)).toMatch(/WORKSPACE\s+RUNNING SESSIONS\s+STATUS\s+CREATED/)
 		})
 
 		it("drops CREATED first", () => {
 			const { panel } = makePanel(longNodes)
-			const h = header(panel, 40)
+			const h = header(panel, 48)
 			expect(h).toContain("STATUS")
-			expect(h).toContain("RUNNING")
+			expect(h).toContain("RUNNING SESSIONS")
 			expect(h).not.toContain("CREATED")
 		})
 
 		it("drops STATUS next", () => {
 			const { panel } = makePanel(longNodes)
-			const h = header(panel, 32)
-			expect(h).toContain("RUNNING")
+			const h = header(panel, 40)
+			expect(h).toContain("RUNNING SESSIONS")
 			expect(h).not.toContain("STATUS")
 		})
 
-		it("drops RUNNING last, then truncates the name and keeps the '›' marker", () => {
+		it("drops RUNNING SESSIONS last, then truncates the name and keeps the '›' marker", () => {
 			const { panel } = makePanel(longNodes)
 			const h = header(panel, 18)
 			expect(h).not.toContain("RUNNING")

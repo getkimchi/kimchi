@@ -5,7 +5,7 @@
 // JSON state file, and an interactive attach shows one line (plus the notice
 // kimchi asked the remote side to show) until Ctrl+\.
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 
 export interface FakeSshSession {
@@ -36,6 +36,10 @@ export interface FakeSshState {
 	chats?: FakeSshChat[]
 	chatsFail?: boolean
 	chatsDelayMs?: number
+	/** The chat list does not answer until the test sets this to false. */
+	chatsHeld?: boolean
+	/** How long every tmux session list takes. */
+	listDelayMs?: number
 }
 
 export interface FakeSshFileState {
@@ -45,6 +49,8 @@ export interface FakeSshFileState {
 	chats: FakeSshChat[]
 	chatsFail: boolean
 	chatsDelayMs: number
+	chatsHeld: boolean
+	listDelayMs: number
 	/** Every remote command, in order. */
 	log: string[]
 }
@@ -52,6 +58,8 @@ export interface FakeSshFileState {
 export interface FakeSsh {
 	env: { PATH: string; KIMCHI_FAKE_SSH_STATE: string }
 	read(): FakeSshFileState
+	/** Change the state; the next ssh call sees it. */
+	update(change: (state: Omit<FakeSshFileState, "log">) => void): void
 }
 
 // Plain JavaScript: it runs under the system node, outside the test's transpiler.
@@ -118,10 +126,12 @@ if (command === "bash -s") {
 		const message = JSON.parse(line)
 		if (message.method === "initialize") reply(message.id, { result: { protocolVersion: 1 } })
 		else if (message.method === "session/list") {
-			setTimeout(() => {
+			const answer = () => {
+				if (load().chatsHeld) return setTimeout(answer, 50)
 				if (state.chatsFail) reply(message.id, { error: { code: -32603, message: "no such store" } })
 				else reply(message.id, { result: { sessions: state.chats.map((c) => ({ sessionId: c.id, title: c.title, cwd: c.cwd || "/home/sandbox", updatedAt: c.updatedAt })) } })
-			}, state.chatsDelayMs)
+			}
+			setTimeout(answer, state.chatsDelayMs)
 		}
 	})
 	lines.on("close", () => done(0))
@@ -149,11 +159,13 @@ if (command === "bash -s") {
 		}
 	})
 } else if (command.includes(" list-sessions ")) {
-	if (!state.tmux) done(0, "tmux=none\n")
-	const now = Math.floor(Date.now() / 1000)
-	const rows = state.sessions.map((s) => [s.name, now - 120, now - 60, s.attached ? 1 : 0, s.cwd].join("\t"))
-	const links = state.sessions.filter((s) => s.chatId).map((s) => "chat=" + s.name + "\t" + s.chatId.slice(-6))
-	done(0, ["tmux=" + state.tmux, ...rows, ...links, ""].join("\n"))
+	setTimeout(() => {
+		if (!state.tmux) done(0, "tmux=none\n")
+		const now = Math.floor(Date.now() / 1000)
+		const rows = state.sessions.map((s) => [s.name, now - 120, now - 60, s.attached ? 1 : 0, s.cwd].join("\t"))
+		const links = state.sessions.filter((s) => s.chatId).map((s) => "chat=" + s.name + "\t" + s.chatId.slice(-6))
+		done(0, ["tmux=" + state.tmux, ...rows, ...links, ""].join("\n"))
+	}, state.listDelayMs || 0)
 } else if (command.includes(" new-session ")) {
 	const name = nameOf(/new-session -d -s '([a-z0-9-]+)'/)
 	const cwd = nameOf(/ -c '([^']*)'/) || "/home/sandbox"
@@ -197,13 +209,24 @@ export function installFakeSsh(homeDir: string, initial: FakeSshState): FakeSsh 
 		chats: initial.chats ?? [],
 		chatsFail: initial.chatsFail ?? false,
 		chatsDelayMs: initial.chatsDelayMs ?? 0,
+		chatsHeld: initial.chatsHeld ?? false,
+		listDelayMs: initial.listDelayMs ?? 0,
 	}
 	writeFileSync(statePath, JSON.stringify(state, null, 2))
+	const readState = () => JSON.parse(readFileSync(statePath, "utf-8")) as Omit<FakeSshFileState, "log">
 
 	return {
 		env: { PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`, KIMCHI_FAKE_SSH_STATE: statePath },
+		update: (change) => {
+			const next = readState()
+			change(next)
+			// The script reads this file at any time, so it must never see half of it.
+			const tmp = `${statePath}.test`
+			writeFileSync(tmp, JSON.stringify(next, null, 2))
+			renameSync(tmp, statePath)
+		},
 		read: () => ({
-			...(JSON.parse(readFileSync(statePath, "utf-8")) as Omit<FakeSshFileState, "log">),
+			...readState(),
 			log: readFileSync(logPath, "utf-8")
 				.split("\n")
 				.filter(Boolean)

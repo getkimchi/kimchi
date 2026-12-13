@@ -32,15 +32,17 @@ vi.mock("../../sandbox/cloud/workspaces.js", () => ({
 }))
 
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
-import type { QuotaUsage, Workspace, WorkspaceStatus } from "../../sandbox/cloud/types.js"
+import type { QuotaUsage, Workspace, WorkspaceCredentials, WorkspaceStatus } from "../../sandbox/cloud/types.js"
 import {
-	buildTree,
 	createRemoteWorkspaceService,
+	listedNodes,
 	mergeChats,
 	type ProbeContext,
+	probeNode,
 	type RemoteWorkspaceNode,
 	toRow,
 } from "./service.js"
+import { type ConnectCallbacks, ConnectError, type ConnectInput, type connectWorkspace } from "./sessions/connect.js"
 import type { ExecResult, RemoteSsh } from "./sessions/remote-ssh.js"
 import { stopCommand } from "./sessions/tmux.js"
 
@@ -140,57 +142,36 @@ describe("toRow", () => {
 	})
 })
 
-describe("buildTree", () => {
-	it("counts running tmux sessions and nests them under their workspace", async () => {
-		ssh.exec.mockResolvedValue({ stdout: listing(line("v-1", 1_700_000_000, 1)), stderr: "", code: 0 })
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes).toHaveLength(1)
-		expect(nodes[0]?.unreachable).toBe(false)
-		expect(nodes[0]?.keeper).toBe("tmux")
-		expect(nodes[0]?.row.sessionCount).toBe(1)
-		expect(nodes[0]?.sessions.map((s) => s.sessionName)).toEqual(["v-1"])
-		expect(nodes[0]?.sessions[0]?.status).toBe("active")
+/** One node as the list call gives it, then probed: what the browser shows after the probe settles. */
+async function probed(workspace: Workspace): Promise<RemoteWorkspaceNode> {
+	const [node] = listedNodes([workspace])
+	if (!node) throw new Error("no node")
+	return probeNode(node, probeCtx)
+}
+
+describe("listedNodes", () => {
+	it("marks running workspaces pending, without any ssh or probe call", () => {
+		const nodes = listedNodes([ws("w-1", "alpha"), ws("w-2", "beta", "idle")])
+		for (const node of nodes) {
+			expect(node.pending).toBe(true)
+			expect(node.row.sessionCount).toBe("?")
+			expect(node.sessions).toEqual([])
+			expect(node.unreachable).toBe(false)
+			expect(node.keeper).toBeUndefined()
+		}
+		expect(probeAuthMock).not.toHaveBeenCalled()
+		expect(ssh.exec).not.toHaveBeenCalled()
 	})
 
-	it("counts zero for a workspace whose tmux has no sessions", async () => {
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.keeper).toBe("tmux")
-		expect(nodes[0]?.row.sessionCount).toBe(0)
-		expect(nodes[0]?.sessions).toEqual([])
-	})
-
-	it.each([
-		["missing", "tmux=none\n"],
-		["older than 3.2", "tmux=tmux 3.1\n"],
-	])("shows '-' and the plain keeper when tmux is %s", async (_label, stdout) => {
-		ssh.exec.mockResolvedValue({ stdout, stderr: "", code: 0 })
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.keeper).toBe("plain")
-		expect(nodes[0]?.row.sessionCount).toBe("-")
-		expect(nodes[0]?.sessions).toEqual([])
-		expect(nodes[0]?.unreachable).toBe(false)
-	})
-
-	it("uses read-only authentication and skips workspaces that cannot run sessions", async () => {
-		const nodes = await buildTree(
-			[
-				ws("w-1", "alpha"),
-				ws("w-2", "beta", "hibernated"),
-				ws("w-3", "gamma", "archived"),
-				ws("w-4", "delta", "starting"),
-				ws("w-5", "eps", "failed"),
-				ws("w-6", "zeta", "terminated"),
-				ws("w-7", "eta", "deleting"),
-			],
-			probeCtx,
-		)
-
-		expect(probeAuthMock).toHaveBeenCalledTimes(1)
-		expect(probeAuthMock).toHaveBeenCalledWith("w-1", probeCtx.credentials, { endpoint: probeCtx.endpoint })
-		expect(authMock).not.toHaveBeenCalled()
-		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
-		expect(ssh.exec).toHaveBeenCalledTimes(1)
-
+	it("does not mark workspaces that cannot run sessions, and contacts none", () => {
+		const nodes = listedNodes([
+			ws("w-2", "beta", "hibernated"),
+			ws("w-3", "gamma", "archived"),
+			ws("w-4", "delta", "starting"),
+			ws("w-5", "eps", "failed"),
+			ws("w-6", "zeta", "terminated"),
+			ws("w-7", "eta", "deleting"),
+		])
 		for (const [id, status] of [
 			["w-2", "hibernated"],
 			["w-3", "archived"],
@@ -205,41 +186,148 @@ describe("buildTree", () => {
 			expect(inactive?.sessions).toEqual([])
 			expect(inactive?.unreachable).toBe(false)
 			expect(inactive?.keeper).toBeUndefined()
+			expect(inactive?.pending).toBeUndefined()
 		}
+		expect(probeAuthMock).not.toHaveBeenCalled()
+		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+
+	it("sorts workspaces by last activity, newest first", () => {
+		const nodes = listedNodes([
+			{ ...ws("w-1", "old"), lastActivityAt: new Date("2026-01-01T00:00:00Z") },
+			{ ...ws("w-2", "mid"), lastActivityAt: new Date("2026-02-01T00:00:00Z") },
+			{ ...ws("w-3", "new"), lastActivityAt: new Date("2026-03-01T00:00:00Z") },
+		])
+		expect(nodes.map((n) => n.row.name)).toEqual(["new", "mid", "old"])
+	})
+
+	it("disambiguates workspace display names with an id-based suffix on name collisions", () => {
+		const nodes = listedNodes([
+			ws("23d3a753-d949-47fb-9ecf-b237256f9f54", "gemini-check"),
+			ws("ac0ca279-247b-4107-b553-7662e1725f5e", "gemini-check"),
+		])
+		expect(nodes[0]?.row.displayName).toBe("gemini-check-23d3a753")
+		expect(nodes[1]?.row.displayName).toBe("gemini-check-ac0ca279")
+	})
+
+	it("sets the SSH alias that /ssh-config writes, and none without a host", () => {
+		const nodes = listedNodes([{ ...ws("w-1", "QA Test_1"), host: "h1.example" }, ws("w-2", "beta")])
+		expect(nodes.find((n) => n.row.id === "w-1")?.row.sshAlias).toBe("kimchi-qa-test-1")
+		expect(nodes.find((n) => n.row.id === "w-2")?.row.sshAlias).toBeUndefined()
+	})
+
+	it("keeps the raw name when workspace names are unique", () => {
+		const nodes = listedNodes([ws("w-1", "alpha"), ws("w-2", "beta")])
+		expect(nodes[0]?.row.displayName).toBe("alpha")
+		expect(nodes[1]?.row.displayName).toBe("beta")
+	})
+
+	it("attaches resource request fields to workspace rows", () => {
+		const nodes = listedNodes([
+			{ ...ws("w-1", "alpha"), cpuMillicores: 1500, ramBytes: 6442450944, pvcSizeBytes: 21474836480 },
+		])
+		expect(nodes[0]?.row).toMatchObject({
+			cpuMillicores: 1500,
+			ramBytes: 6442450944,
+			pvcSizeBytes: 21474836480,
+		})
+	})
+
+	it("leaves resource fields undefined on workspace rows when the server omits them", () => {
+		const nodes = listedNodes([ws("w-1", "alpha")])
+		expect(nodes[0]?.row.cpuMillicores).toBeUndefined()
+		expect(nodes[0]?.row.ramBytes).toBeUndefined()
+		expect(nodes[0]?.row.pvcSizeBytes).toBeUndefined()
+	})
+
+	it("returns no nodes for no workspaces", () => {
+		expect(listedNodes([])).toEqual([])
+		expect(probeAuthMock).not.toHaveBeenCalled()
+	})
+})
+
+describe("probeNode", () => {
+	it("counts running tmux sessions and nests them under their workspace", async () => {
+		ssh.exec.mockResolvedValue({ stdout: listing(line("v-1", 1_700_000_000, 1)), stderr: "", code: 0 })
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.unreachable).toBe(false)
+		expect(node.keeper).toBe("tmux")
+		expect(node.row.sessionCount).toBe(1)
+		expect(node.sessions.map((s) => s.sessionName)).toEqual(["v-1"])
+		expect(node.sessions[0]?.status).toBe("active")
+		expect(node.pending).toBeUndefined()
+		expect("pending" in node).toBe(false)
+	})
+
+	it("counts zero for a workspace whose tmux has no sessions", async () => {
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.keeper).toBe("tmux")
+		expect(node.row.sessionCount).toBe(0)
+		expect(node.sessions).toEqual([])
+	})
+
+	it.each([
+		["missing", "tmux=none\n"],
+		["older than 3.2", "tmux=tmux 3.1\n"],
+	])("shows '-' and the plain keeper when tmux is %s", async (_label, stdout) => {
+		ssh.exec.mockResolvedValue({ stdout, stderr: "", code: 0 })
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.keeper).toBe("plain")
+		expect(node.row.sessionCount).toBe("-")
+		expect(node.sessions).toEqual([])
+		expect(node.unreachable).toBe(false)
+	})
+
+	it("uses read-only authentication and one ssh list", async () => {
+		await probed(ws("w-1", "alpha"))
+		expect(probeAuthMock).toHaveBeenCalledTimes(1)
+		expect(probeAuthMock).toHaveBeenCalledWith("w-1", probeCtx.credentials, { endpoint: probeCtx.endpoint })
+		expect(authMock).not.toHaveBeenCalled()
+		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
+		expect(ssh.exec).toHaveBeenCalledTimes(1)
 	})
 
 	it("marks a workspace unreachable when its authentication fails", async () => {
-		probeAuthMock.mockImplementation(async (id: string) => {
-			if (id === "w-2") throw new Error("nope")
-			return CREDS
-		})
-		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], probeCtx)
-		const beta = nodes.find((n) => n.row.id === "w-2")
-		expect(beta?.unreachable).toBe(true)
-		expect(beta?.row.sessionCount).toBe("?")
-		expect(beta?.sessions).toEqual([])
-		expect(beta?.keeper).toBeUndefined()
-		expect(nodes.find((n) => n.row.id === "w-1")?.unreachable).toBe(false)
+		probeAuthMock.mockRejectedValue(new Error("nope"))
+		const node = await probed(ws("w-2", "beta"))
+		expect(node.unreachable).toBe(true)
+		expect(node.row.sessionCount).toBe("?")
+		expect(node.sessions).toEqual([])
+		expect(node.keeper).toBeUndefined()
+		expect(node.pending).toBeUndefined()
 	})
 
 	it("marks a workspace unreachable when ssh fails", async () => {
 		ssh.exec.mockResolvedValue({ stdout: "", stderr: "Connection closed", code: 255 })
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.unreachable).toBe(true)
-		expect(nodes[0]?.row.sessionCount).toBe("?")
-		expect(nodes[0]?.keeper).toBeUndefined()
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.unreachable).toBe(true)
+		expect(node.row.sessionCount).toBe("?")
+		expect(node.keeper).toBeUndefined()
 	})
 
 	it("marks a workspace unreachable when ssh times out", async () => {
 		ssh.exec.mockRejectedValue(new Error("ssh timed out after 8000 ms"))
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.unreachable).toBe(true)
-		expect(nodes[0]?.row.sessionCount).toBe("?")
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.unreachable).toBe(true)
+		expect(node.row.sessionCount).toBe("?")
+	})
+
+	it("rejects when aborted, instead of reporting the workspace unreachable", async () => {
+		const controller = new AbortController()
+		const error = new Error("aborted")
+		ssh.exec.mockImplementation(async () => {
+			controller.abort()
+			throw error
+		})
+		const [node] = listedNodes([ws("w-1", "alpha")])
+		if (!node) throw new Error("no node")
+		await expect(probeNode(node, { ...probeCtx, signal: controller.signal })).rejects.toBe(error)
 	})
 
 	it("lists each workspace through its own host", async () => {
 		probeAuthMock.mockImplementation(async (id: string) => ({ ...CREDS, host: `${id}.example` }))
-		await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], probeCtx)
+		await probed(ws("w-1", "alpha"))
+		await probed(ws("w-2", "beta"))
 		const hosts = ssh.exec.mock.calls.map((c) => (c[0] as { host: string }).host).sort()
 		expect(hosts).toEqual(["w-1.example", "w-2.example"])
 	})
@@ -250,56 +338,13 @@ describe("buildTree", () => {
 			stderr: "",
 			code: 0,
 		})
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.sessions.map((s) => s.sessionName)).toEqual(["new", "mid", "old"])
+		const node = await probed(ws("w-1", "alpha"))
+		expect(node.sessions.map((s) => s.sessionName)).toEqual(["new", "mid", "old"])
 	})
 
-	it("disambiguates workspace display names with an id-based suffix on name collisions", async () => {
-		const nodes = await buildTree(
-			[
-				ws("23d3a753-d949-47fb-9ecf-b237256f9f54", "gemini-check"),
-				ws("ac0ca279-247b-4107-b553-7662e1725f5e", "gemini-check"),
-			],
-			probeCtx,
-		)
-		expect(nodes[0]?.row.displayName).toBe("gemini-check-23d3a753")
-		expect(nodes[1]?.row.displayName).toBe("gemini-check-ac0ca279")
-	})
-
-	it("sets the SSH alias that /ssh-config writes, and none without a host", async () => {
-		const nodes = await buildTree([{ ...ws("w-1", "QA Test_1"), host: "h1.example" }, ws("w-2", "beta")], probeCtx)
-		expect(nodes.find((n) => n.row.id === "w-1")?.row.sshAlias).toBe("kimchi-qa-test-1")
-		expect(nodes.find((n) => n.row.id === "w-2")?.row.sshAlias).toBeUndefined()
-	})
-
-	it("keeps the raw name when workspace names are unique", async () => {
-		const nodes = await buildTree([ws("w-1", "alpha"), ws("w-2", "beta")], probeCtx)
-		expect(nodes[0]?.row.displayName).toBe("alpha")
-		expect(nodes[1]?.row.displayName).toBe("beta")
-	})
-
-	it("attaches resource request fields to workspace rows", async () => {
-		const nodes = await buildTree(
-			[{ ...ws("w-1", "alpha"), cpuMillicores: 1500, ramBytes: 6442450944, pvcSizeBytes: 21474836480 }],
-			probeCtx,
-		)
-		expect(nodes[0]?.row).toMatchObject({
-			cpuMillicores: 1500,
-			ramBytes: 6442450944,
-			pvcSizeBytes: 21474836480,
-		})
-	})
-
-	it("leaves resource fields undefined on workspace rows when the server omits them", async () => {
-		const nodes = await buildTree([ws("w-1", "alpha")], probeCtx)
-		expect(nodes[0]?.row.cpuMillicores).toBeUndefined()
-		expect(nodes[0]?.row.ramBytes).toBeUndefined()
-		expect(nodes[0]?.row.pvcSizeBytes).toBeUndefined()
-	})
-
-	it("returns an empty tree for no workspaces", async () => {
-		await expect(buildTree([], probeCtx)).resolves.toEqual([])
-		expect(probeAuthMock).not.toHaveBeenCalled()
+	it("keeps the rest of the row", async () => {
+		const node = await probed({ ...ws("w-1", "QA Test_1"), host: "h1.example", cpuMillicores: 1500 })
+		expect(node.row).toMatchObject({ id: "w-1", name: "QA Test_1", sshAlias: "kimchi-qa-test-1", cpuMillicores: 1500 })
 	})
 })
 
@@ -415,7 +460,7 @@ describe("createRemoteWorkspaceService", () => {
 		const { service } = makeService()
 		await expect(service.identity()).resolves.toEqual({ orgId: "org-1", userId: "user-1" })
 		await service.identity()
-		await service.listWorkspaceTree()
+		await service.listWorkspaces()
 		await service.quota()
 		expect(verifyApiKeyMock).toHaveBeenCalledTimes(1)
 		expect(verifyApiKeyMock).toHaveBeenCalledWith({ token: "tok-1" }, { endpoint: "https://api.example.com" })
@@ -429,13 +474,12 @@ describe("createRemoteWorkspaceService", () => {
 		expect(verifyApiKeyMock).toHaveBeenCalledTimes(2)
 	})
 
-	it("lists with the cached ids and builds the tree without waking anything", async () => {
+	it("lists with the cached ids and probes nothing", async () => {
 		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha"), ws("w-2", "beta", "hibernated")])
-		ssh.exec.mockResolvedValue({ stdout: listing(line("v-1", 1_700_000_000)), stderr: "", code: 0 })
 		const { service } = makeService()
 		const signal = new AbortController().signal
 
-		const nodes = await service.listWorkspaceTree(signal)
+		const nodes = await service.listWorkspaces(signal)
 
 		expect(listWorkspacesMock).toHaveBeenCalledWith(
 			{ token: "tok-2" },
@@ -448,35 +492,75 @@ describe("createRemoteWorkspaceService", () => {
 			},
 		)
 		expect(nodes.map((n) => n.row.id).sort()).toEqual(["w-1", "w-2"])
+		expect(nodes.find((n) => n.row.id === "w-1")?.pending).toBe(true)
+		expect(nodes.find((n) => n.row.id === "w-2")?.pending).toBeUndefined()
 		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
 		expect(authMock).not.toHaveBeenCalled()
-		expect(probeAuthMock).toHaveBeenCalledTimes(1)
+		expect(probeAuthMock).not.toHaveBeenCalled()
+		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+
+	it("probes one workspace without waking it, with the given signal", async () => {
+		ssh.exec.mockResolvedValue({ stdout: listing(line("v-1", 1_700_000_000)), stderr: "", code: 0 })
+		const { service } = makeService()
+		const signal = new AbortController().signal
+		const [node] = listedNodes([ws("w-1", "alpha")])
+		if (!node) throw new Error("no node")
+
+		const settled = await service.probeWorkspace(node, signal)
+
+		expect(settled.row.sessionCount).toBe(1)
+		expect(settled.pending).toBeUndefined()
+		expect(probeAuthMock).toHaveBeenCalledWith("w-1", { token: "tok-1" }, { endpoint: "https://api.example.com" })
+		expect(authMock).not.toHaveBeenCalled()
+		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
 		expect(ssh.exec).toHaveBeenCalledTimes(1)
 		expect(ssh.exec.mock.calls[0]?.[2]).toEqual({ timeoutMs: 8_000, signal })
 	})
 
-	it("hands the raw list to onListed before building the tree", async () => {
+	it("hands the raw list to onListed", async () => {
 		const list = [ws("w-1", "alpha")]
 		listWorkspacesMock.mockResolvedValue(list)
-		const onListed = vi.fn(async () => {
-			expect(probeAuthMock).not.toHaveBeenCalled()
-		})
+		const onListed = vi.fn(async () => undefined)
 		const { service } = makeService(onListed)
-		await service.listWorkspaceTree()
+		await service.listWorkspaces()
 		expect(onListed).toHaveBeenCalledWith(list)
 	})
 
-	it("throws the list error as is", async () => {
+	it("does not wait for onListed", async () => {
+		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
+		const onListed = vi.fn(() => new Promise<void>(() => {}))
+		const { service } = makeService(onListed)
+		await expect(service.listWorkspaces()).resolves.toHaveLength(1)
+		expect(onListed).toHaveBeenCalledTimes(1)
+	})
+
+	it("still lists when onListed fails", async () => {
+		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
+		const onListed = vi.fn(async () => {
+			throw new Error("disk full")
+		})
+		const { service } = makeService(onListed)
+		await expect(service.listWorkspaces()).resolves.toHaveLength(1)
+		expect(onListed).toHaveBeenCalledTimes(1)
+	})
+
+	it("throws the list error as is, and does not call onListed", async () => {
 		const error = new Error("500 down")
 		listWorkspacesMock.mockRejectedValue(error)
-		const { service } = makeService()
-		await expect(service.listWorkspaceTree()).rejects.toBe(error)
+		const onListed = vi.fn(async () => undefined)
+		const { service } = makeService(onListed)
+		await expect(service.listWorkspaces()).rejects.toBe(error)
+		expect(onListed).not.toHaveBeenCalled()
 	})
 
 	it("reads the credentials again for every backend call", async () => {
 		listWorkspacesMock.mockResolvedValue([ws("w-1", "alpha")])
 		const { service, credentials } = makeService()
-		await service.listWorkspaceTree()
+		const nodes = await service.listWorkspaces()
+		const [node] = nodes
+		if (!node) throw new Error("no node")
+		await service.probeWorkspace(node)
 		await service.renameWorkspace("w-1", "renamed")
 		await service.deleteWorkspace("w-1")
 		await service.stopSession({ id: "w-1", name: "alpha", status: "active" }, "s-1")
@@ -553,5 +637,79 @@ describe("createRemoteWorkspaceService", () => {
 		await expect(service.deleteWorkspace("w-1")).rejects.toBe(error)
 		await expect(service.stopSession({ id: "w-1", name: "a", status: "active" }, "s")).rejects.toBe(error)
 		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+})
+
+describe("wakeWorkspace", () => {
+	function wakeService(connect: typeof connectWorkspace) {
+		const credentials = vi.fn((): BearerCredentials => ({ token: "tok-wake" }))
+		return createRemoteWorkspaceService({ credentials, endpoint: "https://api.example.com", ssh, connect })
+	}
+
+	it("passes the id, name, cwd, credentials and signal to the wake", async () => {
+		const connect = vi.fn<typeof connectWorkspace>().mockResolvedValue(CREDS)
+		const signal = new AbortController().signal
+		await expect(
+			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work/repo", signal),
+		).resolves.toBeUndefined()
+		expect(connect).toHaveBeenCalledWith(
+			{
+				workspaceId: "w-1",
+				workspaceName: "alpha",
+				cwd: "/work/repo",
+				credentials: { token: "tok-wake" },
+				endpoint: "https://api.example.com",
+				signal,
+			},
+			expect.objectContaining({ onStep: expect.any(Function) }),
+		)
+		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+
+	it("reports no connect steps", async () => {
+		const connect = vi.fn(async (_input: ConnectInput, cb: ConnectCallbacks) => {
+			cb.onStep("Authenticating")
+			cb.onStepDone("Authenticated")
+			cb.onNotice("warning", "ignored")
+			return CREDS
+		})
+		await expect(
+			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work"),
+		).resolves.toBeUndefined()
+	})
+
+	it("rejects with the ConnectError of a failed wake", async () => {
+		const error = new ConnectError("auth", "Authentication failed: 403")
+		const connect = vi.fn<typeof connectWorkspace>().mockRejectedValue(error)
+		await expect(
+			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work"),
+		).rejects.toBe(error)
+	})
+
+	it("rejects when aborted", async () => {
+		const controller = new AbortController()
+		const connect = vi.fn(
+			(input: ConnectInput) =>
+				new Promise<WorkspaceCredentials>((_resolve, reject) => {
+					input.signal?.addEventListener("abort", () => reject(input.signal?.reason))
+				}),
+		)
+		const woken = wakeService(connect).wakeWorkspace(
+			{ id: "w-1", name: "alpha", status: "hibernated" },
+			"/work",
+			controller.signal,
+		)
+		controller.abort()
+		await expect(woken).rejects.toThrow()
+	})
+
+	it("uses the shared wake by default", async () => {
+		const { service } = makeService()
+		const failure = new Error("upsert failed")
+		authMock.mockRejectedValue(failure)
+		await expect(service.wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work")).rejects.toThrow(
+			ConnectError,
+		)
+		expect(authMock).toHaveBeenCalledWith("w-1", { token: "tok-1" }, "alpha", { endpoint: "https://api.example.com" })
 	})
 })

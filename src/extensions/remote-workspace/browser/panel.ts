@@ -16,6 +16,7 @@ import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode, WorkspaceCh
 import { cleanRemoteText } from "../sessions/remote-text.js"
 import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
 import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
+import { canWake, HIBERNATED_NOTE, STARTING_NOTE, type WakeFn, Wakes, wakeNote, wakeRowTitle } from "./wake.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
 // viewport so the frame fits inside maxHeight, and emits the same line count
@@ -23,8 +24,9 @@ import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
 const MAX_HEIGHT_PCT = 0.8
 
 // Lines outside the scrollable body and the hint: top border, search line,
-// header, divider, two scroll indicators, message line and the bottom border.
-const FIXED_CHROME_LINES = 8
+// search divider, header, divider, two scroll indicators, message line and the
+// bottom border.
+const FIXED_CHROME_LINES = 9
 
 export type RemoteWorkspaceResult =
 	| { action: "open-terminal"; node: RemoteWorkspaceNode }
@@ -50,6 +52,27 @@ export interface PanelStart {
 	message?: PanelMessage
 	/** Lists the chats of a running workspace. Going back or closing aborts it. */
 	loadChats?: (node: RemoteWorkspaceNode, signal: AbortSignal) => Promise<WorkspaceChats>
+	/** Updates to the list while the panel is open. */
+	feed?: PanelFeed
+	/** Chats kimchi already has; `→` shows them at once and refreshes them. */
+	cachedChats?: (workspaceId: string) => WorkspaceChats | undefined
+	/**
+	 * Resumes a hibernated or starting workspace and resolves with it probed.
+	 * With it, those workspaces offer a wake row instead of the resume row.
+	 */
+	wake?: WakeFn
+}
+
+export type PanelUpdate =
+	/** A fresh list replaced the shown one. */
+	| { kind: "nodes"; nodes: RemoteWorkspaceNode[] }
+	/** One workspace settled. */
+	| { kind: "node"; node: RemoteWorkspaceNode }
+	| { kind: "message"; message: PanelMessage }
+
+export interface PanelFeed {
+	/** Returns the unsubscribe function. The panel unsubscribes when it closes. */
+	subscribe(listener: (update: PanelUpdate) => void): () => void
 }
 
 interface PickerTui {
@@ -58,11 +81,14 @@ interface PickerTui {
 }
 
 export const CREATE_ROW = "+ Create new workspace"
+export const NEW_SESSION_ROW = "+ Start new session"
 /** Only where the panel cannot list the saved chats itself: the remote kimchi's own /resume picker lists them. */
 export const RESUME_ROW = "+ Resume a saved chat"
 export const NO_SESSIONS_NOTE = "(no sessions in this workspace)"
-export const LOADING_CHATS_NOTE = "Loading saved chats…"
+export const LOADING_SESSIONS_NOTE = "Loading sessions…"
 const NO_MATCH_NOTE = "No sessions match."
+export const SEARCH_WORKSPACES = "/ Search workspaces…"
+export const SEARCH_SESSIONS = "/ Search sessions…"
 const UNTITLED = "(untitled)"
 const FOLDER_MAX_WIDTH = 18
 const MIN_TITLE_WIDTH = 20
@@ -71,15 +97,15 @@ export function chatsFailedNote(reason: string): string {
 	return `Could not list saved chats: ${reason.replace(/\.+$/, "")}. Press ← then → to try again.`
 }
 
-export const HIBERNATED_NOTE = "Hibernated: no running sessions. Saved chats are kept."
-export const STARTING_NOTE = "This workspace is still starting. Its sessions show when it is ready."
-
 const ESCAPE = "\x1b"
 
 /** Delete and stop confirms put Cancel first, so a quick Enter never deletes or stops. */
 export const DELETE_CANCEL = "Cancel"
 export const DELETE_WORKSPACE_NOTE = "Its sessions stop. You can restore it in the Kimchi console for 30 days."
 export const UNREACHABLE_HINT = "Could not reach this workspace."
+export const WORKSPACE_GONE = "This workspace no longer exists."
+/** The session count cell while kimchi asks the workspace. */
+export const PENDING_COUNT = "…"
 
 /** Shown in the modal when `→` cannot open a workspace's sessions. */
 export const ARROW_MESSAGE = {
@@ -102,8 +128,9 @@ const SAVED_CHAT_HINT = [
 	["←: workspaces", "enter: open", "n: new session", "/: search"],
 	["i: details", "esc: back"],
 ]
-const EMPTY_SESSIONS_HINT = [["←: workspaces", "n: new session", "/: search"], ["esc: back"]]
+const NEW_SESSION_ROW_HINT = [["←: workspaces", "enter: start", "/: search"], ["esc: back"]]
 const RESUME_ROW_HINT = [["←: workspaces", "enter: open", "n: new session", "/: search"], ["esc: back"]]
+const WAKE_ROW_HINT = [["←: workspaces", "enter: resume", "n: new session", "/: search"], ["esc: back"]]
 // Each level names only the arrow that works there.
 const WORKSPACE_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "→: open", "esc: clear search"]]
 const SESSION_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "←: back", "esc: clear search"]]
@@ -114,15 +141,15 @@ const ALL_HINTS = [
 	SESSION_HINT,
 	CREATE_ROW_HINT,
 	RESUME_ROW_HINT,
+	WAKE_ROW_HINT,
 	SAVED_CHAT_HINT,
-	EMPTY_SESSIONS_HINT,
+	NEW_SESSION_ROW_HINT,
 	WORKSPACE_SEARCH_HINT,
 	SESSION_SEARCH_HINT,
 	DETAILS_HINT,
 ]
 
-// Workspace words match the web console. Session rows have no console
-// equivalent, so they keep kimchi's words, capitalized the same way.
+// Workspace words match the web console. Session rows use SESSION_STATUS.
 const STATUS_LABEL: Record<CombinedStatus, string> = {
 	active: "Active",
 	starting: "Starting",
@@ -137,11 +164,21 @@ const STATUS_LABEL: Record<CombinedStatus, string> = {
 	terminated: "Terminated",
 }
 
+/** Red for a failed probe, dim while kimchi still asks. */
+function countStyle(theme: Theme, node: RemoteWorkspaceNode): ((s: string) => string) | undefined {
+	if (node.unreachable) return (s) => theme.fg("error", s)
+	if (node.pending) return (s) => theme.fg("dim", s)
+	return undefined
+}
+
 function statusStyle(theme: Theme, status: CombinedStatus): (s: string) => string {
 	if (status === "active") return (s) => theme.fg("accent", s)
-	if (status === "disconnected") return (s) => theme.fg("warning", s)
 	return (s) => theme.fg("dim", s)
 }
+
+// A tmux session runs whether or not a terminal is attached, so both read the same.
+// The details view keeps the attach state as "Client connected".
+const SESSION_STATUS = { running: "Running", saved: "Saved" } as const
 
 function formatAbsoluteTime(d: Date): string {
 	// Stable, locale-independent representation for the details view.
@@ -189,7 +226,7 @@ function blockedMessage(node: RemoteWorkspaceNode): string | undefined {
 
 /** Why `→` cannot open this workspace's sessions, or undefined when it can. */
 function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
-	// Hibernated and starting workspaces open: their sessions level offers the saved chats.
+	// Hibernated and starting workspaces open: their sessions level offers the wake row.
 	const blocked = blockedMessage(node)
 	if (blocked) return blocked
 	if (node.unreachable) return ARROW_MESSAGE.unreachable
@@ -212,19 +249,44 @@ function nameCell(name: string, marker: string, width: number, style: (s: string
 type WorkspaceItem = { kind: "create" } | { kind: "workspace"; node: RemoteWorkspaceNode }
 
 type SessionItem =
+	| { kind: "wake"; title: string }
+	| { kind: "new" }
 	| { kind: "resume" }
 	| { kind: "session"; node: RemoteSessionNode }
 	| { kind: "chat"; node: SavedChatNode }
 
-type ChatsState = { kind: "loading" } | { kind: "loaded"; chats: WorkspaceChats } | { kind: "failed"; reason: string }
+type PinnedItem = Extract<SessionItem, { kind: "wake" | "new" | "resume" }>
+type RowItem = Exclude<SessionItem, PinnedItem>
+
+/** Action rows: they sit on top, survive every search and have no details. */
+function isPinned(item: SessionItem): item is PinnedItem {
+	return item.kind === "wake" || item.kind === "new" || item.kind === "resume"
+}
+
+/** `refreshing` and `failure` belong to a refresh of chats shown from memory; the rows stay. */
+type ChatsState =
+	| { kind: "loading" }
+	| { kind: "loaded"; chats: WorkspaceChats; refreshing?: boolean; failure?: string }
+	| { kind: "failed"; reason: string }
+
+/** A loaded list that a load cannot improve. */
+function isSettled(state: ChatsState | undefined): boolean {
+	return state?.kind === "loaded" && !state.refreshing && state.failure === undefined
+}
+
+function errorReason(err: unknown): string {
+	return cleanRemoteText(err instanceof Error ? err.message : String(err))
+}
 
 /** Says that two items are the same row, also after the list changed. */
 function itemKey(item: SessionItem): string {
-	if (item.kind === "resume") return "resume"
+	if (isPinned(item)) return item.kind
 	return item.kind === "session" ? `tmux:${item.node.sessionName}` : `chat:${item.node.chatId}`
 }
 
 function itemTitle(item: SessionItem): string {
+	if (item.kind === "wake") return item.title
+	if (item.kind === "new") return NEW_SESSION_ROW
 	if (item.kind === "resume") return RESUME_ROW
 	if (item.kind === "chat") return item.node.title || UNTITLED
 	return item.node.title || item.node.sessionName || "-"
@@ -235,9 +297,12 @@ function folderLabel(cwd: string | undefined): string {
 	return cwd === SANDBOX_HOME ? "~" : cleanRemoteText(posix.basename(cwd) || cwd)
 }
 
-/** The first real row, below a pinned one. */
+/** The first real row, below the pinned ones; the first pinned row when there is none. */
 function firstRow(items: SessionItem[]): number {
-	return items[0]?.kind === "resume" && items.length > 1 ? 1 : 0
+	return Math.max(
+		0,
+		items.findIndex((item) => !isPinned(item)),
+	)
 }
 
 interface Table {
@@ -269,14 +334,18 @@ export class RemoteWorkspacePanel implements Component {
 	private quota: QuotaUsage | undefined
 	private disposed = false
 	private readonly loadChats: PanelStart["loadChats"]
+	private readonly cachedChats: PanelStart["cachedChats"]
+	private nodeList: RemoteWorkspaceNode[]
+	private unsubscribe: (() => void) | undefined
 	/** By workspace ID. A loaded list stays until the panel closes. */
 	private readonly chats = new Map<string, ChatsState>()
 	/** The load of the workspace on the sessions level. */
 	private chatsLoad: { id: string; controller: AbortController } | undefined
+	private readonly wakes: Wakes | undefined
 	private finished = false
 
 	constructor(
-		readonly nodes: RemoteWorkspaceNode[],
+		nodes: RemoteWorkspaceNode[],
 		private readonly tui: PickerTui,
 		private readonly theme: Theme,
 		private readonly done: (result: RemoteWorkspaceResult | undefined) => void,
@@ -295,17 +364,85 @@ export class RemoteWorkspacePanel implements Component {
 		})
 		this.message = start.message
 		this.loadChats = start.loadChats
+		this.cachedChats = start.cachedChats
+		this.wakes = start.wake
+			? new Wakes(
+					start.wake,
+					(node) => this.onWoken(node),
+					() => this.tui.requestRender(),
+				)
+			: undefined
+		this.nodeList = nodes
 		// The create row comes first, but the selection starts on a workspace.
 		const startIndex = Math.max(
 			0,
 			nodes.findIndex((n) => n.row.id === start.selectedId),
 		)
 		this.workspaceIndex = nodes.length > 0 ? startIndex + 1 : 0
+		// Last: the feed may hand over updates at once.
+		this.unsubscribe = start.feed?.subscribe((update) => this.applyUpdate(update))
+	}
+
+	private applyUpdate(update: PanelUpdate): void {
+		if (this.finished || this.disposed) return
+		if (update.kind === "message") this.message = update.message
+		else if (update.kind === "nodes") this.replaceNodes(update.nodes)
+		else this.replaceNode(update.node)
+		this.tui.requestRender()
+	}
+
+	/** A fresh list: the selection stays on the same workspace, found by ID. */
+	private replaceNodes(nodes: RemoteWorkspaceNode[]): void {
+		const selectedId = this.selectedWorkspace()?.row.id
+		const onCreateRow = this.workspaceItems()[this.workspaceIndex]?.kind === "create"
+		const ids = new Set(nodes.map((n) => n.row.id))
+		for (const id of this.chats.keys()) if (!ids.has(id)) this.chats.delete(id)
+		this.nodeList = nodes
+		const index = this.workspaceItems().findIndex(
+			(item) => item.kind === "workspace" && item.node.row.id === selectedId,
+		)
+		this.workspaceIndex = index >= 0 ? index : onCreateRow || this.workspaceItems().length === 1 ? 0 : 1
+		if (this.level.kind !== "sessions") {
+			// They would now describe another workspace.
+			if (index < 0) this.showDetails = false
+			return
+		}
+		const levelId = this.level.node.row.id
+		const shown = nodes.find((n) => n.row.id === levelId)
+		if (shown) {
+			this.keepSessionSelection(() => this.setLevelNode(shown))
+			return
+		}
+		this.back()
+		this.showDetails = false
+		this.warn(WORKSPACE_GONE)
+	}
+
+	private replaceNode(node: RemoteWorkspaceNode): void {
+		const { id } = node.row
+		if (!this.nodeList.some((n) => n.row.id === id)) return
+		this.nodeList = this.nodeList.map((n) => (n.row.id === id ? node : n))
+		if (this.level.kind !== "sessions" || this.level.node.row.id !== id) return
+		this.keepSessionSelection(() => this.setLevelNode(node))
+		// It is now known to be running.
+		if (!this.chats.has(id)) this.startChatsLoad(node)
+	}
+
+	/** The list fills in like a probe answer: the row reads Active and its chats load. */
+	private onWoken(node: RemoteWorkspaceNode): void {
+		if (this.finished || this.disposed) return
+		// Chats kept from before it slept would be out of date.
+		this.chats.delete(node.row.id)
+		this.replaceNode(node)
+	}
+
+	private setLevelNode(node: RemoteWorkspaceNode): void {
+		this.level = { kind: "sessions", node }
 	}
 
 	private workspaceItems(): WorkspaceItem[] {
 		const { query } = this.workspaceSearch
-		const matches = this.nodes.filter((n) => matchesQuery(query, n.row.displayName, n.row.name))
+		const matches = this.nodeList.filter((n) => matchesQuery(query, n.row.displayName, n.row.name))
 		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
 	}
 
@@ -313,23 +450,33 @@ export class RemoteWorkspacePanel implements Component {
 		return this.loadChats !== undefined && isRunning(node)
 	}
 
+	/** Only Enter on this row wakes a workspace from the sessions level. */
+	private showsWakeRow(node: RemoteWorkspaceNode): boolean {
+		return this.wakes !== undefined && canWake(node)
+	}
+
 	/** The rows without a search. The resume row only stands in for a list that kimchi cannot show. */
 	private allSessionItems(node: RemoteWorkspaceNode): SessionItem[] {
 		const state = this.chats.get(node.row.id)
 		const { sessions, saved } =
 			state?.kind === "loaded" ? state.chats : { sessions: node.sessions, saved: [] as SavedChatNode[] }
-		const items: SessionItem[] = []
+		if (this.showsWakeRow(node)) {
+			const rows: SessionItem[] = [{ kind: "wake", title: wakeRowTitle(node) }, { kind: "new" }]
+			for (const session of sessions) rows.push({ kind: "session", node: session })
+			return rows
+		}
+		const items: SessionItem[] = [{ kind: "new" }]
 		if (!this.canLoadChats(node) || state?.kind === "failed") items.push({ kind: "resume" })
 		for (const session of sessions) items.push({ kind: "session", node: session })
 		for (const chat of saved) items.push({ kind: "chat", node: chat })
 		return items
 	}
 
-	/** The resume row stays first and visible while searching, like the create row. */
+	/** The pinned rows stay first and visible while searching, like the create row. */
 	private sessionItems(node: RemoteWorkspaceNode): SessionItem[] {
 		const { query } = this.sessionSearch
 		return this.allSessionItems(node).filter((item) => {
-			if (item.kind === "resume") return true
+			if (isPinned(item)) return true
 			const tmuxName = item.kind === "session" ? item.node.sessionName : undefined
 			return matchesQuery(query, item.node.title, item.node.cwd, tmuxName)
 		})
@@ -341,36 +488,56 @@ export class RemoteWorkspacePanel implements Component {
 
 	private startChatsLoad(node: RemoteWorkspaceNode): void {
 		const { id } = node.row
-		if (!this.loadChats || !this.canLoadChats(node) || this.chats.get(id)?.kind === "loaded") return
+		if (!this.loadChats || !this.canLoadChats(node) || isSettled(this.chats.get(id))) return
+		const before = this.chats.get(id) ?? this.cachedState(id)
+		const shown = before?.kind === "loaded" ? before.chats : undefined
 		const controller = new AbortController()
 		this.chatsLoad = { id, controller }
-		this.chats.set(id, { kind: "loading" })
+		this.chats.set(id, shown ? { kind: "loaded", chats: shown, refreshing: true } : { kind: "loading" })
 		const settle = (state: ChatsState) => {
 			// An aborted load belongs to a list that the user left.
 			if (controller.signal.aborted) return
 			this.chatsLoad = undefined
-			this.replaceChats(node, state)
+			this.keepSessionSelection(() => this.chats.set(id, state))
 			this.tui.requestRender()
 		}
 		this.loadChats(node, controller.signal).then(
 			(chats) => settle({ kind: "loaded", chats }),
-			(err) => settle({ kind: "failed", reason: cleanRemoteText(err instanceof Error ? err.message : String(err)) }),
+			(err) =>
+				settle(
+					shown
+						? { kind: "loaded", chats: shown, failure: errorReason(err) }
+						: { kind: "failed", reason: errorReason(err) },
+				),
 		)
+	}
+
+	private cachedState(id: string): ChatsState | undefined {
+		const chats = this.cachedChats?.(id)
+		return chats ? { kind: "loaded", chats } : undefined
 	}
 
 	private cancelChatsLoad(): void {
 		if (!this.chatsLoad) return
 		const { id, controller } = this.chatsLoad
 		this.chatsLoad = undefined
-		this.chats.delete(id)
+		// Rows shown from memory stay; the next `→` refreshes them again.
+		if (this.chats.get(id)?.kind !== "loaded") this.chats.delete(id)
 		controller.abort()
 	}
 
 	/** New rows must not move the selection to another row. */
-	private replaceChats(node: RemoteWorkspaceNode, state: ChatsState): void {
-		const selected = this.selectedItem()
-		this.chats.set(node.row.id, state)
-		const items = this.sessionItems(node)
+	private keepSessionSelection(change: () => void): void {
+		if (this.level.kind !== "sessions") {
+			change()
+			return
+		}
+		// With no real row before, the selection sat on a pinned row only by default.
+		const hadRows = this.sessionItems(this.level.node).some((item) => !isPinned(item))
+		const selected = hadRows ? this.selectedItem() : undefined
+		change()
+		if (this.level.kind !== "sessions") return
+		const items = this.sessionItems(this.level.node)
 		const index = selected ? items.findIndex((item) => itemKey(item) === itemKey(selected)) : -1
 		if (index >= 0) {
 			this.sessionIndex = index
@@ -394,7 +561,7 @@ export class RemoteWorkspacePanel implements Component {
 	private detailsTarget(): DetailsTarget | undefined {
 		if (this.level.kind === "sessions") {
 			const item = this.selectedItem()
-			return item && item.kind !== "resume" ? item : undefined
+			return item && !isPinned(item) ? item : undefined
 		}
 		const node = this.selectedWorkspace()
 		return node ? { kind: "workspace", node } : undefined
@@ -407,7 +574,14 @@ export class RemoteWorkspacePanel implements Component {
 	private finish(result: RemoteWorkspaceResult | undefined): void {
 		this.finished = true
 		this.cancelChatsLoad()
+		this.wakes?.leaveAll()
+		this.stopFeed()
 		this.done(result)
+	}
+
+	private stopFeed(): void {
+		this.unsubscribe?.()
+		this.unsubscribe = undefined
 	}
 
 	private warn(text: string): void {
@@ -524,7 +698,8 @@ export class RemoteWorkspacePanel implements Component {
 	private clearQuery(): void {
 		if (this.level.kind === "sessions") {
 			const { node } = this.level
-			const kept = this.selectedItem()
+			// With no match shown, a pinned row was selected only by default.
+			const kept = this.sessionItems(node).some((item) => !isPinned(item)) ? this.selectedItem() : undefined
 			this.sessionSearch.query = ""
 			const index = this.sessionItems(node).findIndex((item) => kept && itemKey(item) === itemKey(kept))
 			if (index >= 0) this.sessionIndex = index
@@ -535,7 +710,9 @@ export class RemoteWorkspacePanel implements Component {
 		const kept = before.length > 1 ? before[this.workspaceIndex] : undefined
 		this.workspaceSearch.query = ""
 		const index = this.workspaceItems().findIndex((item) =>
-			kept?.kind === "workspace" ? item.kind === "workspace" && item.node === kept.node : item.kind === kept?.kind,
+			kept?.kind === "workspace"
+				? item.kind === "workspace" && item.node.row.id === kept.node.row.id
+				: item.kind === kept?.kind,
 		)
 		if (index >= 0) this.workspaceIndex = index
 		else this.resetSelection()
@@ -561,7 +738,9 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.level.kind === "sessions") {
 			const { node } = this.level
 			const item = this.selectedItem()
-			if (item?.kind === "chat") this.finish({ action: "open-chat", node: item.node })
+			if (item?.kind === "wake") this.wakes?.start(node)
+			else if (item?.kind === "chat") this.finish({ action: "open-chat", node: item.node })
+			else if (item?.kind === "new") this.finish({ action: "new-session", node })
 			else if (item?.kind === "resume") this.finish({ action: "resume-chat", node })
 			else if (item && item.node.sessionName !== "") this.finish({ action: "open-session", node: item.node })
 			return
@@ -601,8 +780,11 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.level.kind !== "sessions") return
 		const { node } = this.level
 		this.cancelChatsLoad()
+		this.wakes?.leave(node.row.id)
 		this.level = { kind: "workspaces" }
-		const index = this.workspaceItems().findIndex((item) => item.kind === "workspace" && item.node === node)
+		const index = this.workspaceItems().findIndex(
+			(item) => item.kind === "workspace" && item.node.row.id === node.row.id,
+		)
 		if (index >= 0) this.workspaceIndex = index
 	}
 
@@ -621,17 +803,18 @@ export class RemoteWorkspacePanel implements Component {
 				["RAM", row.ramBytes !== undefined ? formatK8sBytes(row.ramBytes) : "-"],
 				["PVC", row.pvcSizeBytes !== undefined ? formatK8sBytes(row.pvcSizeBytes) : "-"],
 				["Status", STATUS_LABEL[row.status]],
-				["Running", target.node.unreachable ? `${row.sessionCount}  ${UNREACHABLE_HINT}` : String(row.sessionCount)],
+				["Running sessions", this.detailsSessionCount(target.node)],
 				["Created", `${rel(row.createdAt)} (${abs(row.createdAt)})`],
 			]
 		}
 		const { workspaceId } = target.node
-		const workspaceHost = this.nodes.find((n) => n.row.id === workspaceId)?.row.host || "-"
+		const workspaceHost = this.nodeList.find((n) => n.row.id === workspaceId)?.row.host || "-"
 		if (target.kind === "chat") {
 			const chat = target.node
 			return [
 				["Type", "saved chat"],
 				["Title", chat.title || UNTITLED],
+				["Status", SESSION_STATUS.saved],
 				["Chat ID", chat.chatId],
 				["Workspace", chat.workspaceName || "-"],
 				["Workspace ID", workspaceId],
@@ -649,10 +832,17 @@ export class RemoteWorkspacePanel implements Component {
 			["Workspace ID", workspaceId],
 			["Workspace Host", workspaceHost],
 			["Folder", session.cwd || "-"],
-			["Status", STATUS_LABEL[session.status]],
+			["Status", SESSION_STATUS.running],
 			["Client connected", session.clientConnected ? "yes" : "no"],
 			["Last activity", `${rel(session.lastActivityAt)} (${abs(session.lastActivityAt)})`],
 		]
+	}
+
+	/** `?` from the service means "not asked" unless the probe failed; only a failed probe shows `?`. */
+	private detailsSessionCount(node: RemoteWorkspaceNode): string {
+		if (node.unreachable) return `?  ${UNREACHABLE_HINT}`
+		if (node.pending) return PENDING_COUNT
+		return node.row.sessionCount === "?" ? "-" : String(node.row.sessionCount)
 	}
 
 	private ageLabel(d: Date | undefined): string {
@@ -663,8 +853,10 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.showDetails) return DETAILS_HINT
 		if (this.level.kind === "sessions") {
 			if (this.sessionSearch.focused) return SESSION_SEARCH_HINT
+			// The new row is always there, so there is always a selected item.
 			const item = this.selectedItem()
-			if (!item) return EMPTY_SESSIONS_HINT
+			if (!item || item.kind === "new") return NEW_SESSION_ROW_HINT
+			if (item.kind === "wake") return WAKE_ROW_HINT
 			if (item.kind === "chat") return SAVED_CHAT_HINT
 			return item.kind === "session" ? SESSION_HINT : RESUME_ROW_HINT
 		}
@@ -703,8 +895,10 @@ export class RemoteWorkspacePanel implements Component {
 		// `/` does nothing in details, but the row stays so the height does not change.
 		if (this.showDetails) lines.push(blank())
 		else if (search.focused) lines.push(row(`${theme.fg("accent", "/ ")}${search.query}█`))
-		else if (search.query) lines.push(row(theme.fg("muted", `/ ${search.query}`)))
-		else lines.push(row(dim("/ search")))
+		else if (search.query) lines.push(row(theme.fg("text", `/ ${search.query}`)))
+		else lines.push(row(theme.fg("text", this.level.kind === "workspaces" ? SEARCH_WORKSPACES : SEARCH_SESSIONS)))
+		// Sets the search line apart from the table, so it reads as an input box.
+		lines.push(frame(`├${"─".repeat(innerW)}┤`))
 
 		const details = this.showDetails ? this.detailsTarget() : undefined
 		const table = details
@@ -780,7 +974,9 @@ export class RemoteWorkspacePanel implements Component {
 		const accent = (s: string) => theme.fg("accent", s)
 		// Widths come from every workspace, not only the matches, so columns hold still while searching.
 		const values: Record<string, (n: RemoteWorkspaceNode) => string> = {
-			sessions: (n) => String(n.row.sessionCount),
+			// The service reports "?" also for a workspace it did not ask; only a failed probe shows "?".
+			sessions: (n) =>
+				n.unreachable ? "?" : n.pending ? PENDING_COUNT : n.row.sessionCount === "?" ? "" : String(n.row.sessionCount),
 			status: (n) => STATUS_LABEL[n.row.status],
 			// Not the activity: the API reports none, and `lastActivityAt` only repeats this date.
 			created: (n) => this.ageLabel(n.row.createdAt),
@@ -788,12 +984,12 @@ export class RemoteWorkspacePanel implements Component {
 		const column = (id: string, header: string): TableColumn => ({
 			id,
 			header,
-			width: Math.max(visibleWidth(header), ...this.nodes.map((n) => visibleWidth(values[id]?.(n) ?? ""))),
+			width: Math.max(visibleWidth(header), ...this.nodeList.map((n) => visibleWidth(values[id]?.(n) ?? ""))),
 		})
-		const columns = [column("sessions", "RUNNING"), column("status", "STATUS"), column("created", "CREATED")]
+		const columns = [column("sessions", "RUNNING SESSIONS"), column("status", "STATUS"), column("created", "CREATED")]
 		const nameNatural = Math.max(
 			visibleWidth("WORKSPACE"),
-			...this.nodes.map((n) => visibleWidth(workspaceName(n) + sessionsMarker(n))),
+			...this.nodeList.map((n) => visibleWidth(workspaceName(n) + sessionsMarker(n))),
 		)
 		const fit = fitColumns(contentW - 2, nameNatural, columns, ["created", "status", "sessions"])
 		const gap = " ".repeat(GAP)
@@ -809,23 +1005,26 @@ export class RemoteWorkspacePanel implements Component {
 			const name = nameCell(workspaceName(node), sessionsMarker(node), fit.nameW, selected ? accent : (s) => s)
 			const cells = fit.columns.map((c) => {
 				const text = values[c.id]?.(node) ?? ""
-				if (c.id === "sessions") return cell(text, c.width, node.unreachable ? (s) => theme.fg("error", s) : undefined)
+				if (c.id === "sessions") return cell(text, c.width, countStyle(theme, node))
 				if (c.id === "status") return cell(text, c.width, statusStyle(theme, node.row.status))
 				return cell(text, c.width)
 			})
 			return [`${prefix}${name}`, ...cells].join(gap)
 		})
-		const note = this.nodes.length === 0 ? "(no workspaces)" : items.length === 1 ? "No workspaces match." : undefined
+		const note =
+			this.nodeList.length === 0 ? "(no workspaces)" : items.length === 1 ? "No workspaces match." : undefined
 		return { header, rows, selected: this.workspaceIndex, note }
 	}
 
 	private sessionsNote(node: RemoteWorkspaceNode, all: SessionItem[], shown: SessionItem[]): string | undefined {
 		const state = this.chats.get(node.row.id)
-		const isRow = (item: SessionItem) => item.kind !== "resume"
-		if (state?.kind === "loading") return LOADING_CHATS_NOTE
+		const isRow = (item: SessionItem) => !isPinned(item)
+		if (state?.kind === "loading" || (state?.kind === "loaded" && state.refreshing)) return LOADING_SESSIONS_NOTE
 		if (all.some(isRow) && !shown.some(isRow)) return NO_MATCH_NOTE
 		if (state?.kind === "failed") return chatsFailedNote(state.reason)
-		return all.some(isRow) ? undefined : emptySessionsNote(node)
+		if (state?.kind === "loaded" && state.failure !== undefined) return chatsFailedNote(state.failure)
+		if (all.some(isRow)) return undefined
+		return this.showsWakeRow(node) ? wakeNote(node, this.wakes?.get(node.row.id)) : emptySessionsNote(node)
 	}
 
 	private sessionTable(node: RemoteWorkspaceNode, contentW: number): Table {
@@ -833,14 +1032,14 @@ export class RemoteWorkspacePanel implements Component {
 		const accent = (s: string) => theme.fg("accent", s)
 		// Widths come from every row, not only the matches, so columns hold still while searching.
 		const all = this.allSessionItems(node)
-		const values: Record<string, (item: Exclude<SessionItem, { kind: "resume" }>) => string> = {
+		const values: Record<string, (item: RowItem) => string> = {
 			folder: (item) => folderLabel(item.node.cwd),
-			status: (item) => (item.kind === "session" ? STATUS_LABEL[item.node.status] : ""),
+			status: (item) => (item.kind === "session" ? SESSION_STATUS.running : SESSION_STATUS.saved),
 			last: (item) => this.ageLabel(item.node.lastActivityAt),
 		}
-		const widest = (header: string, value: (item: Exclude<SessionItem, { kind: "resume" }>) => string) =>
+		const widest = (header: string, value: (item: RowItem) => string) =>
 			all.reduce(
-				(width, item) => (item.kind === "resume" ? width : Math.max(width, visibleWidth(value(item)))),
+				(width, item) => (isPinned(item) ? width : Math.max(width, visibleWidth(value(item)))),
 				visibleWidth(header),
 			)
 		const column = (id: string, header: string, max = Number.POSITIVE_INFINITY): TableColumn => ({
@@ -870,18 +1069,21 @@ export class RemoteWorkspacePanel implements Component {
 		const rows = items.map((item, i) => {
 			const selected = i === this.sessionIndex
 			const prefix = selected ? accent("> ") : "  "
-			// The resume row has no other cells, so it may use the whole width.
-			if (item.kind === "resume") return `${prefix}${accent(RESUME_ROW)}`
+			// Pinned rows have no other cells, so they may use the whole width.
+			if (isPinned(item)) return `${prefix}${accent(itemTitle(item))}`
 			const name = cell(itemTitle(item), fit.nameW, selected ? accent : undefined)
 			const cells = fit.columns.map((c) => {
 				const text = values[c.id]?.(item) ?? ""
-				const styled = c.id === "status" && item.kind === "session"
-				return cell(text, c.width, styled ? statusStyle(theme, item.node.status) : undefined)
+				if (c.id !== "status") return cell(text, c.width)
+				return cell(text, c.width, (s) => theme.fg(item.kind === "chat" ? "dim" : "text", s))
 			})
 			return [`${prefix}${name}`, ...cells].join(gap)
 		})
 		const note = this.sessionsNote(node, all, items)
-		const wrapNote = this.chats.get(node.row.id)?.kind === "failed"
+		const state = this.chats.get(node.row.id)
+		// The hibernated and wake notes are long, and a failed wake has a reason to read.
+		const wrapNote =
+			state?.kind === "failed" || (state?.kind === "loaded" && state.failure !== undefined) || canWake(node)
 		return { header, rows, selected: this.sessionIndex, note, wrapNote }
 	}
 
@@ -889,6 +1091,8 @@ export class RemoteWorkspacePanel implements Component {
 	dispose(): void {
 		this.disposed = true
 		this.cancelChatsLoad()
+		this.wakes?.leaveAll()
+		this.stopFeed()
 	}
 }
 

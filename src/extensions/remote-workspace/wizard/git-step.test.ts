@@ -2,7 +2,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
 import { testTheme } from "../../__mocks__/theme.js"
 import type { GitApp } from "../git-connect/client.js"
-import { GIT_LOADING, GIT_NO_APPS, GIT_PROMPT, gitAlreadyConnectedText, gitStep } from "./git-step.js"
+import { GIT_LOADING, GIT_NO_APPS, GIT_NOTE, GIT_PROMPT, gitAlreadyConnectedText, gitStep } from "./git-step.js"
 import {
 	initialWizardState,
 	reduceWizard,
@@ -54,7 +54,8 @@ const prev: WizardKey = { kind: "prev" }
 describe("git step render", () => {
 	it("shows the prompt and Loading while the apps load, with Continue", () => {
 		const out = text(onGit(undefined))
-		expect(out.replace(/\n/g, " ")).toContain(GIT_PROMPT)
+		expect(out).toContain(GIT_PROMPT)
+		expect(out).toContain(GIT_NOTE)
 		expect(out).toContain(GIT_LOADING)
 		expect(out).toContain("> Continue")
 	})
@@ -76,23 +77,89 @@ describe("git step render", () => {
 
 	it("lists the apps with their status and marks the selected one", () => {
 		const out = text(onGit([CONNECTED, GITHUB, GITLAB], { gitCursor: 2 }))
-		expect(out).toMatch(/^ {2}Github-kimchi · github\.com {2}✓ connected$/m)
-		expect(out).toMatch(/^ {2}Github · github\.com {2}not needed$/m)
-		expect(out).toMatch(/^> Gitlab · gitlab\.com {2}reconnect$/m)
+		expect(out).toMatch(/^ {2}Github-kimchi {2}✓ connected\n {6}github\.com$/m)
+		expect(out).toMatch(/^ {2}Github {2}not connected\n {6}github\.com$/m)
+		expect(out).toMatch(/^> Gitlab {2}reconnect\n {6}gitlab\.com$/m)
 		expect(out).toMatch(/^ {2}Continue$/m)
+	})
+
+	it("shows each app as a title line with its status and a dim host line", () => {
+		const lines = gitStep.render(onGit([GITHUB], { gitCursor: 1 }), testTheme, 120)
+		const title = lines.findIndex((line) => stripTerminalSequences(line) === "  Github  not connected")
+		expect(title).toBeGreaterThan(-1)
+		expect(stripTerminalSequences(lines[title + 1] ?? "")).toBe("      github.com")
+		expect(lines[title + 1]).toContain(testTheme.fg("dim", "github.com"))
+	})
+
+	it("shows Continue on one line", () => {
+		const out = text(onGit([GITHUB], { gitCursor: 1 }))
+		expect(out).toMatch(/^> Continue$/m)
+		expect(out.trimEnd().endsWith("> Continue")).toBe(true)
 	})
 
 	it("lists other apps below GitHub and GitLab", () => {
 		const out = text(onGit([GITHUB, GITLAB, SENTRY]))
-		expect(out).toMatch(/^ {2}Sentry · sentry\.io {2}not connected$/m)
-		expect(out.indexOf("Gitlab · gitlab.com")).toBeLessThan(out.indexOf("Sentry · sentry.io"))
+		expect(out).toMatch(/^ {2}Sentry {2}not connected\n {6}sentry\.io$/m)
+		expect(out.indexOf("Gitlab")).toBeLessThan(out.indexOf("Sentry"))
 	})
 
 	it("explains why to connect before create", () => {
-		expect(GIT_PROMPT).toBe(
-			"Connect your accounts before you create the workspace. A workspace only gets the tokens that exist when it is created.",
-		)
+		expect(GIT_PROMPT).toBe("Connect your accounts before you create the workspace.")
+		expect(GIT_NOTE).toBe("A workspace only gets the tokens that exist when it is created.")
 		expect(GIT_LOADING).toBe("Loading OAuth apps…")
+	})
+
+	it("shows the prompt, then the dim note, then a blank line", () => {
+		const lines = gitStep.render(onGit([GITHUB]), testTheme, 120)
+		expect(lines[0]).toBe(testTheme.fg("text", GIT_PROMPT))
+		expect(lines[1]).toBe(testTheme.fg("dim", GIT_NOTE))
+		expect(lines[2]).toBe("")
+	})
+
+	describe("scroll window", () => {
+		const apps: GitApp[] = Array.from({ length: 7 }, (_, i) => ({
+			id: `app-${i + 1}`,
+			name: `App${i + 1}`,
+			provider: "other",
+			host: `host${i + 1}.example`,
+			state: "never",
+		}))
+
+		it("shows 5 rows with Continue under the cursor and the 4-8 of 8 line", () => {
+			const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
+			const out = text(withGitApps(base, { status: "loaded", apps }))
+			expect(out).toMatch(/^> Continue$/m)
+			expect(out).toContain("4-8 of 8")
+			for (const name of ["App4", "App5", "App6", "App7"]) expect(out).toMatch(new RegExp(`^ {2}${name} {2}`, "m"))
+			for (const name of ["App1", "App2", "App3"]) expect(out).not.toContain(name)
+		})
+
+		it("shows 1-5 of 8 with the cursor on the first row", () => {
+			const out = text(onGit(apps))
+			expect(out).toContain("1-5 of 8")
+			expect(out).toMatch(/^> App1 {2}not connected$/m)
+			expect(out).toContain("App5")
+			expect(out).not.toContain("App6")
+			expect(out).not.toMatch(/Continue/)
+		})
+
+		it("moves the window up with the cursor", () => {
+			const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
+			let state = withGitApps(base, { status: "loaded", apps })
+			for (let i = 0; i < 5; i++) state = press(state, up).state
+			const out = text(state)
+			expect(state.gitCursor).toBe(2)
+			expect(out).toMatch(/^> App3 {2}not connected$/m)
+			expect(out).toContain("1-5 of 8")
+			expect(out).toContain("App1")
+		})
+
+		it("has no position line with 5 rows or fewer", () => {
+			const out = text(onGit(apps.slice(0, 4)))
+			expect(out).not.toMatch(/\d+-\d+ of \d+/)
+			expect(out).toContain("App4")
+			expect(out).toMatch(/^ {2}Continue$/m)
+		})
 	})
 
 	it("shows Opening while the sign-in starts", () => {
@@ -146,6 +213,12 @@ describe("git step render", () => {
 		const long: GitApp = { ...GITHUB, name: "n".repeat(100) }
 		expect(text(onGit([long]), 40)).toMatch(/not connected$/m)
 	})
+
+	it("keeps the status visible at a tiny width", () => {
+		const out = text(onGit([GITHUB]), 20)
+		expect(out).toMatch(/^> .+ {2}not connected$/m)
+		expect(out).toMatch(/^ {6}github\.com$/m)
+	})
 })
 
 describe("git step keys", () => {
@@ -186,9 +259,10 @@ describe("git step keys", () => {
 		expect(gitAlreadyConnectedText("Sentry")).toBe("Sentry is already connected.")
 	})
 
-	it("Enter on a not needed row does nothing", () => {
-		const notNeeded = onGit([CONNECTED, GITHUB], { gitCursor: 1 })
-		expect(press(notNeeded, enter)).toEqual({ state: notNeeded, effects: [] })
+	it("Enter on a second app of a connected host starts its sign-in", () => {
+		const result = press(onGit([CONNECTED, GITHUB], { gitCursor: 1 }), enter)
+		expect(result.effects).toEqual([{ kind: "git-sign-in", app: GITHUB }])
+		expect(result.state.gitSignIn).toEqual({ app: GITHUB, phase: "opening" })
 	})
 
 	it("shows the already connected message on the tab", () => {

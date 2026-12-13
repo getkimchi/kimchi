@@ -14,8 +14,10 @@ export interface FakeRemoteWorkspaceServiceCall {
 export interface FakeRemoteWorkspaceServiceSeed {
 	orgId?: string
 	userId?: string
-	/** One tree per listing; the last one repeats. Defaults to one empty tree. */
+	/** One list per listWorkspaces call; the last one repeats. Defaults to one empty list. */
 	trees?: RemoteWorkspaceNode[][]
+	/** What probeWorkspace gives per workspace ID; an Error rejects. Default: the node without pending. */
+	probes?: Record<string, RemoteWorkspaceNode | Error>
 	/** What listChats gives. Defaults to no chats. */
 	chats?: WorkspaceChats
 	quota?: QuotaUsage
@@ -49,11 +51,19 @@ export function createFakeRemoteWorkspaceService(
 		callsTo: (method) => calls.filter((c) => c.method === method).map((c) => c.args),
 		identity: () =>
 			record("identity", [], () => ({ orgId: seed.orgId ?? "org-fake", userId: seed.userId ?? "user-fake" })),
-		listWorkspaceTree: (signal?: AbortSignal) =>
-			record("listWorkspaceTree", [signal], () => {
+		listWorkspaces: (signal?: AbortSignal) =>
+			record("listWorkspaces", [signal], () => {
 				const tree = trees[Math.min(listed, trees.length - 1)] ?? []
 				listed++
 				return tree
+			}),
+		probeWorkspace: (node: RemoteWorkspaceNode, signal?: AbortSignal) =>
+			record("probeWorkspace", [node, signal], () => {
+				const probe = seed.probes?.[node.row.id]
+				if (probe instanceof Error) throw probe
+				if (probe) return probe
+				const { pending: _pending, ...settled } = node
+				return settled
 			}),
 		listChats: (node: RemoteWorkspaceNode, signal?: AbortSignal) =>
 			record("listChats", [node, signal], () => seed.chats ?? { sessions: [], saved: [] }),
@@ -62,5 +72,7 @@ export function createFakeRemoteWorkspaceService(
 		deleteWorkspace: (id: string) => record("deleteWorkspace", [id], () => undefined),
 		stopSession: (target: WorkspaceTarget, sessionName: string, signal?: AbortSignal) =>
 			record("stopSession", [target, sessionName, signal], () => undefined),
+		wakeWorkspace: (target: WorkspaceTarget, cwd: string, signal?: AbortSignal) =>
+			record("wakeWorkspace", [target, cwd, signal], () => undefined),
 	}
 }

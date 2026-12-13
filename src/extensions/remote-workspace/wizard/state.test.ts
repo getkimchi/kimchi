@@ -87,9 +87,17 @@ describe("nextSignInCursor", () => {
 		expect(nextSignInCursor({ status: "loaded", apps: [github, gitlab] })).toBe(1)
 	})
 
+	const second: GitApp = { id: "gh2", name: "gh2", provider: "github", host: "github.com", state: "never" }
+	const secondDisconnected: GitApp = { ...second, state: "disconnected" }
+
+	it("skips a second app of a host that already has a connected app", () => {
+		expect(nextSignInCursor({ status: "loaded", apps: [github, second, gitlab] })).toBe(2)
+	})
+
 	it.each([
 		["every app is connected", [github], 1],
 		["there is no app", [], 0],
+		["every host has a connected app", [github, secondDisconnected], 2],
 	])("is Continue when %s", (_label, apps, cursor) => {
 		expect(nextSignInCursor({ status: "loaded", apps })).toBe(cursor)
 	})

@@ -11,7 +11,7 @@ function client(
 }
 
 describe("loadCredentials", () => {
-	it("sorts by env name and adds the name and host it knows", async () => {
+	it("sorts by the shown title and adds the name and host it knows", async () => {
 		const c = client(
 			async () => ({ NPM_TOKEN: "s-2", GH_TOKEN: "s-1" }),
 			async () => [{ id: "s-1", name: "Github token", hostPattern: "github.com" }],
@@ -26,6 +26,43 @@ describe("loadCredentials", () => {
 		})
 		expect(c.getSecretMappings).toHaveBeenCalledWith(signal)
 		expect(c.listSecretSummaries).toHaveBeenCalledWith(signal)
+	})
+
+	it("sorts by name, not by env var", async () => {
+		const c = client(
+			async () => ({ A_TOKEN: "s-1", B_TOKEN: "s-2" }),
+			async () => [
+				{ id: "s-1", name: "zeta", hostPattern: "" },
+				{ id: "s-2", name: "Alpha", hostPattern: "" },
+			],
+		)
+		const result = await loadCredentials(c)
+		expect(result.status === "loaded" && result.rows.map((r) => r.env)).toEqual(["B_TOKEN", "A_TOKEN"])
+	})
+
+	it("sorts a row without a name by its env var among the names", async () => {
+		const c = client(
+			async () => ({ A_TOKEN: "s-1", MIDDLE: "s-2", C_TOKEN: "s-3" }),
+			async () => [
+				{ id: "s-1", name: "zeta", hostPattern: "" },
+				{ id: "s-3", name: "alpha", hostPattern: "" },
+			],
+		)
+		const result = await loadCredentials(c)
+		expect(result.status === "loaded" && result.rows.map((r) => r.env)).toEqual(["C_TOKEN", "MIDDLE", "A_TOKEN"])
+	})
+
+	it("sorts rows with the same name by env var", async () => {
+		const c = client(
+			async () => ({ GH_TOKEN: "s-1", GITHUB_TOKEN: "s-2", AAA: "s-3" }),
+			async () => [
+				{ id: "s-1", name: "Github", hostPattern: "github.com" },
+				{ id: "s-2", name: "Github", hostPattern: "github.com" },
+				{ id: "s-3", name: "Github", hostPattern: "github.com" },
+			],
+		)
+		const result = await loadCredentials(c)
+		expect(result.status === "loaded" && result.rows.map((r) => r.env)).toEqual(["AAA", "GH_TOKEN", "GITHUB_TOKEN"])
 	})
 
 	it("loads both lists at the same time", () => {

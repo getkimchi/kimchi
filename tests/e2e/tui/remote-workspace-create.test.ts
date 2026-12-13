@@ -34,7 +34,7 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				await waitForText(terminal, "Workspace name", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("no workspaces opens the wizard on the Name tab")
@@ -107,15 +107,22 @@ test("the Connections step lists every manually added OAuth app", async ({ termi
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
-				await waitForText(terminal, "Sentry · sentry.io  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Sentry  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "sentry.io", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
 				expect(view).toContain("Connect your accounts before you create the workspace.")
-				const rows = ["Github · github.com", "Gitlab · gitlab.com", "Sentry · sentry.io"].map((r) => view.indexOf(r))
+				expect(view).toContain("A workspace only gets the tokens that exist when it is created.")
+				expect(view).toMatch(/Github {2}not connected\n {6,}github\.com/)
+				expect(view).toMatch(/Gitlab {2}not connected\n {6,}gitlab\.com/)
+				expect(view).toMatch(/Sentry {2}not connected\n {6,}sentry\.io/)
+				const rows = ["Github  not connected", "Gitlab  not connected", "Sentry  not connected"].map((r) =>
+					view.indexOf(r),
+				)
 				expect(rows.every((i) => i >= 0)).toBe(true)
 				expect(rows).toEqual([...rows].sort((a, b) => a - b))
 				expect(view).not.toContain("Sentry MCP server")
@@ -148,7 +155,7 @@ test("unchecking a credential creates the workspace without it", async ({ termin
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -158,19 +165,23 @@ test("unchecking a credential creates the workspace without it", async ({ termin
 					full: false,
 				})
 				terminal.submit("")
-				await waitForText(terminal, "> [x] AWS_KEY", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "> [x] aws", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
-				expect(view).toContain("[x] GH_TOKEN")
-				expect(view).toContain("[x] NPM_TOKEN")
-				expect(view).toContain("npm publish · registry.npmjs.org")
+				expect(view).toContain("[x] Github token")
+				expect(view).toContain("[x] npm publish")
+				expect(view).toContain("AWS_KEY · amazonaws.com")
+				expect(view).toContain("GH_TOKEN · github.com")
+				expect(view).toContain("NPM_TOKEN · registry.npmjs.org")
+				const order = ["[x] aws", "[x] Github token", "[x] npm publish"].map((r) => view.indexOf(r))
+				expect(order).toEqual([...order].sort((a, b) => a - b))
 				expect(view).toContain("Add more…")
 				trace.step("every credential starts checked, sorted by name")
 
 				terminal.keyDown()
 				terminal.keyDown()
-				await waitForText(terminal, "> [x] NPM_TOKEN", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "> [x] npm publish", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.write(" ")
-				await waitForText(terminal, "> [ ] NPM_TOKEN", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "> [ ] npm publish", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("Space unchecks the row")
 
 				terminal.submit("")
@@ -204,7 +215,7 @@ test("Enter on the credentials step keeps every credential", async ({ terminal }
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -214,7 +225,7 @@ test("Enter on the credentials step keeps every credential", async ({ terminal }
 					full: false,
 				})
 				terminal.submit("")
-				await waitForText(terminal, "> [x] AWS_KEY", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "> [x] aws", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Credentials: all (3)", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
@@ -241,7 +252,7 @@ test("cancelling the wizard creates nothing", async ({ terminal }) => {
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.keyEscape()
 				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
@@ -269,7 +280,7 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "server defaults", { timeoutMs: INPUT_TIMEOUT_MS, full: false })

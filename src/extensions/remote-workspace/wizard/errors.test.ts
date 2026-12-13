@@ -3,7 +3,7 @@ import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../
 import { CREDENTIAL_GONE_MESSAGE, createErrorMessage, isReadinessTimeout, startErrorMessage } from "./errors.js"
 
 const TIMEOUT = new RemoteNetworkError("Workspace did not become ready within 600s (last probe: HTTP 503)")
-const NOT_READY = "The workspace did not start in time. Try again from /remote-workspace."
+const NOT_READY = "The workspace did not start in time. Try again from /remote-workspaces."
 
 describe("createErrorMessage", () => {
 	it("maps a quota error to the workspace limit message", () => {
@@ -76,7 +76,7 @@ describe("startErrorMessage", () => {
 
 	it("says the workspace exists for any other error", () => {
 		expect(startErrorMessage(new RemoteNetworkError("Missing uri"))).toBe(
-			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspace.",
+			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspaces.",
 		)
 	})
 })

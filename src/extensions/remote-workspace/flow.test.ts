@@ -32,6 +32,7 @@ import type { TeleportContext } from "../teleport/types.js"
 import type * as PanelModule from "./browser/panel.js"
 import type { RemoteWorkspaceResult } from "./browser/panel.js"
 import { LOADING_TEXT, LOADING_WIDGET, resetLastWorkspace, runRemoteWorkspace } from "./flow.js"
+import { keptChats, keptNodes, resetListingCache } from "./listing.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode } from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
@@ -84,6 +85,7 @@ function chooseDelete(ui: ExtensionUIContext): void {
 
 beforeEach(() => {
 	resetLastWorkspace()
+	resetListingCache()
 	pickMock.mockReset().mockResolvedValue(undefined)
 	startNewSessionMock.mockReset().mockResolvedValue(undefined)
 	openShellMock.mockReset().mockResolvedValue(undefined)
@@ -100,12 +102,12 @@ describe("runRemoteWorkspace: loading", () => {
 		expect(ui.notify).toHaveBeenCalledWith("Could not verify your credentials: 401 bad key", "error")
 		expect(ui.setWidget).toHaveBeenNthCalledWith(1, LOADING_WIDGET, [LOADING_TEXT])
 		expect(ui.setWidget).toHaveBeenLastCalledWith(LOADING_WIDGET, undefined)
-		expect(service.callsTo("listWorkspaceTree")).toEqual([])
+		expect(service.callsTo("listWorkspaces")).toEqual([])
 		expect(pickMock).not.toHaveBeenCalled()
 	})
 
 	it("refuses when the list fails and does not open the browser", async () => {
-		const service = createFakeRemoteWorkspaceService({ failures: { listWorkspaceTree: new Error("500 down") } })
+		const service = createFakeRemoteWorkspaceService({ failures: { listWorkspaces: new Error("500 down") } })
 		const { ctx, ui } = makeCtx()
 		await expect(runRemoteWorkspace(ctx, service)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(ui.notify).toHaveBeenCalledWith("Could not list workspaces: 500 down", "error")
@@ -148,16 +150,18 @@ describe("runRemoteWorkspace: loading", () => {
 		expect(openCreateWizardMock).toHaveBeenCalledTimes(1)
 	})
 
-	it("shows and clears the loading line again on the refresh after a rename", async () => {
+	it("does not show the loading line again on the refresh after a rename: the kept list shows at once", async () => {
 		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node: ALPHA })
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx, ui } = makeCtx()
 		vi.mocked(ui.input).mockResolvedValue("renamed")
 		await runRemoteWorkspace(ctx, service)
 		const calls = vi.mocked(ui.setWidget).mock.calls.filter(([key]) => key === LOADING_WIDGET)
-		expect(calls.filter(([, content]) => content !== undefined)).toHaveLength(3)
+		// The credential check and the first list; the refresh shows the kept list.
+		expect(calls.filter(([, content]) => content !== undefined)).toHaveLength(2)
 		expect(calls.at(-1)).toEqual([LOADING_WIDGET, undefined])
 		expect(pickMock).toHaveBeenCalledTimes(2)
+		expect(service.callsTo("listWorkspaces")).toHaveLength(2)
 	})
 
 	it("opens the create seam for a first workspace when the list is empty, with no browser", async () => {
@@ -173,7 +177,12 @@ describe("runRemoteWorkspace: loading", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]], quota })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), { loadChats: expect.any(Function) })
+		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), {
+			loadChats: expect.any(Function),
+			cachedChats: expect.any(Function),
+			feed: expect.objectContaining({ subscribe: expect.any(Function) }),
+			wake: expect.any(Function),
+		})
 		await expect(pickMock.mock.calls[0]?.[2]).resolves.toBe(quota)
 	})
 
@@ -190,6 +199,152 @@ describe("runRemoteWorkspace: loading", () => {
 		await runRemoteWorkspace(ctx, service)
 		expect(pickMock).toHaveBeenCalledTimes(1)
 		expect(openShellMock).not.toHaveBeenCalled()
+	})
+})
+
+/** Lets the promise callbacks run. */
+async function flush(): Promise<void> {
+	for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+/** The next browser records what its feed sends while it is open, then closes. */
+function recordFeed(result?: RemoteWorkspaceResult): PanelModule.PanelUpdate[] {
+	const updates: PanelModule.PanelUpdate[] = []
+	pickMock.mockImplementationOnce(async (_ctx, _nodes, _quota, start: PanelModule.PanelStart) => {
+		start.feed?.subscribe((update) => updates.push(update))
+		await flush()
+		return result
+	})
+	return updates
+}
+
+describe("runRemoteWorkspace: the kept list", () => {
+	const PENDING: RemoteWorkspaceNode = { ...ALPHA, row: { ...ALPHA.row, sessionCount: "?" }, pending: true }
+
+	it("opens the browser at once with the kept list on the next command, without the loading line", async () => {
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		const beta = workspace({ id: "w-2", name: "beta" })
+		const { ctx, ui } = makeCtx()
+		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA, beta]] })
+		const updates = recordFeed()
+		await runRemoteWorkspace(ctx, service)
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([ALPHA])
+		expect(updates).toContainEqual({ kind: "nodes", nodes: [ALPHA, beta] })
+		const shown = vi.mocked(ui.setWidget).mock.calls.filter(([key, content]) => key === LOADING_WIDGET && content)
+		// Only the credential check.
+		expect(shown).toHaveLength(1)
+		expect(ui.setWidget).toHaveBeenLastCalledWith(LOADING_WIDGET, undefined)
+	})
+
+	it("probes the running workspaces after the browser opened and sends their counts", async () => {
+		const updates = recordFeed()
+		const service = createFakeRemoteWorkspaceService({ trees: [[PENDING]] })
+		await runRemoteWorkspace(makeCtx().ctx, service)
+		expect(pickMock.mock.calls[0]?.[1]).toEqual([PENDING])
+		expect(service.callsTo("probeWorkspace")).toHaveLength(1)
+		const { pending: _pending, ...settled } = PENDING
+		expect(updates).toContainEqual({ kind: "node", node: settled })
+	})
+
+	it("says in the browser when the refresh of a kept list fails", async () => {
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		const updates = recordFeed()
+		const { ctx, ui } = makeCtx()
+		const service = createFakeRemoteWorkspaceService({ failures: { listWorkspaces: new Error("500 down.") } })
+		await expect(runRemoteWorkspace(ctx, service)).resolves.toBeUndefined()
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([ALPHA])
+		expect(updates).toEqual([
+			{
+				kind: "message",
+				message: { text: "Could not refresh the list: 500 down. It may be out of date.", severity: "warning" },
+			},
+		])
+		expect(ui.notify).not.toHaveBeenCalled()
+		expect(keptNodes()).toEqual([ALPHA])
+	})
+
+	it("shows the empty browser, not the wizard, when a kept list was shown and the fresh one is empty", async () => {
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		const updates = recordFeed()
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[]] }))
+		expect(openCreateWizardMock).not.toHaveBeenCalled()
+		expect(updates).toEqual([{ kind: "nodes", nodes: [] }])
+	})
+
+	it("treats an empty kept list as nothing kept on the first round, so the wizard still opens", async () => {
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
+		const first = makeCtx()
+		chooseDelete(first.ui)
+		await runRemoteWorkspace(first.ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA], []] }))
+		expect(keptNodes()).toEqual([])
+		const { ctx, ui } = makeCtx()
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[]] }))
+		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, expect.anything(), { firstWorkspace: true })
+		expect(ui.setWidget).toHaveBeenCalledWith(LOADING_WIDGET, [LOADING_TEXT])
+	})
+
+	it("forgets a deleted workspace, so the next browser does not show it", async () => {
+		const beta = workspace({ id: "w-2", name: "beta" })
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA, beta]] }))
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([beta])
+	})
+
+	it("keeps a workspace whose delete failed", async () => {
+		pickMock.mockResolvedValueOnce({ action: "delete-workspace", node: ALPHA })
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[ALPHA]],
+			failures: { deleteWorkspace: new Error("boom") },
+		})
+		await runRemoteWorkspace(ctx, service)
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([ALPHA])
+	})
+
+	/** The first browser loads the chats of alpha into memory, then picks `result`. */
+	function loadThenPick(result: RemoteWorkspaceResult): void {
+		pickMock.mockImplementationOnce(async (_ctx, _nodes, _quota, start: PanelModule.PanelStart) => {
+			await start.loadChats?.(ALPHA, new AbortController().signal)
+			expect(start.cachedChats?.("w-1")).toBeDefined()
+			return result
+		})
+	}
+
+	it("forgets the chats of a workspace after one of its sessions stopped", async () => {
+		loadThenPick({ action: "stop-session", node: session() })
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(keptChats("w-1")).toBeUndefined()
+	})
+
+	it("keeps the chats when the stop was cancelled", async () => {
+		loadThenPick({ action: "stop-session", node: session() })
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(keptChats("w-1")).toBeDefined()
+	})
+
+	it.each<RemoteWorkspaceResult>([
+		{ action: "open-session", node: session() },
+		{ action: "open-chat", node: { workspaceId: "w-1", workspaceName: "alpha", chatId: "c-1", cwd: "/home/sandbox" } },
+		{ action: "new-session", node: ALPHA },
+		{ action: "resume-chat", node: ALPHA },
+	])("forgets the chats of the workspace after $action", async (result) => {
+		loadThenPick(result)
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(keptChats("w-1")).toBeUndefined()
+	})
+
+	it.each<RemoteWorkspaceResult>([
+		{ action: "open-terminal", node: ALPHA },
+		{ action: "rename-workspace", node: ALPHA },
+	])("keeps the chats after $action", async (result) => {
+		loadThenPick(result)
+		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+		expect(keptChats("w-1")).toBeDefined()
 	})
 })
 
@@ -241,7 +396,7 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(service.callsTo("listWorkspaces")).toHaveLength(2)
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
@@ -411,7 +566,7 @@ describe("runRemoteWorkspace: actions", () => {
 		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, service)
 		expect(service.callsTo("deleteWorkspace")).toEqual([["w-1"]])
-		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(service.callsTo("listWorkspaces")).toHaveLength(2)
 		expect(pickMock.mock.calls[1]?.[1]).toEqual([beta])
 	})
 
@@ -438,7 +593,7 @@ describe("runRemoteWorkspace: actions", () => {
 		)
 		expect(service.callsTo("stopSession")).toEqual([[{ id: "w-1", name: "alpha", status: "active" }, "s-1", undefined]])
 		expect(ui.notify).toHaveBeenCalledWith("Stopped s-1", "info")
-		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(service.callsTo("listWorkspaces")).toHaveLength(2)
 		expect(pickMock).toHaveBeenCalledTimes(2)
 	})
 
@@ -668,9 +823,11 @@ describe("runRemoteWorkspace: saved chats", () => {
 		const chats = { sessions: [], saved: [CHAT] }
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]], chats })
 		await runRemoteWorkspace(makeCtx().ctx, service)
-		const { signal } = new AbortController()
-		await expect(pickMock.mock.calls[0]?.[3].loadChats(ALPHA, signal)).resolves.toBe(chats)
-		expect(service.callsTo("listChats")).toEqual([[ALPHA, signal]])
+		const panel = new AbortController()
+		await expect(pickMock.mock.calls[0]?.[3].loadChats(ALPHA, panel.signal)).resolves.toBe(chats)
+		expect(service.callsTo("listChats")).toEqual([[ALPHA, expect.any(AbortSignal)]])
+		// The browser closed, so its background work was stopped with it.
+		expect((service.callsTo("listChats")[0]?.[1] as AbortSignal).aborted).toBe(true)
 	})
 
 	it("opens a saved chat and ends the command", async () => {
@@ -685,7 +842,7 @@ describe("runRemoteWorkspace: saved chats", () => {
 		const { service, ctx } = setup()
 		openSavedChatMock.mockResolvedValueOnce("gone")
 		await runRemoteWorkspace(ctx, service)
-		expect(service.callsTo("listWorkspaceTree")).toHaveLength(2)
+		expect(service.callsTo("listWorkspaces")).toHaveLength(2)
 		expect(pickMock.mock.calls[1]?.[3]).toMatchObject({
 			selectedId: "w-1",
 			message: { text: "This chat no longer exists in alpha.", severity: "warning" },
@@ -757,5 +914,58 @@ describe("runRemoteWorkspace: create outcomes", () => {
 		expect(startNewSessionMock).not.toHaveBeenCalled()
 		expect(openShellMock).not.toHaveBeenCalled()
 		expect(pickMock).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("runRemoteWorkspace: the wake row", () => {
+	const SLEEPY = workspace({ id: "w-9", name: "sleepy", status: "hibernated", sessionCount: "?" })
+
+	async function wakeOf(service: ReturnType<typeof createFakeRemoteWorkspaceService>, ctx: TeleportContext) {
+		await runRemoteWorkspace(ctx, service)
+		const wake = pickMock.mock.calls[0]?.[3].wake
+		expect(wake).toBeTypeOf("function")
+		return wake as (node: RemoteWorkspaceNode, signal: AbortSignal) => Promise<RemoteWorkspaceNode>
+	}
+
+	it("wakes the workspace in the session's folder, then probes it as active", async () => {
+		const woken = { ...SLEEPY, row: { ...SLEEPY.row, status: "active" as const, sessionCount: 1 } }
+		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]], probes: { "w-9": woken } })
+		const { ctx } = makeCtx()
+		const wake = await wakeOf(service, ctx)
+		const signal = new AbortController().signal
+		await expect(wake(SLEEPY, signal)).resolves.toBe(woken)
+		expect(service.callsTo("wakeWorkspace")).toEqual([
+			[{ id: "w-9", name: "sleepy", status: "hibernated" }, "/work/proj", signal],
+		])
+		const probes = service.callsTo("probeWorkspace")
+		expect(probes.at(-1)).toEqual([{ ...SLEEPY, row: { ...SLEEPY.row, status: "active" } }, signal])
+		const wakeOrder = service.calls.findIndex((c) => c.method === "wakeWorkspace")
+		const probeOrder = service.calls.findLastIndex((c) => c.method === "probeWorkspace")
+		expect(wakeOrder).toBeLessThan(probeOrder)
+	})
+
+	it("wakes an unnamed workspace with the folder name, so the PUT keeps a readable name", async () => {
+		const unnamed = workspace({ id: "w-9", name: "", status: "hibernated" })
+		const service = createFakeRemoteWorkspaceService({ trees: [[unnamed]] })
+		const { ctx } = makeCtx()
+		const wake = await wakeOf(service, ctx)
+		await wake(unnamed, new AbortController().signal)
+		expect(service.callsTo("wakeWorkspace")[0]?.[0]).toEqual({ id: "w-9", name: "proj", status: "hibernated" })
+	})
+
+	it("rejects with the wake failure and does not probe", async () => {
+		const failure = new Error("Authentication failed: 403")
+		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]], failures: { wakeWorkspace: failure } })
+		const { ctx } = makeCtx()
+		const wake = await wakeOf(service, ctx)
+		const probesBefore = service.callsTo("probeWorkspace").length
+		await expect(wake(SLEEPY, new AbortController().signal)).rejects.toBe(failure)
+		expect(service.callsTo("probeWorkspace")).toHaveLength(probesBefore)
+	})
+
+	it("wakes nothing on its own", async () => {
+		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]] })
+		await runRemoteWorkspace(makeCtx().ctx, service)
+		expect(service.callsTo("wakeWorkspace")).toEqual([])
 	})
 })

@@ -140,9 +140,9 @@ On completion, a summary shows the number of files and bytes transferred.
 
 ---
 
-### `/remote-workspace`
+### `/remote-workspaces`
 
-`/remote-workspace` replaces `/remote-sessions`. It lists your workspaces and their sessions
+`/remote-workspaces` replaces `/remote-sessions`. It lists your workspaces and their sessions
 without waking any of them, and lets you open a shell, reattach, start a new session, rename
 and delete. See [remote-workspace.md](remote-workspace.md).
 
@@ -150,7 +150,7 @@ and delete. See [remote-workspace.md](remote-workspace.md).
 
 ## Attached to a session
 
-When you attach to a session with `/remote-workspace`, kimchi gives your terminal to `ssh`. The
+When you attach to a session with `/remote-workspaces`, kimchi gives your terminal to `ssh`. The
 screen then belongs to the kimchi in the workspace. `Ctrl+\` leaves and the session keeps
 running. See [remote-workspace.md](remote-workspace.md#attached-to-a-session).
 
@@ -161,15 +161,15 @@ running. See [remote-workspace.md](remote-workspace.md#attached-to-a-session).
 ### Re-enter a workspace later
 
 ```
-/remote-workspace  # → shows the sessions of a workspace, Enter attaches
+/remote-workspaces # → shows the sessions of a workspace, Enter attaches
 ```
 
 ### Multiple sessions in one workspace
 
 ```
-/remote-workspace  # n on a workspace starts another session
+/remote-workspaces # n on a workspace starts another session
 # in the session
-Ctrl+\             # leave it running, then open /remote-workspace to pick another
+Ctrl+\             # leave it running, then open /remote-workspaces to pick another
 ```
 
 Sessions share the same workspace filesystem but have independent chats.
@@ -198,7 +198,7 @@ exit                         # return to kimchi
 ### Manage sessions and workspaces
 
 ```
-/remote-workspace  # two levels: workspaces, then the sessions of one workspace
+/remote-workspaces # two levels: workspaces, then the sessions of one workspace
                    #   → shows the sessions of a workspace; ← goes back
                    #   Enter on a workspace → shell; on a session → attach
                    #   n → new session; d → delete workspace or stop session; r → rename workspace
@@ -209,7 +209,7 @@ exit                         # return to kimchi
 With tmux in the workspace, the session keeps running. Reattach to it:
 
 ```
-/remote-workspace  # → on the workspace, then Enter on the session
+/remote-workspaces # → on the workspace, then Enter on the session
 ```
 
 ---
@@ -222,11 +222,11 @@ If `rsync` is not on your `PATH`, `/sync` will fail with an install hint. On mac
 
 ### Session not found
 
-If you reference a session that no longer exists, kimchi will suggest using `/remote-workspace` to browse available sessions. Sessions that have finished and been cleaned up server-side cannot be reattached.
+If you reference a session that no longer exists, kimchi will suggest using `/remote-workspaces` to browse available sessions. Sessions that have finished and been cleaned up server-side cannot be reattached.
 
 ### Workspace not found
 
-If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-workspace` to list your available workspaces.
+If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-workspaces` to list your available workspaces.
 
 With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
 

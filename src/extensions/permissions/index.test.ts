@@ -7139,14 +7139,14 @@ describe("permissions:tool_decision emissions", () => {
 				.map(([, text]) => text)
 
 		// Plain yolo: deny rules still apply, so the warning must not say they are off.
-		// Linux and macOS also point to /remote-workspace; Windows has no such command.
+		// Linux and macOS also point to /remote-workspaces; Windows has no such command.
 		const yoloCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, yoloCtx)
 		expect(warningCalls(yoloCtx)[0]).not.toMatch(/deny rules/i)
 		expect(warningCalls(yoloCtx)[0]).toBe(
 			process.platform === "win32"
 				? "Warning: In YOLO Kimchi never asks for permissions."
-				: "Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspace",
+				: "Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspaces",
 		)
 
 		// DANGER flag: the warning must say deny rules are off too.
@@ -7159,7 +7159,7 @@ describe("permissions:tool_decision emissions", () => {
 		expect(warningCalls(dangerCtx)[0]).toContain("ignores your deny rules")
 	})
 
-	it("yolo status keeps the classic text for ACP (rpc mode), which cannot run /remote-workspace", async () => {
+	it("yolo status keeps the classic text for ACP (rpc mode), which cannot run /remote-workspaces", async () => {
 		const ctx = { ...createMockContext([]), mode: "rpc" as const }
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
 		const warnings = vi

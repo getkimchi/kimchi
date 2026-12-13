@@ -28,12 +28,12 @@ afterEach(() => {
 })
 
 describe("getHeaderPromo", () => {
-	it("promotes /remote-workspace on a local machine, with only the command accented", () => {
+	it("promotes /remote-workspaces on a local machine, with only the command accented", () => {
 		setEnv("local")
 		expect(getHeaderPromo(accent)).toEqual({
 			label: "Remote workspaces:",
 			lines: [
-				"Use </remote-workspace> and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop.",
+				"Use </remote-workspaces> and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop.",
 			],
 		})
 	})
@@ -59,17 +59,17 @@ describe("getYoloWarning", () => {
 		expect(getYoloWarning(false, "tui")).toBe("Warning: In YOLO Kimchi never asks for permissions.")
 	})
 
-	it("points a local yolo user to /remote-workspace", () => {
+	it("points a local yolo user to /remote-workspaces", () => {
 		setEnv("local")
 		expect(getYoloWarning(false, "tui")).toBe(
-			"Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspace",
+			"Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspaces",
 		)
 	})
 
 	it("says deny rules are off for the danger flag on a local machine, with the hint", () => {
 		setEnv("local")
 		expect(getYoloWarning(true, "tui")).toBe(
-			"Warning: Kimchi never asks for permissions and ignores your deny rules. Use in /remote-workspace",
+			"Warning: Kimchi never asks for permissions and ignores your deny rules. Use in /remote-workspaces",
 		)
 	})
 

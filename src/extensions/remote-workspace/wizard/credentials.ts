@@ -1,14 +1,14 @@
 import { RemoteAuthError } from "../../../sandbox/cloud/types.js"
 import type { CreateClient } from "./create-client.js"
 import type { WizardUpdate } from "./git-sign-in.js"
-import { type CredentialsState, withCredentials } from "./state.js"
+import { type CredentialsState, credentialTitle, withCredentials } from "./state.js"
 
 function reasonText(err: unknown): string {
 	if (err instanceof RemoteAuthError && err.serverMessage) return err.serverMessage
 	return err instanceof Error ? err.message : String(err)
 }
 
-/** The user's credentials, sorted by env name. Never rejects: a failure is a state the step shows. */
+/** The user's credentials, sorted by the title the step shows. Never rejects: a failure is a state the step shows. */
 export async function loadCredentials(
 	client: Pick<CreateClient, "getSecretMappings" | "listSecretSummaries">,
 	signal?: AbortSignal,
@@ -25,7 +25,7 @@ export async function loadCredentials(
 				const summary = byId.get(secretId)
 				return { env, secretId, name: summary?.name, host: summary?.hostPattern }
 			})
-			.sort((a, b) => a.env.localeCompare(b.env))
+			.sort((a, b) => credentialTitle(a).localeCompare(credentialTitle(b)) || a.env.localeCompare(b.env))
 		return { status: "loaded", rows }
 	} catch (err) {
 		return { status: "failed", message: reasonText(err) }

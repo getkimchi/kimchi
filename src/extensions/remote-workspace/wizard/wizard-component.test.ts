@@ -77,6 +77,53 @@ describe("renderWizard", () => {
 		expect(text(state())).toContain(WIZARD_HELP)
 	})
 
+	describe("the connections step", () => {
+		const apps: GitApp[] = Array.from({ length: 7 }, (_, i) => ({
+			id: `app-${i + 1}`,
+			name: `App${i + 1}`,
+			provider: "other",
+			host: `host${i + 1}.example`,
+			state: "never",
+		}))
+
+		it.each([
+			["a full window", {}],
+			[
+				"a full window during a sign-in",
+				// A real authorize link with client id, redirect and state is about 250 characters.
+				{
+					gitSignIn: {
+						app: GITHUB,
+						phase: "waiting" as const,
+						url: `https://github.com/login/oauth/authorize?${"x".repeat(210)}`,
+					},
+				},
+			],
+		])("fits 24 lines at 80 columns with %s and keeps the tabs", (_label, overrides) => {
+			const s = state({ stepIndex: 2, git: { status: "loaded", apps }, gitCursor: 0, ...overrides })
+			const lines = renderWizard(s, WIZARD_STEPS, testTheme, 80)
+			expect(lines.length).toBeLessThanOrEqual(24)
+			expect(lines.map(stripTerminalSequences).join("\n")).toContain("□ Connections")
+		})
+
+		it("shows 5 rows without a sign-in and 3 rows during one", () => {
+			const idle = text(state({ stepIndex: 2, git: { status: "loaded", apps }, gitCursor: 0 }), 80)
+			expect(idle).toContain("1-5 of 8")
+			const signingIn = text(
+				state({
+					stepIndex: 2,
+					git: { status: "loaded", apps },
+					gitCursor: 0,
+					gitSignIn: { app: GITHUB, phase: "opening" },
+				}),
+				80,
+			)
+			expect(signingIn).toContain("1-3 of 8")
+			expect(signingIn).toContain("> App1")
+			expect(signingIn).not.toContain("App4")
+		})
+	})
+
 	describe("help on the Connections tab", () => {
 		const onConnections = (overrides: Partial<WizardState>) => state({ stepIndex: 2, ...overrides })
 
@@ -214,7 +261,7 @@ describe("renderWizard", () => {
 			expect(out).toContain("Choose which credentials to add to this workspace.")
 			expect(out).toContain("This list is fixed when the workspace is created.")
 			expect(out).toMatch(
-				/ > \[x\] ENV_1\n {7}Github token · github\.com\n {3}\[x\] ENV_2\n {7}npm\n {3}\[x\] ENV_3\n {7}x\.dev\n {3}\[x\] ENV_4\n {3}Add more…\n {3}Opens credentials in the console/,
+				/ > \[x\] Github token\n {7}ENV_1 · github\.com\n {3}\[x\] npm\n {7}ENV_2\n {3}\[x\] ENV_3\n {7}x\.dev\n {3}\[x\] ENV_4\n {3}Add more…\n {3}Opens credentials in the console/,
 			)
 			expect(out).not.toContain("secrets")
 			expect(out).not.toContain("Press r to refresh the list.")
@@ -223,8 +270,40 @@ describe("renderWizard", () => {
 
 		it("shows an unchecked row", () => {
 			const out = text(onCredentials(THREE, { credentialsUnchecked: new Set(["s-2"]) }))
-			expect(out).toContain("[x] ENV_1")
-			expect(out).toContain("[ ] ENV_2")
+			expect(out).toContain("[x] Github token")
+			expect(out).toContain("[ ] npm")
+		})
+
+		it("titles a named credential with its name and describes it with the env var and host", () => {
+			const lines = renderWizard(
+				onCredentials([{ env: "GH_TOKEN", secretId: "s-1", name: "Github token", host: "github.com" }]),
+				WIZARD_STEPS,
+				testTheme,
+				100,
+			)
+			const title = lines.findIndex((l) => stripTerminalSequences(l).includes("[x] Github token"))
+			expect(stripTerminalSequences(lines[title + 1] ?? "")).toMatch(/^ {7}GH_TOKEN · github\.com/)
+			expect(lines[title + 1]).toContain(testTheme.fg("dim", "GH_TOKEN · github.com"))
+		})
+
+		it("describes a named credential without a host with the env var alone", () => {
+			const out = text(onCredentials([{ env: "NPM_TOKEN", secretId: "s-1", name: "npm" }]))
+			expect(out).toMatch(/> \[x\] npm\n {7}NPM_TOKEN\n/)
+		})
+
+		it("titles a credential without a name with its env var and describes it with the host", () => {
+			const out = text(onCredentials([{ env: "AWS_KEY", secretId: "s-1", host: "aws.amazon.com" }]))
+			expect(out).toMatch(/> \[x\] AWS_KEY\n {7}aws\.amazon\.com\n/)
+		})
+
+		it("shows a credential without a name and host on one line", () => {
+			const out = text(onCredentials([{ env: "AWS_KEY", secretId: "s-1" }]))
+			expect(out).toMatch(/> \[x\] AWS_KEY\n {3}Add more…/)
+		})
+
+		it("treats an empty name as no name", () => {
+			const out = text(onCredentials([{ env: "AWS_KEY", secretId: "s-1", name: "", host: "aws.amazon.com" }]))
+			expect(out).toMatch(/> \[x\] AWS_KEY\n {7}aws\.amazon\.com\n/)
 		})
 
 		it("shows 5 rows of a long list around the cursor", () => {
@@ -276,7 +355,7 @@ describe("renderWizard", () => {
 					credentialsUnchecked: new Set(["s-2"]),
 				}),
 			)
-			expect(out).toContain("[ ] ENV_2")
+			expect(out).toContain("[ ] npm")
 			expect(out).toContain("Could not refresh credentials: offline. The list above may be out of date.")
 		})
 
@@ -288,9 +367,12 @@ describe("renderWizard", () => {
 
 		it("shortens a long name at 40 columns and keeps the checkbox", () => {
 			const out = text(onCredentials([{ env: "E".repeat(128), secretId: "s", name: "n".repeat(255) }]), 40)
-			const line = out.split("\n").find((l) => l.includes("EEE")) ?? ""
-			expect(line).toMatch(/^ > \[x\] E+(…|\.\.\.)$/)
+			const line = out.split("\n").find((l) => l.includes("[x]")) ?? ""
+			expect(line).toMatch(/^ > \[x\] n+(…|\.\.\.)$/)
 			expect(visibleWidth(line)).toBeLessThanOrEqual(40)
+			const detail = out.split("\n").find((l) => l.includes("EEE")) ?? ""
+			expect(detail).toMatch(/^ {7}E+(…|\.\.\.)$/)
+			expect(visibleWidth(detail)).toBeLessThanOrEqual(40)
 		})
 
 		it("names the keys of the row under the cursor", () => {

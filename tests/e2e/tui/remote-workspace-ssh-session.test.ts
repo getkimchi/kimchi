@@ -13,11 +13,11 @@ const CTRL_BACKSLASH = "\x1c"
 async function withWorkspace(
 	terminal: Parameters<typeof runKimchiSession>[0],
 	artifactName: string,
-	{ status = "ACTIVE", ...state }: FakeSshState & { status?: "ACTIVE" | "SUSPENDED" },
+	state: FakeSshState,
 	body: (ssh: () => FakeSsh, trace: { step(name: string): void }) => Promise<void>,
 ): Promise<void> {
 	const fake = await startFakeRemoteWorkspace({
-		workspaces: [{ id: "ws-qa", description: "QA Fix 1", status }],
+		workspaces: [{ id: "ws-qa", description: "QA Fix 1", status: "ACTIVE" }],
 	})
 	let ssh: FakeSsh | undefined
 	try {
@@ -48,10 +48,10 @@ test("d stops a running session after a confirm that starts on Cancel", async ({
 		"remote-workspace-ssh-stop",
 		{ tmux: "tmux 3.4", sessions: [{ name: "fix-login" }] },
 		async (ssh, trace) => {
-			terminal.submit("/remote-workspace")
+			terminal.submit("/remote-workspaces")
 			await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 			terminal.keyRight()
-			await waitForText(terminal, /fix-login\s+~\s+Disconnected/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			await waitForText(terminal, /fix-login\s+~\s+Running/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			terminal.keyPress("d")
 			await waitForText(
 				terminal,
@@ -89,9 +89,9 @@ test("d stops a running session after a confirm that starts on Cancel", async ({
 
 test("without tmux the session runs over plain ssh and ends when you leave", async ({ terminal }) => {
 	await withWorkspace(terminal, "remote-workspace-ssh-plain", { tmux: null }, async (ssh, trace) => {
-		terminal.submit("/remote-workspace")
+		terminal.submit("/remote-workspaces")
 		await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-		expect(viewText(terminal)).toMatch(/QA Fix 1 ›\s+-\s+Active/)
+		await waitForText(terminal, /QA Fix 1 ›\s+-\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		terminal.keyRight()
 		await waitForText(terminal, "(no sessions in this workspace)", {
 			timeoutMs: INPUT_TIMEOUT_MS,
@@ -113,7 +113,7 @@ test("without tmux the session runs over plain ssh and ends when you leave", asy
 		trace.step("n runs kimchi over plain ssh without tmux, and the remote screen says why it ends on leave")
 
 		terminal.write(CTRL_BACKSLASH)
-		await waitForText(terminal, "To continue a saved chat, open /remote-workspace.", {
+		await waitForText(terminal, "To continue a saved chat, open /remote-workspaces.", {
 			timeoutMs: INPUT_TIMEOUT_MS,
 			full: false,
 		})
@@ -128,9 +128,9 @@ test("Enter on a saved chat opens it in a new tmux session", async ({ terminal }
 	const id = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
 	const state = { tmux: "tmux 3.4", chats: [{ id, title: "Plan the landing page", cwd: "/home/sandbox/shop" }] }
 	await withWorkspace(terminal, "remote-workspace-ssh-open-chat", state, async (ssh, trace) => {
-		terminal.submit("/remote-workspace")
+		terminal.submit("/remote-workspaces")
 		await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-		expect(viewText(terminal)).toMatch(/QA Fix 1 ›\s+0\s+Active/)
+		await waitForText(terminal, /QA Fix 1 ›\s+0\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		terminal.keyRight()
 		await waitForText(terminal, /> Plan the landing page\s+shop/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		expect(viewText(terminal)).not.toContain("d: stop")
@@ -157,7 +157,7 @@ test("Enter on a saved chat opens it in a new tmux session", async ({ terminal }
 test("a failed chat list keeps the running sessions and offers the resume row", async ({ terminal }) => {
 	const state = { tmux: "tmux 3.4", sessions: [{ name: "fix-login" }], chatsFail: true }
 	await withWorkspace(terminal, "remote-workspace-ssh-chats-fail", state, async (_ssh, trace) => {
-		terminal.submit("/remote-workspace")
+		terminal.submit("/remote-workspaces")
 		await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 		terminal.keyRight()
 		await waitForText(terminal, "Could not list saved chats: no such store.", {
@@ -165,21 +165,27 @@ test("a failed chat list keeps the running sessions and offers the resume row", 
 			full: false,
 		})
 		const view = viewText(terminal)
-		expect(view).toMatch(/> fix-login\s+~\s+Disconnected/)
+		expect(view).toMatch(/> fix-login\s+~\s+Running/)
 		expect(view).toContain("+ Resume a saved chat")
 		trace.step("the panel says why, and the running session stays")
 	})
 })
 
-test("the resume row of a hibernated workspace starts the remote kimchi's saved-chat picker", async ({ terminal }) => {
+test("the resume row of a failed chat list starts the remote kimchi's saved-chat picker", async ({ terminal }) => {
 	await withWorkspace(
 		terminal,
 		"remote-workspace-ssh-resume",
-		{ tmux: "tmux 3.4", status: "SUSPENDED" },
+		{ tmux: "tmux 3.4", chatsFail: true },
 		async (ssh, trace) => {
-			terminal.submit("/remote-workspace")
+			terminal.submit("/remote-workspaces")
 			await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 			terminal.keyRight()
+			await waitForText(terminal, "Could not list saved chats: no such store.", {
+				timeoutMs: STARTUP_TIMEOUT_MS,
+				full: false,
+			})
+			expect(viewText(terminal)).toMatch(/> \+ Start new session/)
+			terminal.keyDown()
 			await waitForText(terminal, /> \+ Resume a saved chat/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 			terminal.submit("")
 			await waitForText(terminal, REMOTE_SCREEN, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })

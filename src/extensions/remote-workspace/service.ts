@@ -9,6 +9,7 @@ import type { SessionRow } from "../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../teleport/ui/workspaces-table.js"
 import { assignWorkspaceSlugs } from "../teleport/workspace-slugs.js"
 import { type ChatListing, listChats, listRunning } from "./sessions/catalog.js"
+import { connectWorkspace } from "./sessions/connect.js"
 import { type KeeperKind, TmuxKeeper } from "./sessions/keeper.js"
 import { createRemoteSsh, type RemoteSsh } from "./sessions/remote-ssh.js"
 import { cleanRemoteText } from "./sessions/remote-text.js"
@@ -49,13 +50,17 @@ export interface RemoteWorkspaceNode {
 	unreachable: boolean
 	/** How sessions run there; undefined when the workspace was not listed or the listing failed. */
 	keeper?: KeeperKind
+	/** True while kimchi asks this running workspace for its sessions. */
+	pending?: boolean
 }
 
 export interface RemoteWorkspaceService {
 	/** verifyApiKey once per command; caches { orgId, userId }. */
 	identity(): Promise<{ orgId: string; userId: string | undefined }>
-	/** listWorkspaces + buildTree. Never PUTs, never resumes. */
-	listWorkspaceTree(signal?: AbortSignal): Promise<RemoteWorkspaceNode[]>
+	/** One list call. Running workspaces come back with pending: true; nothing is probed. Never wakes. */
+	listWorkspaces(signal?: AbortSignal): Promise<RemoteWorkspaceNode[]>
+	/** Probe one running workspace's tmux sessions. Never wakes. Resolves with the settled node (pending unset). */
+	probeWorkspace(node: RemoteWorkspaceNode, signal?: AbortSignal): Promise<RemoteWorkspaceNode>
 	/** The chats of one running workspace. Never wakes it. */
 	listChats(node: RemoteWorkspaceNode, signal?: AbortSignal): Promise<WorkspaceChats>
 	quota(signal?: AbortSignal): Promise<QuotaUsage | undefined>
@@ -63,21 +68,28 @@ export interface RemoteWorkspaceService {
 	deleteWorkspace(id: string): Promise<void>
 	/** Ends the tmux session; the chat stays in the workspace's session store. */
 	stopSession(target: WorkspaceTarget, sessionName: string, signal?: AbortSignal): Promise<void>
+	/** Resume the workspace and wait until it is ready. Wakes it. Rejects with a ConnectError or an abort. */
+	wakeWorkspace(target: WorkspaceTarget, cwd: string, signal?: AbortSignal): Promise<void>
 }
 
 export interface RemoteWorkspaceServiceDeps {
 	/** Called before every backend call, so a token the main session refreshed is picked up. */
 	credentials: () => BearerCredentials
 	endpoint: string | undefined
-	/** Runs with the raw list after each successful listing (the ssh_config sync). */
+	/** Runs with the raw list after each successful listing (the ssh_config sync). Not awaited. */
 	onListed?: (workspaces: Workspace[]) => Promise<void>
 	/** Defaults to the system ssh through kimchi's proxy. */
 	ssh?: RemoteSsh
+	/** Defaults to the shared wake used before a session opens. */
+	connect?: typeof connectWorkspace
 }
+
+const SILENT_STEPS = { onStep: () => {}, onStepDone: () => {}, onNotice: () => {} }
 
 export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): RemoteWorkspaceService {
 	const { endpoint } = deps
 	const ssh = deps.ssh ?? createRemoteSsh()
+	const connect = deps.connect ?? connectWorkspace
 	let identity: Promise<{ orgId: string; userId: string | undefined }> | undefined
 
 	const getIdentity = (): Promise<{ orgId: string; userId: string | undefined }> => {
@@ -96,7 +108,7 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 
 	return {
 		identity: getIdentity,
-		async listWorkspaceTree(signal) {
+		async listWorkspaces(signal) {
 			const { orgId, userId } = await getIdentity()
 			// Deleted workspaces are left out, the same as the console's main list.
 			const workspaces = await listWorkspaces(deps.credentials(), {
@@ -106,8 +118,12 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 				userId,
 				statuses: LIVE_WORKSPACE_STATUSES,
 			})
-			await deps.onListed?.(workspaces)
-			return buildTree(workspaces, { credentials: deps.credentials(), endpoint, signal, ssh })
+			// The sync reports its own errors; it must never delay or fail the browser.
+			void deps.onListed?.(workspaces).catch(() => undefined)
+			return listedNodes(workspaces)
+		},
+		async probeWorkspace(node, signal) {
+			return probeNode(node, { credentials: deps.credentials(), endpoint, signal, ssh })
 		},
 		async listChats(node, signal) {
 			const listing = await listChats({
@@ -141,6 +157,20 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 				signal,
 			)
 		},
+		async wakeWorkspace(target, cwd, signal) {
+			// The panel shows its own progress note, so the connect steps stay silent.
+			await connect(
+				{
+					workspaceId: target.id,
+					workspaceName: target.name,
+					cwd,
+					credentials: deps.credentials(),
+					endpoint,
+					signal,
+				},
+				SILENT_STEPS,
+			)
+		},
 	}
 }
 
@@ -166,37 +196,17 @@ interface Listed {
 }
 
 /**
- * List every running workspace's tmux sessions in one pass and assemble the tree.
- * Listing must never resume a workspace: workspaces that are not running are
- * skipped, and the others use read-only authentication without an upsert or
- * resume.
+ * The nodes of one list call, without any ssh. Running workspaces are marked
+ * pending: their sessions come from probeNode. The others are never probed:
+ * they are not routable, so a probe would only report a false "unreachable".
  */
-export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Promise<RemoteWorkspaceNode[]> {
-	const results = await Promise.allSettled(
-		workspaces.map(async (ws): Promise<Listed | undefined> => {
-			// These workers are not routable; probing them would only report a false "unreachable".
-			if (NOT_PROBED.has(ws.status)) return undefined
-			const listed = await listRunning({
-				workspace: ws,
-				credentials: ctx.credentials,
-				endpoint: ctx.endpoint,
-				ssh: ctx.ssh,
-				signal: ctx.signal,
-			})
-			return { keeper: listed.keeper, sessions: listed.sessions.map((s) => toRow(ws, s)) }
-		}),
-	)
-
+export function listedNodes(workspaces: Workspace[]): RemoteWorkspaceNode[] {
 	const slugMap = assignWorkspaceSlugs(workspaces)
 	// The same list goes to the ssh_config sync, so these match the written Host lines.
 	const aliases = sshHostAliases(workspaces)
 
-	const nodes = workspaces.map((ws, idx): RemoteWorkspaceNode => {
-		const res = results[idx]
-		const listed = res?.status === "fulfilled" ? res.value : undefined
-		const sessions = listed?.sessions ?? []
-		sessions.sort(newestFirst)
-		return {
+	const nodes = workspaces.map((ws): RemoteWorkspaceNode => {
+		const node: RemoteWorkspaceNode = {
 			row: {
 				id: ws.id,
 				name: ws.name,
@@ -206,15 +216,15 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 				createdAt: ws.createdAt,
 				lastActivityAt: ws.lastActivityAt,
 				host: ws.host,
-				sessionCount: sessionCount(listed),
+				sessionCount: "?",
 				cpuMillicores: ws.cpuMillicores,
 				ramBytes: ws.ramBytes,
 				pvcSizeBytes: ws.pvcSizeBytes,
 			},
-			sessions,
-			unreachable: res?.status === "rejected",
-			keeper: listed?.keeper,
+			sessions: [],
+			unreachable: false,
 		}
+		return NOT_PROBED.has(ws.status) ? node : { ...node, pending: true }
 	})
 
 	nodes.sort((a, b) => {
@@ -223,6 +233,35 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 		return bt - at
 	})
 	return nodes
+}
+
+/**
+ * List one running workspace's tmux sessions. It must never resume the
+ * workspace, so it uses read-only authentication without an upsert or resume.
+ * A failure settles as unreachable; only an abort rejects.
+ */
+export async function probeNode(node: RemoteWorkspaceNode, ctx: ProbeContext): Promise<RemoteWorkspaceNode> {
+	const { pending: _pending, ...rest } = node
+	try {
+		const result = await listRunning({
+			workspace: node.row,
+			credentials: ctx.credentials,
+			endpoint: ctx.endpoint,
+			ssh: ctx.ssh,
+			signal: ctx.signal,
+		})
+		const listed: Listed = { keeper: result.keeper, sessions: result.sessions.map((s) => toRow(node.row, s)) }
+		return {
+			...rest,
+			row: { ...node.row, sessionCount: sessionCount(listed) },
+			sessions: listed.sessions.sort(newestFirst),
+			unreachable: false,
+			keeper: listed.keeper,
+		}
+	} catch (err) {
+		if (ctx.signal?.aborted) throw err
+		return { ...rest, row: { ...node.row, sessionCount: "?" }, sessions: [], unreachable: true, keeper: undefined }
+	}
 }
 
 function sessionCount(listed: Listed | undefined): WorkspaceRow["sessionCount"] {

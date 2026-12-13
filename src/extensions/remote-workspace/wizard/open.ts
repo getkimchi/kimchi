@@ -36,8 +36,8 @@ export type CreateWizardOutcome =
 	| { kind: "handed-off" }
 	| { kind: "created"; workspace: WorkspaceTarget; next: "session" | "shell" | "done" }
 
-export const WIZARD_CANCEL_MESSAGE = "No workspace was created. Run /remote-workspace when you're ready."
-export const TEMPLATE_CONSOLE_NEXT = "Create the template in the console, then run /remote-workspace again."
+export const WIZARD_CANCEL_MESSAGE = "No workspace was created. Run /remote-workspaces when you're ready."
+export const TEMPLATE_CONSOLE_NEXT = "Create the template in the console, then run /remote-workspaces again."
 export const READY_CHOICES = ["Start a new session here", "Open a shell", "Done"] as const
 
 export interface ShowWizardOptions {
@@ -64,7 +64,7 @@ function errorText(err: unknown): string {
 }
 
 function stillStartingMessage(name: string): string {
-	return `Workspace "${name}" was created and is still starting. Open it later from /remote-workspace.`
+	return `Workspace "${name}" was created and is still starting. Open it later from /remote-workspaces.`
 }
 
 /** Mount the wizard in the editor slot, as the questionnaire does. */

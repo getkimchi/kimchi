@@ -30,9 +30,9 @@ test("starting a session hands the terminal to the workspace and leaving keeps i
 				expect(viewText(terminal)).not.toContain("REMOTE")
 				trace.step("local kimchi shows no remote label")
 
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).toMatch(/QA Fix 1\s+0\s+Active/)
+				await waitForText(terminal, /QA Fix 1 ›\s+0\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.keyPress("n")
 				await waitForText(terminal, REMOTE_SCREEN, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				const created = (ssh?.read().log ?? []).find((c) => c.includes(" new-session "))
@@ -44,16 +44,16 @@ test("starting a session hands the terminal to the workspace and leaving keeps i
 				await waitForText(terminal, "It keeps running.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
 				expect(view).not.toContain(REMOTE_SCREEN)
-				expect(view).toMatch(/Left [a-z0-9-]+ in QA Fix 1\. It keeps running\. Open \/remote-workspace to return\./)
+				expect(view).toMatch(/Left [a-z0-9-]+ in QA Fix 1\. It keeps running\. Open \/remote-workspaces to return\./)
 				expect(view).not.toContain("REMOTE WORKSPACE")
 				trace.step("Ctrl+\\ leaves, and local kimchi says the session keeps running")
 
 				const name = /Left ([a-z0-9-]+) in QA Fix 1/.exec(view)?.[1] ?? ""
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, /QA Fix 1 ›\s+1\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.keyRight()
 				await waitForText(terminal, "Remote workspace: QA Fix 1", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).toMatch(new RegExp(`${name}\\s+Disconnected`))
+				expect(viewText(terminal)).toMatch(new RegExp(`${name}\\s+~\\s+Running`))
 				trace.step("→ lists the session that is still running")
 			},
 		)

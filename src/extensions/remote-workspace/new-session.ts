@@ -36,12 +36,12 @@ const SUFFIX_LENGTH = 6
 const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 export const PROGRESS_TITLE = "Remote workspace"
-export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
+export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspaces."
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
 	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
 
-const INTERACTIVE_ONLY = "/remote-workspace needs the interactive terminal."
+const INTERACTIVE_ONLY = "/remote-workspaces needs the interactive terminal."
 const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
 
 /** Wait copy for the progress overlay: only a hibernated workspace is resumed. */
@@ -69,12 +69,12 @@ export function newSessionName(cwd: string, suffix: string = randomSuffix()): st
 }
 
 export function leftRunningNotice(session: string, workspace: string): string {
-	return `Left ${session} in ${workspace}. It keeps running. Open /remote-workspace to return.`
+	return `Left ${session} in ${workspace}. It keeps running. Open /remote-workspaces to return.`
 }
 
 export function endedNotice(session: string, workspace: string): string {
 	// A session may end before any chat was made, so the text does not claim one exists.
-	return `Session ${session} in ${workspace} ended. To continue a saved chat, open /remote-workspace.`
+	return `Session ${session} in ${workspace} ended. To continue a saved chat, open /remote-workspaces.`
 }
 
 export function goneNotice(session: string): string {
@@ -127,7 +127,7 @@ function requireHandoffTui(ctx: TeleportContext): HandoffTui {
 		if (missing.length > 0) {
 			refuse(
 				ctx,
-				`/remote-workspace cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+				`/remote-workspaces cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
 			)
 		}
 		refuse(ctx, INTERACTIVE_ONLY)
