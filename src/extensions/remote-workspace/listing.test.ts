@@ -4,9 +4,12 @@ import type { PanelUpdate } from "./browser/panel.js"
 import {
 	BACKGROUND_LIMIT,
 	forgetChats,
+	forgetKeptSession,
 	forgetWorkspace,
+	keepNode,
 	keptChats,
 	keptNodes,
+	keptTitles,
 	resetListingCache,
 	startListing,
 } from "./listing.js"
@@ -450,11 +453,163 @@ describe("kept between opens", () => {
 		expect(keptNodes()).toEqual([a])
 	})
 
+	it("keepNode replaces the workspace by ID, keeps the order, and forgets only its chats", async () => {
+		const a = settled(node("a", { status: "hibernated" }), 0)
+		const b = settled(node("b"), 1)
+		const c = settled(node("c"), 2)
+		const t = controlled([[a, b, c]])
+		const listing = startListing(t.service, new AbortController().signal)
+		await listing.fresh
+		listing.loadChats(a, new AbortController().signal)
+		listing.loadChats(b, new AbortController().signal)
+		t.chats.get("a")?.resolve(CHATS)
+		t.chats.get("b")?.resolve(CHATS)
+		await flush()
+		const woken = settled(node("a"), 3)
+		keepNode(woken)
+		expect(keptNodes()).toEqual([woken, b, c])
+		expect(keptChats("a")).toBeUndefined()
+		expect(keptChats("b")).toBe(CHATS)
+	})
+
+	it("keepNode ignores a workspace the kept list does not hold", async () => {
+		const a = settled(node("a"), 1)
+		const t = controlled([[a]])
+		await startListing(t.service, new AbortController().signal).fresh
+		keepNode(settled(node("z"), 2))
+		expect(keptNodes()).toEqual([a])
+	})
+
 	it("has nothing kept before the first list", () => {
 		expect(keptNodes()).toBeUndefined()
 		expect(keptChats("a")).toBeUndefined()
 		forgetWorkspace("a")
 		forgetChats("a")
+		keepNode(settled(node("a"), 1))
 		expect(keptNodes()).toBeUndefined()
+		expect(keptChats("a")).toBeUndefined()
+	})
+})
+
+describe("forgetKeptSession", () => {
+	function runningSession(sessionName: string): RemoteSessionNode {
+		return { workspaceId: "a", workspaceName: "a", sessionName, status: "active", clientConnected: false }
+	}
+
+	function withSessions(id: string, count: number | "?" | "-", names: string[]): RemoteWorkspaceNode {
+		const { pending: _pending, ...rest } = node(id)
+		return {
+			...rest,
+			row: { ...rest.row, sessionCount: count },
+			sessions: names.map((n) => ({ ...runningSession(n), workspaceId: id })),
+			keeper: "tmux",
+		}
+	}
+
+	async function keep(nodes: RemoteWorkspaceNode[]): Promise<void> {
+		await startListing(createFakeRemoteWorkspaceService({ trees: [nodes] }), new AbortController().signal).fresh
+	}
+
+	it("removes the session and lowers the count", async () => {
+		const b = withSessions("b", 1, ["s-1"])
+		await keep([withSessions("a", 2, ["s-1", "s-2"]), b])
+		forgetKeptSession("a", "s-1")
+		expect(keptNodes()).toEqual([withSessions("a", 1, ["s-2"]), b])
+	})
+
+	it("never lowers the count below 0", async () => {
+		await keep([withSessions("a", 0, ["s-1"])])
+		forgetKeptSession("a", "s-1")
+		expect(keptNodes()).toEqual([withSessions("a", 0, [])])
+	})
+
+	it.each(["?", "-"] as const)("keeps a %s count", async (count) => {
+		await keep([withSessions("a", count, ["s-1"])])
+		forgetKeptSession("a", "s-1")
+		expect(keptNodes()).toEqual([withSessions("a", count, [])])
+	})
+
+	it("does nothing for an unknown workspace", async () => {
+		const a = withSessions("a", 1, ["s-1"])
+		await keep([a])
+		forgetKeptSession("z", "s-1")
+		expect(keptNodes()).toEqual([a])
+	})
+
+	it("does nothing without a kept list", () => {
+		forgetKeptSession("a", "s-1")
+		expect(keptNodes()).toBeUndefined()
+		expect(keptTitles("a")).toBeUndefined()
+	})
+
+	it("does nothing for an unknown session", async () => {
+		const a = withSessions("a", 1, ["s-1"])
+		await keep([a])
+		forgetKeptSession("a", "s-9")
+		expect(keptNodes()).toEqual([a])
+	})
+})
+
+describe("keptTitles", () => {
+	function titled(sessionName: string, title?: string): RemoteSessionNode {
+		return { workspaceId: "a", workspaceName: "a", sessionName, status: "active", clientConnected: false, title }
+	}
+
+	async function loadChats(chats: WorkspaceChats, id = "a"): Promise<void> {
+		const a = settled(node(id), chats.sessions.length)
+		const t = controlled([[a]])
+		const listing = startListing(t.service, new AbortController().signal)
+		await listing.fresh
+		const load = listing.loadChats(a, new AbortController().signal)
+		t.chats.get(id)?.resolve(chats)
+		await load
+	}
+
+	it("holds the titles of a loaded list, by tmux session name", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build"), titled("s-2")], saved: [] })
+		expect(keptTitles("a")).toEqual(new Map([["s-1", "Fix the build"]]))
+	})
+
+	it("is undefined for a workspace never loaded", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build")], saved: [] })
+		expect(keptTitles("b")).toBeUndefined()
+	})
+
+	it("survives forgetChats", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build")], saved: [] })
+		forgetChats("a")
+		expect(keptChats("a")).toBeUndefined()
+		expect(keptTitles("a")?.get("s-1")).toBe("Fix the build")
+	})
+
+	it("is cleared by forgetWorkspace", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build")], saved: [] })
+		forgetWorkspace("a")
+		expect(keptTitles("a")).toBeUndefined()
+	})
+
+	it("is cleared by resetListingCache", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build")], saved: [] })
+		resetListingCache()
+		expect(keptTitles("a")).toBeUndefined()
+	})
+
+	it("is replaced by a later load", async () => {
+		await loadChats({ sessions: [titled("s-1", "Fix the build"), titled("s-2", "Old")], saved: [] })
+		await loadChats({ sessions: [titled("s-2", "New")], saved: [] })
+		expect(keptTitles("a")).toEqual(new Map([["s-2", "New"]]))
+	})
+
+	it("keeps nothing from a load that ends after the panel closed", async () => {
+		const a = settled(node("a"), 1)
+		const t = controlled([[a]])
+		const controller = new AbortController()
+		const listing = startListing(t.service, controller.signal)
+		await listing.fresh
+		const load = listing.loadChats(a, new AbortController().signal)
+		controller.abort()
+		t.chats.get("a")?.resolve({ sessions: [titled("s-1", "Fix the build")], saved: [] })
+		await load
+		expect(keptTitles("a")).toBeUndefined()
 	})
 })

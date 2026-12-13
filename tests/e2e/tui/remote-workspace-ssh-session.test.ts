@@ -67,14 +67,17 @@ test("d stops a running session after a confirm that starts on Cancel", async ({
 
 			terminal.keyDown()
 			terminal.submit("")
-			await waitForText(terminal, /QA Fix 1 ›\s+0\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+			await waitForText(terminal, /│\s+Stopped fix-login\s+│/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 			const remote = ssh().read()
 			expect(remote.log.some((c) => c.includes("kill-session -t '=fix-login'"))).toBe(true)
 			expect(remote.sessions).toEqual([])
-			trace.step("Stop ends the tmux session and the refreshed list counts none")
+			expect(viewText(terminal)).toContain("Remote workspace: QA Fix 1")
+			expect(viewText(terminal)).not.toMatch(/fix-login\s+~\s+Running/)
+			trace.step("Stop ends the tmux session and the browser stays on the sessions, without it")
 
-			expect(viewText(terminal)).toMatch(/│\s+Stopped fix-login\s+│/)
-			trace.step("the browser says what was stopped")
+			terminal.keyLeft()
+			await waitForText(terminal, /QA Fix 1 ›\s+0\s+Active/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("← shows the workspace list, which counts none")
 
 			// The browser covers the same notice in the chat; close it to read that one.
 			terminal.keyEscape()
@@ -104,13 +107,14 @@ test("without tmux the session runs over plain ssh and ends when you leave", asy
 		const log = ssh().read().log
 		expect(log.some((c) => c.includes(" new-session "))).toBe(false)
 		expect(log.at(-1)).toBe(
-			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && exec bash -lc 'exec kimchi'",
+			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
 		await waitForText(terminal, "FAKE NOTICE This workspace has no tmux 3.2+", {
 			timeoutMs: INPUT_TIMEOUT_MS,
 			full: false,
 		})
-		trace.step("n runs kimchi over plain ssh without tmux, and the remote screen says why it ends on leave")
+		expect(viewText(terminal)).toContain("Connecting to QA Fix 1…")
+		trace.step("n runs kimchi over plain ssh without tmux, and the remote screen says where and why it ends on leave")
 
 		terminal.write(CTRL_BACKSLASH)
 		await waitForText(terminal, "To continue a saved chat, open /remote-workspaces.", {
@@ -141,7 +145,7 @@ test("Enter on a saved chat opens it in a new tmux session", async ({ terminal }
 			.log.find((c) => c.includes(" new-session "))
 		expect(created).toMatch(/-s 'shop-[a-z0-9]{6}' -c '\/home\/sandbox\/shop'/)
 		expect(created).toContain(
-			`bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/.config/kimchi/harness/sessions/--x--/2026_${id}.jsonl'`,
+			`bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --session "$1"' kimchi '/home/sandbox/.config/kimchi/harness/sessions/--x--/2026_${id}.jsonl'`,
 		)
 		trace.step("Enter starts kimchi with the chat's file, in the chat's folder")
 
@@ -192,7 +196,7 @@ test("the resume row of a failed chat list starts the remote kimchi's saved-chat
 			const created = ssh()
 				.read()
 				.log.find((c) => c.includes(" new-session "))
-			expect(created).toContain("bash -lc 'exec kimchi --resume'")
+			expect(created).toContain("bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'")
 			expect(created).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox'/)
 			trace.step("Enter on the resume row starts kimchi --resume in tmux")
 

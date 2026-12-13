@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { RemoteWorkspaceNode } from "../service.js"
+import { ConnectError, NOT_READY_MESSAGE } from "../sessions/connect.js"
 import {
 	canWake,
 	HIBERNATED_NOTE,
@@ -50,6 +51,28 @@ describe("wake copy", () => {
 })
 
 describe("Wakes", () => {
+	async function failedWith(err: unknown) {
+		const wakes = new Wakes(() => Promise.reject(err), vi.fn(), vi.fn())
+		wakes.start(node("hibernated"))
+		await new Promise((r) => setTimeout(r, 0))
+		return wakes.get("ws-1")
+	}
+
+	it("says try again once when the workspace did not start in time", async () => {
+		const state = await failedWith(new ConnectError("not-ready", NOT_READY_MESSAGE))
+		expect(state).toEqual({ kind: "failed", reason: "The workspace did not start in time" })
+		expect(wakeNote(node("hibernated"), state)).toBe(
+			"Could not resume the workspace: The workspace did not start in time. Press Enter to try again.",
+		)
+	})
+
+	it("keeps the own message of an auth connect error", async () => {
+		const state = await failedWith(new ConnectError("auth", "Authentication failed: 403."))
+		expect(wakeNote(node("hibernated"), state)).toBe(
+			"Could not resume the workspace: Authentication failed: 403. Press Enter to try again.",
+		)
+	})
+
 	it("reports a non-Error rejection as text", async () => {
 		const onChange = vi.fn()
 		const wakes = new Wakes(() => Promise.reject("plain text"), vi.fn(), onChange)

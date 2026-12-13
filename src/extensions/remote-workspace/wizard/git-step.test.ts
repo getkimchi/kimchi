@@ -2,7 +2,15 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
 import { testTheme } from "../../__mocks__/theme.js"
 import type { GitApp } from "../git-connect/client.js"
-import { GIT_LOADING, GIT_NO_APPS, GIT_NOTE, GIT_PROMPT, gitAlreadyConnectedText, gitStep } from "./git-step.js"
+import {
+	GIT_CONNECTED_NOTE,
+	GIT_CONTINUE_ROW,
+	GIT_LOADING,
+	GIT_NO_APPS,
+	GIT_NOTE,
+	GIT_PROMPT,
+	gitStep,
+} from "./git-step.js"
 import {
 	initialWizardState,
 	reduceWizard,
@@ -97,6 +105,14 @@ describe("git step render", () => {
 		expect(out.trimEnd().endsWith("> Continue")).toBe(true)
 	})
 
+	it("colors the selected Continue row with the accent, as on Credentials", () => {
+		const selected = gitStep.render(onGit([GITHUB], { gitCursor: 1 }), testTheme, 120)
+		expect(selected).toContain(`${testTheme.fg("accent", "> ")}${testTheme.fg("accent", GIT_CONTINUE_ROW)}`)
+		const unselected = gitStep.render(onGit([GITHUB], { gitCursor: 0 }), testTheme, 120)
+		expect(unselected).toContain(`  ${GIT_CONTINUE_ROW}`)
+		expect(unselected.join("\n")).not.toContain(testTheme.fg("accent", GIT_CONTINUE_ROW))
+	})
+
 	it("lists other apps below GitHub and GitLab", () => {
 		const out = text(onGit([GITHUB, GITLAB, SENTRY]))
 		expect(out).toMatch(/^ {2}Sentry {2}not connected\n {6}sentry\.io$/m)
@@ -125,18 +141,19 @@ describe("git step render", () => {
 			state: "never",
 		}))
 
-		it("shows 5 rows with Continue under the cursor and the 4-8 of 8 line", () => {
+		it("shows 5 rows with Continue under the cursor and the 4-7 of 7 line", () => {
 			const base = { ...initialWizardState({ firstWorkspace: false, name: "proj" }), stepIndex: GIT }
 			const out = text(withGitApps(base, { status: "loaded", apps }))
 			expect(out).toMatch(/^> Continue$/m)
-			expect(out).toContain("4-8 of 8")
+			expect(out).toContain("4-7 of 7")
+			expect(out).not.toContain("of 8")
 			for (const name of ["App4", "App5", "App6", "App7"]) expect(out).toMatch(new RegExp(`^ {2}${name} {2}`, "m"))
 			for (const name of ["App1", "App2", "App3"]) expect(out).not.toContain(name)
 		})
 
-		it("shows 1-5 of 8 with the cursor on the first row", () => {
+		it("shows 1-5 of 7 with the cursor on the first row", () => {
 			const out = text(onGit(apps))
-			expect(out).toContain("1-5 of 8")
+			expect(out).toContain("1-5 of 7")
 			expect(out).toMatch(/^> App1 {2}not connected$/m)
 			expect(out).toContain("App5")
 			expect(out).not.toContain("App6")
@@ -150,8 +167,14 @@ describe("git step render", () => {
 			const out = text(state)
 			expect(state.gitCursor).toBe(2)
 			expect(out).toMatch(/^> App3 {2}not connected$/m)
-			expect(out).toContain("1-5 of 8")
+			expect(out).toContain("1-5 of 7")
 			expect(out).toContain("App1")
+		})
+
+		it("counts only the apps when the window ends on Continue with 5 apps", () => {
+			const out = text(onGit(apps.slice(0, 5), { gitCursor: 5 }))
+			expect(out).toMatch(/^> Continue$/m)
+			expect(out).toContain("2-5 of 5")
 		})
 
 		it("has no position line with 5 rows or fewer", () => {
@@ -214,10 +237,102 @@ describe("git step render", () => {
 		expect(text(onGit([long]), 40)).toMatch(/not connected$/m)
 	})
 
-	it("keeps the status visible at a tiny width", () => {
+	it("keeps the whole title and cuts the status at width 20", () => {
 		const out = text(onGit([GITHUB]), 20)
-		expect(out).toMatch(/^> .+ {2}not connected$/m)
+		expect(out).toMatch(/^> Github {2}not con\.\.\.$/m)
 		expect(out).toMatch(/^ {6}github\.com$/m)
+	})
+
+	it("keeps the first characters of a long title at tiny widths", () => {
+		const long: GitApp = { ...GITHUB, name: "Production-github-app" }
+		expect(text(onGit([long]), 20)).toMatch(/^> Pro\.\.\. {2}not con\.\.\.$/m)
+		expect(text(onGit([long]), 12)).toMatch(/^> Pro\.\.\.$/m)
+		expect(text(onGit([long]), 6)).toMatch(/^> P\.\.\.$/m)
+	})
+
+	it("drops the status when only dots of it would fit", () => {
+		expect(text(onGit([GITHUB]), 12)).toMatch(/^> Github$/m)
+		expect(text(onGit([GITHUB]), 13)).toMatch(/^> Github$/m)
+		expect(text(onGit([GITHUB]), 14)).toMatch(/^> Github {2}n\.\.\.$/m)
+	})
+
+	it("keeps a short title whole at a tiny width", () => {
+		const short: GitApp = { ...GITHUB, name: "GH" }
+		expect(text(onGit([short]), 6)).toMatch(/^> GH$/m)
+	})
+
+	it.each([20, 12, 6])("fits every line in width %i and does not throw", (width) => {
+		const long: GitApp = { ...GITHUB, name: "Production-github-app" }
+		const states = [
+			onGit([long, CONNECTED, GITLAB]),
+			onGit([long, CONNECTED, GITLAB], { gitCursor: 1 }),
+			onGit([long, CONNECTED, GITLAB], { gitCursor: 3 }),
+		]
+		for (const state of states) {
+			for (const line of gitStep.render(state, testTheme, width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		}
+	})
+
+	it("shows the same rows at 80 columns as before the tiny-width rule", () => {
+		const long: GitApp = { ...GITHUB, name: "n".repeat(100) }
+		const out = text(onGit([CONNECTED, GITHUB, GITLAB, long], { gitCursor: 2 }), 80)
+		expect(out).toMatch(/^ {2}Github-kimchi {2}✓ connected$/m)
+		expect(out).toMatch(/^ {2}Github {2}not connected$/m)
+		expect(out).toMatch(/^> Gitlab {2}reconnect$/m)
+		// The old rule gave the title 80 - 4 - 13 columns.
+		expect(out).toMatch(new RegExp(`^ {2}${"n".repeat(60)}\\.\\.\\. {2}not connected$`, "m"))
+	})
+
+	describe("the last line", () => {
+		const lastLines = (state: WizardState) => gitStep.render(state, testTheme, 120).slice(-2)
+
+		it("shows the dim console note on a connected row", () => {
+			const lines = lastLines(onGit([CONNECTED, GITHUB], { gitCursor: 0 }))
+			expect(GIT_CONNECTED_NOTE).toBe("To use a different account, disconnect the app in the Kimchi console first.")
+			expect(lines).toEqual(["", testTheme.fg("dim", GIT_CONNECTED_NOTE)])
+		})
+
+		it.each([
+			["a not connected row", 1],
+			["a reconnect row", 2],
+			["the Continue row", 3],
+		])("is empty on %s", (_label, gitCursor) => {
+			const state = onGit([CONNECTED, GITHUB, GITLAB], { gitCursor })
+			expect(lastLines(state)).toEqual(["", ""])
+			expect(text(state)).not.toContain(GIT_CONNECTED_NOTE)
+		})
+
+		it("shows a sign-in message in place of the note", () => {
+			const gitMessage = { text: "Github sign-in did not finish in time. Try again.", severity: "warning" as const }
+			const state = onGit([CONNECTED, GITHUB], { gitCursor: 0, gitMessage })
+			expect(lastLines(state)).toEqual(["", testTheme.fg("warning", gitMessage.text)])
+			expect(text(state)).not.toContain(GIT_CONNECTED_NOTE)
+		})
+
+		it("shows the sign-in text in place of the note and adds no line", () => {
+			const state = onGit([CONNECTED, GITHUB], { gitCursor: 0, gitSignIn: { app: GITHUB, phase: "opening" } })
+			const out = text(state)
+			expect(out).not.toContain(GIT_CONNECTED_NOTE)
+			expect(out.trimEnd().endsWith("Opening Github in your browser…")).toBe(true)
+		})
+
+		it("keeps the step height as the cursor moves between rows", () => {
+			const apps = [CONNECTED, GITHUB, GITLAB]
+			const heights = [0, 1, 2, 3].map((gitCursor) => gitStep.render(onGit(apps, { gitCursor }), testTheme, 80).length)
+			expect(new Set(heights).size).toBe(1)
+		})
+
+		it("wraps the note at a narrow width", () => {
+			const out = text(onGit([CONNECTED], { gitCursor: 0 }), 30)
+			expect(out.replace(/\n/g, " ")).toContain(GIT_CONNECTED_NOTE)
+		})
+
+		it("has no slot without listed apps", () => {
+			for (const state of [onGit(undefined), onGit([])]) {
+				expect(text(state).trimEnd().endsWith("> Continue")).toBe(true)
+				expect(gitStep.render(state, testTheme, 120).at(-1)).not.toBe("")
+			}
+		})
 	})
 })
 
@@ -249,14 +364,9 @@ describe("git step keys", () => {
 		expect(result.state.gitMessage).toBeUndefined()
 	})
 
-	it("Enter on a connected row says it is already connected", () => {
+	it("Enter on a connected row does nothing", () => {
 		const state = onGit([CONNECTED, GITHUB], { gitCursor: 0 })
-		const result = press(state, enter)
-		expect(result.effects).toEqual([])
-		expect(result.state.gitSignIn).toBeUndefined()
-		expect(result.state.stepIndex).toBe(GIT)
-		expect(result.state.gitMessage).toEqual({ text: "Github-kimchi is already connected.", severity: "info" })
-		expect(gitAlreadyConnectedText("Sentry")).toBe("Sentry is already connected.")
+		expect(press(state, enter)).toEqual({ state, effects: [] })
 	})
 
 	it("Enter on a second app of a connected host starts its sign-in", () => {
@@ -265,15 +375,23 @@ describe("git step keys", () => {
 		expect(result.state.gitSignIn).toEqual({ app: GITHUB, phase: "opening" })
 	})
 
-	it("shows the already connected message on the tab", () => {
-		const state = press(onGit([CONNECTED, GITHUB], { gitCursor: 0 }), enter).state
-		expect(text(state)).toContain("Github-kimchi is already connected.")
+	it("shows the console note on the tab, before and after Enter on a connected row", () => {
+		const state = onGit([CONNECTED, GITHUB], { gitCursor: 0 })
+		expect(text(state)).toContain(GIT_CONNECTED_NOTE)
+		expect(text(press(state, enter).state)).toContain(GIT_CONNECTED_NOTE)
+		expect(text(state)).not.toContain("is already connected")
 	})
 
-	it("moving the cursor clears the already connected message", () => {
-		const state = press(onGit([CONNECTED, GITHUB], { gitCursor: 0 }), enter).state
+	it("moving the cursor away from a connected row hides the console note", () => {
+		const state = onGit([GITHUB, CONNECTED, GITLAB], { gitCursor: 1 })
+		expect(text(press(state, down).state)).not.toContain(GIT_CONNECTED_NOTE)
+		expect(text(press(state, up).state)).not.toContain(GIT_CONNECTED_NOTE)
+		expect(text(press(state, up, down).state)).toContain(GIT_CONNECTED_NOTE)
+	})
+
+	it("moving the cursor clears an info message", () => {
+		const state = onGit([GITHUB, GITLAB], { gitMessage: { text: "note", severity: "info" } })
 		expect(press(state, down).state.gitMessage).toBeUndefined()
-		expect(press(state, up).state.gitMessage).toBeUndefined()
 	})
 
 	it("moving the cursor keeps a timeout or error message", () => {

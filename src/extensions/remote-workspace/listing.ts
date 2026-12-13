@@ -5,18 +5,21 @@
  */
 
 import type { PanelFeed, PanelMessage, PanelUpdate } from "./browser/panel.js"
-import type { RemoteWorkspaceNode, RemoteWorkspaceService, WorkspaceChats } from "./service.js"
+import { isRunning, type RemoteWorkspaceNode, type RemoteWorkspaceService, type WorkspaceChats } from "./service.js"
 
 /** Probes and chat preloads together: each spawns ssh, and a preload also starts a remote kimchi. */
 export const BACKGROUND_LIMIT = 3
 
 let keptList: RemoteWorkspaceNode[] | undefined
 const keptChatsById = new Map<string, WorkspaceChats>()
+/** By workspace ID, then tmux session name. */
+const keptTitlesById = new Map<string, Map<string, string>>()
 
 /** For tests: forget the kept list and sessions. */
 export function resetListingCache(): void {
 	keptList = undefined
 	keptChatsById.clear()
+	keptTitlesById.clear()
 }
 
 /** The last list, with every probe that settled; undefined before the first list. */
@@ -28,15 +31,47 @@ export function keptChats(workspaceId: string): WorkspaceChats | undefined {
 	return keptChatsById.get(workspaceId)
 }
 
+/** The last chat title kimchi saw for each tmux session, so a failed chat list can still show it. */
+export function keptTitles(workspaceId: string): ReadonlyMap<string, string> | undefined {
+	return keptTitlesById.get(workspaceId)
+}
+
 /** After a delete: the next open must not show the workspace until a fresh list says so. */
 export function forgetWorkspace(workspaceId: string): void {
 	keptList = keptList?.filter((node) => node.row.id !== workspaceId)
 	keptChatsById.delete(workspaceId)
+	keptTitlesById.delete(workspaceId)
+}
+
+/** A result kimchi learned outside the listing, such as a wake, so the next open shows it. */
+export function keepNode(node: RemoteWorkspaceNode): void {
+	if (!keptList?.some((kept) => kept.row.id === node.row.id)) return
+	keptList = keptList.map((kept) => (kept.row.id === node.row.id ? node : kept))
+	keptChatsById.delete(node.row.id)
 }
 
 /** After the sessions of a workspace changed. */
 export function forgetChats(workspaceId: string): void {
+	// The titles stay: a stop or a new session does not change the titles of the other sessions.
 	keptChatsById.delete(workspaceId)
+}
+
+/** After a stop: the next open must not count or list the stopped session. */
+export function forgetKeptSession(workspaceId: string, sessionName: string): void {
+	keptList = keptList?.map((node) => {
+		if (node.row.id !== workspaceId) return node
+		const sessions = node.sessions.filter((s) => s.sessionName !== sessionName)
+		if (sessions.length === node.sessions.length) return node
+		const count = node.row.sessionCount
+		const sessionCount = typeof count === "number" ? Math.max(0, count - 1) : count
+		return { ...node, row: { ...node.row, sessionCount }, sessions }
+	})
+}
+
+function titlesOf(chats: WorkspaceChats): Map<string, string> {
+	const titles = new Map<string, string>()
+	for (const session of chats.sessions) if (session.title) titles.set(session.sessionName, session.title)
+	return titles
 }
 
 export interface Listing {
@@ -51,7 +86,7 @@ export interface Listing {
 
 /** Only then can kimchi list the chats without waking the workspace. */
 function canPreload(node: RemoteWorkspaceNode): boolean {
-	return (node.row.status === "active" || node.row.status === "idle") && !node.unreachable && !node.pending
+	return isRunning(node) && !node.pending
 }
 
 function sessionNames(sessions: { sessionName: string }[]): string {
@@ -136,6 +171,7 @@ export function startListing(service: RemoteWorkspaceService, signal: AbortSigna
 				// A closed panel's result could overwrite what a later action forgot.
 				if (!signal.aborted) {
 					keptChatsById.set(id, chats)
+					keptTitlesById.set(id, titlesOf(chats))
 					loadedHere.add(id)
 				}
 				return chats
@@ -173,9 +209,8 @@ export function startListing(service: RemoteWorkspaceService, signal: AbortSigna
 		if (signal.aborted) return nodes
 		keptList = nodes
 		emit({ kind: "nodes", nodes })
-		listed.forEach((node, index) => {
-			const shown = nodes[index]
-			if (node.pending && shown) probe(shown)
+		nodes.forEach((shown, index) => {
+			if (listed[index].pending) probe(shown)
 		})
 		return nodes
 	})

@@ -75,10 +75,18 @@ export function isUsableTmux(version: TmuxVersion | undefined): boolean {
 	return version.minor >= MIN_TMUX.minor
 }
 
+/**
+ * Shown while kimchi loads, which takes seconds. No newline: `\r` leaves the
+ * cursor at the line start, so kimchi's first frame draws over the text. It
+ * sits inside the single-quoted `bash -lc` script, so it must hold no `'`,
+ * and no `%` or `\` because printf reads it as the format.
+ */
+const STARTING_LINE = 'printf "Starting kimchi…\\r"'
+
 function kimchiLaunch({ resume, chatPath }: StartSpec, quote: (value: string) => string): string {
 	// The path is an argument of its own, so it is quoted only once.
-	if (chatPath !== undefined) return `bash -lc 'exec kimchi --session "$1"' kimchi ${quote(chatPath)}`
-	return resume ? "bash -lc 'exec kimchi --resume'" : "bash -lc 'exec kimchi'"
+	if (chatPath !== undefined) return `bash -lc '${STARTING_LINE}; exec kimchi --session "$1"' kimchi ${quote(chatPath)}`
+	return `bash -lc '${STARTING_LINE}; exec kimchi${resume ? " --resume" : ""}'`
 }
 
 /** tmux reads a `;` at the end of an argument as the end of the command, so that one is escaped. */

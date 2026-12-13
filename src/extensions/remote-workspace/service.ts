@@ -8,6 +8,7 @@ import { sshHostAliases } from "../teleport/ssh-config/render.js"
 import type { SessionRow } from "../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../teleport/ui/workspaces-table.js"
 import { assignWorkspaceSlugs } from "../teleport/workspace-slugs.js"
+import { type Identity, keptIdentity } from "./identity.js"
 import { type ChatListing, listChats, listRunning } from "./sessions/catalog.js"
 import { connectWorkspace } from "./sessions/connect.js"
 import { type KeeperKind, TmuxKeeper } from "./sessions/keeper.js"
@@ -55,8 +56,8 @@ export interface RemoteWorkspaceNode {
 }
 
 export interface RemoteWorkspaceService {
-	/** verifyApiKey once per command; caches { orgId, userId }. */
-	identity(): Promise<{ orgId: string; userId: string | undefined }>
+	/** verifyApiKey once per API key and endpoint in this process; caches { orgId, userId }. */
+	identity(): Promise<Identity>
 	/** One list call. Running workspaces come back with pending: true; nothing is probed. Never wakes. */
 	listWorkspaces(signal?: AbortSignal): Promise<RemoteWorkspaceNode[]>
 	/** Probe one running workspace's tmux sessions. Never wakes. Resolves with the settled node (pending unset). */
@@ -90,18 +91,23 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 	const { endpoint } = deps
 	const ssh = deps.ssh ?? createRemoteSsh()
 	const connect = deps.connect ?? connectWorkspace
-	let identity: Promise<{ orgId: string; userId: string | undefined }> | undefined
+	let identity: Promise<Identity> | undefined
 
-	const getIdentity = (): Promise<{ orgId: string; userId: string | undefined }> => {
+	const getIdentity = (): Promise<Identity> => {
+		// The service keeps its own promise too, so one run checks once even if the token is
+		// refreshed while it runs. The module cache is what later runs reuse.
 		if (!identity) {
-			identity = verifyApiKey(deps.credentials(), { endpoint }).then(
-				(verified) => ({ orgId: verified.organizationId, userId: verified.userId }),
-				(err) => {
-					// A failed verify must not stick: the next command call retries.
-					identity = undefined
-					throw err
-				},
-			)
+			const credentials = deps.credentials()
+			identity = keptIdentity(credentials.token, endpoint, () =>
+				verifyApiKey(credentials, { endpoint }).then((verified) => ({
+					orgId: verified.organizationId,
+					userId: verified.userId,
+				})),
+			).catch((err) => {
+				// A failed verify must not stick: the next command call retries.
+				identity = undefined
+				throw err
+			})
 		}
 		return identity
 	}
@@ -190,11 +196,6 @@ export interface ProbeContext {
 	ssh: RemoteSsh
 }
 
-interface Listed {
-	keeper: KeeperKind
-	sessions: SessionRow[]
-}
-
 /**
  * The nodes of one list call, without any ssh. Running workspaces are marked
  * pending: their sessions come from probeNode. The others are never probed:
@@ -235,6 +236,11 @@ export function listedNodes(workspaces: Workspace[]): RemoteWorkspaceNode[] {
 	return nodes
 }
 
+/** Only then can kimchi list sessions and chats without waking the workspace. */
+export function isRunning(node: RemoteWorkspaceNode): boolean {
+	return (node.row.status === "active" || node.row.status === "idle") && !node.unreachable
+}
+
 /**
  * List one running workspace's tmux sessions. It must never resume the
  * workspace, so it uses read-only authentication without an upsert or resume.
@@ -250,24 +256,19 @@ export async function probeNode(node: RemoteWorkspaceNode, ctx: ProbeContext): P
 			ssh: ctx.ssh,
 			signal: ctx.signal,
 		})
-		const listed: Listed = { keeper: result.keeper, sessions: result.sessions.map((s) => toRow(node.row, s)) }
+		const sessions = result.sessions.map((s) => toRow(node.row, s)).sort(newestFirst)
 		return {
 			...rest,
-			row: { ...node.row, sessionCount: sessionCount(listed) },
-			sessions: listed.sessions.sort(newestFirst),
+			// Without tmux nothing keeps running, so a count would mislead.
+			row: { ...node.row, sessionCount: result.keeper === "tmux" ? sessions.length : "-" },
+			sessions,
 			unreachable: false,
-			keeper: listed.keeper,
+			keeper: result.keeper,
 		}
 	} catch (err) {
 		if (ctx.signal?.aborted) throw err
 		return { ...rest, row: { ...node.row, sessionCount: "?" }, sessions: [], unreachable: true, keeper: undefined }
 	}
-}
-
-function sessionCount(listed: Listed | undefined): WorkspaceRow["sessionCount"] {
-	if (!listed) return "?"
-	// Without tmux nothing keeps running, so a count would mislead.
-	return listed.keeper === "tmux" ? listed.sessions.length : "-"
 }
 
 function newestFirst(a: { lastActivityAt?: Date }, b: { lastActivityAt?: Date }): number {

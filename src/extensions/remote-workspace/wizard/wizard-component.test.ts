@@ -13,6 +13,7 @@ import {
 } from "./state.js"
 import { templateSizeText, WIZARD_STEPS } from "./steps.js"
 import {
+	CONNECTED_HELP,
 	CONNECTIONS_HELP,
 	createWizardComponent,
 	decodeWizardKey,
@@ -108,7 +109,7 @@ describe("renderWizard", () => {
 
 		it("shows 5 rows without a sign-in and 3 rows during one", () => {
 			const idle = text(state({ stepIndex: 2, git: { status: "loaded", apps }, gitCursor: 0 }), 80)
-			expect(idle).toContain("1-5 of 8")
+			expect(idle).toContain("1-5 of 7")
 			const signingIn = text(
 				state({
 					stepIndex: 2,
@@ -118,9 +119,25 @@ describe("renderWizard", () => {
 				}),
 				80,
 			)
-			expect(signingIn).toContain("1-3 of 8")
+			expect(signingIn).toContain("1-3 of 7")
 			expect(signingIn).toContain("> App1")
 			expect(signingIn).not.toContain("App4")
+		})
+
+		it("counts only the apps, not Continue, at the end of the list", () => {
+			const out = text(state({ stepIndex: 2, git: { status: "loaded", apps }, gitCursor: 7 }), 80)
+			expect(out).toContain("> Continue")
+			expect(out).toContain("4-7 of 7")
+		})
+
+		it("fits 24 lines at 80 columns with the console note under a full window", () => {
+			const withConnected = apps.map((app, i) => (i === 0 ? { ...app, state: "connected" as const } : app))
+			const s = state({ stepIndex: 2, git: { status: "loaded", apps: withConnected }, gitCursor: 0 })
+			const lines = renderWizard(s, WIZARD_STEPS, testTheme, 80)
+			expect(lines.length).toBeLessThanOrEqual(24)
+			const out = lines.map(stripTerminalSequences).join("\n")
+			expect(out).toContain("To use a different account, disconnect the app in the Kimchi console first.")
+			expect(out).toContain("■ Connections")
 		})
 	})
 
@@ -134,8 +151,16 @@ describe("renderWizard", () => {
 			expect(text(s)).toContain(CONNECTIONS_HELP)
 		})
 
-		it("says enter connect on a connected app row too", () => {
+		it("leaves out enter on a connected app row", () => {
+			expect(CONNECTED_HELP).toBe("←→ steps · ↑↓ select · esc cancel")
 			const s = onConnections({ git: { status: "loaded", apps: [{ ...GITHUB, state: "connected" }] }, gitCursor: 0 })
+			expect(wizardHelp(s, WIZARD_STEPS)).toBe(CONNECTED_HELP)
+			expect(text(s)).toContain(CONNECTED_HELP)
+			expect(text(s)).not.toContain("enter")
+		})
+
+		it("says enter connect on a reconnect row", () => {
+			const s = onConnections({ git: { status: "loaded", apps: [{ ...GITLAB, state: "disconnected" }] }, gitCursor: 0 })
 			expect(wizardHelp(s, WIZARD_STEPS)).toBe(CONNECTIONS_HELP)
 		})
 
@@ -310,13 +335,14 @@ describe("renderWizard", () => {
 			const rows = Array.from({ length: 12 }, (_, i) => row(i + 1))
 			const first = text(onCredentials(rows))
 			expect(first.match(/ENV_\d+/g)).toEqual(["ENV_1", "ENV_2", "ENV_3", "ENV_4", "ENV_5"])
-			expect(first).toContain("1-5 of 13")
+			expect(first).toContain("1-5 of 12")
 			const middle = text(onCredentials(rows, { credentialsCursor: 6 }))
 			expect(middle).toContain("> [x] ENV_7")
-			expect(middle).toContain("5-9 of 13")
+			expect(middle).toContain("5-9 of 12")
 			const last = text(onCredentials(rows, { credentialsCursor: 12 }))
 			expect(last).toContain("> Add more…")
-			expect(last).toContain("9-13 of 13")
+			expect(last).toContain("9-12 of 12")
+			expect(last).not.toContain("of 13")
 		})
 
 		it("shows no count when every row fits", () => {

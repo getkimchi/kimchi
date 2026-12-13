@@ -494,6 +494,59 @@ describe("openCreateWizard", () => {
 		expect(notices(ctx, "info")[0]).toContain("is still starting")
 	})
 
+	describe("progress overlay copy", () => {
+		/** Mounts the real progress panel and lets the test press keys and read it. */
+		function mountProgress(ctx: TeleportContext) {
+			const panel: { current?: Component } = {}
+			vi.mocked(ctx.ui.custom).mockImplementation((factory) => {
+				panel.current = factory({ requestRender: vi.fn() } as never, ctx.ui.theme, {} as never, () => {}) as Component
+				return new Promise(() => {})
+			})
+			return {
+				text: () => stripTerminalSequences((panel.current?.render(100) ?? []).join("\n")),
+				press: (data: string) => panel.current?.handleInput?.(data),
+			}
+		}
+
+		it("says which workspace it creates and that Esc only stops the wait", async () => {
+			const ctx = makeCtx()
+			const progress = mountProgress(ctx)
+			let shown = ""
+			const client = fakeClient({
+				waitUntilReady: vi.fn(async () => {
+					shown = progress.text()
+				}),
+			})
+			vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+			await run(ctx, { client, showWizard: scriptedWizard(submitWith({ name: " shop " })).showWizard })
+			expect(shown).toMatch(/│ Creating shop\s+│/)
+			expect(shown).toContain("Esc stops waiting. The workspace is still created.")
+			expect(shown).not.toContain("input disabled")
+			expect(shown).not.toContain("Packing the jar")
+		})
+
+		it("Esc during the create call waits for it, keeps the workspace and says it is still starting", async () => {
+			const ctx = makeCtx()
+			const progress = mountProgress(ctx)
+			let shown = ""
+			const client = fakeClient({
+				create: vi.fn(async () => {
+					progress.press("\x1b")
+					shown = progress.text()
+				}),
+			})
+			await expect(run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })).resolves.toEqual({
+				kind: "cancelled",
+			})
+			expect(shown).toContain("Cancelling…")
+			expect(client.create).toHaveBeenCalledTimes(1)
+			expect(client.waitUntilReady).not.toHaveBeenCalled()
+			expect(notices(ctx, "info")).toEqual([
+				'Workspace "proj" was created and is still starting. Open it later from /remote-workspaces.',
+			])
+		})
+	})
+
 	it("fails without showing anything when the identity is unknown", async () => {
 		const ctx = makeCtx()
 		const { showWizard } = scriptedWizard()

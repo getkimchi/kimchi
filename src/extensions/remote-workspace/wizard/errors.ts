@@ -1,5 +1,5 @@
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
-import { NOT_READY_MESSAGE } from "../new-session.js"
+import { NOT_READY_MESSAGE } from "../sessions/connect.js"
 
 export const CREDENTIAL_GONE_MESSAGE =
 	"A selected credential is no longer available. Refresh the list on the Credentials step."

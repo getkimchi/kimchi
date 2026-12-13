@@ -36,7 +36,6 @@ const SUFFIX_LENGTH = 6
 const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 export const PROGRESS_TITLE = "Remote workspace"
-export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspaces."
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
 	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
@@ -44,11 +43,38 @@ export const NO_TMUX_NOTICE =
 const INTERACTIVE_ONLY = "/remote-workspaces needs the interactive terminal."
 const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
 
-/** Wait copy for the progress overlay: only a hibernated workspace is resumed. */
-export function wakeActivityLabel(status: WorkspaceStatus): string {
-	if (status === "hibernated") return "Resuming remote workspace"
-	if (status === "starting") return "Waiting for the workspace to start"
-	return "Starting session"
+export type SessionAction = "start" | "open" | "connect"
+
+/** These flows have no cancel, so the hint must not offer Esc. */
+export const SESSION_PROGRESS_HINT = "Keys are paused until this finishes."
+
+/**
+ * Header of the progress overlay. Only a hibernated workspace is resumed. A
+ * starting workspace is not resumed, so the header says that kimchi waits.
+ */
+export function sessionProgressHeader(action: SessionAction, name: string, status: WorkspaceStatus): string {
+	if (status === "starting") return `Waiting for ${name} to start`
+	if (status === "hibernated") {
+		if (action === "start") return `Resuming ${name} to start a session`
+		if (action === "open") return `Resuming ${name} to open the chat`
+		return `Resuming ${name} to connect`
+	}
+	if (action === "start") return `Starting a session in ${name}`
+	if (action === "open") return `Opening a chat in ${name}`
+	return `Connecting to ${name}`
+}
+
+/** Shown on the empty ssh screen until the remote side draws. */
+export function connectingBanner(name: string): string {
+	return `Connecting to ${name}…`
+}
+
+function sessionProgress(ctx: TeleportContext, action: SessionAction, target: WorkspaceTarget): TeleportProgress {
+	return createTeleportProgress(ctx.ui, {
+		title: PROGRESS_TITLE,
+		header: sessionProgressHeader(action, target.name, target.status),
+		hint: SESSION_PROGRESS_HINT,
+	})
 }
 
 function randomSuffix(): string {
@@ -198,7 +224,14 @@ async function handOver(
 	const argv = ssh.interactiveArgv(target, remoteCommand)
 	let code: number
 	try {
-		code = await runChildWithTTYHandoff({ cmd: argv.cmd, args: argv.args, env: argv.env, signal: ctx.signal, tui })
+		code = await runChildWithTTYHandoff({
+			cmd: argv.cmd,
+			args: argv.args,
+			env: argv.env,
+			signal: ctx.signal,
+			tui,
+			banner: connectingBanner(target.workspaceName),
+		})
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${errorText(err)}`)
 	}
@@ -261,10 +294,7 @@ export async function startNewSession(
 
 	const ssh = createRemoteSsh()
 	const input = connectInput(ctx, target)
-	const progress = createTeleportProgress(ctx.ui, {
-		title: PROGRESS_TITLE,
-		activityLabel: wakeActivityLabel(target.status),
-	})
+	const progress = sessionProgress(ctx, "start", target)
 	const cb = progressCallbacks(ctx, progress)
 	let remote: RemoteTarget
 	let prepared: PrepareResult
@@ -328,10 +358,7 @@ export async function openSavedChat(
 	const tui = requireHandoffTui(ctx)
 	const ssh = createRemoteSsh()
 	const input = connectInput(ctx, target)
-	const progress = createTeleportProgress(ctx.ui, {
-		title: PROGRESS_TITLE,
-		activityLabel: wakeActivityLabel(target.status),
-	})
+	const progress = sessionProgress(ctx, "open", target)
 	const cb = progressCallbacks(ctx, progress)
 	const failed = `Could not open the chat in ${target.name}`
 	let remote: RemoteTarget
@@ -433,10 +460,7 @@ export async function attachSession(
 	const tui = requireHandoffTui(ctx)
 	const ssh = createRemoteSsh()
 	const keeper = new TmuxKeeper(ssh)
-	const progress = createTeleportProgress(ctx.ui, {
-		title: PROGRESS_TITLE,
-		activityLabel: wakeActivityLabel(target.status),
-	})
+	const progress = sessionProgress(ctx, "connect", target)
 	let remote: RemoteTarget
 	let running: boolean | undefined
 	try {

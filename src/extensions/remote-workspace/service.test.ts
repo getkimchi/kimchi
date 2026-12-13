@@ -33,6 +33,7 @@ vi.mock("../../sandbox/cloud/workspaces.js", () => ({
 
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import type { QuotaUsage, Workspace, WorkspaceCredentials, WorkspaceStatus } from "../../sandbox/cloud/types.js"
+import { resetIdentityCache } from "./identity.js"
 import {
 	createRemoteWorkspaceService,
 	listedNodes,
@@ -98,6 +99,7 @@ beforeEach(() => {
 	authMock.mockReset().mockResolvedValue(CREDS)
 	probeAuthMock.mockReset().mockResolvedValue(CREDS)
 	verifyApiKeyMock.mockReset().mockResolvedValue({ organizationId: "org-1", userId: "user-1" })
+	resetIdentityCache()
 	listWorkspacesMock.mockReset().mockResolvedValue([])
 	deleteWorkspaceMock.mockReset().mockResolvedValue(undefined)
 	getQuotaUsageMock.mockReset().mockResolvedValue(undefined)
@@ -471,6 +473,43 @@ describe("createRemoteWorkspaceService", () => {
 		const { service } = makeService()
 		await expect(service.identity()).rejects.toThrow("offline")
 		await expect(service.identity()).resolves.toEqual({ orgId: "org-1", userId: "user-1" })
+		expect(verifyApiKeyMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("keeps the identity for a later service with the same key and endpoint", async () => {
+		const credentials = (): BearerCredentials => ({ token: "tok-same" })
+		const first = createRemoteWorkspaceService({ credentials, endpoint: "https://api.example.com", ssh })
+		await first.listWorkspaces()
+		const second = createRemoteWorkspaceService({ credentials, endpoint: "https://api.example.com", ssh })
+		await expect(second.identity()).resolves.toEqual({ orgId: "org-1", userId: "user-1" })
+		await second.listWorkspaces()
+		expect(verifyApiKeyMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("verifies again for a later service with another key", async () => {
+		const endpoint = "https://api.example.com"
+		await createRemoteWorkspaceService({ credentials: () => ({ token: "tok-a" }), endpoint, ssh }).identity()
+		await createRemoteWorkspaceService({ credentials: () => ({ token: "tok-b" }), endpoint, ssh }).identity()
+		expect(verifyApiKeyMock).toHaveBeenCalledTimes(2)
+		expect(verifyApiKeyMock).toHaveBeenLastCalledWith({ token: "tok-b" }, { endpoint })
+	})
+
+	it("verifies again for a later service with another endpoint", async () => {
+		const credentials = (): BearerCredentials => ({ token: "tok-same" })
+		await createRemoteWorkspaceService({ credentials, endpoint: "https://api.example.com", ssh }).identity()
+		await createRemoteWorkspaceService({ credentials, endpoint: undefined, ssh }).identity()
+		expect(verifyApiKeyMock).toHaveBeenCalledTimes(2)
+	})
+
+	it("does not keep a failed verify for a later service", async () => {
+		verifyApiKeyMock.mockRejectedValueOnce(new Error("offline"))
+		const credentials = (): BearerCredentials => ({ token: "tok-same" })
+		const endpoint = "https://api.example.com"
+		await expect(createRemoteWorkspaceService({ credentials, endpoint, ssh }).identity()).rejects.toThrow("offline")
+		await expect(createRemoteWorkspaceService({ credentials, endpoint, ssh }).identity()).resolves.toEqual({
+			orgId: "org-1",
+			userId: "user-1",
+		})
 		expect(verifyApiKeyMock).toHaveBeenCalledTimes(2)
 	})
 

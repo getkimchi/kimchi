@@ -8,3 +8,8 @@ export function cleanRemoteText(text: string): string {
 		.replace(/\s+/g, " ")
 		.trim()
 }
+
+/** An error as one safe line: its message may come from the workspace. */
+export function remoteErrorReason(err: unknown): string {
+	return cleanRemoteText(err instanceof Error ? err.message : String(err))
+}

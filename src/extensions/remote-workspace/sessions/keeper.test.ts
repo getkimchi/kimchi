@@ -184,7 +184,7 @@ describe("PlainKeeper", () => {
 	it("attachCommand starts kimchi in the folder and ignores features", () => {
 		expect(keeper.attachCommand(SPEC, FEATURES)).toBe(plainAttachCommand(SPEC))
 		expect(keeper.attachCommand({ ...SPEC, resume: true }, FEATURES)).toBe(
-			"cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --resume'",
+			"cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'",
 		)
 	})
 

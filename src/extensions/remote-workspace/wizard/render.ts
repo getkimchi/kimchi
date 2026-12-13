@@ -16,3 +16,8 @@ export function row(theme: Theme, selected: boolean, text: string, width: number
 	const prefix = selected ? theme.fg("accent", "> ") : "  "
 	return truncateToWidth(`${prefix}${text}`, Math.max(1, width))
 }
+
+/** `first-last of count` over the item rows only; pinned rows such as Continue are not items. */
+export function itemRange(start: number, end: number, itemCount: number): string {
+	return `${Math.min(start, itemCount - 1) + 1}-${Math.min(end, itemCount)} of ${itemCount}`
+}

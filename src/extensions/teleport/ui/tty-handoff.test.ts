@@ -310,6 +310,71 @@ describe("runChildWithTTYHandoff", () => {
 	})
 })
 
+describe("runChildWithTTYHandoff: banner", () => {
+	function startWithBanner(banner: string | undefined) {
+		const { child, spawnChild } = makeSpawn()
+		const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: makeTui(), banner, _spawn: spawnChild })
+		return { child, result }
+	}
+
+	it("writes the banner on the child screen after entering it and before the spawn", async () => {
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		child.emit("exit", 0, null)
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual([
+			'stop:{"preserveScreen":true}',
+			`write:${CHILD_ENTRY}`,
+			"write:Connecting to QA Fix 1…\r\n",
+			"spawn",
+			`write:${CHILD_EXIT}`,
+			"start",
+			"render",
+		])
+	})
+
+	it.each([
+		["unset", undefined],
+		["empty", ""],
+	])("writes no banner when it is %s", async (_label, banner) => {
+		const { child, result } = startWithBanner(banner)
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("uses the real writer for the banner while later parent writes are swallowed", async () => {
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		process.stdout.write("stdout-during")
+		child.emit("exit", 0, null)
+		await result
+		const writes = log.filter((entry) => entry.startsWith("write:"))
+		expect(writes).toContain("write:Connecting to QA Fix 1…\r\n")
+		expect(writes).not.toContain("write:stdout-during")
+	})
+
+	it("removes control characters, so a remote name cannot drive the terminal", async () => {
+		const { child, result } = startWithBanner("Connecting to \x1b[2Jevil\x07\n\u009bname…")
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toContain("write:Connecting to evilname…\r\n")
+	})
+
+	it("writes nothing when the banner holds only control characters", async () => {
+		const { child, result } = startWithBanner("\x1b\x07")
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("skips the banner and still runs the child when entering the child screen fails", async () => {
+		failNextStdoutWrite = true
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		child.emit("exit", 0, null)
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "spawn", `write:${CHILD_EXIT}`, "start", "render"])
+	})
+})
+
 function makeFakeTerminal(size = { columns: 40, rows: 10 }) {
 	const writes: string[] = []
 	const noop = () => {}

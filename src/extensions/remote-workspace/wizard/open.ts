@@ -38,6 +38,13 @@ export type CreateWizardOutcome =
 
 export const WIZARD_CANCEL_MESSAGE = "No workspace was created. Run /remote-workspaces when you're ready."
 export const TEMPLATE_CONSOLE_NEXT = "Create the template in the console, then run /remote-workspaces again."
+/** True in both phases: Esc during the create call waits for it, and never undoes it. */
+export const CREATE_PROGRESS_HINT = "Esc stops waiting. The workspace is still created."
+
+export function createProgressHeader(name: string): string {
+	return `Creating ${name}`
+}
+
 export const READY_CHOICES = ["Start a new session here", "Open a shell", "Done"] as const
 
 export interface ShowWizardOptions {
@@ -146,7 +153,8 @@ async function createAndWait(
 	const signal = ctx.signal ? AbortSignal.any([abort.signal, ctx.signal]) : abort.signal
 	const progress = createTeleportProgress(ctx.ui, {
 		title: PROGRESS_TITLE,
-		activityLabel: "Creating workspace",
+		header: createProgressHeader(name),
+		hint: CREATE_PROGRESS_HINT,
 		onCancel: () => {
 			progress.setCancelling()
 			abort.abort()

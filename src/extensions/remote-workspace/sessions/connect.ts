@@ -15,7 +15,8 @@ import { repoBasename } from "../../teleport/provisioning/paths.js"
 import { isBranchOnOrigin } from "../origin-branch.js"
 import type { ClonePlanInput } from "./prepare.js"
 
-const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspaces."
+export const NOT_READY_REASON = "The workspace did not start in time"
+export const NOT_READY_MESSAGE = `${NOT_READY_REASON}. Try again from /remote-workspaces.`
 
 export interface ConnectCallbacks {
 	onStep(label: "Authenticating" | "Preparing sandbox" | "Provisioning workspace"): void

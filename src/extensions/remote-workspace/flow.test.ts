@@ -32,7 +32,7 @@ import type { TeleportContext } from "../teleport/types.js"
 import type * as PanelModule from "./browser/panel.js"
 import type { RemoteWorkspaceResult } from "./browser/panel.js"
 import { LOADING_TEXT, LOADING_WIDGET, resetLastWorkspace, runRemoteWorkspace } from "./flow.js"
-import { keptChats, keptNodes, resetListingCache } from "./listing.js"
+import { keptChats, keptNodes, keptTitles, resetListingCache } from "./listing.js"
 import type * as NewSessionModule from "./new-session.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode } from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
@@ -180,6 +180,7 @@ describe("runRemoteWorkspace: loading", () => {
 		expect(pickMock).toHaveBeenCalledWith(ctx, [ALPHA], expect.any(Promise), {
 			loadChats: expect.any(Function),
 			cachedChats: expect.any(Function),
+			knownTitles: keptTitles,
 			feed: expect.objectContaining({ subscribe: expect.any(Function) }),
 			wake: expect.any(Function),
 		})
@@ -319,6 +320,21 @@ describe("runRemoteWorkspace: the kept list", () => {
 		chooseDelete(ui)
 		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
 		expect(keptChats("w-1")).toBeUndefined()
+		expect(keptNodes()).toEqual([ALPHA])
+	})
+
+	it("keeps the chat titles after a stop, so a failed chat list can still show them", async () => {
+		const titled = session({ sessionName: "s-2", title: "Fix the build" })
+		pickMock.mockImplementationOnce(async (_ctx, _nodes, _quota, start: PanelModule.PanelStart) => {
+			await start.loadChats?.(ALPHA, new AbortController().signal)
+			return { action: "stop-session", node: session() }
+		})
+		const { ctx, ui } = makeCtx()
+		chooseDelete(ui)
+		const chats = { sessions: [session(), titled], saved: [] }
+		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]], chats }))
+		expect(keptChats("w-1")).toBeUndefined()
+		expect(panelStart(1).knownTitles?.("w-1")?.get("s-2")).toBe("Fix the build")
 	})
 
 	it("keeps the chats when the stop was cancelled", async () => {
@@ -609,6 +625,80 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(service.callsTo("stopSession")).toEqual([])
 		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Stopped"), "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	describe("the next browser after a stop", () => {
+		const RUNNING = { ...workspace({ sessionCount: 2 }), sessions: [session(), session({ sessionName: "s-2" })] }
+		const AFTER_STOP = { ...workspace({ sessionCount: 1 }), sessions: [session({ sessionName: "s-2" })] }
+
+		/** Without a `choice` key the stop is confirmed. */
+		async function stop(over: { choice?: string | undefined; failure?: Error } = {}) {
+			pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
+			const { ctx, ui } = makeCtx()
+			if (!("choice" in over)) chooseDelete(ui)
+			else vi.mocked(ui.select).mockResolvedValue(over.choice)
+			const service = createFakeRemoteWorkspaceService({
+				trees: [[RUNNING]],
+				failures: over.failure ? { stopSession: over.failure } : {},
+			})
+			await runRemoteWorkspace(ctx, service)
+		}
+
+		it("opens on the sessions of the workspace, without the stopped session, and says so", async () => {
+			await stop()
+			expect(panelStart(1).openSessionsOf).toBe("w-1")
+			expect(panelStart(1).message).toEqual({ text: "Stopped s-1", severity: "info" })
+			expect(pickMock.mock.calls[1]?.[1]).toEqual([AFTER_STOP])
+		})
+
+		it("opens on the sessions of the workspace after a failed stop, and keeps the session", async () => {
+			await stop({ failure: new Error("500 down") })
+			expect(panelStart(1).openSessionsOf).toBe("w-1")
+			expect(panelStart(1).message).toEqual({ text: "Could not stop session: 500 down", severity: "warning" })
+			expect(pickMock.mock.calls[1]?.[1]).toEqual([RUNNING])
+		})
+
+		it.each([
+			["Cancel", "Cancel"],
+			["Esc", undefined],
+		])("opens on the sessions of the workspace after %s, with no message, and keeps the session", async (_l, choice) => {
+			await stop({ choice })
+			expect(panelStart(1).openSessionsOf).toBe("w-1")
+			expect(panelStart(1).message).toBeUndefined()
+			expect(pickMock.mock.calls[1]?.[1]).toEqual([RUNNING])
+		})
+
+		it("opens on the workspace list again after the next action", async () => {
+			pickMock
+				.mockResolvedValueOnce({ action: "stop-session", node: session() })
+				.mockResolvedValueOnce({ action: "rename-workspace", node: RUNNING })
+			const { ctx, ui } = makeCtx()
+			chooseDelete(ui)
+			vi.mocked(ui.input).mockResolvedValue("new-name")
+			await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[RUNNING]] }))
+			expect(panelStart(1).openSessionsOf).toBe("w-1")
+			expect(panelStart(2).openSessionsOf).toBeUndefined()
+		})
+
+		it.each<[string, RemoteWorkspaceResult]>([
+			["rename", { action: "rename-workspace", node: RUNNING }],
+			["delete", { action: "delete-workspace", node: RUNNING }],
+			["a session that ended", { action: "open-session", node: session() }],
+			[
+				"a chat that is gone",
+				{ action: "open-chat", node: { workspaceId: "w-1", workspaceName: "alpha", chatId: "c-1", cwd: "/" } },
+			],
+		])("opens on the workspace list after %s", async (_label, result) => {
+			attachSessionMock.mockResolvedValueOnce("gone")
+			openSavedChatMock.mockResolvedValueOnce("gone")
+			pickMock.mockResolvedValueOnce(result)
+			const { ctx, ui } = makeCtx()
+			chooseDelete(ui)
+			vi.mocked(ui.input).mockResolvedValue("new-name")
+			await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[RUNNING]] }))
+			expect(pickMock).toHaveBeenCalledTimes(2)
+			expect(panelStart(1).openSessionsOf).toBeUndefined()
+		})
 	})
 
 	it("names the chat in the stop question, as the row does", async () => {
@@ -961,6 +1051,46 @@ describe("runRemoteWorkspace: the wake row", () => {
 		const probesBefore = service.callsTo("probeWorkspace").length
 		await expect(wake(SLEEPY, new AbortController().signal)).rejects.toBe(failure)
 		expect(service.callsTo("probeWorkspace")).toHaveLength(probesBefore)
+	})
+
+	it("keeps the woken workspace, so the next action and the next open see it active", async () => {
+		const tmux = session({ workspaceId: "w-9", workspaceName: "sleepy", sessionName: "tmux-9" })
+		const woken: RemoteWorkspaceNode = {
+			...SLEEPY,
+			row: { ...SLEEPY.row, status: "active", sessionCount: 1 },
+			sessions: [tmux],
+		}
+		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]], probes: { "w-9": woken } })
+		attachSessionMock.mockResolvedValueOnce("gone")
+		pickMock.mockImplementationOnce(async (_ctx, _nodes, _quota, start) => {
+			await expect(start.wake(SLEEPY, new AbortController().signal)).resolves.toBe(woken)
+			expect(keptNodes()).toEqual([woken])
+			return { action: "open-session", node: tmux }
+		})
+		await runRemoteWorkspace(makeCtx().ctx, service)
+		expect(attachSessionMock.mock.calls[0]?.[1]).toEqual({ id: "w-9", name: "sleepy", status: "active" })
+		expect(service.callsTo("wakeWorkspace")).toHaveLength(1)
+		expect(pickMock.mock.calls[1]?.[1]).toEqual([woken])
+	})
+
+	it("keeps a woken workspace that kimchi could not reach, since it did wake", async () => {
+		const unreachable: RemoteWorkspaceNode = { ...SLEEPY, row: { ...SLEEPY.row, status: "active" }, unreachable: true }
+		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]], probes: { "w-9": unreachable } })
+		const wake = await wakeOf(service, makeCtx().ctx)
+		await wake(SLEEPY, new AbortController().signal)
+		expect(keptNodes()).toEqual([unreachable])
+	})
+
+	it("leaves the kept list alone when the wake fails", async () => {
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[SLEEPY]],
+			failures: { wakeWorkspace: new Error("Authentication failed: 403") },
+		})
+		const wake = await wakeOf(service, makeCtx().ctx)
+		const before = keptNodes()
+		await expect(wake(SLEEPY, new AbortController().signal)).rejects.toThrow("403")
+		expect(keptNodes()).toBe(before)
+		expect(keptNodes()).toEqual([SLEEPY])
 	})
 
 	it("wakes nothing on its own", async () => {

@@ -12,8 +12,15 @@ import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
 import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../../teleport/ui/workspaces-table.js"
-import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode, WorkspaceChats } from "../service.js"
-import { cleanRemoteText } from "../sessions/remote-text.js"
+import {
+	isRunning,
+	type RemoteSessionNode,
+	type RemoteWorkspaceNode,
+	type SavedChatNode,
+	type WorkspaceChats,
+} from "../service.js"
+import { cleanRemoteText, remoteErrorReason } from "../sessions/remote-text.js"
+import { fitDetailsBody } from "./details-body.js"
 import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
 import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
 import { canWake, HIBERNATED_NOTE, STARTING_NOTE, type WakeFn, Wakes, wakeNote, wakeRowTitle } from "./wake.js"
@@ -61,6 +68,10 @@ export interface PanelStart {
 	 * With it, those workspaces offer a wake row instead of the resume row.
 	 */
 	wake?: WakeFn
+	/** Open on the sessions of this workspace, such as after a stop there. Ignored when `→` could not open it. */
+	openSessionsOf?: string
+	/** The last chat titles kimchi saw, by tmux session name, for rows shown without a loaded chat list. */
+	knownTitles?: (workspaceId: string) => ReadonlyMap<string, string> | undefined
 }
 
 export type PanelUpdate =
@@ -122,6 +133,11 @@ const SESSION_HINT = [
 	["←: workspaces", "enter: open", "n: new session", "/: search"],
 	["i: details", "d: stop", "esc: back"],
 ]
+// Failed, deleting and terminated workspaces run nothing, so Enter, → and n only explain why.
+const BLOCKED_WORKSPACE_HINT = [
+	["c: create", "/: search", "i: details"],
+	["d: delete", "r: rename", "esc: close"],
+]
 // The pinned rows have nothing to describe, stop, rename or delete.
 const CREATE_ROW_HINT = [["enter: create", "/: search", "esc: close"]]
 const SAVED_CHAT_HINT = [
@@ -131,6 +147,8 @@ const SAVED_CHAT_HINT = [
 const NEW_SESSION_ROW_HINT = [["←: workspaces", "enter: start", "/: search"], ["esc: back"]]
 const RESUME_ROW_HINT = [["←: workspaces", "enter: open", "n: new session", "/: search"], ["esc: back"]]
 const WAKE_ROW_HINT = [["←: workspaces", "enter: resume", "n: new session", "/: search"], ["esc: back"]]
+// Enter does nothing while the wake runs.
+const WAKE_RUNNING_HINT = [["←: workspaces", "n: new session", "/: search"], ["esc: back"]]
 // Each level names only the arrow that works there.
 const WORKSPACE_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "→: open", "esc: clear search"]]
 const SESSION_SEARCH_HINT = [["type to filter", "↑/↓: move", "enter: open", "←: back", "esc: clear search"]]
@@ -138,10 +156,12 @@ const DETAILS_HINT = [["i: back", "esc/q/x: close details"]]
 // Every hint gets the same number of rows, so switching state never changes the height.
 const ALL_HINTS = [
 	WORKSPACE_HINT,
+	BLOCKED_WORKSPACE_HINT,
 	SESSION_HINT,
 	CREATE_ROW_HINT,
 	RESUME_ROW_HINT,
 	WAKE_ROW_HINT,
+	WAKE_RUNNING_HINT,
 	SAVED_CHAT_HINT,
 	NEW_SESSION_ROW_HINT,
 	WORKSPACE_SEARCH_HINT,
@@ -206,14 +226,16 @@ function workspaceName(node: RemoteWorkspaceNode): string {
 	return workspaceLabel(node.row)
 }
 
-/** Only then can kimchi list the chats without waking the workspace. */
-function isRunning(node: RemoteWorkspaceNode): boolean {
-	return (node.row.status === "active" || node.row.status === "idle") && !node.unreachable
+/** `?` from the service also means "not asked"; only a failed probe shows `?`. */
+function sessionCountText(node: RemoteWorkspaceNode, notAsked: string): string {
+	if (node.unreachable) return "?"
+	if (node.pending) return PENDING_COUNT
+	return node.row.sessionCount === "?" ? notAsked : String(node.row.sessionCount)
 }
 
-/** `›` tells the user that `→` has sessions to show. */
+/** `›` tells the user that `→` opens this workspace: its sessions, or the row that resumes it. */
 function sessionsMarker(node: RemoteWorkspaceNode): string {
-	return isRunning(node) ? " ›" : ""
+	return arrowMessage(node) === undefined ? " ›" : ""
 }
 
 /** Why nothing can run in this workspace: Enter and `n` would only fail, so they explain instead. */
@@ -274,10 +296,6 @@ function isSettled(state: ChatsState | undefined): boolean {
 	return state?.kind === "loaded" && !state.refreshing && state.failure === undefined
 }
 
-function errorReason(err: unknown): string {
-	return cleanRemoteText(err instanceof Error ? err.message : String(err))
-}
-
 /** Says that two items are the same row, also after the list changed. */
 function itemKey(item: SessionItem): string {
 	if (isPinned(item)) return item.kind
@@ -335,6 +353,7 @@ export class RemoteWorkspacePanel implements Component {
 	private disposed = false
 	private readonly loadChats: PanelStart["loadChats"]
 	private readonly cachedChats: PanelStart["cachedChats"]
+	private readonly knownTitles: PanelStart["knownTitles"]
 	private nodeList: RemoteWorkspaceNode[]
 	private unsubscribe: (() => void) | undefined
 	/** By workspace ID. A loaded list stays until the panel closes. */
@@ -365,6 +384,7 @@ export class RemoteWorkspacePanel implements Component {
 		this.message = start.message
 		this.loadChats = start.loadChats
 		this.cachedChats = start.cachedChats
+		this.knownTitles = start.knownTitles
 		this.wakes = start.wake
 			? new Wakes(
 					start.wake,
@@ -379,8 +399,19 @@ export class RemoteWorkspacePanel implements Component {
 			nodes.findIndex((n) => n.row.id === start.selectedId),
 		)
 		this.workspaceIndex = nodes.length > 0 ? startIndex + 1 : 0
+		this.openStartSessions(start.openSessionsOf)
 		// Last: the feed may hand over updates at once.
 		this.unsubscribe = start.feed?.subscribe((update) => this.applyUpdate(update))
+	}
+
+	/** Before the feed subscribes, so its first update already sees the sessions level. */
+	private openStartSessions(id: string | undefined): void {
+		const index = this.workspaceItems().findIndex((item) => item.kind === "workspace" && item.node.row.id === id)
+		const item = this.workspaceItems()[index]
+		// A blocked workspace stays on the list without a warning, so the start message stays.
+		if (item?.kind !== "workspace" || arrowMessage(item.node)) return
+		this.workspaceIndex = index
+		this.drill()
 	}
 
 	private applyUpdate(update: PanelUpdate): void {
@@ -393,7 +424,8 @@ export class RemoteWorkspacePanel implements Component {
 
 	/** A fresh list: the selection stays on the same workspace, found by ID. */
 	private replaceNodes(nodes: RemoteWorkspaceNode[]): void {
-		const selectedId = this.selectedWorkspace()?.row.id
+		const selected = this.selectedWorkspace()
+		const selectedId = selected?.row.id
 		const onCreateRow = this.workspaceItems()[this.workspaceIndex]?.kind === "create"
 		const ids = new Set(nodes.map((n) => n.row.id))
 		for (const id of this.chats.keys()) if (!ids.has(id)) this.chats.delete(id)
@@ -405,6 +437,7 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.level.kind !== "sessions") {
 			// They would now describe another workspace.
 			if (index < 0) this.showDetails = false
+			if (selected && !ids.has(selected.row.id)) this.warnVanished(selected)
 			return
 		}
 		const levelId = this.level.node.row.id
@@ -418,14 +451,21 @@ export class RemoteWorkspacePanel implements Component {
 		this.warn(WORKSPACE_GONE)
 	}
 
+	/** The selection moved without a key press, so say why. */
+	private warnVanished(old: RemoteWorkspaceNode): void {
+		// The user deleted it, and a message already shown (such as `Deleted <name>`) says more.
+		if (old.row.status === "deleting" || old.row.status === "terminated" || this.message) return
+		this.warn(WORKSPACE_GONE)
+	}
+
 	private replaceNode(node: RemoteWorkspaceNode): void {
 		const { id } = node.row
 		if (!this.nodeList.some((n) => n.row.id === id)) return
 		this.nodeList = this.nodeList.map((n) => (n.row.id === id ? node : n))
 		if (this.level.kind !== "sessions" || this.level.node.row.id !== id) return
 		this.keepSessionSelection(() => this.setLevelNode(node))
-		// It is now known to be running.
-		if (!this.chats.has(id)) this.startChatsLoad(node)
+		// It is now known to be running. A running wake loads the chats itself when it settles.
+		if (!this.chats.has(id) && !this.isWaking(id)) this.startChatsLoad(node)
 	}
 
 	/** The list fills in like a probe answer: the row reads Active and its chats load. */
@@ -450,16 +490,21 @@ export class RemoteWorkspacePanel implements Component {
 		return this.loadChats !== undefined && isRunning(node)
 	}
 
+	private isWaking(id: string): boolean {
+		return this.wakes?.get(id)?.kind === "waking"
+	}
+
 	/** Only Enter on this row wakes a workspace from the sessions level. */
 	private showsWakeRow(node: RemoteWorkspaceNode): boolean {
-		return this.wakes !== undefined && canWake(node)
+		// A fresh list may call it active before the wake settles; the wake's own result loads the chats.
+		return this.wakes !== undefined && (canWake(node) || this.isWaking(node.row.id))
 	}
 
 	/** The rows without a search. The resume row only stands in for a list that kimchi cannot show. */
 	private allSessionItems(node: RemoteWorkspaceNode): SessionItem[] {
 		const state = this.chats.get(node.row.id)
 		const { sessions, saved } =
-			state?.kind === "loaded" ? state.chats : { sessions: node.sessions, saved: [] as SavedChatNode[] }
+			state?.kind === "loaded" ? state.chats : { sessions: this.withKnownTitles(node), saved: [] as SavedChatNode[] }
 		if (this.showsWakeRow(node)) {
 			const rows: SessionItem[] = [{ kind: "wake", title: wakeRowTitle(node) }, { kind: "new" }]
 			for (const session of sessions) rows.push({ kind: "session", node: session })
@@ -470,6 +515,16 @@ export class RemoteWorkspacePanel implements Component {
 		for (const session of sessions) items.push({ kind: "session", node: session })
 		for (const chat of saved) items.push({ kind: "chat", node: chat })
 		return items
+	}
+
+	/** Probed sessions carry no titles; a failed or loading chat list must not hide the ones kimchi saw. */
+	private withKnownTitles(node: RemoteWorkspaceNode): RemoteSessionNode[] {
+		const titles = this.knownTitles?.(node.row.id)
+		if (!titles) return node.sessions
+		return node.sessions.map((session) => {
+			const title = session.title || titles.get(session.sessionName)
+			return title === session.title ? session : { ...session, title }
+		})
 	}
 
 	/** The pinned rows stay first and visible while searching, like the create row. */
@@ -506,8 +561,8 @@ export class RemoteWorkspacePanel implements Component {
 			(err) =>
 				settle(
 					shown
-						? { kind: "loaded", chats: shown, failure: errorReason(err) }
-						: { kind: "failed", reason: errorReason(err) },
+						? { kind: "loaded", chats: shown, failure: remoteErrorReason(err) }
+						: { kind: "failed", reason: remoteErrorReason(err) },
 				),
 		)
 	}
@@ -532,9 +587,7 @@ export class RemoteWorkspacePanel implements Component {
 			change()
 			return
 		}
-		// With no real row before, the selection sat on a pinned row only by default.
-		const hadRows = this.sessionItems(this.level.node).some((item) => !isPinned(item))
-		const selected = hadRows ? this.selectedItem() : undefined
+		const selected = this.realSelection(this.level.node)
 		change()
 		if (this.level.kind !== "sessions") return
 		const items = this.sessionItems(this.level.node)
@@ -546,6 +599,11 @@ export class RemoteWorkspacePanel implements Component {
 		this.sessionIndex = firstRow(items)
 		// They would now describe another row.
 		this.showDetails = false
+	}
+
+	/** With no real row shown, the selection sits on a pinned row only by default. */
+	private realSelection(node: RemoteWorkspaceNode): SessionItem | undefined {
+		return this.sessionItems(node).some((item) => !isPinned(item)) ? this.selectedItem() : undefined
 	}
 
 	private selectedWorkspace(): RemoteWorkspaceNode | undefined {
@@ -573,13 +631,13 @@ export class RemoteWorkspacePanel implements Component {
 
 	private finish(result: RemoteWorkspaceResult | undefined): void {
 		this.finished = true
-		this.cancelChatsLoad()
-		this.wakes?.leaveAll()
-		this.stopFeed()
+		this.teardown()
 		this.done(result)
 	}
 
-	private stopFeed(): void {
+	private teardown(): void {
+		this.cancelChatsLoad()
+		this.wakes?.leaveAll()
 		this.unsubscribe?.()
 		this.unsubscribe = undefined
 	}
@@ -698,8 +756,7 @@ export class RemoteWorkspacePanel implements Component {
 	private clearQuery(): void {
 		if (this.level.kind === "sessions") {
 			const { node } = this.level
-			// With no match shown, a pinned row was selected only by default.
-			const kept = this.sessionItems(node).some((item) => !isPinned(item)) ? this.selectedItem() : undefined
+			const kept = this.realSelection(node)
 			this.sessionSearch.query = ""
 			const index = this.sessionItems(node).findIndex((item) => kept && itemKey(item) === itemKey(kept))
 			if (index >= 0) this.sessionIndex = index
@@ -838,11 +895,9 @@ export class RemoteWorkspacePanel implements Component {
 		]
 	}
 
-	/** `?` from the service means "not asked" unless the probe failed; only a failed probe shows `?`. */
 	private detailsSessionCount(node: RemoteWorkspaceNode): string {
-		if (node.unreachable) return `?  ${UNREACHABLE_HINT}`
-		if (node.pending) return PENDING_COUNT
-		return node.row.sessionCount === "?" ? "-" : String(node.row.sessionCount)
+		const count = sessionCountText(node, "-")
+		return node.unreachable ? `${count}  ${UNREACHABLE_HINT}` : count
 	}
 
 	private ageLabel(d: Date | undefined): string {
@@ -856,12 +911,16 @@ export class RemoteWorkspacePanel implements Component {
 			// The new row is always there, so there is always a selected item.
 			const item = this.selectedItem()
 			if (!item || item.kind === "new") return NEW_SESSION_ROW_HINT
-			if (item.kind === "wake") return WAKE_ROW_HINT
+			if (item.kind === "wake") {
+				return this.isWaking(this.level.node.row.id) ? WAKE_RUNNING_HINT : WAKE_ROW_HINT
+			}
 			if (item.kind === "chat") return SAVED_CHAT_HINT
 			return item.kind === "session" ? SESSION_HINT : RESUME_ROW_HINT
 		}
 		if (this.workspaceSearch.focused) return WORKSPACE_SEARCH_HINT
-		return this.selectedWorkspace() ? WORKSPACE_HINT : CREATE_ROW_HINT
+		const node = this.selectedWorkspace()
+		if (!node) return CREATE_ROW_HINT
+		return blockedMessage(node) ? BLOCKED_WORKSPACE_HINT : WORKSPACE_HINT
 	}
 
 	render(width: number): string[] {
@@ -927,11 +986,8 @@ export class RemoteWorkspacePanel implements Component {
 			// Quota belongs to the user and the org, so it shows with a workspace, never with a session.
 			const quota = details.kind === "workspace" ? quotaLines(this.quota).filter((l) => l !== undefined) : []
 			if (quota.length > 0) body.push("", ...quota.map((l) => `  ${l}`))
-			lines.push(blank())
-			const shown = body.slice(0, viewportRows)
-			for (const line of shown) lines.push(line ? row(dim(line)) : blank())
-			for (let i = shown.length; i < viewportRows; i++) lines.push(blank())
-			lines.push(blank())
+			// The two blank lines around the body count too, so the details keep the list's height.
+			for (const line of fitDetailsBody(body, viewportRows + 2).lines) lines.push(line ? row(dim(line)) : blank())
 		} else if (table) {
 			// The reason of a failure must stay readable; the fixed notes are short.
 			const note = table.wrapNote ? wrapTextWithAnsi(table.note ?? "", hintW) : table.note ? [table.note] : []
@@ -974,9 +1030,7 @@ export class RemoteWorkspacePanel implements Component {
 		const accent = (s: string) => theme.fg("accent", s)
 		// Widths come from every workspace, not only the matches, so columns hold still while searching.
 		const values: Record<string, (n: RemoteWorkspaceNode) => string> = {
-			// The service reports "?" also for a workspace it did not ask; only a failed probe shows "?".
-			sessions: (n) =>
-				n.unreachable ? "?" : n.pending ? PENDING_COUNT : n.row.sessionCount === "?" ? "" : String(n.row.sessionCount),
+			sessions: (n) => sessionCountText(n, ""),
 			status: (n) => STATUS_LABEL[n.row.status],
 			// Not the activity: the API reports none, and `lastActivityAt` only repeats this date.
 			created: (n) => this.ageLabel(n.row.createdAt),
@@ -1019,7 +1073,9 @@ export class RemoteWorkspacePanel implements Component {
 	private sessionsNote(node: RemoteWorkspaceNode, all: SessionItem[], shown: SessionItem[]): string | undefined {
 		const state = this.chats.get(node.row.id)
 		const isRow = (item: SessionItem) => !isPinned(item)
-		if (state?.kind === "loading" || (state?.kind === "loaded" && state.refreshing)) return LOADING_SESSIONS_NOTE
+		if (state?.kind === "loading") return LOADING_SESSIONS_NOTE
+		// Rows that are already shown refresh silently, the same way the workspace list does.
+		if (state?.kind === "loaded" && state.refreshing && !all.some(isRow)) return LOADING_SESSIONS_NOTE
 		if (all.some(isRow) && !shown.some(isRow)) return NO_MATCH_NOTE
 		if (state?.kind === "failed") return chatsFailedNote(state.reason)
 		if (state?.kind === "loaded" && state.failure !== undefined) return chatsFailedNote(state.failure)
@@ -1090,9 +1146,7 @@ export class RemoteWorkspacePanel implements Component {
 	invalidate(): void {}
 	dispose(): void {
 		this.disposed = true
-		this.cancelChatsLoad()
-		this.wakes?.leaveAll()
-		this.stopFeed()
+		this.teardown()
 	}
 }
 

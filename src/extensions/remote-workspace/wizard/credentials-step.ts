@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import { row, windowStart, wrap } from "./render.js"
+import { itemRange, row, windowStart, wrap } from "./render.js"
 import {
 	type CredentialRow,
 	type CredentialStepRow,
@@ -96,7 +96,8 @@ export const credentialsStep: WizardStep = {
 			lines.push(...renderRow(theme, stepRow, start + i === state.credentialsCursor, checked, width))
 		})
 		if (rows.length > ROWS_VISIBLE) {
-			lines.push(...wrap(theme.fg("dim", `${start + 1}-${end} of ${rows.length}`), width))
+			const credentialCount = rows.filter((stepRow) => stepRow.kind === "credential").length
+			lines.push(...wrap(theme.fg("dim", itemRange(start, end, credentialCount)), width))
 		}
 
 		if (credentials.status === "loaded" && credentials.reloadError !== undefined) {

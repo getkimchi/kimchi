@@ -1,5 +1,6 @@
 import type { RemoteWorkspaceNode } from "../service.js"
-import { cleanRemoteText } from "../sessions/remote-text.js"
+import { ConnectError, NOT_READY_REASON } from "../sessions/connect.js"
+import { remoteErrorReason } from "../sessions/remote-text.js"
 
 export const WAKE_ROW = "Resume and load sessions"
 export const WAIT_ROW = "Load sessions when ready"
@@ -36,7 +37,9 @@ export function wakeNote(node: RemoteWorkspaceNode, state: WakeState | undefined
 }
 
 function reasonOf(err: unknown): string {
-	return cleanRemoteText(err instanceof Error ? err.message : String(err))
+	// Its message ends with "Try again from …", which would repeat the note's own retry hint.
+	if (err instanceof ConnectError && err.kind === "not-ready") return NOT_READY_REASON
+	return remoteErrorReason(err)
 }
 
 /**

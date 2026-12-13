@@ -41,7 +41,7 @@ test("opening /remote-workspaces lists workspaces without waking a hibernated on
 				expect(view).toContain("sleepy-box")
 				// Workspace rows use the web console's words.
 				// kimchi did not ask the hibernated workspace, so its count cell stays empty.
-				expect(view).toMatch(/sleepy-box\s+Hibernated/)
+				expect(view).toMatch(/sleepy-box ›\s+Hibernated/)
 				expect(view).not.toMatch(/sleepy-box\s+\?/)
 				const log = ssh?.read().log ?? []
 				expect(log[0]).toContain(" list-sessions ")

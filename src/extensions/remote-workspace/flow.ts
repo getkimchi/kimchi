@@ -9,7 +9,16 @@ import {
 	type RemoteWorkspaceResult,
 	workspaceLabel,
 } from "./browser/panel.js"
-import { forgetChats, forgetWorkspace, keptChats, keptNodes, startListing } from "./listing.js"
+import {
+	forgetChats,
+	forgetKeptSession,
+	forgetWorkspace,
+	keepNode,
+	keptChats,
+	keptNodes,
+	keptTitles,
+	startListing,
+} from "./listing.js"
 import { attachSession, chatGoneNotice, goneNotice, openSavedChat, startNewSession } from "./new-session.js"
 import type {
 	RemoteSessionNode,
@@ -63,7 +72,8 @@ function targetOf(ctx: TeleportContext, node: RemoteWorkspaceNode): WorkspaceTar
 
 /**
  * The wake row of the browser: resume the workspace, then list its sessions.
- * The kept list catches up on the next open; the panel shows the woken node itself.
+ * The kept list takes the result at once, so the next open and the next action see it awake.
+ * An unreachable probe is kept too: the workspace did wake.
  */
 async function wakeAndProbe(
 	ctx: TeleportContext,
@@ -72,7 +82,9 @@ async function wakeAndProbe(
 	signal: AbortSignal,
 ): Promise<RemoteWorkspaceNode> {
 	await service.wakeWorkspace(targetOf(ctx, node), ctx.cwd, signal)
-	return service.probeWorkspace({ ...node, row: { ...node.row, status: "active" } }, signal)
+	const probed = await service.probeWorkspace({ ...node, row: { ...node.row, status: "active" } }, signal)
+	keepNode(probed)
+	return probed
 }
 
 /** Esc and Cancel both keep the item; only the confirm option acts. */
@@ -119,7 +131,7 @@ async function actOnWizard(ctx: TeleportContext, outcome: CreateWizardOutcome): 
 /**
  * `/remote-workspaces`: list the user's workspaces without waking any, show the
  * browser, run the picked action, and show the browser again for actions that
- * stay in it (rename, delete).
+ * stay in it (rename, delete, stop).
  */
 export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWorkspaceService): Promise<void> {
 	// The first backend call can be slow; show that something is happening.
@@ -135,6 +147,7 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 
 	let firstRound = true
 	let message: PanelMessage | undefined
+	let openSessionsOf: string | undefined
 	while (true) {
 		// The quota footer fills in when this settles; a slow or failed quota
 		// call must never delay or break the browser.
@@ -178,6 +191,8 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 				message,
 				loadChats: listing.loadChats,
 				cachedChats: keptChats,
+				knownTitles: keptTitles,
+				openSessionsOf,
 				feed: listing.feed,
 				wake: (node, wakeSignal) => wakeAndProbe(ctx, service, node, wakeSignal),
 			})
@@ -189,11 +204,15 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 		const next = await handleAction(ctx, service, keptNodes() ?? nodes, result)
 		if (next === "done") return
 		message = next?.message
+		openSessionsOf = next?.openSessionsOf
 	}
 }
 
-/** What follows an action: the command ends, or the browser shows again, with a message or without. */
-type NextStep = "done" | { message: PanelMessage } | undefined
+/**
+ * What follows an action: the command ends, or the browser shows again, with a message or without.
+ * `openSessionsOf` opens it on the sessions of that workspace instead of the workspace list.
+ */
+type NextStep = "done" | { message?: PanelMessage; openSessionsOf?: string } | undefined
 
 async function handleAction(
 	ctx: TeleportContext,
@@ -295,15 +314,18 @@ async function handleAction(
 		// The row shows the title, so the question must too.
 		const shown = session.title ? `${session.title} (${name})` : name
 		const question = `Stop session ${shown} in ${target.name}? kimchi exits. Saved chats stay in the workspace.`
-		if (!(await confirmChoice(ctx, "Stop session", question, `Stop ${name}`))) return undefined
+		// The user stays where they pressed `d`, whatever the outcome.
+		const openSessionsOf = target.id
+		if (!(await confirmChoice(ctx, "Stop session", question, `Stop ${name}`))) return { openSessionsOf }
 		try {
 			await service.stopSession(target, name, ctx.signal)
 			forgetChats(target.id)
-			return { message: report(ctx, "info", `Stopped ${name}`) }
+			forgetKeptSession(target.id, name)
+			return { message: report(ctx, "info", `Stopped ${name}`), openSessionsOf }
 		} catch (err) {
 			// tmux's own failure already says "Could not stop session <name>: …".
 			const text = err instanceof KeeperError ? err.message : `Could not stop session: ${errorText(err)}`
-			return { message: report(ctx, "warning", text) }
+			return { message: report(ctx, "warning", text), openSessionsOf }
 		}
 	}
 

@@ -34,9 +34,12 @@ last count until its new count arrives, and a new list replaces the shown one. I
 refresh fails, the kept list stays and the panel says
 `Could not refresh the list: <reason>. It may be out of date.` If the workspace you look at
 is gone from the new list, the panel goes back to the workspace table and says
-`This workspace no longer exists.` After a delete, the deleted workspace is not shown again.
+`This workspace no longer exists.` The same text shows when the workspace selected in the
+table is gone. After a delete, the deleted workspace is not shown again.
 After you open, start or stop a session, the kept sessions of that workspace are dropped, and
-the next `→` loads them fresh.
+the next `→` loads them fresh. A stopped session also leaves the kept count at once. Kimchi
+keeps the chat titles it saw: if the next chat list fails, or while it loads, a running
+session still shows its title. A session kimchi never saw with a title shows its tmux name.
 
 Only the first open, with nothing kept, shows the line `Loading remote workspaces…` above the
 editor while steps 1 and 2 run. It goes away when the panel or the wizard opens, or when an
@@ -58,7 +61,7 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 │                                                                              │
 │   + Create new workspace                                                     │
 │ > storefront-redesign ›   3                 Active      15m ago              │
-│   payments-api                              Hibernated  2d ago               │
+│   payments-api ›                            Hibernated  2d ago               │
 │                                                                              │
 │   enter: open shell  →: sessions  n: new session  c: create                  │
 │   /: search  i: details  d: delete  r: rename  esc: close                    │
@@ -68,11 +71,15 @@ The panel has two levels: the workspace table, and the sessions of one workspace
 The `+ Create new workspace` row is always first. The selection starts on the workspace you
 last opened, changed or created in this kimchi process, or on the first one. After a rename,
 delete or stop, or when a session is no longer running, the panel opens again and shows the
-result above the key hints until the next key. The same text stays in the chat.
-The key hints name only the keys that work on the selected row.
+result above the key hints until the next key. After a stop it opens on the sessions of that
+workspace, also when the stop failed or you cancelled it. The same text stays in the chat.
+The key hints name only the keys that work on the selected row. On a Failed, Deleting or
+Terminated workspace, `Enter`, `→` and `n` only explain why nothing runs there, so the hint is
+`c: create  /: search  i: details` and `d: delete  r: rename  esc: close`.
 Workspaces are sorted by creation date, newest first. The API does not report their last activity.
-`›` after a name means that the workspace runs and was not found unreachable, so `→` can
-list its sessions. It also shows while the count is still `…`.
+`›` after a name means that `→` opens the workspace: its sessions, or the row that resumes it.
+Failed, Deleting, Terminated and unreachable workspaces have no `›`. It also shows while the
+count is still `…`.
 
 Rows show the workspace name as you typed it, the same as the console (for example
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
@@ -145,14 +152,14 @@ already runs, `→` waits for it instead of asking again. The running sessions s
 and all keys work during the load. Going back cancels it. A loaded list stays until the
 panel closes. A failed load runs again on the next `→`.
 
-When kimchi already has the list in memory, `→` shows it at once with `Loading sessions…`
-and refreshes it. The rows stay while it refreshes. If the refresh fails, the rows stay and
-the failure note shows.
+When kimchi already has the list in memory, `→` shows it at once and refreshes it with no
+note, the same way the workspace list refreshes. `Loading sessions…` shows only while no
+session or chat row is shown. If the refresh fails, the rows stay and the failure note shows.
 
 | Workspace | What you see |
 |---|---|
 | The list loads | `+ Start new session`, the running sessions and `Loading sessions…` |
-| The list from memory refreshes | `+ Start new session`, the rows from memory and `Loading sessions…` |
+| The list from memory refreshes | `+ Start new session` and the rows from memory, no note (`Loading sessions…` when the list from memory has no rows) |
 | The refresh fails | `+ Start new session`, the rows from memory, and `Could not list saved chats: <reason>. Press ← then → to try again.` |
 | No chats | `+ Start new session` and `(no sessions in this workspace)` |
 | The list fails, or takes more than 15 seconds | `+ Start new session`, then `+ Resume a saved chat`, the running sessions, and `Could not list saved chats: <reason>. Press ← then → to try again.` |
@@ -166,11 +173,11 @@ the failure note shows.
 | `↑` / `↓` (or `k` / `j`) | Move between rows |
 | `Enter` on a running session | Attach to it (see [Attached to a session](#attached-to-a-session)). Wakes the workspace if needed. If the session ended since the list was read, kimchi says `Session <name> is no longer running.` and shows the list again |
 | `Enter` on a saved chat | Open it in a new tmux session, in the chat's folder, or in the workspace home when that folder is gone. Nothing is cloned. When the chat runs by now, kimchi attaches to it. If the chat was deleted, kimchi says `This chat no longer exists in <workspace>.` and shows the list again |
-| `Enter` on `Resume and load sessions` or `Load sessions when ready` | Resume the workspace and stay in the panel. When it is ready, its sessions and saved chats load into the list (see [Hibernated and starting workspaces](#hibernated-and-starting-workspaces)). The hint on this row is `←: workspaces  enter: resume  n: new session  /: search` and `esc: back` |
+| `Enter` on `Resume and load sessions` or `Load sessions when ready` | Resume the workspace and stay in the panel. When it is ready, its sessions and saved chats load into the list (see [Hibernated and starting workspaces](#hibernated-and-starting-workspaces)). The hint on this row is `←: workspaces  enter: resume  n: new session  /: search` and `esc: back`. While the wake runs, `Enter` does nothing, so the hint is `←: workspaces  n: new session  /: search` and `esc: back` |
 | `Enter` on `+ Start new session`, or `n` | Start a new kimchi session in this workspace. The hint on this row is `←: workspaces  enter: start  /: search` and `esc: back` |
 | `Enter` on `+ Resume a saved chat` | Start a new session that runs `kimchi --resume` in the workspace. It starts in `~/<repo>` when your current repo is already cloned there, otherwise in the workspace home. Nothing is cloned. The remote kimchi's own `/resume` picker then lists the chats saved in that folder: from this command, from Kimchi Studio and from plain ssh. `Tab` shows the chats of every folder |
 | `d` | Stop the selected session, after a confirmation (see below). Only for a running session |
-| `i` | Show details of the selected session or chat, with its full folder. Does nothing on the action rows (`Resume and load sessions`, `+ Start new session`, `+ Resume a saved chat`) |
+| `i` | Show details of the selected session or chat, with its full folder. In a short terminal the last line is `…` when the fields do not fit. Does nothing on the action rows (`Resume and load sessions`, `+ Start new session`, `+ Resume a saved chat`) |
 | `/` | Search (see below) |
 | `←` / `Esc` / `Ctrl+C` / `q` / `x` | Back to the workspace level, with the same workspace selected |
 
@@ -191,12 +198,17 @@ level opens. It reads `Resume and load sessions` for a hibernated workspace and
 
 `Enter` on the row resumes the workspace (the same wake as before a new session) and waits
 until it takes traffic. This can take a minute or more for a cold workspace. The panel stays
-open, and every key keeps working. A second `Enter` while it runs does nothing. When the
+open, and every key keeps working. A second `Enter` while it runs does nothing, and the hint
+leaves out `enter: resume` until the wake ends. If a fresh list calls the workspace active
+first, the row and the waking note stay until the wake ends. When the
 workspace is ready, kimchi asks it for its tmux sessions, and the list fills in: the running
 sessions at once, then the saved chats. The workspace row reads `Active` with its session
-count. Nothing opens: pick a session or chat as on a running workspace.
+count. Nothing opens: pick a session or chat as on a running workspace. The next
+`/remote-workspaces` shows the woken workspace as `Active` at once.
 
 If the wake fails, the note shows the reason and the row stays, so `Enter` tries again. When
+the workspace did not start in time, the note reads `Could not resume the workspace: The
+workspace did not start in time. Press Enter to try again.` When
 the workspace woke but kimchi could not reach it after, the reason is
 `Could not reach the workspace after it resumed`.
 
@@ -218,7 +230,9 @@ Stopping a session ends its tmux session, so the remote kimchi exits. Its chat s
 the workspace, and `/resume` there finds it. The confirm is titled `Stop session` and asks
 `Stop session <name> in <workspace>? kimchi exits. Saved chats stay in the workspace.` For a session with a title,
 `<name>` is `<title> (<name>)`. It lists `Cancel` first, then `Stop <name>`, and starts on `Cancel`. `Esc` cancels. After a stop kimchi says
-`Stopped <name>` and shows the list again. If the stop fails, it warns with tmux's reason.
+`Stopped <name>` above the hints and opens the sessions of that workspace again, without the
+stopped session. If the stop fails, it warns with tmux's reason, on the same sessions. After a
+cancel the sessions show again with no message. `←` goes to the workspace list.
 
 ### Search
 
@@ -246,8 +260,9 @@ The create row stays visible while you search. Without a match the panel says
 `No workspaces match.` or `No sessions match.` `+ Start new session` and the resume row, where it shows, stay too. A query you leave with `→` stays in place when you
 come back with `←`. Then the first `Esc` clears it, and the next one closes the panel.
 
-Rename and delete keep you in the panel and refresh it. The panel opens again at the workspace
-level. Every other action closes it. `/sync` is no longer a key in this panel. Use the `/sync`
+Rename, delete and stop keep you in the panel and refresh it. After a rename or delete the
+panel opens again at the workspace level. After a stop it opens again on the sessions of that
+workspace. Every other action closes it. `/sync` is no longer a key in this panel. Use the `/sync`
 command.
 
 In a narrow terminal the columns go away in this order: CREATED, STATUS, RUNNING SESSIONS. On the session
@@ -290,6 +305,7 @@ session there stops when you disconnect, so there is nothing to count.
 | Listing fails | `Could not list workspaces: <reason>`. The panel does not open |
 | Listing fails, with a kept list | The panel shows the kept list and `Could not refresh the list: <reason>. It may be out of date.` |
 | The shown workspace is gone from a fresh list | The panel goes back to the workspace table and says `This workspace no longer exists.` |
+| The selected workspace is gone from a fresh list | The panel says `This workspace no longer exists.`, and the selection moves to the first workspace. It says nothing when you were deleting that workspace, or when another message already shows |
 | No workspaces | The create wizard opens, titled `Create your first workspace` |
 | Last workspace deleted | The panel stays open with only the create row and `(no workspaces)`. Press `Enter` or `c` to create one |
 | Workspace does not start in time (new session) | `The workspace did not start in time. Try again from /remote-workspaces.` |
@@ -333,7 +349,8 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
    `This list is fixed when the workspace is created.` under it. Each row shows the credential's
    own name, with `<ENV> · <host>` dim below it (the environment variable the workspace gets, and
    the host). A credential without a name shows the environment variable as the title and only
-   the host below it. Five rows show at a time, with a `1-5 of N` line under a longer list.
+   the host below it. Five rows show at a time, with a `1-5 of N` line under a longer list. `N`
+   counts only the credentials, not the `Add more…` row.
    `Space` unchecks or checks a row. `Enter` goes on. **The list is fixed when the workspace is
    created**, so you cannot add or remove a credential later. `Add more…` opens the console's
    Credentials page (`<console>/secrets?org=<your org>`) and keeps the wizard open. `r` refreshes
@@ -355,8 +372,10 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
 Every link is shown as text first, so you can open it yourself when no browser starts (for
 example over SSH).
 
-After `Enter`, the "Remote workspace" progress overlay shows "Creating workspace", then
-"Starting workspace". When the workspace is ready, kimchi asks what to do next:
+After `Enter`, the "Remote workspace" progress overlay shows the header `Creating <name>`
+and the steps "Creating workspace", then "Starting workspace". The line below the steps says
+`Esc stops waiting. The workspace is still created.` `Esc` during the create call waits for that
+call to finish and does not undo it. When the workspace is ready, kimchi asks what to do next:
 `Start a new session here`, `Open a shell` or `Done`.
 
 | State | What you see |
@@ -388,7 +407,8 @@ A workspace only gets the tokens that exist when it is created.
 > Continue
 ```
 
-Five rows show at a time, with a `1-5 of N` line under a longer list. While a sign-in runs, three
+Five rows show at a time, with a `1-5 of N` line under a longer list. `N` counts only the apps,
+not the `Continue` row. While a sign-in runs, three
 rows show, so the sign-in text and its link still fit on a 24-line screen. GitHub apps
 come first, then GitLab apps, then all other apps by name. Kimchi treats an app as GitHub when
 one of its host patterns is `github.com` or `*.github.com`, and as GitLab the same way with
@@ -399,12 +419,15 @@ connections are optional. The cursor starts there, so `Enter` goes on without op
 browser. `↑` goes to the apps. After a sign-in the cursor moves to the next app whose host has no connected
 app yet, or to `Continue` when every host has one.
 
-On an app row the help line says `←→ steps · ↑↓ select · enter connect · esc cancel`. On the
-`Continue` row, and when no app is listed, it says `enter next` as on the other tabs.
+On an app row the help line says `←→ steps · ↑↓ select · enter connect · esc cancel`. On a
+`✓ connected` row it says `←→ steps · ↑↓ select · esc cancel`, because `Enter` does nothing
+there. On the `Continue` row, and when no app is listed, it says `enter next` as on the other
+tabs. The selected `Continue` row has the accent color. On a narrow terminal a row keeps the
+first characters of the app name and cuts the status first.
 
 | Row status | Meaning | `Enter` |
 |---|---|---|
-| `✓ connected` | You are signed in with this app | Says `<app name> is already connected.` The note goes away when you move the cursor |
+| `✓ connected` | You are signed in with this app | Nothing. While the cursor is on the row, a dim line under the list says `To use a different account, disconnect the app in the Kimchi console first.` |
 | `reconnect` | The connection broke (the provider refused a token refresh) | Starts the sign-in |
 | `not connected` | You never signed in with this app | Starts the sign-in |
 
@@ -449,10 +472,20 @@ use an expired token.
 
 ## Starting a new session (`n`)
 
-The progress overlay is titled "Remote workspace". Its activity line depends on the workspace
-status: "Starting session" for a running workspace, "Resuming remote workspace" for a
-hibernated one, and "Waiting for the workspace to start" for one that is still starting.
-Reattaching to a session (`Enter` on the session level) and the resume row use the same lines.
+The progress overlay is titled "Remote workspace". Its header says what runs and where:
+
+| Workspace status | New session or resume row | Open a saved chat | Reattach to a session |
+|---|---|---|---|
+| Running or idle | `Starting a session in <name>` | `Opening a chat in <name>` | `Connecting to <name>` |
+| Hibernated | `Resuming <name> to start a session` | `Resuming <name> to open the chat` | `Resuming <name> to connect` |
+| Starting | `Waiting for <name> to start` | `Waiting for <name> to start` | `Waiting for <name> to start` |
+
+The line below the steps says `Keys are paused until this finishes.` These flows cannot be
+cancelled from the overlay.
+
+When the overlay closes, the screen shows `Connecting to <name>…` while ssh connects. tmux
+clears it when it draws. Without tmux, the line stays above the no-tmux notice. In the workspace, the pane shows `Starting kimchi…` until kimchi draws
+its first screen over it.
 
 The steps:
 
@@ -526,7 +559,7 @@ connected may not count as activity.
 ### Without tmux
 
 When the workspace has no tmux 3.2 or newer, kimchi runs over plain ssh
-(`cd <folder> && exec kimchi`) and warns first:
+(`cd <folder> && exec bash -lc '…; exec kimchi'`, with the same start line) and warns first:
 `This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.`
 The same text is printed in the workspace before kimchi starts. The warning stays on screen
 after you come back. The session ends when you leave, so the
@@ -544,8 +577,11 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
   own copy of the config with the same content. The config includes the bottom line.
 - Session names match `^[a-z0-9-]{1,64}$`. The session option `@kimchi_workspace` holds the
   workspace display name.
-- The pane runs `bash -lc 'exec kimchi'`, `bash -lc 'exec kimchi --resume'`, or
-  `bash -lc 'exec kimchi --session "$1"' kimchi <chat file>`, in the session's folder.
+- The pane runs `bash -lc 'printf "Starting kimchi…\r"; exec kimchi'`, the same with
+  `exec kimchi --resume`, or
+  `bash -lc 'printf "Starting kimchi…\r"; exec kimchi --session "$1"' kimchi <chat file>`, in
+  the session's folder. The start line ends with a carriage return and no newline, so kimchi's
+  first screen draws over it. A client may leave it out.
 - A client can link a session to its chat: the pane's process holds the socket
   `~/.config/kimchi/live-sessions/<ref>.sock`, where `<ref>` is the last 6 characters of the
   chat ID. Without the socket the chat is unknown.

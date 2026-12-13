@@ -196,7 +196,7 @@ test("a hibernated workspace resumes and loads its sessions in the browser", asy
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
-				expect(viewText(terminal)).toMatch(/sleepy-box\s+Hibernated/)
+				expect(viewText(terminal)).toMatch(/sleepy-box ›\s+Hibernated/)
 				// The awake workspace's probe (one tmux list) and its preload (the chat list and one more tmux list).
 				await waitForLog(() => ssh?.read().log.length ?? 0, 3)
 

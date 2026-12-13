@@ -18,6 +18,8 @@ export const WIZARD_HELP = "←→ steps · ↑↓ select · enter next · esc c
 export const SIGN_IN_HELP = "esc: cancel sign-in"
 /** On an app row Enter starts a sign-in, not the next tab. */
 export const CONNECTIONS_HELP = "←→ steps · ↑↓ select · enter connect · esc cancel"
+/** Enter does nothing on a connected app, so the help leaves it out. */
+export const CONNECTED_HELP = "←→ steps · ↑↓ select · esc cancel"
 
 export const CREDENTIALS_HELP = "←→ steps · ↑↓ select · space toggle · enter next · r refresh · esc cancel"
 /** Without credentials there is nothing to toggle. */
@@ -33,7 +35,10 @@ export function wizardHelp(state: WizardState, steps: readonly WizardStep[]): st
 		if (kind === "credential") return CREDENTIALS_HELP
 		return kind === "add" ? CREDENTIALS_ADD_HELP : CREDENTIALS_CONTINUE_HELP
 	}
-	if (step === "git" && gitCursorRow(state)?.kind === "app") return CONNECTIONS_HELP
+	if (step === "git") {
+		const gitRow = gitCursorRow(state)
+		if (gitRow?.kind === "app") return gitRow.status === "connected" ? CONNECTED_HELP : CONNECTIONS_HELP
+	}
 	return WIZARD_HELP
 }
 

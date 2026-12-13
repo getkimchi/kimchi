@@ -48,6 +48,7 @@ import type { TeleportContext } from "../teleport/types.js"
 import {
 	attachSession,
 	chatGoneNotice,
+	connectingBanner,
 	endedNotice,
 	leftNotice,
 	leftRunningNotice,
@@ -55,8 +56,9 @@ import {
 	newSessionName,
 	openSavedChat,
 	PREPARE_STEP,
+	SESSION_PROGRESS_HINT,
+	sessionProgressHeader,
 	startNewSession,
-	wakeActivityLabel,
 } from "./new-session.js"
 import type { SavedChatNode, WorkspaceTarget } from "./service.js"
 import type * as ConnectModule from "./sessions/connect.js"
@@ -220,14 +222,54 @@ describe("newSessionName", () => {
 	})
 })
 
-describe("wakeActivityLabel", () => {
+describe("sessionProgressHeader", () => {
 	it.each([
-		["active", "Starting session"],
-		["idle", "Starting session"],
-		["hibernated", "Resuming remote workspace"],
-		["starting", "Waiting for the workspace to start"],
-	] as const)("%s → %s", (status, label) => {
-		expect(wakeActivityLabel(status)).toBe(label)
+		["start", "active", "Starting a session in alpha"],
+		["start", "idle", "Starting a session in alpha"],
+		["start", "hibernated", "Resuming alpha to start a session"],
+		["start", "starting", "Waiting for alpha to start"],
+		["open", "active", "Opening a chat in alpha"],
+		["open", "idle", "Opening a chat in alpha"],
+		["open", "hibernated", "Resuming alpha to open the chat"],
+		["open", "starting", "Waiting for alpha to start"],
+		["connect", "active", "Connecting to alpha"],
+		["connect", "idle", "Connecting to alpha"],
+		["connect", "hibernated", "Resuming alpha to connect"],
+		["connect", "starting", "Waiting for alpha to start"],
+	] as const)("%s in a %s workspace → %s", (action, status, header) => {
+		expect(sessionProgressHeader(action, "alpha", status)).toBe(header)
+	})
+
+	it("keeps the workspace name as given", () => {
+		expect(sessionProgressHeader("start", "QA Fix 1", "active")).toBe("Starting a session in QA Fix 1")
+	})
+})
+
+describe("progress and handover copy", () => {
+	it("has a hint that offers no key, and a banner that names the workspace", () => {
+		expect(SESSION_PROGRESS_HINT).toBe("Keys are paused until this finishes.")
+		expect(connectingBanner("QA Fix 1")).toBe("Connecting to QA Fix 1…")
+	})
+
+	it.each([
+		["startNewSession", "Starting a session in alpha", (ctx: TeleportContext) => startNewSession(ctx, TARGET)],
+		["openSavedChat", "Opening a chat in alpha", (ctx: TeleportContext) => openSavedChat(ctx, TARGET, CHAT)],
+		[
+			"attachSession",
+			"Connecting to alpha",
+			(ctx: TeleportContext) => attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" }),
+		],
+	] as const)("%s shows its header and the hint, and hands over with the banner", async (_name, header, run) => {
+		const { ctx } = makeCtx()
+		await run(ctx)
+		expect(m.createTeleportProgress).toHaveBeenCalledTimes(1)
+		expect(m.createTeleportProgress).toHaveBeenCalledWith(ctx.ui, {
+			title: "Remote workspace",
+			header,
+			hint: "Keys are paused until this finishes.",
+		})
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		expect(m.runChild.mock.calls[0]?.[0]?.banner).toBe("Connecting to alpha…")
 	})
 })
 
@@ -275,7 +317,7 @@ describe("startNewSession: tmux", () => {
 		const commands = execCommands()
 		expect(commands[0]).toBe("bash -s")
 		expect(commands[1]).toMatch(/ new-session -d -s 'widgets-[a-z0-9]{6}' -c '\/home\/sandbox\/widgets' /)
-		expect(commands[1]).toContain("bash -lc 'exec kimchi'")
+		expect(commands[1]).toContain("bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'")
 		const name = /-s '([a-z0-9-]+)'/.exec(commands[1] ?? "")?.[1] ?? ""
 
 		expect(m.runChild).toHaveBeenCalledTimes(1)
@@ -369,7 +411,7 @@ describe("startNewSession: plain ssh", () => {
 		expect(execCommands()).toEqual(["bash -s"])
 		// The local warning is hidden during the session, so the remote screen prints it first.
 		expect(attachedCommand()).toBe(
-			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi'`,
+			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox/widgets' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
 		)
 		expect(notices(ui, "info").at(-1)).toMatch(/^Session widgets-[a-z0-9]{6} in alpha ended\. To continue a saved chat/)
 	})
@@ -424,7 +466,7 @@ describe("startNewSession: prepare results", () => {
 		const { ctx } = makeCtx()
 		await startNewSession(ctx, TARGET)
 		expect(attachedCommand()).toBe(
-			`printf '%s\\n\\n' 'Could not clone acme/widgets: fatal: repository not found. The session started in the workspace home. · ${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'exec kimchi'`,
+			`printf '%s\\n\\n' 'Could not clone acme/widgets: fatal: repository not found. The session started in the workspace home. · ${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
 		)
 	})
 
@@ -504,7 +546,7 @@ describe("startNewSession: resume", () => {
 		expect(ssh.exec.mock.calls[0]?.[2].stdin).toContain("echo clone=none")
 		const create = execCommands()[1] ?? ""
 		expect(create).toMatch(/-s 'resume-[a-z0-9]{6}' -c '\/home\/sandbox' /)
-		expect(create).toContain("bash -lc 'exec kimchi --resume'")
+		expect(create).toContain("bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'")
 		expect(notices(ui, "info")).toEqual([expect.stringMatching(/^Left resume-[a-z0-9]{6} in alpha\. It keeps running/)])
 	})
 
@@ -524,7 +566,9 @@ describe("startNewSession: resume", () => {
 		state.prepare = prepareOutput({ tmux: "none", clone: "existing", cwd: "/home/sandbox/widgets" })
 		const { ctx } = makeCtx()
 		await startNewSession(ctx, TARGET, { resume: true })
-		expect(attachedCommand()).toContain("cd '/home/sandbox/widgets' && exec bash -lc 'exec kimchi --resume'")
+		expect(attachedCommand()).toContain(
+			"cd '/home/sandbox/widgets' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'",
+		)
 	})
 
 	it("uses --resume over plain ssh too", async () => {
@@ -532,7 +576,7 @@ describe("startNewSession: resume", () => {
 		const { ctx } = makeCtx()
 		await startNewSession(ctx, TARGET, { resume: true })
 		expect(attachedCommand()).toBe(
-			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'exec kimchi --resume'`,
+			`printf '%s\\n\\n' '${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --resume'`,
 		)
 	})
 })
@@ -582,7 +626,8 @@ describe("startNewSession: connect and provisioning", () => {
 		await startNewSession(ctx, { ...TARGET, status: "hibernated" })
 		expect(m.createTeleportProgress).toHaveBeenCalledWith(ctx.ui, {
 			title: "Remote workspace",
-			activityLabel: "Resuming remote workspace",
+			header: "Resuming alpha to start a session",
+			hint: "Keys are paused until this finishes.",
 		})
 	})
 
@@ -676,6 +721,15 @@ describe("attachSession", () => {
 		expect(notices(ui, "info")).toEqual([leftRunningNotice("fix-login", "alpha")])
 	})
 
+	it.each([
+		["hibernated", "Resuming alpha to connect"],
+		["starting", "Waiting for alpha to start"],
+	] as const)("names the wake for a %s workspace in the header", async (status, header) => {
+		const { ctx } = makeCtx()
+		await attachSession(ctx, { ...TARGET, status }, SESSION)
+		expect(m.createTeleportProgress.mock.calls[0]?.[1]).toMatchObject({ header })
+	})
+
 	it("warns and hands nothing over when the session is gone", async () => {
 		state.exists = 1
 		const { ctx, ui } = makeCtx()
@@ -728,7 +782,9 @@ describe("openSavedChat", () => {
 		expect(prepare?.[2].stdin).not.toContain("git clone")
 		const create = execCommands().find((c) => c.includes(" new-session ")) ?? ""
 		expect(create).toMatch(/ -s 'repo-[a-z0-9]{6}' -c '\/home\/sandbox\/repo' /)
-		expect(create).toContain(`bash -lc 'exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`)
+		expect(create).toContain(
+			`bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`,
+		)
 		const name = /-s '([a-z0-9-]+)'/.exec(create)?.[1] ?? ""
 		expect(attachedCommand()).toContain(`attach-session -t '=${name}'`)
 		expect(notices(ui, "info").at(-1)).toBe(leftRunningNotice(name, "alpha"))
@@ -779,7 +835,9 @@ describe("openSavedChat", () => {
 		const { ctx, ui } = makeCtx()
 		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
 		expect(execCommands().some((c) => c.includes("tmux"))).toBe(false)
-		expect(attachedCommand()).toContain(`exec bash -lc 'exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`)
+		expect(attachedCommand()).toContain(
+			`exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --session "$1"' kimchi '${CHAT_PATH}'`,
+		)
 		expect(notices(ui, "warning")).toContain(NO_TMUX_NOTICE)
 	})
 
@@ -787,7 +845,7 @@ describe("openSavedChat", () => {
 		const { ctx } = makeCtx()
 		await openSavedChat(ctx, { ...TARGET, status: "hibernated" }, CHAT)
 		expect(m.connectWorkspace).toHaveBeenCalled()
-		expect(m.createTeleportProgress.mock.calls[0]?.[1]).toMatchObject({ activityLabel: "Resuming remote workspace" })
+		expect(m.createTeleportProgress.mock.calls[0]?.[1]).toMatchObject({ header: "Resuming alpha to open the chat" })
 	})
 
 	it("refuses and starts nothing when the running sessions cannot be read", async () => {

@@ -100,24 +100,49 @@ describe("command strings", () => {
 
 	it("create", () => {
 		expect(createCommand(SPEC)).toBe(
-			`${T} new-session -d -s 'fix-login-1' -c '/home/sandbox/repo' -x 200 -y 50 -e 'KIMCHI_WORKSPACE_NAME=QA Fix 1' -- bash -lc 'exec kimchi' \\; set-option -t '=fix-login-1:' @kimchi_workspace 'QA Fix 1'`,
+			`${T} new-session -d -s 'fix-login-1' -c '/home/sandbox/repo' -x 200 -y 50 -e 'KIMCHI_WORKSPACE_NAME=QA Fix 1' -- bash -lc 'printf "Starting kimchi…\\r"; exec kimchi' \\; set-option -t '=fix-login-1:' @kimchi_workspace 'QA Fix 1'`,
 		)
 	})
 
 	it("create with resume", () => {
-		expect(createCommand({ ...SPEC, resume: true })).toContain("-- bash -lc 'exec kimchi --resume' \\; set-option")
+		expect(createCommand({ ...SPEC, resume: true })).toContain(
+			"-- bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume' \\; set-option",
+		)
 	})
 
 	it("create opens a saved chat by its file", () => {
 		expect(createCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toContain(
-			`-- bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl' \\; set-option`,
+			`-- bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl' \\; set-option`,
 		)
 	})
 
 	it("plain attach opens a saved chat by its file", () => {
 		expect(plainAttachCommand({ ...SPEC, chatPath: "/home/sandbox/a b's;/x.jsonl" })).toBe(
-			`cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl'`,
+			`cd '/home/sandbox/repo' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi --session "$1"' kimchi '/home/sandbox/a b'\\''s;/x.jsonl'`,
 		)
+	})
+
+	describe.each([
+		["plain", {}, "exec kimchi'"],
+		["resume", { resume: true }, "exec kimchi --resume'"],
+		["saved chat", { chatPath: "/home/sandbox/x.jsonl" }, `exec kimchi --session "$1"'`],
+	])("the %s launch", (_label, extra, exec) => {
+		const spec = { ...SPEC, ...extra }
+		it.each([
+			["create", () => createCommand(spec)],
+			["plain attach", () => plainAttachCommand(spec)],
+		])("in %s prints the start line with no newline, right before kimchi", (_where, build) => {
+			const command = build()
+			// The literal backslash-r goes to printf; a real newline would push kimchi's first frame down.
+			expect(command).toContain(`bash -lc 'printf "Starting kimchi…\\r"; ${exec}`)
+			expect(command).not.toContain('\\n"')
+			expect(command).not.toContain("\n")
+			expect(command.indexOf("Starting kimchi…")).toBeLessThan(command.indexOf("exec kimchi"))
+			// printf reads the text as its format, so it must hold no format directive.
+			const line = /printf "([^"]*)"/.exec(command)?.[1] ?? ""
+			expect(line).toBe("Starting kimchi…\\r")
+			expect(line).not.toContain("%")
+		})
 	})
 
 	it("create keeps the tmux separator outside quotes", () => {
@@ -219,24 +244,26 @@ describe("command strings", () => {
 	})
 
 	it("plain attach", () => {
-		expect(plainAttachCommand(SPEC)).toBe("cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'")
+		expect(plainAttachCommand(SPEC)).toBe(
+			"cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
+		)
 	})
 
 	it("plain attach with resume", () => {
 		expect(plainAttachCommand({ ...SPEC, resume: true })).toBe(
-			"cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi --resume'",
+			"cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'",
 		)
 	})
 
 	it("plain attach with a notice prints it before kimchi starts", () => {
 		expect(plainAttachCommand(SPEC, "No tmux here.")).toBe(
-			"printf '%s\\n\\n' 'No tmux here.'; cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'",
+			"printf '%s\\n\\n' 'No tmux here.'; cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
 	})
 
 	it("plain attach quotes the notice and keeps # as is", () => {
 		expect(plainAttachCommand(SPEC, "can't #1\nnext")).toBe(
-			"printf '%s\\n\\n' 'can'\\''t #1 next'; cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'",
+			"printf '%s\\n\\n' 'can'\\''t #1 next'; cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
 	})
 
@@ -244,12 +271,14 @@ describe("command strings", () => {
 		["empty", ""],
 		["blank", " \n"],
 	])("plain attach with an %s notice prints nothing", (_label, notice) => {
-		expect(plainAttachCommand(SPEC, notice)).toBe("cd '/home/sandbox/repo' && exec bash -lc 'exec kimchi'")
+		expect(plainAttachCommand(SPEC, notice)).toBe(
+			"cd '/home/sandbox/repo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
+		)
 	})
 
 	it("plain attach quotes a cwd with a single quote", () => {
 		expect(plainAttachCommand({ ...SPEC, cwd: "/home/sandbox/it's" })).toBe(
-			"cd '/home/sandbox/it'\\''s' && exec bash -lc 'exec kimchi'",
+			"cd '/home/sandbox/it'\\''s' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
 	})
 
