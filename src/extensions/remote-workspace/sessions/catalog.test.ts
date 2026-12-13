@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { Workspace } from "../../../sandbox/cloud/types.js"
-import { listRunning } from "./catalog.js"
+import { listChats, listRunning } from "./catalog.js"
 import { type ExecResult, type RemoteSsh, RemoteSshError } from "./remote-ssh.js"
 import { listCommand } from "./tmux.js"
 
@@ -14,7 +14,7 @@ const WORKSPACE: Workspace = {
 const CREDS = { connectToken: "ctok", expiresAt: "2030-01-01T00:00:00Z", wsUrl: "wss://w", host: "ws-1.example" }
 
 function fakeSsh(exec: () => Promise<ExecResult>): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
-	return { exec: vi.fn(exec), interactiveArgv: vi.fn() }
+	return { exec: vi.fn(exec), converse: vi.fn(), interactiveArgv: vi.fn() }
 }
 
 function ok(stdout: string): () => Promise<ExecResult> {
@@ -97,5 +97,57 @@ describe("listRunning", () => {
 		})
 		await expect(run(ssh, probe).result).rejects.toThrow("401")
 		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+})
+
+describe("listChats", () => {
+	const CHAT = { id: "01a263ff-b912-72d9-a558-a5bdb1047e9a", cwd: "/home/sandbox/repo", title: "Fix" }
+
+	function runChats(ssh: RemoteSsh, probe = vi.fn(async () => CREDS), signal?: AbortSignal) {
+		return {
+			probe,
+			result: listChats(
+				{ workspace: { id: "ws-1", name: "QA Fix 1" }, credentials: { token: "tok" }, ssh, signal },
+				{ authenticateWorkspaceProbe: probe },
+			),
+		}
+	}
+
+	it("lists saved chats and running sessions with one probe", async () => {
+		const ssh = fakeSsh(ok("tmux=tmux 3.4\na\t1\t2\t0\t/a\nchat=a\t047e9a\n"))
+		vi.mocked(ssh.converse).mockResolvedValue([CHAT])
+		const { signal } = new AbortController()
+		const { probe, result } = runChats(ssh, undefined, signal)
+		await expect(result).resolves.toMatchObject({
+			saved: [CHAT],
+			running: { keeper: "tmux", sessions: [{ name: "a", chatRef: "047e9a" }] },
+		})
+		expect(probe).toHaveBeenCalledTimes(1)
+		expect(ssh.exec.mock.calls[0]?.[2]).toMatchObject({ signal })
+		expect(vi.mocked(ssh.converse).mock.calls[0]?.[2]).toMatchObject({ signal })
+	})
+
+	it("keeps the saved chats when the tmux call fails", async () => {
+		const ssh = fakeSsh(async () => ({ stdout: "", stderr: "", code: 255 }))
+		vi.mocked(ssh.converse).mockResolvedValue([CHAT])
+		const listing = await runChats(ssh).result
+		expect(listing.saved).toEqual([CHAT])
+		expect(listing.running).toBeUndefined()
+	})
+
+	it("rejects when the saved chats cannot be listed", async () => {
+		const ssh = fakeSsh(ok("tmux=tmux 3.4\n"))
+		vi.mocked(ssh.converse).mockRejectedValue(new Error("kimchi did not answer"))
+		await expect(runChats(ssh).result).rejects.toThrow("kimchi did not answer")
+	})
+
+	it("calls no ssh when the probe fails", async () => {
+		const ssh = fakeSsh(ok(""))
+		const probe = vi.fn(async () => {
+			throw new Error("401")
+		})
+		await expect(runChats(ssh, probe).result).rejects.toThrow("401")
+		expect(ssh.exec).not.toHaveBeenCalled()
+		expect(ssh.converse).not.toHaveBeenCalled()
 	})
 })

@@ -1,4 +1,4 @@
-import type { ChildProcess, spawn } from "node:child_process"
+import { type ChildProcess, spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -317,5 +317,122 @@ describe("RemoteSsh.interactiveArgv", () => {
 		expect(env.KIMCHI_ORGANIZATION_ID).toBe("org-1")
 		expect(env.PATH).toBe(process.env.PATH)
 		expect(args.join(" ")).not.toContain("test-key")
+	})
+})
+
+describe("RemoteSsh.converse", () => {
+	const OPTS = { timeoutMs: 10_000, maxBytes: 1_000_000 }
+
+	/** A real child process stands in for ssh, so streams and exits behave as they do in production. */
+	function sshRunning(script: string): { ssh: ReturnType<typeof createRemoteSsh>; children: ChildProcess[] } {
+		const children: ChildProcess[] = []
+		const spawner = ((_binary: string, _args: string[], opts: Parameters<typeof spawn>[2]) => {
+			const child = spawn(process.execPath, ["-e", script], opts ?? {})
+			vi.spyOn(child, "kill")
+			children.push(child)
+			return child
+		}) as unknown as typeof spawn
+		return { ssh: createRemoteSsh({ spawn: spawner, proxyCommand: PROXY }), children }
+	}
+
+	const ECHO = 'process.stdin.on("data", (d) => process.stdout.write("got " + d))'
+	const HANG = "setInterval(() => {}, 1000)"
+
+	it("sends lines and returns them in order", async () => {
+		const { ssh } = sshRunning(ECHO)
+		const lines = await ssh.converse(TARGET, "x", OPTS, async (io) => {
+			io.send("one")
+			const first = await io.next()
+			io.send("two")
+			return [first, await io.next()]
+		})
+		expect(lines).toEqual(["got one", "got two"])
+	})
+
+	it("keeps lines that arrive before they are asked for, and drops the carriage return", async () => {
+		const { ssh } = sshRunning('process.stdout.write("a\\r\\nb\\nlast")')
+		const lines = await ssh.converse(TARGET, "x", OPTS, async (io) => [
+			await io.next(),
+			await io.next(),
+			await io.next(),
+			await io.next(),
+		])
+		expect(lines).toEqual(["a", "b", "last", undefined])
+	})
+
+	it("joins a multi-byte character split over two chunks", async () => {
+		const { ssh } = sshRunning(
+			'const b = Buffer.from("ž\\n"); process.stdout.write(b.subarray(0, 1)); setTimeout(() => process.stdout.write(b.subarray(1)), 50)',
+		)
+		await expect(ssh.converse(TARGET, "x", OPTS, (io) => io.next())).resolves.toBe("ž")
+	})
+
+	it("ends stdin after the talk resolves", async () => {
+		const { ssh, children } = sshRunning(
+			'process.stdout.write("hi\\n"); process.stdin.resume().on("end", () => process.exit(7))',
+		)
+		await ssh.converse(TARGET, "x", OPTS, (io) => io.next())
+		await vi.waitFor(() => expect(children[0]?.exitCode).toBe(7), { timeout: 5_000 })
+	})
+
+	it("kills ssh and rejects with timeout", async () => {
+		const { ssh, children } = sshRunning(HANG)
+		await expect(ssh.converse(TARGET, "x", { ...OPTS, timeoutMs: 200 }, (io) => io.next())).rejects.toMatchObject({
+			kind: "timeout",
+		})
+		expect(children[0]?.kill).toHaveBeenCalled()
+	})
+
+	it("kills ssh and rejects with aborted when the signal fires", async () => {
+		const { ssh, children } = sshRunning(HANG)
+		const controller = new AbortController()
+		const pending = ssh.converse(TARGET, "x", { ...OPTS, signal: controller.signal }, (io) => io.next())
+		const assertion = expect(pending).rejects.toMatchObject({ kind: "aborted" })
+		await vi.waitFor(() => expect(children).toHaveLength(1))
+		controller.abort()
+		await assertion
+		expect(children[0]?.kill).toHaveBeenCalled()
+	})
+
+	it("does not start ssh when the signal already fired", async () => {
+		const { ssh, children } = sshRunning(HANG)
+		await expect(
+			ssh.converse(TARGET, "x", { ...OPTS, signal: AbortSignal.abort() }, (io) => io.next()),
+		).rejects.toMatchObject({ kind: "aborted" })
+		expect(children).toHaveLength(0)
+	})
+
+	it("kills ssh and rejects with overflow above maxBytes", async () => {
+		const { ssh, children } = sshRunning(`process.stdout.write("x".repeat(500)); ${HANG}`)
+		await expect(ssh.converse(TARGET, "x", { ...OPTS, maxBytes: 100 }, (io) => io.next())).rejects.toMatchObject({
+			kind: "overflow",
+		})
+		expect(children[0]?.kill).toHaveBeenCalled()
+	})
+
+	it("reports the first stderr line when ssh fails", async () => {
+		const { ssh } = sshRunning('process.stderr.write("\\nPermission denied\\nmore\\n"); process.exitCode = 255')
+		await expect(ssh.converse(TARGET, "x", OPTS, (io) => io.next())).rejects.toThrow("Permission denied")
+	})
+
+	it("reports the exit code when ssh fails without a reason", async () => {
+		const { ssh } = sshRunning("process.exitCode = 255")
+		await expect(ssh.converse(TARGET, "x", OPTS, (io) => io.next())).rejects.toThrow("ssh exited with code 255")
+	})
+
+	it("kills ssh when the talk rejects", async () => {
+		const { ssh, children } = sshRunning(HANG)
+		await expect(
+			ssh.converse(TARGET, "x", OPTS, async () => {
+				throw new Error("bad answer")
+			}),
+		).rejects.toThrow("bad answer")
+		expect(children[0]?.kill).toHaveBeenCalled()
+	})
+
+	it("rejects with spawn when ssh cannot start", async () => {
+		const { spawner } = fakeSpawn({ error: new Error("spawn ssh ENOENT") })
+		const ssh = createRemoteSsh({ spawn: spawner, proxyCommand: PROXY })
+		await expect(ssh.converse(TARGET, "x", OPTS, (io) => io.next())).rejects.toMatchObject({ kind: "spawn" })
 	})
 })

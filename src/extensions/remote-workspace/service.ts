@@ -8,10 +8,11 @@ import { sshHostAliases } from "../teleport/ssh-config/render.js"
 import type { SessionRow } from "../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../teleport/ui/workspaces-table.js"
 import { assignWorkspaceSlugs } from "../teleport/workspace-slugs.js"
-import { listRunning } from "./sessions/catalog.js"
+import { type ChatListing, listChats, listRunning } from "./sessions/catalog.js"
 import { type KeeperKind, TmuxKeeper } from "./sessions/keeper.js"
 import { createRemoteSsh, type RemoteSsh } from "./sessions/remote-ssh.js"
-import type { RunningSession } from "./sessions/tmux.js"
+import { cleanRemoteText } from "./sessions/remote-text.js"
+import { chatRefOf, type RunningSession } from "./sessions/tmux.js"
 
 export interface WorkspaceTarget {
 	id: string
@@ -19,8 +20,26 @@ export interface WorkspaceTarget {
 	status: WorkspaceStatus
 }
 
-/** A session nested under a workspace. Structurally identical to SessionRow. */
-export type RemoteSessionNode = SessionRow
+/** A running session nested under a workspace. */
+export interface RemoteSessionNode extends SessionRow {
+	/** The title of its chat, when kimchi knows which chat it is. */
+	title?: string
+}
+
+/** A chat that does not run in tmux. */
+export interface SavedChatNode {
+	workspaceId: string
+	workspaceName: string
+	chatId: string
+	title?: string
+	cwd: string
+	lastActivityAt?: Date
+}
+
+export interface WorkspaceChats {
+	sessions: RemoteSessionNode[]
+	saved: SavedChatNode[]
+}
 
 export interface RemoteWorkspaceNode {
 	row: WorkspaceRow
@@ -37,6 +56,8 @@ export interface RemoteWorkspaceService {
 	identity(): Promise<{ orgId: string; userId: string | undefined }>
 	/** listWorkspaces + buildTree. Never PUTs, never resumes. */
 	listWorkspaceTree(signal?: AbortSignal): Promise<RemoteWorkspaceNode[]>
+	/** The chats of one running workspace. Never wakes it. */
+	listChats(node: RemoteWorkspaceNode, signal?: AbortSignal): Promise<WorkspaceChats>
 	quota(signal?: AbortSignal): Promise<QuotaUsage | undefined>
 	renameWorkspace(id: string, name: string): Promise<void>
 	deleteWorkspace(id: string): Promise<void>
@@ -87,6 +108,16 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 			})
 			await deps.onListed?.(workspaces)
 			return buildTree(workspaces, { credentials: deps.credentials(), endpoint, signal, ssh })
+		},
+		async listChats(node, signal) {
+			const listing = await listChats({
+				workspace: node.row,
+				credentials: deps.credentials(),
+				endpoint,
+				ssh,
+				signal,
+			})
+			return mergeChats(node, listing)
 		},
 		async quota(signal) {
 			const { orgId } = await getIdentity()
@@ -164,11 +195,7 @@ export async function buildTree(workspaces: Workspace[], ctx: ProbeContext): Pro
 		const res = results[idx]
 		const listed = res?.status === "fulfilled" ? res.value : undefined
 		const sessions = listed?.sessions ?? []
-		sessions.sort((a, b) => {
-			const at = a.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
-			const bt = b.lastActivityAt?.getTime() ?? Number.NEGATIVE_INFINITY
-			return bt - at
-		})
+		sessions.sort(newestFirst)
 		return {
 			row: {
 				id: ws.id,
@@ -204,13 +231,49 @@ function sessionCount(listed: Listed | undefined): WorkspaceRow["sessionCount"] 
 	return listed.keeper === "tmux" ? listed.sessions.length : "-"
 }
 
-export function toRow(ws: Workspace, s: RunningSession): SessionRow {
+function newestFirst(a: { lastActivityAt?: Date }, b: { lastActivityAt?: Date }): number {
+	// Not `bt - at`: two missing dates would give NaN.
+	const at = a.lastActivityAt?.getTime() ?? 0
+	const bt = b.lastActivityAt?.getTime() ?? 0
+	return bt - at
+}
+
+/** Every chat once: a chat that runs in tmux is a session, the others are saved. */
+export function mergeChats(node: RemoteWorkspaceNode, listing: ChatListing): WorkspaceChats {
+	const ws = { id: node.row.id, name: node.row.name }
+	const running = listing.running?.sessions
+	const linked = new Set<string>()
+	const sessions = running
+		? running.map((session): RemoteSessionNode => {
+				const matches = listing.saved.filter((chat) => chatRefOf(chat.id) === session.chatRef)
+				const chat = matches.length === 1 ? matches[0] : undefined
+				if (!chat) return toRow(ws, session)
+				linked.add(chat.id)
+				return { ...toRow(ws, session), title: chat.title }
+			})
+		: [...node.sessions]
+	const saved = listing.saved
+		.filter((chat) => !linked.has(chat.id))
+		.map(
+			(chat): SavedChatNode => ({
+				workspaceId: ws.id,
+				workspaceName: ws.name,
+				chatId: chat.id,
+				title: chat.title,
+				cwd: chat.cwd,
+				lastActivityAt: chat.updatedAt,
+			}),
+		)
+	return { sessions: sessions.sort(newestFirst), saved: saved.sort(newestFirst) }
+}
+
+export function toRow(ws: Pick<Workspace, "id" | "name">, s: RunningSession): SessionRow {
 	const attached = s.attachedClients > 0
 	return {
 		workspaceId: ws.id,
 		workspaceName: ws.name,
 		sessionName: s.name,
-		cwd: s.cwd || undefined,
+		cwd: cleanRemoteText(s.cwd) || undefined,
 		status: attached ? "active" : "disconnected",
 		clientConnected: attached,
 		lastActivityAt: s.lastActivityAt,

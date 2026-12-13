@@ -1,7 +1,7 @@
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { type FakeRemoteWorkspace, startFakeRemoteWorkspace } from "./support/fake-remote-workspace.js"
-import { installFakeSsh } from "./support/fake-ssh.js"
+import { type FakeSsh, installFakeSsh } from "./support/fake-ssh.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -29,13 +29,26 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 			{
 				artifactName: "remote-workspace-browse-search",
 				responses: [],
-				// The fake ssh answers every workspace the same, so each awake one lists these two.
+				// The fake ssh answers every workspace the same, so each awake one lists these.
 				seedHome: (homeDir) => ({
 					env: {
 						KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,
 						...installFakeSsh(homeDir, {
 							tmux: "tmux 3.4",
-							sessions: [{ name: "fix-flaky-checkout", attached: true }, { name: "bundle-size" }],
+							sessions: [
+								{ name: "fix-flaky-checkout", attached: true, chatId: "01a263ff-b912-72d9-a558-a5bdb1047e9a" },
+								{ name: "bundle-size" },
+							],
+							chats: [
+								{ id: "01a263ff-b912-72d9-a558-a5bdb1047e9a", title: "Why does checkout fail?" },
+								{
+									id: "01a263ff-b912-72d9-a558-a5bdb1047e9b",
+									title: "Plan the landing page",
+									cwd: "/home/sandbox/storefront",
+								},
+							],
+							// Long enough to see the loading state.
+							chatsDelayMs: 2_000,
 						}).env,
 					},
 				}),
@@ -82,13 +95,31 @@ test("search and drill into a workspace's sessions", async ({ terminal }) => {
 				terminal.keyRight()
 				await waitForText(terminal, "Remote workspace: payments-api", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const sessions = viewText(terminal)
-				expect(sessions).toMatch(/fix-flaky-checkout\s+Active/)
-				expect(sessions).toMatch(/bundle-size\s+Disconnected/)
+				expect(sessions).toMatch(/fix-flaky-checkout\s+~\s+Active/)
+				expect(sessions).toMatch(/bundle-size\s+~\s+Disconnected/)
+				expect(sessions).toContain("Loading saved chats…")
 				expect(sessions).toContain("←: workspaces")
 				expect(sessions).toContain("d: stop")
-				expect(sessions.indexOf(RESUME_ROW)).toBeGreaterThan(-1)
-				expect(sessions.indexOf(RESUME_ROW)).toBeLessThan(sessions.indexOf("fix-flaky-checkout"))
-				trace.step("→ shows the resume row first, then both running sessions of the selected workspace")
+				expect(sessions).not.toContain(RESUME_ROW)
+				trace.step("→ shows both running sessions at once, and says that the saved chats load")
+
+				await waitForText(terminal, "Plan the landing page", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				const chats = viewText(terminal)
+				expect(chats).toMatch(/> Why does checkout fail\?\s+~\s+Active/)
+				expect(chats).not.toContain("fix-flaky-checkout")
+				expect(chats.match(/Why does checkout fail/g)).toHaveLength(1)
+				expect(chats).toMatch(/bundle-size\s+~\s+Disconnected/)
+				expect(chats).toMatch(/Plan the landing page\s+storefront/)
+				expect(chats).not.toContain("Loading saved chats…")
+				trace.step("the saved chats show below; the running chat has its title and shows once")
+
+				terminal.keyPress("/")
+				terminal.write("landing")
+				await waitForText(terminal, /> Plan the landing page/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).not.toContain("bundle-size")
+				terminal.keyEscape()
+				await waitForText(terminal, "bundle-size", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("search finds a saved chat by its title")
 
 				terminal.keyLeft()
 				await waitForText(terminal, LIST_HINT, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -114,21 +145,24 @@ test("a hibernated workspace offers only its saved chats and wakes nothing", asy
 			{ id: "ws-sleepy", description: "sleepy-box", status: "SUSPENDED", createTime: "2026-12-01T00:00:00Z" },
 		],
 	})
+	let ssh: FakeSsh | undefined
 	try {
 		await runKimchiSession(
 			terminal,
 			{
 				artifactName: "remote-workspace-browse-hibernated",
 				responses: [],
-				seedHome: (homeDir) => ({
-					env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...installFakeSsh(homeDir, { tmux: "tmux 3.4" }).env },
-				}),
+				seedHome: (homeDir) => {
+					ssh = installFakeSsh(homeDir, { tmux: "tmux 3.4" })
+					return { env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl, ...ssh.env } }
+				},
 			},
 			async (_fixture, trace) => {
 				terminal.submit("/remote-workspace")
 				await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).toMatch(/sleepy-box\s+\?\s+Hibernated/)
 
+				const sshCalls = ssh?.read().log.length
 				terminal.keyDown()
 				terminal.keyRight()
 				await waitForText(terminal, "Remote workspace: sleepy-box", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
@@ -148,6 +182,7 @@ test("a hibernated workspace offers only its saved chats and wakes nothing", asy
 				terminal.keyEscape()
 				await waitForText(terminal, (text) => !text.includes(LIST_HINT), { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(wakeCalls(fake)).toEqual([])
+				expect(ssh?.read().log).toHaveLength(sshCalls ?? -1)
 				trace.step("Esc closes the browser; no :resume and no PUT was recorded")
 			},
 		)
