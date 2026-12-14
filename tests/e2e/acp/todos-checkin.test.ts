@@ -420,7 +420,7 @@ function expensiveWriteResponses() {
 			toolCalls: [
 				{
 					function: {
-						name: "create_todos",
+						name: "todos",
 						arguments: JSON.stringify({ todos: [{ content: "Write the payload", status: "pending" }] }),
 					},
 				},
@@ -441,8 +441,8 @@ function expensiveWriteResponses() {
 			toolCalls: [
 				{
 					function: {
-						name: "confirm_todos",
-						arguments: JSON.stringify({ inputRevision: 2, expected: [{ id: 1, status: "pending" }] }),
+						name: "todos",
+						arguments: JSON.stringify({ confirm: 2 }),
 					},
 				},
 			],

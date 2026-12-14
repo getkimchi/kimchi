@@ -248,10 +248,10 @@ test("check-in gate: expensive write executes before reconciliation without bein
 			artifactName: "todo-checkin-expensive-write",
 			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 1_000_000, maxTokens: 4096 }],
 			responses: [
-				tool("create_todos", { todos: [{ content: "Write the payload", status: "pending" }] }),
+				tool("todos", { todos: [{ content: "Write the payload", status: "pending" }] }),
 				{ stream: ["Pending work is recorded."] },
 				tool("write", { path: "expensive.txt", content }),
-				tool("confirm_todos", { inputRevision: 2, expected: [{ id: 1, status: "pending" }] }),
+				tool("todos", { confirm: 2 }),
 				{ stream: ["Write completed once."] },
 			],
 		},
