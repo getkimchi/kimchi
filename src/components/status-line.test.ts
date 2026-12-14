@@ -740,6 +740,22 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 		return { raw, visible: stripAnsi(raw) }
 	}
 
+	it("model segment uses dim styling in both footers, including the n/a fallback", () => {
+		for (const modelId of ["claude-opus-4-6", "n/a"]) {
+			const ctx = createMockContext({ modelId })
+			if (modelId === "n/a") ctx.model = undefined
+			const buildCtx = { ctx, theme, statusLineData }
+
+			for (const segments of [buildStatusLineSegments(buildCtx, new Set()), buildControlsLineSegments(buildCtx)]) {
+				const model = segments.find((segment) => segment.id === "model")
+				expect(model?.text).toBe(`\x1b[2m${modelId}\x1b[0m \x1b[2m→ ctrl+p\x1b[0m`)
+				expect(model?.text).not.toContain("\x1b[36m")
+				expect(stripAnsi(model?.text ?? "")).toBe(`${modelId} → ctrl+p`)
+				expect(model?.width).toBe(visibleWidth(`${modelId} → ctrl+p`))
+			}
+		}
+	})
+
 	it("width 160: no pinned elements — hint is padded to far right", () => {
 		const { raw, visible } = renderAt(160)
 		expect(visible).toContain("● default → shift+tab")
