@@ -576,7 +576,12 @@ export class SkillManager {
 		name: string,
 		filePath?: string,
 	): Promise<
-		SkillManageResult & { content?: string; linked_files?: Record<string, string[]>; skill_dir?: string; skill_file?: string }
+		SkillManageResult & {
+			content?: string
+			linked_files?: Record<string, string[]>
+			skill_dir?: string
+			skill_file?: string
+		}
 	> {
 		const loc = await this._findSkill(name)
 		if (!loc) {

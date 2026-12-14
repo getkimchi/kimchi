@@ -96,7 +96,10 @@ describe("tryParseCompactCommand", () => {
 describe("composeAvailableCommands", () => {
 	it("puts static commands first, then skill commands in map order", () => {
 		const skills = new Map<string, AcpSkillInfo>([
-			["alpha", { name: "alpha", description: "Alpha skill", filePath: "/skills/alpha/SKILL.md", baseDir: "/skills/alpha" }],
+			[
+				"alpha",
+				{ name: "alpha", description: "Alpha skill", filePath: "/skills/alpha/SKILL.md", baseDir: "/skills/alpha" },
+			],
 			["beta", { name: "beta", description: "Beta skill", filePath: "/skills/beta/SKILL.md", baseDir: "/skills/beta" }],
 		])
 
@@ -246,7 +249,9 @@ describe("createCommandsRefresher", () => {
 		})
 		const failing = {
 			session: asSession(failingSession),
-			skillCommands: new Map([["old", { name: "old", description: "", filePath: "/s/old/SKILL.md", baseDir: "/s/old" }]]),
+			skillCommands: new Map([
+				["old", { name: "old", description: "", filePath: "/s/old/SKILL.md", baseDir: "/s/old" }],
+			]),
 		}
 		const healthySession = new BaseFakeAgentSession("s-good")
 		healthySession.resourceLoader = makeResourceLoader({

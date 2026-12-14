@@ -52,7 +52,10 @@ describe("preloadSkills", () => {
 		const cwd = join(base, "project")
 		const skillsDir = join(cwd, ".pi", "agent", "skills")
 		mkdirSync(skillsDir, { recursive: true })
-		writeFileSync(join(skillsDir, "loose-skill.md"), "---\nname: loose-skill\ndescription: test\n---\nRead ./notes.md next to this file.")
+		writeFileSync(
+			join(skillsDir, "loose-skill.md"),
+			"---\nname: loose-skill\ndescription: test\n---\nRead ./notes.md next to this file.",
+		)
 
 		setProjectScopeTrusted(cwd, true)
 		const results = preloadSkills(["loose-skill"], cwd)
