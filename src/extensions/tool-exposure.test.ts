@@ -7,8 +7,8 @@
 // verifies WHO is advertised at session start:
 //   - the active-tool set after every extension's session_start must EXACTLY
 //     match a documented exposure spec (no tool silently missing or appearing)
-//   - deferred tools (DAP entry/session tools, Agent continuations) are still
-//     REGISTERED but hidden — availability preserved, surface reduced.
+//   - deferred DAP entry/session tools are still REGISTERED but hidden —
+//     availability preserved, surface reduced.
 //     bash_control and web_fetch are NOT deferred: they are part of the
 //     static session surface so the top-level tools array never changes
 //     mid-session (prompt-cache stability).
@@ -22,7 +22,8 @@
 //     claude-code-skills/index.test.ts)
 //   - the visibility votes (getDisabledToolNames) equal the declared deferral
 //     spec — the drift guard: a new deferral must declare itself here
-//   - the DAP + Agent continuation reveals expose their tools exactly once
+//   - the DAP reveals expose their tools exactly once; Agent continuation
+//     tools stay visible so Agent calls never change the provider tool list
 //   - agent workers are carved out of the tactical deferrals
 //
 // Harness: ONE capture pi shared by all extension factories (mirroring a real
@@ -339,9 +340,11 @@ const EXPECTED_SESSION_START_VISIBLE = new Set<string>([
 	"web_search",
 	"web_fetch",
 	"questionnaire",
-	// agents — `Agent` is the always-visible anchor; the three continuation
-	// tools are deferred until the first subagent exists
+	// agents — continuation tools share Agent's visibility from the start
 	"Agent",
+	"resume_subagent",
+	"steer_subagent",
+	"get_subagent_result",
 	// tags / skills (the mcp gateway is config-gated — Chunk 5: it registers
 	// only when >=1 MCP server is configured; see the gate-on test below).
 	// Skill is resource-gated: it registers only when a .claude skills dir
@@ -374,7 +377,6 @@ const EXPECTED_DEFERRED_BY_DESIGN = new Set<string>([
 	...DAP_ENTRY_TOOL_NAMES,
 	...DAP_SESSION_TOOL_NAMES,
 	...LSP_TOOL_NAMES,
-	...AGENT_CONTINUATION_TOOLS,
 ])
 
 /** Extensions that register tools at session_start, mirroring the budget
@@ -446,13 +448,13 @@ describe("tool exposure at session start", () => {
 		workerState.isWorker = false
 	})
 
-	it("advertises exactly the documented 20-tool surface and hides the 24 deferred tools", async () => {
+	it("advertises exactly the documented 23-tool surface and hides the 21 deferred tools", async () => {
 		const harness = createExposureHarness()
 		await instantiateAllExtensions(harness)
 
 		const visible = new Set(harness.active)
 		expect(visible).toEqual(EXPECTED_SESSION_START_VISIBLE)
-		expect(visible.size).toBe(20)
+		expect(visible.size).toBe(23)
 
 		// Deferred tools are still REGISTERED (availability preserved)…
 		for (const name of EXPECTED_DEFERRED_BY_DESIGN) {
@@ -483,7 +485,7 @@ describe("tool exposure at session start", () => {
 			)
 			const visible = new Set(harness.active)
 			expect(visible).toEqual(expectedVisible)
-			expect(visible.size).toBe(17)
+			expect(visible.size).toBe(20)
 			for (const name of EXPECTED_DEFERRED_BY_DESIGN) {
 				expect(harness.registered.has(name), `${name} must stay registered in --print`).toBe(true)
 			}
@@ -527,7 +529,7 @@ describe("tool exposure at session start", () => {
 
 		const votes = new Set(getDisabledToolNames(harness.pi))
 		expect(votes).toEqual(EXPECTED_DEFERRED_BY_DESIGN)
-		expect(votes.size).toBe(24)
+		expect(votes.size).toBe(21)
 	})
 
 	it("lsp tools stay advertised when a language server is detected (Chunk 6 gate on)", async () => {
@@ -627,69 +629,38 @@ describe("tool exposure at session start", () => {
 		expect(harness.active.has("bash_control"), "bash_control stays visible in the next session").toBe(true)
 	})
 
-	it("Agent reveal round-trip exposes the 3 continuation tools exactly once after the first Agent result", async () => {
+	it("keeps Agent continuation tools visible and stable across Agent results", async () => {
 		const harness = createExposureHarness()
 		await instantiateAllExtensions(harness)
 
 		for (const name of AGENT_CONTINUATION_TOOLS) {
-			expect(harness.active.has(name), `${name} hidden before any subagent`).toBe(false)
+			expect(harness.active.has(name), `${name} visible before any subagent`).toBe(true)
+		}
+		const initialTools = [...harness.active].sort()
+		const transitionsAtStart = harness.activeTransitions.length
+
+		for (const [index, isError] of [true, false, false].entries()) {
+			await harness.fireEvent(
+				"tool_result",
+				{
+					toolName: "Agent",
+					toolCallId: `a${index}`,
+					input: { prompt: "work", description: "test", subagent_type: "General-Purpose" },
+					content: [{ type: "text", text: isError ? "spawn failed" : "agent result" }],
+					isError,
+				},
+				sessionStartPayload(),
+			)
+			expect([...harness.active].sort()).toEqual(initialTools)
+			expect(harness.activeTransitions.length).toBe(transitionsAtStart)
 		}
 
-		// An errored Agent result (spawn failure / budget rejection) leaves no
-		// subagent in the session — it must NOT reveal the continuation tools.
-		await harness.fireEvent(
-			"tool_result",
-			{
-				toolName: "Agent",
-				toolCallId: "a0",
-				input: { prompt: "fails", description: "test", subagent_type: "General-Purpose" },
-				content: [{ type: "text", text: "spawn failed" }],
-				isError: true,
-			},
-			sessionStartPayload(),
-		)
-		for (const name of AGENT_CONTINUATION_TOOLS) {
-			expect(harness.active.has(name), `${name} stays hidden after an errored Agent result`).toBe(false)
-		}
-
-		await harness.fireEvent(
-			"tool_result",
-			{
-				toolName: "Agent",
-				toolCallId: "a1",
-				input: { prompt: "do the thing", description: "test", subagent_type: "General-Purpose" },
-				content: [{ type: "text", text: "agent result" }],
-				isError: false,
-				details: { agentId: "agent-1", status: "completed" },
-			},
-			sessionStartPayload(),
-		)
-
-		for (const name of AGENT_CONTINUATION_TOOLS) {
-			expect(harness.active.has(name), `${name} visible after the first Agent result`).toBe(true)
-		}
-		const transitionsAfterReveal = harness.activeTransitions.length
-
-		// Second Agent result: reveal is one-way, no further transition.
-		await harness.fireEvent(
-			"tool_result",
-			{
-				toolName: "Agent",
-				toolCallId: "a2",
-				input: { prompt: "more", description: "test", subagent_type: "General-Purpose" },
-				content: [{ type: "text", text: "agent result" }],
-				isError: false,
-				details: { agentId: "agent-2", status: "completed" },
-			},
-			sessionStartPayload(),
-		)
-		expect(harness.activeTransitions.length).toBe(transitionsAfterReveal)
-
-		// Per-session lifecycle: a second session_start (e.g. /new in the same
-		// process) must re-hide the tools — the reveal must not leak forward.
+		const agentFamily = new Set(["Agent", ...AGENT_CONTINUATION_TOOLS])
+		const beforeRestart = [...harness.active].filter((name) => agentFamily.has(name)).sort()
 		await harness.fire("session_start", sessionStartPayload())
-		for (const name of AGENT_CONTINUATION_TOOLS) {
-			expect(harness.active.has(name), `${name} re-hidden in the next session`).toBe(false)
+		expect([...harness.active].filter((name) => agentFamily.has(name)).sort()).toEqual(beforeRestart)
+		for (const transition of harness.activeTransitions) {
+			expect(transition.filter((name) => agentFamily.has(name)).sort()).toEqual(beforeRestart)
 		}
 	})
 
@@ -726,14 +697,14 @@ describe("tool exposure at session start", () => {
 		for (const name of [...DAP_ENTRY_TOOL_NAMES, ...DAP_SESSION_TOOL_NAMES, ...AGENT_CONTINUATION_TOOLS]) {
 			expect(harness.active.has(name), `${name} must stay visible in workers`).toBe(true)
 		}
-		// The tactical deferrals (DAP entry/session tools + Agent continuations)
-		// are carved out of workers — they must not hold disable votes here. The
+		// The tactical DAP deferrals are carved out of workers — they must not
+		// hold disable votes here. Agent continuations are never deferred. The
 		// LSP gate (Chunk 6) is environmental, not tactical: in a no-server
 		// session the lsp tools can only ever answer "No LSP server available",
 		// so the gate deliberately applies to workers too. Assert the carve-outs
 		// precisely instead of a blanket zero-vote count.
 		const disabled = getDisabledToolNames(harness.pi)
-		for (const name of [...DAP_SESSION_TOOL_NAMES, ...AGENT_CONTINUATION_TOOLS]) {
+		for (const name of DAP_SESSION_TOOL_NAMES) {
 			expect(disabled.has(name), `${name} must not be hidden in workers`).toBe(false)
 		}
 	})

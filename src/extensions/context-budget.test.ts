@@ -55,14 +55,13 @@ const BUDGET = {
 	 *  interactive sessions always carried that payload: before phases were
 	 *  removed it rode the set_phase-gated Phase Management section, which
 	 *  this fixture (no set_phase tool) never measured — the same fixture
-	 *  with set_phase measured 3493 then. Measured 3361 — near-cap by
+	 *  with set_phase measured 3493 then. Measured 3382 — near-cap by
 	 *  design, trim before growing further. */
 	systemPromptInteractive: 3400,
 	/** buildSystemPrompt, headless variant (hasUserLoop: false — --print, json,
-	 *  piped IO; what TB2.1 exercises). Raised from 1120 for the #1474
-	 *  product-identity intro; measured 1132
-	 *  (includes the ## Language section). */
-	systemPromptHeadless: 1140,
+	 *  piped IO; what TB2.1 exercises). Measured 1153 with session-start
+	 *  date/Git labels; includes the ## Language section. */
+	systemPromptHeadless: 1160,
 	/** Sum of name + description chars across resources/skills frontmatter,
 	 * including create-skill (gh/glab guidance lives in behaviour bodies, not
 	 * bundled skills). Rendered as a Codex-style markdown catalog (name +
@@ -76,25 +75,24 @@ const BUDGET = {
 	 *  interactive prompt above plus the bundled skills catalog — includes
 	 *  the ## Language section and ## Working Practices). */
 	total: 3700,
-	/** Total canonical tool surface (17 tools after the DAP entry/session and
-	 *  Agent-continuation deferrals, the Skill resource gate, the mcp
-	 *  zero-server registration gate, and the lsp no-server detection gate;
+	/** Total canonical tool surface (21 tools after the DAP entry/session,
+	 *  Skill resource, mcp zero-server registration, and lsp no-server gates;
+	 *  Agent continuation declarations stay static for prompt-cache stability;
 	 *  Includes the redesigned bash_control schema WITH its interactive
 	 *  user-message tail (TUI/ACP sessions — print keeps the base description
-	 *  and is measured by the print slice below); ~1% headroom over
-	 *  measured 6225 after pi 1.3.0 grew the upstream builtin tool
-	 *  definitions again (master measured 5938 on 0.85).
+	 *  and is measured by the print slice below); ~1.4% headroom over
+	 *  measured 6651 with static Agent continuation declarations.
 	 *  Dev
 	 *  sessions in a repo WITH a detected language server will exceed this by
 	 *  the five gated lsp_* tools — that is by design, see LSP_TOOL_NAMES in
 	 *  lsp.ts. */
-	toolSurface: 6350,
-	/** Print-mode slice (17 tools — the canonical surface minus questionnaire,
+	toolSurface: 6750,
+	/** Print-mode slice (20 tools — the canonical surface minus questionnaire,
 	 *  which the registration gates drop in headless --print
 	 *  runs; includes the redesigned bash_control schema, the confirm_todos
-	 *  check-in tool, and the document-support growth in the checks tool; ~2%
-	 *  headroom over measured 5582 after pi 1.3.0). */
-	printToolSurface: 5700,
+	 *  check-in tool, and the document-support growth in the checks tool;
+	 *  ~1.2% headroom over measured 6025). */
+	printToolSurface: 6100,
 	/** Per-tool cap: any single tool above this many est tokens must be deliberate. */
 	singleTool: 1400,
 }
@@ -274,11 +272,14 @@ describe("context budget", () => {
 				"web_fetch",
 				"questionnaire",
 				"Agent",
+				// Agent continuation tools share Agent's visibility from the start:
+				// revealing them later would invalidate the cached provider prefix.
+				"resume_subagent",
+				"steer_subagent",
+				"get_subagent_result",
 				// bash_control is part of the static surface: a mid-session reveal
 				// invalidates the prompt cache for everything after the tools block.
 				"bash_control",
-				// The 3 Agent continuation tools are omitted: deferred until the
-				// first Agent result.
 				// Skill is omitted: it registers at session_start only when a
 				// .claude skills dir exists — a resource gate, not part of the
 				// canonical default surface (mirrors the mcp zero-server state).
@@ -316,7 +317,7 @@ describe("context budget", () => {
 		// The interactive surface is the canonical tool set above; in print mode
 		// the registration gate must remove questionnaire.
 		expect(names.has("questionnaire"), "questionnaire must be gated out of --print sessions").toBe(false)
-		expect(tools.length).toBe(17)
+		expect(tools.length).toBe(20)
 
 		const total = tools.reduce((sum, tool) => sum + tool.tokensEstimated, 0)
 		expect(

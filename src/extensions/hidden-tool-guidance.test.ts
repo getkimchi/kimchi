@@ -60,11 +60,11 @@ describe("hidden tool guidance", () => {
 	it("reveals the whole deferred suite (and releases its vote) on not-found", async () => {
 		const { api, messageEnd } = createHarness()
 		const visibility = { enable: vi.fn(), disable: vi.fn() }
-		const names = ["resume_subagent", "steer_subagent"]
-		createDeferredReveal(api, visibility, names, { anchorToolName: "Agent" })
+		const names = ["debug_session", "debug_stop"]
+		createDeferredReveal(api, visibility, names, { anchorToolName: "debug_launch" })
 		visibility.disable(names)
 
-		await messageEnd({ type: "message_end", message: makeToolResult("steer_subagent") }, {} as never)
+		await messageEnd({ type: "message_end", message: makeToolResult("debug_stop") }, {} as never)
 		// The vote is released through the owning deferral, not a bare setActiveTools.
 		expect(visibility.enable).toHaveBeenCalledWith(names)
 	})
@@ -72,7 +72,7 @@ describe("hidden tool guidance", () => {
 	it("reveals a deferred suite only once", async () => {
 		const { api, messageEnd } = createHarness()
 		const visibility = { enable: vi.fn(), disable: vi.fn() }
-		createDeferredReveal(api, visibility, ["once_a", "once_b"], { anchorToolName: "Agent" })
+		createDeferredReveal(api, visibility, ["once_a", "once_b"], { anchorToolName: "debug_launch" })
 
 		await messageEnd({ type: "message_end", message: makeToolResult("once_a") }, {} as never)
 		const second = (await messageEnd({ type: "message_end", message: makeToolResult("once_b") }, {} as never)) as
@@ -93,6 +93,19 @@ describe("hidden tool guidance", () => {
 			| undefined
 		expect(getActiveToolNames()).not.toContain("powershell")
 		// The error is rewritten to actionable guidance even when nothing is revealed.
+		expect(result?.message.content?.[0]?.text).toContain("is not available in the current tool list")
+	})
+
+	it("guides a hidden Agent continuation call without reintroducing a reveal", async () => {
+		const { api, messageEnd, getActiveToolNames } = createHarness()
+		api.registerTool({ name: "resume_subagent" } as never)
+		api.setActiveTools([])
+
+		const result = (await messageEnd(
+			{ type: "message_end", message: makeToolResult("resume_subagent") },
+			{} as never,
+		)) as { message: { content?: Array<{ text?: string }> } } | undefined
+		expect(getActiveToolNames()).not.toContain("resume_subagent")
 		expect(result?.message.content?.[0]?.text).toContain("is not available in the current tool list")
 	})
 
