@@ -72,6 +72,18 @@ const opts = (home: string, isResourceEnabled?: (id: string) => boolean) => ({
 })
 
 describe("scanBriefSkills", () => {
+	it("preserves the base directory for a loose trigger-matched skill", async () => {
+		const { home, cwd } = makeTree()
+		writeFileSync(
+			join(harnessSkills(home), "loose.md"),
+			skillMd("name: loose\ndescription: loose\ntriggers:\n  prompt:\n    keywords: [loose]", "Read ./notes.md next to this file."),
+		)
+
+		const { matched } = await scanBriefSkills("use loose", cwd, opts(home))
+		expect(matched).toHaveLength(1)
+		expect(matched[0]?.content).toContain(`Skill directory: ${harnessSkills(home)}`)
+	})
+
 	it("matches an extension trigger from a harness skill", async () => {
 		const { home, cwd } = makeTree()
 		writeSkill(

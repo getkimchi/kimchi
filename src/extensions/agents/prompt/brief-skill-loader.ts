@@ -169,7 +169,7 @@ export async function scanBriefSkills(
 					// the entry-file body plus the skill directory, so bundled skills
 					// that reference linked files keep their fallback route even though
 					// the note tells the model not to re-load via skill_view.
-					const content = `${readFileSync(skill.filePath, "utf-8")}\nSkill directory: ${dirname(skill.filePath)}`
+					const content = `${readFileSync(skill.filePath, "utf-8")}\nSkill directory: ${skill.baseDir}`
 					const agentCreated = meta.origin === "harness" && isAgentCreated(dirname(skill.filePath))
 					const required = requiresResource(content)
 					const resourceOff = required !== undefined && !resourceEnabled(required)

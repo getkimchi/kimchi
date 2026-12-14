@@ -899,7 +899,9 @@ describe("runAgent — telemetry extension", () => {
 		expect(mockScanBriefSkills).not.toHaveBeenCalled()
 	})
 
-	it("does not auto-load brief skills when the persona preloads an explicit skill list", async () => {
+	it("forwards explicit skill metadata without brief trigger-matching", async () => {
+		const { preloadSkills } = await import("../prompt/skill-loader.js")
+		vi.mocked(preloadSkills).mockReturnValue([{ name: "pdf", content: "PDF SKILL\nSkill directory: /skills/pdf" }])
 		const session = makeFakeSession({})
 		mockCreateAgentSession.mockResolvedValue({
 			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
@@ -914,6 +916,10 @@ describe("runAgent — telemetry extension", () => {
 		})
 
 		expect(mockScanBriefSkills).not.toHaveBeenCalled()
+		const extras = mockBuildAgentPrompt.mock.calls[0]?.[4] as
+			| { skillBlocks?: { name: string; content: string }[] }
+			| undefined
+		expect(extras?.skillBlocks).toEqual([{ name: "pdf", content: "PDF SKILL\nSkill directory: /skills/pdf" }])
 	})
 
 	it("does not auto-load brief skills with inherit_context", async () => {

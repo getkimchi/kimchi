@@ -116,7 +116,7 @@ export function preloadSkills(skillNames: string[], cwd: string): PreloadedSkill
 		}
 
 		try {
-			const content = readFileSync(skill.filePath, "utf-8").trim()
+			const content = `${readFileSync(skill.filePath, "utf-8").trim()}\nSkill directory: ${skill.baseDir}`
 			results.push({ name, content })
 		} catch {
 			results.push({ name, content: `(Skill "${name}" found but could not be read: ${skill.filePath})` })

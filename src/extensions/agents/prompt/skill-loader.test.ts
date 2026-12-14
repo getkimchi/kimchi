@@ -44,6 +44,21 @@ describe("preloadSkills", () => {
 		expect(results).toHaveLength(1)
 		expect(results[0].name).toBe("my-skill")
 		expect(results[0].content).toContain("This is the skill content.")
+		expect(results[0].content).toContain(`Skill directory: ${skillDir}`)
+	})
+
+	it("preserves the base directory for a loose skill file", () => {
+		const base = join(tmpdir(), `kimchi-loose-skill-test-${Date.now()}`)
+		const cwd = join(base, "project")
+		const skillsDir = join(cwd, ".pi", "agent", "skills")
+		mkdirSync(skillsDir, { recursive: true })
+		writeFileSync(join(skillsDir, "loose-skill.md"), "---\nname: loose-skill\ndescription: test\n---\nRead ./notes.md next to this file.")
+
+		setProjectScopeTrusted(cwd, true)
+		const results = preloadSkills(["loose-skill"], cwd)
+		expect(results).toHaveLength(1)
+		expect(results[0].content).toContain("Read ./notes.md next to this file.")
+		expect(results[0].content).toContain(`Skill directory: ${skillsDir}`)
 	})
 })
 
