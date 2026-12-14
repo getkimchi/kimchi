@@ -7,8 +7,10 @@ import { parseToolCallId } from "../../sandbox/worker/acp-protocol.js"
 import { BASH_BACKGROUND_SETTLE_MESSAGE_TYPE, isBashBackgroundSettleData } from "../../shared/bash-background-settle.js"
 import { TurnArtifactBuffer } from "./artifact-links.js"
 import { COMPACT_COMMAND_ENTRY_TYPE, isCompactCommandEntryData } from "./commands.js"
+import { buildCompactionReplayIndex, replayNativeCompactionEntry } from "./compaction-updates.js"
 import { type ModelAttribution, modelAttributionFrom, modelMetaFor, spreadModelMeta } from "./model-attribution.js"
 import type { SessionRecord } from "./session-record.js"
+import { sourceTimestampMeta } from "./source-timestamps.js"
 import { backgroundHandoffHandle, normalizeUnheldHandoffResult } from "./tool-calls/background.js"
 import {
 	BASH_CONTROL_WAIT_META_KEY,
@@ -22,7 +24,6 @@ import {
 
 /** Transport and presentation owned by the parent ACP adapter, without sharing process-global state. */
 export interface TranscriptReplayHost {
-	rootRecord(sessionId: string): SessionRecord | undefined
 	send(params: SessionNotification): void
 	allocateAcpToolCallId(record: SessionRecord, piToolCallId: string, toolName: string): string
 	displayText(sessionId: string, text: string): string
@@ -40,8 +41,9 @@ export interface TranscriptReplayHost {
 		exposeManualHandoff: boolean,
 	): Record<string, unknown> | undefined
 	clientOptedIntoMcpOAuthTurn(): boolean
+	clientSupportsCompaction(): boolean
 	/** Same capability-gated Agent presentation (`name`/`kind`) the live path applies. */
-	presentToolCall(toolName: string, update: SessionUpdate): SessionUpdate
+	presentToolCall<T extends SessionUpdate>(toolName: string, update: T): T
 	/** Same native child-session link the live path appends to Agent content. */
 	agentContent(
 		sessionId: string,
@@ -95,6 +97,8 @@ type ReplayToolResult = {
 	// thinner payload on replay.
 	details?: unknown
 	toolName?: string
+	/** Historical ToolResultMessage.timestamp, excluded from rawOutput. */
+	resultCreatedAtMs?: unknown
 	/**
 	 * Settle facts only: the ACP id the settled call was announced under in
 	 * the live session. Replay re-binds it so a client that kept its live
@@ -168,6 +172,7 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 					content?: unknown
 					details?: unknown
 					isError?: unknown
+					timestamp?: unknown
 			  }
 			| undefined
 		if (m?.role !== "toolResult" || typeof m.toolCallId !== "string") continue
@@ -177,6 +182,7 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 			isError: m.isError === true,
 			details: m.details,
 			toolName: typeof m.toolName === "string" ? m.toolName : undefined,
+			resultCreatedAtMs: m.timestamp,
 		})
 		out.set(m.toolCallId, queued)
 	}
@@ -187,6 +193,15 @@ function collectToolResults(entries: unknown[]): Map<string, ReplayToolResult[]>
 function takeReplayToolResult(toolResults: Map<string, ReplayToolResult[]>, id: string): ReplayToolResult | undefined {
 	const queued = toolResults.get(id)
 	return queued && queued.length > 0 ? queued.shift() : undefined
+}
+
+function wireSafeReplayToolResult(
+	host: TranscriptReplayHost,
+	toolName: string,
+	result: ReplayToolResult,
+): Record<string, unknown> | undefined {
+	const { resultCreatedAtMs: _resultCreatedAtMs, ...wireResult } = result
+	return host.wireSafeToolResult(toolName, wireResult, host.clientOptedIntoMcpOAuthTurn())
 }
 
 /**
@@ -217,8 +232,9 @@ function collectBashBackgroundSettles(entries: BranchEntry[]): Map<string, Repla
 // session/update notifications per content block — text, thinking, tool
 // calls. Tool results are paired with their originating toolCall by id so
 // the historical tool render shape (tool_call + terminal tool_call_update)
-// matches what live turns produce. Compaction / branch_summary /
-// model_change entries emit nothing — using getBranch() (raw entries)
+// matches what live turns produce. Compaction entries replay as native
+// updates only for clients with session.compaction; branch_summary /
+// model_change entries emit nothing. Using getBranch() (raw entries)
 // instead of buildSessionContext() avoids surfacing compaction summaries
 // as synthetic user messages. Custom entries: the artifact-recorder
 // extension's rows are adopted as the turn's exact artifacts (recorded
@@ -230,16 +246,13 @@ function collectBashBackgroundSettles(entries: BranchEntry[]): Map<string, Repla
 // Notifications go straight from this method to conn.sessionUpdate; we do
 // NOT replay through the AgentSession event emitter, so extensions like
 // telemetryExtension don't double-count historical turns.
-export function replayTranscript(
-	session: AgentSession,
-	record: SessionRecord | undefined,
-	host: TranscriptReplayHost,
-): void {
+export function replayTranscript(session: AgentSession, record: SessionRecord, host: TranscriptReplayHost): void {
 	const sessionId = session.sessionId
 	const entries = session.sessionManager.getBranch()
 	const toolResults = collectToolResults(entries)
 	const replayWaitTargets = collectBashControlWaitTargets(entries)
 	const settles = collectBashBackgroundSettles(entries)
+	const compactionReplay = host.clientSupportsCompaction() ? buildCompactionReplayIndex(entries) : undefined
 	// Turn-scoped, matching the live path: artifacts accumulate across
 	// the turn's assistant messages and flush once per turn, attached to
 	// the turn's last text block id — right before the next user message,
@@ -249,17 +262,20 @@ export function replayTranscript(
 	const flushTurnArtifacts = () => {
 		// verifyExists:false: replayed artifacts keep pointing at files that may
 		// legitimately be gone (detection already skipped the on-disk check).
-		for (const update of artifactBuffer.flush(
-			record?.emittedModelMeta ?? host.rootRecord(sessionId)?.emittedModelMeta,
-			{
-				verifyExists: false,
-			},
-		)) {
+		for (const update of artifactBuffer.flush(record.emittedModelMeta, {
+			verifyExists: false,
+		})) {
 			host.send({ sessionId, update })
 		}
 	}
 
 	for (const entry of entries) {
+		if (
+			compactionReplay &&
+			replayNativeCompactionEntry(sessionId, entry, compactionReplay, host, record.activeCompactionId)
+		) {
+			continue
+		}
 		if (entry && entry.type === "custom") {
 			const custom = entry as { customType?: unknown; data?: unknown }
 			if (custom.customType === COMPACT_COMMAND_ENTRY_TYPE && isCompactCommandEntryData(custom.data)) {
@@ -303,6 +319,7 @@ export function replayTranscript(
 				update: {
 					sessionUpdate: "user_message_chunk",
 					content: { type: "text", text: host.displayText(sessionId, text) },
+					_meta: sourceTimestampMeta({ field: "sourceTimestamp", value: msg.timestamp }),
 				},
 			})
 		} else if (msg.role === "assistant") {
@@ -314,10 +331,11 @@ export function replayTranscript(
 				settles,
 				record,
 				modelAttributionFrom(msg),
+				msg.timestamp,
 				host,
 			)
 			if (lastTextBlockId !== undefined) {
-				artifactBuffer.noteTextBlock(lastTextBlockId, modelAttributionFrom(msg))
+				artifactBuffer.noteTextBlock(lastTextBlockId, modelAttributionFrom(msg), msg.timestamp)
 			}
 		}
 		// toolResult: handled inline alongside its originating toolCall above.
@@ -385,18 +403,14 @@ function replayAssistantBlocks(
 	toolResults: Map<string, ReplayToolResult[]>,
 	replayWaitTargets: Map<string, BashControlBackgroundCommand[][]>,
 	settles: Map<string, ReplayToolResult[]>,
-	record: SessionRecord | undefined,
+	record: SessionRecord,
 	attribution: ModelAttribution,
+	sourceTimestamp: unknown,
 	host: TranscriptReplayHost,
 ): string | undefined {
 	if (!Array.isArray(content)) return
-	// Allocates a fresh session-unique messageId for every emitted chunk
-	// and leaves it off the wire if the SessionRecord isn't loaded (e.g.
-	// the unit-test harness wiring a partial replay path).
-	const nextMessageId = () => {
-		if (!record) return undefined
-		return `km.${record.nextBlockId++}`
-	}
+	// Allocates a fresh session-unique messageId for every emitted chunk.
+	const nextMessageId = () => `km.${record.nextBlockId++}`
 	// Last agent_message block id emitted for this message, returned so
 	// the caller can register it as the turn's artifact attachment point
 	// (thinking chunks are excluded).
@@ -412,15 +426,15 @@ function replayAssistantBlocks(
 	const flushText = () => {
 		if (textBuffer.length === 0) return
 		const messageId = nextMessageId()
-		lastTextMessageId = messageId ?? lastTextMessageId
-		const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+		lastTextMessageId = messageId
+		const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 		host.send({
 			sessionId,
 			update: {
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: host.displayText(sessionId, textBuffer) },
-				...(messageId !== undefined ? { messageId } : {}),
-				...spreadModelMeta(modelMeta),
+				messageId,
+				_meta: sourceTimestampMeta({ meta: modelMeta, field: "sourceTimestamp", value: sourceTimestamp }),
 			},
 		})
 		textBuffer = ""
@@ -437,13 +451,13 @@ function replayAssistantBlocks(
 				} else if (part.kind === "thinking") {
 					flushText()
 					const messageId = nextMessageId()
-					const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+					const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 					host.send({
 						sessionId,
 						update: {
 							sessionUpdate: "agent_thought_chunk",
 							content: { type: "text", text: host.displayText(sessionId, part.text) },
-							...(messageId !== undefined ? { messageId } : {}),
+							messageId,
 							...spreadModelMeta(modelMeta),
 						},
 					})
@@ -457,13 +471,13 @@ function replayAssistantBlocks(
 			// payload only matters for multi-turn provider continuity.
 			if (redacted || typeof thinking !== "string" || thinking.length === 0) continue
 			const messageId = nextMessageId()
-			const modelMeta = modelMetaFor(record?.emittedModelMeta, messageId, attribution)
+			const modelMeta = modelMetaFor(record.emittedModelMeta, messageId, attribution)
 			host.send({
 				sessionId,
 				update: {
 					sessionUpdate: "agent_thought_chunk",
 					content: { type: "text", text: host.displayText(sessionId, host.stripAnsi(thinking)) },
-					...(messageId !== undefined ? { messageId } : {}),
+					messageId,
 					...spreadModelMeta(modelMeta),
 				},
 			})
@@ -490,7 +504,7 @@ function replayAssistantBlocks(
 			// reload, fresh record) falls back to the recorded terminal status, so
 			// its replayed details are normalized to not contradict that status.
 			const handoffHandle = result ? backgroundHandoffHandle(result) : undefined
-			const heldAcpId = handoffHandle !== undefined ? record?.heldBackgroundToolCalls.get(handoffHandle) : undefined
+			const heldAcpId = handoffHandle !== undefined ? record.heldBackgroundToolCalls.get(handoffHandle) : undefined
 			const replayResult =
 				result && handoffHandle !== undefined && heldAcpId === undefined ? normalizeUnheldHandoffResult(result) : result
 			// A persisted settle overrides the pre-exit handoff for a call replayed
@@ -512,19 +526,15 @@ function replayAssistantBlocks(
 			// duplicate under a fresh id. The numeric suffix must also stay
 			// ahead of record.nextToolCallId — a replay allocating counters
 			// from 0 could otherwise mint the same id for a LATER call.
-			if (record && heldAcpId === undefined && settleResult?.acpToolCallId !== undefined) {
+			if (heldAcpId === undefined && settleResult?.acpToolCallId !== undefined) {
 				record.toolCallIdMap.set(upstreamId, settleResult.acpToolCallId)
 				const seqN = parseToolCallId(settleResult.acpToolCallId)?.seq
 				if (seqN !== undefined && Number.isSafeInteger(seqN))
 					record.nextToolCallId = Math.max(record.nextToolCallId, seqN + 1)
 			}
-			const preservedToolId = record?.childToolIdHistory?.takeForReplay(upstreamId)
-			if (record && preservedToolId !== undefined) record.toolCallIdMap.set(upstreamId, preservedToolId)
-			const acpToolCallId = heldAcpId
-				? heldAcpId.acpToolCallId
-				: record
-					? host.allocateAcpToolCallId(record, upstreamId, name)
-					: upstreamId
+			const preservedToolId = record.childToolIdHistory?.takeForReplay(upstreamId)
+			if (preservedToolId !== undefined) record.toolCallIdMap.set(upstreamId, preservedToolId)
+			const acpToolCallId = heldAcpId ? heldAcpId.acpToolCallId : host.allocateAcpToolCallId(record, upstreamId, name)
 			// No persisted result → the call never finished (interrupted mid
 			// turn). "failed" is the closest terminal status; leaving the call
 			// in_progress would hang the client's spinner forever on replay —
@@ -537,6 +547,10 @@ function replayAssistantBlocks(
 							? "failed"
 							: "completed"
 						: "failed"
+			const resultMeta =
+				(status === "completed" || status === "failed") && (handoffHandle === undefined || settleResult !== undefined)
+					? sourceTimestampMeta({ field: "resultCreatedAt", value: finalResult?.resultCreatedAtMs })
+					: undefined
 			// Replay = fresh wire history: Agent rows get the same presentation and
 			// session link a live turn produced, or a reload changes how they render.
 			host.send({
@@ -553,7 +567,7 @@ function replayAssistantBlocks(
 						// The recorded cohort (if any) comes back via _meta below.
 						rawInput: host.displayArgs(sessionId, name, args),
 						_meta: waitTargets.length > 0 ? { [BASH_CONTROL_WAIT_META_KEY]: { commands: waitTargets } } : undefined,
-						cwd: record?.cwd,
+						cwd: record.cwd,
 					}),
 				),
 			})
@@ -565,6 +579,7 @@ function replayAssistantBlocks(
 						toolCallId: acpToolCallId,
 						piToolCallId: tc.id,
 						status,
+						_meta: resultMeta,
 						content: host.agentContent(
 							sessionId,
 							name,
@@ -573,7 +588,7 @@ function replayAssistantBlocks(
 						),
 						rawOutput: host.displayOptionalRecord(
 							sessionId,
-							finalResult ? host.wireSafeToolResult(name, finalResult, host.clientOptedIntoMcpOAuthTurn()) : undefined,
+							finalResult ? wireSafeReplayToolResult(host, name, finalResult) : undefined,
 						),
 					}),
 				),
@@ -581,7 +596,7 @@ function replayAssistantBlocks(
 			// The branch may contain multiple toolCalls with the same upstream id
 			// (e.g., across a compaction boundary). Drop the mapping after replaying
 			// each call so the next one with the same upstream id gets a fresh id.
-			record?.toolCallIdMap.delete(upstreamId)
+			record.toolCallIdMap.delete(upstreamId)
 		}
 	}
 	// Trailing text after the last structural block (or a text-only message)

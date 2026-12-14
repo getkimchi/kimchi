@@ -3,8 +3,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai"
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
+import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { oauthCredentialFingerprint } from "./auth/refresh-aware-credential.js"
+import { OAuthTokenError } from "./cli-auth/oauth.js"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "./credential-staleness.js"
 import { AUTO_MODEL_DESCRIPTION } from "./extensions/auto-model/constants.js"
 import { modelDeprecationsPath, readModelDeprecations } from "./model-deprecation.js"
@@ -27,6 +30,7 @@ import {
 	registerModelInfoFromProviders,
 	updateModelsConfig,
 } from "./models.js"
+import { fakeOAuthDeps } from "./modes/acp/ext-methods/oauth-test-utils.js"
 
 // loadConfig() reads the launch-time global config (real HOME). Pin it without
 // a region so endpoint derivation (experimental provider, metadata defaults)
@@ -179,6 +183,48 @@ describe("updateModelsConfig", () => {
 			expect(isCredentialStale("dead-key", "kimchi-dev")).toBe(true)
 			// Unrelated keys are untouched.
 			expect(isCredentialStale("some-other-key", "kimchi-dev")).toBe(false)
+		})
+
+		it("preflights the current OAuth credential instead of reusing a failure from the previous credential", async () => {
+			const authPath = join(tempDir, "auth.json")
+			const previous = { type: "oauth", access: "old-bearer", refresh: "old-grant", expires: Date.now() - 1 }
+			const replacement = {
+				...previous,
+				access: "new-bearer",
+				refresh: "new-grant",
+				expires: Date.now() + 3_600_000,
+				orgId: "new-org",
+			}
+			writeFileSync(authPath, JSON.stringify({ "kimchi-dev": replacement }), { mode: 0o600 })
+			vi.mocked(fetch).mockResolvedValue(Response.json({ models: [KIMI] }))
+			const { installOAuth } = fakeOAuthDeps()
+
+			await expect(
+				discoverModelsConfig(modelsJsonPath, "", {
+					allowCachedFallback: false,
+					refreshOAuth: {
+						authPath,
+						installOAuth,
+						preflight: {
+							authPath,
+							fingerprint: oauthCredentialFingerprint(previous),
+							error: new ModelsError("oauth", "Refresh failed", {
+								cause: new OAuthTokenError("Refresh token rejected", { code: "invalid_grant", status: 400 }),
+							}),
+						},
+					},
+				}),
+			).resolves.toMatchObject({ refreshed: true })
+			expect(fetch).toHaveBeenCalledExactlyOnceWith(
+				expect.any(String),
+				expect.objectContaining({
+					headers: expect.objectContaining({
+						Authorization: "Bearer new-bearer",
+						"X-CastAi-Organization-Id": "new-org",
+					}),
+				}),
+			)
+			expect(isCredentialStale(replacement.access, "kimchi-dev")).toBe(false)
 		})
 
 		it("does not mark on non-auth failures (500) — a login pane cannot fix those", async () => {

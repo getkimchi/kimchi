@@ -16,9 +16,9 @@
 //       one org in the listing it resolves with that org; with several it
 //       settles `org_selection_required` and parks the flow (requestId stays
 //       valid) so Studio can offer a picker. The credential rides on the
-//       manager for the caller's settle tail (persist + fan-out the
-//       org-scoped credential, refresh models/sessions) via
-//       takeSettledCredential().
+//       request until the caller's settle tail is admitted. A busy rejection
+//       leaves the request valid for retry; takeSettledCredential() consumes
+//       it when persistence is allowed to start.
 //       Zero organizations is a defensive SSO_NO_ORGANIZATIONS: the stored
 //       credential must always carry an org id.
 //   sso_select_org {requestId, orgId} → {status:"authenticated", org}
@@ -154,12 +154,11 @@ interface PendingSsoFlow {
 	 * continuation, not just the loopback server. */
 	abortController: AbortController
 	expiresAtMs: number
-	/** Shared wait so concurrent/repeat `sso_await` calls settle once. */
+	forAuthenticate: boolean
+	/** Shared browser exchange; retries must not exchange the same authorization code twice. */
 	awaitPromise?: Promise<SsoAwaitResponse>
-	/** Set when the browser leg settled with a multi-org listing: the
-	 * exchanged credential is parked here and the client must complete the
-	 * flow with `sso_select_org` (or tear it down with `sso_cancel`). */
-	orgSelection?: { credential: OAuthCredentials; organizations: SsoOrganization[] }
+	/** Browser leg completed. Keep the credential on this request until commit, cancel, or expiry. */
+	resolved?: { credential: OAuthCredentials; organizations: KimchiOrganization[] }
 }
 
 function requireStringParam(params: Record<string, unknown>, name: string): string {
@@ -171,49 +170,57 @@ function requireStringParam(params: Record<string, unknown>, name: string): stri
 /**
  * State machine for the stepwise SSO ext-method flow. One pending flow per
  * manager (= per ACP connection); a second `sso_begin` while one is alive is
- * `SSO_IN_PROGRESS`. Every terminal outcome (authenticated, IdP error,
- * timeout, cancel) consumes the flow — later calls with the same requestId
- * get `SSO_REQUEST_NOT_FOUND`, which clients treat as "restart the flow"
- * (contract §6.2). The one non-terminal settle is `org_selection_required`:
- * the flow stays parked until the client completes it with `sso_select_org`
- * or tears it down with `sso_cancel`.
+ * `SSO_IN_PROGRESS`. Finishing the browser leg releases its listener but
+ * leaves the flow parked. The caller consumes it only after admitting the
+ * credential commit; timeout and cancel still consume it immediately.
  */
 export class SsoFlowManager {
 	private flow?: PendingSsoFlow
 	/** Holds the begin slot across async listener startup, when flow is not yet assigned. */
 	private beginInFlight = false
-	/** Credential + org from the last successful flow, awaiting the caller's
-	 * settle tail. Consumed by takeSettledCredential(). */
-	private settled?: { credential: OAuthCredentials; org: KimchiOrganization }
 
 	constructor(private readonly deps: SsoFlowManagerDeps) {}
 
-	/** The credential + org settled by the last successful flow, for the
-	 * caller's settle tail (persist + fan out + session refresh). Consumed
-	 * on read; undefined when nothing settled since. */
-	takeSettledCredential(): { credential: OAuthCredentials; org: KimchiOrganization } | undefined {
-		const settled = this.settled
-		this.settled = undefined
-		return settled
+	/** Consume the exact request and organization once permission to persist has been granted. */
+	takeSettledCredential(
+		params: Record<string, unknown>,
+		orgId: string,
+	): { credential: OAuthCredentials; org: KimchiOrganization } {
+		const flow = this.flowById(requireStringParam(params, "requestId"))
+		const resolved = flow.resolved
+		if (!resolved) throw ssoError("SSO_REQUEST_NOT_FOUND", "The SSO browser leg has not completed")
+		const org = resolved.organizations.find((candidate) => candidate.id === orgId)
+		if (!org) throw ssoError("SSO_UNKNOWN_ORG", `This Cast AI account has no organization with id ${orgId}`)
+		this.discard(flow)
+		return { credential: resolved.credential, org }
+	}
+
+	/** Plain authenticate has no requestId on the wire, so resume its own completed single-org flow on retry. */
+	async beginForAuthenticate(region: RegionId): Promise<{ requestId: string; authorizeUrl?: string }> {
+		const flow = this.flow
+		if (flow?.forAuthenticate && flow.resolved?.organizations.length === 1) {
+			if (flow.config.region === region && (this.deps.now ?? Date.now)() <= flow.expiresAtMs) {
+				return { requestId: flow.requestId }
+			}
+			this.discard(flow)
+		}
+		return this.begin({ region }, true)
 	}
 
 	/** `_kimchi.dev/sso_begin` — start the loopback server + build the URL. */
-	async begin(params: Record<string, unknown>): Promise<SsoBeginResponse> {
-		// Drop any credential left over by an earlier flow whose settle tail the
-		// caller never picked up — a new login supersedes it.
-		this.settled = undefined
+	async begin(params: Record<string, unknown>, forAuthenticate = false): Promise<SsoBeginResponse> {
 		if (this.beginInFlight) {
 			throw ssoError("SSO_IN_PROGRESS", "A Cast AI SSO sign-in is already in progress on this connection")
 		}
 		this.beginInFlight = true
 		try {
-			return await this.beginExclusive(params)
+			return await this.beginExclusive(params, forAuthenticate)
 		} finally {
 			this.beginInFlight = false
 		}
 	}
 
-	private async beginExclusive(params: Record<string, unknown>): Promise<SsoBeginResponse> {
+	private async beginExclusive(params: Record<string, unknown>, forAuthenticate: boolean): Promise<SsoBeginResponse> {
 		if (this.flow) {
 			// Reap an expired-but-unreaped flow first: a browser-phase flow whose
 			// sso_await was never called has nothing watching expiresAtMs — without
@@ -271,6 +278,7 @@ export class SsoFlowManager {
 			callbackServer,
 			abortController: new AbortController(),
 			expiresAtMs,
+			forAuthenticate,
 		}
 		this.flow = flow
 
@@ -298,25 +306,15 @@ export class SsoFlowManager {
 		const requestId = requireStringParam(params, "requestId")
 		const orgId = requireStringParam(params, "orgId")
 		const flow = this.flowById(requestId)
-		const parked = flow.orgSelection
-		if (!parked) {
+		const organizations = flow.resolved?.organizations
+		if (!organizations || organizations.length < 2) {
 			// The flow is alive but still in the browser phase — the client spoke
 			// too early. Same machine code as a dead flow: restart the flow.
 			throw ssoError("SSO_REQUEST_NOT_FOUND", "The SSO sign-in has no organization selection pending")
 		}
-		const org = parked.organizations.find((candidate) => candidate.id === orgId)
-		if (!org) {
-			// Not terminal: the flow stays parked so the client can retry with a
-			// valid orgId (the listing is the source of truth for valid ids).
-			throw ssoError("SSO_UNKNOWN_ORG", `This Cast AI account has no organization with id ${orgId}`)
-		}
-		// The credential rides on the manager for the caller's settle tail
-		// (persist + fan out + session refresh) — nothing was written before
-		// this point (contract §3.2).
-		this.settled = { credential: parked.credential, org }
-		// Terminal success consumes the flow.
-		this.discard(flow)
-		return { status: "authenticated", org }
+		const org = organizations.find((candidate) => candidate.id === orgId)
+		if (!org) throw ssoError("SSO_UNKNOWN_ORG", `This Cast AI account has no organization with id ${orgId}`)
+		return { status: "authenticated", org: { id: org.id, name: org.name } }
 	}
 
 	/** `_kimchi.dev/sso_cancel` — abort mid-flow; idempotent, never errors. */
@@ -401,38 +399,18 @@ export class SsoFlowManager {
 				// a browser leg that yields no org cannot be persisted.
 				throw ssoError("SSO_NO_ORGANIZATIONS", "This Cast AI account has no organizations")
 			}
-			if (organizations.length > 1) {
-				// The Cast AI login page does not scope the session to one org, so
-				// multi-org accounts are the norm. Park the flow: the browser leg
-				// stays settled, and the client completes the sign-in by picking an
-				// org via sso_select_org (or tears it down with sso_cancel). The
-				// loopback server is done — release port 8765 so other Kimchi
-				// surfaces can start a sign-in while the pick is pending.
-				// Same liveness re-check as the single-org settle below: a TTL that
-				// passed while the exchange/listing was in flight must not park a
-				// dead flow — the client would get a list its requestId can no
-				// longer act on (every later call fails SSO_REQUEST_NOT_FOUND).
-				this.assertFlowAlive(flow)
-				try {
-					flow.callbackServer.close()
-				} catch {
-					// Already closed — closing is idempotent by contract.
-				}
-				flow.orgSelection = { credential, organizations }
-				return {
-					status: "org_selection_required",
-					organizations: organizations.map((candidate) => ({ id: candidate.id, name: candidate.name })),
-				}
-			}
-			const org = organizations[0]
+			// Keep the resolved credential on the live flow, but release the fixed port.
 			this.assertFlowAlive(flow)
-			// The credential rides on the manager for the caller's settle tail
-			// (persist + fan out + session refresh) — nothing was written before
-			// this point (contract §3.2).
-			this.settled = { credential, org }
-			// Terminal success consumes the flow.
-			this.discard(flow)
-			return { status: "authenticated", org }
+			flow.resolved = { credential, organizations }
+			try {
+				flow.callbackServer.close()
+			} catch {
+				// Closing is idempotent; the server may already have closed after the callback.
+			}
+			const choices = organizations.map(({ id, name }) => ({ id, name }))
+			return choices.length === 1
+				? { status: "authenticated", org: choices[0] }
+				: { status: "org_selection_required", organizations: choices }
 		} catch (error) {
 			// Any terminal failure consumes the flow.
 			this.discard(flow)

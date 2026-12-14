@@ -153,6 +153,22 @@ describe("ACP integration — user-triggered compaction", () => {
 			prompt: [{ type: "text", text: "and follow up" }],
 		})
 		expect((followUp as { stopReason: string }).stopReason).toBe("end_turn")
+		// A client that did not advertise session.compaction sees no new native updates.
+		expect(
+			fixture.client.sessionUpdates.some(
+				(u) => u.update.sessionUpdate === "compaction_update" || u.update.sessionUpdate === "compaction_summary_chunk",
+			),
+		).toBe(false)
+		const replayStart = fixture.client.sessionUpdates.length
+		await fixture.conn.request("session/load", { sessionId, cwd: fixture.workDir, mcpServers: [] })
+		expect(
+			fixture.client.sessionUpdates
+				.slice(replayStart)
+				.some(
+					(u) =>
+						u.update.sessionUpdate === "compaction_update" || u.update.sessionUpdate === "compaction_summary_chunk",
+				),
+		).toBe(false)
 	})
 
 	it("rejects a prompt while compaction is in flight as a structured JSON-RPC error", async () => {
@@ -326,5 +342,60 @@ describe("ACP integration — compact_abort cancels auto-compaction mid turn", (
 		expect(result.stopReason).toBe("end_turn")
 		const chunks = fixture.client.agentTextBySession().get(sessionId) ?? ""
 		expect(chunks).toContain("AUTO_ABORT_FINAL")
+	})
+})
+
+describe("ACP integration — native compaction updates", () => {
+	let fixture: AcpFixture
+
+	beforeEach(async () => {
+		fixture = await startAcpFixture({
+			artifactName: "acp-compaction-native",
+			clientCapabilities: { session: { compaction: {} } },
+			responses: [{ stream: ["Hello back."] }, { stream: ["Native compaction summary."] }],
+		})
+	}, STARTUP_TIMEOUT_MS)
+
+	afterEach(async () => {
+		await fixture.stop()
+	})
+
+	it("streams native lifecycle and summary updates and replays the same entity", async () => {
+		const sessionId = await newSession(fixture, fixture.workDir)
+		await fixture.conn.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] })
+		const result = (await withTimeout(fixture.conn.request(COMPACT_METHOD, { sessionId, force: true }), "compact")) as {
+			status: string
+		}
+		expect(result.status).toBe("completed")
+
+		const isNative = (update: SessionUpdate) =>
+			update.sessionUpdate === "compaction_update" || update.sessionUpdate === "compaction_summary_chunk"
+		await waitFor(
+			() => fixture.client.sessionUpdates.filter((u) => u.sessionId === sessionId && isNative(u.update)),
+			(updates) =>
+				updates.some((u) => u.update.sessionUpdate === "compaction_update" && u.update.status === "completed"),
+		)
+		const live = fixture.client.sessionUpdates.filter((u) => u.sessionId === sessionId && isNative(u.update))
+		expect(live.map((u) => u.update.sessionUpdate)).toEqual([
+			"compaction_update",
+			"compaction_summary_chunk",
+			"compaction_update",
+		])
+		const [started, summary, completed] = live.map((u) => u.update)
+		expect(started).toMatchObject({ status: "in_progress" })
+		expect(completed).toMatchObject({ status: "completed" })
+		expect(summary).toMatchObject({
+			content: { type: "text", text: expect.stringContaining("Native compaction summary.") },
+		})
+		const compactionId = (started as Extract<SessionUpdate, { sessionUpdate: "compaction_update" }>).compactionId
+		expect(summary).toMatchObject({ compactionId })
+		expect(completed).toMatchObject({ compactionId })
+
+		const replayStart = fixture.client.sessionUpdates.length
+		await fixture.conn.request("session/load", { sessionId, cwd: fixture.workDir, mcpServers: [] })
+		const replayed = fixture.client.sessionUpdates
+			.slice(replayStart)
+			.filter((u) => u.sessionId === sessionId && isNative(u.update))
+		expect(replayed).toEqual(live)
 	})
 })

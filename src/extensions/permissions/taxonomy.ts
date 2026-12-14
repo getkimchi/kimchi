@@ -57,6 +57,8 @@ const STATIC_CATEGORIES: Record<string, ToolCategory> = {
 	workflow_submit_questions: "readOnly",
 	submit_agent_report: "readOnly",
 	confirm_todos: "readOnly",
+	list_past_sessions: "readOnly",
+	read_session: "readOnly",
 }
 
 const READ_ONLY_NAME_HINT = /^(read|get|list|search|query|describe|find|grep|ls|loki_|view|show)/i

@@ -184,8 +184,6 @@ jobs:
 
       - name: Bundle work-reporting plugins
         if: ${{ matrix.os != 'windows' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: bash scripts/bundle-bridge.sh
 
       - name: Install Linux credential-store service

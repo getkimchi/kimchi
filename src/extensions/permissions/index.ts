@@ -6,6 +6,7 @@ import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
+import { onOrgPolicyChange } from "../../org-policy.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { lookupMcpCall } from "../../shared/mcp-call-lookup.js"
@@ -125,6 +126,7 @@ import {
 } from "./parent-surface-registry.js"
 import {
 	PERMISSION_EVENTS,
+	type PermissionClassifierCallCompletedPayload,
 	type PermissionDecision,
 	type PermissionDecisionSourceDetail,
 	type PermissionToolDecisionPayload,
@@ -802,6 +804,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		input: Record<string, unknown>,
 		subtitle: string,
 		riskScore?: RiskScore,
+		classifierFailureCode?: ConfirmOptions["classifierFailureCode"],
 		signal?: AbortSignal,
 	): Promise<{ result: PromptOutcome } | undefined> {
 		if (options.role !== "worker" || options.askParent === false) return undefined
@@ -828,6 +831,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				subtitle,
 				signal,
 				riskScore,
+				classifierFailureCode,
 				session,
 				activeAborts: activeAbortControllers,
 				promptToolCalls: activePromptToolCalls,
@@ -930,7 +934,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 */
 	function getRuntimePermissionMode(): PermissionModeState {
 		if (isWorker) {
-			return modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			const state =
+				modeOverride ?? workerMode ?? resolveMode({ env: permissionsEnvFlag, config: loaded.config.defaultMode })
+			return isModeAllowed(state.mode) ? state : { ...state, mode: clampMode(state.mode) }
 		}
 		const runtimeMode = currentCtx && getPermissionMode(currentCtx.sessionManager.getSessionId())
 		return resolveMode({
@@ -954,7 +960,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 * the last logged value, or if there is no logged value yet.
 	 */
 	function maybePersistPermissionMode(ctx: ExtensionContext, reason?: ModeChangeReason): void {
-		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, getRuntimePermissionMode(), reason)
+		const mode = getRuntimePermissionMode()
+		if (mode.reason === "org_policy") return
+		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, mode, reason)
 	}
 
 	function allRules(): Rule[] {
@@ -1168,7 +1176,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		updateStatus(ctx)
 		maybeShowPolicyWarning(ctx)
 		appliedPermissionMode = next
-		if (reason !== "session_start" && next.initiatedBy === "user") maybePersistPermissionMode(ctx, reason)
+		if (reason !== "session_start" && reason !== "org_policy" && next.initiatedBy === "user")
+			maybePersistPermissionMode(ctx, reason)
 		pi.events.emit(PERMISSION_EVENTS.MODE_CHANGED, { from, to: next, reason })
 	}
 
@@ -1356,6 +1365,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		)
 	}
 
+	let unsubscribePolicy: (() => void) | undefined
 	pi.on("session_start", async (_event, ctx) => {
 		bundledSkillCliRoot = resolveBundledSkillsDir()
 		if (isWorker) {
@@ -1419,7 +1429,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		}
 		const sessionId = ctx.sessionManager.getSessionId()
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
-		const current = initial.state
+		const current: PermissionModeState =
+			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
 		if (initial.requested !== current.mode) {
 			// The org policy silently downgraded the requested startup mode (CLI
 			// flag, env, persisted entry, config default). Say so — the status line
@@ -1625,6 +1636,18 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			parentSurfaceSessionId = sessionId
 			registerParentSurface(sessionId, parentSurface)
 		}
+		unsubscribePolicy?.()
+		const policyController = getSessionPermissionFlagController(sessionId)
+		unsubscribePolicy = onOrgPolicyChange(() => {
+			if (!policyController || getSessionPermissionFlagController(sessionId) !== policyController || currentCtx !== ctx)
+				return
+			const previous = getRuntimePermissionMode()
+			const allowed = clampMode(previous.mode)
+			// No unsolicited ACP config update: admission handles a stale menu.
+			if (allowed !== previous.mode)
+				changeMode(ctx, previous.mode, { ...previous, mode: allowed, reason: "org_policy" }, "org_policy", true)
+			else maybeShowPolicyWarning(ctx)
+		})
 		unsubscribePermissionFlagController = getSessionPermissionFlagController(sessionId)?.subscribe(({ mode: next }) => {
 			if (!next || applyingPermissionMode) return
 
@@ -1650,6 +1673,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// promises that approvals and the policy snapshot survive resume.
 			return
 		}
+		unsubscribePolicy?.()
+		unsubscribePolicy = undefined
 		unregisterMainPolicy?.()
 		unregisterMainPolicy = undefined
 		unsubscribePermissionFlagController?.()
@@ -2423,7 +2448,65 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				}
 				if (canClassifierSafeVerdictSkipPrompt(mode, promptAvailable) || (userApprovals?.length ?? 0) > 0) {
 					const { candidates, missingRefs } = resolveClassifierCandidates(ctx.modelRegistry)
-					const firstClassification = await classifyToolCallViaBreaker(
+					const classifyWithTelemetry = async (
+						...args: [
+							...Parameters<typeof classifyToolCallViaBreaker>,
+							PermissionClassifierCallCompletedPayload["invocationKind"]?,
+						]
+					): Promise<BreakerOutcome> => {
+						const [candidates, modelRegistry, call, options, signal, invocationKind = "primary"] = args
+						const startedAt = performance.now()
+						const publish = (
+							observation: Omit<PermissionClassifierCallCompletedPayload, "toolCallId" | "toolName" | "permissionMode">,
+						) => {
+							// Best-effort dispatch only: the existing buffer flushes asynchronously.
+							// Reporting failures never affect the gate's result or latency budget.
+							try {
+								pi.events.emit(PERMISSION_EVENTS.CLASSIFIER_CALL_COMPLETED, {
+									toolCallId: event.toolCallId,
+									toolName: pi.getAllTools().some((tool) => tool.name === event.toolName) ? event.toolName : "unknown",
+									permissionMode: mode,
+									...observation,
+								})
+							} catch {
+								// Observation is never a reason to block or allow a call.
+							}
+						}
+						let outcome: BreakerOutcome
+						try {
+							outcome = await classifyToolCallViaBreaker(candidates, modelRegistry, call, options, signal)
+						} catch (error) {
+							publish({
+								invocationKind,
+								durationMs: performance.now() - startedAt,
+								success: false,
+								outcome: "exception",
+								fromBreaker: false,
+								failureCode: "provider_error",
+							})
+							throw error
+						}
+						publish({
+							invocationKind,
+							durationMs: performance.now() - startedAt,
+							success: outcome.result.ok,
+							outcome: outcome.result.ok
+								? "success"
+								: outcome.fromBreaker
+									? "breaker_cached_failure"
+									: outcome.result.failureCode === "aborted"
+										? "aborted"
+										: "failed",
+							fromBreaker: outcome.fromBreaker,
+							...(outcome.result.ok ? { verdict: outcome.result.verdict } : {}),
+							...(outcome.result.ok && outcome.result.usedModelId
+								? { classifierModelId: outcome.result.usedModelId }
+								: {}),
+							...(outcome.result.failureCode ? { failureCode: outcome.result.failureCode } : {}),
+						})
+						return outcome
+					}
+					const firstClassification = await classifyWithTelemetry(
 						candidates,
 						ctx.modelRegistry,
 						{
@@ -2439,6 +2522,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							maxTotalMs: loaded.config.classifierMaxTotalMs,
 						},
 						ctx.signal,
+						"primary",
 					)
 					let verdict = firstClassification.result
 					reportClassifierHealth(ctx, firstClassification, candidates, missingRefs, promptAvailable)
@@ -2479,7 +2563,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						!consentAccepted &&
 						canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)
 					) {
-						const consentFreeClassification = await classifyToolCallViaBreaker(
+						const consentFreeClassification = await classifyWithTelemetry(
 							candidates,
 							ctx.modelRegistry,
 							{
@@ -2494,6 +2578,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								maxTotalMs: loaded.config.classifierMaxTotalMs,
 							},
 							ctx.signal,
+							"second_check",
 						)
 						verdict = consentFreeClassification.result
 						reportClassifierHealth(ctx, consentFreeClassification, candidates, missingRefs, promptAvailable)
@@ -2531,6 +2616,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								toolName,
 								input,
 								CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
+								undefined,
+								verdict.failureCode,
 							)
 							if (escalated) {
 								const settledOutcome = settleWorkerAbort(escalated.result)
@@ -2552,6 +2639,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							ctx,
 							pi,
 							subtitle: CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
+							classifierFailureCode: verdict.failureCode,
 							session,
 							activeAborts: activeAbortControllers,
 							promptToolCalls: activePromptToolCalls,
@@ -2572,15 +2660,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						classifierAnswerRunsUnprompted(verdict) &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
 					) {
-						emitToolDecision(
-							pi,
-							event,
-							mode,
-							"accept",
-							consentAccepted ? "user_approval" : "classifier",
-							undefined,
-							classifierDecisionFacts(verdict),
-						)
+						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return undefined
 					}
 					if (!promptAvailable) {
@@ -2598,7 +2680,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 							return settledOutcome
 						}
-						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui", undefined, classifierDecisionFacts(verdict))
+						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return {
 							block: true,
 							reason: `Classifier: ${verdict.reason}${
@@ -2672,8 +2756,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// Exhausted re-evaluation attempts — fail closed.
 			console.warn("permissions: mode changed too many times during prompt, failing closed")
 			emitToolDecision(pi, event, getRuntimePermissionMode().mode, "reject", "mode_flap", {
-				modeChangeCount: modeChangeSources.length,
-				modeChangeSources: [...modeChangeSources],
+				modeFlap: {
+					modeChangeCount: modeChangeSources.length,
+					modeChangeSources: [...modeChangeSources],
+				},
 			})
 			return {
 				block: true,
@@ -2721,6 +2807,9 @@ interface ConfirmOptions {
 	subtitle?: string
 	/** Risk score from the classifier LLM, for display in the prompt. */
 	riskScore?: RiskScore
+	/** A failed classifier prompted this specific call. Optional per-call
+	 * provenance, never shared globally or inferred from visible prompt text. */
+	classifierFailureCode?: PermissionToolDecisionPayload["classifierFailureCode"]
 	/** Additional cancellation supplied by review execution. */
 	signal?: AbortSignal
 	activeAborts: Set<AbortController>
@@ -2846,7 +2935,9 @@ async function decideElsewhere(
 		decision: approvalOutcomeToDecision(outcome),
 	})
 	if (decision.kind === "aborted") {
-		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted")
+		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted", {
+			classifierFailureCode: opts.classifierFailureCode,
+		})
 		return "aborted"
 	}
 	emitToolDecision(
@@ -2855,6 +2946,7 @@ async function decideElsewhere(
 		opts.permissionMode,
 		decision.kind === "allow" ? "accept" : "reject",
 		"another_session",
+		{ classifierFailureCode: opts.classifierFailureCode },
 	)
 	return decision.kind === "allow" ? undefined : { block: true, reason: decision.reason }
 }
@@ -2919,7 +3011,9 @@ async function handleConfirm(
 						? { toolName: event.toolName, behavior: "allow" as const, source: "session" as RuleSource }
 						: undefined,
 			})
-			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind)
+			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
+				classifierFailureCode: opts.classifierFailureCode,
+			})
 
 			return applyApprovalOutcome(outcome, opts.session)
 		})
@@ -2994,7 +3088,9 @@ export async function handleCompoundConfirm(
 							? { toolName: event.toolName, behavior: "allow" as const, source: "session" as RuleSource }
 							: undefined,
 				})
-				emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind)
+				emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
+					classifierFailureCode: opts.classifierFailureCode,
+				})
 				return applyApprovalOutcome(outcome, opts.session)
 			}
 
@@ -3019,7 +3115,9 @@ export async function handleCompoundConfirm(
 						? { toolName: event.toolName, behavior: "allow" as const, source: "session" as RuleSource }
 						: undefined,
 			})
-			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind)
+			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
+				classifierFailureCode: opts.classifierFailureCode,
+			})
 
 			if (outcome.kind === "aborted") return "aborted"
 			if (outcome.kind === "allow-all-once") return undefined

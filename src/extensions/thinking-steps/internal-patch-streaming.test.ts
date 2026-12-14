@@ -11,7 +11,8 @@
 
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { setQuietWorkOverrideForTest } from "../work-collapse/quiet-work.js"
 import { retainThinkingStepsPatch } from "./internal-patch.js"
 import { resetDerivedStepsMemoForTests } from "./parse.js"
 import { ThinkingStepsComponent } from "./render.js"
@@ -60,6 +61,12 @@ beforeEach(() => {
 	resetThinkingStepsViewState()
 	resetDerivedStepsMemoForTests()
 	setThinkingStepsMode("expanded")
+	// These tests assert the classic render, so quiet work must be off whatever the default is.
+	setQuietWorkOverrideForTest(false)
+})
+
+afterEach(() => {
+	setQuietWorkOverrideForTest(undefined)
 })
 
 describe("streaming thinking renders the tail preview", () => {

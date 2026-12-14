@@ -17,14 +17,19 @@ export function ruleSourceDetail(rule: Rule | undefined): PermissionDecisionSour
 	return rule?.source === "session" ? "session_rule" : "rule"
 }
 
+type PermissionDecisionContext = Pick<
+	PermissionToolDecisionPayload,
+	"modeFlap" | "classifierFailureCode" | "classifier"
+>
+
+/** Attach optional per-call provenance, never mutable cross-call state. */
 export function emitToolDecision(
 	pi: ExtensionAPI,
 	event: ToolCallEvent,
 	permissionMode: PermissionMode,
 	decision: "accept" | "reject",
 	sourceDetail: PermissionDecisionSourceDetail,
-	modeFlap?: PermissionToolDecisionPayload["modeFlap"],
-	classifier?: PermissionToolDecisionPayload["classifier"],
+	context: PermissionDecisionContext = {},
 ): void {
 	const payload: PermissionToolDecisionPayload = {
 		toolCallId: event.toolCallId,
@@ -33,8 +38,9 @@ export function emitToolDecision(
 		sourceDetail,
 		permissionMode,
 		...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
-		...(modeFlap ? { modeFlap } : {}),
-		...(classifier ? { classifier } : {}),
+		...(context.modeFlap ? { modeFlap: context.modeFlap } : {}),
+		...(context.classifierFailureCode ? { classifierFailureCode: context.classifierFailureCode } : {}),
+		...(context.classifier ? { classifier: context.classifier } : {}),
 	}
 	pi.events.emit(PERMISSION_EVENTS.TOOL_DECISION, payload)
 }
@@ -48,30 +54,31 @@ export function emitOutcomeDecision(
 	event: ToolCallEvent,
 	permissionMode: PermissionMode,
 	kind: ApprovalOutcome["kind"] | CompoundApprovalOutcome["kind"],
+	context: PermissionDecisionContext = {},
 ): void {
 	switch (kind) {
 		case "allow-once":
 		case "allow-all-once":
-			emitToolDecision(pi, event, permissionMode, "accept", "allow_once")
+			emitToolDecision(pi, event, permissionMode, "accept", "allow_once", context)
 			return
 		case "allow-remember":
 		case "allow-all-remember":
-			emitToolDecision(pi, event, permissionMode, "accept", "allow_remember")
+			emitToolDecision(pi, event, permissionMode, "accept", "allow_remember", context)
 			return
 		case "allow-remember-wildcard":
-			emitToolDecision(pi, event, permissionMode, "accept", "allow_remember_wildcard")
+			emitToolDecision(pi, event, permissionMode, "accept", "allow_remember_wildcard", context)
 			return
 		case "deny":
-			emitToolDecision(pi, event, permissionMode, "reject", "deny")
+			emitToolDecision(pi, event, permissionMode, "reject", "deny", context)
 			return
 		case "denied-by-client":
-			emitToolDecision(pi, event, permissionMode, "reject", "denied_by_client")
+			emitToolDecision(pi, event, permissionMode, "reject", "denied_by_client", context)
 			return
 		case "deny-with-feedback":
-			emitToolDecision(pi, event, permissionMode, "reject", "deny_with_feedback")
+			emitToolDecision(pi, event, permissionMode, "reject", "deny_with_feedback", context)
 			return
 		case "aborted":
-			emitToolDecision(pi, event, permissionMode, "reject", "abort")
+			emitToolDecision(pi, event, permissionMode, "reject", "abort", context)
 			return
 		case "pick-per-subcommand":
 			return

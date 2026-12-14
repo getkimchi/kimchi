@@ -14,21 +14,31 @@ import { stableExecutablePath } from "../update/paths.js"
  * does not enable it. `kimchi bridge setup` is the explicit opt-in — it
  * installs/updates the plugins, resumes recording AND enables gateway routing
  * when a sign-in exists. `disable` pauses recording and turns the gateway off;
- * `enable` undoes it without reinstalling; `remove` uninstalls the plugins
- * from both clients (local records are kept).
+ * `enable` undoes it without reinstalling; `remove [claude|codex|both]`
+ * uninstalls the plugins from the selected clients (default both; local
+ * records are kept).
  *
  * Path resolution matches the updater: the bundled package lives in the share
  * dir next to the binary's auxiliary files, and the bridge CLI the installer
  * maintained at ~/.local/bin/kimchi-bridge.
  */
+const BRIDGE_USAGE = "Usage: kimchi bridge setup|remove [claude|codex|both]|enable|disable|status"
+const BRIDGE_CLIENTS = new Set(["claude", "codex", "both"])
+
+/** Default to both clients; an unrecognised selector is rejected. */
+function selectClient(client?: string): string | undefined {
+	const selected = client ?? "both"
+	return BRIDGE_CLIENTS.has(selected) ? selected : undefined
+}
+
 export async function runBridge(args: string[]): Promise<number | undefined> {
 	const verb = args[0]
-	if (verb === "setup") return bridgeSetup()
+	if (verb === "setup") return bridgeSetup(args[1])
 	if (verb === "enable") return bridgeEnable()
 	if (verb === "disable") return bridgeDisable()
-	if (verb === "remove") return bridgeRemove()
+	if (verb === "remove") return bridgeRemove(args[1])
 	if (verb === "status") return bridgeStatus()
-	console.error("Usage: kimchi bridge setup|enable|disable|remove|status")
+	console.error(BRIDGE_USAGE)
 	return 1
 }
 
@@ -44,7 +54,7 @@ function bridgeCliPath(): string {
 		: join(homedir(), ".local", "bin", "kimchi-bridge")
 }
 
-/** Run a bundled installer action for both clients, without a shell. */
+/** Run a bundled installer action for a client selector, without a shell. */
 function runInstaller(action: string, client = "both"): boolean {
 	const installer = join(shareDir(), "bridge", "install.sh")
 	if (!existsSync(installer)) {
@@ -93,12 +103,17 @@ function runBridgeCli(args: string[]): boolean {
 	return result.status === 0
 }
 
-async function bridgeSetup(): Promise<number> {
+async function bridgeSetup(client?: string): Promise<number> {
+	const selected = selectClient(client)
+	if (!selected) {
+		console.error(BRIDGE_USAGE)
+		return 1
+	}
 	// install.sh takes a single client argument (claude|codex|both); the third
 	// argv slot is a version override. "both" is the only way to cover both
 	// clients — separate args would feed "codex" into the version slot and
 	// fail with "Requested version differs from this package.".
-	if (!runInstaller("install")) return 1
+	if (!runInstaller("install", selected)) return 1
 	// Setup is the documented opt-in, so it must also undo `kimchi bridge
 	// disable`: otherwise the gateway comes back while recording stays paused
 	// and the bridge silently drops every hook.
@@ -126,8 +141,13 @@ function bridgeDisable(): number {
 	return ok ? 0 : 1
 }
 
-function bridgeRemove(): number {
-	return runInstaller("uninstall", "both") ? 0 : 1
+function bridgeRemove(client?: string): number {
+	const selected = selectClient(client)
+	if (!selected) {
+		console.error(BRIDGE_USAGE)
+		return 1
+	}
+	return runInstaller("uninstall", selected) ? 0 : 1
 }
 
 function bridgeStatus(): number {

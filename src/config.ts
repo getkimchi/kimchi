@@ -6,6 +6,7 @@ import type { RetrySettings } from "@earendil-works/pi-coding-agent"
 import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { readJson, writeJson } from "./config/json.js"
+import { COLLAPSE_WORK_MIGRATION_KEY, COLLAPSE_WORK_MIGRATION_VERSION } from "./extensions/work-collapse-settings.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
 	DEFAULT_REGION,
@@ -174,9 +175,9 @@ export function upgradeLegacyRetrySettings(retry: unknown): RetrySettings | unde
  * This is the explicit, visible default set for new users: once the file
  * exists these values are never rewritten (see the `ensure*` helpers below,
  * which only fill gaps for files predating a given key). `collapseWork` is
- * seeded as `"off"` so a fresh install shows "Collapse work: off" in
- * settings.json and in the `/settings` panel; readers already fall back to
- * `"off"` when the key is absent, so this only makes the default explicit.
+ * left unset on purpose, so it follows the reader default and a later change
+ * of that default reaches the user. The migration marker means a brand-new
+ * file is never touched by the collapseWork migration.
  */
 export function firstRunSettingsDefaults(): Record<string, unknown> {
 	return {
@@ -186,7 +187,7 @@ export function firstRunSettingsDefaults(): Record<string, unknown> {
 		// `retry.provider.timeoutMs`) can't corrupt the shared defaults.
 		retry: structuredClone(RETRY_DEFAULTS),
 		hideThinkingBlock: true,
-		collapseWork: "off",
+		[COLLAPSE_WORK_MIGRATION_KEY]: COLLAPSE_WORK_MIGRATION_VERSION,
 	}
 }
 
