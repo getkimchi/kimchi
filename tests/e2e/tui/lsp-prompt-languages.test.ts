@@ -7,11 +7,11 @@ import { pinStatusLineElements, runKimchiSession, TUI_TEST_CONFIG } from "./supp
 
 test.use(TUI_TEST_CONFIG)
 
-/** Availability line rendered by the lsp-tools system-prompt block when a
- *  server is active for the session — must name the active language, not a
- *  hardcoded list (the stale text claimed "currently TypeScript and Go" even
- *  in Python sessions after pyright support landed). */
-const ACTIVE_LANGUAGE_LINE = "this session: Python"
+/** The LSP status segment names the active server (pyright in a Python
+ *  project). The system prompt carries no LSP block any more — the guidance
+ *  rides on the lsp_* tool descriptions — so the status line is where the
+ *  session's active language is visible. */
+const ACTIVE_LANGUAGE_LINE = "pyright"
 
 /** The stale hardcoded claim the derived line replaced — must be gone. */
 const STALE_LANGUAGE_CLAIM = "currently TypeScript and Go"
@@ -25,7 +25,7 @@ function anyRequestContains(fixture: KimchiFixture, phrase: string): boolean {
 	return false
 }
 
-test("LSP system prompt names the session's active language in a Python project", async ({ terminal }) => {
+test("LSP names the session's active language in a Python project", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -44,18 +44,22 @@ test("LSP system prompt names the session's active language in a Python project"
 			// Poll instead of snapshotting: footer statuses are applied
 			// asynchronously during session_start, so an immediate read can
 			// race the render.
-			await waitForText(terminal, "pyright", { full: false })
+			await waitForText(terminal, ACTIVE_LANGUAGE_LINE, { full: false })
 
 			terminal.submit("hello")
 			trace.step("submitted prompt")
 			await waitForTurnToSettle(fixture.fake.requests)
 			trace.step("settled")
 
-			// The availability line must derive from the session's active
-			// servers (pyright → Python), and the stale hardcoded claim must
-			// be gone from every provider request.
-			expect(anyRequestContains(fixture, ACTIVE_LANGUAGE_LINE)).toBe(true)
+			// The active server is named, and the stale hardcoded claim is
+			// gone from every provider request.
 			expect(anyRequestContains(fixture, STALE_LANGUAGE_CLAIM)).toBe(false)
+			// The LSP tools are advertised and carry the guidance in their
+			// descriptions — there is no LSP system-prompt section.
+			const chat = fixture.fake.requests.find((request) => request.url.includes("/chat/completions"))
+			const body = JSON.stringify(chat?.body ?? "")
+			expect(body).toContain("lsp_diagnostics")
+			expect(body).toContain("more precise than running the compiler manually")
 		},
 	)
 })

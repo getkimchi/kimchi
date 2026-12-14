@@ -37,20 +37,6 @@ import { createDeferredReveal } from "./deferred-reveal.js"
 import { createSystemPromptBlocks } from "./prompt-construction/index.js"
 import { createToolVisibility } from "./prompt-construction/tool-visibility.js"
 
-const DAP_SYSTEM_PROMPT = `## Debugger (DAP)
-
-DAP tools give you a live debugger — your first tool for understanding runtime behavior. **Do NOT trace variable values through code by hand.** A breakpoint + \`debug_eval\` shows you the actual value in ~500 tokens; reasoning through code takes ~50,000 tokens and can still be wrong. The debugger is both faster and cheaper.
-
-**Quick start — one call answers most questions:**
-- "What is the value of X at line N?" → \`debug_state_at({file, line, evaluated: ["X"]})\`
-- "Why does this throw and what is the state when it does?" → \`debug_last_error({program})\`
-- "Which functions actually run and in what order?" → \`debug_trace_calls({program})\`
-- "How does this value change as the program steps?" → \`debug_watch_change({file, line, expression})\`
-
-For interactive stepping: \`debug_launch\` → \`debug_set_breakpoint\` → \`debug_continue\` → \`debug_locals\` / \`debug_eval\` → \`debug_terminate\`.
-
-The adapter is auto-detected from the file extension (.go→dlv, .py→debugpy, .ts/.js→js-debug, .rs/.c→lldb-dap). For Go package directories, the adapter is detected from \`.go\` files.`
-
 const DAP_GO_SKILL = `### Go Debugging with dlv
 
 **What you can debug:**
@@ -364,14 +350,10 @@ export default function (pi: ExtensionAPI) {
 	let phpSkillActive = false
 
 	const dapBlocks = createSystemPromptBlocks(pi, "dap")
-	dapBlocks.register({
-		id: "dap-tools",
-		render: () => (activeAdapters.length > 0 ? DAP_SYSTEM_PROMPT : undefined),
-	})
-
 	// Language-specific skills — only render when the matching adapter is detected.
 	// These provide concrete expression syntax, data structure inspection patterns,
-	// and adapter-specific gotchas that the general DAP_SYSTEM_PROMPT doesn't cover.
+	// and adapter-specific gotchas. The general debugger guidance lives in the
+	// debug tool descriptions (see src/extensions/dap/tools.ts).
 	dapBlocks.register({
 		id: "dap-go-skill",
 		render: () => (goSkillActive ? DAP_GO_SKILL : undefined),

@@ -522,7 +522,7 @@ export function registerTodosTool(pi: ExtensionAPI): void {
 		name: CREATE_TODOS_TOOL_NAME,
 		label: "Create Todos",
 		description:
-			"Create the initial todo list for non-trivial work. Use before starting multi-step tasks, when the user asks you to track work, or when there is no current todo list. Always pair this with the first work tool call in the same turn — do not make a turn that is only a todo creation.",
+			"Create the initial todo list for non-trivial work. Use before starting multi-step tasks, when the user asks you to track work, or when there is no current todo list. Always pair this with the first work tool call in the same turn — do not make a turn that is only a todo creation. Start short (2-3 items) and grow the list as the task structure emerges; skip it for single-step answers.",
 		promptSnippet: "Create the initial todo list before multi-step work",
 		parameters: TODO_TOOL_PARAMETERS,
 		executionMode: "parallel",
@@ -555,7 +555,7 @@ export function registerTodosTool(pi: ExtensionAPI): void {
 		name: MARK_TODO_TOOL_NAME,
 		label: "Mark Todo",
 		description:
-			"Mark one todo as pending, in_progress, blocked, or completed by id. This is the primary tool for routine progress updates — use it to mark the current item completed and the next one in_progress as you work. Pair this with work tool calls when possible; todo-only cleanup is appropriate at wrap-up.",
+			"Mark one todo as pending, in_progress, blocked, or completed by id. This is the primary tool for routine progress updates — use it to mark the current item completed and the next one in_progress as you work. Pair this with work tool calls when possible; todo-only cleanup is appropriate at wrap-up. Keep at most one item in_progress, and preserve user-created todos and existing ids when updating.",
 		promptSnippet: "Mark one todo's progress by id",
 		parameters: MARK_TODO_PARAMETERS,
 		executionMode: "parallel",
@@ -566,7 +566,7 @@ export function registerTodosTool(pi: ExtensionAPI): void {
 		name: CLEAR_TODOS_TOOL_NAME,
 		label: "Clear Todos",
 		description:
-			"Clear the current todo list when the work is done or obsolete. Pair this with the next work tool call in the same turn when possible.",
+			"Clear the current todo list when the work is done or obsolete. Pair this with the next work tool call in the same turn when possible. Close fully finished items and remove obsolete ones before the final answer; preserve deferred, blocked, uncertain, and awaiting-approval work.",
 		promptSnippet: "Clear the todo list",
 		parameters: CLEAR_TODOS_PARAMETERS,
 		executionMode: "parallel",

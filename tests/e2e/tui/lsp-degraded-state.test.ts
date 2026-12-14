@@ -9,7 +9,7 @@ test.use(TUI_TEST_CONFIG)
 
 /** Phrase from LSP_SYSTEM_PROMPT that appears in provider requests when the
  *  lsp-tools prompt block is active (i.e. at least one server binary on PATH). */
-const LSP_PROMPT_PHRASE = "Prefer them over text-based alternatives"
+const LSP_PROMPT_PHRASE = "more precise than running the compiler manually"
 
 /** Status-line text for degraded LSP: marker present, binary missing. */
 const LSP_DEGRADED_STATUS_LINE = "gopls not installed"
