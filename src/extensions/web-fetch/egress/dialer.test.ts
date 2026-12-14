@@ -253,8 +253,7 @@ it("a NO_PROXY target dials direct and pinned", async () => {
 	expect(network.connectCalls[0]?.host).toBe("93.184.215.14")
 })
 
-it("a plain http target behind a proxy gets a forward-proxy socket and no CONNECT", async () => {
-	// Changed on purpose: plain http used CONNECT before, which Squid refuses for port 80.
+it("a plain http target behind a proxy gets a numeric CONNECT tunnel with proxy credentials", async () => {
 	const proxy = await startProxy()
 	proxy.route("93.184.215.14", sink.port)
 	const { socket, forwardProxy } = await dial(
@@ -262,22 +261,23 @@ it("a plain http target behind a proxy gets a forward-proxy socket and no CONNEC
 		proxyOptions({ httpProxy: `http://user:pass@127.0.0.1:${proxy.port}` }),
 	)
 	socket.destroy()
-	expect(forwardProxy).toEqual({
-		headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" },
-		originHost: "93.184.215.14",
-	})
+	expect(forwardProxy).toBeUndefined()
 	expect(network.connectCalls).toEqual([{ host: "127.0.0.1", port: proxy.port }])
-	expect(proxy.connects).toEqual([])
+	expect(proxy.connects).toEqual(["93.184.215.14:80"])
+	expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 })
 
-it("a plain http target behind a proxy without credentials gets no proxy headers", async () => {
+it("a plain http target behind a proxy without credentials sends no proxy authorization", async () => {
 	const proxy = await startProxy()
+	proxy.route("93.184.215.14", sink.port)
 	const { socket, forwardProxy } = await dial(
 		httpTarget("plain.test"),
 		proxyOptions({ httpProxy: proxyUrl(proxy.port) }),
 	)
 	socket.destroy()
-	expect(forwardProxy).toEqual({ headers: {}, originHost: "93.184.215.14" })
+	expect(forwardProxy).toBeUndefined()
+	expect(proxy.connects).toEqual(["93.184.215.14:80"])
+	expect(proxy.authHeaders).toEqual([""])
 })
 
 it("a secure target behind a proxy returns a tunnel, not a forward-proxy socket", async () => {
@@ -348,11 +348,13 @@ describe("upstream proxy destination binding", () => {
 		expect(proxy.connects).toEqual(["[2606:4700::1111]:443"])
 	})
 
-	it("returns a canonical numeric origin for absolute-form requests and skips DNS for literals", async () => {
+	it("uses a canonical numeric CONNECT authority and skips DNS for literals", async () => {
 		const proxy = await startProxy()
+		proxy.route("93.184.215.14", sink.port)
 		const result = await dial(httpTarget("0x5db8d70e"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
-		expect(result.forwardProxy).toEqual({ headers: {}, originHost: "93.184.215.14" })
+		expect(result.forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual(["93.184.215.14:80"])
 		expect(network.lookupCalls).toEqual([])
 	})
 
@@ -397,22 +399,23 @@ describe("upstream proxy destination binding", () => {
 
 	it.each([
 		{ label: "unusual IPv4", answer: "0x5db8d70e", originHost: "93.184.215.14" },
-		{ label: "IPv4-mapped IPv6", answer: "::ffff:93.184.215.14", originHost: "::ffff:5db8:d70e" },
-	])("preserves a canonical numeric origin for a valid public $label DNS answer", async ({ answer, originHost }) => {
+		{ label: "IPv4-mapped IPv6", answer: "::ffff:93.184.215.14", originHost: "[::ffff:5db8:d70e]" },
+	])("uses a canonical numeric origin for a valid public $label DNS answer", async ({ answer, originHost }) => {
 		const proxy = await startProxy()
+		proxy.route(originHost, sink.port)
 		network.setRecords("mapped.test", [answer])
 
 		const result = await dial(httpTarget("mapped.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
 
-		expect(result.forwardProxy).toEqual({ headers: {}, originHost })
-		expect(net.isIP(result.forwardProxy?.originHost ?? "")).not.toBe(0)
+		expect(result.forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual([`${originHost}:80`])
 		expect(network.connectCalls).toEqual([{ host: "127.0.0.1", port: proxy.port }])
-		expect(sink.connections).toBe(0)
 	})
 
 	it("does not mark successful forwarding as unchecked", async () => {
 		const proxy = await startProxy()
+		proxy.route("93.184.215.14", sink.port)
 		const result = await dial(httpTarget("plain.test"), proxyOptions({ httpProxy: proxyUrl(proxy.port) }))
 		result.socket.destroy()
 		expect(result).not.toHaveProperty("addressUnchecked")
@@ -560,19 +563,18 @@ describe("https:// upstream proxy", () => {
 		expect(network.connectCalls).toEqual([{ host: "public.test", port: PROXY_PORT }])
 	})
 
-	it("returns a TLS forward-proxy socket for a plain http target", async () => {
+	it("tunnels a plain http target through CONNECT inside TLS to the proxy", async () => {
 		const proxy = await startTLSProxy()
+		proxy.route("93.184.215.14", sink.port)
 		const { socket, forwardProxy } = await dial(
 			httpTarget("plain.test"),
 			tlsProxyOptions({ httpProxy: `https://user:pass@public.test:${PROXY_PORT}` }),
 		)
 		socket.destroy()
 		expect(socket).toBeInstanceOf(tls.TLSSocket)
-		expect(forwardProxy).toEqual({
-			headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" },
-			originHost: "93.184.215.14",
-		})
-		expect(proxy.connects).toEqual([])
+		expect(forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual(["93.184.215.14:80"])
+		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 	})
 
 	it("checks the certificate of a proxy given by IP address", async () => {

@@ -788,11 +788,12 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Chromium behind a divergen
 		await publicServer.close()
 	})
 
-	it("uses numeric absolute-form, preserves the original Host, and never connects to the hostname sink", async () => {
+	it("uses numeric HTTP CONNECT, preserves the original Host, and never connects to the hostname sink", async () => {
 		let receivedHost: string | undefined
 		publicHandler = (request, response) => {
 			receivedHost = request.headers.host
-			response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+			const expectedHost = `public.test:${publicServer.port}`
+			response.writeHead(receivedHost === expectedHost ? 200 : 404, { "Content-Type": "text/html; charset=utf-8" })
 			response.end("<!DOCTYPE html><html><body><h1>Checked public route</h1></body></html>")
 		}
 		const beforeInternalConnections = internalServer.connections
@@ -804,8 +805,9 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Chromium behind a divergen
 
 		expect(result.body).toContain("Checked public route")
 		expect(receivedHost).toBe(`public.test:${publicServer.port}`)
-		expect(upstream.forwards.at(-1)?.target).toBe(`http://${PUBLIC_ADDRESS}:${publicServer.port}/page?q=1`)
-		expect(upstream.connects).toEqual([])
+		expect(upstream.connects).toContain(`${PUBLIC_ADDRESS}:${publicServer.port}`)
+		expect(upstream.connects).not.toContain(`public.test:${publicServer.port}`)
+		expect(upstream.forwards).toEqual([])
 		expect(internalServer.connections).toBe(beforeInternalConnections)
 		expect(internalServer.requests).toEqual([])
 	}, 30_000)
@@ -839,7 +841,7 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Chromium behind a divergen
 		}
 	}, 30_000)
 
-	it("fails local DNS without any upstream or origin connection for absolute-form or CONNECT", async () => {
+	it("fails local DNS without any upstream or origin connection for either HTTP scheme", async () => {
 		upstream.route("missing.test", internalServer.port)
 		const beforeUpstreamConnections = upstream.connections
 		const beforeInternalConnections = internalServer.connections
@@ -856,6 +858,28 @@ describe.skipIf(!hasPlaywrightBrowsers)("integration: Chromium behind a divergen
 			expect(error.message).toContain("DNS error")
 		}
 		expect(upstream.connections).toBe(beforeUpstreamConnections)
+		expect(internalServer.connections).toBe(beforeInternalConnections)
+		expect(internalServer.requests).toEqual([])
+	}, 30_000)
+
+	it("fails closed on refused numeric HTTP CONNECT without a hostname or absolute-form retry", async () => {
+		upstream.respondWith(403)
+		const beforeForwards = upstream.forwards.length
+		const beforeConnects = upstream.connects.length
+		const beforeInternalConnections = internalServer.connections
+
+		const error = await fetchPage(`http://public.test:${publicServer.port}/refused`, {
+			policy: PUBLIC_ONLY,
+			getBrowser: () => pool.getBrowser(),
+		}).catch((caught: unknown) => caught)
+
+		expect(error).toBeInstanceOf(FetchError)
+		if (!(error instanceof FetchError)) throw error
+		expect(error.category).toBe("http")
+		expect(error.message).toContain("502")
+		expect(upstream.connects.slice(beforeConnects)).toEqual([`${PUBLIC_ADDRESS}:${publicServer.port}`])
+		expect(upstream.connects).not.toContain(`public.test:${publicServer.port}`)
+		expect(upstream.forwards).toHaveLength(beforeForwards)
 		expect(internalServer.connections).toBe(beforeInternalConnections)
 		expect(internalServer.requests).toEqual([])
 	}, 30_000)

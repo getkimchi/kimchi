@@ -775,35 +775,58 @@ describe("egress proxy behind an upstream proxy", () => {
 		closers.push(() => proxy.stop())
 	})
 
-	it("forwards a plain http request upstream in absolute form, not CONNECT", async () => {
+	it("tunnels a plain http request upstream with numeric CONNECT and original Host", async () => {
 		let received: http.IncomingHttpHeaders = {}
 		publicHandler = (request, response) => {
 			received = request.headers
-			response.end("forwarded")
+			response.writeHead(received.host === "public.test" ? 200 : 404)
+			response.end(received.host === "public.test" ? "forwarded" : "wrong host")
 		}
 
 		const response = await proxyRequest("http://public.test/hello?query=yes")
 
 		expect(response.status).toBe(200)
 		expect(response.body).toBe("forwarded")
-		expect(upstream.connects).toEqual([])
-		expect(upstream.forwards).toHaveLength(1)
-		expect(upstream.forwards[0]?.target).toBe(`http://${PUBLIC_ADDRESS}/hello?query=yes`)
-		expect(upstream.forwards[0]?.headers.host).toBe("public.test")
+		expect(received.host).toBe("public.test")
+		expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(upstream.forwards).toEqual([])
 		// The upstream proxy gets its own credentials, never the browser's local ones.
-		expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+		expect(upstream.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
 		expect(publicServer.requests).toEqual(["GET /hello?query=yes"])
 		expect(internalServer.connections).toBe(0)
 		expect(internalServer.requests).toEqual([])
 		expect(received["proxy-authorization"]).toBeUndefined()
 	})
 
-	it("keeps a non-default port in the forwarded target", async () => {
+	it("keeps a non-default port in numeric CONNECT and the origin Host", async () => {
+		let receivedHost: string | undefined
+		publicHandler = (request, response) => {
+			receivedHost = request.headers.host
+			response.writeHead(receivedHost === "public.test:8080" ? 200 : 404)
+			response.end(receivedHost === "public.test:8080" ? "ok" : "wrong host")
+		}
+
 		const response = await proxyRequest("http://public.test:8080/p")
 
 		expect(response.status).toBe(200)
-		expect(upstream.forwards[0]?.target).toBe(`http://${PUBLIC_ADDRESS}:8080/p`)
-		expect(upstream.forwards[0]?.headers.host).toBe("public.test:8080")
+		expect(receivedHost).toBe("public.test:8080")
+		expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:8080`])
+		expect(upstream.forwards).toEqual([])
+	})
+
+	it("fails closed when the upstream refuses plain HTTP CONNECT without using the hostname route", async () => {
+		upstream.respondWith(403)
+		upstream.route("public.test", internalServer.port)
+
+		const response = await proxyRequest("http://public.test/")
+
+		expect(response.status).toBe(502)
+		// A refused route is a network failure, not a proxy configuration error.
+		expect(credentials.proxyErrorFor("public.test")).toBeUndefined()
+		expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(upstream.forwards).toEqual([])
+		expect(publicServer.connections).toBe(0)
+		expect(internalServer.connections).toBe(0)
 	})
 
 	it("blocks a plain http target whose local DNS answer is private; the upstream proxy receives nothing", async () => {
@@ -1156,7 +1179,7 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 		}
 	})
 
-	it("plain HTTP: forwards an absolute-form request through an https:// upstream proxy", async () => {
+	it("plain HTTP: tunnels through an https:// upstream proxy with numeric CONNECT", async () => {
 		const upstream = await startFakeUpstreamProxy({ tls: { key: TEST_TLS_KEY, cert: TEST_TLS_CERT } })
 		closers.push(upstream.close)
 		upstream.route("public.test", internalServer.port)
@@ -1177,11 +1200,9 @@ describe("egress proxy with a broken upstream proxy setting", () => {
 
 			expect(response.status).toBe(200)
 			expect(response.body).toBe("ok")
-			expect(upstream.forwards).toEqual([
-				expect.objectContaining({ target: `http://${PUBLIC_ADDRESS}/through-tls-proxy` }),
-			])
-			expect(upstream.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
-			expect(upstream.connects).toEqual([])
+			expect(upstream.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+			expect(upstream.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+			expect(upstream.forwards).toEqual([])
 			expect(publicServer.requests).toEqual(["GET /through-tls-proxy"])
 		} finally {
 			await p.stop()

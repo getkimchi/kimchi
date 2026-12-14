@@ -98,7 +98,7 @@ export interface FakeUpstreamProxy {
 	port: number
 	connects: string[]
 	authHeaders: string[]
-	/** Absolute-form requests. The proxy sends them on to the route in origin form. */
+	/** Absolute-form requests. The proxy rewrites Host from the URL and forwards in origin form. */
 	forwards: ForwardedRequest[]
 	/** Every connection the proxy accepted. */
 	readonly connections: number
@@ -186,10 +186,13 @@ export async function startFakeUpstreamProxy(options: { tls?: tls.TlsOptions } =
 			socket.end(`HTTP/1.1 ${status} ${reasonPhrase(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
 			return
 		}
-		// Like a real proxy, send origin form and keep the proxy credentials to itself.
-		const forwardedHeaders = headerLines.filter((line) => !/^proxy-/i.test(line))
+		// RFC 9112 section 3.2.2 requires a proxy to ignore the received Host for absolute-form and
+		// replace it with the request-target authority. Keep proxy credentials to the proxy too.
+		const forwardedHeaders = headerLines.filter((line) => !/^(?:proxy-|host:)/i.test(line))
 		openTunnel(socket, loopbackPort, (upstream) => {
-			upstream.write(`${method} ${url.pathname}${url.search} HTTP/1.1\r\n${forwardedHeaders.join("\r\n")}\r\n\r\n`)
+			upstream.write(
+				`${method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\n${forwardedHeaders.join("\r\n")}\r\n\r\n`,
+			)
 			if (body.length > 0) upstream.write(body)
 		})
 	}

@@ -10,18 +10,20 @@ export function hostPort(url: URL): { host: string; port: number } {
 }
 
 interface RequestTarget {
-	/** Origin form, or absolute form when the socket reaches a forward proxy. */
+	/** Origin form, or absolute form for an explicitly supplied forward-proxy dial result. */
 	path: string
 	/** Host header value. URL.host already leaves out a default port. */
 	host: string
-	/** Headers the forward proxy needs, such as its Proxy-Authorization. */
+	/** Headers an explicitly supplied forward proxy needs, such as Proxy-Authorization. */
 	proxyHeaders: Record<string, string>
 }
 
 export function requestTarget(url: URL, dialed: Pick<DialResult, "forwardProxy">): RequestTarget {
 	const path = `${url.pathname}${url.search}`
 	if (dialed.forwardProxy === undefined) return { path, host: url.host, proxyHeaders: {} }
-	// Bind the proxy to the checked address, but keep the logical URL host in Host and TLS.
+	// Explicit forward-proxy callers bind to the checked address. RFC 9112 section 3.2.2 makes a
+	// conforming proxy replace Host with this numeric authority, so production upstream dials use
+	// CONNECT and origin form instead; this branch remains part of the request-target API contract.
 	const originHost = dialed.forwardProxy.originHost
 	const authorityHost = net.isIP(originHost) === 6 ? `[${originHost}]` : originHost
 	const authority = url.port === "" ? authorityHost : `${authorityHost}:${url.port}`

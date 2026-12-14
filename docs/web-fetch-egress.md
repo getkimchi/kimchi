@@ -303,20 +303,25 @@ When a proxy applies to the target, `dial()`:
    fetch before it connects to the proxy.
 3. Selects the first validated address only after every answer has passed.
    A literal target uses its canonical validated address.
-4. Connects to the proxy, over TLS for an `https://` proxy. An https target
-   uses `CONNECT` with the validated numeric address and port. An http target
-   uses an absolute-form request whose URL authority is the validated numeric
-   address, because many proxies (Squid by default) refuse `CONNECT` to ports
-   other than 443.
+4. Connects to the proxy, over TLS for an `https://` proxy. Both http and
+   https targets use `CONNECT` with the validated numeric address and port.
+   The client then sends an origin-form request through that tunnel.
 
 The original hostname remains in the HTTP `Host` header and in TLS
 `servername`/certificate verification. The upstream proxy therefore routes to
-the address kimchi checked, but the origin still sees the logical host and the
-browser/native client still authenticates the expected certificate name. A
-failed numeric route is not retried with the original hostname.
+the address kimchi checked, while the origin sees the logical host and the
+browser/native client authenticates the expected certificate name. Plain HTTP
+cannot safely use absolute-form with the numeric address: RFC 9112 section
+3.2.2 requires a proxy to ignore the received `Host` and generate a replacement
+from the absolute-form target, which would make the origin see the numeric
+address. A failed numeric `CONNECT` is not retried with the original hostname
+or with absolute-form.
 
 This mode requires working local DNS and a proxy that can route numeric IPv4
-or IPv6 destinations. Selecting the first validated answer can reduce
+or IPv6 destinations and accepts `CONNECT` to the origin's port, including
+non-443 ports. Some proxies (Squid with its default `CONNECT` ACL) refuse
+non-443 destinations; that refusal fails closed without a hostname or
+absolute-form fallback. Selecting the first validated answer can reduce
 availability when that address is unreachable through the proxy even though a
 later answer would work. These constraints fail closed rather than restoring
 an unchecked hostname request.
@@ -381,11 +386,11 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
   cases with zero private-sink connections.
 - `egress/http-client.test.ts`: redirects to blocked targets, with a check
   that the internal test server gets zero requests. Also https to an IP
-  address, numeric proxy forwarding with original Host/SNI, and bodies that
+  address, numeric `CONNECT` tunnels with original Host/SNI, and bodies that
   are cut short.
 - `egress/proxy.test.ts`: proxy credentials, blocked `CONNECT` and
   absolute-form requests, per-page recording of blocks, proxy config errors,
-  numeric upstream forwarding and DNS-failure refusal, a client that leaves
+  numeric upstream `CONNECT` and DNS-failure refusal, a client that leaves
   during the dial, and an upstream FIN or RST after a short body.
 - `browser-pool.test.ts`: the pinned launch flags and context options, and
   the idle timer while pages are open.
@@ -398,8 +403,8 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
   production fetches never populate `uncheckedHosts`: local DNS failures and
   non-canonical resolver answers are rejected before forwarding.
 - `integration.test.ts`: the browser path with a real Chromium, including
-  subresources, script navigations, numeric upstream `CONNECT`/absolute-form
-  forwarding with zero divergent-hostname sink connections, and
+  subresources, script navigations, numeric upstream `CONNECT` with zero
+  divergent-hostname sink connections, and
   `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK`. It skips when no
   Playwright browser is installed.
 - `src/config.test.ts` and `src/commands/config.test.ts`: the global-only

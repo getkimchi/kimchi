@@ -604,12 +604,12 @@ describe("upstream proxy", () => {
 		return options({ dial: { lookup: network.lookup, connect: network.connect, proxyEnv }, ...overrides })
 	}
 
-	it("sends a plain http request in absolute form with Host and Proxy-Authorization, and no CONNECT", async () => {
-		// Changed on purpose: plain http used a CONNECT tunnel before, which Squid refuses for port 80.
+	it("tunnels plain http with numeric CONNECT and preserves Host and proxy credential boundaries", async () => {
 		let received: http.IncomingHttpHeaders | undefined
 		publicHandler = (request, response) => {
 			received = request.headers
-			response.end("ok")
+			response.writeHead(request.headers.host === "public.test" ? 200 : 404)
+			response.end(request.headers.host === "public.test" ? "ok" : "wrong host")
 		}
 
 		const result = await httpGet(
@@ -618,29 +618,33 @@ describe("upstream proxy", () => {
 		)
 
 		expect(result.body).toBe("ok")
-		expect(proxy.connects).toEqual([])
-		expect(proxy.forwards).toHaveLength(1)
-		expect(proxy.forwards[0]?.target).toBe("http://93.184.215.14/proxied?x=1")
-		expect(proxy.forwards[0]?.headers.host).toBe("public.test")
-		expect(proxy.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
-		expect(proxy.forwards[0]?.headers["user-agent"]).toBe(`kimchi/${getVersion()}`)
+		expect(received?.host).toBe("public.test")
+		expect(received?.["user-agent"]).toBe(`kimchi/${getVersion()}`)
+		expect(proxy.connects).toEqual(["93.184.215.14:80"])
+		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+		expect(proxy.forwards).toEqual([])
 		expect(publicServer.requests).toEqual(["GET /proxied?x=1"])
 		expect(internalServer.connections).toBe(0)
 		expect(internalServer.requests).toEqual([])
 		expect(received?.["proxy-authorization"]).toBeUndefined()
 	})
 
-	it("forwards a native IPv6 target in absolute form without losing the original Host", async () => {
+	it("tunnels a native IPv6 target with a bracketed CONNECT authority and original Host", async () => {
+		let receivedHost: string | undefined
+		publicHandler = (request, response) => {
+			receivedHost = request.headers.host
+			response.writeHead(receivedHost === "public.test" ? 200 : 404)
+			response.end(receivedHost === "public.test" ? "ok" : "wrong host")
+		}
 		network.setRecords("public.test", ["2606:4700:0:0:0:0:0:1111"])
 		proxy.route("[2606:4700::1111]", publicServer.port)
 
 		const result = await httpGet("http://public.test/native-v6?x=1", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
 
 		expect(result.body).toBe("ok")
-		expect(proxy.connects).toEqual([])
-		expect(proxy.forwards).toHaveLength(1)
-		expect(proxy.forwards[0]?.target).toBe("http://[2606:4700::1111]/native-v6?x=1")
-		expect(proxy.forwards[0]?.headers.host).toBe("public.test")
+		expect(receivedHost).toBe("public.test")
+		expect(proxy.connects).toEqual(["[2606:4700::1111]:80"])
+		expect(proxy.forwards).toEqual([])
 		expect(publicServer.requests).toEqual(["GET /native-v6?x=1"])
 		expect(internalServer.connections).toBe(0)
 		expect(internalServer.requests).toEqual([])
@@ -683,35 +687,44 @@ describe("upstream proxy", () => {
 
 		await expectHttpError(httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) })), "dns")
 
-		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/`])
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(proxy.forwards).toEqual([])
 		expect(publicServer.requests).toEqual(["GET /"])
 		expect(internalServer.connections).toBe(0)
 	})
 
-	it("does not fall back to the hostname when the checked numeric forwarding route fails", async () => {
-		const closed = net.createServer()
-		const closedPort = await listenOnLoopback(closed)
-		await new Promise<void>((resolve) => closed.close(() => resolve()))
-		proxy.route(PUBLIC_ADDRESS, closedPort)
+	it("fails closed on a refused plain HTTP CONNECT without a hostname or absolute-form retry", async () => {
+		proxy.respondWith(403)
 		proxy.route("public.test", internalServer.port)
 
-		await expectHttpError(
+		const error = await expectHttpError(
 			httpGet("http://public.test/no-fallback", viaProxy({ httpProxy: proxyUrl(proxy.port) })),
 			"network",
 		)
 
-		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/no-fallback`])
+		expect(error.message).toContain("Upstream proxy refused CONNECT to 93.184.215.14:80: HTTP/1.1 403 Error")
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(proxy.forwards).toEqual([])
+		expect(publicServer.connections).toBe(0)
 		expect(internalServer.connections).toBe(0)
 		expect(internalServer.requests).toEqual([])
 	})
 
-	it("keeps a non-default port in the absolute-form target and Host", async () => {
+	it("keeps a non-default port in numeric CONNECT and the origin Host", async () => {
+		let receivedHost: string | undefined
+		publicHandler = (request, response) => {
+			receivedHost = request.headers.host
+			response.writeHead(receivedHost === "public.test:8080" ? 200 : 404)
+			response.end(receivedHost === "public.test:8080" ? "ok" : "wrong host")
+		}
+
 		const result = await httpGet("http://public.test:8080/p", viaProxy({ httpProxy: proxyUrl(proxy.port) }))
 
 		expect(result.body).toBe("ok")
-		expect(proxy.forwards[0]?.target).toBe("http://93.184.215.14:8080/p")
-		expect(proxy.forwards[0]?.headers.host).toBe("public.test:8080")
-		expect(proxy.forwards[0]?.headers["proxy-authorization"]).toBeUndefined()
+		expect(receivedHost).toBe("public.test:8080")
+		expect(proxy.connects).toEqual(["93.184.215.14:8080"])
+		expect(proxy.authHeaders).toEqual([""])
+		expect(proxy.forwards).toEqual([])
 	})
 
 	it("uses CONNECT for https and sends Proxy-Authorization only to the proxy", async () => {
@@ -761,15 +774,16 @@ describe("upstream proxy", () => {
 			})
 		}
 
-		it("forwards a plain http request in absolute form inside TLS to the proxy", async () => {
+		it("tunnels a plain http request through CONNECT inside TLS to the proxy", async () => {
 			const result = await httpGet(
 				"http://public.test/plain",
 				viaTLSProxy({ httpProxy: `https://user:pass@public.test:${TLS_PROXY_PORT}` }),
 			)
 
 			expect(result.body).toBe("ok")
-			expect(tlsProxy.forwards).toEqual([expect.objectContaining({ target: `http://${PUBLIC_ADDRESS}/plain` })])
-			expect(tlsProxy.forwards[0]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+			expect(tlsProxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+			expect(tlsProxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz"])
+			expect(tlsProxy.forwards).toEqual([])
 			expect(publicServer.requests).toEqual(["GET /plain"])
 		})
 
@@ -869,7 +883,8 @@ describe("upstream proxy", () => {
 
 		expect(error).toBeInstanceOf(EgressBlockedError)
 		expect((error as EgressBlockedError).redirectURL).toBe(`http://127.0.0.1:${internalServer.port}/private`)
-		expect(proxy.forwards.map((request) => request.target)).toEqual([`http://${PUBLIC_ADDRESS}/`])
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(proxy.forwards).toEqual([])
 		expect(proxy.connections).toBe(1)
 		expect(internalServer.connections).toBe(0)
 	})
@@ -885,7 +900,8 @@ describe("upstream proxy", () => {
 		const error = await rejectionOf(httpGet("http://public.test/", viaProxy({ httpProxy: proxyUrl(proxy.port) })))
 
 		expect(error).toBeInstanceOf(EgressBlockedError)
-		expect(proxy.forwards).toHaveLength(1)
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`])
+		expect(proxy.forwards).toEqual([])
 		expect(internalServer.connections).toBe(0)
 	})
 
@@ -911,15 +927,13 @@ describe("upstream proxy", () => {
 			),
 		)
 
-		expect(proxy.forwards.map((request) => request.target)).toEqual([
-			`http://${PUBLIC_ADDRESS}/`,
-			`http://${PUBLIC_ADDRESS}/next`,
-		])
-		expect(proxy.forwards[0]?.headers.authorization).toBe("Bearer secret")
-		expect(proxy.forwards[1]?.headers.authorization).toBeUndefined()
-		expect(proxy.forwards[1]?.headers.cookie).toBeUndefined()
-		expect(proxy.forwards[1]?.headers["proxy-authorization"]).toBe("Basic dXNlcjpwYXNz")
+		expect(proxy.connects).toEqual([`${PUBLIC_ADDRESS}:80`, `${PUBLIC_ADDRESS}:80`])
+		expect(proxy.authHeaders).toEqual(["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"])
+		expect(proxy.forwards).toEqual([])
+		expect(publicServer.requests).toEqual(["GET /", "GET /next"])
 		expect(received?.authorization).toBeUndefined()
+		expect(received?.cookie).toBeUndefined()
+		expect(received?.["proxy-authorization"]).toBeUndefined()
 	})
 
 	it("connects direct for a NO_PROXY match and sends no Proxy-Authorization", async () => {

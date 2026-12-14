@@ -48,10 +48,9 @@ const defaultLookup: LookupFn = (hostname) => dns.promises.lookup(hostname, { al
 const defaultConnect: ConnectFn = (target) => net.connect(target)
 
 /**
- * A checked connection. Without `forwardProxy`, the socket reaches the target itself (directly or
- * through a CONNECT tunnel), so the caller sends an origin-form request. With `forwardProxy`, the
- * socket reaches an upstream proxy, so the caller must send an absolute-form request and the
- * given proxy headers.
+ * A checked connection. The socket reaches the target itself, directly or through a CONNECT
+ * tunnel, so the caller sends an origin-form request. `forwardProxy` is retained for the explicit
+ * absolute-form request-target API, but upstream proxy dials always use CONNECT.
  */
 export interface DialResult {
 	socket: net.Socket
@@ -63,9 +62,9 @@ export interface DialResult {
 }
 
 /**
- * Connects to a target after the egress policy allows it. Secure targets go through an upstream
- * proxy with CONNECT. Plain http targets use absolute-form requests instead, because common proxy
- * setups (Squid by default) refuse CONNECT to ports other than 443.
+ * Connects to a target after the egress policy allows it. Both secure and plain http targets go
+ * through an upstream proxy with CONNECT to the validated numeric address, preserving the logical
+ * Host in the origin-form request sent through the tunnel. A refused CONNECT fails closed.
  */
 export async function dial(target: DialTarget, options: DialOptions): Promise<DialResult> {
 	const host = normalizeHost(target.host)
@@ -110,7 +109,6 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 	if (proxy.protocol === "https:") {
 		socket = await connectProxyTLS(socket, proxyHost, proxySettingName(proxyEnv, target.secure), options)
 	}
-	if (!target.secure) return { socket, forwardProxy: { headers: proxyHeaders, originHost } }
 	return { socket: await connectTunnel(socket, originHost, target.port, proxyHeaders, options.signal) }
 }
 
