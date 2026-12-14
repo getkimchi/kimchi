@@ -238,7 +238,9 @@ describe("system prompt stability contract", () => {
 
 		it("keeps the assembled system prompt stable when todos are added, updated, and cleared", async () => {
 			const promptBefore = await harness.buildFinalSystemPrompt()
-			expect(promptBefore).toContain("## Todos")
+			// The todo guidance is no longer a system-prompt section; the
+			// live state arrives via the context event only.
+			expect(promptBefore).not.toContain("## Todos")
 			expect(await harness.buildContextText()).not.toContain("## Current Todos")
 
 			applyWriteTodos({ todos: [{ content: "initial task", status: "pending" }] }, SESSION_ID)
@@ -594,8 +596,8 @@ describe("system prompt stability contract", () => {
 			mode = { mode: "default", initiatedBy: "user", source: "runtime" }
 			const promptDefault = await harness.buildFinalSystemPrompt()
 			expect(promptDefault).not.toContain("Plan mode is active")
-			// Static sections are untouched by the mode toggle.
-			expect(promptDefault).toContain("## Todos")
+			// The task and done sections are untouched by the mode toggle.
+			expect(promptDefault).toContain("## Doing the task")
 
 			mode = { mode: "plan", initiatedBy: "user", source: "runtime" }
 			expect(await harness.buildFinalSystemPrompt()).toBe(promptPlan)

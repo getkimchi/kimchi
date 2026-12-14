@@ -9,16 +9,19 @@
  * every name is unique, every triggered source has at least one trigger.
  * Adding a new behaviour requires only appending another `BehaviourSource`
  * entry below.
+ *
+ * The registry holds no baseline bodies and no session-triggered bodies:
+ * those used to put ~8k chars of CLI and git guidance into every session's
+ * system prompt. The bodies now load on the first matching tool call, which
+ * is where the guidance applies.
  */
 
 import ghCliBody from "./bodies/gh-cli.md" with { type: "text" }
-import gitHygieneBody from "./bodies/git-hygiene.md" with { type: "text" }
 import glabCliBody from "./bodies/glab-cli.md" with { type: "text" }
 import pythonEditBody from "./bodies/python-edit.md" with { type: "text" }
-import reReadBeforeEditBody from "./bodies/re-read-before-edit.md" with { type: "text" }
 import { type BehaviourSource, buildBehaviours } from "./build.js"
 import { bashInvokes, fetchesHost } from "./matchers.js"
-import { any, cli, gitRemote, gitRepo, lspServes, not, tool } from "./triggers.js"
+import { any, lspServes, not, tool } from "./triggers.js"
 import type { Behaviour } from "./types.js"
 
 const ghInvocation = bashInvokes("gh")
@@ -32,18 +35,12 @@ const pythonFileEdit = any(
 
 const sources: BehaviourSource[] = [
 	{
-		raw: gitHygieneBody,
-		kind: "triggered",
-		triggers: { session: gitRepo() },
-	},
-	{
 		raw: pythonEditBody,
 		kind: "triggered",
 		triggers: {
 			tool: pythonFileEdit,
-			// Branch A of LSP-vs-AST-nudge precedence: when the session-start
-			// LSP winner serves Python, the lsp-tools system-prompt block has
-			// covered validation guidance from turn 0 ("prefer lsp over
+			// When the session-start LSP winner serves Python, the lsp_* tool
+			// descriptions already cover validation guidance ("prefer them over
 			// text-based alternatives") — suppress the AST nudge entirely so no
 			// contradictory body is ever steered. Go/TS winners don't serve `py`,
 			// so the nudge survives there; lazy mid-session activation (branch B) is
@@ -51,38 +48,23 @@ const sources: BehaviourSource[] = [
 			gate: not(lspServes("py")),
 		},
 	},
-	{ raw: reReadBeforeEditBody, kind: "baseline" },
 	{
 		raw: ghCliBody,
 		kind: "triggered",
-		triggers: {
-			session: any(cli("gh"), gitRemote("github.com")),
-			tool: ghInvocation,
-		},
+		triggers: { tool: ghInvocation },
 		evals: {
 			observed: ghInvocation,
 			violated: githubFromOtherTool,
 		},
-		// Standing policy: the body carries the consent policy for external /
-		// irreversible actions, so it keeps front-of-prompt authority on every
-		// load path (block renders even for tool loads) instead of the default
-		// steer + re-steer delivery.
-		standing: true,
 	},
 	{
 		raw: glabCliBody,
 		kind: "triggered",
-		triggers: {
-			session: any(cli("glab"), gitRemote("gitlab.com")),
-			tool: glabInvocation,
-		},
+		triggers: { tool: glabInvocation },
 		evals: {
 			observed: glabInvocation,
 			violated: gitlabFromOtherTool,
 		},
-		// Standing policy, same rationale as gh-cli (consent rules for
-		// external / irreversible actions).
-		standing: true,
 	},
 ]
 

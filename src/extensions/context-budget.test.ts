@@ -82,19 +82,23 @@ const BUDGET = {
 	 *  and is measured by the print slice below); ~1% headroom over
 	 *  measured 6225 after pi 1.3.0 grew the upstream builtin tool
 	 *  definitions again (master measured 5938 on 0.85).
-	 *  Measured 5108 across the 13-tool canonical set after the todos
-	 *  surface collapsed six verbs (+the two-tool intermediate) into one
-	 *  edit/full-list/confirm `todos` tool; ~4% headroom pinned below.
+	 *  Measured 5341 across the 13-tool canonical set: the todos surface
+	 *  collapsed six verbs (+the two-tool intermediate) into one
+	 *  edit/full-list/confirm `todos` tool, and that tool's description now
+	 *  carries the usage guidance that used to be an always-on system-prompt
+	 *  block (~1.6k chars moved from the prompt into the description the model
+	 *  reads where it acts). Budget raised from 5300 for the moved guidance.
 	 *  Dev
 	 *  sessions in a repo WITH a detected language server will exceed this by
 	 *  the five gated lsp_* tools — that is by design, see LSP_TOOL_NAMES in
 	 *  lsp.ts. */
-	toolSurface: 5300,
+	toolSurface: 5400,
 	/** Print-mode slice (12 tools — the canonical surface minus questionnaire
 	 *  and set_phase, which the registration gates drop in headless --print
-	 *  runs; includes the redesigned bash_control schema and document-support
-	 *  growth in the checks tool; ~3% headroom over measured 4482). */
-	printToolSurface: 4600,
+	 *  runs; includes the redesigned bash_control schema, document-support
+	 *  growth in the checks tool, and the moved todos guidance; ~3% headroom
+	 *  over measured 4715). */
+	printToolSurface: 4800,
 	/** Per-tool cap: any single tool above this many est tokens must be deliberate. */
 	singleTool: 1400,
 }

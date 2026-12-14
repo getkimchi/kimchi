@@ -114,12 +114,13 @@ describe("system prompt blocks", () => {
 		blocks.register({
 			id: "inactive",
 			render: () => undefined,
-			suppress: () => new Set(["orchestration"]),
+			suppress: () => new Set(["project-context"]),
 		})
 
 		const result = prompt(pi)
 		expect(result).not.toContain("inactive")
-		expect(result).toContain("## Single-Model Mode")
+		// An inactive block applies no suppression, so the project context stays.
+		expect(result).toContain("Project rule.")
 	})
 
 	it("skips whitespace-only rendered content", () => {
@@ -162,7 +163,8 @@ describe("system prompt blocks", () => {
 
 		const result = prompt(pi)
 		expect(result).toContain("## Bad Suppress Block")
-		expect(result).toContain("## Single-Model Mode")
+		// The throw left the suppression empty, so nothing was suppressed.
+		expect(result).toContain("Project rule.")
 		expect(warn).toHaveBeenCalledWith("system-prompt-blocks: test/bad-suppress suppress failed: nope")
 	})
 
@@ -173,7 +175,7 @@ describe("system prompt blocks", () => {
 		a.register({
 			id: "hide-core",
 			render: () => "## A Block",
-			suppress: () => new Set(["orchestration", "project-context"]),
+			suppress: () => new Set(["project-context"]),
 		})
 		b.register({
 			id: "hide-skills",
@@ -201,7 +203,6 @@ describe("system prompt blocks", () => {
 
 		expect(result).toContain("## A Block")
 		expect(result).toContain("## B Block")
-		expect(result).not.toContain("## Single-Model Mode")
 		expect(result).not.toContain("Project rule.")
 		expect(result).not.toContain("## Skills")
 	})
@@ -225,25 +226,27 @@ describe("system prompt blocks", () => {
 		expect(result).toContain("## A Block")
 		expect(result).toContain("## B Block")
 		expect(result).not.toContain("Project rule.")
-		expect(result).toContain("## Single-Model Mode")
-		expect(result).toContain("## Available Tools")
+		expect(result).toContain("## Doing the task")
 	})
 
-	it("places rendered blocks between project context and tools", () => {
+	it("places rendered blocks after Kimchi's own sections and before the environment", () => {
 		const pi = makePi()
 		const blocks = createSystemPromptBlocks(pi, "test")
 		blocks.register({ id: "frame", render: () => "## Frame\n\nUse this frame." })
 
 		const result = prompt(pi)
-		const project = result.indexOf("## Project Guidelines")
+		const task = result.indexOf("## Doing the task")
 		const frame = result.indexOf("## Frame")
-		const tools = result.indexOf("## Available Tools")
+		const environment = result.indexOf("## Environment")
+		const project = result.indexOf("## Project Guidelines")
 
-		expect(project).toBeGreaterThan(-1)
+		expect(task).toBeGreaterThan(-1)
 		expect(frame).toBeGreaterThan(-1)
-		expect(tools).toBeGreaterThan(-1)
-		expect(frame).toBeLessThan(tools)
-		expect(tools).toBeLessThan(project)
+		expect(environment).toBeGreaterThan(-1)
+		expect(project).toBeGreaterThan(-1)
+		expect(task).toBeLessThan(frame)
+		expect(frame).toBeLessThan(environment)
+		expect(environment).toBeLessThan(project)
 	})
 
 	it("joins rendered blocks with blank lines and prepends a blank line before the first block", () => {
@@ -254,7 +257,8 @@ describe("system prompt blocks", () => {
 
 		const result = prompt(pi)
 		expect(result).toContain("Alpha\n\n## Second")
-		expect(result).toContain("Beta\n\n## Available Tools")
+		// The block section is followed by the next prompt section.
+		expect(result).toMatch(/Beta\n\n## (Skills|Environment)/)
 	})
 
 	it("matches the idle prompt when no blocks are active", () => {
