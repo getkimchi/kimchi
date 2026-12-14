@@ -15729,8 +15729,9 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 		})
 
 		expect(res1.configOptions?.[0].currentValue).toBe("plan")
-		expect(session2InitialValue).toBe("default")
-		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("default")
+		// The built-in default; a client-set mode is never saved for new sessions.
+		expect(session2InitialValue).toBe("auto")
+		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("auto")
 	})
 
 	it("close and reload a session restores the last persisted mode", async () => {

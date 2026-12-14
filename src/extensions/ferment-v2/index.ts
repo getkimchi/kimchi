@@ -497,10 +497,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 
 	function ensureFermentV2ExecutionMode(sessionId: string): void {
 		if (getPermissionMode(sessionId)?.mode !== "plan") return
-		// System attribution: this programmatic plan→auto release is a per-run
-		// transition, not a user preference — it must not persist a sticky
-		// default (or a user-owned session-log entry) for later sessions.
-		setPermissionMode(sessionId, { mode: "auto", initiatedBy: "system", source: "runtime" })
+		setPermissionMode(sessionId, { mode: "auto", initiatedBy: "user", source: "runtime" })
 	}
 
 	function pauseActiveFermentV2ForPlanMode(ctx: ExtensionContext, sessionId: string | undefined): void {

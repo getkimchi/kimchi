@@ -6443,20 +6443,39 @@ describe("permission mode sticky user-config persistence", () => {
 		await whenConfigWritesSettled()
 		return existsSync(join(attributionDir, "permissions.json"))
 	}
+	/** The notifications shown so far that contain `text`. */
+	const notificationsWith = (ctx: ExtensionContext, text: string) =>
+		vi
+			.mocked(ctx.ui.notify)
+			.mock.calls.map(([message]) => String(message))
+			.filter((message) => message.includes(text))
 
-	it.each([
-		"command",
-		"controller",
-	] as const)("a user %s mode change writes defaultMode to the user config", async (source) => {
+	it("a /permissions mode change writes defaultMode to the user config", async () => {
 		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
 		const harness = createPermissionsHarness(["read", "bash", "write"])
 		await harness.fire("session_start", {}, ctx)
 
-		if (source === "command") await harness.commands.get("permissions")?.handler("mode plan", ctx)
-		else setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+		await harness.commands.get("permissions")?.handler("mode plan", ctx)
 
 		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
 		expect(await userConfig()).toEqual({ defaultMode: "plan" })
+	})
+
+	it.each([
+		["a different", "plan"],
+		["the same", "auto"],
+	] as const)("an ACP client setting %s mode does not write the user config", async (_label, mode) => {
+		// An ACP client keeps its own default and sends it with each new session
+		// (Kimchi Studio does): saving it would overwrite the mode picked in the TUI.
+		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
+		const harness = createPermissionsHarness(["read", "bash", "write"])
+		await harness.fire("session_start", {}, ctx)
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+
+		setPermissionMode(TEST_SESSION_ID, { mode, source: "runtime", initiatedBy: "user" })
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe(mode)
+		expect(await userConfigExists()).toBe(false)
 	})
 
 	it("a shift+tab mode change writes defaultMode to the user config", async () => {
@@ -6536,11 +6555,35 @@ describe("permission mode sticky user-config persistence", () => {
 			await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 			expect(await userConfig()).toEqual({ defaultMode: "auto" })
-			const warnings = vi
-				.mocked(ctx.ui.notify)
-				.mock.calls.map(([message]) => String(message))
-				.filter((message) => message.includes("overrides it in new sessions"))
+			const warnings = notificationsWith(ctx, "overrides it in new sessions")
 			expect(warnings[0]).toContain(join(projectCwd, ".kimchi", "permissions.json"))
+		} finally {
+			rmSync(projectCwd, { recursive: true, force: true })
+			resetProjectScopeTrustForTests()
+		}
+	})
+
+	it("warns when a broken project file keeps the saved default from applying", async () => {
+		// A local file that fails to load could have held a stricter mode, so new
+		// sessions start in "default" whatever the user's file says.
+		const projectCwd = mkdtempSync(join(tmpdir(), "kimchi-sticky-broken-"))
+		try {
+			mkdirSync(join(projectCwd, ".kimchi"), { recursive: true })
+			const localPath = join(projectCwd, ".kimchi", "permissions.local.json")
+			writeFileSync(localPath, "{ not json")
+			setProjectScopeTrusted(projectCwd, true)
+			const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
+			ctx.cwd = projectCwd
+			const harness = createPermissionsHarness(["read", "bash", "write"])
+			await harness.fire("session_start", {}, ctx)
+
+			await harness.commands.get("permissions")?.handler("mode plan", ctx)
+
+			expect(await userConfig()).toEqual({ defaultMode: "plan" })
+			const warnings = notificationsWith(ctx, "fails to load")
+			expect(warnings).toHaveLength(1)
+			expect(warnings[0]).toContain(localPath)
+			expect(warnings[0]).toContain('new sessions start in "default"')
 		} finally {
 			rmSync(projectCwd, { recursive: true, force: true })
 			resetProjectScopeTrustForTests()
@@ -6559,10 +6602,7 @@ describe("permission mode sticky user-config persistence", () => {
 		await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 		expect(await userConfig()).toEqual({ defaultMode: "auto" })
-		const flagWarnings = vi
-			.mocked(ctx.ui.notify)
-			.mock.calls.map(([message]) => String(message))
-			.filter((message) => message.includes("launch flag"))
+		const flagWarnings = notificationsWith(ctx, "launch flag")
 		expect(flagWarnings[0]).toContain("--plan")
 		expect(flagWarnings[0]).toContain("sessions launched with that flag")
 	})
@@ -6575,10 +6615,7 @@ describe("permission mode sticky user-config persistence", () => {
 		await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 		expect(await userConfig()).toEqual({ defaultMode: "auto" })
-		const flagWarnings = vi
-			.mocked(ctx.ui.notify)
-			.mock.calls.map(([message]) => String(message))
-			.filter((message) => message.includes("launch flag"))
+		const flagWarnings = notificationsWith(ctx, "launch flag")
 		expect(flagWarnings).toEqual([])
 	})
 
@@ -6593,10 +6630,7 @@ describe("permission mode sticky user-config persistence", () => {
 		await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 		expect(await userConfig()).toEqual({ defaultMode: "auto" })
-		const warnings = vi
-			.mocked(ctx.ui.notify)
-			.mock.calls.map(([message]) => String(message))
-			.filter((message) => message.includes("overrides it in new sessions"))
+		const warnings = notificationsWith(ctx, "overrides it in new sessions")
 		expect(warnings[0]).toContain("KIMCHI_PERMISSIONS=yolo")
 	})
 
@@ -6633,10 +6667,7 @@ describe("permission mode sticky user-config persistence", () => {
 			await harness.commands.get("permissions")?.handler("mode plan", ctx)
 
 			expect(await userConfig()).toEqual({ defaultMode: "plan" })
-			const warnings = vi
-				.mocked(ctx.ui.notify)
-				.mock.calls.map(([message]) => String(message))
-				.filter((message) => message.includes("replaces the global choice"))
+			const warnings = notificationsWith(ctx, "replaces the global choice")
 			expect(warnings[0]).toContain(overridePath)
 		} finally {
 			rmSync(overrideDir, { recursive: true, force: true })
@@ -6656,10 +6687,7 @@ describe("permission mode sticky user-config persistence", () => {
 			await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 			expect(await userConfig()).toEqual({ defaultMode: "auto" })
-			const warnings = vi
-				.mocked(ctx.ui.notify)
-				.mock.calls.map(([message]) => String(message))
-				.filter((message) => message.includes("default mode saved, but"))
+			const warnings = notificationsWith(ctx, "default mode saved, but")
 			expect(warnings).toEqual([])
 		} finally {
 			rmSync(overrideDir, { recursive: true, force: true })
@@ -6679,10 +6707,7 @@ describe("permission mode sticky user-config persistence", () => {
 		await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 		expect(await userConfig()).toEqual({ defaultMode: "auto" })
-		const warnings = vi
-			.mocked(ctx.ui.notify)
-			.mock.calls.map(([message]) => String(message))
-			.filter((message) => message.includes("default mode saved, but"))
+		const warnings = notificationsWith(ctx, "default mode saved, but")
 		expect(warnings).toEqual([])
 	})
 
@@ -6702,10 +6727,7 @@ describe("permission mode sticky user-config persistence", () => {
 			await harness.commands.get("permissions")?.handler("mode auto", ctx)
 
 			expect(await userConfig()).toEqual({ defaultMode: "auto" })
-			const warnings = vi
-				.mocked(ctx.ui.notify)
-				.mock.calls.map(([message]) => String(message))
-				.filter((message) => message.includes("default mode saved, but"))
+			const warnings = notificationsWith(ctx, "default mode saved, but")
 			expect(warnings).toEqual([])
 		} finally {
 			rmSync(projectCwd, { recursive: true, force: true })
@@ -6724,8 +6746,7 @@ describe("permission mode sticky user-config persistence", () => {
 		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
 		const harness = createPermissionsHarness(["questionnaire"])
 		await harness.fire("session_start", {}, ctx)
-		// Enter default mode without a sticky write: system-attributed, so the
-		// controller set below is not a user setting change.
+		// Enter default mode through the controller, which never saves a default.
 		setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "system" })
 		expect(await userConfigExists()).toBe(false)
 
@@ -6762,10 +6783,7 @@ describe("permission mode sticky user-config persistence", () => {
 		await harness.commands.get("permissions")?.handler("mode yolo", ctx)
 
 		expect(await userConfig()).toEqual({ defaultMode: "yolo" })
-		const warnings = vi
-			.mocked(ctx.ui.notify)
-			.mock.calls.map(([message]) => String(message))
-			.filter((message) => message.includes("KIMCHI_PERMISSIONS=plan"))
+		const warnings = notificationsWith(ctx, "KIMCHI_PERMISSIONS=plan")
 		expect(warnings).toHaveLength(1)
 	})
 })

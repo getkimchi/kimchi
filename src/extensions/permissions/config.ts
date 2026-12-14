@@ -35,6 +35,8 @@ export interface LoadedConfig {
 	defaultModeConfigured?: boolean
 	/** Which file supplied the effective defaultMode; "builtin" when none did. */
 	defaultModeSource?: "cli" | "local" | "project" | "user" | "builtin"
+	/** A file that failed to load above any file setting defaultMode: it forces "default". */
+	brokenModeFile?: string
 }
 
 export interface LoadConfigOptions {
@@ -100,6 +102,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 	let effective: PermissionsConfig
 	let defaultModeConfigured: boolean
 	let defaultModeSource: LoadedConfig["defaultModeSource"]
+	let brokenModeFile: string | undefined
 	if (cliRead.data) {
 		// A CLI override replaces the merged settings entirely: keys it omits
 		// fall back to the built-in defaults, never to user/project/local files.
@@ -124,15 +127,15 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		// a typo never silently loosens the mode. That covers a broken
 		// --permissions-config file, which would otherwise have replaced them all.
 		let winning: { mode: PermissionMode; source: "local" | "project" | "user" } | undefined
-		let brokenAboveWinner = cliRead.error !== undefined
-		if (!brokenAboveWinner) {
-			for (const [source, read] of [
-				["local", localRead],
-				["project", projectRead],
-				["user", userRead],
+		brokenModeFile = cliRead.error !== undefined && cliPath ? resolve(cliPath) : undefined
+		if (!brokenModeFile) {
+			for (const [source, read, path] of [
+				["local", localRead, localPath],
+				["project", projectRead, projectPath],
+				["user", userRead, userPath],
 			] as const) {
 				if (read.error !== undefined) {
-					brokenAboveWinner = true
+					brokenModeFile = path
 					break
 				}
 				if (read.data?.defaultMode !== undefined) {
@@ -142,7 +145,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 			}
 		}
 		effective = {
-			defaultMode: winning?.mode ?? (brokenAboveWinner ? "default" : DEFAULT_CONFIG.defaultMode),
+			defaultMode: winning?.mode ?? (brokenModeFile ? "default" : DEFAULT_CONFIG.defaultMode),
 			allow: [...(user?.allow ?? []), ...(project?.allow ?? []), ...(local?.allow ?? [])],
 			deny: [...(user?.deny ?? []), ...(project?.deny ?? []), ...(local?.deny ?? [])],
 			classifierTimeoutMs:
@@ -164,6 +167,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		config: effective,
 		defaultModeConfigured,
 		defaultModeSource,
+		brokenModeFile,
 		allowBySource: {
 			user: userRead.data?.allow ?? [],
 			project: projectRead.data?.allow ?? [],
@@ -202,6 +206,11 @@ function serializeConfig(data: Record<string, unknown>): string {
 
 /** Refuses an update: the file is left unchanged and the message says why. */
 export class ConfigUpdateRefused extends Error {}
+
+/** The message for a failed config update: a refusal already names its file. */
+function configUpdateError(path: string, err: unknown): string {
+	return err instanceof ConfigUpdateRefused ? err.message : `${path}: ${(err as Error).message}`
+}
 
 /** In-process write order per config file: each update starts after the previous one settled. */
 const pendingWrites = new Map<string, Promise<unknown>>()
@@ -363,7 +372,7 @@ export async function writeDefaultModeToUserConfig(mode: PermissionMode): Promis
 		return {
 			path,
 			written: false,
-			error: err instanceof ConfigUpdateRefused ? err.message : `${path}: ${(err as Error).message}`,
+			error: configUpdateError(path, err),
 		}
 	}
 }
@@ -444,7 +453,7 @@ export async function runPermissionModeMigration(): Promise<PermissionModeMigrat
 	} catch (err) {
 		return {
 			ok: false,
-			error: err instanceof ConfigUpdateRefused ? err.message : `${path}: ${(err as Error).message}`,
+			error: configUpdateError(path, err),
 			path,
 		}
 	}

@@ -6,13 +6,18 @@ the permission classifier checks the rest, and anything it does not clear asks t
 
 ## The choice is kept
 
-Changing the mode saves it as `defaultMode` in the user's global
-`~/.config/kimchi/harness/permissions.json`, and every new session starts in it. These
-count as a change:
+Changing the mode in the TUI saves it as `defaultMode` in the user's global
+`~/.config/kimchi/harness/permissions.json`, and every new session starts in it, ACP
+sessions included. These count as a change:
 
-- shift+tab in the TUI;
-- `/permissions mode <default|plan|auto|yolo>`;
-- the `permissions-mode` config option an ACP client sets.
+- shift+tab;
+- `/permissions mode <default|plan|auto|yolo>`.
+
+A mode an ACP client sets (the `permissions-mode` config option) applies to that session
+only. An ACP client keeps its own default and sends it with each new session: Kimchi Studio
+sends the mode from its Chat or Code settings at the first prompt. Saving that would
+overwrite the mode picked in the TUI every time, so Studio users choose their default in
+Studio's settings.
 
 Mode changes Kimchi makes on its own are not saved: ferment elevation and restore,
 plan-approval release, questionnaire promotion, an org-policy clamp, and a revert after a
@@ -36,8 +41,8 @@ A file that leaves `defaultMode` out does not hide one set in a lower file. A fi
 cannot be read or is invalid is different: it might have set the mode, so when no file
 above it sets one, the session starts in `default`, not in a lower file's mode or in
 `auto`. A broken `--permissions-config` file counts as above every other file. When a saved
-choice will not apply because something higher sets a different mode, Kimchi says which
-one, once per session.
+choice will not apply because something higher sets a different mode, or a broken file
+forces `default`, Kimchi says which one, once per session.
 
 The org policy can still refuse the result. The session then starts in the nearest allowed
 mode and shows a warning, except when nobody chose the mode and the built-in default was

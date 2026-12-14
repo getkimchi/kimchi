@@ -975,12 +975,13 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 *  user-config write must not fire for lifecycle-driven moves — ferment
 	 *  elevation/restore, plan-approval release, org-policy clamps, questionnaire
 	 *  promotion, spawn-failure reverts — those are per-session state, not a
-	 *  preference the user wants every future session to start in. */
-	const STICKY_USER_MODE_REASONS: ReadonlySet<ModeChangeReason> = new Set([
-		"user_shift_tab",
-		"command",
-		"controller", // ACP/IDE set-mode, same setting change
-	])
+	 *  preference the user wants every future session to start in.
+	 *
+	 *  A controller set (an ACP client's set_config_option) is not saved either:
+	 *  an ACP client keeps its own default mode and sends it with each new
+	 *  session (Kimchi Studio does, from its Chat/Code settings), so saving it
+	 *  would overwrite the mode the user picked in the TUI every time. */
+	const STICKY_USER_MODE_REASONS: ReadonlySet<ModeChangeReason> = new Set(["user_shift_tab", "command"])
 
 	/**
 	 * Persist a user-chosen mode as `defaultMode` in the user's global
@@ -1038,9 +1039,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			if (envMode === mode) return undefined
 			return `the KIMCHI_PERMISSIONS=${envMode} environment variable overrides it in new sessions`
 		}
-		const cliFlag = pi.getFlag("permissions-config")
-		const cliConfigPath = typeof cliFlag === "string" ? cliFlag : undefined
+		const cliConfigPath = cliPermissionsConfigPath()
 		const { loaded } = loadConfig({ cwd: ctx.cwd, cliConfigPath })
+		// A file that fails to load above every file setting a mode forces
+		// "default" (loadConfig), whatever the user's file says.
+		if (loaded.brokenModeFile && loaded.config.defaultMode !== mode)
+			return `${loaded.brokenModeFile} fails to load, so new sessions start in "default" until it is fixed`
 		if (cliConfigPath) {
 			// A --permissions-config file replaces the global choice entirely: a
 			// sparse file with no defaultMode of its own (defaultModeSource "builtin")
@@ -1059,6 +1063,19 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			default:
 				return undefined
 		}
+	}
+
+	/** A permissions CLI flag. A worker has no flags of its own registered, so
+	 *  it reads the parent process's parsed arguments. */
+	function readCliFlag(name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined {
+		if (!isWorker) return pi.getFlag(name)
+		const value = getParsedCliArgs().options[name]
+		return Array.isArray(value) ? value.join(",") : value
+	}
+
+	function cliPermissionsConfigPath(): string | undefined {
+		const value = readCliFlag("permissions-config")
+		return typeof value === "string" ? value : undefined
 	}
 
 	function allRules(): Rule[] {
@@ -1390,15 +1407,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		})
 
 	function doLoadConfig(ctx: ExtensionContext): { errors: string[] } {
-		const cliOptions = isWorker ? getParsedCliArgs().options : undefined
-		const readCliFlag = (name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined => {
-			if (!isWorker) return pi.getFlag(name)
-			const value = cliOptions?.[name]
-			return Array.isArray(value) ? value.join(",") : value
-		}
 		const { loaded: lc, errors } = loadConfig({
 			cwd: ctx.cwd,
-			cliConfigPath: readCliFlag("permissions-config") as string | undefined,
+			cliConfigPath: cliPermissionsConfigPath(),
 			cliAllow: splitFlag(readCliFlag("allow-tool")),
 			cliDeny: splitFlag(readCliFlag("deny-tool")),
 		})
@@ -1765,12 +1776,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			const current = appliedPermissionMode
 			if (!current || current.mode === next.mode) {
 				appliedPermissionMode = next
-				if (next.initiatedBy === "user") {
-					maybePersistPermissionMode(ctx)
-					// Same-mode controller set (e.g. ACP client re-picking the current
-					// mode): still a user setting change — persist it like the rest.
-					if (!isWorker) persistStickyDefaultMode(ctx, next.mode)
-				}
+				if (next.initiatedBy === "user") maybePersistPermissionMode(ctx)
 				return
 			}
 
@@ -2898,11 +2904,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			getLoaded: () => loaded,
 			getPermissionMode: () => getRuntimePermissionMode().mode,
 			// Read fresh: a sticky save lands in the background, after the picker opened.
-			getSavedDefaultMode: (ctx) => {
-				const cliFlag = pi.getFlag("permissions-config")
-				const cliConfigPath = typeof cliFlag === "string" ? cliFlag : undefined
-				return clampMode(loadConfig({ cwd: ctx.cwd, cliConfigPath }).loaded.config.defaultMode)
-			},
+			getSavedDefaultMode: (ctx) =>
+				clampMode(loadConfig({ cwd: ctx.cwd, cliConfigPath: cliPermissionsConfigPath() }).loaded.config.defaultMode),
 			setPermissionMode: (ctx, mode) =>
 				changeMode(ctx, getRuntimePermissionMode().mode, { mode, initiatedBy: "user", source: "runtime" }, "command"),
 			rebuildConfigRules,

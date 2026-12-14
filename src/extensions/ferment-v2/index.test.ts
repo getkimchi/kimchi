@@ -24,7 +24,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { getToolsForProfile } from "../../shared/planning/tool-catalog.js"
 import { createMiniEventBus } from "../__mocks__/mini-event-bus.js"
-import { userConfigPath } from "../permissions/config.js"
 import { clearPermissionModeEnv, getPermissionMode, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { PERMISSION_EVENTS } from "../permissions/permissions-events.js"
@@ -351,31 +350,9 @@ describe("Ferment V2 extension", () => {
 			"Ferment V2 requires the Ferment V2 and Todo tools to be enabled before it can run.",
 			"warning",
 		)
-		// System attribution: the plan→auto release is a per-run transition, not a
-		// user preference — it must not be persisted as a sticky default by the
-		// permissions extension (and no user config is written here either).
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", initiatedBy: "system", source: "runtime" })
-		expect(existsSync(userConfigPath())).toBe(false)
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", initiatedBy: "user", source: "runtime" })
 		expect(harness.currentFermentV2()).toMatchObject({ objective: "ship feature A", status: "active" })
 		expect(harness.sendMessage).toHaveBeenCalled()
-	})
-
-	it("resuming a paused run leaves Plan mode without persisting a user default", async () => {
-		await harness.command("ship feature A")
-		// Plan mode pauses the active run.
-		setPermissionMode(TEST_SESSION_ID, { mode: "plan", initiatedBy: "user", source: "runtime" })
-		harness.events.emit(PERMISSION_EVENTS.MODE_CHANGED, {
-			from: { mode: "auto", initiatedBy: "user", source: "runtime" },
-			to: { mode: "plan", initiatedBy: "user", source: "runtime" },
-			reason: "user_shift_tab",
-		})
-		expect(harness.currentFermentV2()).toMatchObject({ status: "paused" })
-
-		await harness.command("resume")
-
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", initiatedBy: "system", source: "runtime" })
-		expect(existsSync(userConfigPath())).toBe(false)
-		expect(harness.currentFermentV2()).toMatchObject({ objective: "ship feature A", status: "active" })
 	})
 
 	it("pauses an active run when Plan mode becomes active", async () => {

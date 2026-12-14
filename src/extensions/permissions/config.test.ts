@@ -336,6 +336,37 @@ describe("writeDefaultModeToUserConfig", () => {
 		})
 	})
 
+	it("repairs an old invalid defaultMode with the new valid mode", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		// Hand-written file with an invalid mode value.
+		writeFileSync(path, JSON.stringify({ defaultMode: "bogus", allow: ["read"] }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await writeDefaultModeToUserConfig("auto")
+
+		expect(result.written).toBe(true)
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.config.allow).toContain("read")
+	})
+
+	it("round-trips: a written mode is what the next startup loads", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		await writeDefaultModeToUserConfig("plan")
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+})
+
+describe("writeDefaultModeToUserConfig errors", () => {
 	it("never overwrites an unreadable or non-object user config", async () => {
 		const userDir = join(tmpCwd, "agent")
 		mkdirSync(userDir, { recursive: true })
@@ -366,35 +397,6 @@ describe("writeDefaultModeToUserConfig", () => {
 		expect(result.written).toBe(false)
 		expect(result.error).toContain("would be invalid")
 		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ allow: ["read"], futureKey: true })
-	})
-
-	it("repairs an old invalid defaultMode with the new valid mode", async () => {
-		const userDir = join(tmpCwd, "agent")
-		mkdirSync(userDir, { recursive: true })
-		const path = join(userDir, "permissions.json")
-		// Hand-written file with an invalid mode value.
-		writeFileSync(path, JSON.stringify({ defaultMode: "bogus", allow: ["read"] }))
-		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
-
-		const result = await writeDefaultModeToUserConfig("auto")
-
-		expect(result.written).toBe(true)
-		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
-		expect(errors).toEqual([])
-		expect(loaded.config.defaultMode).toBe("auto")
-		expect(loaded.config.allow).toContain("read")
-	})
-
-	it("round-trips: a written mode is what the next startup loads", async () => {
-		const userDir = join(tmpCwd, "agent")
-		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
-
-		await writeDefaultModeToUserConfig("plan")
-
-		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
-		expect(errors).toEqual([])
-		expect(loaded.config.defaultMode).toBe("plan")
-		expect(loaded.defaultModeConfigured).toBe(true)
 	})
 
 	it("a failed write leaves the previous config intact (atomic temp+rename)", async () => {
@@ -474,6 +476,7 @@ describe("loadConfig with a broken config file", () => {
 		expect(errors).toHaveLength(1)
 		expect(loaded.config.defaultMode).toBe("default")
 		expect(loaded.defaultModeConfigured).toBe(false)
+		expect(loaded.brokenModeFile).toBe(join(userDir, "permissions.json"))
 	})
 
 	it("honours a mode from a higher-precedence file when a lower one is broken", () => {
@@ -490,6 +493,7 @@ describe("loadConfig with a broken config file", () => {
 		expect(errors).toHaveLength(1)
 		expect(loaded.config.defaultMode).toBe("plan")
 		expect(loaded.defaultModeSource).toBe("local")
+		expect(loaded.brokenModeFile).toBeUndefined()
 	})
 
 	it.each([
@@ -509,6 +513,7 @@ describe("loadConfig with a broken config file", () => {
 		expect(errors).toHaveLength(1)
 		expect(loaded.config.defaultMode).toBe("default")
 		expect(loaded.defaultModeConfigured).toBe(false)
+		expect(loaded.brokenModeFile).toBe(join(tmpCwd, ".kimchi", file))
 	})
 
 	it("a broken --permissions-config file does not fall through to the user's looser mode", () => {
@@ -523,19 +528,11 @@ describe("loadConfig with a broken config file", () => {
 
 		expect(errors).toHaveLength(1)
 		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.brokenModeFile).toBe(cliConfigPath)
 	})
 })
 
 describe("appendToConfig", () => {
-	it("refuses an invalid file instead of replacing it with just the new rules", async () => {
-		const path = join(tmpCwd, "permissions.json")
-		const broken = '{ "allow": ["read"], "defaultMode": "bogus" }'
-		writeFileSync(path, broken)
-
-		await expect(appendToConfig(path, { allow: ["write(src/**)"] })).rejects.toThrow("left unchanged")
-		expect(readFileSync(path, "utf-8")).toBe(broken)
-	})
-
 	it("saving rules to a fresh config does not fabricate a defaultMode", async () => {
 		const path = join(tmpCwd, "fresh-permissions.json")
 
@@ -559,6 +556,17 @@ describe("appendToConfig", () => {
 			deny: ["write(.env)"],
 			classifierTimeoutMs: 4000,
 		})
+	})
+})
+
+describe("appendToConfig errors", () => {
+	it("refuses an invalid file instead of replacing it with just the new rules", async () => {
+		const path = join(tmpCwd, "permissions.json")
+		const broken = '{ "allow": ["read"], "defaultMode": "bogus" }'
+		writeFileSync(path, broken)
+
+		await expect(appendToConfig(path, { allow: ["write(src/**)"] })).rejects.toThrow("left unchanged")
+		expect(readFileSync(path, "utf-8")).toBe(broken)
 	})
 })
 

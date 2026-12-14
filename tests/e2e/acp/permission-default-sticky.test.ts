@@ -1,8 +1,8 @@
 /**
- * E2E ACP test: auto is the built-in default permission mode, and a mode set
- * through the ACP `permissions-mode` config option is sticky — it is written
- * to the user's global permissions.json and a restarted harness (new process,
- * new session) resolves it as the default.
+ * E2E ACP test: auto is the built-in default permission mode; a new session
+ * starts in the mode saved from the TUI; and a mode set through the ACP
+ * `permissions-mode` config option applies to that session only — an ACP
+ * client keeps its own default, so it is never saved to permissions.json.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import type { AcpFixture } from "./support/acp-fixture.js"
 import { startAcpFixture } from "./support/acp-fixture.js"
-import { prompt, waitFor } from "./support/scenarios.js"
+import { prompt } from "./support/scenarios.js"
 
 describe("permission mode default and stickiness on ACP", () => {
 	let fixture: AcpFixture | undefined
@@ -35,7 +35,7 @@ describe("permission mode default and stickiness on ACP", () => {
 		})
 	}
 
-	it("starts in auto and a client-set mode survives a restart into a new session", async () => {
+	it("starts in auto, and a client-set mode applies to its session only", async () => {
 		home = mkdtempSync(join(tmpdir(), "kimchi-acp-sticky-home-"))
 
 		fixture = await startAcpFixture({
@@ -54,30 +54,29 @@ describe("permission mode default and stickiness on ACP", () => {
 		// Fresh configuration: the built-in default is auto.
 		expect(advertisedCurrentModes(fixture)).toContain("auto")
 
-		// The client (IDE) sets the mode through the config option.
-		await fixture.conn.request("session/set_config_option", {
+		// The client sets the mode through the config option: the session uses it.
+		const response = await fixture.conn.request("session/set_config_option", {
 			sessionId: session.sessionId,
 			configId: "permissions-mode",
 			value: "plan",
 		})
-
-		// The user-level config carries only the sticky choice; the migration
-		// marker lives in the harness settings.json, so an older build still
-		// accepts permissions.json after a downgrade.
-		// The mode is saved in the background after the request returns: wait for it.
-		const harnessDir = join(home, ".config", "kimchi", "harness")
-		const permissionsPath = join(harnessDir, "permissions.json")
-		const saved = await waitFor(
-			() => (existsSync(permissionsPath) ? JSON.parse(readFileSync(permissionsPath, "utf-8")) : undefined),
-			(value) => value?.defaultMode === "plan",
+		const modeOption = (response as { configOptions: { id: string; currentValue?: string }[] }).configOptions.find(
+			(opt) => opt.id === "permissions-mode",
 		)
-		expect(saved).toEqual({ defaultMode: "plan" })
-		expect(JSON.parse(readFileSync(join(harnessDir, "settings.json"), "utf-8")).permissionModeMigration).toBe(1)
+		expect(modeOption?.currentValue).toBe("plan")
 
 		await fixture.stop()
 		fixture = undefined
 
-		// A restarted harness process with a new session resolves the saved mode.
+		// An ACP client keeps its own default and sends it with each new session
+		// (Kimchi Studio does), so the pick is not saved: saving it would overwrite
+		// the mode the user picked in the TUI. Stopping waits for pending saves.
+		const harnessDir = join(home, ".config", "kimchi", "harness")
+		expect(existsSync(join(harnessDir, "permissions.json"))).toBe(false)
+		// The migration marker lives in the harness settings.json.
+		expect(JSON.parse(readFileSync(join(harnessDir, "settings.json"), "utf-8")).permissionModeMigration).toBe(1)
+
+		// A restarted harness process with a new session starts in auto again.
 		fixture = await startAcpFixture({
 			artifactName: "acp-permission-default-sticky-restart",
 			homeDirOverride: home,
@@ -89,7 +88,31 @@ describe("permission mode default and stickiness on ACP", () => {
 		})
 		const restartedResult = await prompt(fixture, restarted.sessionId, "hello again")
 		expect(restartedResult.stopReason).toBe("end_turn")
+		expect(advertisedCurrentModes(fixture)).toContain("auto")
+		expect(advertisedCurrentModes(fixture)).not.toContain("plan")
+	})
+
+	it("a new session starts in the mode saved from the TUI", async () => {
+		home = mkdtempSync(join(tmpdir(), "kimchi-acp-saved-home-"))
+		// What a mode change in the TUI saves.
+		const agentDir = join(home, ".config", "kimchi", "harness")
+		mkdirSync(agentDir, { recursive: true })
+		writeFileSync(join(agentDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+
+		fixture = await startAcpFixture({
+			artifactName: "acp-permission-default-saved",
+			homeDirOverride: home,
+			responses: [{ stream: ["Saved-mode session."] }],
+		})
+		const session = await fixture.conn.request("session/new", {
+			cwd: fixture.workDir,
+			mcpServers: [],
+		})
+		const result = await prompt(fixture, session.sessionId, "hello")
+		expect(result.stopReason).toBe("end_turn")
+
 		expect(advertisedCurrentModes(fixture)).toContain("plan")
+		expect(advertisedCurrentModes(fixture)).not.toContain("auto")
 	})
 
 	it("migrates an old config's product-written default to auto on startup", async () => {
