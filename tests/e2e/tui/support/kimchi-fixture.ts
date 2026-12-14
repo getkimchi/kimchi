@@ -79,6 +79,14 @@ export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "of
 	patchHarnessSettings(homeDir, "setCollapseWorkMode", (settings) => ({ ...settings, collapseWork: mode }))
 }
 
+/** Replace the `compaction` settings in the fixture's isolated harness settings.json. */
+export function setCompaction(
+	homeDir: string,
+	compaction: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number },
+): void {
+	patchHarnessSettings(homeDir, "setCompaction", (settings) => ({ ...settings, compaction }))
+}
+
 /** Turn the quiet-work view (resource `extensions.quiet-work`) on or off. */
 export function setQuietWork(homeDir: string, enabled: boolean): void {
 	patchHarnessSettings(homeDir, "setQuietWork", (settings) => {

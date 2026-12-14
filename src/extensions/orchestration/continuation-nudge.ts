@@ -25,8 +25,10 @@
  * the user (a blocking question, or the user said stop/wait). The nudge copy
  * requests the token alone so the normal exit from a recovery turn is the
  * bare token; it should not produce an unexplained second answer after the
- * assistant's original response. Detection stays an exact match
- * (`trim() === DONE_SIGNAL`); responses with extra prose still rely on the
+ * assistant's original response. Detection stays an exact match on the
+ * trimmed text: `DONE_SIGNAL` or its empty-element form `EMPTY_DONE_ELEMENT`
+ * ("<done></done>"), which models emit when they read the token as markup.
+ * Responses with extra prose still rely on the
  * existing `stopReason === "stop"` escape in the turn_end handler. As
  * defence in depth, a bare token is never re-nudged even when pending
  * bookkeeping was lost: `evaluateTurn` suppresses it directly, and the
@@ -63,6 +65,7 @@ import { isHarnessSteer, markHarnessSteer } from "../steer-marker.js"
 export type OrchestratorMessages = ContextEvent["messages"]
 
 export const DONE_SIGNAL = "<done>"
+const EMPTY_DONE_ELEMENT = `${DONE_SIGNAL}</done>`
 export const ASSISTANT_OUTPUT_WITHHELD = Symbol.for("kimchi.assistant-output-withheld")
 
 export const CONTINUATION_NUDGE_TEXT = markHarnessSteer(
@@ -126,15 +129,21 @@ export function isAwaitingUserAnswer(message: AssistantMessage): boolean {
 	return text.includes("?") || AWAITING_USER_PHRASES.some((r) => r.test(text))
 }
 
+function isBareDoneText(text: string): boolean {
+	const trimmed = text.trim()
+	return trimmed === DONE_SIGNAL || trimmed === EMPTY_DONE_ELEMENT
+}
+
 /** True when the message's joined text is exactly the done signal — a bare
- *  protocol acknowledgement. Prose containing the token ("Done. <done>")
- *  and tool-bearing responses must not match. */
+ *  protocol acknowledgement, including the empty-element `<done></done>` form.
+ *  Prose containing the token ("Done. <done>") and tool-bearing responses
+ *  must not match. */
 export function isBareDoneSignal(message: AssistantMessage): boolean {
 	const text = message.content
 		.filter((c) => c.type === "text")
 		.map((c) => c.text)
 		.join("")
-	return text.trim() === DONE_SIGNAL
+	return isBareDoneText(text)
 }
 
 /** Post-turn state machine for the "text-only drift" nudge.
@@ -237,7 +246,7 @@ export class ContinuationNudge {
 	}
 
 	isDoneSignalReceived(): boolean {
-		return this.accumulatedResponseText.trim() === DONE_SIGNAL
+		return isBareDoneText(this.accumulatedResponseText)
 	}
 
 	/** Clears the pending recovery state (flag and accumulated response
