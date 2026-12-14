@@ -714,6 +714,22 @@ describe("fetchPage — Playwright path", () => {
 		expect(page.textContent).not.toHaveBeenCalled()
 	})
 
+	it("reports recorded overflow as too_large even when a block or dial failure is recorded for the document host", async () => {
+		mockPage({
+			tooLarge: true,
+			gotoError: new Error("net::ERR_ABORTED"),
+			requests: [{ url: "https://private.example/large" }],
+			blocks: [PRIVATE_EXAMPLE_BLOCK],
+			dialFailures: { "private.example": "refused" },
+		})
+
+		const error = await fetchPage("https://private.example/large", { policy: PUBLIC_ONLY }).catch(
+			(caught: unknown) => caught,
+		)
+
+		expect(error).toMatchObject({ category: "too_large" })
+	})
+
 	it("surfaces recorded overflow after a successful page.goto before HTML extraction", async () => {
 		const { page } = mockPage({ tooLarge: true })
 

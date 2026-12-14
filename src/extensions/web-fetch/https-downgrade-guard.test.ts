@@ -651,6 +651,51 @@ describe("main-document decoded response limits", () => {
 		expect(guard.mainResponseTooLarge()).toBe(true)
 	})
 
+	it("keeps counting a streaming document after a later main navigation is paused but never commits", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "one", networkId: "network-one" }))
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: MAX_BYTES - 1 })
+		// A 204 or a download: this request is paused and then produces no document.
+		mock.emit(
+			"Fetch.requestPaused",
+			mock.paused({
+				requestId: "nocontent",
+				networkId: "network-nocontent",
+				request: { url: "https://public.example/x" },
+			}),
+		)
+		expect(guard.mainResponseTooLarge()).toBe(false)
+
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: 2 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
+		expect(mock.commands("Page.stopLoading")).toHaveLength(1)
+	})
+
+	it("does not clear the counted document when a later main navigation without a Network ID is failed", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "one", networkId: "network-one" }))
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: MAX_BYTES - 1 })
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "download", networkId: undefined }))
+		expect(mock.commands("Fetch.failRequest")).toEqual([
+			["Fetch.failRequest", { requestId: "download", errorReason: "BlockedByClient" }],
+		])
+
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: 2 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
+	})
+
+	it("budgets each main navigation separately, so a second one is capped too", async () => {
+		const { mock, guard } = await installedGuard()
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "one", networkId: "network-one" }))
+		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "two", networkId: "network-two" }))
+		mock.emit("Network.dataReceived", { requestId: "network-one", dataLength: MAX_BYTES })
+		mock.emit("Network.dataReceived", { requestId: "network-two", dataLength: MAX_BYTES })
+		expect(guard.mainResponseTooLarge()).toBe(false)
+
+		mock.emit("Network.dataReceived", { requestId: "network-two", dataLength: 1 })
+		expect(guard.mainResponseTooLarge()).toBe(true)
+	})
+
 	it("fails a main navigation closed when Fetch omits its Network ID, so the cap cannot be skipped", async () => {
 		const { mock, guard } = await installedGuard()
 		mock.emit("Fetch.requestPaused", mock.paused({ requestId: "no-network-id", networkId: undefined }))

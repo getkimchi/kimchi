@@ -185,9 +185,11 @@ async function fetchWithPlaywright(browser: PooledBrowser, url: string, options:
 				return null
 			}),
 		]).catch((err: unknown) => {
+			// Overflow first: a block recorded for the document's own host (say a refused
+			// subresource) must not turn an oversized document into a network error.
+			assertMainResponseSize(downgradeGuard, url)
 			const blockedError = findNavigationBlock(pooledPage, navigations, url)
 			if (blockedError) throw blockedError
-			assertMainResponseSize(downgradeGuard, url)
 			const downgradeError = navigationDowngradeError(downgradeGuard, url)
 			if (downgradeError) throw downgradeError
 			throw err

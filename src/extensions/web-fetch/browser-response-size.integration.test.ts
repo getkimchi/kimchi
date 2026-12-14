@@ -19,8 +19,10 @@ try {
 	const browser = await chromium.launch({ headless: true })
 	await browser.close()
 	hasChromium = true
-} catch {
+} catch (error) {
 	// Chromium is optional in CI; these integration cases run when it is installed.
+	// Surface why, so a CI runner that cannot launch it is diagnosable from the log.
+	console.warn(`Chromium unavailable, skipping browser response-size tests: ${(error as Error).message}`)
 }
 
 interface SenderObservation {
@@ -74,11 +76,12 @@ async function serveGradualChunkedHTML(
 	state: SenderObservation,
 	status = 200,
 	extraHeaders: Record<string, string> = {},
+	prefix = "",
 ): Promise<void> {
 	observeSender(response, state)
 	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...extraHeaders })
 	response.flushHeaders()
-	response.write("<!DOCTYPE html><html><body>")
+	response.write(`<!DOCTYPE html><html><body>${prefix}`)
 	try {
 		while (state.sentBodyBytes < PLANNED_BODY_BYTES && !response.destroyed && !response.writableEnded) {
 			const chunk = "x".repeat(Math.min(CHUNK_BYTES, PLANNED_BODY_BYTES - state.sentBodyBytes))
@@ -273,6 +276,41 @@ describe.skipIf(!hasChromium)("integration: Chromium main-document decoded respo
 		expect(state.sentBodyBytes).toBe(0)
 		expect(state.terminalChunkSent).toBe(false)
 	}, 20_000)
+
+	it.each([
+		["a navigation to a 204", "<script>location.href='/nocontent'</script>"],
+		[
+			"a script-clicked download link",
+			"<script>const a=document.createElement('a');a.href='/download';a.download='x';a.click()</script>",
+		],
+	])(
+		"keeps bounding a streaming document when %s is requested and never commits",
+		async (_name, prefix) => {
+			const state = observation()
+			plainHandler = (request, response) => {
+				if (request.url === "/nocontent") {
+					response.writeHead(204)
+					response.end()
+					return
+				}
+				if (request.url === "/download") {
+					response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" })
+					response.end("download")
+					return
+				}
+				void serveGradualChunkedHTML(response, state, 200, {}, prefix)
+			}
+
+			await expectTooLarge(`${plainBaseURL}/never-commits`)
+			await waitForSenderClose(state)
+
+			expect(state.finished).toBe(false)
+			expect(state.terminalChunkSent).toBe(false)
+			expect(state.sentBodyBytes).toBeGreaterThan(MAX_RESPONSE_BYTES - 2 * CHUNK_BYTES)
+			expect(state.sentBodyBytes).toBeLessThan(PLANNED_BODY_BYTES)
+		},
+		25_000,
+	)
 
 	it("aborts gradual chunked HTML near the decoded cap before its terminal chunk and trailer", async () => {
 		const state = observation()
