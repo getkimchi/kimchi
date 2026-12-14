@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
-import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { PROMPT_PREFIX, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -128,6 +128,12 @@ test("still offers closed sessions above files in @ autocomplete when session-me
 				{ timeoutMs: INPUT_TIMEOUT_MS, full: false },
 			)
 			trace.step("closed session shown above matching file with session-messages disabled")
+
+			terminal.keyDown()
+			// Tab in the same burst accepts the selected file before the debounced refresh.
+			terminal.write("-n\t")
+			await waitForText(terminal, `${PROMPT_PREFIX}@billing-notes.md`, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("accepted file replaces the entire typed reference")
 		},
 	)
 })

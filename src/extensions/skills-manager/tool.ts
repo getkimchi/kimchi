@@ -68,10 +68,12 @@ async function sessionReviewWriteGuard(name: string, tracker: UsageTracker): Pro
 export function formatSkillViewResult(result: {
 	content?: string
 	skill_dir?: string
+	skill_file?: string
 	linked_files?: Record<string, string[]>
 }): string {
 	return [
 		result.content ?? "",
+		result.skill_file ? `\nSkill file: ${result.skill_file}` : "",
 		result.skill_dir ? `\nSkill directory: ${result.skill_dir}` : "",
 		result.linked_files ? `\nLinked files: ${JSON.stringify(result.linked_files)}` : "",
 	].join("")
@@ -84,6 +86,7 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 		description:
 			"Load the full instructions of an installed skill. Call this with the exact skill name from the available skills list " +
 			"before acting on a task that names or clearly matches that skill, then follow the loaded instructions. " +
+			"If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes. " +
 			"First call returns the skill's entry file (usually SKILL.md) and a linked_files map; call again with file_path to read a linked file.",
 		parameters: Type.Object({
 			name: Type.String({ description: "The exact skill name from the available skills list." }),
@@ -106,9 +109,10 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 					? (result.content ?? "")
 					: formatSkillViewResult(result)
 				: (result.error ?? "Error")
+			const { skill_file: _skillFile, ...details } = result
 			return {
 				content: [{ type: "text" as const, text }],
-				details: result,
+				details,
 			}
 		},
 	}

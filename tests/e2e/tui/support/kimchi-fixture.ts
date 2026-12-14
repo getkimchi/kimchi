@@ -74,9 +74,25 @@ function patchHarnessSettings(
 	writeFileSync(settingsPath, JSON.stringify(patch(settings), null, "\t"))
 }
 
+/** Make the fixture an install upgrading from a Kimchi before the auto
+ *  default: drop the permission-mode migration marker the fixture seeds. Call
+ *  after the fixture exists (or from seedHome). */
+export function markAsUpgradedInstall(homeDir: string): void {
+	const { permissionModeMigration: _marker, ...rest } = readHarnessSettings(homeDir)
+	writeFileSync(harnessSettingsPath(homeDir), JSON.stringify(rest, null, "\t"), "utf-8")
+}
+
 /** Set how completed work folds in the fixture's isolated harness settings.json. */
 export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
 	patchHarnessSettings(homeDir, "setCollapseWorkMode", (settings) => ({ ...settings, collapseWork: mode }))
+}
+
+/** Replace the `compaction` settings in the fixture's isolated harness settings.json. */
+export function setCompaction(
+	homeDir: string,
+	compaction: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number },
+): void {
+	patchHarnessSettings(homeDir, "setCompaction", (settings) => ({ ...settings, compaction }))
 }
 
 /** Turn the quiet-work view (resource `extensions.quiet-work`) on or off. */
@@ -334,6 +350,10 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 					// blocks, so pin "off". The marker stops the startup migration
 					// from turning this pinned "off" into "all".
 					...collapseWorkSeed(options.collapseWork ?? "off"),
+					// A fresh install: first-run seeding writes this marker, so the
+					// permission-mode upgrade (and its one-time notice) never runs.
+					// Upgrade specs remove it with markAsUpgradedInstall().
+					permissionModeMigration: 1,
 				},
 				null,
 				"\t",

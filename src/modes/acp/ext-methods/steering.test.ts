@@ -327,9 +327,9 @@ describe("KimchiAcpAgent extMethod steering", () => {
 	})
 
 	it("rewrites a /skill: steer like prompt() and echoes the client's original text", async () => {
-		// Real skill file so tryParseSkillCommand can read its body.
+		// Real loose skill file so tryParseSkillCommand can read its body.
 		const dir = mkdtempSync(join(tmpdir(), "steer-skill-ext-"))
-		const filePath = join(dir, "SKILL.md")
+		const filePath = join(dir, "steer-skill.md")
 		writeFileSync(filePath, "---\nname: steer-skill\ndescription: d\n---\nSkill body.\n")
 
 		const session = new FakeAgentSession("sess-1")
@@ -377,6 +377,8 @@ describe("KimchiAcpAgent extMethod steering", () => {
 		// expansion format.
 		const rewritten = session.steer.mock.calls[0]?.[0] as string
 		expect(rewritten).toContain("Invoking skill: steer-skill")
+		expect(rewritten).toContain(`Skill directory: ${dir}`)
+		expect(rewritten).toContain(`References are relative to ${dir}.`)
 		expect(rewritten).toContain("Skill body.")
 		expect(rewritten.endsWith("wrap up")).toBe(true)
 
