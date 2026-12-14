@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
+import { lockSync } from "proper-lockfile"
 import { z } from "zod"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { DEFAULT_CONFIG, PERMISSION_MODES } from "./constants.js"
-import type { PermissionsConfig } from "./types.js"
+import type { PermissionMode, PermissionsConfig } from "./types.js"
 
 const modeSchema = z.enum(PERMISSION_MODES)
 
@@ -39,7 +41,8 @@ const LOCAL_CONFIG_SUFFIX = join(".kimchi", "permissions.local.json")
 
 function readConfigFile(path: string): {
 	data: PermissionsConfig | null
-	/** Preserve omission so a sparse higher-priority file does not erase an inherited budget. */
+	/** Preserve omission so a sparse higher-priority file does not override an inherited mode or budget. */
+	defaultMode?: PermissionMode
 	classifierMaxTotalMs?: number
 	defaultModeConfigured?: boolean
 	error?: string
@@ -53,6 +56,7 @@ function readConfigFile(path: string): {
 			return { data: null, error: `${path}: ${validated.error.message}` }
 		}
 		return {
+			defaultMode: validated.data.defaultMode,
 			classifierMaxTotalMs: validated.data.classifierMaxTotalMs,
 			defaultModeConfigured: validated.data.defaultMode !== undefined,
 			data: {
@@ -80,15 +84,15 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 	// rules, defaultMode) until the folder is trusted.
 	const projectScopeAllowed = isProjectScopeAllowed(options.cwd)
 	const projectPath = resolve(options.cwd, PROJECT_CONFIG_SUFFIX)
-	const projectRead = projectScopeAllowed ? readConfigFile(projectPath) : { data: null }
+	const projectRead = projectScopeAllowed ? readConfigFile(projectPath) : { data: null, defaultMode: undefined }
 	if (projectRead.error) errors.push(projectRead.error)
 
 	const localPath = resolve(options.cwd, LOCAL_CONFIG_SUFFIX)
-	const localRead = projectScopeAllowed ? readConfigFile(localPath) : { data: null }
+	const localRead = projectScopeAllowed ? readConfigFile(localPath) : { data: null, defaultMode: undefined }
 	if (localRead.error) errors.push(localRead.error)
 
 	const cliPath = options.cliConfigPath
-	const cliRead = cliPath ? readConfigFile(resolve(cliPath)) : { data: null }
+	const cliRead = cliPath ? readConfigFile(resolve(cliPath)) : { data: null, defaultMode: undefined }
 	if (cliRead.error) errors.push(cliRead.error)
 
 	let effective: PermissionsConfig
@@ -98,8 +102,14 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		const user = userRead.data ?? DEFAULT_CONFIG
 		const project = projectRead.data
 		const local = localRead.data
+		// A layer that failed to read (malformed JSON, schema error, unreadable
+		// file) must not silently upgrade the no-mode fallback to Auto. With no
+		// explicit mode from any valid layer, fail closed to the prompting
+		// default; an explicit mode from a valid layer is still honored.
+		const configLoadFailed = Boolean(userRead.error ?? projectRead.error ?? localRead.error ?? cliRead.error)
+		const noModeFallback = configLoadFailed ? "default" : DEFAULT_CONFIG.defaultMode
 		effective = {
-			defaultMode: local?.defaultMode ?? project?.defaultMode ?? user.defaultMode,
+			defaultMode: localRead.defaultMode ?? projectRead.defaultMode ?? userRead.defaultMode ?? noModeFallback,
 			allow: [...user.allow, ...(project?.allow ?? []), ...(local?.allow ?? [])],
 			deny: [...user.deny, ...(project?.deny ?? []), ...(local?.deny ?? [])],
 			classifierTimeoutMs: local?.classifierTimeoutMs ?? project?.classifierTimeoutMs ?? user.classifierTimeoutMs,
@@ -110,11 +120,7 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 
 	const defaultModeConfigured = cliRead.data
 		? cliRead.defaultModeConfigured
-		: localRead.data
-			? localRead.defaultModeConfigured
-			: projectRead.data
-				? projectRead.defaultModeConfigured
-				: userRead.defaultModeConfigured
+		: (localRead.defaultMode ?? projectRead.defaultMode ?? userRead.defaultMode) !== undefined
 
 	const loaded: LoadedConfig = {
 		config: effective,
@@ -150,21 +156,80 @@ export function projectConfigPath(cwd: string): string {
 	return resolve(cwd, PROJECT_CONFIG_SUFFIX)
 }
 
-export function appendToConfig(path: string, toAdd: { allow?: string[]; deny?: string[] }): string {
-	let existing: PermissionsConfig = { ...DEFAULT_CONFIG }
-	if (existsSync(path)) {
-		const read = readConfigFile(path)
-		if (read.data) existing = read.data
-	} else {
-		mkdirSync(dirname(path), { recursive: true })
+type StoredConfig = z.infer<typeof configSchema>
+
+const lockWaitArray = new Int32Array(new SharedArrayBuffer(4))
+
+function acquireConfigLock(path: string): () => void {
+	const deadline = Date.now() + 2000
+	for (;;) {
+		try {
+			return lockSync(path, { realpath: false })
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() >= deadline) throw error
+			// lockSync has no retry support. Preserve the synchronous config API
+			// while waiting briefly for another process's small update to finish.
+			// Expected value 0 matches the initialized slot; the old 3-arg call
+			// compared against 10 and returned immediately, so the retry loop
+			// spun without sleeping.
+			Atomics.wait(lockWaitArray, 0, 0, 10)
+		}
 	}
-	const merged: PermissionsConfig = {
+}
+
+function updateConfig(path: string, update: (existing: StoredConfig) => StoredConfig): string {
+	mkdirSync(dirname(path), { recursive: true })
+	// Dotfile managers often make permissions.json a symlink, and the base
+	// writeFileSync wrote through the link. The atomic rename replaces the
+	// directory entry, so canonicalize first and update the link's target;
+	// the supplied path is only kept for files that do not exist yet.
+	let targetPath = path
+	try {
+		targetPath = realpathSync(path)
+	} catch {
+		// No existing file (or dangling link) — the rename below creates a
+		// regular file at the supplied path.
+	}
+	const release = acquireConfigLock(targetPath)
+	try {
+		let existing: StoredConfig = {}
+		if (existsSync(targetPath)) {
+			try {
+				const parsed = JSON.parse(readFileSync(targetPath, "utf-8"))
+				const validated = configSchema.safeParse(parsed)
+				if (!validated.success) throw new Error(validated.error.message)
+				existing = validated.data
+			} catch (error) {
+				throw new Error(`Cannot update ${path}: ${(error as Error).message}`)
+			}
+		}
+
+		const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
+		try {
+			writeFileSync(temporaryPath, `${JSON.stringify(update(existing), null, 2)}\n`, {
+				encoding: "utf-8",
+				mode: 0o600,
+			})
+			renameSync(temporaryPath, targetPath)
+		} finally {
+			if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true })
+		}
+		return path
+	} finally {
+		release()
+	}
+}
+
+export function saveDefaultMode(path: string, mode: PermissionMode): string {
+	return updateConfig(path, (existing) => ({ ...existing, defaultMode: mode }))
+}
+
+export function appendToConfig(path: string, toAdd: { allow?: string[]; deny?: string[] }): string {
+	return updateConfig(path, (existing) => ({
 		...existing,
 		allow: dedupe([...(existing.allow ?? []), ...(toAdd.allow ?? [])]),
 		deny: dedupe([...(existing.deny ?? []), ...(toAdd.deny ?? [])]),
-	}
-	writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, "utf-8")
-	return path
+	}))
 }
 
 function dedupe(items: string[]): string[] {
