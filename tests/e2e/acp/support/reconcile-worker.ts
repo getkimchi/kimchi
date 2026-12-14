@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -68,12 +68,16 @@ export interface ScenarioOptions {
 	expectDeferred?: boolean
 	packageDir?: string
 	seedAgentPreload?: boolean
+	/** Wait until the ledger stops changing and return every record with run-specific values replaced. */
+	settle?: boolean
 	afterOutcome?: (context: { fixture: AcpFixture; sessionId: string; status: ReconciliationStatus }) => Promise<void>
 }
 
 export interface ScenarioRun {
 	/** Absent when the scenario expects deferred passes. */
 	outcome: Outcome | undefined
+	/** Sorted canonical records once the ledger settled; present only with `settle`. */
+	settledRecords?: string[]
 	workerSamples: number[]
 	workerChildrenAtEnd: number
 	workerCommands: string[]
@@ -185,6 +189,87 @@ function outcomeFromSummary(
 	}
 }
 
+const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
+const EMBEDDED_UUID = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/gi
+const LOOPBACK_PORT = /(127\.0\.0\.1|localhost):\d+/g
+// Measured durations, and the fake credential each fixture generates.
+const VOLATILE_KEYS = /(^|[a-z])(DurationMs|durationMs)$|^credentialHash$/
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/
+const GIT_SHA = /^[\da-f]{40}$/
+
+/**
+ * Records with the values that differ between two otherwise identical runs replaced: ids, session ids, times, the
+ * temporary home and work directories, the fake server's port, measured durations, the fixture's fake credential
+ * hash, and commit SHAs (replaced by their subject). Everything else stays, so a
+ * missing, extra or changed record shows up as a difference.
+ */
+export function canonicalRecords(records: WorkRecord[], dirs: { homeDir: string; workDir: string }): string[] {
+	const prefixes = [dirs.workDir, dirs.homeDir].flatMap((dir, index) => {
+		const label = index === 0 ? "<work>" : "<home>"
+		const real = realpathSync(dir)
+		return real === dir
+			? [[dir, label]]
+			: [
+					[real, label],
+					[dir, label],
+				]
+	})
+	const subjects = new Map<string, string>()
+	const subject = (sha: string) => {
+		let value = subjects.get(sha)
+		if (value === undefined) {
+			try {
+				value = `<commit:${execFileSync("git", ["log", "-1", "--format=%s", sha], { cwd: dirs.workDir, encoding: "utf8", stdio: "pipe" }).trim()}>`
+			} catch {
+				value = "<commit:unknown>"
+			}
+			subjects.set(sha, value)
+		}
+		return value
+	}
+	const canonical = (value: unknown, key = ""): unknown => {
+		if (Array.isArray(value)) return value.map((item) => canonical(item, key))
+		if (value !== null && typeof value === "object") {
+			return Object.fromEntries(
+				Object.keys(value)
+					.sort()
+					.map((name) => [name, canonical((value as Record<string, unknown>)[name], name)]),
+			)
+		}
+		if (VOLATILE_KEYS.test(key)) return "<volatile>"
+		if (typeof value === "number") return value > 1e12 && value < 1e14 ? "<time>" : value
+		if (typeof value !== "string") return value
+		if (/(Id|Ids)$/.test(key) || UUID.test(value)) return "<id>"
+		if (ISO_TIME.test(value)) return "<time>"
+		if (GIT_SHA.test(value)) return subject(value)
+		let text = value
+		for (const [prefix, label] of prefixes) text = text.split(prefix).join(label)
+		return text.replace(EMBEDDED_UUID, "<id>").replace(LOOPBACK_PORT, "$1:<port>")
+	}
+	return records.map((record) => JSON.stringify(canonical(record))).sort()
+}
+
+/** Polls until the canonical records stay unchanged for three reconciliation intervals after a completed pass. */
+async function settledRecords(agentDir: string, dirs: { homeDir: string; workDir: string }): Promise<string[]> {
+	const deadline = Date.now() + 30_000
+	let previous: string[] | undefined
+	let stableSince = Date.now()
+	while (Date.now() < deadline) {
+		const current = canonicalRecords(readWorkRecords(agentDir), dirs)
+		if (!previous || current.join("\n") !== previous.join("\n")) {
+			previous = current
+			stableSince = Date.now()
+		} else if (
+			Date.now() - stableSince >= 3_000 &&
+			sampleReconciliationStatus(agentDir)?.lastPassOutcome === "completed"
+		) {
+			return current
+		}
+		await sleep(250)
+	}
+	throw new Error("work records kept changing for 30 s")
+}
+
 /** A single non-throwing sample: atomic replacement can briefly make a read or parse fail. */
 export function sampleReconciliationStatus(agentDir: string): ReconciliationStatus | undefined {
 	try {
@@ -293,6 +378,9 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRun
 			expect(outcome.commits.map((commit) => commit.subject)).toContain("Add generated file")
 			expect(outcome.requestCount).toBeGreaterThan(0)
 		}
+		const settled = options.settle
+			? await settledRecords(agentDir, { homeDir: fixture.homeDir, workDir: fixture.workDir })
+			: undefined
 		const status = await readReconciliationStatus(agentDir)
 		const children = workerChildren(pid)
 		const workerCommands = children.map((child) => child.command)
@@ -301,6 +389,7 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRun
 		await options.afterOutcome?.({ fixture, sessionId, status })
 		return {
 			outcome,
+			...(settled ? { settledRecords: settled } : {}),
 			workerSamples,
 			workerChildrenAtEnd,
 			workerCommands,
