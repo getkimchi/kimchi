@@ -50,13 +50,7 @@ const PROJECT_CONFIG_SUFFIX = join(".kimchi", "permissions.json")
 const LOCAL_CONFIG_SUFFIX = join(".kimchi", "permissions.local.json")
 
 /** Parsed, schema-valid content of a permissions.json file, with every key optional (sparse). */
-type SparsePermissionsConfig = {
-	defaultMode?: PermissionMode
-	allow?: string[]
-	deny?: string[]
-	classifierTimeoutMs?: number
-	classifierMaxTotalMs?: number
-}
+type SparsePermissionsConfig = z.infer<typeof configSchema>
 
 function readConfigFile(path: string): { data: SparsePermissionsConfig | null; error?: string } {
 	if (!existsSync(path)) return { data: null }

@@ -109,7 +109,7 @@ import {
 	PERMISSIONS_ENV_KEY,
 } from "./constants.js"
 import { createEscalatedTerminalInteraction, type EscalatedPromptResult } from "./escalated-interaction.js"
-import { flagModeFromOptions, parseModeString, resolveMode } from "./mode.js"
+import { flagModeFromOptions, resolveMode } from "./mode.js"
 import {
 	clearInitialPermissionMode,
 	getPermissionMode,
@@ -1025,36 +1025,32 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	 *  applies — a matching source is silent and masks every lower one, since
 	 *  the lower source cannot be effective anyway. */
 	function stickyDefaultOverrideFor(ctx: ExtensionContext, mode: PermissionMode): string | undefined {
-		// Precedence order: a direct CLI mode flag beats the env var beats the
-		// config files — a session launched with any of them ignores the saved
-		// user default, so the warning names the highest one that applies.
-		if (cliMode) {
-			if (cliMode === mode) return undefined
-			const flagName =
-				cliMode === "plan" ? "--plan" : cliMode === "auto" ? "--auto" : "--yolo / --dangerously-skip-permissions"
-			return `the ${flagName} launch flag overrides it in sessions launched with that flag`
-		}
-		const envMode = parseModeString(process.env[PERMISSIONS_ENV_KEY])
-		if (envMode) {
-			if (envMode === mode) return undefined
-			return `the KIMCHI_PERMISSIONS=${envMode} environment variable overrides it in new sessions`
-		}
 		const cliConfigPath = cliPermissionsConfigPath()
 		const { loaded } = loadConfig({ cwd: ctx.cwd, cliConfigPath })
+		// What a new session launched like this one starts in: the startup
+		// precedence, minus the runtime and resumed-session modes it won't have.
+		const next = resolveMode({
+			flag: cliMode,
+			env: process.env[PERMISSIONS_ENV_KEY],
+			config: loaded.config.defaultMode,
+		})
+		if (next.mode === mode) return undefined
+		if (next.source === "flag") {
+			const flagName =
+				next.mode === "plan" ? "--plan" : next.mode === "auto" ? "--auto" : "--yolo / --dangerously-skip-permissions"
+			return `the ${flagName} launch flag overrides it in sessions launched with that flag`
+		}
+		if (next.source === "env")
+			return `the KIMCHI_PERMISSIONS=${next.mode} environment variable overrides it in new sessions`
 		// A file that fails to load above every file setting a mode forces
 		// "default" (loadConfig), whatever the user's file says.
-		if (loaded.brokenModeFile && loaded.config.defaultMode !== mode)
+		if (loaded.brokenModeFile)
 			return `${loaded.brokenModeFile} fails to load, so new sessions start in "default" until it is fixed`
-		if (cliConfigPath) {
-			// A --permissions-config file replaces the global choice entirely: a
-			// sparse file with no defaultMode of its own (defaultModeSource "builtin")
-			// still keeps the saved mode from applying, because the effective mode
-			// falls back to the built-in default instead of the user's file. Only a
-			// matching effective mode stays silent.
-			if (loaded.config.defaultMode === mode) return undefined
+		// A --permissions-config file replaces the global choice entirely, even a
+		// sparse one with no defaultMode of its own: the session then falls back to
+		// the built-in default instead of the user's file.
+		if (cliConfigPath)
 			return `the --permissions-config file (${loaded.paths.cliOverride ?? cliConfigPath}) replaces the global choice in new sessions`
-		}
-		if (loaded.config.defaultMode === mode) return undefined
 		switch (loaded.defaultModeSource) {
 			case "local":
 				return `${loaded.paths.local} overrides it in new sessions`
