@@ -14,11 +14,21 @@ Use **↑/↓** to select a run and **Tab** to cycle between **Runs**, **Full fl
 
 Press **h** for the five newest history entries, **b** for recent coordination board events, **c** for approval checks, or **v** for visit results. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns.
 
-Multi-repo tickets display the coordinator and its repository child flows (`↳ <issue>` and `<flow> · <repo>`), tracker badge and link (Linear or Jira), pull request check summary, watchdog status, and retries remaining. The **Catalog** tab shows each factory's alias, ticket sources, `Needs` / `Run` counts, repositories, pipelines, and organization runtime settings (degrading gracefully if the server does not expose catalog endpoints).
+Multi-repo tickets display the coordinator and its repository child flows (`↳ <issue>` and `<flow> · <repo>`), tracker badge and link (Linear or Jira), pull request check summary, watchdog status, and retries remaining.
 
-![Full flow with the current approval stage and possible outcomes.](../assets/factories/flow-waiting.png)
+![Multi-repo run list showing a pending repository request, pull request checks, watchdog status, and coordination shortcuts.](../assets/factories/panel-coordination.png)
 
-The current stage also shows when work is running or where it stopped. [Running example](../assets/factories/panel-running.png) · [Stopped example](../assets/factories/panel-failed.png)
+Press **b** from any coordinated run to read its recent board trail, including mentions and cross-repo handoff hints.
+
+![Coordination board view showing routing, cross-repo request mentions, handoff hint, and escalation.](../assets/factories/panel-board.png)
+
+The **Catalog** tab shows each factory's alias, ticket sources, `Needs` / `Run` counts, repositories, pipelines, and organization runtime settings (degrading gracefully if the server does not expose catalog endpoints).
+
+![Catalog tab showing factory sources, active counts, repositories, flows, and organization runtime settings.](../assets/factories/panel-catalog.png)
+
+![Full flow showing stage progress alongside recent coordination board events.](../assets/factories/flow-coordination.png)
+
+The current stage also shows when work is running or where it stopped. [Approval flow](../assets/factories/flow-waiting.png) · [Running example](../assets/factories/panel-running.png) · [Stopped example](../assets/factories/panel-failed.png)
 
 ## Act on a run
 
@@ -32,3 +42,5 @@ The current stage also shows when work is running or where it stopped. [Running 
 The panel reads the selected run again before confirmation. For a decline, restart, or coordination request, press **e** to enter an optional note. When only **Decline repo** is offered for a coordination request, **a** is disabled and only **d** is shown. Review the details, then press **y** to send. The panel shows the recorded decision or the successor run and refreshes the selection. If the reply is interrupted, refresh to check what happened before acting again.
 
 ![Approval confirmation with the request, commit and checks.](../assets/factories/panel-confirmation.png)
+
+![Repository request confirmation showing the asking flow, reason, and send-once prompt.](../assets/factories/panel-confirm-coord.png)
