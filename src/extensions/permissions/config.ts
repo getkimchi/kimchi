@@ -66,8 +66,8 @@ function readConfigFile(path: string): { data: SparsePermissionsConfig | null; e
 			return { data: null, error: `${path}: ${validated.error.message}` }
 		}
 		// Sparse by design: an omitted key (e.g. defaultMode in a sparse local
-		// file, or the migration marker) must stay absent so it cannot mask an
-		// explicitly set value in a lower-precedence layer.
+		// file) must stay absent so it cannot mask an explicitly set value in a
+		// lower-precedence layer.
 		return { data: validated.data }
 	} catch (err) {
 		return { data: null, error: `${path}: ${(err as Error).message}` }
@@ -431,8 +431,11 @@ export async function runPermissionModeMigration(): Promise<PermissionModeMigrat
 			})
 		}
 		if (settingsExist) {
-			writeJson(settingsPath, {
-				...readJson(settingsPath),
+			// Write through a symlinked settings.json (dotfiles) to its target:
+			// renaming over the link itself would replace it with a plain file.
+			const settingsTarget = realpathSync(settingsPath)
+			writeJson(settingsTarget, {
+				...readJson(settingsTarget),
 				[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
 			})
 		}

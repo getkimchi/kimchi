@@ -620,6 +620,27 @@ describe("runPermissionModeMigration", () => {
 		expect(readSettings(userDir)[PERMISSION_MODE_MIGRATION_KEY]).toBe(PERMISSION_MODE_MIGRATION_VERSION)
 	})
 
+	it("marks a symlinked settings.json at its target and keeps the link", async () => {
+		const userDir = join(tmpCwd, "agent")
+		const dotfiles = join(tmpCwd, "dotfiles")
+		mkdirSync(userDir, { recursive: true })
+		mkdirSync(dotfiles, { recursive: true })
+		const target = join(dotfiles, "settings.json")
+		writeFileSync(target, JSON.stringify({ theme: "kimchi-minimal" }))
+		const link = join(userDir, "settings.json")
+		symlinkSync(target, link)
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "default" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, removedLegacyDefault: true })
+
+		expect(lstatSync(link).isSymbolicLink()).toBe(true)
+		expect(JSON.parse(readFileSync(target, "utf-8"))).toEqual({
+			theme: "kimchi-minimal",
+			[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+		})
+	})
+
 	it("is single-shot: once marked, a default in permissions.json is the user's", async () => {
 		const userDir = seedAgentDir({ [PERMISSION_MODE_MIGRATION_KEY]: 1 })
 		const path = join(userDir, "permissions.json")
