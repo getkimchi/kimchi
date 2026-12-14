@@ -937,40 +937,6 @@ export class AgentManager {
 		return [...this.agents.values()].sort((a, b) => b.startedAt - a.startedAt)
 	}
 
-	/** Register a transient agent record for visual purposes (overlay/widget)
-	 *  without starting a full agent loop. The caller is responsible for
-	 *  calling completeTransient(id) when done. */
-	registerTransient(description: string): string {
-		const id = randomUUID().slice(0, 17)
-		const record: AgentRecord = {
-			id,
-			type: "general-purpose" as SubagentType,
-			description,
-			visibility: "user",
-			status: "running",
-			toolUses: 0,
-			startedAt: Date.now(),
-			currentAttemptId: 0,
-			maxTurns: 1,
-			resumeAttempts: [],
-			lifetimeUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			compactionCount: 0,
-		}
-		this.agents.set(id, record)
-		return id
-	}
-
-	/** Mark a transient agent record as complete and schedule cleanup. */
-	completeTransient(id: string): void {
-		const record = this.agents.get(id)
-		if (!record) return
-		record.status = "completed"
-		record.completedAt = Date.now()
-		// Schedule removal after a short delay — long enough for the widget to
-		// render one final "✓ done" frame, but not so long it lingers in listAgents().
-		setTimeout(() => this.agents.delete(id), 2000)
-	}
-
 	abort(id: string): boolean {
 		const record = this.agents.get(id)
 		if (!record) return false
@@ -1281,8 +1247,8 @@ export class AgentManager {
 	 *  aborting or disposing them — the adopting manager takes ownership, so a
 	 *  later dispose() here cannot kill their sessions. Remote runs are left
 	 *  behind (they survive session replacement via remote_run:state
-	 *  persistence and reattach in the new session), as are terminal records
-	 *  and transient visual entries. The background-run count moves to the
+	 *  persistence and reattach in the new session), as are terminal records.
+	 *  The background-run count moves to the
 	 *  adopter; this manager clamps at 0 from here on. */
 	extractRunningLocal(): { records: AgentRecord[]; queued: QueuedAgentHandoff[]; midResumeIds: Set<string> } {
 		const records: AgentRecord[] = []
@@ -1292,9 +1258,7 @@ export class AgentManager {
 			if (record.remote) continue
 			if (!isActiveStatus(record.status)) continue
 			// Eligible: still queued, running (live run promise), detached to
-			// background, or mid-resume. Transient visual records
-			// (registerTransient: no promise, no background flag, not queued)
-			// die with their owner.
+			// background, or mid-resume.
 			const eligible =
 				queuedIds.has(id) ||
 				record.promise !== undefined ||

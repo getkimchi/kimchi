@@ -2099,9 +2099,8 @@ describe("AgentManager session hand-off", () => {
 		b.dispose()
 	})
 
-	it("extracts only running local work: terminal, transient, and remote records stay behind", () => {
+	it("extracts only running local work: remote records stay behind", () => {
 		const a = new AgentManager()
-		const transientId = a.registerTransient("preparing workspace")
 
 		const runResult = deferred<Awaited<ReturnType<typeof runAgent>>>()
 		mockRunAgent.mockImplementation(() => runResult.promise)
@@ -2123,7 +2122,6 @@ describe("AgentManager session hand-off", () => {
 		expect(records.map((r) => r.id)).toEqual([runningId])
 		expect(queued).toEqual([])
 		// non-extracted records stay owned by the outgoing manager until it disposes
-		expect(a.getRecord(transientId)).toBeDefined()
 		expect(a.getRecord(remoteId)).toBeDefined()
 		runResult.resolve({
 			responseText: "done",

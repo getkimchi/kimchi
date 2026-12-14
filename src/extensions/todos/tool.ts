@@ -4,7 +4,7 @@ import { claimGateBlockedWork, reconcileCheckinScope, reportConfirmMismatch } fr
 import { getInputRevision, recordScopeReconciliation, takeAdmittedInputRevision } from "./reconciliation.js"
 import { validateExplicitTodoScope } from "./scope.js"
 import { renderTodoEntries } from "./state-markdown.js"
-import { applyTodoMutation, applyWriteTodos, getTodosForScope, resolveTodoScope } from "./store.js"
+import { applyTodoMutation, applyWriteTodos, GLOBAL_TODO_SCOPE, getTodosForScope } from "./store.js"
 import {
 	TODO_STATUSES,
 	TODO_TOOL_RESULT_SCHEMA_VERSION,
@@ -145,13 +145,11 @@ function blockedWorkReminder(sessionId: string): string {
 	return ` ${blocked.length} tool call${singular ? " was" : "s were"} blocked by this check-in and never executed (${shown}${more}). Re-issue ${singular ? "it (or its updated equivalent)" : "them (or their updated equivalents)"} now — the gate does not replay blocked calls.`
 }
 
-/** Validate an explicit global scope, then auto-route if omitted. */
-function resolveToolScope(scopeInput: unknown, sessionId: string): { scope: TodoScope } | { error: string } {
+/** Validate an explicit scope; an omitted one means the global list. */
+function resolveToolScope(scopeInput: unknown): { scope: TodoScope } | { error: string } {
 	const validated = validateExplicitTodoScope(scopeInput)
 	if (validated.error) return { error: validated.error }
-	if (validated.scope) return { scope: validated.scope }
-	// Empty/omitted scope — auto-route via this session's providers.
-	return { scope: resolveTodoScope(sessionId, scopeInput) }
+	return { scope: validated.scope ?? GLOBAL_TODO_SCOPE }
 }
 
 function todoDraftWithOptionalFields(params: AddTodoParams): TodoDraft {
@@ -174,7 +172,7 @@ async function executeWriteTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -210,7 +208,7 @@ async function executeAddTodo(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -261,7 +259,7 @@ async function executeMarkTodo(
 	try {
 		const id = normalizeTodoId(params.id)
 		const status = normalizeTodoStatus(params.status)
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -351,7 +349,7 @@ async function executeClearTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -416,7 +414,7 @@ async function executeConfirmTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}

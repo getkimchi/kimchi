@@ -243,7 +243,7 @@ export interface RemoteExecutionStats {
 }
 
 /**
- * @param origin where the remote run originated, e.g. "plan", "plan-mode", "ferment plan"
+ * @param origin where the remote run originated, e.g. "plan", "plan-mode"
  * @param stats numeric run stats — only meaningful for "completed"/"failed"
  * @param sessionId the session the run belongs to (session-keyed attribution);
  *  falls back to the last-initialized instance when omitted (pre-session calls)

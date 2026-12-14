@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import {
 	createIntervalSteerTracker,
-	createThresholdSteerTracker,
 	sendHiddenSteer,
 	stalenessIndicator,
 	stalenessScopeLabel,
@@ -15,10 +14,6 @@ import {
 	GLOBAL_TODO_SCOPE,
 	getToolCallsSinceTodoWrite,
 } from "./store.js"
-import type { TodoScope } from "./types.js"
-
-const STEP_SCOPE: TodoScope = GLOBAL_TODO_SCOPE
-const _OTHER_STEP_SCOPE: TodoScope = GLOBAL_TODO_SCOPE
 
 describe("sendHiddenSteer payload escaping", () => {
 	it("neutralizes a literal closing marker so it cannot break out of the reminder envelope", () => {
@@ -160,34 +155,6 @@ describe("interval steer tracker (recurring reminders)", () => {
 	})
 })
 
-describe("threshold steer tracker (one-shot, stall steers)", () => {
-	it("fires each threshold once per epoch", () => {
-		const tracker = createThresholdSteerTracker()
-		const sent: number[] = []
-		const fire = (count: number) =>
-			tracker.fireCrossed({
-				sessionId: "s",
-				scopeKey: "ferment-step-stall",
-				count,
-				thresholds: [12],
-				send: (threshold) => {
-					sent.push(threshold)
-					return true
-				},
-			})
-
-		fire(11)
-		expect(sent).toEqual([])
-		fire(12)
-		expect(sent).toEqual([12])
-		fire(24)
-		expect(sent).toEqual([12])
-		tracker.reset("s", "ferment-step-stall")
-		fire(12)
-		expect(sent).toEqual([12, 12])
-	})
-})
-
 describe("staleness indicator wording", () => {
 	it("is silent below the first boundary", () => {
 		expect(stalenessIndicator(9, GLOBAL_TODO_SCOPE)).toBeUndefined()
@@ -196,13 +163,13 @@ describe("staleness indicator wording", () => {
 	it("asks for a refresh at the first two boundaries, scope-labelled", () => {
 		expect(stalenessIndicator(10, GLOBAL_TODO_SCOPE)).toContain("global todo list")
 		expect(stalenessIndicator(10, GLOBAL_TODO_SCOPE)).toContain("refresh the list at the next natural breakpoint")
-		expect(stalenessIndicator(20, STEP_SCOPE)).toContain("global todo list")
+		expect(stalenessIndicator(20, GLOBAL_TODO_SCOPE)).toContain("global todo list")
 	})
 
 	it("adds pruning wording from the third boundary (30) onward", () => {
 		const text = stalenessIndicator(30, GLOBAL_TODO_SCOPE)
 		expect(text).toContain("remove obsolete items or complete items whose work is done")
-		expect(stalenessIndicator(90, STEP_SCOPE)).toContain("global")
+		expect(stalenessIndicator(90, GLOBAL_TODO_SCOPE)).toContain("global")
 	})
 
 	it("uses the global scope label", () => {
@@ -224,15 +191,13 @@ describe("per-scope staleness counters", () => {
 		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "b")).toBe(1)
 	})
 
-	it("session cleanup clears every scope for that session only", () => {
+	it("session cleanup clears that session only", () => {
 		bumpToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "a")
-		bumpToolCallsSinceTodoWrite(STEP_SCOPE, "a")
 		bumpToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "b")
 
 		clearToolCallsSinceTodoWriteForSession("a")
 
 		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "a")).toBe(0)
-		expect(getToolCallsSinceTodoWrite(STEP_SCOPE, "a")).toBe(0)
 		expect(getToolCallsSinceTodoWrite(GLOBAL_TODO_SCOPE, "b")).toBe(1)
 	})
 })

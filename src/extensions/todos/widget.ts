@@ -4,7 +4,7 @@ import { readE2eSeam } from "../e2e-seam.js"
 import { BRAILLE_FRAMES } from "../spinner.js"
 import { hasEffectivePendingCheckin } from "./checkin-gate.js"
 import { parseTodoScopeKey } from "./scope.js"
-import { GLOBAL_TODO_SCOPE, getTodoCountsForScope, getTodoState, resolveTodoScope } from "./store.js"
+import { GLOBAL_TODO_SCOPE, getTodoCountsForScope, getTodoState } from "./store.js"
 import type { TodoCounts, TodoItem, TodoScope, TodoStatus } from "./types.js"
 
 export const TODO_SHORTCUT = Key.f7
@@ -369,9 +369,8 @@ function countAllActiveTodos(sessionId: string): TodoCounts {
 export function buildTodoLines(theme: Theme, sessionId: string): string[] {
 	const groups = collectWidgetScopes(sessionId)
 	if (groups.length === 0) {
-		const scope = resolveTodoScope(sessionId)
 		return [
-			theme.fg("accent", formatGroupLabel(scope)),
+			theme.fg("accent", formatGroupLabel(GLOBAL_TODO_SCOPE)),
 			"",
 			theme.fg("dim", "No todos yet. Add one with `/todos add <text>`."),
 		]

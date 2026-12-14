@@ -1,21 +1,7 @@
 import { describe, expect, it } from "vitest"
-import {
-	getTodoScopeKey,
-	isGlobalTodoScope,
-	normalizeTodoScope,
-	parseTodoScopeKey,
-	validateExplicitTodoScope,
-} from "./scope.js"
+import { getTodoScopeKey, isGlobalTodoScope, parseTodoScopeKey, validateExplicitTodoScope } from "./scope.js"
 
 describe("todo scope helpers", () => {
-	it("normalizes missing and global scopes", () => {
-		expect(normalizeTodoScope(undefined)).toEqual({ kind: "global" })
-		expect(normalizeTodoScope(null)).toEqual({ kind: "global" })
-		expect(normalizeTodoScope("global")).toEqual({ kind: "global" })
-		expect(normalizeTodoScope({ kind: "global" })).toEqual({ kind: "global" })
-		expect(normalizeTodoScope({ type: "global" })).toEqual({ kind: "global" })
-	})
-
 	it("identifies every historically global replay scope", () => {
 		for (const scope of [undefined, null, "", "global", {}, { kind: "global" }, { type: "global" }]) {
 			expect(isGlobalTodoScope(scope)).toBe(true)

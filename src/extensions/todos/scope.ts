@@ -36,7 +36,7 @@ export function validateExplicitTodoScope(rawScope: unknown): ValidateScopeResul
 	if (typeof rawScope === "string") {
 		const kind = asString(rawScope)
 		if (!kind || kind === "global") return { scope: { kind: "global" } }
-		return { error: `Unknown todo scope '${rawScope}'. Omit scope for auto-routing, or use {kind:"global"}.` }
+		return { error: `Unknown todo scope '${rawScope}'. Omit scope, or use {kind:"global"}.` }
 	}
 	if (typeof rawScope !== "object") {
 		return { error: `Invalid todo scope: expected an object or string, got ${typeof rawScope}.` }
@@ -46,11 +46,6 @@ export function validateExplicitTodoScope(rawScope: unknown): ValidateScopeResul
 	if (!kind) return { error: `Todo scope is missing 'kind'. Use "global".` }
 	if (kind !== "global") return { error: `Unknown todo scope kind '${kind}'. Use "global".` }
 	return { scope: { kind: "global" } }
-}
-
-/** Lenient normalization for internal writes to the only supported scope. */
-export function normalizeTodoScope(_rawScope: unknown): TodoScope {
-	return { kind: "global" }
 }
 
 /** Return whether a persisted Todo write belongs to the global replay stream. */

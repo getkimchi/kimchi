@@ -447,7 +447,7 @@ describe("telemetryExtension integration", () => {
 			"done",
 		] as const
 		for (const stage of stages) {
-			trackRemoteExecution(stage, "ferment plan", undefined, "test-session")
+			trackRemoteExecution(stage, "plan-mode", undefined, "test-session")
 		}
 		await getHandler(handlers, "session_shutdown")({ reason: "test" })
 
@@ -464,7 +464,7 @@ describe("telemetryExtension integration", () => {
 			const record = allRecords.find((rec) => rec.eventName === `remote_execution.${stage}`)
 			expect(record, `remote_execution.${stage}`).toBeDefined()
 			const attrs = Object.fromEntries(record?.attributes.map((a) => [a.key, a.value.stringValue]) ?? [])
-			expect(attrs.origin).toBe("ferment plan")
+			expect(attrs.origin).toBe("plan-mode")
 		}
 	})
 

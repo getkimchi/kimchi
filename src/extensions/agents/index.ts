@@ -690,7 +690,6 @@ export function clearSubagentMessengersForTest(): void {
 export function setActiveManagerForTest(manager: AgentManager | undefined): void {
 	activeManager = manager
 }
-let activeWidget: { ensureTimer: () => void; update: () => void; markFinished: (id: string) => void } | undefined
 let budgetRetryBlock: BudgetRetryBlock | undefined
 const budgetRetryCandidates = new Map<string, BudgetRetryCandidate>()
 
@@ -714,40 +713,6 @@ export function getActiveAgentModelIds(): string[] {
 		.filter((a) => a.status === "running" || a.status === "queued")
 		.map((a) => a.modelId)
 		.filter((id): id is string => id != null)
-}
-
-/**
- * Returns a read-only snapshot of the agent record for task validation.
- * The returned object is a shallow copy — nested objects (session, lifetimeUsage,
- * etc.) are shared references. Callers MUST NOT mutate nested properties;
- * doing so would corrupt the live agent's state in the manager.
- */
-export function getAgentRecordForTaskValidation(id: string): Readonly<AgentRecord> | undefined {
-	const record = activeManager?.getRecord(id)
-	if (!record || record.visibility === "system") return undefined
-	return { ...record, latestOutcome: record.latestOutcome ?? buildAgentOutcome(record) }
-}
-
-/**
- * Run an async function while showing a transient entry in the agent overlay.
- * The description appears in the agents widget ("N running" footer + overlay)
- * for the duration of the call — the same visual feedback as a real subagent.
- *
- * Falls back to calling fn() directly when no agent system is active
- * (e.g. unit tests, non-TUI contexts).
- */
-export async function runWithOverlay<T>(description: string, fn: () => Promise<T>): Promise<T> {
-	if (!activeManager) return fn()
-	const id = activeManager.registerTransient(description)
-	activeWidget?.ensureTimer()
-	activeWidget?.update()
-	try {
-		return await fn()
-	} finally {
-		activeManager.completeTransient(id)
-		activeWidget?.markFinished(id)
-		activeWidget?.update()
-	}
 }
 
 /** Result of one Ferment V2 verifier agent run (spawn or resume). */
@@ -1759,7 +1724,6 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	let currentUi: ExtensionUIContext | undefined
 
 	const widget = new AgentWidget(manager, agentActivity)
-	activeWidget = widget
 
 	// Adopt the running local agents handed off by the previous session runtime
 	// (fork/new — see subagent-handoff.ts). The claim is keyed by lineage: only

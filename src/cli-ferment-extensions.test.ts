@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { FERMENT_MANAGED_EXTENSION_FACTORIES } from "./cli-ferment-extensions.js"
+import { FERMENT_V2_MANAGED_EXTENSION, FERMENT_V3_MANAGED_EXTENSION } from "./cli-ferment-extensions.js"
 import { createExtensionApi } from "./extensions/__mocks__/extension-api.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import fermentV3Extension from "./extensions/ferment-v3/index.js"
@@ -25,10 +25,10 @@ describe("Ferment CLI extension factories", () => {
 		vi.mocked(isResourceEnabled).mockImplementation((id) => id === resourceId)
 		const { api } = createExtensionApi()
 
-		// The wrapper list stays stable so policy can bind again on reload.
-		const policyFactories = policyManagedExtensionFactories(FERMENT_MANAGED_EXTENSION_FACTORIES)
-		expect(policyFactories).toHaveLength(FERMENT_MANAGED_EXTENSION_FACTORIES.length)
-		for (const policyFactory of policyFactories) policyFactory(api)
+		// cli.ts wires each binding through its own policy wrapper.
+		for (const binding of [FERMENT_V3_MANAGED_EXTENSION, FERMENT_V2_MANAGED_EXTENSION]) {
+			for (const policyFactory of policyManagedExtensionFactories([binding])) policyFactory(api)
+		}
 
 		const otherFactory = factory === fermentV3Extension ? fermentV2Extension : fermentV3Extension
 		expect(factory).toHaveBeenCalledTimes(1)

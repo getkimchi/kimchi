@@ -326,8 +326,8 @@ ran without them; the fail-fast turns that latent misconfiguration into an
 explicit error at spawn. Remedies: enable extensions for the agent, remove the
 names from its `tools:` list, or — if every name is explicitly opted out via
 `disallowed_tools` — nothing, that's respected. Two classes: names the runner
-always excludes from subagent sessions (`Agent`, `resume_subagent`, ferment
-tools) trigger the same spawn failure but with "subagents never receive these"
+always excludes from subagent sessions (`Agent`, `resume_subagent`,
+`get_subagent_result`, `steer_subagent`) trigger the same spawn failure but with "subagents never receive these"
 as the remedy — enabling extensions cannot register them either. Built-in personas are exempt
 from this check and behave exactly as before.
 

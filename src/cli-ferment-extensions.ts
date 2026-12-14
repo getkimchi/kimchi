@@ -13,8 +13,3 @@ export const FERMENT_V2_MANAGED_EXTENSION = {
 	id: FERMENT_V2_RESOURCE_ID,
 	factory: fermentV2Extension,
 } satisfies ManagedExtensionFactory
-
-export const FERMENT_MANAGED_EXTENSION_FACTORIES = [
-	FERMENT_V3_MANAGED_EXTENSION,
-	FERMENT_V2_MANAGED_EXTENSION,
-] satisfies ManagedExtensionFactory[]

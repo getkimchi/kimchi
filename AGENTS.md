@@ -40,7 +40,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/acp-compaction.md](docs/acp-compaction.md) — compaction wire contract: `_kimchi.dev/compact` ext methods, `agent_activity` lifecycle, post-compaction `usage_update` refresh
 - [docs/acp-model-attribution.md](docs/acp-model-attribution.md) — per-message model/provider attribution on ACP blocks
 - [docs/acp-replay-timestamps.md](docs/acp-replay-timestamps.md) — `sourceTimestamp` / `resultCreatedAt` source times on live and replayed ACP updates
-- [docs/agents.md](docs/agents.md) — agent infrastructure (workers, subagents, ferment planning pipeline)
+- [docs/agents.md](docs/agents.md) — agent infrastructure (subagents, personas, recovery, remote runs)
 - [docs/artifacts.md](docs/artifacts.md) — generated-file artifacts: declaring them from tools (`details.artifacts`), detection, emission and replay
 - [docs/auto-update.md](docs/auto-update.md) — background auto-update: ticks, gates, updater lock, update result, manual path
 - [docs/bash-commands.md](docs/bash-commands.md) — inspecting running background bash commands

@@ -808,7 +808,7 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             settings["defaultModel"] = model_id
         if self._disable_compaction:
             # Read by kimchi through pi's SettingsManager: disables upstream
-            # threshold auto-compaction and both ferment compaction paths.
+            # threshold auto-compaction.
             settings["compaction"] = {"enabled": False}
         if self._ferment_v2_enabled:
             settings["resources"] = {FERMENT_V2_RESOURCE_ID: True}

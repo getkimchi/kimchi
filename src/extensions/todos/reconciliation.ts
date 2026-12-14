@@ -5,8 +5,7 @@
  * "Reconciliation" = the model (or the user, via a /todos command) took a
  * real look at a scope's list against the user's latest direction and
  * either rewrote it or — once the gate lands — explicitly confirmed it.
- * Background lifecycle writes (the ferment bridge) and no-op marks do not
- * reconcile.
+ * Unattributed writes and no-op marks do not reconcile.
  *
  * All state here is volatile: it never touches the persisted todo state
  * block (#1166 cache-stability contract) and is disposed with its session.

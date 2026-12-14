@@ -75,7 +75,6 @@ import {
 	hasTodoNudgeFired,
 	markTodoNudgeFired,
 	resetToolCallsSinceTodoWrite,
-	resolveTodoScope,
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
@@ -318,10 +317,6 @@ function planSubmissionCheckinText(sessionId: string, revision: number): string 
  *  left alone. */
 function armPlanSubmissionCheckin(pi: ExtensionAPI, sessionId: string, interactive: boolean): void {
 	if (!isCheckinEnforcementAvailable(pi)) return
-	// The gate targets the global list of THIS session: the active-scope
-	// lookup is session-aware, so a ferment step running in another session
-	// of the same process cannot suppress it.
-	if (resolveTodoScope(sessionId).kind !== "global") return
 	const todos = getTodosForScope(GLOBAL_TODO_SCOPE, sessionId).filter(
 		(todo) => todo.status === TODO_STATUS.PENDING || todo.status === TODO_STATUS.IN_PROGRESS,
 	)
@@ -553,9 +548,8 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	//    normal case every pending immediate delivers before every queued
 	//    follow-up (steers inject into the current run; follow-ups deliver
 	//    only after it ends).
-	// A message with no recorded input at all (extension-sourced, e.g. the
-	// ferment plan-confirmation reply, ferment/events.ts) is not advanced or
-	// armed: its direction is not the user's. Harness custom messages
+	// A message with no recorded input at all (extension-sourced) is not
+	// advanced or armed: its direction is not the user's. Harness custom messages
 	// (steers, reminders, the todo state block) have role "custom" and are
 	// consumed by the custom-message branch below.
 	pi.on("message_start", (event, ctx) => {
@@ -758,7 +752,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			const sessionCtx = getSessionContext(emitterSessionId)
 			// A real assistant or command write reconciles its scope against the
 			// input revision captured when the write was admitted. Unattributed
-			// writes (no context, e.g. the ferment bridge) do not reconcile —
+			// writes (no context) do not reconcile —
 			// they only invalidate prior reconciliation by bumping the list
 			// version.
 			let closedByWrite = false
@@ -994,8 +988,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		if ((event.toolResults as readonly unknown[]).length > 0 || ctx.hasPendingMessages?.()) return
 		syncTodoWidget(ctx)
 		if (message.stopReason !== "stop" || isAwaitingUserAnswer(message)) return
-		const scope = resolveTodoScope(ctx.sessionManager.getSessionId())
-		if (scope.kind !== "global") return
+		const scope = GLOBAL_TODO_SCOPE
 		const todos = getTodosForScope(scope, ctx.sessionManager.getSessionId()).filter(
 			(todo) => todo.status === TODO_STATUS.PENDING || todo.status === TODO_STATUS.IN_PROGRESS,
 		)
