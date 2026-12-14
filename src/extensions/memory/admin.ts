@@ -1044,6 +1044,7 @@ export async function adminDeleteFacts(
 		await hit.backend.delete(id)
 		deleted.push({ id, scope: hit.scopeId })
 	}
+	if (deleted.length > 0) bumpMemoryResetEpoch(resolved.memoryRoot)
 	return { deleted, notFound }
 }
 
@@ -1267,7 +1268,7 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 		} finally {
 			await release()
 		}
-		bumpMemoryResetEpoch()
+		bumpMemoryResetEpoch(deps.memoryRoot)
 		return { ok: true, scope: "all", facts, stores: stores.length, pendingJobs }
 	}
 
@@ -1296,7 +1297,7 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 	} finally {
 		await release()
 	}
-	bumpMemoryResetEpoch()
+	bumpMemoryResetEpoch(deps.memoryRoot)
 	return { ok: true, scope: scopeId, facts }
 }
 

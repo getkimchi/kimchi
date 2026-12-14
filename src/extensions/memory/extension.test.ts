@@ -352,6 +352,25 @@ describe("memory extension", () => {
 		expect(calls).toBe(2)
 	})
 
+	it("drops an in-flight digest result if its store is reset before completion", async () => {
+		let resolveSearch: ((value: Array<{ memory: string; score: number }>) => void) | undefined
+		const search = vi.fn(
+			() =>
+				new Promise<Array<{ memory: string; score: number }>>((resolve) => {
+					resolveSearch = resolve
+				}),
+		)
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const pending = start(startEvent("first user turn"), fakeCtx)
+		await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(1))
+		bumpMemoryResetEpoch()
+		resolveSearch?.([{ memory: "deleted during search", score: 0.9 }])
+
+		const result = await pending
+		expect(result?.systemPrompt).not.toContain("deleted during search")
+		expect(search).toHaveBeenCalledTimes(1)
+	})
+
 	it("omits memory on custom-message runs after the session is toggled off", async () => {
 		const search = vi.fn(async () => [{ memory: "stable fact", score: 0.9 }])
 		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))

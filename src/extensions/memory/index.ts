@@ -1113,11 +1113,13 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					failed: false,
 				}
 				let outcome: DigestState | null | undefined
+				let resetOccurred = false
 				try {
 					outcome = await withRecallDeadline(deadline, () =>
 						awaitRecallDeadline(computeDigest(event.prompt, deadline, recorder, digestTelemetry), deadline),
 					)
-					if (generation !== recallGeneration || !memoryActive()) outcome = undefined
+					resetOccurred = getMemoryResetEpoch() !== handledResetEpoch
+					if (generation !== recallGeneration || resetOccurred || !memoryActive()) outcome = undefined
 				} catch (err) {
 					outcome = undefined
 					if (deadline.cancellationReason === "timed-out") {
@@ -1136,7 +1138,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 				}
 				mark("memory.digest.end", outcome === undefined ? { conclusion: deadline.conclusion } : undefined)
 				if (outcome === undefined) {
-					const stale = generation !== recallGeneration || !memoryActive()
+					const stale = resetOccurred || generation !== recallGeneration || !memoryActive()
 					const outcomeName: MemoryRecallOutcome = stale
 						? "dropped_stale"
 						: deadline.cancellationReason === "timed-out"
@@ -1211,6 +1213,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					// stretches the step budget past K for slow recollections.
 					const fireStep = loopStepCount
 					const generation = recallGeneration
+					const resetEpochAtStart = handledResetEpoch
 					// Serialize with the loop scheduler's chain: both paths touch the
 					// same delivery ledger — detached and step recalls must never
 					// interleave delivery mutations.
@@ -1225,8 +1228,8 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 								pi,
 								ctx,
 								deadline,
-								mayDeliver: () => memoryActive() && generation === recallGeneration,
-								search: async (q) => {
+								mayDeliver: () =>
+								memoryActive() && generation === recallGeneration && getMemoryResetEpoch() === resetEpochAtStart,								search: async (q) => {
 									const s = await getSearcher()
 									if (!s) return undefined
 									return s.search(q)

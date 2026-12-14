@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { defaultMemoryDir } from "./config.js"
+
 /**
  * Shared per-session memory runtime toggle.
  *
@@ -22,15 +26,41 @@
 // session-runtime identity here.
 const overrides = new WeakMap<object, boolean>()
 let resetEpoch = 0
+const rememberedEpochs = new Map<string, number>()
 
-/** Incremented after a successful store reset, regardless of which surface initiated it. */
-export function bumpMemoryResetEpoch(): void {
-	resetEpoch++
+function resetMarkerPath(root: string): string {
+	return join(root, "reset-epoch.json")
 }
 
-/** Live runtimes compare this epoch to discard facts from deleted stores. */
-export function getMemoryResetEpoch(): number {
-	return resetEpoch
+/** Incremented after a successful store reset, regardless of which surface initiated it. */
+export function bumpMemoryResetEpoch(root = defaultMemoryDir()): void {
+	resetEpoch++
+	try {
+		rememberedEpochs.set(root, Math.max(resetEpoch, getMemoryResetEpoch(root)))
+		mkdirSync(root, { recursive: true })
+		const next = rememberedEpochs.get(root) ?? resetEpoch
+		const temporary = join(root, `reset-epoch-${process.pid}-${Date.now()}.tmp`)
+		writeFileSync(temporary, JSON.stringify({ epoch: next }))
+		renameSync(temporary, resetMarkerPath(root))
+	} catch (error) {
+		console.error(`[memory] failed to persist reset epoch: ${error instanceof Error ? error.message : String(error)}`)
+	}
+}
+
+/** Live runtimes compare this epoch to discard facts from deleted stores, including CLI resets. */
+export function getMemoryResetEpoch(root = defaultMemoryDir()): number {
+	try {
+		if (!existsSync(resetMarkerPath(root))) return rememberedEpochs.get(root) ?? resetEpoch
+		statSync(resetMarkerPath(root))
+		const parsed = JSON.parse(readFileSync(resetMarkerPath(root), "utf-8")) as { epoch?: unknown }
+		if (typeof parsed.epoch !== "number" || !Number.isSafeInteger(parsed.epoch) || parsed.epoch < 0) {
+			throw new Error("invalid memory reset epoch")
+		}
+		rememberedEpochs.set(root, Math.max(parsed.epoch, rememberedEpochs.get(root) ?? 0, resetEpoch))
+	} catch (error) {
+		console.error(`[memory] failed to read reset epoch: ${error instanceof Error ? error.message : String(error)}`)
+	}
+	return rememberedEpochs.get(root) ?? resetEpoch
 }
 
 /** The session's memory override, or undefined when it sits at the default. */

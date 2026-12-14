@@ -547,6 +547,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			stdio: ["pipe", "pipe", "inherit"],
 			env: {
 				...process.env,
+				KIMCHI_BASE_URL: "",
 				HOME: homeDir,
 				PI_PACKAGE_DIR: PACKAGE_DIR,
 				// Hermetic against the launching harness: drop its parent-session
