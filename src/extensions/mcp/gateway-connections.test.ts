@@ -151,14 +151,31 @@ describe("loadGatewayConnectors", () => {
 		).rejects.toThrow()
 	})
 
+	it("resolves the gateway key for the session cwd so a trusted project key is used like the runtime's", async () => {
+		const config = await import("../../config.js")
+		vi.spyOn(config, "resolveEffectiveApiKey").mockImplementation((cwd?: string) =>
+			cwd === "/project" ? "project-key" : "global-key",
+		)
+		const credentials = await import("../../auth/gateway-credentials.js")
+		const resolve = vi
+			.spyOn(credentials, "resolveGatewayCredentials")
+			.mockReturnValue({ token: "token", source: "api-key", organizationId: "org-1" })
+		const module = await import("./gateway-connections.js")
+
+		await module.resolveGatewayConnectorContext({ cwd: "/project" })
+		expect(resolve).toHaveBeenLastCalledWith({ apiKey: "project-key" })
+		await module.resolveGatewayConnectorContext({ cwd: "/elsewhere" })
+		expect(resolve).toHaveBeenLastCalledWith({ apiKey: "global-key" })
+	})
+
 	it("bounds API-key organization verification retries and reuses the verified org briefly", async () => {
 		const ctx = await import("./gateway-connections.js").then((module) => module)
 		const credentials = await import("../../auth/gateway-credentials.js")
 		vi.spyOn(credentials, "resolveGatewayCredentials").mockReturnValue({ token: "api-key", source: "api-key" })
 		const organizations = await import("../../api/organizations.js")
 		const verify = vi.spyOn(organizations, "verifyApiKey").mockResolvedValue({ organizationId: "org-verified" })
-		await ctx.resolveGatewayConnectorContext()
-		await ctx.resolveGatewayConnectorContext()
+		await ctx.resolveGatewayConnectorContext({ cwd: "/project" })
+		await ctx.resolveGatewayConnectorContext({ cwd: "/project" })
 		expect(verify).toHaveBeenCalledTimes(1)
 		expect(verify.mock.calls[0]?.[1]).toMatchObject({ retry: { maxRetries: 2 } })
 	})

@@ -49,6 +49,11 @@ export function harnessSettingsPath(homeDir: string): string {
 	return join(homeDir, ".config", "kimchi", "harness", "settings.json")
 }
 
+/** The fixture's isolated harness settings.json, parsed. */
+export function readHarnessSettings(homeDir: string): Record<string, unknown> {
+	return JSON.parse(readFileSync(harnessSettingsPath(homeDir), "utf-8")) as Record<string, unknown>
+}
+
 /** Merge `patch` into the fixture's isolated harness settings.json. Call from
  *  `seedHome`, after the fixture has seeded its settings file. */
 function patchHarnessSettings(
@@ -236,6 +241,13 @@ export interface CreateKimchiFixtureOptions {
 	 * scrollback the hermetic assertions read.
 	 */
 	sessionTuiMode?: "regular" | "fullscreen"
+	/**
+	 * Seeded Collapse work mode (default: "off"). "unset" writes neither the
+	 * key nor the migration marker, so a test sees the real default and the
+	 * real startup migration. A test that needs the marker without the key
+	 * writes it in `seedHome`.
+	 */
+	collapseWork?: "all" | "tools" | "off" | "unset"
 }
 
 export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
@@ -251,6 +263,11 @@ export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
 	 * The hook receives the terminal so it can interact with the UI.
 	 */
 	beforeReady?: (terminal: Terminal) => Promise<void>
+}
+
+function collapseWorkSeed(mode: NonNullable<CreateKimchiFixtureOptions["collapseWork"]>): Record<string, unknown> {
+	if (mode === "unset") return {}
+	return { collapseWork: mode, collapseWorkMigration: 1 }
 }
 
 export async function createKimchiFixture(options: CreateKimchiFixtureOptions): Promise<KimchiFixture> {
@@ -313,6 +330,10 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 					// registration, /mcp routing taken by the built-in). Seed the flag
 					// up front so every E2E launch has the adapter as sole MCP owner.
 					extensions: ["-builtin:mcp"],
+					// Most specs test other features and assert on classic tool
+					// blocks, so pin "off". The marker stops the startup migration
+					// from turning this pinned "off" into "all".
+					...collapseWorkSeed(options.collapseWork ?? "off"),
 				},
 				null,
 				"\t",

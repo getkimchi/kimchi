@@ -4036,6 +4036,10 @@ export function summarizeOpenAiToolCall(
 			return getStringArg(args, "to") || theme.fg("muted", "watch session")
 		case "list_agents":
 			return theme.fg("muted", "subagents and sessions")
+		case "list_past_sessions":
+			return getStringArg(args, "query") || theme.fg("muted", "past sessions")
+		case "read_session":
+			return getStringArg(args, "session") || theme.fg("muted", "past session")
 		case "TaskCreate":
 			return summarizeText(getStringArg(args, "subject") || "create task", 72)
 		case "TaskList":

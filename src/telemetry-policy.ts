@@ -1,18 +1,8 @@
 import type { OrgPolicy } from "./api/org-settings.js"
 import { readTelemetryConfig, type TelemetryConfig } from "./config.js"
-import { getOrgPolicy } from "./org-policy.js"
+import { getOrgPolicy, getOrgReportingRevision } from "./org-policy.js"
 
-/**
- * Org-policy enforcement for usage reporting (telemetry). All helpers read
- * the startup policy holder and fail open: an absent policy (no key, fetch
- * failure, unreachable) or USER_CHOICE leaves the user's setting untouched.
- *
- * The policy holder is stable for the whole session — background refreshes
- * apply on the next launch — so enforcement is computed once per process and
- * never changes mid-session. Enforcement is in-memory only: the user's
- * persisted telemetry.enabled / consentVersion are never rewritten, so a
- * later USER_CHOICE transition restores their choice.
- */
+/** Usage reporting follows the active org policy without rewriting user consent. */
 export type UsageReportingPolicy = NonNullable<OrgPolicy["usageReporting"]>
 
 /** The org's usage-reporting directive for this session, if any. */
@@ -43,6 +33,12 @@ export function applyTelemetryPolicy(config: TelemetryConfig): TelemetryConfig {
 	const enabled = enforceTelemetryEnabled(config.enabled)
 	if (enabled === config.enabled) return config
 	return { ...config, enabled }
+}
+
+/** Capture reporting eligibility for a specific collecting runtime or send. */
+export function captureTelemetryPolicyGate(): () => boolean {
+	const revision = getOrgReportingRevision()
+	return () => revision === getOrgReportingRevision() && usageReportingPolicy() !== "FORCE_OFF"
 }
 
 /** Effective telemetry gate: the user's setting with the org directive applied. */

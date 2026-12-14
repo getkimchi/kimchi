@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -176,6 +176,102 @@ it("an opted-in client lists sessions for its @ list and shows a solicited reply
 			{ method: "_kimchi.dev/background_run_start", params: expect.objectContaining({ sessionId }) },
 		])
 	} finally {
+		web.close()
+		await fixture.stop()
+		rmSync(homeDir, { recursive: true, force: true })
+	}
+})
+
+it.each([
+	{
+		name: "declines message_agent on an undecided profile and saves disabled",
+		tool: "message_agent",
+		args: { to: "web", message: "How did the tests go?" },
+		decision: "reject_once",
+		title: "Message web [fffff1]?",
+		expectedEnabled: false,
+		expectedPeerType: undefined,
+	},
+	{
+		name: "accepts message_agent on an undecided profile, saves enabled, and delivers",
+		tool: "message_agent",
+		args: { to: "web", message: "How did the tests go?" },
+		decision: "allow_once",
+		title: "Message web [fffff1]?",
+		expectedEnabled: true,
+		expectedPeerType: "message",
+	},
+	{
+		name: "accepts watch_session on an undecided profile, saves enabled, and watches",
+		tool: "watch_session",
+		args: { to: "web" },
+		decision: "allow_once",
+		title: "Watch web [fffff1]?",
+		expectedEnabled: true,
+		expectedPeerType: "watch",
+	},
+])("$name", async ({ name, tool, args, decision, title, expectedEnabled, expectedPeerType }) => {
+	const homeDir = shortHome()
+	const fixture = await startAcpFixture({
+		artifactName: `session-messages-first-use-${tool}-${decision}`,
+		clientMeta: { "kimchi.dev": { backgroundRuns: true, sessionMessages: true } },
+		homeDirOverride: homeDir,
+		responses: [
+			{
+				toolCalls: [{ function: { name: tool, arguments: JSON.stringify(args) } }],
+			},
+			{ stream: ["Done."] },
+		],
+	})
+	const received: Array<{ type?: string; text?: string }> = []
+	const socketsOpen = new Set<net.Socket>()
+	const web = net.createServer((socket) => {
+		socketsOpen.add(socket)
+		socket.once("close", () => socketsOpen.delete(socket))
+		socket.once("data", (data) => {
+			const request = JSON.parse(String(data)) as { type?: string; text?: string }
+			received.push(request)
+			if (request.type === "message") {
+				socket.end('{"ok":true}\n')
+				return
+			}
+			if (request.type === "watch") {
+				socket.write('{"ok":true,"watching":true}\n')
+				return
+			}
+			const info = {
+				protocol: 2,
+				name: "web",
+				ref: "fffff1",
+				cwd: "/work/web",
+				repository: "/work/web",
+				branch: "feat/v2-endpoint",
+				state: tool === "watch_session" ? "busy" : "idle",
+				startedAt: Date.now(),
+			}
+			socket.end(`${JSON.stringify({ ok: true, info })}\n`)
+		})
+	})
+	try {
+		mkdirSync(liveDir(fixture.homeDir), { recursive: true, mode: 0o700 })
+		await new Promise<void>((resolve) => web.listen(join(liveDir(fixture.homeDir), "fffff1.sock"), resolve))
+		const sessionId = await newSession(fixture, fixture.workDir)
+		fixture.client.answerNextPermissionWith({ kind: decision })
+		expect((await prompt(fixture, sessionId, `Run ${name}.`)).stopReason).toBe("end_turn")
+
+		expect(fixture.client.permissionRequests.map((req) => req.toolCall.title)).toEqual([title])
+		const saved = JSON.parse(
+			readFileSync(join(fixture.homeDir, ".config", "kimchi", "harness", "session-messages.json"), "utf8"),
+		)
+		expect(saved).toMatchObject({ enabled: expectedEnabled })
+		const nonInfo = received.filter((req) => req.type !== "info")
+		if (expectedPeerType) {
+			expect(nonInfo).toEqual([expect.objectContaining({ type: expectedPeerType })])
+		} else {
+			expect(nonInfo).toEqual([])
+		}
+	} finally {
+		for (const socket of socketsOpen) socket.destroy()
 		web.close()
 		await fixture.stop()
 		rmSync(homeDir, { recursive: true, force: true })

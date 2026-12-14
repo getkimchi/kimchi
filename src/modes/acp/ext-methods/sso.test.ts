@@ -318,13 +318,15 @@ describe("SsoFlowManager", () => {
 				"http://localhost:8765/callback",
 				expect.anything(),
 			)
-			// The credential rides on the manager for the caller's settle tail,
-			// consumed on read.
-			expect(h.manager.takeSettledCredential()).toEqual({
+			// Retry the same request without exchanging the authorization code again.
+			await expect(h.manager.awaitResult({ requestId: begin.requestId })).resolves.toMatchObject({
+				status: "authenticated",
+			})
+			expect(h.exchangeAuthorizationCode).toHaveBeenCalledOnce()
+			expect(h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-1")).toEqual({
 				credential: expect.anything(),
 				org: { id: "org-1", name: "Acme" },
 			})
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
 			// Consumed: a later await no longer knows the requestId.
 			await expectSsoError(h.manager.awaitResult({ requestId: begin.requestId }), "SSO_REQUEST_NOT_FOUND")
 		})
@@ -348,8 +350,6 @@ describe("SsoFlowManager", () => {
 					{ id: "org-456", name: "Acme Staging" },
 				],
 			})
-			// Nothing settles yet — the credential is parked with the flow.
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
 			// The loopback server is done: its port is released (close called)
 			// while the flow itself stays parked.
 			expect(h.server.closeCalls).toBeGreaterThan(0)
@@ -379,8 +379,7 @@ describe("SsoFlowManager", () => {
 			h.server.settle({ code: "the-code", outcome: "code" })
 
 			await expectSsoError(h.manager.awaitResult({ requestId: begin.requestId }), "SSO_REQUEST_NOT_FOUND")
-			// Nothing parked, nothing settled, and the connection is free again.
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
+			expect(() => h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-123")).toThrow()
 			await expect(h.manager.begin({})).resolves.toEqual(expect.objectContaining({ requestId: expect.any(String) }))
 		})
 
@@ -497,6 +496,30 @@ describe("SsoFlowManager", () => {
 		})
 	})
 
+	it("resumes only plain authenticate's own completed browser leg", async () => {
+		const h = makeHarness()
+		const begin = await h.manager.beginForAuthenticate("us")
+		expect(begin.authorizeUrl).toBeDefined()
+		h.server.settle({ code: "the-code", outcome: "code" })
+		await expect(h.manager.awaitResult(begin)).resolves.toMatchObject({ status: "authenticated" })
+		await expect(h.manager.beginForAuthenticate("us")).resolves.toEqual({ requestId: begin.requestId })
+		expect(h.startCallbackServer).toHaveBeenCalledOnce()
+		expect(h.manager.takeSettledCredential(begin, "org-1")).toMatchObject({ org: { id: "org-1" } })
+	})
+
+	it("does not consume a completed SSO credential after cancellation or expiry", async () => {
+		for (const end of ["cancel", "expire"] as const) {
+			const h = makeHarness()
+			const begin = await h.manager.begin({})
+			h.server.settle({ code: "the-code", outcome: "code" })
+			await expect(h.manager.awaitResult(begin)).resolves.toMatchObject({ status: "authenticated" })
+			if (end === "cancel") h.manager.cancel(begin)
+			else h.clock.now += 600_001
+			expect(() => h.manager.takeSettledCredential(begin, "org-1")).toThrow()
+			await expectSsoError(h.manager.awaitResult(begin), "SSO_REQUEST_NOT_FOUND")
+		}
+	})
+
 	describe("sso_select_org", () => {
 		async function parkMultiOrg(h: Harness) {
 			h.listUserOrganizations.mockResolvedValue([
@@ -520,11 +543,10 @@ describe("SsoFlowManager", () => {
 
 			// The parked credential settles for the caller's settle tail,
 			// scoped to the chosen org, consumed on read.
-			expect(h.manager.takeSettledCredential()).toEqual({
+			expect(h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-456")).toEqual({
 				credential: expect.anything(),
 				org: { id: "org-456", name: "Acme Staging" },
 			})
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
 			// Terminal success consumes the flow.
 			await expectSsoError(h.manager.awaitResult({ requestId: begin.requestId }), "SSO_REQUEST_NOT_FOUND")
 			await expectSsoError(
@@ -569,8 +591,7 @@ describe("SsoFlowManager", () => {
 				h.manager.selectOrg({ requestId: browserPhase.requestId, orgId: "org-123" }),
 				"SSO_REQUEST_NOT_FOUND",
 			)
-			// Nothing settled by any of the failed attempts.
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
+			expect(() => h.manager.takeSettledCredential({ requestId: browserPhase.requestId }, "org-123")).toThrow()
 		})
 
 		it("requires both requestId and orgId", async () => {
@@ -631,7 +652,7 @@ describe("SsoFlowManager", () => {
 			expect(h.manager.cancel({ requestId: begin.requestId })).toEqual({})
 
 			await expectSsoError(pending, "SSO_REQUEST_NOT_FOUND")
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
+			expect(() => h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-1")).toThrow()
 			// The connection is free for a fresh login.
 			await expect(h.manager.begin({})).resolves.toEqual(expect.objectContaining({ requestId: expect.any(String) }))
 		})
@@ -653,11 +674,11 @@ describe("SsoFlowManager", () => {
 			h.server.settle({ code: "the-code", outcome: "code" })
 			await expect(first).resolves.toEqual({ status: "authenticated", org: { id: "org-1", name: "Acme" } })
 			await expect(second).resolves.toEqual({ status: "authenticated", org: { id: "org-1", name: "Acme" } })
-			expect(h.manager.takeSettledCredential()).toEqual({
+			expect(h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-1")).toEqual({
 				credential: expect.anything(),
 				org: { id: "org-1", name: "Acme" },
 			})
-			expect(h.manager.takeSettledCredential()).toBeUndefined()
+			expect(() => h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-1")).toThrow()
 		})
 	})
 })
@@ -696,7 +717,9 @@ describe("SsoFlowManager with production callback listeners", () => {
 			redirectUri,
 			expect.anything(),
 		)
-		expect(h.manager.takeSettledCredential()).toMatchObject({ org: { id: "org-1", name: "Acme" } })
+		expect(h.manager.takeSettledCredential({ requestId: begin.requestId }, "org-1")).toMatchObject({
+			org: { id: "org-1", name: "Acme" },
+		})
 	}
 
 	async function startUnrelatedListener(): Promise<Server> {

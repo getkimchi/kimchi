@@ -42,7 +42,7 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "codex", summary: "Configure Codex to use Kimchi (and launch it)", run: runCodex },
 	{
 		name: "bridge",
-		summary: "Manage the Kimchi work-reporting plugin (setup|enable|disable|remove|status)",
+		summary: "Manage the Kimchi work-reporting plugin (setup|remove [claude|codex|both]|enable|disable|status)",
 		run: runBridge,
 	},
 	{ name: "update", summary: "Check for and install Kimchi/package updates", run: runUpdate },

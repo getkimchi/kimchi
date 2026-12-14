@@ -40,13 +40,10 @@ jobs:
       - name: Check (lint + type check)
         run: pnpm run check
 
-      # One schema implementation: the kimchi-bridge library pin in package.json
-      # must name the same commit as the bridge release the build jobs bundle
-      # via scripts/bundle-bridge.sh. Self-test first so a broken checker fails
-      # as a checker bug, not as a pin finding.
+      # One schema implementation: package.json, pnpm-lock.yaml and the bundle label
+      # must all name the same bridge commit. Self-test checks the local metadata
+      # checker itself before accepting a pin.
       - name: Bridge library pin
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           pnpm run check:bridge-pin:self-test
           pnpm run check:bridge-pin
@@ -142,8 +139,6 @@ jobs:
 
       - name: Bundle work-reporting plugins
         if: ${{ matrix.os != 'windows' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: bash scripts/bundle-bridge.sh
 
       - name: Install Linux credential-store service

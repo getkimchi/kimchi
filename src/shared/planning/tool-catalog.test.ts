@@ -49,6 +49,8 @@ const TOOL_NAMES = {
 		"list_agents",
 		"message_agent",
 		"watch_session",
+		"list_past_sessions",
+		"read_session",
 		...WORKFLOW_OUTPUT_TOOL_NAMES,
 		"mcp",
 		...DAP_TOOL_NAMES,

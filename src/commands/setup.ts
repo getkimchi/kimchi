@@ -3,8 +3,8 @@ import { runWizard } from "../setup-wizard/index.js"
 import { readEffectiveTelemetryConfig } from "../telemetry-policy.js"
 
 export async function runSetup(_args: string[]): Promise<number> {
-	const telemetryConfig = readEffectiveTelemetryConfig()
 	const result = await runWizard()
+	const telemetryConfig = readEffectiveTelemetryConfig()
 
 	if (!telemetryConfig.enabled) {
 		return result.cancelled ? 130 : 0
