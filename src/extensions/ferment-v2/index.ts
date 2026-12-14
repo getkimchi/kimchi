@@ -17,9 +17,9 @@ import { PERMISSION_EVENTS } from "../permissions/permissions-events.js"
 import { holdPromptSummary } from "../prompt-summary.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { registerTodoCommandMutationHandler } from "../todos/command-mutation.js"
-import { getTodoReplayScopeIdentity, getTodoScopeKey } from "../todos/scope.js"
+import { isGlobalTodoScope } from "../todos/scope.js"
 import { getWriteTodosDetails, isTodoWriteToolName, isWriteTodosDetails } from "../todos/session.js"
-import { GLOBAL_TODO_SCOPE, getTodosForScope, resolveTodoScope } from "../todos/store.js"
+import { GLOBAL_TODO_SCOPE, getTodosForScope } from "../todos/store.js"
 import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { holdWorkedDuration } from "../tool-rendering.js"
 import { holdWorkedForMessage, holdWorkingIndicator } from "../ui.js"
@@ -459,11 +459,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			handleTodoCommandMutation,
 		)
 		const branch = ctx.sessionManager.getBranch()
-		const restored = restoreFermentV2Runtime(
-			branch,
-			currentSessionId,
-			getTodoScopeKey(resolveTodoScope(currentSessionId)),
-		)
+		const restored = restoreFermentV2Runtime(branch, currentSessionId)
 		currentFermentV2 = restored.fermentV2
 		syncRunStatus(currentFermentV2)
 		resetFermentV2Runtime()
@@ -1992,8 +1988,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			}
 		}
 		if (event.isError || !isTodoWriteToolName(event.toolName)) return
-		const expectedScopeKey = getTodoScopeKey(resolveTodoScope(ctx.sessionManager.getSessionId()))
-		const todoState = todoResultState(event.result, expectedScopeKey)
+		const todoState = todoResultState(event.result)
 		if (currentTurn?.status !== "active" || !todoState) return
 		const previous = matchesFermentV2(todoStateFor, currentTurn, currentSessionId) ? todoStateFor : undefined
 		let todoOwner = currentTurn
@@ -2688,7 +2683,6 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 function restoreFermentV2Runtime(
 	entries: readonly SessionEntry[],
 	sessionId: string,
-	expectedScopeKey: string,
 ): { fermentV2: FermentV2State; todoState: FermentV2TodoState | undefined; lessons: FermentV2Lesson[] } {
 	let fermentV2: FermentV2State
 	let todoState: FermentV2TodoState | undefined
@@ -2709,7 +2703,7 @@ function restoreFermentV2Runtime(
 		}
 
 		const details = getWriteTodosDetails(entry)
-		if (!fermentV2 || !details || getTodoReplayScopeIdentity(details.scope) !== expectedScopeKey) continue
+		if (!fermentV2 || !details || !isGlobalTodoScope(details.scope)) continue
 		lessons = updateFermentV2Lessons(lessons, details.todos)
 		const counts = todoCounts(details.todos)
 		todoState = {
@@ -2741,15 +2735,10 @@ function assistantTurnTokens(event: TurnEndEvent): number {
 
 function todoResultState(
 	result: unknown,
-	expectedScopeKey: string,
 ): Pick<FermentV2TodoState, "todos" | "total" | "blocked" | "completed"> | undefined {
 	if (!isRecord(result) || !isWriteTodosDetails(result.details)) return undefined
 	const details = result.details
-	try {
-		if (getTodoReplayScopeIdentity(details.scope) !== expectedScopeKey) return undefined
-	} catch {
-		return undefined
-	}
+	if (!isGlobalTodoScope(details.scope)) return undefined
 
 	return { todos: details.todos, ...todoCounts(details.todos) }
 }

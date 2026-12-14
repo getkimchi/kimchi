@@ -1,7 +1,7 @@
 import { isStaleCtxError } from "../stale-ctx.js"
 import { getOrCreateInnerMap } from "./nested-maps.js"
 import { createEmptyTodosSliceState, reduceReplaceList } from "./reducer.js"
-import { getTodoReplayScopeIdentity, getTodoScopeKey, normalizeTodoScope } from "./scope.js"
+import { getTodoScopeKey, isGlobalTodoScope, normalizeTodoScope } from "./scope.js"
 import type {
 	TodoCounts,
 	TodoDraft,
@@ -265,41 +265,22 @@ export function clearTodoStore(sessionId: string): void {
 }
 
 export function restoreTodoStoreFromDetails(details: readonly WriteTodosDetails[], sessionId: string): void {
-	const latestByOriginalScope = new Map<string, WriteTodosDetails>()
-	let hasInvalidScopes = false
-	for (const detail of details) {
-		const identity = getTodoReplayScopeIdentity(detail.scope)
-		if (identity === undefined) {
-			hasInvalidScopes = true
-		} else {
-			latestByOriginalScope.set(identity, detail)
-		}
-	}
-
+	const globalDetails = details.filter((detail) => isGlobalTodoScope(detail.scope))
 	let restored = createEmptyTodosSliceState()
-	if (!hasInvalidScopes && latestByOriginalScope.size === 1 && latestByOriginalScope.has("global")) {
-		// Ordinary journals keep full replacement semantics and existing IDs.
-		for (const detail of details) {
-			restored = reduceReplaceList(restored, { scope: detail.scope, todos: detail.todos }).state
-		}
-	} else {
-		// Preserve the final list of each distinct historical scope. Clears
-		// apply to their original scope, not to unrelated historical lists.
-		const merged = [...latestByOriginalScope.values()]
-			.flatMap((detail) => detail.todos)
-			.map((todo, index) => ({ ...todo, id: index + 1 }))
-		restored = reduceReplaceList(restored, { scope: GLOBAL_TODO_SCOPE, todos: merged }).state
+	// Global writes retain full replacement semantics and existing IDs. V1
+	// lifecycle scopes and malformed scopes have no place in the current store.
+	for (const detail of globalDetails) {
+		restored = reduceReplaceList(restored, { scope: GLOBAL_TODO_SCOPE, todos: detail.todos }).state
 	}
 	setSessionState(sessionId, restored)
 
-	// Populate nudge/create-and-forget tracking so resumed sessions don't
-	// get false positives. If the branch has any todos, the session has had
-	// todos. If the branch has 2+ todo writes, the list has been updated.
+	// Populate nudge/create-and-forget tracking from the replayed global
+	// writes so resumed sessions don't get false positives.
 	const hasAnyTodos = Object.values(restored.byScope).some((scope) => scope.todos.length > 0)
 	if (hasAnyTodos) {
 		sessionsWithTodos.add(sessionId)
 	}
-	if (details.length >= 2) {
+	if (globalDetails.length >= 2) {
 		todoListEverUpdated.add(sessionId)
 	}
 }

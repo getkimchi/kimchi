@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
-	getTodoReplayScopeIdentity,
 	getTodoScopeKey,
+	isGlobalTodoScope,
 	normalizeTodoScope,
 	parseTodoScopeKey,
 	validateExplicitTodoScope,
@@ -16,49 +16,30 @@ describe("todo scope helpers", () => {
 		expect(normalizeTodoScope({ type: "global" })).toEqual({ kind: "global" })
 	})
 
-	it("normalizes legacy V1 phase scope keys to global on replay", () => {
-		expect(parseTodoScopeKey("ferment:phase-1")).toEqual({ kind: "global" })
-		expect(parseTodoScopeKey("ferment:phase%2Fone")).toEqual({ kind: "global" })
-		expect(normalizeTodoScope({ kind: "ferment", phaseId: "phase-1" })).toEqual({ kind: "global" })
-	})
-
-	it("normalizes legacy V1 step scope keys to global on replay", () => {
-		expect(parseTodoScopeKey("ferment-step:phase-1:step-2")).toEqual({ kind: "global" })
-		expect(normalizeTodoScope({ kind: "ferment-step", phaseId: "phase-1", stepId: "step-2" })).toEqual({
-			kind: "global",
-		})
-	})
-
-	it("canonicalizes legacy scope forms without admitting them as new scopes", () => {
-		const objectIdentity = getTodoReplayScopeIdentity({ kind: "ferment-step", phaseId: "phase%one", stepId: "step-1" })
-		expect(objectIdentity).toBe(getTodoReplayScopeIdentity("ferment-step:phase%25one:step-1"))
-		expect(getTodoReplayScopeIdentity({ kind: "ferment", phaseId: "phase-1" })).toBe(
-			getTodoReplayScopeIdentity("ferment:phase-1"),
-		)
-		expect(getTodoReplayScopeIdentity({ kind: "unknown" })).toBeUndefined()
-		expect(getTodoReplayScopeIdentity("other:list")).toBeUndefined()
-		expect(getTodoReplayScopeIdentity("ferment-step:phase-1:step-1:extra")).toBeUndefined()
-		expect(getTodoReplayScopeIdentity("ferment:%zz")).toBeUndefined()
+	it("identifies every historically global replay scope", () => {
+		for (const scope of [undefined, null, "", "global", {}, { kind: "global" }, { type: "global" }]) {
+			expect(isGlobalTodoScope(scope)).toBe(true)
+		}
 	})
 
 	it.each([
-		{ kind: "ferment" },
-		{ kind: "ferment", phaseId: "" },
-		{ kind: "ferment", phaseId: 1 },
-		{ kind: "ferment-step", phaseId: "phase-1" },
-		{ kind: "ferment-step", phaseId: "phase-1", stepId: null },
-		"ferment",
-		"ferment-step",
-		"ferment:%20",
-		"ferment-step:p:%20",
-	])("rejects malformed legacy scope fields: %j", (scope) => {
-		expect(getTodoReplayScopeIdentity(scope)).toBeUndefined()
+		{ kind: "ferment", phaseId: "phase-1" },
+		{ kind: "ferment-step", phaseId: "phase-1", stepId: "step-1" },
+		"ferment:phase-1",
+		"ferment-step:phase-1:step-1",
+		{ kind: "unknown" },
+		"other:list",
+		42,
+	])("does not identify legacy or malformed replay scopes as global: %j", (scope) => {
+		expect(isGlobalTodoScope(scope)).toBe(false)
 	})
 
-	it("ignores irrelevant phase fields instead of creating a step identity", () => {
-		const phase = { kind: "ferment", phaseId: "phase-1" }
-		expect(getTodoReplayScopeIdentity({ ...phase, stepId: "irrelevant" })).toBe(getTodoReplayScopeIdentity(phase))
-		expect(getTodoReplayScopeIdentity({ ...phase, stepId: "" })).toBe(getTodoReplayScopeIdentity(phase))
+	it.each([
+		"ferment",
+		"ferment:phase-1",
+		"ferment-step:phase-1:step-2",
+	])("rejects obsolete V1 scope key %s", (scopeKey) => {
+		expect(() => parseTodoScopeKey(scopeKey)).toThrowError(/Invalid todo scope key/)
 	})
 
 	it("builds and parses the global scope key", () => {

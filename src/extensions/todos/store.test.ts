@@ -15,6 +15,10 @@ import type { WriteTodosDetails } from "./types.js"
 
 const TEST_SESSION_ID = "test-session"
 
+function historicalWrite(scope: unknown, todos: unknown[], updatedAt = "2026-01-01T00:00:00.000Z"): WriteTodosDetails {
+	return JSON.parse(JSON.stringify({ schemaVersion: 1, scope, todos, updatedAt })) as WriteTodosDetails
+}
+
 describe("todo store", () => {
 	beforeEach(() => {
 		__resetTodoStore()
@@ -80,24 +84,20 @@ describe("todo store", () => {
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([])
 	})
 
-	it("merges each latest historical scope into a single global list", () => {
-		const historical = (scope: unknown, todos: unknown[]) =>
-			JSON.parse(
-				JSON.stringify({ schemaVersion: 1, scope, todos, updatedAt: "2026-01-01T00:00:00.000Z" }),
-			) as WriteTodosDetails
+	it("replays only global writes from a mixed journal with their existing IDs", () => {
 		restoreTodoStoreFromDetails(
 			[
-				historical({ kind: "global" }, [{ id: 9, content: "global work", status: "completed" }]),
-				historical({ kind: "ferment", phaseId: "phase-1" }, [{ id: 1, content: "phase work", status: "pending" }]),
-				historical("ferment-step:phase-1:step-2", [{ id: 1, content: "step work", status: "in_progress" }]),
+				historicalWrite({ kind: "global" }, [{ id: 9, content: "old global work", status: "completed" }]),
+				historicalWrite({ kind: "ferment", phaseId: "phase-1" }, [{ id: 1, content: "phase work", status: "pending" }]),
+				historicalWrite("ferment-step:phase-1:step-2", [{ id: 1, content: "step work", status: "in_progress" }]),
+				historicalWrite({ kind: "unknown" }, [{ id: 4, content: "malformed work", status: "pending" }]),
+				historicalWrite({ kind: "global" }, [{ id: 12, content: "current global work", status: "pending" }]),
 			],
 			TEST_SESSION_ID,
 		)
 
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
-			{ id: 1, content: "global work", status: "completed" },
-			{ id: 2, content: "phase work", status: "pending" },
-			{ id: 3, content: "step work", status: "in_progress" },
+			{ id: 12, content: "current global work", status: "pending" },
 		])
 		expect(Object.keys(getTodoState(TEST_SESSION_ID).byScope)).toEqual(["global"])
 	})
@@ -124,60 +124,57 @@ describe("todo store", () => {
 		])
 	})
 
-	it("rejects malformed and unknown history without overwriting valid global todos", () => {
-		const details = (scope: unknown, todos: unknown[]) =>
-			JSON.parse(
-				JSON.stringify({ schemaVersion: 1, scope, todos, updatedAt: "2026-01-01T00:00:00.000Z" }),
-			) as WriteTodosDetails
+	it("ignores malformed and unknown history without changing valid global todos", () => {
 		restoreTodoStoreFromDetails(
-			[details("unknown:foreign", [{ id: 1, content: "unknown item", status: "pending" }])],
+			[historicalWrite("unknown:foreign", [{ id: 1, content: "unknown item", status: "pending" }])],
 			TEST_SESSION_ID,
 		)
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([])
 
 		restoreTodoStoreFromDetails(
 			[
-				details({ kind: "global" }, [{ id: 17, content: "keep valid", status: "pending" }]),
-				details({ kind: "ferment-step", phaseId: "phase-1" }, [
+				historicalWrite({ kind: "global" }, [{ id: 17, content: "keep valid", status: "pending" }]),
+				historicalWrite({ kind: "ferment-step", phaseId: "phase-1" }, [
 					{ id: 3, content: "malformed step", status: "pending" },
 				]),
 			],
 			TEST_SESSION_ID,
 		)
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
-			{ id: 1, content: "keep valid", status: "pending" },
+			{ id: 17, content: "keep valid", status: "pending" },
 		])
 	})
 
-	it("does not let a historical global clear erase a different legacy scope", () => {
-		const details = [
-			{ schemaVersion: 1, scope: { kind: "global" }, todos: [], updatedAt: "2026-01-01T00:00:00.000Z" },
-			{
-				schemaVersion: 1,
-				scope: { kind: "ferment-step", phaseId: "phase-1", stepId: "step-1" },
-				todos: [{ id: 1, content: "historical step", status: "pending" }],
-				updatedAt: "2026-01-01T00:00:00.000Z",
-			},
-		] as unknown as WriteTodosDetails[]
-		restoreTodoStoreFromDetails(details, TEST_SESSION_ID)
+	it("keeps a persisted global clear empty on the next replay", () => {
+		const journal = [
+			historicalWrite({ kind: "global" }, [{ id: 8, content: "clear me", status: "pending" }]),
+			historicalWrite({ kind: "ferment-step", phaseId: "phase-1", stepId: "step-1" }, [
+				{ id: 1, content: "historical step", status: "pending" },
+			]),
+		]
+		restoreTodoStoreFromDetails(journal, TEST_SESSION_ID)
+		journal.push(applyWriteTodos({ todos: [] }, TEST_SESSION_ID))
 
-		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID).map((todo) => todo.content)).toEqual([
-			"historical step",
+		restoreTodoStoreFromDetails(journal, TEST_SESSION_ID)
+
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([])
+	})
+
+	it("does not resurrect a stale pending copy after an edit and replay", () => {
+		const journal = [
+			historicalWrite({ kind: "global" }, [{ id: 5, content: "edit me", status: "pending" }]),
+			historicalWrite({ kind: "ferment", phaseId: "phase-1" }, [
+				{ id: 1, content: "historical phase", status: "pending" },
+			]),
+		]
+		restoreTodoStoreFromDetails(journal, TEST_SESSION_ID)
+		journal.push(applyWriteTodos({ todos: [{ id: 5, content: "edited work", status: "completed" }] }, TEST_SESSION_ID))
+
+		restoreTodoStoreFromDetails(journal, TEST_SESSION_ID)
+
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID)).toEqual([
+			{ id: 5, content: "edited work", status: "completed" },
 		])
-
-		restoreTodoStoreFromDetails(
-			[
-				{
-					schemaVersion: 1,
-					scope: { kind: "global" },
-					todos: [{ id: 1, content: "keep global", status: "pending" }],
-					updatedAt: "2026-01-01T00:00:01.000Z",
-				},
-				{ ...details[1], todos: [] },
-			],
-			TEST_SESSION_ID,
-		)
-		expect(getTodosForScope(GLOBAL_TODO_SCOPE, TEST_SESSION_ID).map((todo) => todo.content)).toEqual(["keep global"])
 	})
 
 	it("clearTodoStore(sessionId) clears only that session", () => {

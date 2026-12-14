@@ -39,8 +39,7 @@ export function renderTodoEntries(
 	return todos.map((todo) => `${opts.prefix ?? ""}[${todo.status}] #${todo.id} ${todo.content}`).join(opts.separator)
 }
 
-/** Render the global todo store as a stable markdown section. Legacy V1 keys
- *  normalize to global without adding phase/step-specific presentation. */
+/** Render the global-only todo store as a stable markdown section. */
 export function renderTodoStateMarkdown(sessionId: string): string | undefined {
 	const todos: TodoItem[] = []
 	for (const [scopeKey, scopeState] of Object.entries(getTodoState(sessionId).byScope)) {

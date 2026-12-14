@@ -112,7 +112,7 @@ describe("AcpPlanTracker", () => {
 		expect(notifications).toHaveLength(0)
 	})
 
-	it("normalizes a restored legacy scope to global without changing the wire shape", () => {
+	it("restores only global todos without changing the wire shape", () => {
 		restoreTodoStoreFromDetails(
 			[
 				{
@@ -143,11 +143,7 @@ describe("AcpPlanTracker", () => {
 		expect(planUpdates(notifications)).toEqual([
 			{
 				sessionUpdate: "plan",
-				entries: [
-					{ content: "global item", priority: "medium", status: "completed" },
-					{ content: "phase item", priority: "medium", status: "pending" },
-					{ content: "old step item", priority: "medium", status: "in_progress" },
-				],
+				entries: [{ content: "global item", priority: "medium", status: "completed" }],
 				_meta: {
 					"kimchi.dev": {
 						scope: { kind: "global" },
