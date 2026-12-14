@@ -311,7 +311,10 @@ seed whose construction this lane measures. Every directory contains a real
 a nonempty `description`. The selfcheck asserts the exact names and contents,
 the 160-skill count, discovery configuration, and byte-identical regeneration,
 then smoke-runs the session lifecycle with one prompt and no tools or
-thinking turns. Submit echo remains advisory; `skills.instr` work is gated.
+thinking turns. The fake LLM retains the measured prompt's request body; the
+rep fails unless that request advertises all 160 unique fixture skill names,
+and selfcheck covers 160, 159, and a missing request body. Submit echo remains
+advisory; `skills.instr` work is gated.
 
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the

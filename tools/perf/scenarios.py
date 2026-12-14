@@ -271,6 +271,9 @@ def run_session(binary, env, cwd, srv_state, idle_s=10, scenario="session"):
                 res["screen_tail"] = tp.plain()[-1200:]
                 return res
             time.sleep(1)
+        if scenario == "skills" and not check_skill_engagement(res, srv_state, tok):
+            res["screen_tail"] = tp.plain()[-1200:]
+            return res
         if scenario == "session" and not run_thinking_turn(tp, sampler, res):
             return res
         time.sleep(idle_s)
@@ -1045,6 +1048,22 @@ def cold_result_failures():
     return failures
 
 
+def check_skill_engagement(res, srv_state, token):
+    """Require the measured prompt to advertise every fixture skill by name."""
+    body = srv_state.chat_body_containing(f"hello there TOK{token}")
+    if body is None:
+        res["skill_count"] = 0
+        res["error"] = f"skills request body not found for TOK{token}"
+        return False
+    request_text = json.dumps(body)
+    loaded = {f"perf-skill-{i:03d}" for i in range(SKILL_COUNT) if f"perf-skill-{i:03d}" in request_text}
+    res["skill_count"] = len(loaded)
+    if len(loaded) != SKILL_COUNT:
+        res["error"] = f"skills runtime inventory {len(loaded)}/{SKILL_COUNT}; product did not load the full fixture"
+        return False
+    return True
+
+
 def skills_fixture_failures(root):
     """Contract checks for the many-user-skills HOME, runnable without a binary."""
     failures = []
@@ -1081,6 +1100,29 @@ def skills_fixture_failures(root):
     return failures
 
 
+def skills_engagement_failures():
+    """Exercise the fail-closed request-body engagement check without a binary."""
+    failures = []
+    state = fakellm.State()
+    token = "12345678"
+    names = [f"perf-skill-{i:03d}" for i in range(SKILL_COUNT)]
+    state.chat_bodies = [{"messages": [
+        {"role": "system", "content": " ".join(names)},
+        {"role": "user", "content": f"hello there TOK{token}"},
+    ]}]
+    result = {}
+    if not check_skill_engagement(result, state, token) or result.get("skill_count") != SKILL_COUNT:
+        failures.append(f"skills: full request-body inventory rejected: {result}")
+    state.chat_bodies[0]["messages"][0]["content"] = " ".join(names[1:])
+    result = {}
+    if check_skill_engagement(result, state, token) or "159/160" not in result.get("error", ""):
+        failures.append(f"skills: 159/160 inventory did not fail closed: {result}")
+    result = {}
+    if check_skill_engagement(result, state, "missing") or "request body not found" not in result.get("error", ""):
+        failures.append(f"skills: missing measured request body did not fail closed: {result}")
+    return failures
+
+
 def selfcheck(binary, session_mb=2, idle_s=20):
     """Assert the harness itself works: fixtures are deterministic, product
     validators pass, and all five gated scenarios run green against the binary.
@@ -1114,6 +1156,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
         if hashes[0] != hashes[1]:
             failures.append("session fixture not deterministic")
         failures.extend(skills_fixture_failures(root))
+        failures.extend(skills_engagement_failures())
         # 2. aged fixture + git repos: byte-identical regeneration into the same root
         # (repo dirs are wiped first: make_repo appends to worktree files)
         repo_heads, ledger_shas, state_shas = [], [], []
@@ -1223,6 +1266,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     if sc in ("session", "skills") and "startup" not in r:
                         failures.append(f"{sc}: record lacks startup")
                     if sc == "skills":
+                        if r.get("skill_count") != SKILL_COUNT:
+                            failures.append(f"skills: runtime inventory was {r.get('skill_count')}, expected {SKILL_COUNT}")
                         if "think_instr" in r:
                             failures.append("skills: unexpected thinking turn")
                         if r.get("submit_timing") and len(r.get("submit_echo_ms", [])) != 1:
