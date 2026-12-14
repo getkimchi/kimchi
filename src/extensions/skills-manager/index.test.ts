@@ -170,8 +170,7 @@ describe("skillsManagerExtension", () => {
 		// resolves every seeded skill through the discovered provider, and the
 		// winning skill is viewed again for delivery — each resolution goes
 		// through the provider. The command seed must be computed once, not
-		// rebuilt per view() (O(skills × commands) realpath syscalls, measured
-		// ~1.1 s with ~170 skills on the first prompt of every session).
+		// rebuilt per view(), which costs O(skills × commands) realpath syscalls.
 		await fixture.emit("input", { type: "input", text: "kw0 the thing", source: "interactive" }, ctxFor("quad"))
 
 		expect(fixture.getCommands).toHaveBeenCalledTimes(1)

@@ -53,8 +53,7 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 	// The command-derived seed is memoized while the first-prompt registry
 	// build resolves every discovered skill through this provider (one view()
 	// per skill), so recomputing the seed per call would make the
-	// first-prompt cost O(skills × commands) realpath syscalls — measured
-	// ~1.1 s with ~170 skills on every session's first prompt. It serves only
+	// first-prompt cost O(skills × commands) realpath syscalls. It serves only
 	// the window before the first before_agent_start. Every before_agent_start
 	// drops it when the authoritative list arrives, so an empty list falls back
 	// to a fresh command read rather than stale seeded skills. Also dropped at
@@ -109,8 +108,8 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 function skillsFromCommands(commands: readonly SlashCommandInfo[], managedRoots: readonly string[]): Skill[] {
 	const out: Skill[] = []
 	// Canonicalize each managed root once per seed build, not once per
-	// command × root: a realpathSync per comparison made the seed O(commands ×
-	// roots) syscalls. Command paths still canonicalize once each — they are
+	// command × root, so the seed costs O(commands + roots) syscalls rather than
+	// O(commands × roots). Command paths still canonicalize once each — they are
 	// all distinct, so there is nothing to hoist there.
 	const canonicalRoots = managedRoots.map(canonicalize)
 	for (const command of commands) {
