@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { FERMENT_V2_MANAGED_EXTENSION, FERMENT_V3_MANAGED_EXTENSION } from "./cli-ferment-extensions.js"
+import { FERMENT_V2_EXTENSION_FACTORIES, FERMENT_V3_EXTENSION_FACTORIES } from "./cli-ferment-extensions.js"
 import { createExtensionApi } from "./extensions/__mocks__/extension-api.js"
 import fermentV2Extension from "./extensions/ferment-v2/index.js"
 import fermentV3Extension from "./extensions/ferment-v3/index.js"
-import { policyManagedExtensionFactories } from "./resources/filter.js"
 import { isResourceEnabled } from "./resources/store.js"
 
 vi.mock(import("./resources/store.js"), async (importOriginal) => ({
@@ -19,20 +18,31 @@ describe("Ferment CLI extension factories", () => {
 	})
 
 	it.each([
-		{ resourceId: "extensions.ferment", factory: fermentV3Extension },
-		{ resourceId: "extensions.ferment-v2", factory: fermentV2Extension },
-	])("loads the supported factory for $resourceId", ({ resourceId, factory }) => {
+		{ resourceId: "extensions.ferment", factory: fermentV3Extension, other: fermentV2Extension },
+		{ resourceId: "extensions.ferment-v2", factory: fermentV2Extension, other: fermentV3Extension },
+	])("loads only the $resourceId factory when policy enables it", ({ resourceId, factory, other }) => {
 		vi.mocked(isResourceEnabled).mockImplementation((id) => id === resourceId)
 		const { api } = createExtensionApi()
 
-		// cli.ts wires each binding through its own policy wrapper.
-		for (const binding of [FERMENT_V3_MANAGED_EXTENSION, FERMENT_V2_MANAGED_EXTENSION]) {
-			for (const policyFactory of policyManagedExtensionFactories([binding])) policyFactory(api)
+		// The same lists cli.ts spreads into the session's extension factories.
+		for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
+			policyFactory(api)
 		}
 
-		const otherFactory = factory === fermentV3Extension ? fermentV2Extension : fermentV3Extension
 		expect(factory).toHaveBeenCalledTimes(1)
 		expect(factory).toHaveBeenCalledWith(api)
-		expect(otherFactory).not.toHaveBeenCalled()
+		expect(other).not.toHaveBeenCalled()
+	})
+
+	it("loads neither factory when policy disables both resources", () => {
+		vi.mocked(isResourceEnabled).mockReturnValue(false)
+		const { api } = createExtensionApi()
+
+		for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
+			policyFactory(api)
+		}
+
+		expect(fermentV3Extension).not.toHaveBeenCalled()
+		expect(fermentV2Extension).not.toHaveBeenCalled()
 	})
 })

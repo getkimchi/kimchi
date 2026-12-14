@@ -147,7 +147,7 @@ vi.mock("./manager/agent-manager.js", () => {
 					detachRemoteRuns: vi.fn(),
 					countAbortableBackground: vi.fn(
 						// Mirror the real accounting well enough for notice tests:
-						// only background-flagged records count; transients don't.
+						// only background-flagged records count; foreground runs don't.
 						() => [...records.values()].filter((r) => (r as { isBackground?: boolean }).isBackground === true).length,
 					),
 					extractRunningLocal: vi.fn(() => {
@@ -2945,9 +2945,9 @@ describe("local agents survive session replacement (fork/new)", () => {
 			description: "work",
 			isBackground: true,
 		})
-		// A transient visual record: abortAll counts it, but it must not
-		// inflate the resume notice.
-		manager._records.set("transient-1", { id: "transient-1", status: "running" })
+		// A foreground run: abortAll stops it, but it must not inflate the
+		// background-agent count in the resume notice.
+		manager._records.set("foreground-1", { id: "foreground-1", status: "running", isBackground: false })
 		// currentUi is wired by tool_execution_start — fire one so the
 		// resume notice has a surface to land on.
 		await pi.emit("tool_execution_start", { toolCallId: "t1", toolName: "read" }, live.ctx)

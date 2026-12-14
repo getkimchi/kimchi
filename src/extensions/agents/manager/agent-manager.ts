@@ -1414,7 +1414,7 @@ export class AgentManager {
 	 *  for the shutdown-abort notice. Mirrors abortAll's kill list exactly:
 	 *  queued entries (always background; record.isBackground is only set at
 	 *  startAgent) plus active LOCAL background runs. Spared remote runs and
-	 *  foreground/transient records are excluded. */
+	 *  foreground records are excluded. */
 	countAbortableBackground(): number {
 		let count = 0
 		for (const queued of this.queue) {

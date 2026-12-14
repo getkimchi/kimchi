@@ -1968,7 +1968,7 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		// Remote runs survive the process — they are owned by the worker and
 		// resumable via kimchi --session (remote-run-persistence.ts).
 		// The notice must count exactly what abortAll kills: abortAll's return
-		// also includes transients and the call spares remote runs, so the
+		// also includes foreground runs and the call spares remote runs, so the
 		// manager mirrors its own kill list (queued + active local background).
 		const backgroundAborted = manager.countAbortableBackground()
 		manager.abortAll({ skipRemote: true })
