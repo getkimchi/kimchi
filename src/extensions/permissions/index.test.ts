@@ -6824,6 +6824,8 @@ describe("auto as the built-in default", () => {
 	})
 
 	it("tells the user once when the startup migration dropped the legacy default", async () => {
+		// An existing install: past its first start, it has a settings.json.
+		writeFileSync(join(attributionDir, "settings.json"), "{}")
 		pinDefaultMode("default")
 		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, removedLegacyDefault: true })
 		const notices = (ctx: ExtensionContext) =>

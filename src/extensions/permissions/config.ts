@@ -386,12 +386,14 @@ export type PermissionModeMigrationResult =
 	| { ok: true; removedLegacyDefault: boolean; path: string }
 	| { ok: false; error: string; path: string }
 
-/** Set when this process's startup migration removed the legacy "default"; consumed once by the first session. */
+/** Set when this process's startup migration moved an existing install to auto; consumed once by the first session. */
 let legacyDefaultNoticePending = false
 
 /**
  * Whether the startup migration just moved the user off the legacy "default"
- * mode. True at most once per process, so exactly one session tells the user.
+ * built-in mode: an existing install whose global permissions.json chose no
+ * other mode (no file, no defaultMode, or the removed "default"). True at
+ * most once per process, so exactly one session tells the user.
  */
 export function takeLegacyDefaultMigrationNotice(): boolean {
 	const pending = legacyDefaultNoticePending
@@ -415,6 +417,11 @@ export function takeLegacyDefaultMigrationNotice(): boolean {
  * another session saves concurrently is never lost. An unreadable or invalid
  * file is refused, never replaced, and the marker is left unset so the next
  * start retries. Never rejects.
+ *
+ * Every existing install that did not choose plan, auto or yolo in its global
+ * file is told once: most never had a permissions.json, and their starting
+ * mode changes too. A fresh install (no settings.json yet) has nothing to be
+ * told.
  */
 export async function runPermissionModeMigration(): Promise<PermissionModeMigrationResult> {
 	const path = userConfigPath()
@@ -429,9 +436,11 @@ export async function runPermissionModeMigration(): Promise<PermissionModeMigrat
 	}
 	try {
 		let removedLegacyDefault = false
+		let choseOtherMode = false
 		if (existsSync(path)) {
 			await updateConfigFile(path, (raw) => {
 				const existing: Record<string, unknown> = { ...requireValidConfig(path, raw) }
+				choseOtherMode = existing.defaultMode !== undefined && existing.defaultMode !== "default"
 				if (existing.defaultMode !== "default") return undefined
 				// biome-ignore lint/performance/noDelete: the key must be absent from the written file, not undefined
 				delete existing.defaultMode
@@ -448,7 +457,7 @@ export async function runPermissionModeMigration(): Promise<PermissionModeMigrat
 				[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
 			})
 		}
-		if (removedLegacyDefault) legacyDefaultNoticePending = true
+		if (settingsExist && !choseOtherMode) legacyDefaultNoticePending = true
 		return { ok: true, removedLegacyDefault, path }
 	} catch (err) {
 		return {

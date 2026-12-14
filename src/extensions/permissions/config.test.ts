@@ -595,6 +595,8 @@ describe("runPermissionModeMigration", () => {
 		const { loaded } = loadConfig({ cwd: tmpCwd })
 		expect(loaded.config.defaultMode).toBe("auto")
 		expect(loaded.defaultModeConfigured).toBe(false)
+		// Nothing changed for a fresh install: it starts in auto from the first run.
+		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
 	})
 
 	it("removes a product-written default once, keeping permissions.json readable by older builds", async () => {
@@ -684,11 +686,37 @@ describe("runPermissionModeMigration", () => {
 		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
 	})
 
-	it("raises no notice when nothing was removed", async () => {
+	it.each([
+		["no permissions.json", undefined],
+		["a permissions.json without defaultMode", { allow: ["read"] }],
+	])("tells an upgrading install with %s once, and leaves permissions.json as it was", async (_label, config) => {
+		// Most installs never saved rules, so they have no file, yet their
+		// starting mode moves from "default" to auto just the same.
 		const userDir = seedAgentDir()
-		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		const path = join(userDir, "permissions.json")
+		if (config) writeFileSync(path, JSON.stringify(config))
 
 		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, removedLegacyDefault: false })
+
+		expect(takeLegacyDefaultMigrationNotice()).toBe(true)
+		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
+		expect(existsSync(path) ? JSON.parse(readFileSync(path, "utf-8")) : undefined).toEqual(config)
+		expect(readSettings(userDir)[PERMISSION_MODE_MIGRATION_KEY]).toBe(PERMISSION_MODE_MIGRATION_VERSION)
+	})
+
+	it.each(["plan", "auto", "yolo"] as const)("raises no notice when the user chose %s", async (mode) => {
+		const userDir = seedAgentDir()
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: mode }))
+
+		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, removedLegacyDefault: false })
+		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
+	})
+
+	it("raises no notice on a start after the migration ran", async () => {
+		seedAgentDir({ [PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION })
+
+		await runPermissionModeMigration()
+
 		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
 	})
 

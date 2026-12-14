@@ -5,6 +5,7 @@ import { fullText, STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.
 import {
 	createKimchiFixture,
 	launchKimchi,
+	markAsUpgradedInstall,
 	PROMPT_READY,
 	readHarnessSettings,
 	runKimchiSession,
@@ -15,8 +16,9 @@ import {
 // Permission-mode default and stickiness in a real TUI process: a fresh
 // install starts in the built-in auto default, a shift+tab choice is written
 // to the user's global permissions.json, and a restarted harness (new process,
-// new session) resolves the saved mode. The startup migration moves a config
-// off the old built-in default once and records that in settings.json.
+// new session) resolves the saved mode. On an install upgrading from the old
+// built-in default, the startup migration removes a product-written "default"
+// once, records that in settings.json, and tells the user once.
 
 test.use(TUI_TEST_CONFIG)
 
@@ -50,8 +52,8 @@ test("fresh session starts in auto and a shift+tab choice survives a real restar
 		launchKimchi(terminal, fixture, [], NO_MODE_ENV, { exitMarker })
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 
-		// Fresh install: the startup marked the migration done in settings.json
-		// and pinned no defaultMode, so the built-in default applies.
+		// Fresh install: settings.json carries the migration marker from the
+		// first-run seeding and no defaultMode is pinned, so the built-in default applies.
 		expect(existsSync(userPermissions(fixture.homeDir))).toBe(false)
 		expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
 		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
@@ -87,6 +89,7 @@ test("an old config's product-written default is migrated to auto once", async (
 	try {
 		// What an older Kimchi left behind: saving rules baked the then-built-in
 		// "default" mode into the user config.
+		markAsUpgradedInstall(fixture.homeDir)
 		writeFileSync(
 			userPermissions(fixture.homeDir),
 			JSON.stringify({ defaultMode: "default", allow: ["read"], classifierTimeoutMs: 4000 }),
@@ -117,6 +120,31 @@ test("an old config's product-written default is migrated to auto once", async (
 	}
 })
 
+test("an upgraded install that never saved permissions is told once about auto", async ({ terminal }) => {
+	const fixture = await createKimchiFixture({ responses: [{ stream: ["Understood."] }] })
+
+	try {
+		// Most installs never saved rules, so they have no permissions.json, yet
+		// their starting mode moves from "default" to auto just the same.
+		markAsUpgradedInstall(fixture.homeDir)
+
+		launchKimchi(terminal, fixture, [], NO_MODE_ENV)
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+
+		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
+			timeoutMs: STARTUP_TIMEOUT_MS,
+			full: false,
+		})
+		await waitForText(terminal, "now starts in auto mode", { timeoutMs: STARTUP_TIMEOUT_MS })
+		// Nothing to migrate: no file is created, and the marker stops a repeat.
+		expect(existsSync(userPermissions(fixture.homeDir))).toBe(false)
+		expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
+	} finally {
+		await stopKimchi(terminal)
+		await fixture.stop()
+	}
+})
+
 test("a first-launch ferment-oneshot run resolves auto from an unmarked legacy default", async ({ terminal }) => {
 	// First launch with what an older Kimchi left behind (a product-written
 	// defaultMode "default") and an org policy that disallows default: the
@@ -136,6 +164,7 @@ test("a first-launch ferment-oneshot run resolves auto from an unmarked legacy d
 			// the fake server's default "fake response" text.
 			startupText: "fake response",
 			seedHome: (homeDir) => {
+				markAsUpgradedInstall(homeDir)
 				writeFileSync(userPermissions(homeDir), JSON.stringify({ defaultMode: "default", allow: ["read"] }))
 			},
 			policy: { modes: { plan: true, default: false, auto: true, yolo: false } },

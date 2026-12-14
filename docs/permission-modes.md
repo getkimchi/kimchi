@@ -52,8 +52,14 @@ the one refused.
 
 Before auto, the built-in mode was `default`, and saving allow/deny rules wrote
 `"defaultMode": "default"` into the user's file even when the user never chose it. On the
-first start after upgrading, Kimchi removes that value once and tells the user in the
-first session with a UI. Any other saved mode stays. The migration records that it ran
+first start after upgrading, Kimchi removes that value once. Any other saved mode stays.
+
+The first session with a UI after the upgrade tells the user that Kimchi now starts in
+auto, unless the global file already chose `plan`, `auto` or `yolo`. That covers most
+users, who never saved rules and so have no `permissions.json` at all: their starting mode
+changes too. A fresh install is not told; it starts in auto from the first run.
+
+The migration records that it ran
 as `"permissionModeMigration": 1` in the harness `settings.json`, never in
 `permissions.json`: older Kimchi builds reject unknown keys there, and a downgrade would
 then drop the whole file, rules included. A fresh install gets the marker with its

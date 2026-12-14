@@ -126,6 +126,8 @@ describe("permission mode default and stickiness on ACP", () => {
 		fixture = await startAcpFixture({
 			artifactName: "acp-permission-default-migration",
 			homeDirOverride: home,
+			// An install upgrading from the old built-in default: no migration marker.
+			settings: { permissionModeMigration: undefined },
 			responses: [{ stream: ["Migrated session."] }],
 		})
 
