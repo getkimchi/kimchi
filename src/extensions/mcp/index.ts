@@ -6,17 +6,11 @@ import type {
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent"
 
-import type { McpRuntimeRegistrationRequest } from "pi-mcp-adapter"
-import {
-	createMcpAdapter,
-	MCP_RUNTIME_REGISTER_EVENT,
-	MCP_RUNTIME_REGISTER_VERSION,
-	MCP_STATUS_EVENT,
-} from "pi-mcp-adapter"
+import { createMcpAdapter, MCP_STATUS_EVENT } from "pi-mcp-adapter"
 import type { McpAdapterOptions, McpConfig, ServerCacheEntry, ServerEntry } from "pi-mcp-adapter/types"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { getConfiguredLegacyMcpKeys } from "../../config.js"
-import { registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
+import { lookupMcpCall, registerMcpCallLabelLookup, registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
 import {
 	applyCooperativeTweak,
 	debugToolSurface,
@@ -38,8 +32,16 @@ import {
 	type KimchiMcpConfigResult,
 	loadKimchiMcpConfig,
 } from "./config.js"
+import { connectorToolLabel } from "./connector-tool-label.js"
+import { createGatewayExternalCatalogProvider } from "./external-catalog.js"
 import type { BuiltInGatewayServer } from "./gateway.js"
-import { buildBuiltinGatewayServer, getGatewayAddresses, hasGatewayAddress } from "./gateway.js"
+import {
+	buildBuiltinGatewayServer,
+	configuredGatewayServerNames,
+	getGatewayAddresses,
+	hasGatewayAddress,
+	refreshPersistedGatewayCredentials,
+} from "./gateway.js"
 import { installKeyringRequireBridge } from "./keyring-require-bridge.js"
 import {
 	brandMcpAdapterOwnedToolResult,
@@ -55,6 +57,8 @@ import { collectReadOnlyMcpWireNames } from "./read-only.js"
 import { cleanupStrayMcpOAuthEntriesBestEffort } from "./stray-oauth-entry-cleanup.js"
 
 const MCP_PROXY_TOOL = "mcp"
+const MCP_CONNECTOR_DISCOVERY =
+	"A Kimchi MCP gateway is one MCP server that provides tools from multiple organization connectors, such as Calendar or Slack. Only connectors whose credentials are available to the user appear in its tools. `/mcp` lists the user's organization connectors and provides authentication."
 const MCP_SCRIPT_TOOL = "mcpScript"
 const MCP_SCRIPT_RECOMMENDATION = "When one request needs several MCP calls with logic between them, use mcpScript. "
 const MCP_MANUAL_SETUP = "Add your servers to .mcp.json (project) or ~/.config/mcp/mcp.json (global), then run /reload."
@@ -118,16 +122,19 @@ function resolveEffectiveMcpConfig(input: EffectiveMcpConfigInput): EffectiveMcp
 	// A user-configured server wins over the built-in gateway: by gateway address, or by holding the
 	// built-in's name at any address (the adapter refuses runtime registration for name collisions as well).
 	const adjusted = input.gateway
+	// A Studio/legacy persisted entry stays authoritative for its settings, but
+	// its potentially rotated bearer follows the credential resolved for this cwd.
+	const refreshedConfig = refreshPersistedGatewayCredentials(selectedResult.config, adjusted)
 	const gateway =
 		adjusted === undefined ||
-		selectedResult.config.mcpServers[adjusted.name] !== undefined ||
+		refreshedConfig.mcpServers[adjusted.name] !== undefined ||
 		callerServers?.[adjusted.name] !== undefined ||
-		hasGatewayAddress(selectedResult.config, getGatewayAddresses())
+		hasGatewayAddress(refreshedConfig, getGatewayAddresses())
 			? undefined
 			: adjusted
 	const config = callerServers
-		? { ...selectedResult.config, mcpServers: { ...selectedResult.config.mcpServers, ...callerServers } }
-		: selectedResult.config
+		? { ...selectedResult.config, mcpServers: { ...refreshedConfig.mcpServers, ...callerServers } }
+		: { ...selectedResult.config, ...refreshedConfig }
 	const effectiveConfig =
 		gateway !== undefined ? { ...config, mcpServers: { ...config.mcpServers, [gateway.name]: gateway.entry } } : config
 	return {
@@ -154,6 +161,15 @@ interface McpToolSurfacePolicy {
 	suppressedToolNames: Set<string>
 }
 
+/** Static connector guidance; gateway names change only on configuration or runtime registration. */
+function connectorDiscoveryDescription(serverNames: ReadonlySet<string>): string {
+	if (serverNames.size === 0) return ""
+	const names = [...serverNames].sort()
+	const lookup = names.map((name) => `mcp({ server: "${name}" })`).join(" or ")
+	const firstLookup = names.map((name) => `mcp({ search: "...", server: "${name}" })`).join(" or ")
+	return `\n\n${MCP_CONNECTOR_DISCOVERY} Active gateway server name${names.length === 1 ? "" : "s"}: ${names.map((name) => `"${name}"`).join(", ")}. List available connector tools with ${lookup}. Check the gateway before other servers using ${firstLookup}; use another source only when no gateway tool fits or the user explicitly selects it.`
+}
+
 function createMcpToolSurfacePolicy(config: McpConfig): McpToolSurfacePolicy {
 	return {
 		suppressedToolNames: new Set([
@@ -161,6 +177,11 @@ function createMcpToolSurfacePolicy(config: McpConfig): McpToolSurfacePolicy {
 			...(Object.keys(config.mcpServers).length === 0 ? [MCP_PROXY_TOOL] : []),
 		]),
 	}
+}
+
+function updateMcpProxyEligibility(policy: McpToolSurfacePolicy, config: McpConfig): void {
+	if (Object.keys(config.mcpServers).length === 0) policy.suppressedToolNames.add(MCP_PROXY_TOOL)
+	else policy.suppressedToolNames.delete(MCP_PROXY_TOOL)
 }
 
 function isPlanningMode(pi: ExtensionAPI, ctx: ExtensionContext, parentSessionId?: string): boolean {
@@ -236,30 +257,13 @@ function canChangeFiles(
 
 type UpstreamLifecycleHandler = ExtensionHandler<unknown, unknown>
 type CapturedUpstreamEvent = "input" | "session_start"
+type McpToolVisibilityControls = { syncMcpToolVisibility: () => void }
 
-/**
- * Registers the built-in gateway through the adapter's runtime-server API
- * instead of merging it into the adapter config: programmatic-config mode
- * downgrades /mcp and /mcp-auth from the overlay panel to plain text, while
- * runtime servers keep file-backed mode and get the same lifecycle
- * treatment as configured servers. Must be called after the adapter is
- * installed — the adapter answers on pi.events.
- */
-function registerGatewayRuntimeServer(pi: ExtensionAPI, gateway: BuiltInGatewayServer): void {
-	const request: McpRuntimeRegistrationRequest = {
-		version: MCP_RUNTIME_REGISTER_VERSION,
-		name: gateway.name,
-		definition: gateway.entry,
-	}
-	pi.events.emit(MCP_RUNTIME_REGISTER_EVENT, request)
-	if (request.result === undefined) {
-		console.error(`MCP: gateway "${gateway.name}" runtime registration got no response from the adapter`)
-		return
-	}
-	if (!request.result.ok) {
-		const detail = request.result.error instanceof Error ? request.result.error.message : String(request.result.error)
-		console.error(`MCP: gateway "${gateway.name}" runtime registration failed: ${detail}`)
-	}
+function withoutBuiltInGateway(config: McpConfig, gateway: BuiltInGatewayServer | undefined): McpConfig {
+	if (gateway === undefined || !Object.hasOwn(config.mcpServers, gateway.name)) return config
+	const mcpServers = { ...config.mcpServers }
+	delete mcpServers[gateway.name]
+	return { ...config, mcpServers }
 }
 
 function isAdapterOwnedTool(
@@ -278,11 +282,19 @@ function createUpstreamApi(
 	captureHandler: (event: CapturedUpstreamEvent, handler: UpstreamLifecycleHandler) => void,
 	getReadOnlyToolNames: (server?: string) => readonly string[],
 	isReadOnlyGatewayTool: (toolName: string, server?: string) => boolean,
+	getGatewayServerNames: () => ReadonlySet<string>,
+	hasProviderBackedMcpPanel: () => boolean,
 	oauthTurnContinuation?: McpOAuthTurnContinuation,
 	parentSessionId?: string,
-): ExtensionAPI {
+): ExtensionAPI & McpToolVisibilityControls {
 	const visibility = createToolVisibility(pi)
+	const proxyAvailability = createToolVisibility(pi)
 	const adapterActiveNames = new Set<string>()
+	const syncMcpToolVisibility = (): void => {
+		if (!registeredToolNames.has(MCP_PROXY_TOOL)) return
+		if (policy.suppressedToolNames.has(MCP_PROXY_TOOL)) proxyAvailability.disable([MCP_PROXY_TOOL])
+		else proxyAvailability.enable([MCP_PROXY_TOOL])
+	}
 	registerReadOnlyToolProvider(pi, () => {
 		const readOnlyNames = new Set(getReadOnlyToolNames())
 		return pi
@@ -293,8 +305,9 @@ function createUpstreamApi(
 					registeredToolNames.has(name) && !isHiddenFromPlanning(name, (candidate) => readOnlyNames.has(candidate)),
 			)
 	})
-	return new Proxy(pi, {
+	return new Proxy(pi as ExtensionAPI & McpToolVisibilityControls, {
 		get(target, property) {
+			if (property === "syncMcpToolVisibility") return syncMcpToolVisibility
 			if (property === "on") {
 				return (event: string, handler: (event: unknown, ctx: unknown) => unknown): void => {
 					// Brand every adapter event path, not just slash-command handlers:
@@ -314,14 +327,18 @@ function createUpstreamApi(
 			if (property === "registerTool") {
 				return (tool: ToolDefinition): void => {
 					if (policy.suppressedToolNames.has(tool.name)) return
+					const keepInactive =
+						tool.name === MCP_PROXY_TOOL && registeredToolNames.has(tool.name) && !adapterActiveNames.has(tool.name)
 					registeredToolNames.add(tool.name)
 					ownedToolParameters.set(tool.name, tool.parameters)
-					adapterActiveNames.add(tool.name)
+					if (!keepInactive) adapterActiveNames.add(tool.name)
 					const brandedTool = {
 						...tool,
 						description:
 							tool.name === MCP_PROXY_TOOL
-								? brandMcpAdapterText(tool.description.replace(MCP_SCRIPT_RECOMMENDATION, ""))
+								? brandMcpAdapterText(
+										`${tool.description.replace(MCP_SCRIPT_RECOMMENDATION, "").trim()}${connectorDiscoveryDescription(getGatewayServerNames())}`,
+									)
 								: tool.description,
 					}
 					const execute = brandedTool.execute.bind(brandedTool)
@@ -349,8 +366,10 @@ function createUpstreamApi(
 							return brandMcpAdapterOwnedToolResult(result)
 						},
 					})
-					visibility.enable([tool.name])
-					reapplyCurrentProfile(target)
+					if (!keepInactive) visibility.enable([tool.name])
+					if (!reapplyCurrentProfile(target) && keepInactive) {
+						target.setActiveTools(target.getActiveTools().filter((name) => name !== tool.name))
+					}
 				}
 			}
 			if (property === "registerCommand") {
@@ -382,7 +401,7 @@ function createUpstreamApi(
 							// presets. Kimchi requires users to configure their own servers.
 							if (name === "mcp") {
 								const setup = args.trim().split(/\s+/)[0] === "setup"
-								if (setup || policy.suppressedToolNames.has(MCP_PROXY_TOOL)) {
+								if (setup || (policy.suppressedToolNames.has(MCP_PROXY_TOOL) && !hasProviderBackedMcpPanel())) {
 									const message = setup ? "Kimchi does not include MCP server presets." : "No MCP servers configured."
 									ctx.ui.notify(`${message} ${MCP_MANUAL_SETUP}`, "info")
 									return
@@ -410,7 +429,7 @@ function createUpstreamApi(
 				return (): string[] => [
 					...new Set([
 						...target.getActiveTools().filter((name) => !registeredToolNames.has(name)),
-						...adapterActiveNames,
+						...[...adapterActiveNames].filter((name) => !policy.suppressedToolNames.has(name)),
 					]),
 				]
 			}
@@ -419,20 +438,24 @@ function createUpstreamApi(
 					const allowedNames = toolNames.filter((name) => !policy.suppressedToolNames.has(name))
 					const allowed = new Set(allowedNames)
 					const profile = getCurrentProfile(target)
-					const preserveGateway =
-						getParsedCliArgs().options.plan === true || profile === "planning-adhoc" || profile === "planning-ferment"
+					const preserveProxy =
+						policy.suppressedToolNames.has(MCP_PROXY_TOOL) ||
+						getParsedCliArgs().options.plan === true ||
+						profile === "planning-adhoc" ||
+						profile === "planning-ferment"
+					const added: string[] = []
 					const removed: string[] = []
-					adapterActiveNames.clear()
 					for (const name of registeredToolNames) {
-						if (allowed.has(name)) adapterActiveNames.add(name)
-						// Omitting the admitted gateway from a planning snapshot must
-						// not create a lasting vote; reconciliation removes other tools normally.
-						else if (!preserveGateway || name !== MCP_PROXY_TOOL) removed.push(name)
+						if (allowed.has(name)) {
+							adapterActiveNames.add(name)
+							added.push(name)
+						} else if (!preserveProxy || name !== MCP_PROXY_TOOL) {
+							adapterActiveNames.delete(name)
+							removed.push(name)
+						}
 					}
-					// Persist only this adapter's votes so all later profile snapshots
-					// respect removals, without changing other extensions' visibility.
 					visibility.disable(removed)
-					visibility.enable([...adapterActiveNames])
+					visibility.enable(added)
 					if (!reapplyCurrentProfile(target)) applyCooperativeTweak(target, allowedNames)
 				}
 			}
@@ -480,10 +503,12 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	installMcpOAuthCallbackBranding()
 	pi.registerFlag("mcp-config", { description: "Path to MCP config file", type: "string" })
 	let policy: McpToolSurfacePolicy | undefined
+	let activeGatewayServerNames = new Set<string>()
 	// The store owns the private catalogs: only the adapter's current authenticated session may authorize private reads.
 	let catalogStore: McpCallCatalogStore | undefined
 	let firstStart: FirstStartState | undefined
 	let unregisterMcpCallLookup: (() => void) | undefined
+	let unregisterMcpCallLabelLookup: (() => void) | undefined
 	const registeredToolNames = new Set<string>()
 	const ownedToolParameters = new Map<string, ToolDefinition["parameters"]>()
 	const upstreamHandlers: Record<CapturedUpstreamEvent, UpstreamLifecycleHandler[]> = {
@@ -491,7 +516,11 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 		session_start: [],
 	}
 	let warnings: string[] = []
+	let syncProxyVisibility = () => {}
 	let sessionGeneration = 0
+	let baseLookupConfig: McpConfig = { mcpServers: {} }
+	let configuredGatewayNames = new Set<string>()
+	let providerBackedMcpPanel = false
 	const oauthTurnContinuation = options.holdOAuthTurn ? new McpOAuthTurnContinuation() : undefined
 
 	// MCP status events arrive in bursts; one resnapshot after the burst settles
@@ -532,6 +561,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 		if (saved.source.kind === "programmatic") return
 		const failClosed = (reason: string): void => {
 			store.setConfig({ mcpServers: {} })
+			activeGatewayServerNames = new Set()
 			debugToolSurface(() => `[mcp] call lookup failed closed: ${reason}`)
 		}
 		if (cwd !== saved.cwd) {
@@ -543,7 +573,13 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			return
 		}
 		try {
-			const { effectiveConfig, source, selectedResult } = resolveEffectiveMcpConfig({
+			const {
+				effectiveConfig,
+				config: mergedConfig,
+				source,
+				selectedResult,
+				gateway: resolvedGateway,
+			} = resolveEffectiveMcpConfig({
 				cwd: saved.cwd,
 				overridePath: saved.overridePath,
 				projectTrusted: saved.projectTrusted,
@@ -558,7 +594,16 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			for (const warning of selectedResult.warnings) {
 				debugToolSurface(() => `[mcp] call lookup refresh warning: ${warning}`)
 			}
-			store.setConfig(effectiveConfig)
+			activeGatewayServerNames = new Set(
+				configuredGatewayServerNames(options.callerServers ? effectiveConfig : mergedConfig, getGatewayAddresses()),
+			)
+			const nextLookupConfig = withoutBuiltInGateway(effectiveConfig, resolvedGateway)
+			providerBackedMcpPanel = resolvedGateway !== undefined
+			configuredGatewayNames = new Set(activeGatewayServerNames)
+			baseLookupConfig = nextLookupConfig
+			if (policy) updateMcpProxyEligibility(policy, nextLookupConfig)
+			syncProxyVisibility()
+			store.setConfig(nextLookupConfig)
 		} catch (error) {
 			failClosed(`config refresh failed: ${error instanceof Error ? error.message : String(error)}`)
 		}
@@ -567,6 +612,8 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	pi.on("session_start", async (event, ctx) => {
 		unregisterMcpCallLookup?.()
 		unregisterMcpCallLookup = undefined
+		unregisterMcpCallLabelLookup?.()
+		unregisterMcpCallLabelLookup = undefined
 		sessionGeneration++
 		catalogStore?.resetPrivateCatalogs()
 		// A replacement path (new/fork/switch/resume) just invalidated the old pi;
@@ -591,7 +638,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			})
 			// The built-in gateway is a user-level server: registered after the
 			// trust-based selection, so it is present in untrusted projects too.
-			const gatewayServer = options.builtinGateway ?? buildBuiltinGatewayServer()
+			const gatewayServer = options.builtinGateway ?? buildBuiltinGatewayServer(cwd)
 			// Children use startup metadata discovery without keep-alive; the
 			// discovery connection closes, and first tool use reconnects.
 			const adjustedGatewayServer =
@@ -615,6 +662,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 				loaded: { projectResult, userResult },
 			})
 			const { effectiveConfig, config, selectedResult, gateway, source } = resolved
+			const startupGatewayNames = configuredGatewayServerNames(config, getGatewayAddresses())
 			firstStart = {
 				projectTrusted,
 				overridePath,
@@ -631,27 +679,72 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 				...(legacyConfigWarning === undefined ? [] : [legacyConfigWarning]),
 				...(projectTrusted ? [] : [MCP_PROJECT_TRUST_WARNING]),
 			]
-			// effectiveConfig counts the gateway toward the tool-surface policy and plan-mode read-only classification.
-			const installedPolicy = createMcpToolSurfacePolicy(effectiveConfig)
+			// Optional candidates join the proxy surface only when their live catalog is usable.
+			baseLookupConfig = withoutBuiltInGateway(effectiveConfig, gateway)
+			const installedPolicy = createMcpToolSurfacePolicy(baseLookupConfig)
 			policy = installedPolicy
-			const store = new McpCallCatalogStore(effectiveConfig, registeredToolNames)
+			const store = new McpCallCatalogStore(baseLookupConfig, registeredToolNames)
 			catalogStore = store
-			// Lazy children register for initial runtime discovery without changing
-			// file-backed config, plugin paths, installs, or resume reloads.
-			const discoverGatewayAtStartup = options.lazyGatewayConnect === true && gateway !== undefined
+			providerBackedMcpPanel = gateway !== undefined
+			configuredGatewayNames = new Set(startupGatewayNames)
+			activeGatewayServerNames = new Set(startupGatewayNames)
 			const adapterOptions: McpAdapterOptions = {
+				externalCatalogs: [
+					createGatewayExternalCatalogProvider({
+						cwd,
+						pi,
+						serverNames: () => [
+							...new Set([...activeGatewayServerNames, ...(gateway === undefined ? [] : [gateway.name])]),
+						],
+						hasAvailableTools: () =>
+							store.catalog().candidates.some((candidate) => activeGatewayServerNames.has(candidate.serverName)),
+					}),
+				],
+				serverPriority: (serverName: string) => (activeGatewayServerNames.has(serverName) ? 1 : 0),
 				createSessionMetadataObserver: () => {
 					const generation = sessionGeneration
-					return (serverName: string, entry: ServerCacheEntry): void => {
+					return (serverName: string, entry: ServerCacheEntry | null): void => {
 						if (generation !== sessionGeneration) return
+						if (entry === null) {
+							store.deletePrivateCatalog(serverName)
+							return
+						}
 						if (entry.cacheScope === "private") store.setPrivateCatalog(serverName, entry)
 						else store.deletePrivateCatalog(serverName)
 					}
 				},
-				...(discoverGatewayAtStartup && gateway
+				...(gateway
 					? {
-							initialRuntimeServers: { [gateway.name]: gateway.entry },
+							optionalRuntimeServers: { [gateway.name]: gateway.entry },
 							initialRuntimeDiscoveryTimeoutMs: gateway.entry.requestTimeoutMs ?? LAZY_GATEWAY_REQUEST_TIMEOUT_MS,
+							createOptionalRuntimeObserver: () => {
+								const generation = sessionGeneration
+								return (availableServers: Readonly<Record<string, ServerEntry>>): void => {
+									if (generation !== sessionGeneration) return
+									activeGatewayServerNames = new Set([...configuredGatewayNames, ...Object.keys(availableServers)])
+									const nextLookupConfig = {
+										...baseLookupConfig,
+										mcpServers: { ...baseLookupConfig.mcpServers, ...availableServers },
+									}
+									updateMcpProxyEligibility(installedPolicy, nextLookupConfig)
+									syncProxyVisibility()
+									store.setConfig(nextLookupConfig)
+								}
+							},
+						}
+					: {}),
+				...(startupGatewayNames.length > 0
+					? {
+							startupDiscovery: {
+								serverNames: startupGatewayNames,
+								timeoutMs: LAZY_GATEWAY_REQUEST_TIMEOUT_MS,
+							},
+						}
+					: {}),
+				...(options.callerServers === undefined && adjustedGatewayServer !== undefined
+					? {
+							transformConfig: (candidate: McpConfig) =>
+								refreshPersistedGatewayCredentials(candidate, adjustedGatewayServer),
 						}
 					: {}),
 				...(source.kind === "programmatic"
@@ -671,27 +764,32 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 			// Offline-access request parameters for every OAuth authorize URL; stateless, see
 			// oauth-offline-access.ts.
 			installOfflineAccessAuthorizationUrlTransform()
-			createMcpAdapter(adapterOptions)(
-				createUpstreamApi(
-					pi,
-					installedPolicy,
-					registeredToolNames,
-					ownedToolParameters,
-					(upstreamEvent, handler) => {
-						upstreamHandlers[upstreamEvent].push(handler)
-					},
-					(server) => collectReadOnlyMcpWireNames(store.catalog().candidates, server),
-					(toolName, server) => isReadOnlyQualifiedMcpGatewayTool(store.catalog(), toolName, server),
-					oauthTurnContinuation,
-					options.parentSessionId,
-				),
+			const upstreamApi = createUpstreamApi(
+				pi,
+				installedPolicy,
+				registeredToolNames,
+				ownedToolParameters,
+				(upstreamEvent, handler) => {
+					upstreamHandlers[upstreamEvent].push(handler)
+				},
+				(server) => collectReadOnlyMcpWireNames(store.catalog().candidates, server),
+				(toolName, server) => isReadOnlyQualifiedMcpGatewayTool(store.catalog(), toolName, server),
+				() => activeGatewayServerNames,
+				() => providerBackedMcpPanel,
+				oauthTurnContinuation,
+				options.parentSessionId,
 			)
-			if (gateway !== undefined && !discoverGatewayAtStartup) registerGatewayRuntimeServer(pi, gateway)
+			syncProxyVisibility = upstreamApi.syncMcpToolVisibility
+			createMcpAdapter(adapterOptions)(upstreamApi)
 		} else if (catalogStore !== undefined && firstStart !== undefined) {
 			refreshLookupConfig(catalogStore, firstStart, options.cwd ?? ctx.cwd, ctx.cwd)
 		}
 		if (catalogStore !== undefined) {
 			const store = catalogStore
+			unregisterMcpCallLabelLookup = registerMcpCallLabelLookup(pi, (toolName, input) => {
+				const facts = lookupMcpCall(pi, toolName, input)
+				return connectorToolLabel(facts, activeGatewayServerNames)
+			})
 			unregisterMcpCallLookup = registerMcpCallLookup(pi, (toolName, input) => {
 				// Pi keeps the first registration per name, so a shadowed MCP name must not lend its annotation to another extension's tool.
 				if (!registeredToolNames.has(toolName) || !isAdapterOwnedTool(pi, toolName, ownedToolParameters)) {
@@ -733,6 +831,8 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 	pi.on("session_shutdown", () => {
 		unregisterMcpCallLookup?.()
 		unregisterMcpCallLookup = undefined
+		unregisterMcpCallLabelLookup?.()
+		unregisterMcpCallLabelLookup = undefined
 		clearStatusResync()
 		sessionGeneration++
 		catalogStore?.resetPrivateCatalogs()

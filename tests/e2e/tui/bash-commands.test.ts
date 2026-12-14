@@ -4,7 +4,13 @@ import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
 import { fullText, viewText, waitForText } from "./support/assertions.js"
 import type { FakeToolCall } from "./support/fake-openai-server.js"
-import { PROMPT_READY, runKimchiSession, setCollapseWorkMode, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	PROMPT_READY,
+	runKimchiSession,
+	setCollapseWorkMode,
+	setQuietWork,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -18,6 +24,8 @@ test("Bash uses one descriptive header like Grep and expands the submitted comma
 			env: { KIMCHI_PERMISSIONS: "yolo" },
 			seedHome: (home, workDir) => {
 				setCollapseWorkMode(home, "tools")
+				// These tests read the classic Bash block, which quiet work folds into a row.
+				setQuietWork(home, false)
 				writeFileSync(join(workDir, "sample.txt"), "card-output\n")
 			},
 			responses: [
@@ -44,13 +52,13 @@ test("Bash uses one descriptive header like Grep and expands the submitted comma
 			terminal.submit("Compare the tool cards")
 			await waitForText(terminal, "Card comparison complete.", { full: false })
 			await waitForText(terminal, "searched for 1 pattern", { full: false })
-			await waitForText(terminal, "ran 1 operation", { full: false })
+			await waitForText(terminal, "ran 1 command", { full: false })
 			const collapsed = viewText(terminal)
 			// Completed work folds into one "Worked for" row: neither tool row is
 			// repeated in the collapsed transcript.
 			expect(collapsed).toContain("Worked for")
 			expect(collapsed).toContain("searched for 1 pattern")
-			expect(collapsed).toContain("ran 1 operation")
+			expect(collapsed).toContain("ran 1 command")
 			// Duplicate-row regressions are the most likely failure of this feature:
 			// each tool row must appear exactly zero times while folded...
 			expect(collapsed.match(/● Grep "card-output"/g) ?? []).toHaveLength(0)
@@ -58,6 +66,15 @@ test("Bash uses one descriptive header like Grep and expands the submitted comma
 			expect(collapsed).not.toContain(command)
 			expect(collapsed).not.toMatch(/Command [a-f0-9-]{36}/)
 			trace.step("Grep and Bash fold into one Worked-for row")
+			// ctrl+o steps folded → open → full. The hint text marks each state,
+			// so every wait targets the state it checks, not a timing window.
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "(ctrl+o for full output)", { full: false })
+			const opened = viewText(terminal)
+			expect(opened.match(/● Grep "card-output"/g) ?? []).toHaveLength(1)
+			expect(opened.match(/● Bash Check card output/g) ?? []).toHaveLength(1)
+			expect(opened).not.toContain(command)
+			trace.step("first ctrl+o opens the row into its tool headers")
 			terminal.keyPress("o", { ctrl: true })
 			await waitForText(terminal, command, { full: false })
 			const expanded = viewText(terminal)
@@ -228,6 +245,8 @@ test("inspect a running Bash command without interrupting it or asking the model
 			env: { KIMCHI_PERMISSIONS: "default" },
 			seedHome: (home, workDir) => {
 				setCollapseWorkMode(home, "tools")
+				// These tests read the classic Bash block, which quiet work folds into a row.
+				setQuietWork(home, false)
 				for (const [file, text] of Object.entries({
 					"initial.txt": "output-before-checkin",
 					"waiting.txt": "output-during-control-wait",
@@ -294,21 +313,20 @@ test("inspect a running Bash command without interrupting it or asking the model
 			trace.step("initial output visible before the handoff")
 
 			await waitForText(terminal, "The command is still running", { full: false, timeoutMs: 20_000 })
-			await waitForText(terminal, "Working for", { full: false })
+			await waitForText(terminal, "Bash Control", { full: false })
 			expect(requests()).toHaveLength(2)
-			// The handed-off command's call row folds into the run summary; its live
-			// output and identity stay visible through the Bash Control row.
-			expect(viewText(terminal)).toContain("Working for")
-			expect(viewText(terminal)).not.toContain("Snapshot at check-in")
-			expect(viewText(terminal)).not.toMatch(/Command [a-f0-9-]{36}/)
-			expect(viewText(terminal)).not.toContain("cat initial.txt")
-			trace.step("same command streams output during the control wait")
+			// Live work never folds: the running command keeps its own card, and the
+			// assistant text splits it from the Bash Control call.
+			const live = viewText(terminal)
+			expect(live).toContain("● Bash Inspect streaming command")
+			expect(live).toContain("output-before-checkin")
+			expect(live).not.toContain("Working for")
+			expect(live).not.toContain("Worked for")
+			expect(live).not.toContain("Snapshot at check-in")
+			expect(live).not.toMatch(/Command [a-f0-9-]{36}/)
+			expect(live).not.toContain("cat initial.txt")
+			trace.step("running command stays a live card during the control wait")
 			const inputBeforeInspection = editorRow()
-			// Expand the folded run so the streaming output keeps its scroll position
-			// above the /processes menu (folding compresses the transcript).
-			terminal.keyPress("o", { ctrl: true })
-			await waitForText(terminal, "cat initial.txt", { full: false })
-			trace.step("expanded run reveals the submitted script")
 
 			terminal.submit("/processes")
 			await waitForText(terminal, "Enter inspect", { full: false })

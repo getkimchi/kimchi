@@ -3,9 +3,9 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
 import { findModelByRef } from "../../shared/model-ref.js"
 
 export const DEFAULT_CLASSIFIER_CANDIDATE_REFS = [
-	"kimchi-dev/deepseek-v4-flash-0731",
+	"kimchi-dev/minimax-m3.1-flash",
+	"kimchi-dev/ergo-1.0",
 	"kimchi-dev/glm-5.3-flash",
-	"kimchi-dev/minimax-m3",
 ] as const
 
 /** The only classifier seam that knows the catalog's model preferences. */

@@ -28,6 +28,7 @@ import {
 	VStack,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
+import { markSeparateRun } from "../work-collapse/fold-units.js"
 import { sideChatAutocomplete } from "./autocomplete.js"
 import { applyFocusChrome } from "./focus-chrome.js"
 import { type Frame, rectContains, rectOf, type SideChatHost } from "./harness.js"
@@ -88,6 +89,8 @@ export class SideChatPanel {
 		this.theme = theme
 		this.cwd = options.cwd
 		this.title = options.title
+		// Side chat tools run in their own agent, not in the main session.
+		markSeparateRun(this.transcript)
 		this.scroll = new ScrollView(this.transcript, {
 			follow: "end",
 			primary: false,

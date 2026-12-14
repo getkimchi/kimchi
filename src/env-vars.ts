@@ -282,6 +282,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	// (see BRIDGE_E2E_SEAMS in src/extensions/work-attribution/host-ports.ts).
 	"KIMCHI_E2E_COST_REPORT_REFRESH_MS",
 
+	"KIMCHI_E2E_DISABLE_BUILTIN_GATEWAY",
 	// TUI-E2E seams read via readE2eSeam (src/extensions/remote-run, permissions)
 	"KIMCHI_E2E_FAKE_SANDBOX_GIT",
 	"KIMCHI_E2E_FAKE_REMOTE_COMPLETION",

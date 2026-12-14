@@ -249,7 +249,7 @@ V2 runtime accounting describes the working assistant turns and excludes accepte
 
 ## Ferment V1 boundary
 
-Ferment V1 remains the default-enabled, cross-session project mode. It persists JSON files under `.kimchi/ferments/`, tracks phases and steps, and owns workers, worktree metadata, and its own lifecycle runtime. See [docs/ferment.md](ferment.md) and [the V1 schema](ferment-storage-schema.md). Ferment V2 is a separate `extensions.ferment-v2` resource and does not migrate or replace V1 state.
+Ferment V1 persists JSON files under `.kimchi/ferments/`, tracks phases and steps, and owns workers, worktree metadata, and its own lifecycle runtime. It loads only behind `--ferment-oneshot` or `--init-git`; V3 owns the ordinary `/ferment` command. Ferment V2 is a separate `extensions.ferment-v2` resource and does not migrate or replace V1 state. See [docs/ferment.md](ferment.md) for the V3 flow and legacy flags.
 
 ## Implementation references
 

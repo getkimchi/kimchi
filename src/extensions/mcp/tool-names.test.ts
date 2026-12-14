@@ -1,6 +1,8 @@
 import { namespaceProxyName } from "pi-mcp-adapter"
 import { formatToolName, getServerPrefix, isToolExcluded, MAX_TOOL_NAME_LENGTH } from "pi-mcp-adapter/types"
 import { describe, expect, it, vi } from "vitest"
+// Pins the dist mirror, because the exported naming helpers above resolve there.
+import { logger } from "../../../node_modules/pi-mcp-adapter/dist/logger.js"
 
 // Provider-side contract (Anthropic custom tools): ^[a-zA-Z0-9_-]{1,128}$
 const PROVIDER_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
@@ -91,35 +93,34 @@ describe("formatToolName", () => {
 		expect(formatToolName("", "gh", "none")).toBe("tool")
 	})
 
-	it("truncates names beyond the provider limit, keeping the tool tail", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+	it("truncates names beyond the provider limit with a hash suffix", () => {
 		const tail = "t".repeat(30)
 		const name = formatToolName(tail, "a".repeat(120), "server")
 		expect(name.length).toBeLessThanOrEqual(MAX_TOOL_NAME_LENGTH)
-		expect(name.endsWith(tail)).toBe(true)
+		expect(name).toMatch(/_[0-9a-f]{8}$/)
 		expect(name).toMatch(PROVIDER_PATTERN)
-		warn.mockRestore()
 	})
 
 	it("truncates a tool name that alone exceeds the limit", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const name = formatToolName("b".repeat(200), "s", "server")
 		expect(name.length).toBe(MAX_TOOL_NAME_LENGTH)
-		warn.mockRestore()
 	})
 
-	it("warns once per overlong name, not on every call", () => {
+	it("logs every overlong name at debug level and never warns", () => {
+		const debug = vi.spyOn(logger, "debug").mockImplementation(() => {})
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-		formatToolName("t".repeat(30), "w".repeat(120), "server")
-		formatToolName("t".repeat(30), "w".repeat(120), "server")
-		expect(warn).toHaveBeenCalledTimes(1)
-		// A DIFFERENT overlong original that truncates to the SAME limited result:
-		// the warn-once cache is keyed on the original name, so this one warns
-		// again — two distinct tools colliding onto one wire name each deserve
-		// a warning.
-		formatToolName("t".repeat(30), "w".repeat(121), "server")
-		expect(warn).toHaveBeenCalledTimes(2)
-		warn.mockRestore()
+		try {
+			const first = formatToolName("t".repeat(30), "w".repeat(120), "server")
+			const repeated = formatToolName("t".repeat(30), "w".repeat(120), "server")
+			const different = formatToolName("t".repeat(30), "w".repeat(121), "server")
+			expect(repeated).toBe(first)
+			expect(different).not.toBe(first)
+			expect(debug).toHaveBeenCalledTimes(3)
+			expect(warn).not.toHaveBeenCalled()
+		} finally {
+			debug.mockRestore()
+			warn.mockRestore()
+		}
 	})
 })
 

@@ -52,6 +52,13 @@ describe("auto-fix checkout guard", () => {
 		writeFileSync(join(root, "untracked.txt"), "unfinished\n")
 		expect(await checkoutProblem(root, pr, signal())).toContain("local changes")
 	})
+	it("ignores Kimchi's untracked working documents under .kimchi/ but not edited tracked files", async () => {
+		mkdirSync(join(root, ".kimchi", "docs"), { recursive: true })
+		writeFileSync(join(root, ".kimchi", "docs", "pr-body.md"), "body\n")
+		expect(await checkoutProblem(root, pr, signal())).toBeNull()
+		writeFileSync(join(root, "hello.txt"), "changed\n")
+		expect(await checkoutProblem(root, pr, signal())).toContain("local changes")
+	})
 	it("refuses another branch with the same commit, unpublished commits and detached heads", async () => {
 		expect(await checkoutProblem(root, { ...pr, headSha: "0".repeat(40) }, signal())).toContain("differs")
 		git("switch", "-c", "other")

@@ -10,6 +10,7 @@ export interface ScenarioResult {
 	sessionId: string
 	chunks: string
 	stopReason: acp.StopReason | "TIMEOUT" | "ERROR"
+	error?: unknown
 }
 
 export async function newSession(fixture: AcpFixture, cwd: string): Promise<string> {
@@ -71,7 +72,7 @@ export async function prompt(
 			: result.stopReason === "ERROR"
 				? "ERROR"
 				: (result.stopReason as acp.StopReason)
-	return { sessionId, chunks, stopReason }
+	return { sessionId, chunks, stopReason, error: "error" in result ? result.error : undefined }
 }
 
 /** Resolve after the recording client has received at least one session_update. */

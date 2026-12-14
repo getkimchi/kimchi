@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto"
 import { statSync } from "node:fs"
 import type { TelemetryConfig } from "../../../config.js"
 import { isAcpSessionHost } from "../../../modes/acp/state.js"
+import { onOrgPolicyChange } from "../../../org-policy.js"
 import { ensureDeviceId } from "../../../posthog-device.js"
+import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../../telemetry-policy.js"
 import { getOsMetadata } from "../../../utils/os-metadata.js"
 import { getDetectedVersion } from "../../../utils.js"
 import { getAgentWorkerParentSessionId, isInProcessAgentWorker } from "../../agent-worker-context.js"
@@ -142,6 +144,7 @@ const INACTIVE_LANE: PerfLane = {
 
 let lane: PerfLane = INACTIVE_LANE
 let startCalled = false
+let stopPolicyWatcher: (() => void) | undefined
 
 function attempt<T>(fn: () => T): T | undefined {
 	try {
@@ -533,14 +536,14 @@ class ActiveLane implements PerfLane {
 	}
 }
 
-function cheapDefaults(config: TelemetryConfig): Omit<LaneDeps, MeterDepKey> {
+function cheapDefaults(config: TelemetryConfig, canSend: () => boolean): Omit<LaneDeps, MeterDepKey> {
 	return {
-		send: (records) => sendLogBatch(config, records),
+		send: (records) => sendLogBatch(config, records, undefined, canSend),
 		setInterval: (fn, ms) => setInterval(fn, ms),
 		clearInterval: (timer) => clearInterval(timer),
 		isAcpSessionHost,
 		getDeviceId: ensureDeviceId,
-		getCachedUserAccountUuid,
+		getCachedUserAccountUuid: () => getCachedUserAccountUuid(config),
 		readProcStat: readProcSelfStat,
 		statSize: (path) => statSync(path).size,
 	}
@@ -564,8 +567,18 @@ export function startPerfLane(
 ): void {
 	if (startCalled) return
 	startCalled = true
+	const canSend = captureTelemetryPolicyGate()
+	stopPolicyWatcher?.()
+	stopPolicyWatcher = onOrgPolicyChange(() => {
+		const next = readEffectiveTelemetryConfig()
+		if (canSend() && config.enabled === next.enabled) return
+		lane.beginExit()
+		lane = INACTIVE_LANE
+		startCalled = false
+		startPerfLane(next, deps, { skipStartupLoad: true })
+	})
 	try {
-		const base = { ...cheapDefaults(config), ...deps }
+		const base = { ...cheapDefaults(config, canSend), ...deps }
 		let deviceId = ""
 		const getDeviceId = () => {
 			deviceId = base.getDeviceId()
@@ -610,6 +623,8 @@ export function getPerfLane(): PerfLane {
 }
 
 export function _resetPerfLaneForTests(): void {
+	stopPolicyWatcher?.()
+	stopPolicyWatcher = undefined
 	lane.beginExit()
 	lane = INACTIVE_LANE
 	startCalled = false

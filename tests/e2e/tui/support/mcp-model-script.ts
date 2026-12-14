@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { McpSettings } from "pi-mcp-adapter/types"
 import type { FakeResponseScript, RecordedRequest } from "./fake-openai-server.js"
 
@@ -22,6 +23,18 @@ interface McpCallOptions {
 
 let generatedCallId = 0
 
+/** Stable hash-qualified semantic alias expected from the resource collision implementation. */
+export function semanticResourceToolName(
+	canonicalName: string,
+	serverName: string,
+	resourceUri: string,
+	qualifier: string,
+): string {
+	const route = `${serverName}\0${resourceUri}`
+	const hash = createHash("sha256").update(route, "utf8").digest("hex").slice(0, 8)
+	return `${canonicalName}_${qualifier}_${hash}`
+}
+
 function nextCallId(label: string): string {
 	generatedCallId += 1
 	return `call_mcp_${label.replaceAll(/[^a-zA-Z0-9]+/g, "_")}_${generatedCallId}`
@@ -33,6 +46,7 @@ function prefixedToolName(serverName: string, toolName: string, prefix: McpCallO
 	if (prefix === "short") {
 		normalizedServerName = serverName.replace(/-?mcp$/i, "").replaceAll("-", "_") || "mcp"
 	}
+	if (prefix === "mcp") return `mcp__${normalizedServerName}_${toolName}`
 	return `${normalizedServerName}_${toolName}`
 }
 
@@ -74,6 +88,23 @@ export function directMcpCall(toolName: string, args: JsonObject, options: McpCa
 		serverName,
 		originalToolName: toolName,
 		response: modelToolCall(modelName, args, id),
+	}
+}
+
+export function namespaceMcpCall(
+	toolName: string,
+	args: JsonObject = {},
+	options: McpCallOptions = {},
+): ScriptedMcpToolCall {
+	const serverName = options.serverName ?? "fixture"
+	const id = options.id ?? nextCallId(`namespace_${serverName}_${toolName}`)
+	const modelToolName = `mcp__${serverName.replaceAll("-", "_")}`
+	return {
+		id,
+		modelToolName,
+		serverName,
+		originalToolName: toolName,
+		response: modelToolCall(modelToolName, { tool: toolName, args }, id),
 	}
 }
 

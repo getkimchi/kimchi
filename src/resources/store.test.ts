@@ -9,9 +9,51 @@ import {
 	getResourcePolicy,
 	isResourceEnabled,
 	isResourceLocked,
+	onResourceOverrideChange,
 	resetResourceOverride,
 	setResourceOverride,
 } from "./store.js"
+
+describe("resource override listeners", () => {
+	let dir: string
+	let settingsPath: string
+	let stop: (() => void) | undefined
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "kimchi-resource-listeners-"))
+		settingsPath = join(dir, "settings.json")
+	})
+
+	afterEach(() => {
+		stop?.()
+		stop = undefined
+		resetOrgPolicyForTests()
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	it("tells listeners which resource changed after a set and a reset", () => {
+		const seen: string[] = []
+		stop = onResourceOverrideChange((id) => seen.push(id))
+		setResourceOverride("extensions.memory", true, settingsPath)
+		resetResourceOverride("extensions.memory", settingsPath)
+		expect(seen).toEqual(["extensions.memory", "extensions.memory"])
+	})
+
+	it("says nothing when an org lock refuses the write", async () => {
+		await setOrgPolicyForTests({ resources: { "tools.web_search": "FORCE_OFF" } })
+		const seen: string[] = []
+		stop = onResourceOverrideChange((id) => seen.push(id))
+		expect(() => setResourceOverride("tools.web_search", true, settingsPath)).toThrow()
+		expect(seen).toEqual([])
+	})
+
+	it("stops calling a listener once it unsubscribes", () => {
+		const seen: string[] = []
+		onResourceOverrideChange((id) => seen.push(id))()
+		setResourceOverride("extensions.memory", true, settingsPath)
+		expect(seen).toEqual([])
+	})
+})
 
 describe("KIMCHI_ENABLE_RESOURCES", () => {
 	let tempDir: string

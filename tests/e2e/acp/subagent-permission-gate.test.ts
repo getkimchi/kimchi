@@ -11,7 +11,7 @@ const USER_PROMPT = "Have a subagent create output.txt and then report the outco
 const MODELS = [
 	{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler", contextWindow: 64_000, maxTokens: 8192 },
 	{
-		slug: "deepseek-v4-flash-0731",
+		slug: "minimax-m3.1-flash",
 		displayName: "Classifier",
 		provider: "ai-enabler",
 		contextWindow: 64_000,

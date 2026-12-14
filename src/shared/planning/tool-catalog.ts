@@ -51,6 +51,7 @@
  * duplicating the set logic inline.
  */
 
+import { FERMENT_TOOLS } from "../../extensions/ferment/tool-names.js"
 import { FERMENT_V2_TOOL_NAMES } from "../../extensions/ferment-v2/constants.js"
 
 // ---------------------------------------------------------------------------
@@ -108,6 +109,9 @@ export const SHARED_CORE_TOOLS: ToolEntry[] = [
 	{ name: "list_agents", modes: ["shared"] },
 	{ name: "message_agent", modes: ["shared"] },
 	{ name: "watch_session", modes: ["shared"] },
+	// Read-only recall of closed local sessions (past-sessions extension).
+	{ name: "list_past_sessions", modes: ["shared"] },
+	{ name: "read_session", modes: ["shared"] },
 	// Framework-owned workflow control-plane tools. They are registered only
 	// while a reporting/asking step is active, but must survive restrictive
 	// planning profiles so the step can return its result or questions.
@@ -203,6 +207,25 @@ export const REVIEW_HANDOFF_TOOL_NAMES: ReadonlySet<string> = new Set([
 	WORKFLOW_SUBMIT_RESULT_TOOL_NAME,
 	WORKFLOW_SUBMIT_QUESTIONS_TOOL_NAME,
 ])
+
+/** Tools whose result the user must read: a plan, a question, a
+ *  confirmation, or a workflow answer. Transcript folding must never hide
+ *  them. A workflow_submit_result call can end a background turn with no
+ *  assistant text, so its result is the only answer the user gets. */
+export const USER_DECISION_TOOL_NAMES: ReadonlySet<string> = new Set([
+	SUBMIT_PLAN_TOOL_NAME,
+	WORKFLOW_SUBMIT_QUESTIONS_TOOL_NAME,
+	WORKFLOW_SUBMIT_RESULT_TOOL_NAME,
+	"questionnaire",
+	FERMENT_TOOLS.ASK_USER,
+	FERMENT_TOOLS.CONFIRM_COMPLETION_CRITERIA,
+	FERMENT_TOOLS.PROPOSE_SCOPING,
+])
+
+/** Case-insensitive, like `isHiddenToolBlockName`, so both checks agree on a name. */
+export function isUserDecisionTool(name: string): boolean {
+	return USER_DECISION_TOOL_NAMES.has(name.toLowerCase())
+}
 
 export const SHARED_PLANNING_TOOLS: ToolEntry[] = [{ name: SUBMIT_PLAN_TOOL_NAME, modes: ["adhoc"] }]
 

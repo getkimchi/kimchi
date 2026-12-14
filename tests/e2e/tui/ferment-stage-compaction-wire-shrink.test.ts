@@ -81,6 +81,7 @@ test("stage compaction makes the next request carry the summary instead of the o
 		{
 			artifactName: "ferment-stage-compaction-wire-shrink",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			// Large context window: keeps the mid-turn threshold (window − 16,384
 			// = 245,760) above the fake usage (200k) so only the stage drain fires,
 			// while the 60% step gate (157,286) and 50k min gate both pass.

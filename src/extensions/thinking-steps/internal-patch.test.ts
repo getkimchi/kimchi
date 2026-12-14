@@ -13,10 +13,17 @@
 
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
+import { messagePartKind, thinkingPartInfo } from "../work-collapse/message-parts.js"
+import { setQuietWorkOverrideForTest } from "../work-collapse/quiet-work.js"
 import { retainThinkingStepsPatch } from "./internal-patch.js"
-import { resetThinkingStepsViewState } from "./state.js"
+import {
+	recordThinkingDuration,
+	resetThinkingStepsViewState,
+	setActiveThinkingState,
+	setThinkingStepsMode,
+} from "./state.js"
 
 // Real kimchi theme styling wraps runs in SGR codes; strip them for text asserts.
 const ANSI_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "g")
@@ -105,5 +112,187 @@ describe("patched renderer markdown-transformer forwarding", () => {
 		renderJoined(component, TEXT_MESSAGE, false)
 		expect(flags).toContain(true)
 		expect(flags).toContain(false)
+	})
+})
+
+describe("message part tags for work folding", () => {
+	const kinds = (component: any) => component.contentContainer.children.map((c: object) => messagePartKind(c))
+
+	it("tags a settled thinking + text message, with the spacer after thinking hidden with it", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		component.updateContent(
+			makeMessage([
+				{ type: "thinking", thinking: "plan the work" },
+				{ type: "text", text: "Here is the answer" },
+				{ type: "toolCall", id: "c1", name: "read", arguments: {} },
+			]),
+		)
+		expect(kinds(component)).toEqual(["spacer", "thinking", "thinking", "text"])
+	})
+
+	it("tags the live thinking preview of a streaming message as thinking", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		setActiveThinkingState({ active: true, messageTimestamp: 1000, contentIndex: 0 })
+		component.updateContent(makeMessage([{ type: "thinking", thinking: "still thinking" }]), true)
+		expect(kinds(component)).toEqual(["spacer", "thinking"])
+	})
+
+	it("tags the abort notice as status", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.updateContent({
+			...makeMessage([{ type: "text", text: "partial" }]),
+			stopReason: "aborted",
+		} as AssistantMessage)
+		expect(kinds(component)).toEqual(["spacer", "text", "status", "status"])
+	})
+
+	it("tags no thinking part when the thinking view mode is none", () => {
+		setThinkingStepsMode("none")
+		const component = new AssistantMessageComponent(undefined as any)
+		component.updateContent(
+			makeMessage([
+				{ type: "thinking", thinking: "hidden" },
+				{ type: "text", text: "answer" },
+			]),
+		)
+		expect(kinds(component)).not.toContain("thinking")
+		expect(kinds(component)).toEqual(["spacer", "text"])
+	})
+})
+
+describe("quiet work thinking parts", () => {
+	const kinds = (component: any) => component.contentContainer.children.map((c: object) => messagePartKind(c))
+	const infos = (component: any) => component.contentContainer.children.map((c: object) => thinkingPartInfo(c))
+	const settled = () =>
+		makeMessage([
+			{ type: "thinking", thinking: "plan the work" },
+			{ type: "text", text: "Here is the answer" },
+		])
+
+	function streamingThinking(hideThinking: boolean) {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(hideThinking)
+		setActiveThinkingState({ active: true, messageTimestamp: 1000, contentIndex: 0 })
+		component.updateContent(makeMessage([{ type: "thinking", thinking: "still thinking" }]), true)
+		return component
+	}
+
+	afterEach(() => setQuietWorkOverrideForTest(undefined))
+
+	it("skips the live preview when quiet work is active and thinking is hidden", () => {
+		setQuietWorkOverrideForTest(true)
+		expect(kinds(streamingThinking(true))).toEqual([])
+	})
+
+	it("skips the live preview but keeps streamed text after it", () => {
+		setQuietWorkOverrideForTest(true)
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		setActiveThinkingState({ active: true, messageTimestamp: 1000, contentIndex: 0 })
+		component.updateContent(settled(), true)
+		expect(kinds(component)).toEqual(["spacer", "text"])
+	})
+
+	it("keeps the live preview when quiet work is off", () => {
+		setQuietWorkOverrideForTest(false)
+		const component = streamingThinking(true)
+		expect(kinds(component)).toEqual(["spacer", "thinking"])
+		expect(infos(component)).toEqual([undefined, { collapsed: false, label: false }])
+	})
+
+	it("keeps the live preview when the user shows thinking", () => {
+		setQuietWorkOverrideForTest(true)
+		expect(kinds(streamingThinking(false))).toEqual(["spacer", "thinking"])
+	})
+
+	it("tags the settled label as a collapsed label with its message duration", () => {
+		setQuietWorkOverrideForTest(true)
+		recordThinkingDuration(1000, 92_000, 100_000)
+		recordThinkingDuration(2000, 99_000, 100_000)
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		component.updateContent(settled())
+		expect(kinds(component)).toEqual(["spacer", "thinking", "thinking", "text"])
+		expect(infos(component)[1]).toEqual({
+			collapsed: true,
+			label: true,
+			startedAt: 92_000,
+			endedAt: 100_000,
+			durationMs: 8_000,
+		})
+	})
+
+	it("tags a label with no known duration without one", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		component.updateContent(settled())
+		expect(infos(component)[1]).toEqual({
+			collapsed: true,
+			label: true,
+			startedAt: undefined,
+			endedAt: undefined,
+		})
+	})
+
+	it("tags the trailing spacer as collapsed, not label", () => {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		component.updateContent(settled())
+		expect(infos(component)[2]).toEqual({ collapsed: true, label: false })
+	})
+
+	it("tags the full steps view as not collapsed", () => {
+		setQuietWorkOverrideForTest(true)
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(false)
+		component.updateContent(settled())
+		expect(infos(component)[1]).toEqual({ collapsed: false, label: false })
+		expect(infos(component)[2]).toEqual({ collapsed: false, label: false })
+	})
+})
+
+describe("quiet work label text", () => {
+	const labelText = (component: any) => stripAnsi(component.contentContainer.children[1].render(120).join("\n"))
+	const settled = () =>
+		makeMessage([
+			{ type: "thinking", thinking: "plan the work" },
+			{ type: "text", text: "Here is the answer" },
+		])
+	function labelOf(): any {
+		const component = new AssistantMessageComponent(undefined as any)
+		component.setHideThinkingBlock(true)
+		;(component as any).hiddenThinkingLabel = "Thinking..."
+		component.updateContent(settled())
+		return component
+	}
+
+	afterEach(() => setQuietWorkOverrideForTest(undefined))
+
+	it("uses its own message's duration, not only the newest one", () => {
+		setQuietWorkOverrideForTest(true)
+		recordThinkingDuration(1000, 92_000, 100_000)
+		recordThinkingDuration(2000, 99_000, 100_000)
+		expect(labelText(labelOf())).toContain("Thought for 8s")
+	})
+
+	it("reads Thought, never Thinking..., when no duration is known", () => {
+		setQuietWorkOverrideForTest(true)
+		const text = labelText(labelOf())
+		expect(text).toContain("Thought")
+		expect(text).not.toContain("Thinking")
+	})
+
+	it("rounds down, like the Worked for line, so it never reads longer than the turn", () => {
+		setQuietWorkOverrideForTest(true)
+		recordThinkingDuration(1000, 91_100, 100_000)
+		expect(labelText(labelOf())).toContain("Thought for 8s")
+	})
+
+	it("keeps the upstream label when quiet work is off", () => {
+		setQuietWorkOverrideForTest(false)
+		recordThinkingDuration(1000, 92_000, 100_000)
+		recordThinkingDuration(2000, 99_000, 100_000)
+		expect(labelText(labelOf())).toContain("Thinking...")
 	})
 })

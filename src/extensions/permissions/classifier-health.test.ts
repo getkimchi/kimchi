@@ -5,8 +5,8 @@ import { DEFAULT_CLASSIFIER_CANDIDATE_REFS } from "./classifier-models.js"
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import type { ClassifierFailureCode, ClassifierResult } from "./types.js"
 
-const primary = createModel("deepseek-v4-flash-0731")
-const fallback = createModel("minimax-m3")
+const primary = createModel("minimax-m3.1-flash")
+const fallback = createModel("glm-5.3-flash")
 const healthy: ClassifierResult = { verdict: "safe", ok: true, reason: "fine", usedModelId: primary.id }
 
 describe("classifierHealth", () => {
@@ -23,11 +23,13 @@ describe("classifierHealth", () => {
 		missingRefs,
 		usedModelId,
 	}) => {
-		expect(classifierHealth({ ...healthy, usedModelId }, candidates, missingRefs)).toMatchObject({
+		const health = classifierHealth({ ...healthy, usedModelId }, candidates, missingRefs)
+		expect(health).toMatchObject({
 			channel: PERMISSION_EVENTS.CLASSIFIER_DEGRADED,
-			notifyKey: PERMISSION_EVENTS.CLASSIFIER_DEGRADED,
 			payload: { usedModelId, missingRefs },
 		})
+		expect(health).not.toHaveProperty("message")
+		expect(health).not.toHaveProperty("notifyKey")
 	})
 
 	it("reports only unavailable when all models are missing", () => {
@@ -70,12 +72,18 @@ describe("classifierHealth", () => {
 
 	it("selects actionable copy for no_api_key and generic copy otherwise", () => {
 		const noKey = classifierHealth({ ...healthy, ok: false, failureCode: "no_api_key" }, [primary], [])
-		expect(noKey?.message).toContain("KIMCHI_API_KEY")
-		expect(noKey?.notifyKey).toBe(`${PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE}:no_api_key`)
+		if (noKey?.channel !== PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE) {
+			throw new Error("Expected no_api_key health to be unavailable")
+		}
+		expect(noKey.message).toContain("KIMCHI_API_KEY")
+		expect(noKey.notifyKey).toBe(`${PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE}:no_api_key`)
 		const other = classifierHealth({ ...healthy, ok: false, failureCode: "provider_error" }, [primary], [])
-		expect(other?.message).not.toContain("KIMCHI_API_KEY")
-		expect(other?.notifyKey).toBe(PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE)
-		expect(other?.message).toBe(
+		if (other?.channel !== PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE) {
+			throw new Error("Expected provider_error health to be unavailable")
+		}
+		expect(other.message).not.toContain("KIMCHI_API_KEY")
+		expect(other.notifyKey).toBe(PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE)
+		expect(other.message).toBe(
 			"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
 		)
 	})

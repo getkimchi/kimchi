@@ -164,6 +164,8 @@ export interface McpFixtureBehavior {
 	}>
 	/** MCP resource-read outcomes declared by the test that exercises them. */
 	resources?: McpFixtureResourceBehavior[]
+	/** Additional resources advertised by resources/list, without changing default fixtures. */
+	catalogResources?: Array<{ name: string; uri: string; description?: string; mimeType?: string }>
 	/**
 	 * Modern-era (2026-07-28) MRTR tool: calling it returns an `input_required`
 	 * elicitation round; answering the confirm prompt retries with
@@ -195,6 +197,8 @@ export interface McpServerFixtureOptions {
 	lifecycle?: "keep-alive" | "lazy" | "eager"
 	idleTimeout?: number
 	toolPrefix?: McpSettings["toolPrefix"]
+	/** Configure resource-as-tool exposure explicitly for naming scenarios. */
+	exposeResources?: boolean
 	/** Extra environment values for this stdio server definition. */
 	serverEnv?: Record<string, string>
 	autoAuth?: boolean
@@ -317,6 +321,7 @@ function configuredServerFields(options: McpServerFixtureOptions): ServerEntry {
 		...(options.lifecycle === undefined ? {} : { lifecycle: options.lifecycle }),
 		...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
 		...(options.directTools === undefined ? {} : { directTools: options.directTools }),
+		...(options.exposeResources === undefined ? {} : { exposeResources: options.exposeResources }),
 	}
 }
 

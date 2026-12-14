@@ -150,7 +150,7 @@ describe("subagent MCP tool inheritance — real extension", () => {
 		// (the upstream loader discovers it as a global layer, so no programmatic
 		// config is passed). If the server config never loaded, the surface
 		// policy suppresses the proxy tool and the assertions below fail.
-		expect(upstream.options).toEqual({
+		expect(upstream.options).toMatchObject({
 			configPath: mcpConfigPath,
 			defaultProtocolVersion: "auto",
 			createSessionMetadataObserver: expect.any(Function),
@@ -212,7 +212,7 @@ describe("subagent MCP tool inheritance — real extension", () => {
 		warn.mockRestore()
 	})
 
-	it("registers the lazy built-in gateway for initial runtime discovery", async () => {
+	it("discovers the lazy built-in gateway as an optional candidate", async () => {
 		const { harness, ctx } = createChildSessionHarness(childCwd)
 		const emitSpy = vi.spyOn(harness.api.events, "emit")
 		const extension = createKimchiMcpAdapterExtension({
@@ -227,20 +227,32 @@ describe("subagent MCP tool inheritance — real extension", () => {
 		extension(harness.api)
 		await harness.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 
-		expect(upstream.options).toEqual({
+		expect(upstream.options).toMatchObject({
 			configPath: mcpConfigPath,
-			initialRuntimeServers: {
+			optionalRuntimeServers: {
 				"kimchi-mcp-gateway": {
 					url: "https://api.cast.ai/mcp",
 					headers: { Authorization: "Bearer t" },
 					directTools: false,
 					idleTimeout: 1,
+					lifecycle: undefined,
 				},
 			},
 			initialRuntimeDiscoveryTimeoutMs: 10_000,
 			defaultProtocolVersion: "auto",
 			createSessionMetadataObserver: expect.any(Function),
 		})
+		expect(upstream.options?.externalCatalogs).toHaveLength(1)
+		expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(0)
+		upstream.options?.createOptionalRuntimeObserver?.()({
+			"kimchi-mcp-gateway": {
+				url: "https://api.cast.ai/mcp",
+				headers: { Authorization: "Bearer t" },
+				directTools: false,
+				idleTimeout: 1,
+			},
+		})
+		expect(upstream.options?.serverPriority?.("kimchi-mcp-gateway")).toBe(1)
 		expect(emitSpy.mock.calls.find(([event]) => event === "pi-mcp-adapter:runtime-register:v1")).toBeUndefined()
 	})
 

@@ -304,6 +304,7 @@ test("work that /ferment starts records its account from the first planning requ
 			artifactName: "work-scope-ferment",
 			account,
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models,
 			responses: [{ stream: ["I'll outline the scope."] }],
 		},

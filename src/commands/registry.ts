@@ -34,7 +34,7 @@ export const COMMANDS: CommandDefinition[] = [
 		run: runLogin,
 	},
 	{ name: "setup-tools", summary: "Configure coding tools in one pass", run: runSetupTools },
-	{ name: "claude", summary: "Configure Claude Code to use Kimchi (and launch it)", run: runClaude },
+	{ name: "claude", summary: "Launch Claude Code with a Kimchi key or metered Claude subscription", run: runClaude },
 	{ name: "opencode", summary: "Configure OpenCode to use Kimchi (and launch it)", run: runOpenCode },
 	{ name: "cursor", summary: "Configure Cursor to use Kimchi", run: runCursor },
 	{ name: "openclaw", summary: "Configure OpenClaw to use Kimchi", run: runOpenClaw },
@@ -42,7 +42,7 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "codex", summary: "Configure Codex to use Kimchi (and launch it)", run: runCodex },
 	{
 		name: "bridge",
-		summary: "Manage the Kimchi work-reporting plugin (setup|enable|disable|remove|status)",
+		summary: "Manage the Kimchi work-reporting plugin (setup|remove [claude|codex|both]|enable|disable|status)",
 		run: runBridge,
 	},
 	{ name: "update", summary: "Check for and install Kimchi/package updates", run: runUpdate },

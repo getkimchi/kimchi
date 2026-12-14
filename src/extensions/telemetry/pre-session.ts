@@ -16,6 +16,7 @@
 import { getMe } from "../../api/me.js"
 import type { TelemetryConfig } from "../../config.js"
 import { ensureDeviceId } from "../../posthog-device.js"
+import { captureTelemetryPolicyGate } from "../../telemetry-policy.js"
 import { getOsMetadata } from "../../utils/os-metadata.js"
 import { getDetectedVersion } from "../../utils.js"
 import { sendLog } from "./transport.js"
@@ -24,6 +25,7 @@ import { sendLog } from "./transport.js"
 // User identity cache — fetched once per process via /v1/me
 // ---------------------------------------------------------------------------
 
+let identityKey: string | undefined
 let userFetched = false
 let cachedUserEmail: string | undefined
 let cachedUserId: string | undefined
@@ -31,23 +33,37 @@ let userFetchPromise: Promise<void> | undefined
 
 /** @internal — exposed for testing only */
 export function _resetUserCache(): void {
+	identityKey = undefined
 	userFetched = false
 	cachedUserEmail = undefined
 	cachedUserId = undefined
 	userFetchPromise = undefined
 }
 
-/** Cached `/v1/me` id. Makes no network call. */
-export function getCachedUserAccountUuid(): string | undefined {
-	return cachedUserId
+function identityCredential(config: TelemetryConfig): string | undefined {
+	const authorization = Object.entries(config.headers).find(([name]) => name.toLowerCase() === "authorization")?.[1]
+	// Custom ingest credentials may not be a platform API key. Do not attach
+	// the configured API key's identity to a send authenticated with another token.
+	if (config.apiKey && authorization === `Bearer ${config.apiKey}`) return config.apiKey
+}
+
+/** Cached `/v1/me` ID for the send's credential only. Makes no network call. */
+export function getCachedUserAccountUuid(config: TelemetryConfig): string | undefined {
+	const apiKey = identityCredential(config)
+	return apiKey !== undefined && identityKey === apiKey ? cachedUserId : undefined
 }
 
 function ensureUserIdentity(apiKey: string): Promise<void> {
+	if (identityKey !== apiKey) {
+		_resetUserCache()
+		identityKey = apiKey
+	}
 	if (userFetched) return Promise.resolve()
 	if (userFetchPromise) return userFetchPromise
 
-	userFetchPromise = getMe(apiKey, { signal: AbortSignal.timeout(3000) })
+	const request = getMe(apiKey, { signal: AbortSignal.timeout(3000) })
 		.then((me) => {
+			if (userFetchPromise !== request) return
 			cachedUserEmail = me.email
 			cachedUserId = me.id
 		})
@@ -55,11 +71,13 @@ function ensureUserIdentity(apiKey: string): Promise<void> {
 			// best effort — telemetry continues without email/id
 		})
 		.finally(() => {
+			if (userFetchPromise !== request) return
 			userFetched = true
 			userFetchPromise = undefined
 		})
 
-	return userFetchPromise
+	userFetchPromise = request
+	return request
 }
 
 // ---------------------------------------------------------------------------
@@ -109,17 +127,21 @@ export function sendPreSessionEvent(
 ): void {
 	if (!config.enabled || !hasTelemetryAuth(config)) return
 
-	const p = doSend(config, event, properties)
+	const p = doSend(config, event, captureTelemetryPolicyGate(), properties)
 	track(p)
 }
 
 async function doSend(
 	config: TelemetryConfig,
 	event: string,
+	canSend: () => boolean,
 	properties?: Record<string, string | number | boolean>,
 ): Promise<void> {
 	try {
-		await ensureUserIdentity(config.apiKey)
+		if (!canSend()) return
+		const apiKey = identityCredential(config)
+		if (apiKey !== undefined) await ensureUserIdentity(apiKey)
+		if (!canSend()) return
 
 		const deviceId = ensureDeviceId()
 		const attrs: Record<string, string | number | boolean> = {
@@ -127,9 +149,8 @@ async function doSend(
 			...getOsMetadata(),
 		}
 
-		if (cachedUserId) {
-			attrs["user.account_uuid"] = cachedUserId
-		}
+		const identityMatches = apiKey !== undefined && identityKey === apiKey
+		if (identityMatches && cachedUserId) attrs["user.account_uuid"] = cachedUserId
 
 		if (properties) {
 			for (const [key, value] of Object.entries(properties)) {
@@ -137,7 +158,8 @@ async function doSend(
 			}
 		}
 
-		await sendLog(config, deviceId || "unknown", event, attrs, cachedUserEmail)
+		const userEmail = identityMatches ? cachedUserEmail : undefined
+		await sendLog(config, deviceId || "unknown", event, attrs, userEmail, canSend)
 	} catch {
 		// Swallow all errors — telemetry must never affect CLI operation.
 	}

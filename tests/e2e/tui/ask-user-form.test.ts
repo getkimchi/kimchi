@@ -122,6 +122,7 @@ test("ask_user renders a single-choice question and accepts selection", async ({
 		{
 			artifactName: "ask-user-single-choice",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: propose scoping — terminate:true ends the turn and the
@@ -202,6 +203,7 @@ test("confirm_ferment_completion_criteria shows 'Type your own answer' label", a
 		{
 			artifactName: "ask-user-confirm-criteria",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: propose scoping — terminate:true ends the turn and the
@@ -262,6 +264,7 @@ test("plan review keeps decision options visible and usable while scrolling and 
 		{
 			artifactName: "plan-review-scroll-resize",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: produce a plan much taller than the initial 14-row terminal.
@@ -337,6 +340,7 @@ test("ask_user with a confirm question renders Yes/No options", async ({ termina
 		{
 			artifactName: "ask-user-confirm-question",
 			gitInit: true,
+			extraArgs: ["--init-git"],
 			models: [NO_COMPACTION_MODEL],
 			responses: [
 				// Turn 1: propose scoping — terminate:true ends the turn and the

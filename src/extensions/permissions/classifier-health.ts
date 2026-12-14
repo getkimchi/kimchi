@@ -15,11 +15,10 @@ type ClassifierHealth =
 			notifyKey: string
 	  }
 	| {
+			// A fallback model answered or a model ref is missing. The call was
+			// still classified, so this is an event only: nothing is shown.
 			channel: typeof PERMISSION_EVENTS.CLASSIFIER_DEGRADED
 			payload: ClassifierDegradedPayload
-			message: string
-			/** Dedup key for once-per-session warnings: one per distinct notification copy. */
-			notifyKey: string
 	  }
 
 // Fixed outage copy. Never interpolate provider/model text into these —
@@ -150,8 +149,6 @@ export function classifierHealth(
 		return {
 			channel: PERMISSION_EVENTS.CLASSIFIER_DEGRADED,
 			payload: { usedModelId: result.usedModelId, missingRefs },
-			notifyKey: PERMISSION_EVENTS.CLASSIFIER_DEGRADED,
-			message: "Permissions classifier is using a fallback model or has reduced model availability.",
 		}
 	}
 	return undefined

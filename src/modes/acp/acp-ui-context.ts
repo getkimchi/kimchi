@@ -27,6 +27,7 @@ import {
 	type ToolCallUpdate,
 } from "@agentclientprotocol/sdk/unstable"
 import type { ExtensionUIContext, Theme as ThemeType } from "@earendil-works/pi-coding-agent"
+import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import {
 	type AcpExtMethod,
 	AVAILABLE_EXT_METHODS,
@@ -104,6 +105,20 @@ export function createAcpUIContext(
 				...payload,
 			})
 			.catch((err) => logError(acpMethod, err))
+	}
+
+	// A plain client may ignore pi_notify, so mirror only the active command's
+	// own replies as ordinary assistant text. No new ACP surface or capability.
+	function mirrorCommandReply(message: string): void {
+		if (!isInCommandReplyScope(sessionId)) return
+		send({
+			sessionId,
+			update: {
+				sessionUpdate: "agent_message_chunk",
+				messageId: `km.${randomUUID()}`,
+				content: { type: "text", text: `${message}\n\n` },
+			},
+		})
 	}
 
 	// One warning per method per session — extensions probe setStatus/setWidget
@@ -325,10 +340,12 @@ export function createAcpUIContext(
 
 		notify(message, type) {
 			notify({ method: "notify", message, notifyType: type })
+			mirrorCommandReply(message)
 		},
 
 		showError(message) {
 			notify({ method: "notify", message, notifyType: "error" })
+			mirrorCommandReply(message)
 		},
 
 		setEditorText(text) {

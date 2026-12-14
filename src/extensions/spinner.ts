@@ -60,6 +60,9 @@ const COOKING_FRAMES: readonly {
 	{ frames: ["⊙", "⊚", "⊙", "⊚"], message: "Tossing everything together", intervalMs: 140 },
 ]
 
+/** Every phrase the working status line can show. */
+export const COOKING_PHRASES: readonly string[] = COOKING_FRAMES.map((frame) => frame.message)
+
 const DOT_STATES = ["", ".", "..", "..."] as const
 
 const DOT_CYCLE_MS = 500
@@ -79,6 +82,13 @@ export interface WorkingAnimator {
 	stop(): void
 	pause(): void
 	resume(): void
+}
+
+const BRAILLE_FRAME_MS = 120
+
+/** The braille frame for a moment in time, for text that repaints without its own timer. */
+export function brailleFrameAt(nowMs: number): string {
+	return BRAILLE_FRAMES[Math.floor(nowMs / BRAILLE_FRAME_MS) % BRAILLE_FRAMES.length] ?? ""
 }
 
 export function createWorkingAnimator(onUpdate: (char: string, message: string) => void): WorkingAnimator {

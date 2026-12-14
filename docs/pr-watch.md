@@ -65,9 +65,12 @@ pause fixes for that PR until you grant them again. A merged or closed PR stops 
 watched.
 
 `ci` mode ignores review feedback and leaves its text out of repair requests. Trusted
-feedback comes from GitHub owners, members, collaborators and verified GitHub App
-comments, or GitLab authors with Developer access or higher; other feedback is shown
-for manual review. Only unresolved inline threads and discussions count. Instructions
+feedback comes from GitHub owners, members, collaborators and bot accounts, or GitLab
+authors with Developer access or higher; other feedback is shown for manual review.
+A GitHub bot account is any GitHub App that can comment on the repository, including
+GitHub Actions, Dependabot and Copilot, not only a review bot. On GitHub, the latest
+comment of each thread decides whether it is trusted. Only unresolved inline threads and
+discussions count. Instructions
 such as "only fix lint" guide the agent; they do not filter checks.
 
 A resumed session watches its PRs again. Fixes resume only while automatic watching is

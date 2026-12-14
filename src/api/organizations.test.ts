@@ -5,6 +5,7 @@ vi.mock("../config.js", () => ({
 	resolveEndpoints: () => ({ platformApiUrl: "https://api.test" }),
 }))
 vi.mock("../utils/http.js", () => ({
+	boundedResponse: (response: Response) => response,
 	fetchWithRetry: (_url: string, init: RequestInit, options: { fetchImpl?: typeof globalThis.fetch }) =>
 		(options.fetchImpl ?? globalThis.fetch)(_url, init),
 }))

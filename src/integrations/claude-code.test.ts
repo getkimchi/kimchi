@@ -2,8 +2,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import { select } from "../setup-wizard/prompt.js"
 import { TEST_MODELS } from "./__fixtures__/models.js"
-import { claudeCodeEnv, injectClaudeCodeEnv } from "./claude-code.js"
+import {
+	claudeCodeAuthModeFromEnv,
+	claudeCodeEnv,
+	hasClaudeCodeLogin,
+	injectClaudeCodeEnv,
+	resolveClaudeCodeAuthMode,
+	selectClaudeCodeAuthMode,
+} from "./claude-code.js"
 import { byId } from "./registry.js"
 
 // Mock detect.js to control findBinary behavior in binary-check tests
@@ -16,6 +24,11 @@ vi.mock("../integrations/detect.js", async () => {
 	}
 })
 
+vi.mock("../setup-wizard/prompt.js", async () => {
+	const actual = await vi.importActual<typeof import("../setup-wizard/prompt.js")>("../setup-wizard/prompt.js")
+	return { ...actual, select: vi.fn(), confirm: vi.fn(actual.confirm) }
+})
+
 // Mock json.js to control readJson/writeJson in validation tests
 vi.mock("../config/json.js", async () => {
 	const actual = await vi.importActual<typeof import("../config/json.js")>("../config/json.js")
@@ -23,6 +36,108 @@ vi.mock("../config/json.js", async () => {
 		readJson: vi.fn(actual.readJson),
 		writeJson: vi.fn(actual.writeJson),
 	}
+})
+
+describe("Claude Code login detection", () => {
+	it("detects a file-backed login from the credential marker alone", () => {
+		const homeDir = mkdtempSync(join(tmpdir(), "claude-login-file-"))
+		try {
+			mkdirSync(join(homeDir, ".claude"))
+			// Deliberately not JSON: detection must check existence, never parse secrets.
+			writeFileSync(join(homeDir, ".claude", ".credentials.json"), "secret-opaque-data")
+			expect(hasClaudeCodeLogin({ homeDir, platform: "linux" })).toBe(true)
+		} finally {
+			rmSync(homeDir, { recursive: true, force: true })
+		}
+	})
+
+	it("detects non-secret OAuth account metadata", () => {
+		const homeDir = mkdtempSync(join(tmpdir(), "claude-login-account-"))
+		try {
+			writeFileSync(join(homeDir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "redacted" } }))
+			expect(hasClaudeCodeLogin({ homeDir, platform: "linux" })).toBe(true)
+		} finally {
+			rmSync(homeDir, { recursive: true, force: true })
+		}
+	})
+
+	it("supports keychain-only logins without reading keychain contents", () => {
+		const homeDir = mkdtempSync(join(tmpdir(), "claude-login-keychain-"))
+		try {
+			const keychainProbe = vi.fn(() => true)
+			expect(hasClaudeCodeLogin({ homeDir, platform: "darwin", keychainProbe })).toBe(true)
+			expect(keychainProbe).toHaveBeenCalledOnce()
+		} finally {
+			rmSync(homeDir, { recursive: true, force: true })
+		}
+	})
+
+	it("does not infer a login from ordinary Claude configuration", () => {
+		const homeDir = mkdtempSync(join(tmpdir(), "claude-login-none-"))
+		try {
+			writeFileSync(join(homeDir, ".claude.json"), JSON.stringify({ projects: {} }))
+			expect(hasClaudeCodeLogin({ homeDir, platform: "linux" })).toBe(false)
+		} finally {
+			rmSync(homeDir, { recursive: true, force: true })
+		}
+	})
+})
+
+describe("Claude Code authentication mode selection", () => {
+	it("offers Kimchi-key and subscription co-existence choices", async () => {
+		vi.mocked(select).mockResolvedValueOnce({ kind: "next", value: "subscription" })
+		await expect(selectClaudeCodeAuthMode("kimchi-key")).resolves.toEqual({ kind: "next", value: "subscription" })
+		expect(select).toHaveBeenCalledWith({
+			message: "How should Claude Code authenticate?",
+			initialValue: "kimchi-key",
+			backable: false,
+			options: [
+				expect.objectContaining({ value: "kimchi-key", label: "Run on your Kimchi key" }),
+				expect.objectContaining({
+					value: "subscription",
+					label: "Keep your Claude subscription, meter it through Kimchi",
+				}),
+			],
+		})
+	})
+
+	it("keeps Kimchi-key mode non-interactive even when a Claude login is detected", async () => {
+		const homeDir = mkdtempSync(join(tmpdir(), "claude-login-non-tty-"))
+		const previousHome = process.env.HOME
+		const previousTTY = process.stdin.isTTY
+		process.env.HOME = homeDir
+		Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false })
+		vi.mocked(select).mockClear()
+		try {
+			mkdirSync(join(homeDir, ".claude"))
+			writeFileSync(join(homeDir, ".claude", ".credentials.json"), "opaque-secret")
+			await expect(resolveClaudeCodeAuthMode(undefined)).resolves.toEqual({ kind: "next", value: "kimchi-key" })
+			expect(select).not.toHaveBeenCalled()
+		} finally {
+			Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: previousTTY })
+			if (previousHome === undefined) delete process.env.HOME
+			else process.env.HOME = previousHome
+			rmSync(homeDir, { recursive: true, force: true })
+		}
+	})
+
+	it("honors the persisted subscription variant non-interactively", async () => {
+		const previousTTY = process.stdin.isTTY
+		Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false })
+		try {
+			await expect(
+				resolveClaudeCodeAuthMode({ ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: key", ANTHROPIC_AUTH_TOKEN: "legacy" }),
+			).resolves.toEqual({ kind: "next", value: "subscription" })
+		} finally {
+			Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: previousTTY })
+		}
+	})
+
+	it("recognizes the persisted header variant even with a legacy token left behind", () => {
+		expect(
+			claudeCodeAuthModeFromEnv({ ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: key", ANTHROPIC_AUTH_TOKEN: "legacy" }),
+		).toBe("subscription")
+	})
 })
 
 describe("claudeCodeEnv", () => {
@@ -49,6 +164,15 @@ describe("claudeCodeEnv", () => {
 	it("defaults CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS to 1 when the user env does not set it", () => {
 		const env = claudeCodeEnv("k", undefined, { userEnv: { FOO: "bar" } })
 		expect(env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS).toBe("1")
+	})
+
+	it("uses X-API-Key and omits the bearer token in subscription mode", () => {
+		expect(claudeCodeEnv("my-key", undefined, { mode: "subscription" })).toEqual({
+			ANTHROPIC_BASE_URL: "https://llm.kimchi.dev/anthropic",
+			ANTHROPIC_API_KEY: "",
+			ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: my-key",
+			CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+		})
 	})
 
 	it("accepts a custom base URL for testing", () => {
@@ -121,6 +245,35 @@ describe("injectClaudeCodeEnv", () => {
 		injectClaudeCodeEnv(env, "https://b", "new")
 		expect(env.ANTHROPIC_API_KEY).toBe("")
 		expect(env.ANTHROPIC_AUTH_TOKEN).toBe("new")
+	})
+
+	it("migrates legacy bearer tokens to the exact subscription variant and preserves unrelated config", () => {
+		const env: Record<string, unknown> = {
+			FOO: "bar",
+			ANTHROPIC_API_KEY: "old-api-key",
+			ANTHROPIC_AUTH_TOKEN: "legacy-token",
+			ANTHROPIC_CUSTOM_HEADERS: "Old-Header: keep-me-unless-overwritten",
+		}
+		injectClaudeCodeEnv(env, "https://b", "new-key", { mode: "subscription" })
+		expect(env).toEqual({
+			FOO: "bar",
+			ANTHROPIC_BASE_URL: "https://b",
+			ANTHROPIC_API_KEY: "",
+			ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: new-key",
+			CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+		})
+		expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN")
+	})
+
+	it("removes a stale Kimchi metering header when switching back without removing custom headers", () => {
+		const env: Record<string, unknown> = { ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: old-key" }
+		injectClaudeCodeEnv(env, "https://b", "new-key", { mode: "kimchi-key" })
+		expect(env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS")
+		expect(env.ANTHROPIC_AUTH_TOKEN).toBe("new-key")
+
+		const custom: Record<string, unknown> = { ANTHROPIC_CUSTOM_HEADERS: "X-Custom: keep" }
+		injectClaudeCodeEnv(custom, "https://b", "new-key", { mode: "kimchi-key" })
+		expect(custom.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Custom: keep")
 	})
 
 	it("keeps a CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS value already in settings.json", () => {
@@ -359,6 +512,60 @@ describe("claude-code tool registration", () => {
 		expect(written.env.OTEL_LOGS_EXPORTER).toBeUndefined()
 	})
 
+	it("write() migrates legacy settings to subscription mode and is idempotent on repeated setup", async () => {
+		const settings = join(scratchHome, ".claude", "settings.json")
+		mkdirSync(join(scratchHome, ".claude"), { recursive: true })
+		writeFileSync(
+			settings,
+			JSON.stringify({
+				theme: "dark",
+				env: { ANTHROPIC_AUTH_TOKEN: "legacy-token", ANTHROPIC_API_KEY: "legacy-key", CUSTOM_FLAG: "yes" },
+			}),
+		)
+
+		await byId("claudecode")?.write("global", "first-key", TEST_MODELS, { mode: "subscription" })
+		await byId("claudecode")?.write("global", "second-key", TEST_MODELS, { mode: "subscription" })
+
+		const written = JSON.parse(readFileSync(settings, "utf-8"))
+		expect(written.theme).toBe("dark")
+		expect(written.env.CUSTOM_FLAG).toBe("yes")
+		expect(written.env.ANTHROPIC_BASE_URL).toBe("https://llm.kimchi.dev/anthropic")
+		expect(written.env.ANTHROPIC_CUSTOM_HEADERS).toBe("X-API-Key: second-key")
+		expect(written.env.ANTHROPIC_API_KEY).toBe("")
+		expect(written.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN")
+	})
+
+	it("write() switches back to a Kimchi key and removes the stale subscription header", async () => {
+		const settings = join(scratchHome, ".claude", "settings.json")
+		mkdirSync(join(scratchHome, ".claude"), { recursive: true })
+		writeFileSync(
+			settings,
+			JSON.stringify({ env: { ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: old-key", ANTHROPIC_API_KEY: "" } }),
+		)
+
+		await byId("claudecode")?.write("global", "new-key", TEST_MODELS, { mode: "kimchi-key" })
+
+		const written = JSON.parse(readFileSync(settings, "utf-8"))
+		expect(written.env.ANTHROPIC_AUTH_TOKEN).toBe("new-key")
+		expect(written.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS")
+	})
+
+	it("write() leaves legacy settings untouched when mode selection is cancelled", async () => {
+		const settings = join(scratchHome, ".claude", "settings.json")
+		mkdirSync(join(scratchHome, ".claude"), { recursive: true })
+		writeFileSync(settings, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "legacy-token" } }))
+		writeFileSync(join(scratchHome, ".claude", ".credentials.json"), "opaque-secret")
+		const previousTTY = process.stdin.isTTY
+		Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true })
+		vi.mocked(select).mockResolvedValueOnce({ kind: "cancel" })
+		try {
+			await expect(byId("claudecode")?.write("global", "new-key", TEST_MODELS)).rejects.toThrow(/cancelled/)
+		} finally {
+			Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: previousTTY })
+		}
+		expect(JSON.parse(readFileSync(settings, "utf-8")).env.ANTHROPIC_AUTH_TOKEN).toBe("legacy-token")
+	})
+
 	it("write() records a shell CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=0 in a fresh settings.json", async () => {
 		vi.stubEnv("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "0")
 		await byId("claudecode")?.write("global", "k", TEST_MODELS)
@@ -538,6 +745,36 @@ describe("claude-code tool registration", () => {
 		const tool = byId("claudecode")
 		expect(tool).toBeDefined()
 		await expect(tool?.write("global", "test-key", TEST_MODELS)).rejects.toThrow(/Claude Code config validation failed/)
+	})
+
+	it("write() rejects when subscription migration leaves ANTHROPIC_AUTH_TOKEN after write", async () => {
+		const settings = join(scratchHome, ".claude", "settings.json")
+		mkdirSync(join(scratchHome, ".claude"), { recursive: true })
+		writeFileSync(settings, JSON.stringify({ env: {} }), "utf-8")
+
+		const { readJson } = await import("../config/json.js")
+		vi.mocked(readJson)
+			.mockReturnValueOnce({ env: {} })
+			.mockReturnValueOnce({ env: { ANTHROPIC_AUTH_TOKEN: "legacy", ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: k" } })
+
+		await expect(byId("claudecode")?.write("global", "k", TEST_MODELS, { mode: "subscription" })).rejects.toThrow(
+			/ANTHROPIC_AUTH_TOKEN must be removed/,
+		)
+	})
+
+	it("write() rejects when the subscription header is wrong after write", async () => {
+		const settings = join(scratchHome, ".claude", "settings.json")
+		mkdirSync(join(scratchHome, ".claude"), { recursive: true })
+		writeFileSync(settings, JSON.stringify({ env: {} }), "utf-8")
+
+		const { readJson } = await import("../config/json.js")
+		vi.mocked(readJson)
+			.mockReturnValueOnce({ env: {} })
+			.mockReturnValueOnce({ env: { ANTHROPIC_CUSTOM_HEADERS: "X-API-Key: wrong" } })
+
+		await expect(byId("claudecode")?.write("global", "k", TEST_MODELS, { mode: "subscription" })).rejects.toThrow(
+			/ANTHROPIC_CUSTOM_HEADERS must contain the Kimchi X-API-Key/,
+		)
 	})
 
 	it("write() rejects when ANTHROPIC_AUTH_TOKEN is missing after write", async () => {

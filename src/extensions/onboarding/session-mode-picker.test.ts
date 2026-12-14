@@ -86,14 +86,14 @@ describe("session mode picker rendering", () => {
 		expect(lines).toEqual([
 			"",
 			"  > Try a /ferment workflow",
-			"    The agent breaks the task into milestones, self-evaluates its output and delivers with minimal interruptions.",
+			"    The agent researches and implements your objective, then opens a PR and watches CI and review feedback.",
 			"",
 			"    Skip",
 			"",
 		])
 		expect(text).toContain("Try a /ferment workflow")
 		expect(text).toContain(
-			"The agent breaks the task into milestones, self-evaluates its output and delivers with minimal interruptions.",
+			"The agent researches and implements your objective, then opens a PR and watches CI and review feedback.",
 		)
 		expect(text).toContain("Skip")
 		expect(text).not.toContain("Tip:")

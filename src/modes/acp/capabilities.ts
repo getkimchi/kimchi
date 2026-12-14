@@ -238,3 +238,8 @@ export function kimchiDevMetaOf<T>(payload: T): KimchiDevMeta<T> {
 export function getClientSupportsElicitation(capabilities: ClientCapabilities | undefined): boolean {
 	return capabilities?.elicitation?.form != null
 }
+
+/** ACP v1 native ID-addressed compaction updates require an explicit `{}` opt-in. */
+export function getClientSupportsCompaction(capabilities: ClientCapabilities | undefined): boolean {
+	return capabilities?.session?.compaction != null
+}

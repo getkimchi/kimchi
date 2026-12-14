@@ -31,6 +31,7 @@ test("phase completion replaces open progress with an answerable Continue prompt
 			{
 				artifactName: "ferment-progress-boundary",
 				gitInit: true,
+				extraArgs: ["--init-git"],
 				responses: [
 					tool("complete_ferment_phase", {
 						phase_id: "phase-1",
