@@ -159,11 +159,7 @@ export function formatSanitizedErrorMessage(
 	context: ErrorSurfaceContext,
 	opts: FormatSanitizedErrorOptions,
 ): string {
-	// The platform-key 503 renders its fixed message, never the raw error:
-	// the classification matches content only, so any upstream body carrying
-	// the phrase would otherwise render verbatim as trusted output. The
-	// canonical copy carries the actionable guidance ("your own providers
-	// still work") without echoing anything the sender wrote.
+	// Never echo the raw error — the reason why lives on the message const.
 	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return PLATFORM_KEY_UNAVAILABLE_MESSAGE
 	const { category, retiredHint } = resolveReasonInfo(rawError, context)
 	const retryable = opts.retryable ?? category.retryable

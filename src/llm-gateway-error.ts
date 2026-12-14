@@ -120,11 +120,9 @@ const BUDGET_EXHAUSTED_RE = /budget\s+exhausted/i
  * provider-5xx message. */
 const PLATFORM_KEY_UNAVAILABLE_RE = /Kimchi-provided \S+ models are temporarily unavailable/i
 
-/** The canonical platform-key-unavailable message the sanitizer renders. The
- * classification matches content only, so the raw error cannot be echoed —
- * any upstream body containing the phrase would render verbatim. The fix is
- * the message itself; this copy is the display, not a passthrough. Keep in
- * sync with the proxy's `platformKeyUnavailableBody`
+/** The canonical platform-key-unavailable message the sanitizer renders,
+ * never the raw error — the classification matches content only. Keep in sync
+ * with the proxy's `platformKeyUnavailableBody`
  * (pkg/proxy/services/client/httpclient.go). */
 export const PLATFORM_KEY_UNAVAILABLE_MESSAGE =
 	"Kimchi-provided KT models are temporarily unavailable; your own providers still work"
