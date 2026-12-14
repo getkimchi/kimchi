@@ -1191,6 +1191,25 @@ describe("runAgent — tokenBudget forwarding", () => {
 		expect(result.abortReason).toBe("token_budget")
 	})
 
+	it("clamps a sub-1k token budget to the 1024-token per-run floor", async () => {
+		const abortSpy = vi.fn()
+		const session = makeFakeSession({ promptTokens: 1_000, outputTokens: 1_000, abortSpy })
+		mockCreateAgentSession.mockResolvedValue({
+			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+
+		const result = await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+			tokenBudget: 1,
+		})
+
+		expect(abortSpy).not.toHaveBeenCalled()
+		expect(result.aborted).toBe(false)
+	})
+
 	it("does NOT count cacheWrite tokens toward tokenBudget", async () => {
 		const abortSpy = vi.fn()
 		const session = makeFakeSession({

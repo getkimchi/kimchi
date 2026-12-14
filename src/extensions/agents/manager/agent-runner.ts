@@ -209,13 +209,7 @@ const INACTIVITY_CHECK_INTERVAL = 10_000
 const DEFAULT_INACTIVITY_TIMEOUT = 120_000
 /** Default wall-clock timeout for subagents (seconds). Prevents hangs on blocking operations. */
 const DEFAULT_MAX_DURATION = 900
-/**
- * Floor enforced on any non-null per-attempt token budget. Prevents a caller
- * from passing a sub-thousand budget that the runner would silently raise to
- * this value, masking a cumulative-budget overshoot. Shared with the manager,
- * which refuses an attempt whose remaining cumulative budget falls below this
- * floor.
- */
+/** Clamp every non-null per-run token budget to enough room for useful output. */
 export const MIN_TOKEN_BUDGET = 1024
 
 /** Get the grace turns value. */
@@ -624,7 +618,6 @@ ${skillLines}`
 	const guidelineRole = agentConfig?.roles?.[0] as ModelRole | undefined
 
 	const effectiveMaxTurns = normalizeMaxTurns(options.maxTurns ?? agentConfig?.maxTurns ?? defaultMaxTurns)
-	const MIN_TOKEN_BUDGET = 1024
 	const rawTokenBudget = options.tokenBudget ?? agentConfig?.tokenBudget
 	const effectiveTokenBudget = rawTokenBudget != null ? Math.max(rawTokenBudget, MIN_TOKEN_BUDGET) : undefined
 	// Wall-clock budget (max_duration), resolved here so both the prompt's
@@ -1330,7 +1323,6 @@ export async function resumeAgent(
 		signal?: AbortSignal
 		maxTurns?: number
 		tokenBudget?: number
-		minTokenBudget?: number
 		inactivityTimeout?: number
 		inactivityMode?: InactivityMode
 		maxDuration?: number
@@ -1387,8 +1379,7 @@ export async function resumeAgent(
 		},
 	})
 	const effectiveMaxTurns = normalizeMaxTurns(options.maxTurns)
-	const minBudget = options.minTokenBudget ?? MIN_TOKEN_BUDGET
-	const effectiveTokenBudget = options.tokenBudget != null ? Math.max(options.tokenBudget, minBudget) : undefined
+	const effectiveTokenBudget = options.tokenBudget != null ? Math.max(options.tokenBudget, MIN_TOKEN_BUDGET) : undefined
 	const effectiveMaxDuration = options.maxDuration ?? DEFAULT_MAX_DURATION
 	const resumeTimeBudget = createInteractiveTimeBudget(effectiveMaxDuration, Date.now())
 	const timeBudget = sessionTimeBudgets.get(session) ?? { budget: resumeTimeBudget }
