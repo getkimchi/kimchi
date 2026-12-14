@@ -1,5 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent"
+import { type ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir } from "../../agent-dir.js"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
@@ -11,6 +13,10 @@ import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createModel } from "../__mocks__/model-registry.js"
 import loginExtension from "./index.js"
+
+const { resolveModelScopeFromModels } = await import(
+	"../../../node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js"
+)
 
 const { acpMode, loadConfigMock, prepareActivePromptMock, refreshBillingStatusFromConfigMock } = vi.hoisted(() => ({
 	acpMode: { current: false },
@@ -49,6 +55,18 @@ vi.mock("../../models.js", async (importActual) => ({
 
 type ProviderConfig = Parameters<ModelRegistry["registerProvider"]>[1]
 
+const tempDirs: string[] = []
+
+function runtimeProvider(models: ReturnType<typeof createModel>[]) {
+	return {
+		baseUrl: "https://example.invalid/openai/v1",
+		apiKey: "$KIMCHI_API_KEY",
+		api: "openai-completions",
+		authHeader: true,
+		models,
+	}
+}
+
 // Capture the provider config the extension registers for a given customLlmEndpoint.
 function providerConfigFor(customLlmEndpoint: string | undefined): ProviderConfig {
 	loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint })
@@ -67,6 +85,7 @@ describe("loginExtension", () => {
 	})
 
 	afterEach(() => {
+		for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 		vi.unstubAllEnvs()
 		vi.clearAllMocks()
 	})
@@ -163,6 +182,50 @@ describe("loginExtension", () => {
 		getHandler("agent_settled")({ aborted: false }, ctx)
 
 		expect(shouldReusePreparedOAuthCredential(authPath, credential, ctx.modelRegistry)).toBe(true)
+	})
+
+	it("resolves cached nested models before session_start with SSO", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-login-startup-scope-"))
+		tempDirs.push(dir)
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+		vi.stubEnv("KIMCHI_DISABLE_BUILTIN_PROVIDERS", "1")
+		vi.stubEnv("KIMCHI_API_KEY", undefined)
+		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: undefined })
+		writeFileSync(
+			join(dir, "models.json"),
+			JSON.stringify({
+				providers: {
+					"kimchi-dev": runtimeProvider([createModel("auto")]),
+					"other-provider": runtimeProvider([createModel("other-model", "other-provider")]),
+					"kimchi-dev/anthropic": runtimeProvider([createModel("claude-sonnet-5-5", "kimchi-dev/anthropic")]),
+				},
+			}),
+		)
+		const credential = { type: "oauth", access: "test", refresh: "test", expires: Date.now() + 60_000 }
+		writeFileSync(
+			join(dir, "auth.json"),
+			JSON.stringify({ "kimchi-dev": credential, "kimchi-dev/anthropic": credential }),
+		)
+		const runtime = await ModelRuntime.create({
+			authPath: join(dir, "auth.json"),
+			modelsPath: join(dir, "models.json"),
+			allowModelNetwork: false,
+			refreshOnCreate: false,
+		})
+		const { api, registerProvider } = createExtensionApi()
+
+		loginExtension(api)
+		for (const [providerId, config] of registerProvider.mock.calls) {
+			if (typeof providerId === "string") runtime.registerProvider(providerId, config)
+		}
+
+		const { scopedModels, diagnostics } = resolveModelScopeFromModels(
+			["kimchi-dev/anthropic/claude-sonnet-5-5"],
+			await runtime.getAvailable(),
+		)
+		expect(diagnostics).toEqual([])
+		expect(scopedModels.map(({ model }) => model.id)).toEqual(["claude-sonnet-5-5"])
+		expect(registerProvider).not.toHaveBeenCalledWith("other-provider", expect.anything())
 	})
 
 	it("keeps ACP's session-owned provider callbacks on session_start", () => {

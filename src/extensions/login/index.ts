@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
@@ -13,6 +14,22 @@ import { needsOrgPolicyRebind } from "../../resources/filter.js"
 import { refreshBillingStatusFromConfig } from "../billing/status.js"
 import { createGatewayCodexProvider, registerGatewayCodexApi } from "./codex-gateway.js"
 import { createKimchiProviderOAuth } from "./flow.js"
+
+function readCachedSubProviders(agentDir: string): string[] {
+	const modelsPath = join(agentDir, "models.json")
+	if (!existsSync(modelsPath)) return []
+	try {
+		const config = JSON.parse(readFileSync(modelsPath, "utf8")) as { providers?: Record<string, unknown> }
+		return Object.keys(config.providers ?? {}).filter(
+			(providerId) => providerId !== KIMCHI_PROVIDER_ID && isKimchiProvider(providerId),
+		)
+	} catch (error) {
+		console.error(
+			`[login] Could not read cached model providers: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return []
+	}
+}
 
 export default function loginExtension(pi: ExtensionAPI): void {
 	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
@@ -45,6 +62,10 @@ export default function loginExtension(pi: ExtensionAPI): void {
 		kimchiProvider.baseUrl = chatCompletionsApi(customLlmEndpoint)
 	}
 	pi.registerProvider(KIMCHI_PROVIDER_ID, kimchiProvider)
+	// Initial enabledModels resolution runs before session_start, so cached children need OAuth now.
+	for (const providerId of readCachedSubProviders(agentDir)) {
+		pi.registerProvider(providerId, { oauth: kimchiOAuth })
+	}
 
 	pi.on("input", async (event, ctx) => {
 		// Limit the preflight to original TUI prompts. ACP refreshes at its
