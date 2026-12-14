@@ -305,13 +305,13 @@ function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailabl
 
 /**
  * Whether a classifier answer lets the call run where a "safe" verdict would:
- * a "safe" verdict, or a "requires-confirmation" verdict scored low or medium.
- * A high score, an answer without a score and a failed classification still
+ * a "safe" verdict, or a "requires-confirmation" verdict scored low. A medium
+ * or high score, an answer without a score and a failed classification still
  * need a person.
  */
 function classifierAnswerRunsUnprompted(verdict: ClassifierResult): boolean {
 	if (!verdict.ok) return false
-	return verdict.verdict === "safe" || verdict.riskScore === "low" || verdict.riskScore === "medium"
+	return verdict.verdict === "safe" || verdict.riskScore === "low"
 }
 
 /** What a successful classification answered, for the decision event. Enums only. */
@@ -2652,7 +2652,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
-					// A low or medium score runs like "safe": only a high score or an
+					// A low score runs like "safe": a medium or high score or an
 					// unscored answer needs a person. The answer check guards both
 					// paths. Consent acceptance was decided above on a "safe" verdict,
 					// which always passes it, so consent behaviour is unchanged.

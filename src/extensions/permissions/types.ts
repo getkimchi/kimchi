@@ -42,8 +42,8 @@ export type ClassifierVerdict = "safe" | "requires-confirmation"
 
 /**
  * Risk score returned by the LLM classifier. It is shown in the permission
- * prompt, and a low or medium score lets a "requires-confirmation" answer run
- * where a "safe" verdict would.
+ * prompt, and a low score lets a "requires-confirmation" answer run where a
+ * "safe" verdict would.
  */
 export type RiskScore = "low" | "medium" | "high"
 

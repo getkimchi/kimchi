@@ -242,7 +242,7 @@ export interface PermissionToolDecisionPayload {
 	}
 	/** Present on decisions that follow a successful classification: what the
 	 *  classifier answered. Enums only. An accept with verdict
-	 *  "requires-confirmation" ran because its risk score was low or medium. */
+	 *  "requires-confirmation" ran because its risk score was low. */
 	classifier?: {
 		verdict: ClassifierVerdict
 		/** Absent when the classifier returned no valid score. */

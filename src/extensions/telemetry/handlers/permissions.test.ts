@@ -263,12 +263,12 @@ describe("handleToolDecision", () => {
 			classifier: { verdict: "safe", riskScore: "low" },
 		})
 		handleToolDecision(ctx, {
-			toolCallId: "tc-medium",
+			toolCallId: "tc-low",
 			toolName: "bash",
 			decision: "accept",
 			sourceDetail: "classifier",
 			permissionMode: "auto",
-			classifier: { verdict: "requires-confirmation", riskScore: "medium" },
+			classifier: { verdict: "requires-confirmation", riskScore: "low" },
 		})
 		handleToolDecision(ctx, {
 			toolCallId: "tc-blocked",
@@ -294,10 +294,10 @@ describe("handleToolDecision", () => {
 		expect(safe?.attrs.source_detail).toBe("classifier")
 		expect(safe?.attrs.classifier_verdict).toBe("safe")
 		expect(safe?.attrs.classifier_risk_score).toBe("low")
-		const medium = events.find((e) => e.attrs.tool_use_id === "tc-medium")
-		expect(medium?.attrs.source_detail).toBe("classifier")
-		expect(medium?.attrs.classifier_verdict).toBe("requires-confirmation")
-		expect(medium?.attrs.classifier_risk_score).toBe("medium")
+		const low = events.find((e) => e.attrs.tool_use_id === "tc-low")
+		expect(low?.attrs.source_detail).toBe("classifier")
+		expect(low?.attrs.classifier_verdict).toBe("requires-confirmation")
+		expect(low?.attrs.classifier_risk_score).toBe("low")
 		const blocked = events.find((e) => e.attrs.tool_use_id === "tc-blocked")
 		expect(blocked?.attrs.source_detail).toBe("classifier_no_ui")
 		expect(blocked?.attrs.classifier_verdict).toBe("requires-confirmation")

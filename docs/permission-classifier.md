@@ -8,12 +8,12 @@ read-only detection) run first — and it only runs when needed:
 | Context | Classifier used? |
 | --- | --- |
 | Interactive session in `default` mode | No — the user is prompted directly. |
-| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` and low- or medium-risk answers run; anything else prompts. |
-| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` and low- or medium-risk answers run; a failure or a `requires-confirmation` that still asks goes to the main session when possible, otherwise blocks. |
+| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` and low-risk answers run; anything else prompts. |
+| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` and low-risk answers run; a failure or a `requires-confirmation` that still asks goes to the main session when possible, otherwise blocks. |
 | `yolo` or `plan` mode | No. |
 
 A `requires-confirmation` answer carries a risk score: `low`, `medium` or
-`high`. A low or medium score runs like `safe`, without a prompt. A high score,
+`high`. A low score runs like `safe`, without a prompt. A medium or high score,
 or an answer with no score, still asks. Wherever this page says
 `requires-confirmation` asks, escalates or blocks, it means such an answer.
 
@@ -45,6 +45,11 @@ and no-UI blocks do not claim that this code describes a user prompt. The
 bounded code only records why the classifier was unavailable (including any
 full-ladder or breaker outcome). No prompt text, command, file path, tool
 input, model reason, missing catalog refs, or provider error text is exported.
+
+A decision the classifier made without a prompt (`source_detail` `classifier`,
+`user_approval` or `classifier_no_ui`) carries `classifier_verdict` and
+`classifier_risk_score` on `claude_code.tool_decision`. An `accept` whose
+`classifier_verdict` is `requires-confirmation` ran because its score was low.
 
 ## What happens on a failure
 

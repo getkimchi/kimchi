@@ -154,7 +154,7 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 
 	// Classifier answer behind a classifier-driven decision. Each value is
 	// exported only when it is a known enum value; an accept whose verdict is
-	// "requires-confirmation" ran on a low or medium risk score.
+	// "requires-confirmation" ran on a low risk score.
 	let classifierAttrs: Record<string, string> = {}
 	const classifier = payload.classifier
 	if (
