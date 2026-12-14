@@ -265,7 +265,7 @@ export default function questionnaireExtension(pi: ExtensionAPI): void {
 			const result = await withBlocked(pi.events, "Questionnaire", () =>
 				ctx.mode === "tui"
 					? sessionPromptQueue(ctx.sessionManager).enqueue(showForm, signal)
-					: promptQuestionnaireFallback(ctx.ui, questions),
+					: promptQuestionnaireFallback(ctx.ui, questions, params.header),
 			)
 
 			if (result.cancelled) {
