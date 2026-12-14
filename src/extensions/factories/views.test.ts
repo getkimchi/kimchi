@@ -1,8 +1,14 @@
 import { stripVTControlCharacters } from "node:util"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { expect, it } from "vitest"
-import { factoryRuns } from "../__mocks__/factory-runs.js"
+import {
+	coordinationFactoryRuns,
+	factoryCatalogFixture,
+	factoryRuns,
+	runtimeConfigFixture,
+} from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
-import { checkLines, confirmation, historyLines } from "./views.js"
+import { catalogView, checkLines, confirmation, coordinationLines, historyLines, offered } from "./views.js"
 
 it("shows the reviewed stage once and keeps wrapped check links indented", () => {
 	const [run] = factoryRuns()
@@ -58,4 +64,82 @@ it("attributes history stop explanations neutrally for system failures and to Au
 	expect(lines).toContain("Detail  exit code 2: push failed")
 	expect(lines).not.toContain("Author  “exit code 2: push failed”")
 	expect(lines).toContain("Author  “Split this change.”")
+})
+
+it("respects allowed_responses for coordination requests and formats confirmation, board and catalog", () => {
+	const [, child] = coordinationFactoryRuns()
+	const req = child.requests?.[0]
+	if (!req) throw new Error("expected request")
+	const declineOnly = {
+		...child,
+		requests: [{ ...req, allowed_responses: ["decline" as const] }],
+	}
+	expect(offered(declineOnly).map((o) => o.action)).toEqual(["decline"])
+	const confirm = confirmation(testTheme, declineOnly, offered(declineOnly)[0], "", undefined, 74, 40, (lines) => ({
+		lines,
+		atEnd: true,
+	}))
+	expect(confirm.visible).toBe(true)
+	const confirmText = confirm.lines.map(stripVTControlCharacters).join("\n")
+	expect(confirmText).toContain("Decline repo web-app?")
+	expect(confirmText).toContain("Edit optional note")
+	const board = coordinationLines(child)
+	expect(board[0]).toContain("api  ·  request repo  ·  Needs shared UI schema in web-app.")
+	const catalog = catalogView(
+		testTheme,
+		76,
+		30,
+		{ catalog: factoryCatalogFixture(), config: runtimeConfigFixture(), selected: 0, loading: "", problem: "" },
+		(lines) => lines,
+	).map(stripVTControlCharacters)
+	expect(catalog.every((l) => visibleWidth(l) <= 76)).toBe(true)
+	expect(catalog.join("\n")).toContain("Linear ENG, Jira TASK")
+	expect(catalog.join("\n")).toContain("scope: organization")
+	const unavailable = catalogView(
+		testTheme,
+		76,
+		30,
+		{ catalog: { available: false, factories: [] }, selected: 0, loading: "", problem: "" },
+		(lines) => lines,
+	).map(stripVTControlCharacters)
+	expect(unavailable.join("\n")).toContain("unavailable on this server")
+})
+
+it("identifies the asking child flow rather than triage when confirming from a coordinator", () => {
+	const [coordinator, child] = coordinationFactoryRuns()
+	const req = coordinator.requests?.[0]
+	if (!req) throw new Error("expected request")
+	const moveReq = { ...req, operation: "move" }
+	const screen = confirmation(
+		testTheme,
+		coordinator,
+		{ kind: "coordination", action: "approve", request: moveReq },
+		"",
+		undefined,
+		74,
+		40,
+		(lines) => ({ lines, atEnd: true }),
+	).lines.map(stripVTControlCharacters)
+	const joined = screen.join("\n")
+	expect(joined).toContain("Asking flow  api")
+	expect(joined).toContain(`Run  ${child.id.slice(0, 8)}`)
+	expect(joined).toContain("Stage  verify")
+	expect(joined).toContain("Work moves to web-app. api stops.")
+	expect(joined).not.toContain("triage")
+
+	// When child_runs is omitted, resolve via runs list or short ID instead of triage.
+	const withoutChildren = { ...coordinator, child_runs: undefined }
+	const fromRuns = confirmation(
+		testTheme,
+		withoutChildren,
+		{ kind: "coordination", action: "decline", request: moveReq },
+		"",
+		undefined,
+		74,
+		40,
+		(lines) => ({ lines, atEnd: true }),
+		[child],
+	).lines.map(stripVTControlCharacters)
+	expect(fromRuns.join("\n")).toContain("api continues at verify with your note.")
+	expect(fromRuns.join("\n")).not.toContain("triage")
 })

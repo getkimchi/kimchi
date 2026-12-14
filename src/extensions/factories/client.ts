@@ -25,6 +25,86 @@ const LIST_PAGE_LIMIT = 100
 export const apiKeyNotice = "API keys are read-only. Sign in with SSO to act on runs."
 
 export type Action = "approve" | "decline" | "restart"
+export type CoordinationDecision = "approve" | "decline"
+
+export interface AttentionInfo {
+	action: string
+	reason?: string
+	since_time?: string
+	next_attempt_time?: string
+	run_id?: string
+}
+
+export interface CoordinationRequest {
+	id?: string
+	requesting_run_id?: string
+	repository: string
+	operation?: string
+	reason?: string
+	request_time?: string
+	respond_by_time?: string
+	allowed_responses: CoordinationDecision[]
+}
+
+export interface CoordinationEvent {
+	sequence?: string
+	occur_time?: string
+	actor?: string
+	kind: string
+	mentions?: string[]
+	summary?: string
+	run_id?: string
+	hint?: string
+}
+
+export interface PullRequestSummary {
+	uri?: string
+	number?: number
+	repository?: string
+	state?: string
+	checks?: { state: string; passed?: number; total?: number }
+}
+
+export interface SupervisorInfo {
+	mode: string
+	status?: string
+	next_check_time?: string
+	checks_remaining?: number
+}
+
+export interface FactoryCatalogItem {
+	alias: string
+	name: string
+	description?: string
+	sources: string[]
+	repositories: string[]
+	pipelines: string[]
+	counts?: { needs_attention: number; running: number; waiting: number; done: number }
+	latest_activity_time?: string
+	attention?: AttentionInfo
+}
+
+export interface FactoryCatalog {
+	available: boolean
+	revision?: string
+	stale?: boolean
+	last_error?: string
+	attention?: AttentionInfo
+	factories: FactoryCatalogItem[]
+}
+
+export interface RuntimeConfig {
+	available: boolean
+	revision?: string
+	update_time?: string
+	repository_scope?: string
+	coordinator_model?: string
+	watchdog_model?: string
+	write_to_tickets?: boolean
+	ticket_writes_permitted?: boolean
+	tracker_credentials_configured?: boolean
+	documentation_sources: Array<{ id: string; name?: string }>
+}
 
 export interface Run {
 	id: string
@@ -36,6 +116,17 @@ export interface Run {
 	status_enum: string
 	update_time?: string
 	successor_run_id?: string
+	parent_run_id?: string
+	parent_factory_alias?: string
+	coordinator_role?: string
+	repository?: string
+	tracker?: string
+	ticket_url?: string
+	bucket?: string
+	attention?: AttentionInfo
+	ticket_attention?: AttentionInfo
+	pull_request?: PullRequestSummary
+	requests?: CoordinationRequest[]
 }
 
 interface Stop {
@@ -57,6 +148,7 @@ interface HistoryEntry {
 
 export interface Detail extends Run {
 	readOnly?: boolean
+	factory_alias?: string
 	need: string
 	request_uri?: string
 	head_sha?: string
@@ -74,6 +166,15 @@ export interface Detail extends Run {
 	history?: HistoryEntry[]
 	attempts?: Attempt[]
 	restart_of_run_id?: string
+	superseded_by_run_id?: string
+	wait_kind?: string
+	waiting_on?: Array<{ repository: string; contract_name?: string; satisfied: boolean }>
+	observation?: { text: string; observe_time?: string; stage?: string }
+	work_left?: { percent?: number; estimate_time?: string; increase_reason?: string }
+	retries_remaining?: number
+	supervisor?: SupervisorInfo
+	child_runs?: Run[]
+	coordination_events?: CoordinationEvent[]
 }
 
 interface RawAnswer {
@@ -123,6 +224,51 @@ interface RawAttempt {
 	answer?: RawAnswer
 }
 
+interface RawAttention {
+	action?: unknown
+	reason?: unknown
+	sinceTime?: unknown
+	nextAttemptTime?: unknown
+	runId?: unknown
+}
+
+interface RawCoordinationRequest {
+	id?: unknown
+	requestingRunId?: unknown
+	repository?: unknown
+	operation?: unknown
+	reason?: unknown
+	requestTime?: unknown
+	respondByTime?: unknown
+	allowedResponses?: unknown
+}
+
+interface RawCoordinationEvent {
+	sequence?: unknown
+	occurTime?: unknown
+	actor?: unknown
+	eventKind?: unknown
+	mentions?: unknown
+	summary?: unknown
+	runId?: unknown
+	hint?: unknown
+}
+
+interface RawSupervisor {
+	mode?: unknown
+	status?: unknown
+	nextCheckTime?: unknown
+	checksRemaining?: unknown
+}
+
+interface RawPullRequest {
+	uri?: unknown
+	number?: unknown
+	repository?: unknown
+	state?: unknown
+	checks?: { state?: unknown; passed?: unknown; total?: unknown }
+}
+
 interface RawRun {
 	id?: unknown
 	factoryAlias?: unknown
@@ -130,11 +276,28 @@ interface RawRun {
 	status?: unknown
 	currentStage?: unknown
 	revision?: unknown
-	issue?: { key?: unknown; summary?: unknown }
-	pullRequest?: { uri?: unknown }
+	issue?: { key?: unknown; summary?: unknown; uri?: unknown }
+	pullRequest?: RawPullRequest
 	updateTime?: unknown
 	successorRunId?: unknown
 	restartOfRunId?: unknown
+	supersededByRunId?: unknown
+	parentRunId?: unknown
+	parentFactoryAlias?: unknown
+	coordinatorRole?: unknown
+	targetRepository?: unknown
+	bucket?: unknown
+	waitKind?: unknown
+	waitingOn?: Array<{ repository?: unknown; contractName?: unknown; satisfied?: unknown }>
+	observation?: { text?: unknown; observeTime?: unknown; stage?: unknown }
+	workLeft?: { percent?: unknown; estimateTime?: unknown; increaseReason?: unknown }
+	retriesRemaining?: unknown
+	supervisor?: RawSupervisor
+	attention?: RawAttention
+	ticketAttention?: RawAttention
+	requests?: RawCoordinationRequest[]
+	childRuns?: RawRun[]
+	coordinationEvents?: RawCoordinationEvent[]
 	stageProgress?: Array<{ stage?: unknown; state?: unknown }>
 	stageAttempts?: RawAttempt[]
 	history?: RawHistory[]
@@ -188,6 +351,16 @@ const ENUM_PREFIXES = [
 	"FACTORY_APPROVAL_DECISION_",
 	"FACTORY_ARTIFACT_KIND_",
 	"FACTORY_STOP_RESULT_",
+	"FACTORY_COORDINATOR_ROLE_",
+	"FACTORY_ATTENTION_ACTION_",
+	"FACTORY_REQUEST_OPERATION_",
+	"FACTORY_REQUEST_RESPONSE_",
+	"FACTORY_COORDINATION_EVENT_KIND_",
+	"FACTORY_SUPERVISOR_MODE_",
+	"FACTORY_WAIT_KIND_",
+	"FACTORY_RUN_BUCKET_",
+	"FACTORY_COORDINATOR_SCOPE_",
+	"STATE_",
 	"KIND_",
 ]
 
@@ -359,6 +532,103 @@ function mapHistory(raw: RawHistory, runStop: RawStop | undefined): HistoryEntry
 	}
 }
 
+function mapAttention(raw: RawAttention | undefined): AttentionInfo | undefined {
+	if (!raw || typeof raw !== "object") return undefined
+	const action = enumText(raw.action)
+	const reason = optionalLine(raw.reason)
+	if (action === "unspecified" && !reason) return undefined
+	return {
+		action,
+		...definedFields({
+			reason,
+			since_time: optionalLine(raw.sinceTime),
+			next_attempt_time: optionalLine(raw.nextAttemptTime),
+			run_id: optionalLine(raw.runId),
+		}),
+	}
+}
+
+function mapPullRequest(raw: RawPullRequest | undefined): PullRequestSummary | undefined {
+	if (!raw || typeof raw !== "object") return undefined
+	const uri = webLink(raw.uri)
+	const number = optionalInt(raw.number)
+	const repository = optionalLine(raw.repository)
+	const state = typeof raw.state === "string" && raw.state ? enumText(raw.state) : undefined
+	const cleanState = state && state !== "unspecified" ? state : undefined
+	let checks: PullRequestSummary["checks"]
+	if (raw.checks && typeof raw.checks === "object") {
+		const checkState = enumText(raw.checks.state)
+		if (checkState !== "unspecified" || optionalInt(raw.checks.total) !== undefined) {
+			checks = {
+				state: checkState,
+				...definedFields({ passed: optionalInt(raw.checks.passed), total: optionalInt(raw.checks.total) }),
+			}
+		}
+	}
+	if (!uri && !number && !repository && !cleanState && !checks) return undefined
+	return {
+		...definedFields({
+			uri,
+			number: number && number > 0 ? number : undefined,
+			repository,
+			state: cleanState,
+			checks,
+		}),
+	}
+}
+
+function mapCoordinationRequests(raw: unknown): CoordinationRequest[] | undefined {
+	if (!Array.isArray(raw)) return undefined
+	const out: CoordinationRequest[] = []
+	for (const item of raw) {
+		if (!item || typeof item !== "object") continue
+		const req = item as RawCoordinationRequest
+		const repository = cleanLine(req.repository)
+		if (!repository) continue
+		const allowed_responses: CoordinationDecision[] = []
+		for (const resp of Array.isArray(req.allowedResponses) ? req.allowedResponses : []) {
+			const val = enumText(resp)
+			if (val === "approve" || val === "decline") allowed_responses.push(val)
+		}
+		const op = typeof req.operation === "string" && req.operation ? enumText(req.operation) : undefined
+		out.push({
+			...definedFields({
+				id: optionalLine(req.id),
+				requesting_run_id: optionalLine(req.requestingRunId),
+				operation: op && op !== "unspecified" ? op : undefined,
+				reason: optionalLine(req.reason),
+				request_time: optionalLine(req.requestTime),
+				respond_by_time: optionalLine(req.respondByTime),
+			}),
+			repository,
+			allowed_responses,
+		})
+	}
+	return out.length ? out : undefined
+}
+
+function inferTracker(ticketUrl: string | undefined, rawHistory: unknown): string | undefined {
+	if (ticketUrl) {
+		try {
+			const parsed = new URL(ticketUrl)
+			const host = parsed.hostname.toLowerCase()
+			if (host === "linear.app") return "linear"
+			if (host === "github.com") return "github"
+			if (parsed.pathname.includes("/browse/")) return "jira"
+		} catch {
+			// Ignore malformed URLs already skipped by webLink.
+		}
+	}
+	if (Array.isArray(rawHistory)) {
+		for (const item of rawHistory) {
+			if (!item || typeof item !== "object") continue
+			const provider = optionalLine((item as RawHistory).provider)?.toLowerCase()
+			if (provider) return provider
+		}
+	}
+	return undefined
+}
+
 function mapRun(raw: RawRun): Run {
 	if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) {
 		throw new Error("The factory server returned an unreadable result.")
@@ -368,6 +638,20 @@ function mapRun(raw: RawRun): Run {
 	const title = optionalLine(raw.issue?.summary)
 	const update_time = optionalLine(raw.updateTime)
 	const successor_run_id = optionalLine(raw.successorRunId)
+	const parent_run_id = optionalLine(raw.parentRunId)
+	const parent_factory_alias = optionalLine(raw.parentFactoryAlias)
+	const rawRole =
+		typeof raw.coordinatorRole === "string" && raw.coordinatorRole ? enumText(raw.coordinatorRole) : undefined
+	const coordinator_role = rawRole && rawRole !== "unspecified" ? rawRole : undefined
+	const repository = optionalLine(raw.targetRepository)
+	const ticket_url = webLink(raw.issue?.uri)
+	const tracker = inferTracker(ticket_url, raw.history)
+	const rawBucket = typeof raw.bucket === "string" && raw.bucket ? enumText(raw.bucket) : undefined
+	const bucket = rawBucket && rawBucket !== "unspecified" ? rawBucket : undefined
+	const attention = mapAttention(raw.attention)
+	const ticket_attention = mapAttention(raw.ticketAttention)
+	const pull_request = mapPullRequest(raw.pullRequest)
+	const requests = mapCoordinationRequests(raw.requests)
 	return {
 		id: raw.id,
 		task,
@@ -378,20 +662,40 @@ function mapRun(raw: RawRun): Run {
 		status_enum,
 		...(update_time ? { update_time } : {}),
 		...(successor_run_id ? { successor_run_id } : {}),
+		...definedFields({
+			parent_run_id,
+			parent_factory_alias,
+			coordinator_role,
+			repository,
+			tracker,
+			ticket_url,
+			bucket,
+			attention,
+			ticket_attention,
+			pull_request,
+			requests,
+		}),
 	}
 }
 
-function synthesizeNeed(d: Pick<Detail, "status_enum" | "pending_approval" | "successor_run_id" | "stop">): string {
+function synthesizeNeed(
+	d: Pick<Detail, "status_enum" | "pending_approval" | "successor_run_id" | "stop" | "requests" | "attention">,
+): string {
 	switch (d.status_enum) {
 		case "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL":
 			return d.pending_approval
 				? `Review the request at stage ${d.pending_approval.stage}.`
 				: "The factory has not returned an approval subject."
+		case "FACTORY_RUN_STATUS_WAITING":
+			if (d.requests?.some((r) => r.id && r.allowed_responses.length > 0)) {
+				return d.attention?.reason || "Answer the pending repository request."
+			}
+			return d.attention?.reason || ""
 		case "FACTORY_RUN_STATUS_FAILED":
 		case "FACTORY_RUN_STATUS_NEEDS_HUMAN":
 			if (d.successor_run_id) return `Continue with successor run ${shortId(d.successor_run_id)}.`
 			if (!d.stop || (d.stop.result_enum === "FACTORY_STOP_RESULT_UNSPECIFIED" && !d.stop.explanation)) {
-				return "No reason was recorded."
+				return d.attention?.reason || "No reason was recorded."
 			}
 			return "Review the recorded stop."
 		default:
@@ -479,14 +783,86 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 				.map((s) => ({ stage: cleanLine(s.stage), state: enumText(s.state) }))
 		: undefined
 
+	const coordination_events: CoordinationEvent[] = []
+	for (const item of Array.isArray(raw.coordinationEvents) ? raw.coordinationEvents : []) {
+		if (!item || typeof item !== "object") continue
+		const mentions = Array.isArray(item.mentions) ? item.mentions.map(cleanLine).filter(Boolean) : []
+		coordination_events.push({
+			kind: enumText(item.eventKind),
+			...definedFields({
+				sequence: optionalLine(item.sequence),
+				occur_time: optionalLine(item.occurTime),
+				actor: optionalLine(item.actor),
+				mentions: mentions.length ? mentions : undefined,
+				summary: optionalLine(item.summary),
+				run_id: optionalLine(item.runId),
+				hint: optionalLine(item.hint),
+			}),
+		})
+	}
+
+	const child_runs = Array.isArray(raw.childRuns)
+		? raw.childRuns.filter((c): c is RawRun => Boolean(c && typeof c === "object" && c.id)).map(mapRun)
+		: undefined
+
+	const waiting_on = Array.isArray(raw.waitingOn)
+		? raw.waitingOn
+				.filter((w): w is { repository?: unknown; contractName?: unknown; satisfied?: unknown } =>
+					Boolean(w && typeof w === "object" && optionalLine(w.repository)),
+				)
+				.map((w) => ({
+					repository: cleanLine(w.repository),
+					...definedFields({ contract_name: optionalLine(w.contractName) }),
+					satisfied: Boolean(w.satisfied),
+				}))
+		: undefined
+
+	const supervisor =
+		raw.supervisor && typeof raw.supervisor === "object" && enumText(raw.supervisor.mode) !== "unspecified"
+			? {
+					mode: enumText(raw.supervisor.mode),
+					...definedFields({
+						status: optionalLine(raw.supervisor.status),
+						next_check_time: optionalLine(raw.supervisor.nextCheckTime),
+						checks_remaining: optionalInt(raw.supervisor.checksRemaining),
+					}),
+				}
+			: undefined
+
+	const observation =
+		raw.observation && typeof raw.observation === "object" && optionalLine(raw.observation.text)
+			? {
+					text: cleanLine(raw.observation.text),
+					...definedFields({
+						observe_time: optionalLine(raw.observation.observeTime),
+						stage: optionalLine(raw.observation.stage),
+					}),
+				}
+			: undefined
+
+	const work_left =
+		raw.workLeft && typeof raw.workLeft === "object"
+			? definedFields({
+					percent: optionalInt(raw.workLeft.percent),
+					estimate_time: optionalLine(raw.workLeft.estimateTime),
+					increase_reason: optionalLine(raw.workLeft.increaseReason),
+				})
+			: undefined
+
 	const request_uri = webLink(raw.pullRequest?.uri)
 	const head_sha = rawHistory.map((h) => optionalLine(h?.headSha)).find(Boolean)
 	const stop = mapStop(raw.stop)
 	const restart_of_run_id = optionalLine(raw.restartOfRunId)
+	const superseded_by_run_id = optionalLine(raw.supersededByRunId)
+	const rawWaitKind = typeof raw.waitKind === "string" && raw.waitKind ? enumText(raw.waitKind) : undefined
+	const wait_kind = rawWaitKind && rawWaitKind !== "unspecified" ? rawWaitKind : undefined
+	const retries_remaining = optionalInt(raw.retriesRemaining)
+	const factory_alias = optionalLine(raw.factoryAlias)
 
 	const detail: Detail = {
 		...base,
 		need: "",
+		...(factory_alias ? { factory_alias } : {}),
 		...(request_uri ? { request_uri } : {}),
 		...(head_sha ? { head_sha } : {}),
 		...(workStages?.length ? { work_stages: workStages } : {}),
@@ -497,6 +873,15 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 		...(history.length ? { history } : {}),
 		...(attempts.length ? { attempts } : {}),
 		...(restart_of_run_id ? { restart_of_run_id } : {}),
+		...(superseded_by_run_id ? { superseded_by_run_id } : {}),
+		...(wait_kind ? { wait_kind } : {}),
+		...(waiting_on?.length ? { waiting_on } : {}),
+		...(observation ? { observation } : {}),
+		...(work_left && Object.keys(work_left).length ? { work_left } : {}),
+		...(retries_remaining !== undefined ? { retries_remaining } : {}),
+		...(supervisor ? { supervisor } : {}),
+		...(child_runs?.length ? { child_runs } : {}),
+		...(coordination_events.length ? { coordination_events } : {}),
 	}
 	detail.need = synthesizeNeed(detail)
 	return detail
@@ -574,9 +959,43 @@ function httpErrorMessage(status: number, isWrite: boolean): string {
 }
 
 function listPriority(run: Run) {
-	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL") return 0
+	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" || run.attention?.action === "answer") return 0
 	if (run.status_enum === "FACTORY_RUN_STATUS_RUNNING" || run.status_enum === "FACTORY_RUN_STATUS_QUEUED") return 1
 	return 2
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function providerLabel(raw: string): string {
+	const key = raw.toLowerCase()
+	if (key === "github") return "GitHub"
+	if (key === "linear") return "Linear"
+	if (key === "jira") return "Jira"
+	return key ? `${key[0].toUpperCase()}${key.slice(1)}` : "Tracker"
+}
+
+function extractFactorySources(definition: Record<string, unknown> | undefined): string[] {
+	const providers = asRecord(definition?.providers) ?? {}
+	const automations = asRecord(definition?.automations) ?? {}
+	const sources = new Set<string>()
+	const entries = Object.values(automations).map(asRecord).filter(Boolean) as Record<string, unknown>[]
+	const active = entries.some((a) => a.enabled === true) ? entries.filter((a) => a.enabled === true) : entries
+	for (const automation of active) {
+		const triggers = Array.isArray(automation.triggers) ? automation.triggers : []
+		for (const rawTrigger of triggers) {
+			const trigger = asRecord(rawTrigger)
+			if (!trigger) continue
+			const key = cleanLine(trigger.provider)
+			const providerType = cleanLine(asRecord(providers[key])?.type) || key
+			const filter = asRecord(trigger.filter)
+			const projects = Array.isArray(filter?.projects) ? filter.projects.map(cleanLine).filter(Boolean) : []
+			const name = providerLabel(providerType)
+			sources.add(projects.length ? `${name} ${projects.join(", ")}` : name)
+		}
+	}
+	return [...sources]
 }
 
 export function factoryClient(ctx: ExtensionContext) {
@@ -712,8 +1131,24 @@ export function factoryClient(ctx: ExtensionContext) {
 			throw new Error("Could not read the next page of factory runs. Refresh and try again.")
 		const items = Array.isArray(data.items) ? data.items : []
 		const rows =
-			sort === "status" ? items.filter((run) => run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL") : items
+			sort === "status"
+				? items.filter(
+						(run) =>
+							run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" ||
+							run?.attention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
+					)
+				: items
 		return { runs: rows.map(mapRun), nextCursor }
+	}
+
+	async function optionalGet<T>(path: string): Promise<T | undefined> {
+		try {
+			const { data } = await requestJson<T>(path)
+			return data
+		} catch (error) {
+			if (error instanceof FactoryHttpError && (error.status === 404 || error.status === 501)) return undefined
+			throw error
+		}
 	}
 
 	return {
@@ -800,6 +1235,167 @@ export function factoryClient(ctx: ExtensionContext) {
 			)
 			const recorded = `${already ? "Already recorded" : "Recorded"} ${answer.decision} by ${answer.answered_by} · ${shortTime(answer.answer_time)}.`
 			return answer.note ? `${recorded} Note: ${answer.note}` : recorded
+		},
+
+		answerCoordination: async (
+			runId: string,
+			requestId: string,
+			response: CoordinationDecision,
+			note = "",
+		): Promise<string> => {
+			if (!isSafePathSegment(runId) || !requestId) {
+				throw new Error("Read the current repository request before answering.")
+			}
+			const body: Record<string, unknown> = {
+				requestId,
+				response: response === "approve" ? "FACTORY_REQUEST_RESPONSE_APPROVE" : "FACTORY_REQUEST_RESPONSE_DECLINE",
+				...(note ? { note } : {}),
+			}
+			const { data: receipt } = await requestJson<{ response?: unknown; answerTime?: unknown }>(
+				`/factory-runs/${encodeURIComponent(runId)}:answerCoordination`,
+				body,
+			)
+			const recordedResponse = enumText(receipt?.response)
+			const answerTime = optionalLine(receipt?.answerTime)
+			if (recordedResponse !== response || !answerTime) {
+				throw new Error("Read the run to verify its recorded coordination answer.")
+			}
+			const text = `Recorded ${recordedResponse} · ${shortTime(answerTime)}.`
+			return note ? `${text} Note: ${note}` : text
+		},
+
+		listFactories: async (): Promise<FactoryCatalog> => {
+			const [snapshot, activity] = await Promise.all([
+				optionalGet<{
+					revision?: unknown
+					stale?: unknown
+					lastError?: unknown
+					attention?: RawAttention
+					factories?: Array<{
+						alias?: unknown
+						definition?: unknown
+						attention?: RawAttention
+					}>
+				}>("/factory-snapshot"),
+				optionalGet<{
+					factories?: Array<{
+						factoryAlias?: unknown
+						latestActivityTime?: unknown
+						counts?: {
+							needsAttention?: unknown
+							running?: unknown
+							waiting?: unknown
+							done?: unknown
+						}
+					}>
+				}>("/factory-activity"),
+			])
+			if (!snapshot || typeof snapshot !== "object") return { available: false, factories: [] }
+			const activityByAlias = new Map<
+				string,
+				{
+					counts: { needs_attention: number; running: number; waiting: number; done: number }
+					latest_activity_time?: string
+				}
+			>()
+			for (const entry of Array.isArray(activity?.factories) ? activity.factories : []) {
+				if (!entry || typeof entry !== "object") continue
+				const alias = cleanLine(entry.factoryAlias)
+				if (!alias) continue
+				activityByAlias.set(alias, {
+					counts: {
+						needs_attention: optionalInt(entry.counts?.needsAttention) ?? 0,
+						running: optionalInt(entry.counts?.running) ?? 0,
+						waiting: optionalInt(entry.counts?.waiting) ?? 0,
+						done: optionalInt(entry.counts?.done) ?? 0,
+					},
+					...definedFields({ latest_activity_time: optionalLine(entry.latestActivityTime) }),
+				})
+			}
+			const factories: FactoryCatalogItem[] = []
+			for (const entry of Array.isArray(snapshot.factories) ? snapshot.factories : []) {
+				if (!entry || typeof entry !== "object") continue
+				const alias = cleanLine(entry.alias)
+				if (!alias) continue
+				const def = asRecord(entry.definition)
+				const act = activityByAlias.get(alias)
+				const attention = mapAttention(entry.attention)
+				factories.push({
+					alias,
+					name: optionalLine(def?.name) ?? alias,
+					...definedFields({
+						description: optionalLine(def?.description),
+						counts: act?.counts,
+						latest_activity_time: act?.latest_activity_time,
+						attention,
+					}),
+					sources: extractFactorySources(def),
+					repositories: Object.keys(asRecord(def?.repositories) ?? {}),
+					pipelines: Object.keys(asRecord(def?.pipelines) ?? {}),
+				})
+			}
+			const attention = mapAttention(snapshot.attention)
+			return {
+				available: true,
+				...definedFields({
+					revision: optionalLine(snapshot.revision),
+					stale: optionalBool(snapshot.stale),
+					last_error: optionalLine(snapshot.lastError),
+					attention,
+				}),
+				factories,
+			}
+		},
+
+		getRuntimeConfig: async (): Promise<RuntimeConfig> => {
+			const raw = await optionalGet<{
+				revision?: unknown
+				updateTime?: unknown
+				trackerCredentialsConfigured?: unknown
+				ticketWritesPermitted?: unknown
+				availableDocIntegrations?: Array<{ id?: unknown; name?: unknown }>
+				settings?: {
+					repositoryScope?: unknown
+					coordinatorModel?: unknown
+					watchdogModel?: unknown
+					writeToTickets?: unknown
+					documentationSources?: Array<{ integrationId?: unknown }>
+				}
+			}>("/factory-runtime-config")
+			if (!raw || typeof raw !== "object") return { available: false, documentation_sources: [] }
+			const names = new Map<string, string>()
+			for (const doc of Array.isArray(raw.availableDocIntegrations) ? raw.availableDocIntegrations : []) {
+				if (!doc || typeof doc !== "object") continue
+				const id = optionalLine(doc.id)
+				const name = optionalLine(doc.name)
+				if (id && name) names.set(id, name)
+			}
+			const documentation_sources: RuntimeConfig["documentation_sources"] = []
+			for (const src of Array.isArray(raw.settings?.documentationSources) ? raw.settings.documentationSources : []) {
+				if (!src || typeof src !== "object") continue
+				const id = optionalLine(src.integrationId)
+				if (!id) continue
+				const name = names.get(id)
+				documentation_sources.push({ id, ...(name ? { name } : {}) })
+			}
+			const scope =
+				typeof raw.settings?.repositoryScope === "string" && raw.settings.repositoryScope
+					? enumText(raw.settings.repositoryScope)
+					: undefined
+			return {
+				available: true,
+				...definedFields({
+					revision: optionalLine(raw.revision),
+					update_time: optionalLine(raw.updateTime),
+					repository_scope: scope && scope !== "unspecified" ? scope : undefined,
+					coordinator_model: optionalLine(raw.settings?.coordinatorModel),
+					watchdog_model: optionalLine(raw.settings?.watchdogModel),
+					write_to_tickets: optionalBool(raw.settings?.writeToTickets),
+					ticket_writes_permitted: optionalBool(raw.ticketWritesPermitted),
+					tracker_credentials_configured: optionalBool(raw.trackerCredentialsConfigured),
+				}),
+				documentation_sources,
+			}
 		},
 	}
 }
