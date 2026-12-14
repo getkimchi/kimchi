@@ -226,10 +226,9 @@ Explicit initial http navigation and https-to-https navigation remain
 allowed. If an initial HTTP page upgrades to HTTPS, a later script navigation
 back to HTTP is still blocked by that HTTPS provenance.
 
-Separate out-of-process iframe (`OOPIF`), popup and dedicated worker targets
-are a residual limitation: the page-session scheme guard does not attach to
-their internal requests. Their traffic still passes through the authenticated
-egress proxy and its destination-address policy, but full redirect-scheme
+Popup and shared-worker targets are a residual limitation: the page-session
+scheme guard does not attach to their internal requests. Their traffic still
+passes through the authenticated egress proxy and its destination-address policy, but full redirect-scheme
 provenance is not claimed for those separate targets. Closing a paused target
 is not a pre-network barrier and is not treated as a fix.
 
