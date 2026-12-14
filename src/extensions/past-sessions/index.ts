@@ -421,15 +421,20 @@ function addAliasForms(target: Set<string>, rawAlias: string | undefined): void 
 	if (slug) target.add(slug)
 }
 
-function extractPeerInfoAliases(frame: unknown, expectedRef: string): string[] {
-	if (!frame || typeof frame !== "object") return []
+interface PeerInfo {
+	aliases: string[]
+	sessionRef?: string
+}
+
+function extractPeerInfo(frame: unknown, expectedRef: string): PeerInfo | undefined {
+	if (!frame || typeof frame !== "object") return undefined
 	const reply = frame as {
 		ok?: unknown
-		info?: { name?: unknown; ref?: unknown; cwd?: unknown; branch?: unknown }
+		info?: { name?: unknown; ref?: unknown; sessionRef?: unknown; cwd?: unknown; branch?: unknown }
 	}
-	if (reply.ok !== true || !reply.info || typeof reply.info !== "object") return []
+	if (reply.ok !== true || !reply.info || typeof reply.info !== "object") return undefined
 	const info = reply.info
-	if (typeof info.ref === "string" && info.ref.toLowerCase() !== expectedRef) return []
+	if (typeof info.ref === "string" && info.ref.toLowerCase() !== expectedRef) return undefined
 	const out: string[] = []
 	if (typeof info.name === "string" && info.name.trim()) {
 		out.push(info.name.trim())
@@ -447,7 +452,9 @@ function extractPeerInfoAliases(frame: unknown, expectedRef: string): string[] {
 	if (typeof info.ref === "string" && info.ref.trim()) {
 		out.push(info.ref.trim())
 	}
-	return out
+	const sessionRef =
+		typeof info.sessionRef === "string" && /^[0-9a-f]{6}$/.test(info.sessionRef) ? info.sessionRef : undefined
+	return { aliases: out, sessionRef }
 }
 
 /**
@@ -459,7 +466,7 @@ function probeSocketPeer(
 	expectedRef: string,
 	timeoutMs: number,
 	signal?: AbortSignal,
-): Promise<{ live: boolean; aliases: string[] }> {
+): Promise<PeerInfo & { live: boolean }> {
 	if (signal?.aborted) return Promise.resolve({ live: false, aliases: [] })
 	return new Promise((resolveProbe) => {
 		let settled = false
@@ -467,13 +474,13 @@ function probeSocketPeer(
 		let buffer = ""
 		const socket = net.createConnection(sockPath)
 		socket.setEncoding("utf8")
-		const finish = (live: boolean, aliases: string[] = []) => {
+		const finish = (live: boolean, info: PeerInfo = { aliases: [] }) => {
 			if (settled) return
 			settled = true
 			clearTimeout(timer)
 			signal?.removeEventListener("abort", onAbort)
 			socket.destroy()
-			resolveProbe({ live, aliases })
+			resolveProbe({ live, ...info })
 		}
 		const onAbort = () => finish(false)
 		// Timeout conservatively counts as live (a busy owner or mock socket may not answer info).
@@ -495,13 +502,12 @@ function probeSocketPeer(
 			}
 			const newline = buffer.indexOf("\n")
 			if (newline < 0) return
-			let aliases: string[] = []
 			try {
-				aliases = extractPeerInfoAliases(JSON.parse(buffer.slice(0, newline)), expectedRef)
+				finish(true, extractPeerInfo(JSON.parse(buffer.slice(0, newline)), expectedRef))
 			} catch {
 				/* Connected socket is still live even if it speaks another frame shape. */
+				finish(true)
 			}
-			finish(true, aliases)
 		})
 		socket.once("error", (err: NodeJS.ErrnoException) => {
 			if (!connected && (err.code === "ECONNREFUSED" || err.code === "ENOENT" || err.code === "ENOTSOCK")) {
@@ -556,7 +562,7 @@ async function probeLivePeers(
 		sockFiles.map(async (file) => {
 			const sockRef = file.slice(0, -5).toLowerCase()
 			const res = await probeSocketPeer(join(liveDir, file), sockRef, timeoutMs, signal)
-			return res.live ? { ref: sockRef, aliases: res.aliases } : undefined
+			return res.live ? { ref: sockRef, ...res } : undefined
 		}),
 	)
 	const liveRefs = new Set<string>()
@@ -564,6 +570,7 @@ async function probeLivePeers(
 	for (const entry of results) {
 		if (!entry) continue
 		liveRefs.add(entry.ref)
+		if (entry.sessionRef) liveRefs.add(entry.sessionRef)
 		addAliasForms(liveAliases, entry.ref)
 		for (const alias of entry.aliases) {
 			addAliasForms(liveAliases, alias)

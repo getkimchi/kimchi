@@ -395,6 +395,44 @@ describe("past-sessions extension", () => {
 	})
 
 	describe("list_past_sessions scanning, filtering & caching", () => {
+		it("keeps a resumed session live after its original terminal closes", async () => {
+			const ws = makeWorkspace()
+			writeSessionFile(ws.sessionsDir, {
+				id: ID_1,
+				cwd: ws.repoA,
+				entries: simpleConversation("Live work", "Running"),
+			})
+			const start = async () => {
+				const peer = createExtensionApi()
+				peer.api.getSessionName = () => "Live"
+				const ctx = createContext({
+					mode: "tui",
+					cwd: ws.repoA,
+					sessionManager: { getSessionId: () => ID_1, getBranch: () => [] },
+				})
+				createSessionMessagesExtension({ dir: ws.liveDir })(peer.api)
+				await peer.emit("session_start", {}, ctx)
+				return () => peer.emit("session_shutdown", {}, ctx)
+			}
+			const stopOriginal = await start()
+			const stopCopy = await start()
+			await stopOriginal()
+			const { harness, ctx } = setupExtension(
+				{ sessionsDir: ws.sessionsDir, liveDir: ws.liveDir, workRepository: async (cwd) => cwd },
+				{ cwd: ws.repoA },
+			)
+			await harness.emit("session_start", {}, ctx)
+			const list = harness.getRegisteredTool("list_past_sessions")
+			try {
+				expect((await list.execute("list", {}, undefined, undefined, ctx)).details).toMatchObject({ sessions: [] })
+			} finally {
+				await stopCopy()
+			}
+			expect((await list.execute("list", {}, undefined, undefined, ctx)).details).toMatchObject({
+				sessions: [{ id: ID_1 }],
+			})
+		})
+
 		it("lists closed same-repo sessions and excludes current, live, subagent, internal, and empty sessions", async () => {
 			const ws = makeWorkspace()
 			const now = Date.now()

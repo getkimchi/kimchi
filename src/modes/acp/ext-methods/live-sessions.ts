@@ -14,6 +14,6 @@ export async function handleLiveSessions(
 	const session = typeof sessionId === "string" ? getSession(sessionId) : undefined
 	if (!session) throw RequestError.invalidParams(undefined, `unknown sessionId ${String(sessionId)}`)
 	return {
-		sessions: await liveSessions(session.sessionManager.getSessionId(), session.sessionManager.getCwd()),
+		sessions: await liveSessions(session.sessionManager, session.sessionManager.getCwd()),
 	}
 }

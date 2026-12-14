@@ -1449,7 +1449,8 @@ describe("session-messages", () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
-		const withoutInbox = await startSession(dir, { id: A1, name: "second" })
+		mkdirSync(join(dir, "000003.sock"))
+		const withoutInbox = await startSession(dir, { id: A3, name: "second" })
 		await a1.type("ask @a2 to add express shipping")
 		await a1.run("message_agent", { to: "a2", message: "Add express shipping." })
 		await withoutInbox.type("ask @a2 to rename the tab")
@@ -2243,9 +2244,9 @@ describe("session-messages", () => {
 		const name = 'Checkout "VAT" \\ fix'
 		const b = await startSession(dir, { id: A2, name, cwd: "/two/shop" })
 		await startSession(dir, { id: A3, name: "other", cwd: "/three/shop" })
-		const tag = (await liveSessions(A1, a.ctx.cwd, { dir, preferenceFile: preferenceFile(dir) })).find(
-			(peer) => peer.ref === "000002",
-		)?.tag
+		const tag = (
+			await liveSessions(a.ctx.sessionManager, a.ctx.cwd, { dir, preferenceFile: preferenceFile(dir) })
+		).find((peer) => peer.ref === "000002")?.tag
 		expect(tag).toBe(`@${JSON.stringify(name)}`)
 		const body = "Compare a < b && c > d."
 		expect(await a.type(`${tag} ${body}`)).toEqual([{ action: "handled" }])
@@ -2353,25 +2354,53 @@ describe("session-messages", () => {
 		expect(Date.now() - started).toBeLessThan(1500)
 	})
 
-	it("leaves a session's inbox with the process that opened it first", async () => {
+	it("routes replies to the terminal that resumed a live branch and leaves the original inbox alone", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })
 		const first = await startSession(dir, { id: A2, name: "a2" })
-		// The same session resumed in a second terminal.
+		// The first fallback is also taken. Neither existing inbox may be replaced.
+		vi.mocked(randomUUID).mockReturnValueOnce(A1).mockReturnValueOnce(A3)
 		const second = await startSession(dir, { id: A2, name: "a2" })
 
+		await second.type("propose this to @a1")
+		expect(await second.run("message_agent", { to: "a1", message: "Proposal" })).toContain("Delivered to")
+		expect(a1.harness.sendMessage.mock.calls[0][0].details).toMatchObject({ from: "a2 [000003]" })
+		expect(await a1.run("message_agent", { to: "a2 [000003]", message: "Looks good" })).toContain(
+			"Delivered to a2 [000003]",
+		)
+		expect(second.harness.sendMessage).toHaveBeenCalledTimes(1)
+		expect(first.harness.sendMessage).not.toHaveBeenCalled()
+
+		const peers = await liveSessions(second.ctx.sessionManager, second.ctx.cwd, {
+			dir,
+			preferenceFile: preferenceFile(dir),
+		})
+		expect(peers.map((peer) => peer.ref).sort()).toEqual(["000001", "000002"])
+		await second.stop()
+		expect(existsSync(join(dir, "000003.sock"))).toBe(false)
 		await a1.type("say hi to @a2")
 		expect(await a1.run("message_agent", { to: "a2", message: "hi" })).toContain("Delivered to a2 [000002]")
 		expect(first.harness.sendMessage).toHaveBeenCalledTimes(1)
-		expect(second.harness.sendMessage).not.toHaveBeenCalled()
-		expect(await second.run("list_agents", {})).toContain("This session has no inbox")
 	})
 
-	it("tells the receiver when the sender cannot take a reply", async () => {
+	it("gives concurrent starts with the same session ID separate inboxes", async () => {
+		const dir = tempDir()
+		const observer = await startSession(dir, { id: A1, name: "observer" })
+		await Promise.all(["one", "two"].map((name) => startSession(dir, { id: A2, name })))
+		const peers = await liveSessions(observer.ctx.sessionManager, observer.ctx.cwd, {
+			dir,
+			preferenceFile: preferenceFile(dir),
+		})
+		expect(peers.map((peer) => peer.name).sort()).toEqual(["one", "two"])
+		expect(peers.map((peer) => peer.ref)).toContain("000002")
+	})
+
+	it("tells the receiver when the sender cannot open an inbox", async () => {
 		const dir = tempDir()
 		const a2 = await startSession(dir, { id: A2, name: "a2" })
-		await startSession(dir, { id: A1, name: "original" })
+		mkdirSync(join(dir, "000001.sock"))
 		const withoutInbox = await startSession(dir, { id: A1, name: "second" })
+		expect(await withoutInbox.run("list_agents", {})).toContain("This session has no inbox")
 		await withoutInbox.type("say hi to @a2")
 		expect(await withoutInbox.run("message_agent", { to: "a2", message: "Hi." })).toContain("Delivered to")
 		expect(a2.harness.sendMessage).toHaveBeenCalledWith(
@@ -2460,7 +2489,8 @@ describe("session-messages", () => {
 		const shop = repository(dir, "fix/rounding")
 		await startSession(dir, { id: A2, name: "a2", cwd: shop })
 		await startSession(dir, { id: A3, name: "a2" })
-		const sessions = await liveSessions(A1, shop, { dir, preferenceFile: preferenceFile(dir) })
+		const { sessionManager } = createContext({ sessionManager: { getSessionId: () => A1 } })
+		const sessions = await liveSessions(sessionManager, shop, { dir, preferenceFile: preferenceFile(dir) })
 		expect(sessions).toHaveLength(2)
 		expect(sessions).toEqual(
 			expect.arrayContaining([
@@ -2485,7 +2515,7 @@ describe("session-messages", () => {
 			]),
 		)
 		writeFileSync(preferenceFile(dir), JSON.stringify({ enabled: false }))
-		expect(await liveSessions(A1, shop, { dir, preferenceFile: preferenceFile(dir) })).toEqual([])
+		expect(await liveSessions(sessionManager, shop, { dir, preferenceFile: preferenceFile(dir) })).toEqual([])
 	})
 
 	it("leaves sessions driven by a program out (Pi's own RPC mode)", async () => {
@@ -2802,7 +2832,10 @@ describe("session-messages", () => {
 		const dir3 = tempDir()
 		const r1 = await startSession(dir3, { id: A1, name: "r1" })
 		const bracket = await startSession(dir3, { id: A2, name: "api[1]", cwd: "/work/api[1]", active: true })
-		const sessions = await liveSessions(A1, r1.ctx.cwd, { dir: dir3, preferenceFile: preferenceFile(dir3) })
+		const sessions = await liveSessions(r1.ctx.sessionManager, r1.ctx.cwd, {
+			dir: dir3,
+			preferenceFile: preferenceFile(dir3),
+		})
 		expect(sessions[0]?.tag).toBe('@"api[1]"')
 		expect(await r1.type(`${sessions[0]?.tag} check`)).toEqual([{ action: "handled" }])
 		expect(bracket.harness.sendMessage).toHaveBeenCalledTimes(1)
