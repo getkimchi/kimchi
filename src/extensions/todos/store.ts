@@ -159,11 +159,10 @@ export function applyWriteTodos(
 	sessionId: string,
 	context?: TodoWriteContext,
 ): WriteTodosDetails {
-	const scope = GLOBAL_TODO_SCOPE
 	const current = getSessionState(sessionId)
-	const result = reduceReplaceList(current, { ...params, scope })
+	const result = reduceReplaceList(current, params)
 	setSessionState(sessionId, result.state)
-	bumpTodoScopeVersion(scope, sessionId)
+	bumpTodoScopeVersion(GLOBAL_TODO_SCOPE, sessionId)
 
 	// Track session state for nudge gating and create-and-forget detection.
 	const hadTodosBefore = sessionsWithTodos.has(sessionId)
@@ -260,7 +259,7 @@ export function restoreTodoStoreFromDetails(details: readonly WriteTodosDetails[
 	// Global writes retain full replacement semantics and existing IDs. V1
 	// lifecycle scopes and malformed scopes have no place in the current store.
 	for (const detail of globalDetails) {
-		restored = reduceReplaceList(restored, { scope: GLOBAL_TODO_SCOPE, todos: detail.todos }).state
+		restored = reduceReplaceList(restored, { todos: detail.todos }).state
 	}
 	setSessionState(sessionId, restored)
 

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createContext } from "../__mocks__/context.js"
 import { withPromptChromeHidden } from "./prompt-ui.js"
 
 const tips = vi.hoisted(() => {
@@ -9,8 +10,8 @@ const tips = vi.hoisted(() => {
 vi.mock("../tips/index.js", () => ({ setTipWidgetLocation: tips.set }))
 
 function createCtx() {
-	const setWorkingVisible = vi.fn()
-	return { ctx: { ui: { setWorkingVisible } } as never, setWorkingVisible }
+	const ctx = createContext()
+	return { ctx, setWorkingVisible: vi.mocked(ctx.ui.setWorkingVisible) }
 }
 
 describe("withPromptChromeHidden", () => {

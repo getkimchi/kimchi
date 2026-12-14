@@ -988,8 +988,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		if ((event.toolResults as readonly unknown[]).length > 0 || ctx.hasPendingMessages?.()) return
 		syncTodoWidget(ctx)
 		if (message.stopReason !== "stop" || isAwaitingUserAnswer(message)) return
-		const scope = GLOBAL_TODO_SCOPE
-		const todos = getTodosForScope(scope, ctx.sessionManager.getSessionId()).filter(
+		const todos = getTodosForScope(GLOBAL_TODO_SCOPE, ctx.sessionManager.getSessionId()).filter(
 			(todo) => todo.status === TODO_STATUS.PENDING || todo.status === TODO_STATUS.IN_PROGRESS,
 		)
 		if (todos.length === 0 || !pi.getActiveTools().some(isTodoWriteToolName)) return

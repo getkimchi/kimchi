@@ -1,3 +1,4 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { FERMENT_V2_EXTENSION_FACTORIES, FERMENT_V3_EXTENSION_FACTORIES } from "./cli-ferment-extensions.js"
 import { createExtensionApi } from "./extensions/__mocks__/extension-api.js"
@@ -12,6 +13,13 @@ vi.mock(import("./resources/store.js"), async (importOriginal) => ({
 vi.mock("./extensions/ferment-v2/index.js", () => ({ default: vi.fn() }))
 vi.mock("./extensions/ferment-v3/index.js", () => ({ default: vi.fn() }))
 
+/** Run the same lists cli.ts spreads into the session's extension factories. */
+function loadFermentFactories(api: ExtensionAPI): void {
+	for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
+		policyFactory(api)
+	}
+}
+
 describe("Ferment CLI extension factories", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
@@ -24,10 +32,7 @@ describe("Ferment CLI extension factories", () => {
 		vi.mocked(isResourceEnabled).mockImplementation((id) => id === resourceId)
 		const { api } = createExtensionApi()
 
-		// The same lists cli.ts spreads into the session's extension factories.
-		for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
-			policyFactory(api)
-		}
+		loadFermentFactories(api)
 
 		expect(factory).toHaveBeenCalledTimes(1)
 		expect(factory).toHaveBeenCalledWith(api)
@@ -38,9 +43,7 @@ describe("Ferment CLI extension factories", () => {
 		vi.mocked(isResourceEnabled).mockReturnValue(false)
 		const { api } = createExtensionApi()
 
-		for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
-			policyFactory(api)
-		}
+		loadFermentFactories(api)
 
 		expect(fermentV3Extension).not.toHaveBeenCalled()
 		expect(fermentV2Extension).not.toHaveBeenCalled()

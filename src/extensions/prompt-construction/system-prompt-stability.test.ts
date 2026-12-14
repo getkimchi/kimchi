@@ -206,6 +206,21 @@ function createHarness(): TestHarness {
 	}
 }
 
+/** Start a session with the todos extension and the planning block registered. */
+async function startTodoPlanningHarness(): Promise<TestHarness> {
+	const harness = createHarness()
+	__resetTodoStore()
+	todosExtension(harness.pi)
+	harness.registerPlanningBlock()
+	await harness.fire("session_start", { reason: "new" })
+	return harness
+}
+
+async function stopTodoHarness(harness: TestHarness): Promise<void> {
+	await harness.fire("session_shutdown", {})
+	__resetTodoStore()
+}
+
 /** A fresh harness per test: new event bus, new vi.fn mocks, new handler map.
  *  Module-global block registries are cleaned via the session_shutdown fired
  *  in each afterEach, so no state can leak between tests. */
@@ -214,16 +229,11 @@ describe("system prompt stability contract", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
-			harness = createHarness()
-			__resetTodoStore()
-			todosExtension(harness.pi)
-			harness.registerPlanningBlock()
-			await harness.fire("session_start", { reason: "new" })
+			harness = await startTodoPlanningHarness()
 		})
 
 		afterEach(async () => {
-			await harness.fire("session_shutdown", {})
-			__resetTodoStore()
+			await stopTodoHarness(harness)
 		})
 
 		it("keeps the assembled system prompt stable when todos are added, updated, and cleared", async () => {
@@ -254,16 +264,11 @@ describe("system prompt stability contract", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
-			harness = createHarness()
-			__resetTodoStore()
-			todosExtension(harness.pi)
-			harness.registerPlanningBlock()
-			await harness.fire("session_start", { reason: "new" })
+			harness = await startTodoPlanningHarness()
 		})
 
 		afterEach(async () => {
-			await harness.fire("session_shutdown", {})
-			__resetTodoStore()
+			await stopTodoHarness(harness)
 		})
 
 		/* Prefix caching cares about the whole request, not just the system
@@ -324,16 +329,11 @@ describe("system prompt stability contract", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
-			harness = createHarness()
-			__resetTodoStore()
-			todosExtension(harness.pi)
-			harness.registerPlanningBlock()
-			await harness.fire("session_start", { reason: "new" })
+			harness = await startTodoPlanningHarness()
 		})
 
 		afterEach(async () => {
-			await harness.fire("session_shutdown", {})
-			__resetTodoStore()
+			await stopTodoHarness(harness)
 		})
 
 		/* The provider's cache can only hit when each request's message list
