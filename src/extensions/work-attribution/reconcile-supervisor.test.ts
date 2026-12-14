@@ -42,6 +42,7 @@ import {
 	WORKER_CRASH_WINDOW_MS,
 	WORKER_PASS_DEADLINE_MS,
 	WORKER_RETRY_BASE_MS,
+	WORKER_RETRY_MAX_MS,
 	WRITER_BUSY_RETRY_LIMIT,
 	WRITER_BUSY_RETRY_MS,
 } from "./reconcile-supervisor.js"
@@ -1550,7 +1551,7 @@ describe("worker mode", () => {
 		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "worker", lastPassOutcome: "completed" })
 	})
 
-	it("doubles the retry delay after each failed retry, up to its cap", async () => {
+	it("doubles the retry delay after a failed retry", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
 		vi.setSystemTime(1_000_000)
 		enableWorker()
@@ -1570,6 +1571,61 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerMock.instances).toHaveLength(3)
 		expect(mockedRunPass).not.toHaveBeenCalled()
+	})
+
+	it("stops doubling the retry delay at its cap", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
+		enableWorker()
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const attempts = [Date.now()]
+		let launched = workerMock.instances.length
+		for (let tick = 1; tick <= 90 && attempts.length < 8; tick++) {
+			await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+			await vi.waitFor(() => expect(releases()).toBe(tick + 1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+			if (workerMock.instances.length > launched) {
+				launched = workerMock.instances.length
+				attempts.push(Date.now())
+			}
+		}
+		const gaps = attempts.slice(1).map((at, index) => at - attempts[index])
+		const delays = [30_000, 60_000, 120_000, 240_000, 480_000, WORKER_RETRY_MAX_MS, WORKER_RETRY_MAX_MS]
+		expect(gaps).toHaveLength(delays.length)
+		// Polling advances the faked clock a little, so a retry lands on the first tick at or after its delay.
+		gaps.forEach((gap, index) => {
+			expect(gap).toBeGreaterThanOrEqual(delays[index])
+			expect(gap).toBeLessThan(delays[index] + RECONCILIATION_INTERVAL_MS)
+		})
+		expect(mockedRunPass).not.toHaveBeenCalled()
+	})
+
+	it("restarts the retry delay from its base after a worker pass completes", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
+		enableWorker()
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+
+		workerError = undefined
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(2)
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "worker", lastPassOutcome: "completed" })
+
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "deferred", deferredReason: "spawn" })
+
+		// Without the reset this failure would wait twice the base delay and no worker would start here.
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(3)
 	})
 
 	it("defers after a handshake failure without running the pass in the session", async () => {
