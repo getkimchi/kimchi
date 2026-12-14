@@ -1,0 +1,50 @@
+# Permission modes: default and saved choice
+
+A new session starts in **auto** mode: read-only and safe tool calls run without asking,
+the permission classifier checks the rest, and anything it does not clear asks the user
+(see [permission-classifier.md](permission-classifier.md)).
+
+## The choice is kept
+
+Changing the mode saves it as `defaultMode` in the user's global
+`~/.config/kimchi/harness/permissions.json`, and every new session starts in it. These
+count as a change:
+
+- shift+tab in the TUI;
+- `/permissions mode <default|plan|auto|yolo>`;
+- the `permissions-mode` config option an ACP client sets.
+
+Mode changes Kimchi makes on its own are not saved: ferment elevation and restore,
+plan-approval release, questionnaire promotion, an org-policy clamp, and a revert after a
+failed cloud-agent spawn. Subagents never save.
+
+Resuming a session restores that session's own last mode, not the saved default.
+
+## What wins at startup
+
+Highest first:
+
+1. A launch flag: `--plan`, `--auto`, `--yolo` or `--dangerously-skip-permissions`.
+2. The `KIMCHI_PERMISSIONS` environment variable.
+3. The resumed session's last mode.
+4. `defaultMode` from a `--permissions-config` file, which replaces every other file;
+   otherwise from `.kimchi/permissions.local.json`, then `.kimchi/permissions.json` (both
+   only in a trusted project), then the user's global file.
+5. The built-in default, `auto`.
+
+A file that leaves `defaultMode` out does not hide one set in a lower file. When a saved
+choice will not apply because something higher sets a different mode, Kimchi says which
+one, once per session.
+
+The org policy can still refuse the result. The session then starts in the nearest allowed
+mode and shows a warning, except when nobody chose the mode and the built-in default was
+the one refused.
+
+## Upgrading from the "default" default
+
+Before auto, the built-in mode was `default`, and saving allow/deny rules wrote
+`"defaultMode": "default"` into the user's file even when the user never chose it. On the
+first start after upgrading, Kimchi removes that value once, marks the file with
+`"permissionModeMigration": 1`, and tells the user in the first session with a UI. Any
+other saved mode stays. After that, `default` chosen again is kept like any other mode.
+An unreadable or invalid file is left unchanged with a warning.

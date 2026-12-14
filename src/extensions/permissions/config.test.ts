@@ -1,9 +1,28 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+	chmodSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
-import { loadConfig } from "./config.js"
+import {
+	appendToConfig,
+	loadConfig,
+	PERMISSION_MODE_MIGRATION_KEY,
+	PERMISSION_MODE_MIGRATION_VERSION,
+	runPermissionModeMigration,
+	takeLegacyDefaultMigrationNotice,
+	whenConfigWritesSettled,
+	writeDefaultModeToUserConfig,
+} from "./config.js"
 
 let tmpCwd: string
 
@@ -14,11 +33,13 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllEnvs()
+	// The migration notice flag is process-wide: never leak it into the next test.
+	takeLegacyDefaultMigrationNotice()
 	rmSync(tmpCwd, { recursive: true, force: true })
 })
 
 describe("loadConfig merging", () => {
-	it("inherits user budget through project and local files that omit it", () => {
+	it("inherits user budget through project and local files that omit it", async () => {
 		const userDir = join(tmpCwd, "agent")
 		mkdirSync(userDir, { recursive: true })
 		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ classifierMaxTotalMs: 17000 }))
@@ -46,7 +67,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.config.classifierMaxTotalMs).toBe(budget ?? 25000)
 	})
 
-	it("uses explicit local budgets before project budgets and preserves inheritance through sparse local files", () => {
+	it("uses explicit local budgets before project budgets and preserves inheritance through sparse local files", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ classifierMaxTotalMs: 12000 }))
 		const local = join(tmpCwd, ".kimchi", "permissions.local.json")
@@ -72,7 +93,7 @@ describe("loadConfig merging", () => {
 		expect(loadConfig({ cwd: tmpCwd, cliConfigPath: path }).errors).toHaveLength(1)
 	})
 
-	it("reads project config and tags rules by source", () => {
+	it("reads project config and tags rules by source", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(
 			join(tmpCwd, ".kimchi", "permissions.json"),
@@ -93,7 +114,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.paths.project).toBeDefined()
 	})
 
-	it("merges local on top of project", () => {
+	it("merges local on top of project", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(
 			join(tmpCwd, ".kimchi", "permissions.json"),
@@ -113,7 +134,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.config.allow).toContain("read(/etc/**)")
 	})
 
-	it("keeps defaultMode precedence and configuredness aligned through a sparse local file", () => {
+	it("a sparse local file does not mask the project's defaultMode", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
 		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), JSON.stringify({ allow: ["read"] }))
@@ -121,11 +142,85 @@ describe("loadConfig merging", () => {
 
 		const { loaded } = loadConfig({ cwd: tmpCwd })
 
-		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
+		expect(loaded.defaultModeSource).toBe("project")
+	})
+
+	it("a sparse local file inherits the user defaultMode the same way", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), JSON.stringify({ allow: ["read"] }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		setProjectScopeTrusted(tmpCwd, true)
+
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+
+		expect(loaded.config.defaultMode).toBe("yolo")
+		expect(loaded.defaultModeConfigured).toBe(true)
+		expect(loaded.defaultModeSource).toBe("user")
+	})
+
+	it("an explicit CLI defaultMode wins over user and project defaults", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		setProjectScopeTrusted(tmpCwd, true)
+		const override = join(tmpCwd, "override.json")
+		writeFileSync(override, JSON.stringify({ defaultMode: "auto" }))
+
+		const { loaded } = loadConfig({ cwd: tmpCwd, cliConfigPath: override })
+
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.defaultModeConfigured).toBe(true)
+		expect(loaded.defaultModeSource).toBe("cli")
+	})
+
+	it("a CLI override without defaultMode replaces the merged layers with the built-in default", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		setProjectScopeTrusted(tmpCwd, true)
+		const override = join(tmpCwd, "override.json")
+		writeFileSync(override, JSON.stringify({ allow: ["read"] }))
+
+		const { loaded } = loadConfig({ cwd: tmpCwd, cliConfigPath: override })
+
+		// The CLI file replaces the merged settings entirely: its omitted keys fall
+		// back to the built-in defaults, never to user/project/local files.
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.defaultModeConfigured).toBe(false)
+		expect(loaded.defaultModeSource).toBe("builtin")
+	})
+
+	it("defaults to auto when no permissions config exists anywhere", async () => {
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("auto")
 		expect(loaded.defaultModeConfigured).toBe(false)
 	})
 
-	it("cli override replaces merged config entirely", () => {
+	it("keeps an explicit saved defaultMode over the built-in auto default", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "default" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+
+	it("cli override replaces merged config entirely", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ allow: ["bash(git:*)"] }))
 
@@ -148,7 +243,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.denyBySource.cli).toEqual(["write"])
 	})
 
-	it("reports schema validation errors but doesn't throw", () => {
+	it("reports schema validation errors but doesn't throw", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(
 			join(tmpCwd, ".kimchi", "permissions.json"),
@@ -162,7 +257,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.allowBySource.project).toEqual([])
 	})
 
-	it("passes CLI flag rules through as cli source", () => {
+	it("passes CLI flag rules through as cli source", async () => {
 		const { loaded } = loadConfig({
 			cwd: tmpCwd,
 			cliAllow: ["bash(npm test)"],
@@ -172,7 +267,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.denyBySource.cli).toEqual(["write(.env)"])
 	})
 
-	it("accepts yolo as defaultMode and round-trips it", () => {
+	it("accepts yolo as defaultMode and round-trips it", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(join(tmpCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
 
@@ -182,7 +277,7 @@ describe("loadConfig merging", () => {
 		expect(loaded.config.defaultMode).toBe("yolo")
 	})
 
-	it("ignores an untrusted repo's project and local permission files (fail closed)", () => {
+	it("ignores an untrusted repo's project and local permission files (fail closed)", async () => {
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
 		writeFileSync(
 			join(tmpCwd, ".kimchi", "permissions.json"),
@@ -194,11 +289,389 @@ describe("loadConfig merging", () => {
 		// repo cannot disarm the permission layer with its own rules.
 		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
 		expect(errors).toEqual([])
-		expect(loaded.config.defaultMode).toBe("default")
+		// No config anywhere: the built-in auto default applies (no file was
+		// written at load — an explicit saved choice can never be overwritten
+		// by startup).
+		expect(loaded.config.defaultMode).toBe("auto")
 		expect(loaded.config.allow).toEqual([])
 		expect(loaded.allowBySource.project).toEqual([])
 		expect(loaded.allowBySource.local).toEqual([])
 		expect(loaded.paths.project).toBeUndefined()
 		expect(loaded.paths.local).toBeUndefined()
+	})
+})
+
+describe("writeDefaultModeToUserConfig", () => {
+	it("creates the user config with just defaultMode when it is missing", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await writeDefaultModeToUserConfig("plan")
+
+		expect(result.written).toBe(true)
+		expect(JSON.parse(readFileSync(join(userDir, "permissions.json"), "utf-8"))).toEqual({ defaultMode: "plan" })
+	})
+
+	it("preserves every other valid key the user config holds", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		writeFileSync(
+			path,
+			JSON.stringify({
+				defaultMode: "default",
+				allow: ["read"],
+				classifierTimeoutMs: 4000,
+				[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+			}),
+		)
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await writeDefaultModeToUserConfig("auto")
+
+		expect(result.written).toBe(true)
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			defaultMode: "auto",
+			allow: ["read"],
+			classifierTimeoutMs: 4000,
+			[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+		})
+	})
+
+	it("never overwrites an unreadable or non-object user config", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		for (const bad of ["not json at all", '"just a string"', "[1, 2]"]) {
+			writeFileSync(path, bad)
+			const result = await writeDefaultModeToUserConfig("auto")
+			expect(result.written).toBe(false)
+			expect(result.error).toBeDefined()
+			// The file is left exactly as it was.
+			expect(readFileSync(path, "utf-8")).toBe(bad)
+		}
+	})
+
+	it("refuses to write when the reloaded file would stay schema-invalid", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		// Unknown sibling key: writing anyway would report success while
+		// loadConfig rejects the whole file.
+		writeFileSync(path, JSON.stringify({ allow: ["read"], futureKey: true }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await writeDefaultModeToUserConfig("auto")
+
+		expect(result.written).toBe(false)
+		expect(result.error).toContain("would be invalid")
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ allow: ["read"], futureKey: true })
+	})
+
+	it("repairs an old invalid defaultMode with the new valid mode", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		// Hand-written file with an invalid mode value.
+		writeFileSync(path, JSON.stringify({ defaultMode: "bogus", allow: ["read"] }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await writeDefaultModeToUserConfig("auto")
+
+		expect(result.written).toBe(true)
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.config.allow).toContain("read")
+	})
+
+	it("round-trips: a written mode is what the next startup loads", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		await writeDefaultModeToUserConfig("plan")
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+		expect(errors).toEqual([])
+		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+
+	it("a failed write leaves the previous config intact (atomic temp+rename)", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		writeFileSync(path, JSON.stringify({ defaultMode: "plan" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		// A read-only directory blocks the same-directory temp file, so the
+		// rename never happens and the old file survives.
+		chmodSync(userDir, 0o555)
+
+		try {
+			const result = await writeDefaultModeToUserConfig("auto")
+
+			expect(result.written).toBe(false)
+			expect(result.error).toBeDefined()
+			expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ defaultMode: "plan" })
+			// No temp file was left behind.
+			expect(readdirSync(userDir).filter((f) => f.includes(".tmp"))).toEqual([])
+		} finally {
+			chmodSync(userDir, 0o755)
+		}
+	})
+})
+
+describe("config writes", () => {
+	it("updates a symlinked user config at its target and keeps the link", async () => {
+		const userDir = join(tmpCwd, "agent")
+		const dotfiles = join(tmpCwd, "dotfiles")
+		mkdirSync(userDir, { recursive: true })
+		mkdirSync(dotfiles, { recursive: true })
+		const target = join(dotfiles, "permissions.json")
+		writeFileSync(target, JSON.stringify({ allow: ["read"] }))
+		const link = join(userDir, "permissions.json")
+		symlinkSync(target, link)
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		expect((await writeDefaultModeToUserConfig("plan")).written).toBe(true)
+		await appendToConfig(link, { allow: ["write(src/**)"] })
+
+		expect(lstatSync(link).isSymbolicLink()).toBe(true)
+		expect(JSON.parse(readFileSync(target, "utf-8"))).toEqual({ allow: ["read", "write(src/**)"], defaultMode: "plan" })
+	})
+
+	it("applies writes queued in one process in call order", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		// Cycling modes fires saves without waiting for the previous one.
+		const saves = (["yolo", "default", "plan", "auto"] as const).map((mode) => writeDefaultModeToUserConfig(mode))
+		await whenConfigWritesSettled()
+
+		expect((await Promise.all(saves)).every((result) => result.written)).toBe(true)
+		expect(JSON.parse(readFileSync(join(userDir, "permissions.json"), "utf-8"))).toEqual({ defaultMode: "auto" })
+	})
+
+	it("cleans up its lock after a write", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		await writeDefaultModeToUserConfig("plan")
+
+		expect(readdirSync(userDir)).toEqual(["permissions.json"])
+	})
+})
+
+describe("loadConfig with a broken config file", () => {
+	it("falls back to the prompting default mode instead of auto", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), '{ "defaultMode": "default", }')
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors).toHaveLength(1)
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("still honours a mode set by another valid file", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), "not json")
+		setProjectScopeTrusted(tmpCwd, true)
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors).toHaveLength(1)
+		expect(loaded.config.defaultMode).toBe("plan")
+	})
+})
+
+describe("appendToConfig", () => {
+	it("refuses an invalid file instead of replacing it with just the new rules", async () => {
+		const path = join(tmpCwd, "permissions.json")
+		const broken = '{ "allow": ["read"], "defaultMode": "bogus" }'
+		writeFileSync(path, broken)
+
+		await expect(appendToConfig(path, { allow: ["write(src/**)"] })).rejects.toThrow("left unchanged")
+		expect(readFileSync(path, "utf-8")).toBe(broken)
+	})
+
+	it("saving rules to a fresh config does not fabricate a defaultMode", async () => {
+		const path = join(tmpCwd, "fresh-permissions.json")
+
+		await appendToConfig(path, { allow: ["read(/tmp)"] })
+
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ allow: ["read(/tmp)"] })
+		// And that file still follows the built-in default.
+		const { loaded } = loadConfig({ cwd: tmpCwd, cliConfigPath: path })
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("saving rules preserves sparse keys and the migration marker", async () => {
+		const path = join(tmpCwd, "existing-permissions.json")
+		writeFileSync(
+			path,
+			JSON.stringify({ allow: ["read"], classifierTimeoutMs: 4000, [PERMISSION_MODE_MIGRATION_KEY]: 1 }),
+		)
+
+		await appendToConfig(path, { deny: ["write(.env)"] })
+
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			allow: ["read"],
+			deny: ["write(.env)"],
+			classifierTimeoutMs: 4000,
+			[PERMISSION_MODE_MIGRATION_KEY]: 1,
+		})
+	})
+})
+
+describe("runPermissionModeMigration", () => {
+	it("seeds only the migration marker on a fresh install", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await runPermissionModeMigration()
+
+		expect(result).toMatchObject({ ok: true, changed: true })
+		expect(JSON.parse(readFileSync(join(userDir, "permissions.json"), "utf-8"))).toEqual({
+			[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+		})
+		// No defaultMode pinned: the fresh install follows the built-in auto.
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+		expect(loaded.config.defaultMode).toBe("auto")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("removes a product-written default once and preserves other keys", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		// What an older Kimchi wrote: rules saved via appendToConfig baked the
+		// then-default "default" mode into the file.
+		writeFileSync(path, JSON.stringify({ defaultMode: "default", allow: ["read"], classifierTimeoutMs: 4000 }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await runPermissionModeMigration()
+
+		expect(result).toMatchObject({ ok: true, changed: true })
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			allow: ["read"],
+			classifierTimeoutMs: 4000,
+			[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+		})
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+		expect(loaded.config.defaultMode).toBe("auto")
+	})
+
+	it("preserves an explicit non-default mode and marks it", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		writeFileSync(path, JSON.stringify({ defaultMode: "plan", allow: ["read"] }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await runPermissionModeMigration()
+
+		expect(result).toMatchObject({ ok: true, changed: true })
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			defaultMode: "plan",
+			allow: ["read"],
+			[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+		})
+	})
+
+	it("is idempotent: a marked file is never rewritten", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		writeFileSync(path, JSON.stringify({ defaultMode: "plan", [PERMISSION_MODE_MIGRATION_KEY]: 1 }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const result = await runPermissionModeMigration()
+
+		expect(result).toMatchObject({ ok: true, changed: false })
+		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({
+			defaultMode: "plan",
+			[PERMISSION_MODE_MIGRATION_KEY]: 1,
+		})
+	})
+
+	it("a later explicit choice survives the migration marker", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		// Fresh install is marked, the user then picks default explicitly.
+		await runPermissionModeMigration()
+		expect((await writeDefaultModeToUserConfig("default")).written).toBe(true)
+
+		// A later startup must not remove the user's own explicit choice.
+		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, changed: false })
+		const { loaded } = loadConfig({ cwd: tmpCwd })
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(true)
+	})
+
+	it("refuses to migrate an unreadable or invalid file", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		const path = join(userDir, "permissions.json")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		for (const bad of ["not json at all", JSON.stringify({ defaultMode: "bogus" }), JSON.stringify([1, 2])]) {
+			writeFileSync(path, bad)
+			const result = await runPermissionModeMigration()
+			expect(result.ok).toBe(false)
+			if (!result.ok) expect(result.error).toContain("left unchanged")
+			expect(readFileSync(path, "utf-8")).toBe(bad)
+		}
+	})
+
+	it("flags the legacy default removal for exactly one session notice", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "default" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, changed: true, removedLegacyDefault: true })
+
+		expect(takeLegacyDefaultMigrationNotice()).toBe(true)
+		// Consumed: a second session in the same process is not told again.
+		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
+	})
+
+	it("raises no notice when nothing was removed", async () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		expect(await runPermissionModeMigration()).toMatchObject({ ok: true, changed: true, removedLegacyDefault: false })
+		expect(takeLegacyDefaultMigrationNotice()).toBe(false)
+	})
+
+	it("every writer formats the file the same way", async () => {
+		const userDir = join(tmpCwd, "agent")
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		const path = join(userDir, "permissions.json")
+
+		await runPermissionModeMigration()
+		const afterMigration = readFileSync(path, "utf-8")
+		await writeDefaultModeToUserConfig("plan")
+		const afterModeSave = readFileSync(path, "utf-8")
+		await appendToConfig(path, { allow: ["read"] })
+		const afterRuleSave = readFileSync(path, "utf-8")
+
+		for (const raw of [afterMigration, afterModeSave, afterRuleSave]) {
+			expect(raw).toBe(`${JSON.stringify(JSON.parse(raw), null, 2)}\n`)
+		}
 	})
 })

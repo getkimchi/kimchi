@@ -1,0 +1,147 @@
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { expect, test } from "@microsoft/tui-test"
+import { fullText, STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import {
+	createKimchiFixture,
+	launchKimchi,
+	PROMPT_READY,
+	runKimchiSession,
+	stopKimchi,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
+
+// Permission-mode default and stickiness in a real TUI process: a fresh
+// install starts in the built-in auto default, a shift+tab choice is written
+// to the user's global permissions.json, and a restarted harness (new process,
+// new session) resolves the saved mode. The startup migration seeds only its
+// marker and migrates a config from the old built-in default once.
+
+test.use(TUI_TEST_CONFIG)
+
+/** The user-level permission config inside a TUI fixture home. */
+function userPermissions(homeDir: string): string {
+	return join(homeDir, ".config", "kimchi", "harness", "permissions.json")
+}
+
+/** No KIMCHI_PERMISSIONS override: the mode comes from config/built-in default. */
+const NO_MODE_ENV = { KIMCHI_PERMISSIONS: "" }
+
+test("fresh session starts in auto and a shift+tab choice survives a real restart", async ({ terminal }) => {
+	const exitMarker = "__PERMISSION_STICKY_FIRST_EXIT__"
+	const fixture = await createKimchiFixture({ responses: [{ stream: ["Understood."] }] })
+
+	try {
+		// First process: fresh home, no saved permission preference.
+		launchKimchi(terminal, fixture, [], NO_MODE_ENV, { exitMarker })
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+
+		// Fresh install: the startup migration seeded only its marker — no
+		// defaultMode is pinned, so the built-in default applies.
+		const seeded = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
+		expect("defaultMode" in seeded).toBe(false)
+		expect(seeded.permissionModeMigration).toBe(1)
+		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
+			timeoutMs: STARTUP_TIMEOUT_MS,
+			full: false,
+		})
+
+		// The user cycles the mode with shift+tab: auto → yolo.
+		terminal.write("\x1b[Z")
+		await waitForText(terminal, /yolo(?: → shift\+tab)? · basic\b/, { timeoutMs: 5_000, full: false })
+		const saved = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
+		expect(saved.permissionModeMigration).toBe(1)
+		expect(saved.defaultMode).toBe("yolo")
+
+		terminal.submit("/quit")
+		await waitForText(terminal, exitMarker, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+
+		// Restarted process, new session, same home: the saved default wins.
+		launchKimchi(terminal, fixture, [], NO_MODE_ENV)
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+		await waitForText(terminal, /yolo(?: → shift\+tab)? · basic\b/, {
+			timeoutMs: STARTUP_TIMEOUT_MS,
+			full: false,
+		})
+	} finally {
+		await stopKimchi(terminal)
+		await fixture.stop()
+	}
+})
+
+test("an old config's product-written default is migrated to auto once", async ({ terminal }) => {
+	const fixture = await createKimchiFixture({ responses: [{ stream: ["Understood."] }] })
+
+	try {
+		// What an older Kimchi left behind: saving rules baked the then-built-in
+		// "default" mode into the user config.
+		writeFileSync(
+			userPermissions(fixture.homeDir),
+			JSON.stringify({ defaultMode: "default", allow: ["read"], classifierTimeoutMs: 4000 }),
+		)
+
+		launchKimchi(terminal, fixture, [], NO_MODE_ENV)
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+
+		// The startup migration removed the product-written default once, kept
+		// every other key, and marked the file so it never runs again.
+		const migrated = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
+		expect("defaultMode" in migrated).toBe(false)
+		const allow = migrated.allow as string[] | undefined
+		expect(allow?.[0]).toBe("read")
+		expect(allow).toHaveLength(1)
+		expect(migrated.classifierTimeoutMs).toBe(4000)
+		expect(migrated.permissionModeMigration).toBe(1)
+		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
+			timeoutMs: STARTUP_TIMEOUT_MS,
+			full: false,
+		})
+		// The user is told once that the mode changed under them, and how to go back.
+		await waitForText(terminal, "now starts in auto mode", { timeoutMs: STARTUP_TIMEOUT_MS })
+	} finally {
+		await stopKimchi(terminal)
+		await fixture.stop()
+	}
+})
+
+test("a first-launch ferment-oneshot run resolves auto from an unmarked legacy default", async ({ terminal }) => {
+	// First launch with what an older Kimchi left behind (a product-written
+	// defaultMode "default") and an org policy that disallows default: the
+	// startup migration must run BEFORE the ferment-oneshot mode-resolution
+	// gate, so the gate resolves the migrated auto instead of refusing on
+	// the stale legacy default. Runs in --print mode so the gate's refusal
+	// (stderr, printed before any TUI takes over the screen) stays visible in
+	// the terminal buffer — an interactive session switches to the alternate
+	// screen and wipes it.
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "permission-legacy-default-ferment-oneshot",
+			gitInit: true,
+			// Any model turn's text works as the readiness marker: with no scripted
+			// responses, every request (auxiliary classifier calls included) gets
+			// the fake server's default "fake response" text.
+			startupText: "fake response",
+			seedHome: (homeDir) => {
+				writeFileSync(userPermissions(homeDir), JSON.stringify({ defaultMode: "default", allow: ["read"] }))
+			},
+			policy: { modes: { plan: true, default: false, auto: true, yolo: false } },
+			env: { KIMCHI_PERMISSIONS: "" },
+			extraArgs: ["--print", "--ferment-oneshot=true", "summarize the repository"],
+			responses: [],
+		},
+		async (fixture, trace) => {
+			// The gate resolved auto, not the stale legacy default: no refusal
+			// falling back to a plain print session.
+			expect(fullText(terminal)).not.toContain("ferment-oneshot: refused")
+			// The migration already ran by gate time: the file is migrated and marked.
+			const migrated = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
+			expect("defaultMode" in migrated).toBe(false)
+			expect(migrated.permissionModeMigration).toBe(1)
+			const allow = migrated.allow as string[] | undefined
+			expect(allow).toHaveLength(1)
+			expect(allow?.[0]).toBe("read")
+			trace.step("first launch: legacy default migrated before the ferment-oneshot gate resolved auto")
+		},
+	)
+})

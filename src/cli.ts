@@ -154,7 +154,7 @@ import { createSessionModeOnboardingForStartup } from "./extensions/onboarding/s
 import orphanToolResultSanitizerExtension from "./extensions/orphan-tool-result-sanitizer.js"
 import packageInstallGuardExtension from "./extensions/package-install-guard.js"
 import pastSessionsExtension from "./extensions/past-sessions/index.js"
-import { loadConfig as loadPermissionsConfig } from "./extensions/permissions/config.js"
+import { loadConfig as loadPermissionsConfig, runPermissionModeMigration } from "./extensions/permissions/config.js"
 import { PERMISSIONS_ENV_KEY } from "./extensions/permissions/constants.js"
 import permissionsExtension from "./extensions/permissions/index.js"
 import { writeKimchiKeybindingDefaults } from "./extensions/permissions/keybindings.js"
@@ -561,6 +561,20 @@ async function cliMain(): Promise<void> {
 			// --print sessions. The ferment-oneshot argv scan is the load-bearing
 			// composition: a headless one-shot planner still needs the suite.
 			setPrintGate(hasPrintFlag(originalArgs), hasFermentOneshotArg(originalArgs))
+
+			// Permission-mode migration (TUI and ACP share this startup path): seed
+			// the marker on fresh installs and migrate an existing user config once.
+			// Runs after the pre-main trust priming and agent-dir setup above, but
+			// BEFORE every permission-mode consumer — the ferment-oneshot gate below,
+			// the launch-time config snapshot, and the session's own mode resolution
+			// must all observe the migrated config. May write the marker (or remove
+			// the legacy unmarked "default" once), never a fresh defaultMode.
+			try {
+				const migration = await runPermissionModeMigration()
+				if (!migration.ok) console.error(`Warning: ${migration.error}`)
+			} catch {
+				/* migration is best-effort */
+			}
 
 			// Org policy: a headless one-shot ferment needs an execution mode
 			// (auto/yolo). Refuse — falling back to a plain print session — unless the

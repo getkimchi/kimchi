@@ -3,6 +3,7 @@ import type { AgentDiscovery } from "../../agent-discovery/index.js"
 import * as agentDiscovery from "../../agent-discovery/index.js"
 import type { KimchiConfig, SearchStrategyConfig } from "../../config.js"
 import * as resourceStore from "../../resources/store.js"
+import * as permissionsConfig from "../permissions/config.js"
 import { buildConfigSnapshot } from "./config-snapshot.js"
 
 const SEARCH_STRATEGY: SearchStrategyConfig = {
@@ -110,6 +111,18 @@ describe("buildConfigSnapshot", () => {
 			expect(snapshot["config.search_provider"]).toBe("weighted")
 		})
 
+		it("reports the user's saved default mode when no env override is set", () => {
+			delete process.env.KIMCHI_PERMISSIONS
+			vi.spyOn(permissionsConfig, "readUserDefaultMode").mockReturnValue("default")
+			expect(buildConfigSnapshot(makeConfig(), true)["config.permission_mode"]).toBe("default")
+		})
+
+		it("reports the built-in auto default when neither env nor user config sets a mode", () => {
+			delete process.env.KIMCHI_PERMISSIONS
+			vi.spyOn(permissionsConfig, "readUserDefaultMode").mockReturnValue(undefined)
+			expect(buildConfigSnapshot(makeConfig(), true)["config.permission_mode"]).toBe("auto")
+		})
+
 		it("mirrors the memory resource enablement, including the off state", () => {
 			expect(buildConfigSnapshot(makeConfig(), true)["config.memory_enabled"]).toBe(true)
 			expect(resourceSpy).toHaveBeenCalledWith("extensions.memory")
@@ -179,7 +192,7 @@ describe("buildConfigSnapshot", () => {
 			expect(snapshot["config.provider"]).toBe("cast-ai")
 			expect(snapshot["config.search_provider"]).toBe("unknown")
 			expect(snapshot["config.telemetry_enabled"]).toBe(true)
-			expect(snapshot["config.permission_mode"]).toBe("default")
+			expect(snapshot["config.permission_mode"]).toBe("auto")
 			expect(snapshot["config.agents_enabled"]).toBe(false)
 			expect(snapshot["config.mcp_server_count"]).toBe(0)
 			expect(snapshot["config.memory_enabled"]).toBe(false)

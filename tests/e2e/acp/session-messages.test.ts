@@ -152,7 +152,9 @@ it("an opted-in client lists sessions for its @ list and shows a solicited reply
 
 		const own = sockets(fixture.homeDir).filter((file) => file !== "fffff1.sock")
 		expect(own).toHaveLength(1)
-		const message = { protocol: 2, type: "message", from: "web [fffff1]", ref: "fffff1", mode: "default", hops: 1 }
+		// The reply must declare the mode the recipient session actually runs in —
+		// a fresh session starts in the built-in auto default.
+		const message = { protocol: 2, type: "message", from: "web [fffff1]", ref: "fffff1", mode: "auto", hops: 1 }
 		expect(replyToken).toEqual(expect.any(String))
 		expect(
 			await ask(join(liveDir(fixture.homeDir), own[0]), {

@@ -3,7 +3,8 @@ import { AGENT_DEFINITIONS, discoverAgent } from "../../agent-discovery/index.js
 import { readJsonCached } from "../../config/json.js"
 import type { KimchiConfig } from "../../config.js"
 import { isResourceEnabled } from "../../resources/store.js"
-import { PERMISSION_MODES, PERMISSIONS_ENV_KEY } from "../permissions/constants.js"
+import { readUserDefaultMode } from "../permissions/config.js"
+import { DEFAULT_CONFIG, PERMISSION_MODES, PERMISSIONS_ENV_KEY } from "../permissions/constants.js"
 import type { PermissionMode } from "../permissions/types.js"
 
 /**
@@ -74,13 +75,15 @@ function resolveProvider(settings: Record<string, unknown>): string {
  * `getPermissionMode(sessionId)` reflects the value cached by the permissions
  * extension, but that cache is only populated during session init — so at the
  * (pre-session) launch site it is not yet set. Fall back to the env-derived
- * mode (`KIMCHI_PERMISSIONS`), which is available synchronously at launch, and
- * finally to `"default"`.
+ * mode (`KIMCHI_PERMISSIONS`), which is available synchronously at launch,
+ * then to the user's global permissions.json `defaultMode`, and finally to the
+ * built-in default mode. Project-level configs are not read here: they are
+ * trust-gated per session cwd, which the launch site does not have.
  */
 function getDefaultPermissionMode(): string {
 	const envMode = process.env[PERMISSIONS_ENV_KEY]
 	if (envMode && PERMISSION_MODES.includes(envMode as PermissionMode)) return envMode
-	return "default"
+	return readUserDefaultMode() ?? DEFAULT_CONFIG.defaultMode
 }
 
 /**
@@ -105,7 +108,7 @@ function fallbackSnapshot(telemetryEnabled: boolean): ConfigSnapshot {
 		"config.provider": DEFAULT_PROVIDER,
 		"config.search_provider": "unknown",
 		"config.telemetry_enabled": telemetryEnabled,
-		"config.permission_mode": "default",
+		"config.permission_mode": DEFAULT_CONFIG.defaultMode,
 		"config.agents_enabled": false,
 		"config.mcp_server_count": 0,
 		"config.memory_enabled": false,
