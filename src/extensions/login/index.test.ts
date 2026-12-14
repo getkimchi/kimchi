@@ -14,6 +14,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { createModel } from "../__mocks__/model-registry.js"
 import loginExtension from "./index.js"
 
+// The package exports omit the scope resolver; use its pinned dist module as the upstream contract tests do.
 const { resolveModelScopeFromModels } = await import(
 	"../../../node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js"
 )
@@ -184,12 +185,12 @@ describe("loginExtension", () => {
 		expect(shouldReusePreparedOAuthCredential(authPath, credential, ctx.modelRegistry)).toBe(true)
 	})
 
-	it("resolves cached nested models before session_start with SSO", async () => {
+	it.each(["SSO", "API key"])("resolves cached nested models before session_start with %s", async (mode) => {
 		const dir = mkdtempSync(join(tmpdir(), "kimchi-login-startup-scope-"))
 		tempDirs.push(dir)
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
 		vi.stubEnv("KIMCHI_DISABLE_BUILTIN_PROVIDERS", "1")
-		vi.stubEnv("KIMCHI_API_KEY", undefined)
+		vi.stubEnv("KIMCHI_API_KEY", mode === "SSO" ? undefined : "test")
 		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: undefined })
 		writeFileSync(
 			join(dir, "models.json"),
@@ -201,7 +202,10 @@ describe("loginExtension", () => {
 				},
 			}),
 		)
-		const credential = { type: "oauth", access: "test", refresh: "test", expires: Date.now() + 60_000 }
+		const credential =
+			mode === "SSO"
+				? { type: "oauth", access: "test", refresh: "test", expires: Date.now() + 60_000 }
+				: { type: "api_key", key: "test" }
 		writeFileSync(
 			join(dir, "auth.json"),
 			JSON.stringify({ "kimchi-dev": credential, "kimchi-dev/anthropic": credential }),
