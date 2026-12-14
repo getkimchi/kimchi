@@ -40,6 +40,14 @@ function processes(): ProcessRow[] {
 		.map(({ pid, parentPid }) => ({ pid, parentPid }))
 }
 
+function workerStatusWritten(path: string): boolean {
+	try {
+		return JSON.parse(readFileSync(path, "utf8")).mode === "worker"
+	} catch {
+		return false
+	}
+}
+
 function processExists(pid: number): boolean {
 	try {
 		process.kill(pid, 0)
@@ -82,7 +90,7 @@ test("runs reconciliation in a worker and shows it in the reporting status", asy
 				writeFileSync(configPath, JSON.stringify(config))
 			},
 		},
-		async (_fixture, trace) => {
+		async (fixture, trace) => {
 			const sessionPid = readLaunchedKimchiPid(terminal)
 			let workerPid: number | undefined
 			const deadline = Date.now() + 20_000
@@ -93,6 +101,14 @@ test("runs reconciliation in a worker and shows it in the reporting status", asy
 			}
 			if (!workerPid) throw new Error("no reconciliation worker child started within 20 s")
 			trace.step("the packaged session has a reconciliation worker child")
+
+			// The status file is written when a pass ends and the status view renders once, so a slow first pass
+			// would leave the view at "Starting" for good.
+			const statusPath = join(fixture.agentDir, "work-attribution", "worker-status.json")
+			while (!workerStatusWritten(statusPath)) {
+				if (Date.now() > deadline + 20_000) throw new Error("no worker reconciliation status within 40 s")
+				await sleep(100)
+			}
 
 			terminal.submit("/pr-reporting status")
 			await waitForText(terminal, "Reconciliation", { full: false })
