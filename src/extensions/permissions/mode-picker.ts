@@ -1,4 +1,4 @@
-import { getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent"
+import type { Theme } from "@earendil-works/pi-coding-agent"
 import {
 	type Component,
 	Container,
@@ -9,6 +9,7 @@ import {
 	Text,
 	type TUI,
 } from "@earendil-works/pi-tui"
+import { selectListTheme } from "../../components/select-list-theme.js"
 import type { PermissionMode } from "./types.js"
 
 export interface PermissionModePickerOptions {
@@ -38,7 +39,7 @@ export function createPermissionModePicker(
 		0,
 		options.modes.findIndex(({ mode }) => mode === options.getCurrentMode()),
 	)
-	const selectList = new SelectList(items, Math.max(1, Math.min(items.length, 10)), getSelectListTheme())
+	const selectList = new SelectList(items, Math.max(1, Math.min(items.length, 10)), selectListTheme(theme))
 	selectList.setSelectedIndex(currentIndex)
 	selectList.onSelect = (item) => options.onSelect(item.value as PermissionMode)
 	selectList.onCancel = options.onCancel
