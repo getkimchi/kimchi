@@ -125,12 +125,16 @@ export function evidence(theme: Theme, d: Detail) {
 	const p = d.pending_approval
 	const req = primaryRequest(d)
 	const situation: string[] = []
-	if (p) situation.push(d.need || `Review the request at ${p.stage}.`)
+	if (p) situation.push(theme.fg("warning", d.need || `Review the request at ${p.stage}.`))
 	else if (req?.repository) {
 		const answerable = Boolean(req.id && req.allowed_responses.length > 0)
 		const ask = req.operation === "move" ? `Move work to ${req.repository}` : `Add repository ${req.repository}`
-		situation.push(answerable ? `${ask}?` : `Coordinator reviewing request to ${ask[0].toLowerCase()}${ask.slice(1)}`)
-		if (req.reason) situation.push(`Reason  “${req.reason}”`)
+		situation.push(
+			answerable
+				? theme.fg("warning", `${ask}?`)
+				: `Coordinator reviewing request to ${ask[0].toLowerCase()}${ask.slice(1)}`,
+		)
+		if (req.reason) situation.push(`${theme.fg("muted", "Reason")}  “${req.reason}”`)
 	} else if (group(d).attention) {
 		if (d.stop) {
 			const s = d.stop

@@ -151,8 +151,10 @@ export function confirmation(
 			...(allowNote ? ["e  Edit optional note"] : []),
 			`${send ? "y  Send once" : "PgDn  Review"}     n / Esc  Cancel`,
 		])
-	const keys = editor ? [...editor.render(inner), ...wrap(["Enter  Keep note     Esc  Discard edit"])] : shortcuts(true)
-	const room = height - title.length - keys.length - 2
+	const keys = editor
+		? ["", ...editor.render(inner), ...wrap(["Enter  Keep note     Esc  Discard edit"])]
+		: ["", ...shortcuts(true)]
+	const room = height - title.length - keys.length - 3
 
 	if (inner < 8 || room < 2) return { lines: ["Resize to confirm.", "Esc  Cancel"], visible: false }
 	const visible = page(wrap(body), room)
@@ -160,7 +162,7 @@ export function confirmation(
 	const visibleToPerson = !editor && visible.atEnd
 	return {
 		visible: visibleToPerson,
-		lines: [...title, ...visible.lines, ...(editor || visibleToPerson ? keys : shortcuts(false))],
+		lines: [...title, "", ...visible.lines, ...(editor || visibleToPerson ? keys : ["", ...shortcuts(false)])],
 	}
 }
 
@@ -215,8 +217,10 @@ export function catalogView(
 				else flex[0]--
 				used--
 			}
-			widths[0] = flex[0]
-			widths[1] = flex[1]
+			const extra = Math.max(0, free - used)
+			const factoryExtra = Math.floor(extra * 0.45)
+			widths[0] = flex[0] + factoryExtra
+			widths[1] = flex[1] + (extra - factoryExtra)
 			const cellRow = (vals: string[], active = false) =>
 				vals
 					.map((v, i) => {

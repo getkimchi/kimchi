@@ -96,7 +96,8 @@ export function runList(
 		(waitingSummary ? `   ·   ${waiting.length} ${waitingSummary}` : "")
 	const content = [fg("muted", counts), ""]
 	// Reserve the run list first. Exceptionally long notices can page within the remaining space.
-	const room = Math.max(1, height - 9 - keys.length)
+	const keyGap = keys.length > 0 ? 1 : 0
+	const room = Math.max(1, height - 9 - keys.length - keyGap)
 	const detailRoom = Math.max(2, room - Math.min(6, runs.length) - 1)
 	const details = page(info, detailRoom)
 	const rowsRoom = Math.max(1, room - details.length)
@@ -110,6 +111,7 @@ export function runList(
 		"",
 		fg("borderMuted", "─".repeat(inner)),
 		...details,
+		...(details.length && keys.length ? [""] : []),
 		...keys,
 		"",
 		fg(

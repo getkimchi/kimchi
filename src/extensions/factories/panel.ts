@@ -507,8 +507,10 @@ export class FactoriesPanel {
 			return menu(
 				[
 					`${this.theme.bold(d.task)}  ·  ${index + 1} of ${d.attempts?.length}`,
-					...this.page(wrap(lines), Math.max(2, height - 5)).lines,
-					"← →  Select visit     Esc  Back",
+					"",
+					...this.page(wrap(lines), Math.max(2, height - 7)).lines,
+					"",
+					fg("dim", "← →  Select visit     Esc  Back"),
 				],
 				"Visit results",
 			)
@@ -522,7 +524,13 @@ export class FactoriesPanel {
 						? coordinationLines(d)
 						: checkLines(this.theme, d, inner)
 			return menu(
-				[this.theme.bold(d.task), ...this.page(wrap(lines), Math.max(2, height - 5)).lines, "Esc  Back"],
+				[
+					this.theme.bold(d.task),
+					"",
+					...this.page(wrap(lines), Math.max(2, height - 7)).lines,
+					"",
+					fg("dim", "Esc  Back"),
+				],
 				sectionTitles[this.section],
 			)
 		}
