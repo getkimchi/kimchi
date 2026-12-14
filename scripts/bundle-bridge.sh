@@ -9,12 +9,13 @@
 
 set -euo pipefail
 
-VERSION=v0.1.0-rc.32
+VERSION=v0.1.0-rc.33
 # Every new bridge pin needs a new VERSION and VERSION_COMMIT. Append its pair to VERSION_HISTORY
 # without rewriting old entries so existing installations continue to refresh.
-VERSION_COMMIT=2cee6ecfbf95747760b0369598546b12dc9d7fb5
+VERSION_COMMIT=9542bbeb6cb2267b2e072c7ae5566ae781ed4bf4
 # VERSION_HISTORY=v0.1.0-rc.31 74896af8fcc01ffe0d0a94de97468634a510eea0
 # VERSION_HISTORY=v0.1.0-rc.32 2cee6ecfbf95747760b0369598546b12dc9d7fb5
+# VERSION_HISTORY=v0.1.0-rc.33 9542bbeb6cb2267b2e072c7ae5566ae781ed4bf4
 ASSET=kimchi-bridge.tar.gz
 
 node scripts/check-bridge-pin.js
