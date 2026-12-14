@@ -208,7 +208,7 @@ An idle live session accepts a replacement prompt on reattach. Omitting it keeps
 
 The method renames a session that is live on the connection or a saved one — the spec says the session does not have to be active, because clients rename sessions they found through `session/list`. A live rename goes through pi's `setSessionName` and surfaces to every client as the existing `session_info_update` notification; a saved rename appends a `session_info` entry to the session log without rewriting the transcript. The response carries the stored title, which may differ from the requested one after normalization. An unknown session gets `-32002`; an invalid title gets `-32602`.
 
-Kimchi's own `_kimchi.dev/set_session_title` extension stays for the clients that already use it, with its original contract (live sessions only, empty response). Both surfaces share one validation core, so a title accepted by one is accepted by the other. See [docs/acp-session-titles.md](acp-session-titles.md).
+Kimchi's own `_kimchi.dev/set_session_title` extension stays for the clients that already use it, with its original contract (live sessions only, empty response). Both surfaces use a 256-character limit, but their title contracts intentionally differ: canonical renames normalize whitespace before validation and reject normalized-empty titles, while the legacy extension validates raw length and preserves its original whitespace handling, including clearing an empty title. See [docs/acp-session-titles.md](acp-session-titles.md).
 
 ## Not covered here (and why)
 
