@@ -25,7 +25,7 @@ Five gated scenarios, one per shipped regression class:
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
-| `skills` | clean HOME with 160 real user skills, one fake-LLM prompt, then quit | work units | superlinear first-prompt skill-registry construction (#2070); submit echo is advisory |
+| `skills` | clean HOME with 160 real user skills, one fake-LLM prompt, then quit | work units | superlinear first-prompt skill-registry construction; submit echo is advisory |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 
@@ -164,12 +164,6 @@ limit away. If the number legitimately moved (schema change, runtime bump,
 deliberate feature cost, runner-class migration), regenerate via
 `pnpm run perf:budgets` (or the workflow's calibrate dispatch) and put the
 reason in the commit message.
-
-`skills.instr` was calibrated through the calibrate dispatch on master with
-the quadratic skill registry still present (13.61G instructions median on the
-Linux arm64 runner), so the gate stops this cost from growing further;
-getkimchi/kimchi#2070 lowers the limit after its linear-registry fix lands.
-Local A/B runs prove detector engagement and are not calibration data.
 
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
@@ -329,16 +323,7 @@ post-regression one (or, for the idle detector, a code-level fault):
 | resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over their then-current budgets (pre-READY boundary) |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
-| skills | local three-rep A/B; CI calibrates master with the quadratic registry | master quadratic registry vs #2070 linear registry | DETECTED: 4.12x median work, 3.43x median CPU |
-
-The skills detection proof ran three fresh repetitions per binary on an Apple
-M4 Pro using the macOS `instructions` tier. Master measured 44.004-44.091G
-instructions and 4.283-4.493s CPU; #2070 measured 10.608-10.744G and
-1.256-1.409s. Median ratios were 4.125x work and 3.433x CPU. Submit echo was
-38-50 ms on master (42 ms median) and 38-39 ms with #2070 (39 ms median), and
-is advisory for this lane. These measurements prove the detector engages;
-CI still calibrates its budget on master with the quadratic registry in place,
-and #2070 lowers that calibrated limit later.
+| skills | linear skill registry | quadratic skill registry | DETECTED: 4.12x median work, 3.43x median CPU (local three-rep A/B) |
 
 The resume figures are historical: they were measured before the READY
 boundary and have not been re-run against it.

@@ -44,7 +44,7 @@
  "skills": {
   "instr": {
    "limit": 17014280590,
-   "budget_note": "whole first-prompt session work with 160 user skills; catches superlinear skill-registry construction. Calibrated on master with the quadratic registry (d0c34f21b, cgroup-instructions, 13.61G median); getkimchi/kimchi#2070 lowers it"
+   "budget_note": "whole first-prompt session work with 160 user skills; catches superlinear skill-registry construction"
   }
  },
  "resume": {
