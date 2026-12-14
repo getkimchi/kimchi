@@ -38,7 +38,7 @@ const fixtures = new Set<AcpFixture>()
 export interface ReconciliationStatus {
 	version: 1
 	pid: number
-	mode: "worker" | "inline"
+	mode: "worker" | "inline" | "deferred"
 	inlineReason?: string
 	worker?: { pid: number; build: string }
 	lastPassAt?: number
@@ -63,13 +63,17 @@ export interface Outcome {
 export interface ScenarioOptions {
 	label: string
 	inline?: boolean
+	/** The packaged build cannot use its worker, so passes are deferred and no reconciliation outcome arrives. */
+	expectDeferred?: boolean
 	packageDir?: string
 	seedAgentPreload?: boolean
 	afterOutcome?: (context: { fixture: AcpFixture; sessionId: string; status: ReconciliationStatus }) => Promise<void>
 }
 
 export interface ScenarioRun {
-	outcome: Outcome
+	/** Absent when the scenario expects deferred passes. */
+	outcome: Outcome | undefined
+	workRecordKinds: string[]
 	workerSamples: number[]
 	workerChildrenAtEnd: number
 	workerCommands: string[]
@@ -278,12 +282,17 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRun
 				if (reporting) outcome = outcomeFor(agentDir, fixture.workDir, commit.workId, records, reporting)
 			}
 			if (outcome) break
+			if (options.expectDeferred && promptResult && sampleReconciliationStatus(agentDir)?.mode === "deferred") break
 			await sleep(100)
 		}
 		expect((await prompting).stopReason).toBe("end_turn")
-		if (!outcome) throw new Error("no reconciliation pass reported within 30 s")
-		expect(outcome.commits.map((commit) => commit.subject)).toContain("Add generated file")
-		expect(outcome.requestCount).toBeGreaterThan(0)
+		if (options.expectDeferred) {
+			if (outcome) throw new Error("a deferred scenario must not reconcile in the session")
+		} else {
+			if (!outcome) throw new Error("no reconciliation pass reported within 30 s")
+			expect(outcome.commits.map((commit) => commit.subject)).toContain("Add generated file")
+			expect(outcome.requestCount).toBeGreaterThan(0)
+		}
 		const status = await readReconciliationStatus(agentDir)
 		const children = workerChildren(pid)
 		const workerCommands = children.map((child) => child.command)
@@ -292,6 +301,7 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRun
 		await options.afterOutcome?.({ fixture, sessionId, status })
 		return {
 			outcome,
+			workRecordKinds: [...new Set(readWorkRecords(agentDir).map((record) => record.type))],
 			workerSamples,
 			workerChildrenAtEnd,
 			workerCommands,

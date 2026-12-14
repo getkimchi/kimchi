@@ -42,6 +42,26 @@ describe("reconciliation status file", () => {
 		expect(readReconciliationStatus(directory)).toEqual(expected)
 	})
 
+	it("reads back a deferred status with its reason", () => {
+		const expected = status({
+			mode: "deferred",
+			worker: undefined,
+			deferredReason: "crashes",
+			lastPassOutcome: "canceled",
+		})
+		writeReconciliationStatus(directory, expected)
+		expect(readReconciliationStatus(directory)).toEqual(expected)
+	})
+
+	it.each([
+		["an inline-only reason", { mode: "deferred", deferredReason: "source-run" }],
+		["a deferred reason outside deferred mode", { mode: "worker", deferredReason: "spawn" }],
+	])("reads %s as undefined", (_name, fields) => {
+		mkdirSync(join(directory, "work-attribution"))
+		writeFileSync(reconciliationStatusPath(directory), JSON.stringify({ ...status(), worker: undefined, ...fields }))
+		expect(readReconciliationStatus(directory)).toBeUndefined()
+	})
+
 	it("reads a missing file as undefined", () => {
 		expect(readReconciliationStatus(directory)).toBeUndefined()
 	})

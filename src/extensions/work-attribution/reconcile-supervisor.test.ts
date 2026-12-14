@@ -41,6 +41,7 @@ import {
 	subscribeReportingReconciliation,
 	WORKER_CRASH_WINDOW_MS,
 	WORKER_PASS_DEADLINE_MS,
+	WORKER_RETRY_BASE_MS,
 	WRITER_BUSY_RETRY_LIMIT,
 	WRITER_BUSY_RETRY_MS,
 } from "./reconcile-supervisor.js"
@@ -1005,7 +1006,7 @@ describe("reconciliation status", () => {
 		})
 	})
 
-	it.each(["seam", "build-mismatch"] as const)("records inline mode for launch reason %s", async (reason) => {
+	it.each(["seam", "source-run"] as const)("records inline mode for launch reason %s", async (reason) => {
 		mockedAcquireEpoch.mockReturnValue(7)
 		mockedResolveWorkerLaunch.mockReturnValue({ reason })
 		const releases = trackPassReleases()
@@ -1018,16 +1019,32 @@ describe("reconciliation status", () => {
 		})
 	})
 
-	it("records a spawn failure, its completed inline fallback, and its metric", async () => {
+	it.each([
+		"unpinned",
+		"no-worker-file",
+		"build-mismatch",
+	] as const)("defers the pass instead of running it in the session for launch reason %s", async (reason) => {
+		mockedAcquireEpoch.mockReturnValue(7)
+		mockedResolveWorkerLaunch.mockReturnValue({ reason })
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		const status = savedStatus()
+		expect(status).toMatchObject({ mode: "deferred", deferredReason: reason, lastPassOutcome: "canceled" })
+		expect(status.inlineReason).toBeUndefined()
+	})
+
+	it("records a spawn failure, its deferred pass, and its metric", async () => {
 		enableWorker()
 		workerError = new WorkerFailure("spawn", "spawn failed")
 		const releases = trackPassReleases()
 		subscribe()
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(savedStatus()).toMatchObject({
-			mode: "inline",
-			inlineReason: "spawn",
-			lastPassOutcome: "completed",
+			mode: "deferred",
+			deferredReason: "spawn",
+			lastPassOutcome: "canceled",
 		})
 		expect(mockedTrackPRCostMetric).toHaveBeenCalledExactlyOnceWith({ kind: "workerFallback", outcome: "spawn" })
 	})
@@ -1076,10 +1093,12 @@ describe("reconciliation status", () => {
 		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
 		expect(savedStatus()).toMatchObject({
-			mode: "inline",
-			inlineReason: "crashes",
-			lastPassOutcome: "completed",
+			mode: "deferred",
+			deferredReason: "crashes",
+			lastPassOutcome: "canceled",
+			lastPassAt,
 			recentCrashes: 3,
 		})
 		expect(mockedTrackPRCostMetric).toHaveBeenCalledTimes(4)
@@ -1501,42 +1520,74 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(onPullRequest).toHaveBeenCalledExactlyOnceWith(update))
 	})
 
-	it("falls back in-process after a spawn failure and disables later workers", async () => {
+	it("defers after a spawn failure and retries the worker once its backoff has passed", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
 		enableWorker()
 		workerError = new WorkerFailure("spawn", "spawn failed")
 		const releases = trackPassReleases()
 		subscribe()
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
-		expect(passInputs[0].epoch).toBe(7)
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(mockedRunPass).not.toHaveBeenCalled()
 		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
 		expect(mockedDebug).toHaveBeenCalledWith(
-			"Reconcile worker unavailable (%s): %s; running passes in-process",
+			"Reconcile worker unavailable (%s): %s; deferring passes",
 			"spawn",
 			"spawn failed",
 		)
-		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
-		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledTimes(2))
+
+		requestWorkReconciliation()
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerMock.instances).toHaveLength(1)
 		expect(mockedResolveWorkerLaunch).toHaveBeenCalledOnce()
+		expect(mockedRunPass).not.toHaveBeenCalled()
+
+		workerError = undefined
+		await vi.advanceTimersByTimeAsync(WORKER_RETRY_BASE_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(2)
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "worker", lastPassOutcome: "completed" })
 	})
 
-	it("falls back in-process after a handshake failure and disables later workers", async () => {
+	it("doubles the retry delay after each failed retry, up to its cap", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
+		enableWorker()
+		workerError = new WorkerFailure("spawn", "spawn failed")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		await vi.advanceTimersByTimeAsync(WORKER_RETRY_BASE_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(2)
+
+		await vi.advanceTimersByTimeAsync(WORKER_RETRY_BASE_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(2)
+
+		await vi.advanceTimersByTimeAsync(WORKER_RETRY_BASE_MS)
+		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances).toHaveLength(3)
+		expect(mockedRunPass).not.toHaveBeenCalled()
+	})
+
+	it("defers after a handshake failure without running the pass in the session", async () => {
 		enableWorker()
 		workerError = new WorkerFailure("handshake", "handshake failed")
 		const releases = trackPassReleases()
 		subscribe()
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
-		expect(passInputs[0].epoch).toBe(7)
-		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerMock.instances[0].kill).toHaveBeenCalledOnce()
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "deferred", deferredReason: "handshake" })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledTimes(2))
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerMock.instances).toHaveLength(1)
-		expect(mockedResolveWorkerLaunch).toHaveBeenCalledOnce()
+		expect(mockedRunPass).not.toHaveBeenCalled()
 	})
 
-	it("disables the worker and falls back only on the third crash in the window", async () => {
+	it("defers, rather than reconciling in the session, on the third crash in the window", async () => {
 		enableWorker()
 		workerError = new WorkerFailure("crash", "worker crashed")
 		const releases = trackPassReleases()
@@ -1545,17 +1596,16 @@ describe("worker mode", () => {
 		expect(mockedRunPass).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
-		expect(mockedRunPass).not.toHaveBeenCalled()
 		expect(workerMock.instances).toHaveLength(2)
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
 		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerMock.instances).toHaveLength(3)
-		expect(passInputs[0].epoch).toBe(7)
+		expect(mockedRunPass).not.toHaveBeenCalled()
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "deferred", deferredReason: "crashes" })
 		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 1, 3, "worker crashed")
 		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 2, 3, "worker crashed")
 		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker crashed (%d of %d): %s", 3, 3, "worker crashed")
-		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker failed %d times; running passes in-process", 3)
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker failed %d times; deferring passes", 3)
 	})
 
 	it("does not count crashes older than the crash window", async () => {
@@ -1571,10 +1621,9 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "worker", recentCrashes: 2 })
+		expect(workerMock.instances).toHaveLength(3)
 		expect(mockedRunPass).not.toHaveBeenCalled()
-		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
-		expect(workerMock.instances).toHaveLength(4)
 	})
 
 	it("kills the worker on lease loss without counting a crash", async () => {
@@ -1699,10 +1748,9 @@ describe("worker mode", () => {
 			expect(releases()).toBe(3)
 		}, 4_000)
 		requestWorkReconciliation()
-		await vi.waitFor(() => expect(mockedRunPass).toHaveBeenCalledOnce())
-		expect(readReconciliationStatus(directory)?.inlineReason).toBe("crashes")
-		expect(mockedRunPass).toHaveBeenCalledOnce()
-		expect(passInputs[0].epoch).toBe(7)
+		await vi.waitFor(() => expect(releases()).toBe(4), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readReconciliationStatus(directory)).toMatchObject({ mode: "deferred", deferredReason: "crashes" })
+		expect(mockedRunPass).not.toHaveBeenCalled()
 		expect(mockedTrackPRCostMetric).toHaveBeenCalledWith({ kind: "workerFailure", outcome: "crash" })
 	})
 

@@ -139,7 +139,9 @@ export function statusText(
 		let value =
 			status.mode === "worker"
 				? `Background worker${status.worker ? ` (pid ${status.worker.pid})` : ""}`
-				: `In this session${status.inlineReason ? `: ${inlineReasonTexts[status.inlineReason]}` : ""}`
+				: status.mode === "deferred"
+					? `Waiting for the background worker${status.deferredReason ? `: ${inlineReasonTexts[status.deferredReason]}` : ""}`
+					: `In this session${status.inlineReason ? `: ${inlineReasonTexts[status.inlineReason]}` : ""}`
 		if (status.pid !== process.pid) value += ` · run by another Kimchi session (pid ${status.pid})`
 		return [
 			value,

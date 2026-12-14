@@ -82,6 +82,17 @@ describe("/pr-reporting status", () => {
 		)
 	})
 
+	it("explains a deferred pass", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({ mode: "deferred", deferredReason: "crashes", worker: undefined }),
+		})
+		expect(status.text.replace(/\n\s+/g, " ")).toContain(
+			"Waiting for the background worker: the worker crashed repeatedly",
+		)
+	})
+
 	it("identifies a status file written by another session", () => {
 		const status = statusText(state([]), undefined, now, [], undefined, {
 			running: true,
