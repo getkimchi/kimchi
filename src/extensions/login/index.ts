@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import stripJsonComments from "strip-json-comments"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
 import { ensureOrgPolicyCurrent } from "../../auth/org-policy-lifecycle.js"
@@ -19,7 +20,10 @@ function readCachedSubProviders(agentDir: string): string[] {
 	const modelsPath = join(agentDir, "models.json")
 	if (!existsSync(modelsPath)) return []
 	try {
-		const config = JSON.parse(readFileSync(modelsPath, "utf8")) as { providers?: Record<string, unknown> }
+		const content = readFileSync(modelsPath, "utf8").replace(/^\uFEFF/, "")
+		const config = JSON.parse(stripJsonComments(content, { trailingCommas: true })) as {
+			providers?: Record<string, unknown>
+		}
 		return Object.keys(config.providers ?? {}).filter(
 			(providerId) => providerId !== KIMCHI_PROVIDER_ID && isKimchiProvider(providerId),
 		)

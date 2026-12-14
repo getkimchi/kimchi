@@ -57,6 +57,12 @@ vi.mock("../../models.js", async (importActual) => ({
 type ProviderConfig = Parameters<ModelRegistry["registerProvider"]>[1]
 
 const tempDirs: string[] = []
+const cacheVariants = [
+	{ syntax: "plain JSON", transform: (json: string) => json },
+	{ syntax: "comments", transform: (json: string) => `// startup cache comment\n${json}` },
+	{ syntax: "trailing commas", transform: (json: string) => json.replace(/\n(\s*)}/g, ",\n$1}") },
+	{ syntax: "BOM", transform: (json: string) => `\uFEFF${json}` },
+]
 
 function runtimeProvider(models: ReturnType<typeof createModel>[]) {
 	return {
@@ -185,7 +191,9 @@ describe("loginExtension", () => {
 		expect(shouldReusePreparedOAuthCredential(authPath, credential, ctx.modelRegistry)).toBe(true)
 	})
 
-	it.each(["SSO", "API key"])("resolves cached nested models before session_start with %s", async (mode) => {
+	it.each(
+		["SSO", "API key"].flatMap((mode) => cacheVariants.map((variant) => ({ mode, ...variant }))),
+	)("resolves cached nested models with $syntax before session_start with $mode", async ({ mode, transform }) => {
 		const dir = mkdtempSync(join(tmpdir(), "kimchi-login-startup-scope-"))
 		tempDirs.push(dir)
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
@@ -194,13 +202,19 @@ describe("loginExtension", () => {
 		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: undefined })
 		writeFileSync(
 			join(dir, "models.json"),
-			JSON.stringify({
-				providers: {
-					"kimchi-dev": runtimeProvider([createModel("auto")]),
-					"other-provider": runtimeProvider([createModel("other-model", "other-provider")]),
-					"kimchi-dev/anthropic": runtimeProvider([createModel("claude-sonnet-5-5", "kimchi-dev/anthropic")]),
-				},
-			}),
+			transform(
+				JSON.stringify(
+					{
+						providers: {
+							"kimchi-dev": runtimeProvider([createModel("auto")]),
+							"other-provider": runtimeProvider([createModel("other-model", "other-provider")]),
+							"kimchi-dev/anthropic": runtimeProvider([createModel("claude-sonnet-5-5", "kimchi-dev/anthropic")]),
+						},
+					},
+					null,
+					2,
+				),
+			),
 		)
 		const credential =
 			mode === "SSO"
