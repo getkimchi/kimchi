@@ -438,7 +438,7 @@ describe("buildSystemPrompt", () => {
 			expect(result).not.toContain("read its SKILL.md with the read tool")
 			expect(result).toContain("load it with the skill_view tool (name: <skill name>)")
 			expect(result).toContain(
-				"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+				"If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes.",
 			)
 			expect(skillsCatalogBullets(result)).toEqual(["- **deploy** — Deploy the app to production"])
 		})

@@ -52,6 +52,9 @@ describe("ACP integration — explicit loose skill invocation", () => {
 		expect(firstRequest).toContain(`References are relative to ${skillsDir}.`)
 		expect(firstRequest).toContain("Read ./notes.md next to this file.")
 		expect(firstRequest).toContain("run-companion-check")
+		expect(firstRequest).toContain(
+			"use them directly instead of loading the same skill again; still load any other skills it explicitly composes",
+		)
 		const toolCalls = messages.messages
 			?.filter((message) => message.role === "assistant" && Array.isArray(message.content))
 			.flatMap((message) => message.content as Array<{ type: string; name?: string }>)

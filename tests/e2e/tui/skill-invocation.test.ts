@@ -34,6 +34,9 @@ test("invoking a loose skill includes its base directory before the first infere
 			expect(messages).toContain(`References are relative to ${skillsDir}.`)
 			expect(messages).toContain("Read ./notes.md next to this file.")
 			expect(messages).toContain("go")
+			expect(messages).toContain(
+				"use them directly instead of loading the same skill again; still load any other skills it explicitly composes",
+			)
 			expect(messages).not.toContain('"name":"skill_view"')
 		},
 	)

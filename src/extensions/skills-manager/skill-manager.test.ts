@@ -560,7 +560,8 @@ describe("SkillManager", () => {
 				discoveredSkill({ name: "loose-skill", description: "single file", filePath: sourcePath }),
 			])
 
-			const movedDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-after-"))
+			const parentDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-after-"))
+			const movedDir = join(parentDir, "moved")
 			const movedPath = join(movedDir, "loose-skill.md")
 			try {
 				renameSync(sourceDir, movedDir)
@@ -573,7 +574,7 @@ describe("SkillManager", () => {
 				expect(result.skill_file).toBe(movedPath)
 			} finally {
 				rmSync(sourceDir, { recursive: true, force: true })
-				rmSync(movedDir, { recursive: true, force: true })
+				rmSync(parentDir, { recursive: true, force: true })
 			}
 		})
 

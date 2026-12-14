@@ -33,7 +33,7 @@ describe("skillsManagerExtension", () => {
 		skillsManagerExtension(api, { skillsDir: "/tmp/test-skills" })
 		const tool = getRegisteredTools().find((candidate) => candidate.name === "skill_view")
 		expect(tool?.description).toContain(
-			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+			"If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes.",
 		)
 	})
 

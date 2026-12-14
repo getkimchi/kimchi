@@ -58,7 +58,7 @@ export function buildSkillListBlock(loader: ResourceLoader): string {
 	const lines = skills.map((s) => `- **${s.name}**: ${s.description || `Use the ${s.name} skill.`}`)
 	return `## Available Skills
 
-Use the Skill tool to load a skill's full instructions when its description matches your task. If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes. You can also invoke a skill for the current turn by starting your message with \`/skill:<name>\`.
+Use the Skill tool to load a skill's full instructions when its description matches your task. If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes. You can also invoke a skill for the current turn by starting your message with \`/skill:<name>\`.
 
 ${lines.join("\n")}`
 }

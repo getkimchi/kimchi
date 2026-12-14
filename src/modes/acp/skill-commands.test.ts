@@ -133,8 +133,9 @@ describe("buildSkillListBlock", () => {
 		expect(block).toContain("## Available Skills")
 		expect(block).toContain("Use the Skill tool")
 		expect(block).toContain(
-			"If that same skill's full instructions are already in context, use them directly instead of calling skill_view again; still load any other skills it explicitly composes.",
+			"If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes.",
 		)
+		expect(block).not.toContain("calling skill_view again")
 		expect(block).toContain("/skill:<name>")
 		expect(block).toContain("- **claude-skill**: Claude skill description")
 		expect(block).toContain("- **pi-skill**: Pi skill description")

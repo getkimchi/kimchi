@@ -166,9 +166,9 @@ export async function scanBriefSkills(
 				const entry: SkillListEntry = { name, description: skill.description ?? "", filePath: skill.filePath }
 				try {
 					// Same shape as the parent's auto-load steer (formatSkillViewResult):
-					// the entry-file body plus the skill directory, so bundled skills
-					// that reference linked files keep their fallback route even though
-					// the note tells the model not to re-load via skill_view.
+					// directory-backed skills get their base directory; loose single-file
+					// skills get their exact entry path, preserving companion-file resolution
+					// without suggesting shared-root linked-file access.
 					const metadata =
 						basename(skill.filePath) === "SKILL.md"
 							? `Skill directory: ${skill.baseDir}`
