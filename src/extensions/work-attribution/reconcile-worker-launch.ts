@@ -38,8 +38,9 @@ export interface WorkerLaunchDeps {
 /**
  * The worker file is only trusted when its build file names the commit compiled
  * into this binary, so a binary and a share folder from different releases (the
- * moment between the two steps of an update) run in-process instead of starting
- * a mismatched worker.
+ * moment between the two steps of an update) are never started together. A
+ * packaged build defers its passes until the folder matches; only a source run
+ * or the test seam reconciles in-process.
  */
 export function resolveWorkerLaunchOrReason(
 	agentDir: string,
