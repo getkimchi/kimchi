@@ -14,7 +14,7 @@ import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@e
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
-import { loadConfig, resolveEndpoints } from "./config.js"
+import { getEnvironmentApiKey, loadConfig, resolveEndpoints } from "./config.js"
 import {
 	clearCredentialStale,
 	clearRefreshedCredentialStale,
@@ -963,8 +963,8 @@ export async function updateModelsConfig(
  * started (a newly entitled surface, a new registration). Re-runs the
  * discovery against the API and reloads models.json into the registry, so
  * the caller can retry its lookup against fresh data. Returns false when
- * no refresh is possible (no API key or no models.json path) or when it
- * failed: callers keep their not-found error in that case.
+ * no refresh is possible (no API key) or when it failed: callers keep
+ * their not-found error in that case.
  *
  * Concurrent misses share one refresh (an in-flight promise — they must
  * not race models.json writes), and at most one attempt runs per cooldown
@@ -975,17 +975,17 @@ let modelConfigRefreshInFlight: Promise<boolean> | undefined
 let modelConfigRefreshLastAttemptAt = 0
 
 export async function refreshModelConfigForLookup(
-	modelsJsonPath: string | undefined,
+	modelsJsonPath: string,
 	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
 ): Promise<boolean> {
-	if (!modelsJsonPath) return false
 	if (modelConfigRefreshInFlight) return modelConfigRefreshInFlight
 	if (Date.now() - modelConfigRefreshLastAttemptAt < MODEL_CONFIG_REFRESH_COOLDOWN_MS) return false
 	modelConfigRefreshInFlight = (async () => {
 		try {
 			// Inside the try on purpose: a config that cannot be read (corrupted
 			// mid-session) must degrade to the not-found error, not throw.
-			const apiKey = loadConfig().apiKey || process.env.KIMCHI_API_KEY
+			// The environment key outranks the saved login, as everywhere else.
+			const apiKey = getEnvironmentApiKey() ?? loadConfig().apiKey
 			if (!apiKey) return false
 			await updateModelsConfig(modelsJsonPath, apiKey)
 			// The discovery already wrote the file; the registry only reloads it.

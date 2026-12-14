@@ -22,9 +22,9 @@ vi.mock("./strip-images.js", () => ({
 	notifyStripSessionImagesResult: vi.fn(),
 }))
 
-const refreshModelConfigForLookup = vi.fn(async (_path: string | undefined, _registry: unknown) => true)
+const refreshModelConfigForLookup = vi.fn(async (_path: string, _registry: unknown) => true)
 vi.mock("../models.js", () => ({
-	refreshModelConfigForLookup: (...args: [string | undefined, unknown]) => refreshModelConfigForLookup(...args),
+	refreshModelConfigForLookup: (...args: [string, unknown]) => refreshModelConfigForLookup(...args),
 }))
 
 type RegisteredTool = {

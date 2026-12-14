@@ -1,7 +1,8 @@
+import { resolve } from "node:path"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { kimchiModelsJsonPath } from "../fs-paths.js"
+import { getAgentConfigDir } from "../config.js"
 import { refreshModelConfigForLookup } from "../models.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../shared/model-ref.js"
 import { resolveEffectiveModel } from "./auto-model/state.js"
@@ -145,7 +146,10 @@ export default function modelSwitchExtension(
 				// The registry may be stale (the provider list changed since
 				// session start) — retry once against fresh data.
 				let target = findModelByRef(ctx.modelRegistry, model)
-				if (!target && (await refreshModelConfigForLookup(kimchiModelsJsonPath(), ctx.modelRegistry))) {
+				if (
+					!target &&
+					(await refreshModelConfigForLookup(resolve(getAgentConfigDir(), "models.json"), ctx.modelRegistry))
+				) {
 					target = findModelByRef(ctx.modelRegistry, model)
 				}
 				if (!target) {
