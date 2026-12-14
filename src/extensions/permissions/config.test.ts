@@ -476,12 +476,12 @@ describe("loadConfig with a broken config file", () => {
 		expect(loaded.defaultModeConfigured).toBe(false)
 	})
 
-	it("still honours a mode set by another valid file", () => {
+	it("honours a mode from a higher-precedence file when a lower one is broken", () => {
 		const userDir = join(tmpCwd, "agent")
 		mkdirSync(userDir, { recursive: true })
-		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+		writeFileSync(join(userDir, "permissions.json"), "not json")
 		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
-		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), "not json")
+		writeFileSync(join(tmpCwd, ".kimchi", "permissions.local.json"), JSON.stringify({ defaultMode: "plan" }))
 		setProjectScopeTrusted(tmpCwd, true)
 		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
 
@@ -489,6 +489,40 @@ describe("loadConfig with a broken config file", () => {
 
 		expect(errors).toHaveLength(1)
 		expect(loaded.config.defaultMode).toBe("plan")
+		expect(loaded.defaultModeSource).toBe("local")
+	})
+
+	it.each([
+		["local", "permissions.local.json"],
+		["project", "permissions.json"],
+	])("a broken %s file does not let the user's looser mode through", (_layer, file) => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
+		mkdirSync(join(tmpCwd, ".kimchi"), { recursive: true })
+		writeFileSync(join(tmpCwd, ".kimchi", file), '{ "defaultMode": "plan", }')
+		setProjectScopeTrusted(tmpCwd, true)
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd })
+
+		expect(errors).toHaveLength(1)
+		expect(loaded.config.defaultMode).toBe("default")
+		expect(loaded.defaultModeConfigured).toBe(false)
+	})
+
+	it("a broken --permissions-config file does not fall through to the user's looser mode", () => {
+		const userDir = join(tmpCwd, "agent")
+		mkdirSync(userDir, { recursive: true })
+		writeFileSync(join(userDir, "permissions.json"), JSON.stringify({ defaultMode: "yolo" }))
+		vi.stubEnv("PI_CODING_AGENT_DIR", userDir)
+		const cliConfigPath = join(tmpCwd, "override.json")
+		writeFileSync(cliConfigPath, "not json")
+
+		const { loaded, errors } = loadConfig({ cwd: tmpCwd, cliConfigPath })
+
+		expect(errors).toHaveLength(1)
+		expect(loaded.config.defaultMode).toBe("default")
 	})
 })
 

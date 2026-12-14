@@ -32,7 +32,10 @@ Highest first:
    only in a trusted project), then the user's global file.
 5. The built-in default, `auto`.
 
-A file that leaves `defaultMode` out does not hide one set in a lower file. When a saved
+A file that leaves `defaultMode` out does not hide one set in a lower file. A file that
+cannot be read or is invalid is different: it might have set the mode, so when no file
+above it sets one, the session starts in `default`, not in a lower file's mode or in
+`auto`. A broken `--permissions-config` file counts as above every other file. When a saved
 choice will not apply because something higher sets a different mode, Kimchi says which
 one, once per session.
 

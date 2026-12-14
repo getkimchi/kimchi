@@ -116,17 +116,33 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 		const user = userRead.data
 		const project = projectRead.data
 		const local = localRead.data
-		// Sparse merge: an omitted defaultMode in a higher-precedence file does
-		// not mask an explicit value below it; the built-in default applies only
-		// when no layer supplies one.
-		const winningMode = local?.defaultMode ?? project?.defaultMode ?? user?.defaultMode
-		// A config file that failed to load (bad JSON, schema error, unreadable)
-		// may have held a mode the user chose. Without a mode from any valid
-		// file, fall back to the prompting "default" instead of the built-in
-		// auto, so a typo never silently loosens the user's choice.
-		const anyLoadFailed = [userRead, projectRead, localRead, cliRead].some((read) => read.error !== undefined)
+		// Sparse merge, walked from the highest precedence down: an omitted
+		// defaultMode in a higher file does not mask an explicit value below it.
+		// A file that failed to load (bad JSON, schema error, unreadable) before
+		// a mode was found may have held the effective mode, so the prompting
+		// "default" applies instead of a lower file's mode or the built-in auto:
+		// a typo never silently loosens the mode. That covers a broken
+		// --permissions-config file, which would otherwise have replaced them all.
+		let winning: { mode: PermissionMode; source: "local" | "project" | "user" } | undefined
+		let brokenAboveWinner = cliRead.error !== undefined
+		if (!brokenAboveWinner) {
+			for (const [source, read] of [
+				["local", localRead],
+				["project", projectRead],
+				["user", userRead],
+			] as const) {
+				if (read.error !== undefined) {
+					brokenAboveWinner = true
+					break
+				}
+				if (read.data?.defaultMode !== undefined) {
+					winning = { mode: read.data.defaultMode, source }
+					break
+				}
+			}
+		}
 		effective = {
-			defaultMode: winningMode ?? (anyLoadFailed ? "default" : DEFAULT_CONFIG.defaultMode),
+			defaultMode: winning?.mode ?? (brokenAboveWinner ? "default" : DEFAULT_CONFIG.defaultMode),
 			allow: [...(user?.allow ?? []), ...(project?.allow ?? []), ...(local?.allow ?? [])],
 			deny: [...(user?.deny ?? []), ...(project?.deny ?? []), ...(local?.deny ?? [])],
 			classifierTimeoutMs:
@@ -140,15 +156,8 @@ export function loadConfig(options: LoadConfigOptions): { loaded: LoadedConfig; 
 				user?.classifierMaxTotalMs ??
 				DEFAULT_CONFIG.classifierMaxTotalMs,
 		}
-		defaultModeConfigured = winningMode !== undefined
-		defaultModeSource =
-			local?.defaultMode !== undefined
-				? "local"
-				: project?.defaultMode !== undefined
-					? "project"
-					: user?.defaultMode !== undefined
-						? "user"
-						: "builtin"
+		defaultModeConfigured = winning !== undefined
+		defaultModeSource = winning?.source ?? "builtin"
 	}
 
 	const loaded: LoadedConfig = {
