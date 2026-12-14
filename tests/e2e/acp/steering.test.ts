@@ -795,10 +795,10 @@ describe("ACP integration — /skill: steer echo", () => {
 	})
 
 	it("echoes the client's original text while the model sees the expanded skill", async () => {
-		const projectSkills = join(fixture.workDir, ".kimchi", "skills", "e2e-steer-skill")
+		const projectSkills = join(fixture.workDir, ".kimchi", "skills")
 		mkdirSync(projectSkills, { recursive: true })
 		writeFileSync(
-			join(projectSkills, "SKILL.md"),
+			join(projectSkills, "e2e-steer-skill.md"),
 			"---\nname: e2e-steer-skill\ndescription: E2E steer skill\n---\nSkill body marker.\n",
 		)
 
@@ -844,6 +844,11 @@ describe("ACP integration — /skill: steer echo", () => {
 			(t) => t.includes("Skill body marker.") && t.includes("Invoking skill: e2e-steer-skill"),
 		)
 		expect(sawExpandedSkill, "model transcript must contain the expanded skill content").toBe(true)
+		const sawBaseDirectory = transcripts.some(
+			(t) =>
+				t.includes(`Skill directory: ${projectSkills}`) && t.includes(`References are relative to ${projectSkills}.`),
+		)
+		expect(sawBaseDirectory, "model transcript must contain the loose skill's base directory").toBe(true)
 
 		// The echoed user message must be the original text only — no expanded
 		// skill block leaking into the client transcript.

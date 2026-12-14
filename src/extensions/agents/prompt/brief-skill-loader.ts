@@ -31,7 +31,7 @@
  */
 
 import { readFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { basename, dirname } from "node:path"
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import { isResourceEnabled } from "../../../resources/store.js"
 import {
@@ -166,10 +166,14 @@ export async function scanBriefSkills(
 				const entry: SkillListEntry = { name, description: skill.description ?? "", filePath: skill.filePath }
 				try {
 					// Same shape as the parent's auto-load steer (formatSkillViewResult):
-					// the entry-file body plus the skill directory, so bundled skills
-					// that reference linked files keep their fallback route even though
-					// the note tells the model not to re-load via skill_view.
-					const content = `${readFileSync(skill.filePath, "utf-8")}\nSkill directory: ${dirname(skill.filePath)}`
+					// directory-backed skills get their base directory; loose single-file
+					// skills get their exact entry path, preserving companion-file resolution
+					// without suggesting shared-root linked-file access.
+					const metadata =
+						basename(skill.filePath) === "SKILL.md"
+							? `Skill directory: ${skill.baseDir}`
+							: `Skill file: ${skill.filePath}`
+					const content = `${readFileSync(skill.filePath, "utf-8")}\n${metadata}`
 					const agentCreated = meta.origin === "harness" && isAgentCreated(dirname(skill.filePath))
 					const required = requiresResource(content)
 					const resourceOff = required !== undefined && !resourceEnabled(required)

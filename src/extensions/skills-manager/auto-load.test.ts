@@ -361,6 +361,31 @@ describe("createSkillAutoLoader", () => {
 		expect(api.sendMessage).toHaveBeenCalledTimes(2)
 	})
 
+	it("keeps the loose entry file available on initial load and compaction", async () => {
+		const skillFile = "/work/.kimchi/skills/loose.md"
+		const content = `---\nname: loose\ndescription: loose skill\ntriggers:\n  prompt:\n    keywords: [loose]\n---\nRead ./notes.md next to this file.`
+		const manager = fakeManager({
+			inventory: [{ name: "loose" }],
+			view: vi.fn(async () => ({ success: true, message: "ok", content, skill_file: skillFile })),
+		})
+		createSkillAutoLoader(api.api, manager)
+		const ctx = ctxFor("s1", [{ id: "user-1" }, { id: "c1" }])
+
+		await api.emit("input", inputOf("use loose"), ctx)
+		expect(api.sendMessage).toHaveBeenCalledTimes(1)
+		expect(api.sendMessage.mock.calls[0][0].content as string).toContain(`Skill file: ${skillFile}`)
+		expect(api.sendMessage.mock.calls[0][0].content as string).not.toContain("Skill directory:")
+
+		await api.emit(
+			"session_compact",
+			{ type: "session_compact", compactionEntry: { id: "c1", firstKeptEntryId: "c1" } },
+			ctx,
+		)
+		expect(api.sendMessage).toHaveBeenCalledTimes(2)
+		expect(api.sendMessage.mock.calls[1][0].content as string).toContain(`Skill file: ${skillFile}`)
+		expect(api.getAppendedEntries(SKILL_AUTOLOAD_LOADED_TYPE)).toHaveLength(1)
+	})
+
 	it("does not duplicate a steer that survived compaction inside the kept window", async () => {
 		createSkillAutoLoader(api.api, fakeManager())
 		const steer = {
