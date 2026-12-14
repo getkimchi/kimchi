@@ -1010,9 +1010,15 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		}
 
 		pi.on("before_agent_start", async (event, ctx) => {
-			// upstream pi: the event fires for extension-triggered runs too and is a
-			// union — memory digests/recall key off user prompts only.
-			if (event.messageType !== "user") return
+			// Extension-triggered runs rebuild the base prompt too. Reattach only
+			// the memory bytes already delivered in this session; retrieval, capture,
+			// telemetry, and recall-state changes remain user-turn-only.
+			if (event.messageType !== "user") {
+				if (!memoryActive() || digest === undefined) return
+				return {
+					systemPrompt: `${event.systemPrompt}${digest?.text ?? ""}${memoryEnabledNotice()}`,
+				}
+			}
 			markSession ??= ctx.sessionManager.getSessionId()
 			clearMemoryView(ctx)
 			// Only explicit lifecycle resets (toggle/compaction) invalidate an
