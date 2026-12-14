@@ -62,7 +62,7 @@ export const STOP_DRAIN_WAIT_MS = 2000
 
 /** A pass's total budget in the worker; the in-process pass has none. */
 export const WORKER_PASS_DEADLINE_MS = 5 * 60_000
-/** This many worker crashes inside the window turn the worker off for the rest of the process. */
+/** This many worker crashes inside the window turn the worker off until its retry delay passes. */
 export const WORKER_CRASH_LIMIT = 3
 export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
 /** How many consecutive passes with late heartbeats are rerun silently. */
