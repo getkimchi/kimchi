@@ -4,15 +4,17 @@ import { dirname, join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { lock } from "proper-lockfile"
 import { z } from "zod"
+import { readJson, writeJson } from "../../config/json.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
-import { DEFAULT_CONFIG, PERMISSION_MODES } from "./constants.js"
+import {
+	DEFAULT_CONFIG,
+	PERMISSION_MODE_MIGRATION_KEY,
+	PERMISSION_MODE_MIGRATION_VERSION,
+	PERMISSION_MODES,
+} from "./constants.js"
 import type { PermissionMode, PermissionsConfig } from "./types.js"
 
 const modeSchema = z.enum(PERMISSION_MODES)
-
-/** Marks a permissions.json that already went through the permission-mode migration. */
-export const PERMISSION_MODE_MIGRATION_KEY = "permissionModeMigration"
-export const PERMISSION_MODE_MIGRATION_VERSION = 1
 
 const configSchema = z
 	.object({
@@ -21,8 +23,6 @@ const configSchema = z
 		deny: z.array(z.string()).optional(),
 		classifierTimeoutMs: z.number().int().positive().optional(),
 		classifierMaxTotalMs: z.number().int().positive().optional(),
-		// Migration marker only — never affects mode resolution or precedence.
-		[PERMISSION_MODE_MIGRATION_KEY]: z.number().int().nonnegative().optional(),
 	})
 	.strict()
 
@@ -54,7 +54,6 @@ type SparsePermissionsConfig = {
 	deny?: string[]
 	classifierTimeoutMs?: number
 	classifierMaxTotalMs?: number
-	[PERMISSION_MODE_MIGRATION_KEY]?: number
 }
 
 function readConfigFile(path: string): { data: SparsePermissionsConfig | null; error?: string } {
@@ -341,7 +340,7 @@ export interface WriteDefaultModeResult {
  * user's global permissions.json, so it survives restarts and new sessions.
  *
  * The merge preserves every other valid key the file holds (allow/deny
- * rules, classifier budgets, the migration marker). Unknown or invalid
+ * rules, classifier budgets). Unknown or invalid
  * sibling keys refuse the write instead of silently invalidating the file,
  * while an old invalid `defaultMode` is repaired by the new valid mode. An
  * unparseable file is never overwritten. Never rejects.
@@ -365,29 +364,8 @@ export function readUserDefaultMode(): PermissionMode | undefined {
 	return readConfigFile(userConfigPath()).data?.defaultMode
 }
 
-/**
- * Kimchi's built-in permission mode default was "default", and saving allow/
- * deny rules baked `defaultMode: "default"` into the user's permissions.json
- * — so a "default" without the marker is not necessarily a user choice.
- * Remove it once so the new built-in auto default applies; any other explicit
- * mode is the user's and stays. The marker makes this single-shot: later
- * explicit choices (including "default") survive restarts. The migration
- * never writes a defaultMode — fresh installs are only marked.
- */
-export function migratePermissionModeDefault(data: Record<string, unknown>): {
-	changed: boolean
-	removedLegacyDefault: boolean
-} {
-	if (PERMISSION_MODE_MIGRATION_KEY in data) return { changed: false, removedLegacyDefault: false }
-	const removedLegacyDefault = data.defaultMode === "default"
-	// biome-ignore lint/performance/noDelete: the key must be absent from the written file, not undefined
-	if (removedLegacyDefault) delete data.defaultMode
-	data[PERMISSION_MODE_MIGRATION_KEY] = PERMISSION_MODE_MIGRATION_VERSION
-	return { changed: true, removedLegacyDefault }
-}
-
 export type PermissionModeMigrationResult =
-	| { ok: true; changed: boolean; removedLegacyDefault: boolean; path: string }
+	| { ok: true; removedLegacyDefault: boolean; path: string }
 	| { ok: false; error: string; path: string }
 
 /** Set when this process's startup migration removed the legacy "default"; consumed once by the first session. */
@@ -404,26 +382,53 @@ export function takeLegacyDefaultMigrationNotice(): boolean {
 }
 
 /**
- * Startup lifecycle for the user's global permissions.json, shared by every
- * surface (TUI and ACP run through the same cli.ts startup path): seed the
- * migration marker on fresh installs — without pinning a defaultMode, so
- * they follow the built-in default — and migrate an existing config once.
- * Runs under the same lock as every other writer, so a mode another session
- * saves concurrently is never lost. An unreadable or invalid file is
- * refused, never replaced. Never rejects.
+ * One-time startup migration to the auto built-in default, shared by every
+ * surface (TUI and ACP run through the same cli.ts startup path).
+ *
+ * Kimchi's built-in mode used to be "default", and saving allow/deny rules
+ * baked `defaultMode: "default"` into the user's permissions.json, so that
+ * value is not necessarily the user's choice. Remove it once; any other mode
+ * is the user's and stays. The marker lives in the harness settings.json, not
+ * in permissions.json, whose strict schema would make older Kimchi builds
+ * reject the whole file (rules included) after a downgrade. A fresh install
+ * has no settings.json yet: the first-run settings seeding writes the marker.
+ *
+ * Runs under the same lock as every other permissions.json writer, so a mode
+ * another session saves concurrently is never lost. An unreadable or invalid
+ * file is refused, never replaced, and the marker is left unset so the next
+ * start retries. Never rejects.
  */
 export async function runPermissionModeMigration(): Promise<PermissionModeMigrationResult> {
 	const path = userConfigPath()
-	let removedLegacyDefault = false
+	const settingsPath = join(getAgentDir(), "settings.json")
+	const settingsExist = existsSync(settingsPath)
 	try {
-		const changed = await updateConfigFile(path, (raw) => {
-			const existing: Record<string, unknown> = { ...requireValidConfig(path, raw) }
-			const migration = migratePermissionModeDefault(existing)
-			removedLegacyDefault = migration.removedLegacyDefault
-			return migration.changed ? existing : undefined
-		})
+		if (settingsExist && PERMISSION_MODE_MIGRATION_KEY in readJson(settingsPath)) {
+			return { ok: true, removedLegacyDefault: false, path }
+		}
+	} catch (err) {
+		return { ok: false, error: `${settingsPath}: ${(err as Error).message}`, path }
+	}
+	try {
+		let removedLegacyDefault = false
+		if (existsSync(path)) {
+			await updateConfigFile(path, (raw) => {
+				const existing: Record<string, unknown> = { ...requireValidConfig(path, raw) }
+				if (existing.defaultMode !== "default") return undefined
+				// biome-ignore lint/performance/noDelete: the key must be absent from the written file, not undefined
+				delete existing.defaultMode
+				removedLegacyDefault = true
+				return existing
+			})
+		}
+		if (settingsExist) {
+			writeJson(settingsPath, {
+				...readJson(settingsPath),
+				[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
+			})
+		}
 		if (removedLegacyDefault) legacyDefaultNoticePending = true
-		return { ok: true, changed, removedLegacyDefault, path }
+		return { ok: true, removedLegacyDefault, path }
 	} catch (err) {
 		return {
 			ok: false,

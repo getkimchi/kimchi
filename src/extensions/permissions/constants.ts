@@ -3,6 +3,13 @@ import type { PermissionMode, PermissionModeMeta, PermissionsConfig } from "./ty
 export const PERMISSIONS_ENV_KEY = "KIMCHI_PERMISSIONS"
 
 /**
+ * Harness settings.json key marking that the one-time move off the legacy
+ * "default" built-in mode already ran (see runPermissionModeMigration).
+ */
+export const PERMISSION_MODE_MIGRATION_KEY = "permissionModeMigration"
+export const PERMISSION_MODE_MIGRATION_VERSION = 1
+
+/**
  * DANGER: Bypass flag that disables ALL permission checks.
  * WARNING: This skips denylist, rules, classifier, and prompts.
  * For throwaway/sandboxed environments ONLY.

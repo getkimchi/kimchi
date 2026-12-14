@@ -61,13 +61,12 @@ describe("permission mode default and stickiness on ACP", () => {
 			value: "plan",
 		})
 
-		// The user-level config carries the sticky choice, alongside the migration
-		// marker the startup seeded (a fresh install follows the built-in auto).
-		const userPermissions = join(home, ".config", "kimchi", "harness", "permissions.json")
-		expect(JSON.parse(readFileSync(userPermissions, "utf-8"))).toEqual({
-			permissionModeMigration: 1,
-			defaultMode: "plan",
-		})
+		// The user-level config carries only the sticky choice; the migration
+		// marker lives in the harness settings.json, so an older build still
+		// accepts permissions.json after a downgrade.
+		const harnessDir = join(home, ".config", "kimchi", "harness")
+		expect(JSON.parse(readFileSync(join(harnessDir, "permissions.json"), "utf-8"))).toEqual({ defaultMode: "plan" })
+		expect(JSON.parse(readFileSync(join(harnessDir, "settings.json"), "utf-8")).permissionModeMigration).toBe(1)
 
 		await fixture.stop()
 		fixture = undefined
@@ -109,11 +108,9 @@ describe("permission mode default and stickiness on ACP", () => {
 		expect(result.stopReason).toBe("end_turn")
 
 		// The startup migration removed the product-written default once, kept
-		// the rules, and marked the file.
-		expect(JSON.parse(readFileSync(join(agentDir, "permissions.json"), "utf-8"))).toEqual({
-			allow: ["read"],
-			permissionModeMigration: 1,
-		})
+		// the rules, and marked settings.json so it never runs again.
+		expect(JSON.parse(readFileSync(join(agentDir, "permissions.json"), "utf-8"))).toEqual({ allow: ["read"] })
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).permissionModeMigration).toBe(1)
 		// And the session follows the new built-in default.
 		expect(advertisedCurrentModes(fixture)).toContain("auto")
 	})

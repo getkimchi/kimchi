@@ -562,13 +562,14 @@ async function cliMain(): Promise<void> {
 			// composition: a headless one-shot planner still needs the suite.
 			setPrintGate(hasPrintFlag(originalArgs), hasFermentOneshotArg(originalArgs))
 
-			// Permission-mode migration (TUI and ACP share this startup path): seed
-			// the marker on fresh installs and migrate an existing user config once.
-			// Runs after the pre-main trust priming and agent-dir setup above, but
-			// BEFORE every permission-mode consumer — the ferment-oneshot gate below,
-			// the launch-time config snapshot, and the session's own mode resolution
-			// must all observe the migrated config. May write the marker (or remove
-			// the legacy unmarked "default" once), never a fresh defaultMode.
+			// Permission-mode migration (TUI and ACP share this startup path):
+			// remove the legacy product-written "default" from the user's
+			// permissions.json once; the done-marker goes in the harness
+			// settings.json. Runs BEFORE every permission-mode consumer — the
+			// ferment-oneshot gate below, the launch-time config snapshot, and the
+			// session's own mode resolution must all observe the migrated config.
+			// A fresh install's settings.json does not exist yet: the first-run
+			// seeding further down writes it with the marker.
 			try {
 				const migration = await runPermissionModeMigration()
 				if (!migration.ok) console.error(`Warning: ${migration.error}`)

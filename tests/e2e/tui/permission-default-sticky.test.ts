@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { fullText, STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
@@ -6,6 +6,7 @@ import {
 	createKimchiFixture,
 	launchKimchi,
 	PROMPT_READY,
+	readHarnessSettings,
 	runKimchiSession,
 	stopKimchi,
 	TUI_TEST_CONFIG,
@@ -14,8 +15,8 @@ import {
 // Permission-mode default and stickiness in a real TUI process: a fresh
 // install starts in the built-in auto default, a shift+tab choice is written
 // to the user's global permissions.json, and a restarted harness (new process,
-// new session) resolves the saved mode. The startup migration seeds only its
-// marker and migrates a config from the old built-in default once.
+// new session) resolves the saved mode. The startup migration moves a config
+// off the old built-in default once and records that in settings.json.
 
 test.use(TUI_TEST_CONFIG)
 
@@ -36,11 +37,10 @@ test("fresh session starts in auto and a shift+tab choice survives a real restar
 		launchKimchi(terminal, fixture, [], NO_MODE_ENV, { exitMarker })
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 
-		// Fresh install: the startup migration seeded only its marker — no
-		// defaultMode is pinned, so the built-in default applies.
-		const seeded = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
-		expect("defaultMode" in seeded).toBe(false)
-		expect(seeded.permissionModeMigration).toBe(1)
+		// Fresh install: the startup marked the migration done in settings.json
+		// and pinned no defaultMode, so the built-in default applies.
+		expect(existsSync(userPermissions(fixture.homeDir))).toBe(false)
+		expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
 		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
 			timeoutMs: STARTUP_TIMEOUT_MS,
 			full: false,
@@ -50,8 +50,7 @@ test("fresh session starts in auto and a shift+tab choice survives a real restar
 		terminal.write("\x1b[Z")
 		await waitForText(terminal, /yolo(?: → shift\+tab)? · basic\b/, { timeoutMs: 5_000, full: false })
 		const saved = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
-		expect(saved.permissionModeMigration).toBe(1)
-		expect(saved.defaultMode).toBe("yolo")
+		expect(saved).toEqual({ defaultMode: "yolo" })
 
 		terminal.submit("/quit")
 		await waitForText(terminal, exitMarker, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
@@ -84,14 +83,15 @@ test("an old config's product-written default is migrated to auto once", async (
 		await waitForText(terminal, PROMPT_READY, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 
 		// The startup migration removed the product-written default once, kept
-		// every other key, and marked the file so it never runs again.
+		// every other key, and marked settings.json so it never runs again.
 		const migrated = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
 		expect("defaultMode" in migrated).toBe(false)
 		const allow = migrated.allow as string[] | undefined
 		expect(allow?.[0]).toBe("read")
 		expect(allow).toHaveLength(1)
 		expect(migrated.classifierTimeoutMs).toBe(4000)
-		expect(migrated.permissionModeMigration).toBe(1)
+		expect("permissionModeMigration" in migrated).toBe(false)
+		expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
 		await waitForText(terminal, /auto(?: → shift\+tab)? · basic\b/, {
 			timeoutMs: STARTUP_TIMEOUT_MS,
 			full: false,
@@ -137,7 +137,7 @@ test("a first-launch ferment-oneshot run resolves auto from an unmarked legacy d
 			// The migration already ran by gate time: the file is migrated and marked.
 			const migrated = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
 			expect("defaultMode" in migrated).toBe(false)
-			expect(migrated.permissionModeMigration).toBe(1)
+			expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
 			const allow = migrated.allow as string[] | undefined
 			expect(allow).toHaveLength(1)
 			expect(allow?.[0]).toBe("read")
