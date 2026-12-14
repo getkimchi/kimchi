@@ -966,10 +966,10 @@ export async function updateModelsConfig(
  * no refresh is possible (no API key or no models.json path) or when it
  * failed: callers keep their not-found error in that case.
  *
- * Concurrent misses share one refresh (an in-flight promise — concurrent
- * sessions must not race models.json writes), and at most one attempt runs
- * per cooldown window: after a refresh, a second miss within the window is
- * a typo or a retry loop, not new information. */
+ * Concurrent misses share one refresh (an in-flight promise — they must
+ * not race models.json writes), and at most one attempt runs per cooldown
+ * window: after a refresh, a second miss within the window is a typo or a
+ * retry loop, not new information. */
 const MODEL_CONFIG_REFRESH_COOLDOWN_MS = 30_000
 let modelConfigRefreshInFlight: Promise<boolean> | undefined
 let modelConfigRefreshLastAttemptAt = 0

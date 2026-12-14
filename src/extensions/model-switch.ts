@@ -142,9 +142,8 @@ export default function modelSwitchExtension(
 					}
 				}
 
-				// A miss may just mean the provider list changed after this session
-				// started (a newly entitled surface): refresh the model config once
-				// and retry before reporting not-found.
+				// The registry may be stale (the provider list changed since
+				// session start) — retry once against fresh data.
 				let target = findModelByRef(ctx.modelRegistry, model)
 				if (!target && (await refreshModelConfigForLookup(kimchiModelsJsonPath(), ctx.modelRegistry))) {
 					target = findModelByRef(ctx.modelRegistry, model)

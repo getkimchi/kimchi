@@ -1418,9 +1418,8 @@ export class KimchiAcpAgent {
 		if (!parsed) {
 			throw RequestError.invalidParams(undefined, `invalid model format: "${value}". expected "provider/modelId".`)
 		}
-		// A miss may just mean the provider list changed after this session
-		// started (a newly entitled surface): refresh the model config once
-		// and retry before reporting not-found.
+		// The registry may be stale (the provider list changed since
+		// session start) — retry once against fresh data.
 		let target = findModelByRef(modelRegistry, value)
 		if (!target && (await refreshModelConfigForLookup(join(this.agentDir, "models.json"), modelRegistry))) {
 			target = findModelByRef(modelRegistry, value)
