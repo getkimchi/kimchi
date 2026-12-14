@@ -3,8 +3,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir, prReportingConsentAgentDir } from "./agent-dir.js"
+import { seedLegacyReportingEnabled } from "./extensions/__mocks__/legacy-reporting-consent.js"
 import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
-import { seedLegacyReportingEnabled as setReportingEnabled } from "./extensions/pr-cost-reporting/legacy-state-fixture.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 import { migrateCollapseWorkDefault } from "./extensions/work-collapse-settings.js"
 
@@ -2246,7 +2246,7 @@ describe("PR reporting consent", () => {
 	})
 
 	it("fails closed for an inherited preference that conflicts with legacy state", async () => {
-		await setReportingEnabled(tempDir, true)
+		await seedLegacyReportingEnabled(tempDir, true)
 		writeFileSync(
 			configPath,
 			JSON.stringify({

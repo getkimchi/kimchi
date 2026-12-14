@@ -1,4 +1,4 @@
-import { getTodoScopeKey, normalizeTodoScope } from "./scope.js"
+import { getTodoScopeKey } from "./scope.js"
 import {
 	TODO_STATUSES,
 	TODO_TOOL_RESULT_SCHEMA_VERSION,
@@ -109,7 +109,7 @@ export function reduceReplaceList(
 		throw new Error(`Unsupported todo action '${String(params.action)}'`)
 	}
 
-	const scope = normalizeTodoScope(params.scope)
+	const scope: TodoScope = { kind: "global" }
 	const scopeKey = getTodoScopeKey(scope)
 	const existing = state.byScope[scopeKey]
 	const nextTodoId = existing?.nextId ?? FIRST_TODO_ID

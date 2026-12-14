@@ -21,9 +21,7 @@ import type { TodoScope } from "./types.js"
  * epoch resets on the next relevant todo write.
  *
  * Counters and fired bands are per session AND per scope: a write to one
- * list (e.g. a ferment step) resets only that list's epoch, so a neglected
- * global list keeps aging — and keeps receiving reminders — while the other
- * list is being maintained.
+ * list resets only that list's epoch.
  */
 
 export const TODO_STALENESS_CUSTOM_TYPE = "todo-staleness"
@@ -178,68 +176,6 @@ export function createIntervalSteerTracker(): {
 		highestDelivered(sessionId, scopeKey) {
 			const last = bandsBySession.get(sessionId)?.get(scopeKey)?.lastDelivered
 			return last === undefined || last <= 0 ? undefined : last
-		},
-		clear() {
-			bandsBySession.clear()
-		},
-	}
-}
-
-/** State for one session+scope of the finite one-shot tracker: which
- *  thresholds have fired in the current epoch. */
-interface ScopeBands {
-	fired: Set<number>
-}
-
-/**
- * Tracks which thresholds have fired for each session and scope key within
- * the current write-epoch. `reset` clears one scope's fired set (on a write
- * to that scope) so the next epoch can fire again; `clearSession` drops all
- * bands for a session (replay, shutdown). Only steers whose `send` callback
- * reports delivery are recorded — disabled or unsent steers do not count as
- * delivered.
- *
- * Used by the ferment step-stall steer (one-shot per epoch); the recurring
- * staleness reminders use `createIntervalSteerTracker` above.
- */
-export function createThresholdSteerTracker(): {
-	fireCrossed(args: {
-		sessionId: string
-		/** Scope key (e.g. getTodoScopeKey) identifying the aging list. */
-		scopeKey: string
-		count: number
-		thresholds: readonly number[]
-		send: (threshold: number) => boolean
-	}): void
-	reset(sessionId: string, scopeKey: string): void
-	clearSession(sessionId: string): void
-	clear(): void
-} {
-	const bandsBySession = new Map<string, Map<string, ScopeBands>>()
-
-	function scopeBands(sessionId: string, scopeKey: string): ScopeBands {
-		const byScope = getOrCreateInnerMap(bandsBySession, sessionId)
-		const existing = byScope.get(scopeKey)
-		if (existing) return existing
-		const bands: ScopeBands = { fired: new Set() }
-		byScope.set(scopeKey, bands)
-		return bands
-	}
-
-	return {
-		fireCrossed({ sessionId, scopeKey, count, thresholds, send }) {
-			const bands = scopeBands(sessionId, scopeKey)
-			for (const threshold of thresholds) {
-				if (count < threshold) continue
-				if (bands.fired.has(threshold)) continue
-				if (send(threshold)) bands.fired.add(threshold)
-			}
-		},
-		reset(sessionId, scopeKey) {
-			bandsBySession.get(sessionId)?.delete(scopeKey)
-		},
-		clearSession(sessionId) {
-			bandsBySession.delete(sessionId)
 		},
 		clear() {
 			bandsBySession.clear()

@@ -21,7 +21,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { withWorkingHidden } from "../ui.js"
+import { withPromptChromeHidden } from "./prompt-ui.js"
 import { runCloudAgent } from "./runner.js"
 
 export const DISPATCH_TO_CLOUD_AGENT_TOOL = "dispatch_to_cloud_agent"
@@ -84,7 +84,7 @@ export function registerDispatchToCloudAgentTool(pi: ExtensionAPI): void {
 			// full briefing in chat before calling (see description), and the
 			// transcript is the only sane reading surface; recapping here would
 			// be neither readable nor a meaningful integrity check.
-			const confirmed = await withWorkingHidden(ctx, () =>
+			const confirmed = await withPromptChromeHidden(ctx, () =>
 				ctx.ui.confirm(
 					"Dispatch to remote agent?",
 					"A self-contained task brief will be sent to the remote agent. Conversation history is not transferred. Your local changes will be synced to the sandbox.",

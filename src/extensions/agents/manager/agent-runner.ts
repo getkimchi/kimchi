@@ -553,8 +553,7 @@ async function runAgentInner(
 
 	const parentSystemPrompt = ctx.getSystemPrompt()
 
-	const extensions = options.isolated ? false : config.extensions
-	const effectiveExtensions = extensions
+	const effectiveExtensions = options.isolated ? false : config.extensions
 	// A parent run with --no-skills hands its subagents no skills either.
 	const skills = options.isolated || options.noSkills || getParsedCliArgs().options["no-skills"] ? false : config.skills
 
@@ -798,7 +797,7 @@ ${skillLines}`
 				//   1. provisionable names — enabling extensions would fix them
 				//      (DAP-only failures have yet another remedy: the debugger
 				//      registers inline but its resource is disabled);
-				//   2. always-excluded names (Agent, resume_subagent, ferment tools)
+				//   2. always-excluded names (Agent and the subagent-control tools)
 				//      — subagents NEVER receive these, regardless of the extensions
 				//      flag, so "enable extensions" would be a dead-end remedy.
 				const provisionable = unregistrableTools.filter((name) => !isExcludedSubagentToolName(name))

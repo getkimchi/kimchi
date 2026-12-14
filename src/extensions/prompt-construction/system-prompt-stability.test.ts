@@ -64,10 +64,7 @@ function extractTodoContextText(result: ContextResult): string {
 		.join("\n")
 }
 
-type WorkflowSurface = "non-ferment"
-
 interface TestHarness {
-	surface: WorkflowSurface
 	ctx: ExtensionContext
 	pi: ExtensionAPI
 	handlers: Map<string, ExtensionHandler[]>
@@ -84,7 +81,7 @@ interface TestHarness {
 	appendHistory(...messages: MessageLike[]): void
 }
 
-function createHarness(surface: WorkflowSurface): TestHarness {
+function createHarness(): TestHarness {
 	const handlers = new Map<string, ExtensionHandler[]>()
 
 	// Messages sent via pi.sendMessage persist into session history in
@@ -192,7 +189,6 @@ function createHarness(surface: WorkflowSurface): TestHarness {
 	}
 
 	return {
-		surface,
 		ctx,
 		pi,
 		handlers,
@@ -210,233 +206,212 @@ function createHarness(surface: WorkflowSurface): TestHarness {
 	}
 }
 
+/** Start a session with the todos extension and the planning block registered. */
+async function startTodoPlanningHarness(): Promise<TestHarness> {
+	const harness = createHarness()
+	__resetTodoStore()
+	todosExtension(harness.pi)
+	harness.registerPlanningBlock()
+	await harness.fire("session_start", { reason: "new" })
+	return harness
+}
+
+async function stopTodoHarness(harness: TestHarness): Promise<void> {
+	await harness.fire("session_shutdown", {})
+	__resetTodoStore()
+}
+
 /** A fresh harness per test: new event bus, new vi.fn mocks, new handler map.
  *  Module-global block registries are cleaned via the session_shutdown fired
  *  in each afterEach, so no state can leak between tests. */
 describe("system prompt stability contract", () => {
-	describe("global todo volatility across all workflows", () => {
-		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
-			describe(`workflow: ${surface}`, () => {
-				let harness: TestHarness
-				let unsubscribeTodoSync: (() => void) | undefined
+	describe("global todo volatility", () => {
+		let harness: TestHarness
 
-				beforeEach(async () => {
-					harness = createHarness(surface)
-					__resetTodoStore()
-					todosExtension(harness.pi)
-					harness.registerPlanningBlock()
-					await harness.fire("session_start", { reason: "new" })
-				})
+		beforeEach(async () => {
+			harness = await startTodoPlanningHarness()
+		})
 
-				afterEach(async () => {
-					await harness.fire("session_shutdown", {})
-					unsubscribeTodoSync?.()
-					unsubscribeTodoSync = undefined
-					__resetTodoStore()
-				})
+		afterEach(async () => {
+			await stopTodoHarness(harness)
+		})
 
-				it("keeps the assembled system prompt stable when todos are added, updated, and cleared", async () => {
-					const promptBefore = await harness.buildFinalSystemPrompt()
-					expect(promptBefore).toContain("## Todos")
-					expect(await harness.buildContextText()).not.toContain("## Current Todos")
+		it("keeps the assembled system prompt stable when todos are added, updated, and cleared", async () => {
+			const promptBefore = await harness.buildFinalSystemPrompt()
+			expect(promptBefore).toContain("## Todos")
+			expect(await harness.buildContextText()).not.toContain("## Current Todos")
 
-					applyWriteTodos({ todos: [{ content: "initial task", status: "pending" }] }, SESSION_ID)
-					const afterAdd = await harness.buildContextText()
-					expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
-					expect(afterAdd).toContain("initial task")
+			applyWriteTodos({ todos: [{ content: "initial task", status: "pending" }] }, SESSION_ID)
+			const afterAdd = await harness.buildContextText()
+			expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
+			expect(afterAdd).toContain("initial task")
 
-					applyWriteTodos({ todos: [{ id: 1, content: "updated task", status: "in_progress" }] }, SESSION_ID)
-					const afterUpdate = await harness.buildContextText()
-					expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
-					expect(afterUpdate).toContain("updated task")
-					// The superseded state block is stripped from the request view.
-					expect(afterUpdate).not.toContain("initial task")
+			applyWriteTodos({ todos: [{ id: 1, content: "updated task", status: "in_progress" }] }, SESSION_ID)
+			const afterUpdate = await harness.buildContextText()
+			expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
+			expect(afterUpdate).toContain("updated task")
+			// The superseded state block is stripped from the request view.
+			expect(afterUpdate).not.toContain("initial task")
 
-					applyWriteTodos({ todos: [] }, SESSION_ID)
-					const afterClear = await harness.buildContextText()
-					expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
-					expect(afterClear).not.toContain("updated task")
-				})
-			})
-		}
+			applyWriteTodos({ todos: [] }, SESSION_ID)
+			const afterClear = await harness.buildContextText()
+			expect(await harness.buildFinalSystemPrompt()).toBe(promptBefore)
+			expect(afterClear).not.toContain("updated task")
+		})
 	})
 
 	describe("persisted state delivery", () => {
-		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
-			describe(`workflow: ${surface}`, () => {
-				let harness: TestHarness
-				let unsubscribeTodoSync: (() => void) | undefined
+		let harness: TestHarness
 
-				beforeEach(async () => {
-					harness = createHarness(surface)
-					__resetTodoStore()
-					todosExtension(harness.pi)
-					harness.registerPlanningBlock()
-					await harness.fire("session_start", { reason: "new" })
-				})
+		beforeEach(async () => {
+			harness = await startTodoPlanningHarness()
+		})
 
-				afterEach(async () => {
-					await harness.fire("session_shutdown", {})
-					unsubscribeTodoSync?.()
-					unsubscribeTodoSync = undefined
-					__resetTodoStore()
-				})
+		afterEach(async () => {
+			await stopTodoHarness(harness)
+		})
 
-				/* Prefix caching cares about the whole request, not just the system
-				 * prompt. Todo/ferment state now flows through *persisted* custom
-				 * messages (one per actual change), never through transient pushes
-				 * inside the context event. The request view must be a deterministic
-				 * function of persisted history: identical renders for identical
-				 * history, and identical block bytes when the store returns to prior
-				 * contents. */
+		/* Prefix caching cares about the whole request, not just the system
+		 * prompt. Todo state now flows through *persisted* custom
+		 * messages (one per actual change), never through transient pushes
+		 * inside the context event. The request view must be a deterministic
+		 * function of persisted history: identical renders for identical
+		 * history, and identical block bytes when the store returns to prior
+		 * contents. */
 
-				it("delivers state via persisted messages, never via the context event itself", async () => {
-					// Nothing in history → the context event appends nothing.
-					expect(await harness.buildContextView()).toEqual([])
+		it("delivers state via persisted messages, never via the context event itself", async () => {
+			// Nothing in history → the context event appends nothing.
+			expect(await harness.buildContextView()).toEqual([])
 
-					applyWriteTodos({ todos: [{ content: "determinism task", status: "pending" }] }, SESSION_ID)
+			applyWriteTodos({ todos: [{ content: "determinism task", status: "pending" }] }, SESSION_ID)
 
-					const stateCalls = harness
-						.getSentMessages()
-						.filter((call) => (call.message as { customType?: string }).customType === "todo-state")
-					expect(stateCalls).toHaveLength(1)
-					expect(stateCalls[0]?.options?.deliverAs).toBe("steer")
-					expect((stateCalls[0]?.message as { display?: boolean }).display).toBe(false)
+			const stateCalls = harness
+				.getSentMessages()
+				.filter((call) => (call.message as { customType?: string }).customType === "todo-state")
+			expect(stateCalls).toHaveLength(1)
+			expect(stateCalls[0]?.options?.deliverAs).toBe("steer")
+			expect((stateCalls[0]?.message as { display?: boolean }).display).toBe(false)
 
-					// The persisted block appears in the next request's view exactly
-					// because it is part of history — not because a handler appended it.
-					const view = await harness.buildContextView()
-					expect(view).toHaveLength(1)
-					expect(String(view[0]?.content)).toContain("determinism task")
-				})
+			// The persisted block appears in the next request's view exactly
+			// because it is part of history — not because a handler appended it.
+			const view = await harness.buildContextView()
+			expect(view).toHaveLength(1)
+			expect(String(view[0]?.content)).toContain("determinism task")
+		})
 
-				it("renders a byte-identical view across consecutive renders with no state change", async () => {
-					applyWriteTodos({ todos: [{ content: "determinism task", status: "pending" }] }, SESSION_ID)
+		it("renders a byte-identical view across consecutive renders with no state change", async () => {
+			applyWriteTodos({ todos: [{ content: "determinism task", status: "pending" }] }, SESSION_ID)
 
-					const first = await harness.buildContextText()
-					const second = await harness.buildContextText()
+			const first = await harness.buildContextText()
+			const second = await harness.buildContextText()
 
-					expect(first).toContain("determinism task")
-					expect(second).toBe(first)
-				})
+			expect(first).toContain("determinism task")
+			expect(second).toBe(first)
+		})
 
-				it("re-renders identical block bytes when the store returns to prior contents", async () => {
-					applyWriteTodos({ todos: [{ id: 1, content: "restore task", status: "pending" }] }, SESSION_ID)
-					applyWriteTodos({ todos: [{ id: 1, content: "restore task mutated", status: "in_progress" }] }, SESSION_ID)
-					applyWriteTodos({ todos: [{ id: 1, content: "restore task", status: "pending" }] }, SESSION_ID)
+		it("re-renders identical block bytes when the store returns to prior contents", async () => {
+			applyWriteTodos({ todos: [{ id: 1, content: "restore task", status: "pending" }] }, SESSION_ID)
+			applyWriteTodos({ todos: [{ id: 1, content: "restore task mutated", status: "in_progress" }] }, SESSION_ID)
+			applyWriteTodos({ todos: [{ id: 1, content: "restore task", status: "pending" }] }, SESSION_ID)
 
-					const blocks = harness
-						.getSentMessages()
-						.map((call) => call.message as { customType?: string; content?: string })
-						.filter((message) => message.customType === "todo-state")
-					expect(blocks).toHaveLength(3)
-					// Persist-on-change purity: returning to the prior store contents
-					// persists byte-identical block content.
-					expect(blocks[2]?.content).toBe(blocks[0]?.content)
-				})
-			})
-		}
+			const blocks = harness
+				.getSentMessages()
+				.map((call) => call.message as { customType?: string; content?: string })
+				.filter((message) => message.customType === "todo-state")
+			expect(blocks).toHaveLength(3)
+			// Persist-on-change purity: returning to the prior store contents
+			// persists byte-identical block content.
+			expect(blocks[2]?.content).toBe(blocks[0]?.content)
+		})
 	})
 
 	describe("request-level prefix containment", () => {
-		for (const surface of ["non-ferment"] as WorkflowSurface[]) {
-			describe(`workflow: ${surface}`, () => {
-				let harness: TestHarness
-				let unsubscribeTodoSync: (() => void) | undefined
+		let harness: TestHarness
 
-				beforeEach(async () => {
-					harness = createHarness(surface)
-					__resetTodoStore()
-					todosExtension(harness.pi)
-					harness.registerPlanningBlock()
-					await harness.fire("session_start", { reason: "new" })
-				})
+		beforeEach(async () => {
+			harness = await startTodoPlanningHarness()
+		})
 
-				afterEach(async () => {
-					await harness.fire("session_shutdown", {})
-					unsubscribeTodoSync?.()
-					unsubscribeTodoSync = undefined
-					__resetTodoStore()
-				})
+		afterEach(async () => {
+			await stopTodoHarness(harness)
+		})
 
-				/* The provider's cache can only hit when each request's message list
-				 * is a strict prefix-extension of the previous request. With state
-				 * persisted into history, a real state change causes one bounded
-				 * invalidation (the superseded block is stripped, the new block is
-				 * appended); everything else must remain a growing prefix. This is
-				 * the property the old transient tail-push permanently violated. */
+		/* The provider's cache can only hit when each request's message list
+		 * is a strict prefix-extension of the previous request. With state
+		 * persisted into history, a real state change causes one bounded
+		 * invalidation (the superseded block is stripped, the new block is
+		 * appended); everything else must remain a growing prefix. This is
+		 * the property the old transient tail-push permanently violated. */
 
-				it("each request view prefix-extends the previous, modulo superseded state blocks", async () => {
-					const u1: MessageLike = { role: "user", content: "u1" }
-					const asst: MessageLike = { role: "assistant", content: "a1" }
-					const toolResult: MessageLike = { role: "toolResult", content: "t1" }
-					const u2: MessageLike = { role: "user", content: "u2" }
+		it("each request view prefix-extends the previous, modulo superseded state blocks", async () => {
+			const u1: MessageLike = { role: "user", content: "u1" }
+			const asst: MessageLike = { role: "assistant", content: "a1" }
+			const toolResult: MessageLike = { role: "toolResult", content: "t1" }
+			const u2: MessageLike = { role: "user", content: "u2" }
 
-					harness.appendHistory(u1)
-					const view1 = await harness.buildContextView()
+			harness.appendHistory(u1)
+			const view1 = await harness.buildContextView()
 
-					applyWriteTodos({ todos: [{ content: "prefix task", status: "pending" }] }, SESSION_ID)
-					const view2 = await harness.buildContextView()
+			applyWriteTodos({ todos: [{ content: "prefix task", status: "pending" }] }, SESSION_ID)
+			const view2 = await harness.buildContextView()
 
-					harness.appendHistory(asst, toolResult)
-					const view3 = await harness.buildContextView()
+			harness.appendHistory(asst, toolResult)
+			const view3 = await harness.buildContextView()
 
-					// Mid-sequence todo write: the superseded block is stripped, the
-					// new block is appended — exactly one bounded invalidation.
-					applyWriteTodos({ todos: [{ id: 1, content: "prefix task", status: "completed" }] }, SESSION_ID)
-					harness.appendHistory(u2)
-					const view4 = await harness.buildContextView()
+			// Mid-sequence todo write: the superseded block is stripped, the
+			// new block is appended — exactly one bounded invalidation.
+			applyWriteTodos({ todos: [{ id: 1, content: "prefix task", status: "completed" }] }, SESSION_ID)
+			harness.appendHistory(u2)
+			const view4 = await harness.buildContextView()
 
-					// Non-state messages form a growing prefix chain.
-					const views = [view1, view2, view3, view4]
-					for (let i = 1; i < views.length; i++) {
-						const prev = nonStateMessages(views[i - 1] ?? [])
-						const curr = nonStateMessages(views[i] ?? [])
-						expect(curr.length).toBeGreaterThanOrEqual(prev.length)
-						expect(curr.slice(0, prev.length)).toEqual(prev)
-					}
+			// Non-state messages form a growing prefix chain.
+			const views = [view1, view2, view3, view4]
+			for (let i = 1; i < views.length; i++) {
+				const prev = nonStateMessages(views[i - 1] ?? [])
+				const curr = nonStateMessages(views[i] ?? [])
+				expect(curr.length).toBeGreaterThanOrEqual(prev.length)
+				expect(curr.slice(0, prev.length)).toEqual(prev)
+			}
 
-					// At most one persisted block per state type in every view — the
-					// deterministic strip keeps the view stable between writes.
-					for (const view of views) {
-						expect(view.filter((m) => m.customType === "todo-state")).toHaveLength(
-							view.some((m) => m.customType === "todo-state") ? 1 : 0,
-						)
-					}
+			// At most one persisted block per state type in every view — the
+			// deterministic strip keeps the view stable between writes.
+			for (const view of views) {
+				expect(view.filter((m) => m.customType === "todo-state")).toHaveLength(
+					view.some((m) => m.customType === "todo-state") ? 1 : 0,
+				)
+			}
 
-					// Every message in every request view is a persisted history
-					// entry: nothing is injected transiently, so the tail breakpoint
-					// candidate (last message) is always real history.
-					for (const view of views) {
-						for (const message of view) {
-							expect(harness.getHistory()).toContain(message)
-						}
-					}
+			// Every message in every request view is a persisted history
+			// entry: nothing is injected transiently, so the tail breakpoint
+			// candidate (last message) is always real history.
+			for (const view of views) {
+				for (const message of view) {
+					expect(harness.getHistory()).toContain(message)
+				}
+			}
 
-					// The newest state is visible; the superseded one is not.
-					const text4 = view4.map((m) => String(m.content)).join("\n")
-					expect(text4).toContain("✓ prefix task")
-					expect(text4).not.toContain("○ prefix task")
-				})
+			// The newest state is visible; the superseded one is not.
+			const text4 = view4.map((m) => String(m.content)).join("\n")
+			expect(text4).toContain("✓ prefix task")
+			expect(text4).not.toContain("○ prefix task")
+		})
 
-				it("keeps the full prefix byte-identical across consecutive turns with no state change", async () => {
-					applyWriteTodos(
-						{ todos: [{ id: 1, content: "steady task", status: "in_progress", note: "keep working" }] },
-						SESSION_ID,
-					)
-					const turnA = await harness.buildModelVisiblePrefix()
-					const turnB = await harness.buildModelVisiblePrefix()
-					expect(turnB).toBe(turnA)
-				})
-			})
-		}
+		it("keeps the full prefix byte-identical across consecutive turns with no state change", async () => {
+			applyWriteTodos(
+				{ todos: [{ id: 1, content: "steady task", status: "in_progress", note: "keep working" }] },
+				SESSION_ID,
+			)
+			const turnA = await harness.buildModelVisiblePrefix()
+			const turnB = await harness.buildModelVisiblePrefix()
+			expect(turnB).toBe(turnA)
+		})
 	})
 
 	describe("todo early-nudge trigger boundary", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
-			harness = createHarness("non-ferment")
+			harness = createHarness()
 			__resetTodoStore()
 			todosExtension(harness.pi)
 			await harness.fire("session_start", { reason: "new" })
@@ -535,7 +510,7 @@ describe("system prompt stability contract", () => {
 		let harness: TestHarness
 
 		beforeEach(async () => {
-			harness = createHarness("non-ferment")
+			harness = createHarness()
 			__resetTodoStore()
 			todosExtension(harness.pi)
 			wireBehaviours(harness.pi, [glabBehaviour], { resolverIO: stubResolverIO })
@@ -589,7 +564,7 @@ describe("system prompt stability contract", () => {
 		let mode: PermissionModeState
 
 		beforeEach(async () => {
-			harness = createHarness("non-ferment")
+			harness = createHarness()
 			__resetTodoStore()
 			mode = { mode: "plan", initiatedBy: "user", source: "runtime" }
 			todosExtension(harness.pi)
@@ -639,7 +614,7 @@ describe("system prompt stability contract", () => {
 		}
 
 		beforeEach(async () => {
-			harness = createHarness("non-ferment")
+			harness = createHarness()
 			__resetTodoStore()
 			engine = new TriggerEngine([behaviour])
 			todosExtension(harness.pi)

@@ -1,7 +1,7 @@
 import { isStaleCtxError } from "../stale-ctx.js"
 import { getOrCreateInnerMap } from "./nested-maps.js"
 import { createEmptyTodosSliceState, reduceReplaceList } from "./reducer.js"
-import { getTodoScopeKey, isGlobalTodoScope, normalizeTodoScope } from "./scope.js"
+import { getTodoScopeKey, isGlobalTodoScope } from "./scope.js"
 import type {
 	TodoCounts,
 	TodoDraft,
@@ -133,16 +133,6 @@ export function getTodoState(sessionId: string): TodosSliceState {
 	return getSessionState(sessionId)
 }
 
-/** Resolve the single supported scope. The session id remains explicit at
- *  this boundary because the store is session-keyed. */
-export function resolveTodoScope(_sessionId: string, scopeInput?: unknown): TodoScope {
-	return normalizeTodoScope(scopeInput)
-}
-
-function resolveWriteTodoScope(params: WriteTodosParams, sessionId: string): TodoScope {
-	return resolveTodoScope(sessionId, params.scope)
-}
-
 function notifyTodoStoreListeners(details: WriteTodosDetails, sessionId: string, context?: TodoWriteContext): void {
 	// Isolate listener failures: the store is already updated when listeners
 	// run, so an exception escaping here would surface as a bogus "Failed to
@@ -169,11 +159,10 @@ export function applyWriteTodos(
 	sessionId: string,
 	context?: TodoWriteContext,
 ): WriteTodosDetails {
-	const scope = resolveWriteTodoScope(params, sessionId)
 	const current = getSessionState(sessionId)
-	const result = reduceReplaceList(current, { ...params, scope })
+	const result = reduceReplaceList(current, params)
 	setSessionState(sessionId, result.state)
-	bumpTodoScopeVersion(scope, sessionId)
+	bumpTodoScopeVersion(GLOBAL_TODO_SCOPE, sessionId)
 
 	// Track session state for nudge gating and create-and-forget detection.
 	const hadTodosBefore = sessionsWithTodos.has(sessionId)
@@ -212,7 +201,7 @@ function isThenable(value: unknown): boolean {
  * snapshot, and commits the returned drafts via `applyWriteTodos` without
  * yielding to the event loop. Parallel add/mark calls therefore serialize
  * naturally with each other and with the remaining synchronous write paths
- * (replacement, clear, commands, ferment bridge) — there is no await between
+ * (replacement, clear, commands) — there is no await between
  * read and commit anywhere.
  *
  * Contract:
@@ -270,7 +259,7 @@ export function restoreTodoStoreFromDetails(details: readonly WriteTodosDetails[
 	// Global writes retain full replacement semantics and existing IDs. V1
 	// lifecycle scopes and malformed scopes have no place in the current store.
 	for (const detail of globalDetails) {
-		restored = reduceReplaceList(restored, { scope: GLOBAL_TODO_SCOPE, todos: detail.todos }).state
+		restored = reduceReplaceList(restored, { todos: detail.todos }).state
 	}
 	setSessionState(sessionId, restored)
 

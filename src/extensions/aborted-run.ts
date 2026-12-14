@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
  * True when the newest message in branch history is an assistant message
  * that was aborted (e.g. the user ran /compact mid-stream).
  *
- * Persisted state blocks (`todo-state`, `ferment-lifecycle`) must not be
+ * Persisted state blocks (such as `todo-state`) must not be
  * flushed after an aborted run: the flush would make the block the newest
  * turn-start entry, and upstream compaction (`findCutPoint`) treats custom
  * messages as turn starts — under a small `keepRecentTokens` budget the cut

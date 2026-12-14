@@ -28,7 +28,7 @@ import {
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
-import { FERMENT_V2_MANAGED_EXTENSION, FERMENT_V3_MANAGED_EXTENSION } from "./cli-ferment-extensions.js"
+import { FERMENT_V2_EXTENSION_FACTORIES, FERMENT_V3_EXTENSION_FACTORIES } from "./cli-ferment-extensions.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
@@ -1095,7 +1095,7 @@ async function cliMain(): Promise<void> {
 				...policyManagedExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...policyManagedExtensionFactories([FERMENT_V3_MANAGED_EXTENSION]),
+				...FERMENT_V3_EXTENSION_FACTORIES,
 				...policyManagedExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1148,7 +1148,7 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...policyManagedExtensionFactories([FERMENT_V2_MANAGED_EXTENSION]),
+				...FERMENT_V2_EXTENSION_FACTORIES,
 				helpExtension,
 				themeSelectorExtension,
 				customizeStatusLineExtension,

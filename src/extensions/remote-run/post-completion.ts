@@ -26,7 +26,6 @@ import { trackRemoteExecution, trySessionId } from "../telemetry/index.js"
 import { SANDBOX_USER } from "../teleport/provisioning/constants.js"
 import { runRsync } from "../teleport/provisioning/rsync-runner.js"
 import { DIFF_RSYNC_EXCLUDES } from "../teleport/provisioning/sync-local-changes.js"
-import { withWorkingHidden } from "../ui.js"
 import {
 	isPlannotatorReviewAvailable,
 	newPlannotatorRequestId,
@@ -35,6 +34,7 @@ import {
 	type ReviewDecision,
 	requestPlannotatorCodeReview,
 } from "./plannotator-review.js"
+import { withPromptChromeHidden } from "./prompt-ui.js"
 import { type CompletionDiffStat, collectCompletionDiff, streamRemotePatch } from "./remote-diff.js"
 import { continueCloudAgent } from "./runner.js"
 import {
@@ -159,7 +159,7 @@ export async function handleRemoteCompletion(
 	let choice: string | undefined
 	for (;;) {
 		choice = await withBlocked(pi.events, "Remote execution complete", () =>
-			withWorkingHidden(ctx, () =>
+			withPromptChromeHidden(ctx, () =>
 				ctx.ui.select("Remote agent run finished. What would you like to do next?", choices),
 			),
 		)
@@ -361,7 +361,7 @@ async function syncRemoteChanges(ctx: ExtensionContext, remoteSession?: RemoteSe
 }
 
 async function promptForCustomAction(ctx: ExtensionContext): Promise<string | undefined> {
-	const text = await withWorkingHidden(
+	const text = await withPromptChromeHidden(
 		ctx,
 		() => ctx.ui.input?.("What would you like the agent to do next?") ?? Promise.resolve(undefined),
 	)
@@ -628,7 +628,7 @@ async function handlePrCompletion(
 		// settling check below outranks the dismissal).
 		if (tracked) tracked.promise.then(() => selectAbort.abort())
 		const choice = await withBlocked(pi.events, "Remote execution complete", () =>
-			withWorkingHidden(ctx, () =>
+			withPromptChromeHidden(ctx, () =>
 				ctx.ui.select(menuTitle, menuOptions, {
 					signal: selectAbort.signal,
 				}),
@@ -669,7 +669,7 @@ async function handlePrCompletion(
 			continue
 		}
 		if (choice === REQUEST_CHANGES) {
-			const feedback = await withWorkingHidden(
+			const feedback = await withPromptChromeHidden(
 				ctx,
 				() => ctx.ui.input?.("What should the remote agent change?") ?? Promise.resolve(undefined),
 			)
@@ -758,7 +758,7 @@ async function consentPush(
 
 	// 1. Consent — the only gate: push, custom steer, or Cancel.
 	const consent = await withBlocked(pi.events, "Remote execution complete", () =>
-		withWorkingHidden(ctx, () => ctx.ui.select(`${consentTitle}?`, [consentTitle, PUSH_CUSTOM, "Cancel"])),
+		withPromptChromeHidden(ctx, () => ctx.ui.select(`${consentTitle}?`, [consentTitle, PUSH_CUSTOM, "Cancel"])),
 	)
 	// Declined or dismissed: NOTHING is pushed — not remotely, not locally.
 	if (!consent || consent === "Cancel") return "declined"
@@ -768,7 +768,10 @@ async function consentPush(
 	// re-enters the PR menu); failure / empty input falls back to the menu.
 	if (consent === PUSH_CUSTOM) {
 		if (!opts?.steer) return "declined"
-		const text = await withWorkingHidden(ctx, () => ctx.ui.input?.(PUSH_CUSTOM_PROMPT) ?? Promise.resolve(undefined))
+		const text = await withPromptChromeHidden(
+			ctx,
+			() => ctx.ui.input?.(PUSH_CUSTOM_PROMPT) ?? Promise.resolve(undefined),
+		)
 		if (!text?.trim()) return "declined"
 		return (await opts.steer(text.trim())) ? "steered" : "declined"
 	}
@@ -778,7 +781,7 @@ async function consentPush(
 	let push: PushResult = await pushBranchRemotely({ connection, branch })
 	if (!push.ok) {
 		const fallback = await withBlocked(pi.events, "Remote execution complete", () =>
-			withWorkingHidden(ctx, () =>
+			withPromptChromeHidden(ctx, () =>
 				ctx.ui.select(
 					`Sandbox push failed (${push.ok ? "" : push.failure.kind}): ${push.ok ? "" : push.failure.reason}\n\nPush the exact same commits from your machine using your local git credentials instead?`,
 					[PUSH_LOCAL_FALLBACK, "Cancel"],

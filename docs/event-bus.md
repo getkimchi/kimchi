@@ -44,7 +44,7 @@ Two channels coordinate ordinary Plan review across the TUI and Plannotator brow
 
 ### `kimchi:plan-review-request`
 
-`submit_plan` emits `{ planContent, planFilePath?, source: "adhoc" }` when a completed Plan is ready. The permissions extension shows the review UI. The Plannotator adapter opens the browser editor only in interactive sessions.
+`submit_plan` emits `{ planContent, planFilePath?, source: "adhoc" }` when a completed Plan is ready. It emits wherever `submit_plan` is registered: interactive and ACP sessions, but not subagent workers or `--print` runs, which don't get the tool. Subscribers decide whether to act. The permissions extension shows the review UI. The Plannotator adapter opens the browser editor only in interactive sessions.
 
 ### `kimchi:plan-review-decision`
 
