@@ -2,7 +2,7 @@
 
 import { FERMENT_V2_TOOL_NAMES } from "../../extensions/ferment-v2/constants.js"
 
-export type ToolProfile = "idle" | "worker" | "planning-adhoc"
+export type ToolProfile = "planning-adhoc"
 export type ToolMode = "shared" | "adhoc"
 export type ToolRouting = "interactive" | "n/a"
 
@@ -90,12 +90,6 @@ export const WRITE_TOOLS: ToolEntry[] = [
 const PLANNING_CORE_TOOLS = SHARED_CORE_TOOLS.filter((tool) => tool.name !== "mcp")
 
 export function getToolsForProfile(profile: ToolProfile): ToolEntry[] {
-	switch (profile) {
-		case "idle":
-			return [...SHARED_CORE_TOOLS]
-		case "worker":
-			return []
-		case "planning-adhoc":
-			return [...PLANNING_CORE_TOOLS, ...ADHOC_MODE_TOOLS, ...SHARED_PLANNING_TOOLS, ...WRITE_TOOLS]
-	}
+	void profile
+	return [...PLANNING_CORE_TOOLS, ...ADHOC_MODE_TOOLS, ...SHARED_PLANNING_TOOLS, ...WRITE_TOOLS]
 }

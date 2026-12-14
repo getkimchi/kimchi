@@ -111,7 +111,7 @@ describe("apply", () => {
 		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("srv_get_issue")
 	})
 
-	it("provider errors never break the planning snapshot, and non-planning profiles ignore providers", () => {
+	it("provider errors never break the planning snapshot", () => {
 		const pi = makeMockPi()
 		registerReadOnlyToolProvider(pi, () => {
 			throw new Error("provider blew up")
@@ -120,10 +120,6 @@ describe("apply", () => {
 
 		expect(() => apply("planning-adhoc", "adhoc", pi)).not.toThrow()
 		expect(vi.mocked(pi.setActiveTools).mock.calls[0][0]).toContain("srv_get_issue")
-
-		// idle is not a planning profile: providers are only honoured while planning
-		apply("idle", "adhoc", pi)
-		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("srv_get_issue")
 	})
 
 	it("respects defaultTools: `-write` keeps write out of registry-derived snapshots", () => {
@@ -132,13 +128,8 @@ describe("apply", () => {
 		mockIsDefaultToolEnabled.mockImplementation((name) => name !== "write")
 		const pi = makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }, { name: "write" }] })
 
-		apply("idle", "adhoc", pi)
-		expect(vi.mocked(pi.setActiveTools).mock.calls[0][0]).not.toContain("write")
-
 		apply("planning-adhoc", "adhoc", pi)
-		// implementation merges the ferment catalog (which includes write) into
-		// the registry set; the defaultTools filter must win over both.
-		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("write")
+		expect(vi.mocked(pi.setActiveTools).mock.calls[0][0]).not.toContain("write")
 	})
 
 	it("a provider registered on one pi never surfaces in another pi's snapshot", () => {
@@ -162,178 +153,20 @@ describe("apply", () => {
 		expect(isProviderReadOnlyTool(permissionsPi, "atlassian_getJiraIssue")).toBe(false)
 	})
 
-	it("idle preserves the active surface without unioning the whole registry", () => {
-		// Guided codemode is intentionally default-active; tool_search remains
-		// default-inactive upstream. The idle profile restores the ACTIVE set
-		// upstream maintains — reading the registry as its base would activate
-		// tool_search just because Ferment applied an idle snapshot. Default-on
-		// and user-enabled tools survive; never-activated registry entries do not.
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "write" },
-				{ name: "codemode" },
-				{ name: "tool_search" },
-				{ name: "custom_tool" },
-			],
-			activeTools: ["read", "bash", "write", "codemode", "custom_tool"],
-		})
-
-		apply("idle", "adhoc", pi)
-
-		const calledWith = vi.mocked(pi.setActiveTools).mock.calls[0][0]
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("bash")
-		expect(calledWith).toContain("write")
-		expect(calledWith).toContain("codemode")
-		expect(calledWith).not.toContain("tool_search")
-		expect(calledWith).toContain("custom_tool")
-	})
-
-	it("a deactivation outlives later idle applies and resnapshots", () => {
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "tool_search" }],
-			activeTools: ["read", "bash", "tool_search"],
-		})
-
-		apply("idle", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("tool_search")
-
-		pi.setActiveTools(["read", "bash"]) // user/adapter deactivates
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]).not.toContain("tool_search")
-
-		apply("idle", "adhoc", pi)
-		expect(vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]).not.toContain("tool_search")
-	})
-
-	it("an emptied active surface does not wipe the baseline", () => {
-		// A caller may suppress ALL tools via setActiveTools([]), for example
-		// while an interactive decision is pending. Restoring the idle profile
-		// in that window must not treat the wipe as a mass user deactivation —
-		// the baseline is chat's own surface, not the empty observed set, and
-		// remains intact for the rest of the session.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "custom_tool" }, { name: "grep" }],
-			activeTools: ["read", "bash", "custom_tool"],
-		})
-
-		apply("planning-adhoc", "adhoc", pi)
-		pi.setActiveTools([]) // caller suppression
-
-		apply("idle", "adhoc", pi) // restore while suppressed
-
-		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
-		expect(restored).toEqual(expect.arrayContaining(["read", "bash", "custom_tool"]))
-		expect(restored).not.toContain("grep")
-	})
-
-	it("plan-mode exit restores the visibility-released tools on the next idle apply", () => {
-		// Ferment re-asserts idle before planning each turn. Plan mode's exit
-		// both releases votes and reactivates the tools; those tools count as
-		// later admissions rather than being lost from the baseline permanently.
+	it("plan-mode exit restores visibility-released tools without another profile apply", () => {
 		const hidden = ["bash", "edit", "write", "codemode"]
 		const active = ["read", "grep", "find", "ls", ...hidden]
 		const pi = makeMockPi({ activeTools: [...active], allTools: [...active, "tool_search"].map((name) => ({ name })) })
 		const visibility = createToolVisibility(pi)
 
-		apply("idle", "adhoc", pi)
 		visibility.disable(hidden)
 		apply("planning-adhoc", "adhoc", pi)
-		apply("idle", "adhoc", pi) // another turn before exiting
-		apply("planning-adhoc", "adhoc", pi)
 		visibility.enable(hidden)
-		clearCurrentProfile(pi) // permissions forgets the plan on mode exit
+		clearCurrentProfile(pi)
 
-		apply("idle", "adhoc", pi)
 		for (const name of hidden) expect(pi.getActiveTools()).toContain(name)
 		expect(pi.getActiveTools()).not.toContain("tool_search")
-	})
-
-	it("tools registered and activated mid-restrictive-profile survive its exit", () => {
-		// An MCP server connecting (or any late upstream activation) while
-		// plan mode or an implementation ferment runs is part of the session's
-		// surface: it folds into the baseline even though the profile's own
-		// apply shadowed it at the time, and chat keeps it after the exit.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }],
-			activeTools: ["read", "bash"],
-		})
-
-		apply("planning-adhoc", "adhoc", pi)
-		// Upstream registers + auto-activates a new MCP tool mid-implementation.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "bash" },
-			{ name: "mcp__server_get_record" },
-		])
-		pi.setActiveTools([...pi.getActiveTools(), "mcp__server_get_record"])
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-
-		apply("idle", "adhoc", pi)
-
-		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
-		expect(restored).toContain("mcp__server_get_record")
-		expect(restored).toContain("read")
-	})
-
-	it("a shared tool registered mid-plan survives the plan's exit although the plan profile lists it", () => {
-		// Session messages register list_agents/message_agent/watch_session when
-		// the first message arrives, which can be while plan mode runs. The
-		// planning profile lists them, so they sit in lastApplied, yet they are
-		// the session's own tools: approving the plan must not strip them.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "write" }, { name: "submit_plan" }],
-			activeTools: ["read", "bash", "write"],
-		})
-
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("submit_plan")
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "bash" },
-			{ name: "write" },
-			{ name: "submit_plan" },
-			{ name: "message_agent" },
-		])
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("message_agent")
-
-		apply("idle", "adhoc", pi)
-
-		expect(pi.getActiveTools()).toContain("message_agent")
-		expect(pi.getActiveTools()).toContain("write")
-		// A planning-only utility registered from the start still leaves with the plan.
-		expect(pi.getActiveTools()).not.toContain("submit_plan")
-	})
-
-	it("idle profile returns an empty array when no tools are registered", () => {
-		const pi = makeMockPi({ allTools: [] })
-
-		apply("idle", "adhoc", pi)
-
-		expect(pi.setActiveTools).toHaveBeenCalledWith([])
-	})
-
-	it("idle profile filters tools hidden by a cooperative-visibility vote (the powershell-gate regression)", () => {
-		// Regression: the powershell gate used to vote only when the tool was
-		// already active (it never is), so the idle profile's full-registered-
-		// toolset base resurrected it mid-session after the first
-		// before_agent_start. With a vote cast (as the fixed gate does at
-		// session_start on non-Windows), the idle snapshot must exclude it.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "powershell" }],
-			activeTools: ["read", "bash", "powershell"],
-		})
-		createToolVisibility(pi).disable(["powershell"])
-		// Clear the disable's own setActiveTools call so the assertion observes
-		// the apply() snapshot only.
-		vi.mocked(pi.setActiveTools).mockClear()
-
-		apply("idle", "adhoc", pi)
-
-		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash"])
+		expect(reapplyCurrentProfile(pi)).toBe(false)
 	})
 
 	it("planning-adhoc profile includes Ferment V2 state tools and excludes write tools", () => {
@@ -378,14 +211,13 @@ describe("apply", () => {
 		// DAP votes to defer a tool under its own pi at session_start.
 		createToolVisibility(dapPi).disable(["bash"])
 
-		// Another extension applies the full-toolset "idle" profile under ITS
-		// pi at before_agent_start. The vote must be visible cross-pi, so the
-		// snapshot must NOT re-surface bash.
-		apply("idle", "adhoc", profilePi)
+		// Another extension applies the Plan profile under ITS pi. The vote must
+		// be visible cross-pi, so the snapshot must NOT re-surface bash.
+		apply("planning-adhoc", "adhoc", profilePi)
 
 		const calledWith = (profilePi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string[]
 		expect(calledWith).not.toContain("bash")
-		expect(calledWith).toContain("edit")
+		expect(calledWith).toContain("read")
 	})
 })
 
@@ -508,119 +340,6 @@ describe("reapplyCurrentProfile", () => {
 		expect(reapplied).toBe(false)
 		expect(pi.setActiveTools).not.toHaveBeenCalled()
 	})
-
-	it("re-applies the idle profile, preserving active tools registered since the initial apply", () => {
-		// idle bases off the upstream-maintained active set: upstream activates
-		// default-active tools at registration, so a resnapshot must keep a
-		// newly-activated tool — while registered-but-inactive tools
-		// (defaultActive: false, e.g. tool_search) stay out.
-		const pi = makeMockPi({ allTools: [{ name: "read" }], activeTools: ["read"] })
-		apply("idle", "adhoc", pi)
-
-		// A new tool registers and upstream auto-activates it, while an
-		// upstream-inactive extension tool registers without activating.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "server_get_record" },
-			{ name: "tool_search" },
-		])
-		pi.setActiveTools(["read", "server_get_record"])
-		vi.clearAllMocks()
-
-		reapplyCurrentProfile(pi)
-
-		const calledWith = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("server_get_record")
-		expect(calledWith).not.toContain("tool_search")
-
-		// The admission also survives a later deliberate idle restore, not just
-		// the resnapshot that first observed it.
-		apply("idle", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("server_get_record")
-	})
-})
-
-describe("registry churn resnapshot", () => {
-	// A resnapshot fired while the registry is mid-rebuild must not replace the
-	// active set with the partial getAllTools() sample: dropped tools stay
-	// uncallable for the rest of the turn.
-	const FULL_TOOLS = [
-		"read",
-		"bash",
-		"edit",
-		"write",
-		"grep",
-		"find",
-		"ls",
-		"skill_view",
-		"bash_control",
-		"mcp",
-		"mcp___mcpns_Cast_20_Data_20_Mesh",
-		"mcp___mcpns_Cloud_20_Graph",
-		"mcp____kimchi_studio_connector__atlassian",
-		"mcp__castai",
-		"mcp__context7",
-		"mcp__npm_search",
-		"mcp__sequential_thinking",
-		"questionnaire",
-		"submit_plan",
-		"create_todos",
-		"update_todos",
-		"add_todo",
-		"mark_todo",
-		"clear_todos",
-		"Agent",
-		"dispatch_to_cloud_agent",
-		"web_fetch",
-		"web_search",
-		"set_model",
-		"list_models",
-	]
-	const PARTIAL_TOOLS_28 = FULL_TOOLS.filter((n) => !["skill_view", "list_models"].includes(n))
-	const PARTIAL_TOOLS_14 = PARTIAL_TOOLS_28.filter(
-		(n) =>
-			!["edit", "write", "bash_control", "mcp", "Agent", "dispatch_to_cloud_agent", "set_model"].includes(n) &&
-			!n.startsWith("mcp__"),
-	)
-
-	const asTools = (names: string[]) => names.map((name) => ({ name }))
-	const lastActiveCall = (pi: ExtensionAPI): string[] => vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] ?? []
-
-	it("a reapply against a mid-rebuild registry preserves the previously active tools", () => {
-		const pi = makeMockPi({ allTools: asTools(FULL_TOOLS), activeTools: [...FULL_TOOLS] })
-		apply("idle", "adhoc", pi)
-		expect(pi.getActiveTools()).toHaveLength(FULL_TOOLS.length)
-
-		// Registry shows 28 of 31.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(PARTIAL_TOOLS_28))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(lastActiveCall(pi)).toEqual(expect.arrayContaining(FULL_TOOLS))
-		expect(pi.getActiveTools()).toHaveLength(FULL_TOOLS.length)
-
-		// Registry down to 14: the narrowing must not stack.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(PARTIAL_TOOLS_14))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(lastActiveCall(pi)).toEqual(expect.arrayContaining(FULL_TOOLS))
-		expect(pi.getActiveTools()).toHaveLength(FULL_TOOLS.length)
-
-		// Registry rebuilt; the next reapply converges.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(FULL_TOOLS))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(pi.getActiveTools()).toHaveLength(FULL_TOOLS.length)
-	})
-
-	it("a deliberate profile switch replaces instead of carrying the previous profile over", () => {
-		// Leaving planning for idle must drop planning's read-only provider
-		// admissions rather than carry them through the active set.
-		const pi = makeMockPi({ allTools: asTools(["read", "bash", "edit"]) })
-		registerReadOnlyToolProvider(pi, () => ["srv_get_issue"])
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("srv_get_issue")
-
-		apply("idle", "adhoc", pi)
-		expect(lastActiveCall(pi)).not.toContain("srv_get_issue")
-	})
 })
 
 describe("tool-surface debug logging", () => {
@@ -629,7 +348,7 @@ describe("tool-surface debug logging", () => {
 		try {
 			// Flag off: no logging.
 			delete process.env.KIMCHI_DEBUG_TOOL_SURFACE
-			apply("idle", "adhoc", makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }] }))
+			apply("planning-adhoc", "adhoc", makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }] }))
 			expect(debugSpy).not.toHaveBeenCalled()
 
 			// Flag on: the first planning apply logs its additions.
@@ -648,11 +367,6 @@ describe("tool-surface debug logging", () => {
 			apply("planning-adhoc", "adhoc", pi)
 			const second = debugSpy.mock.calls[1]?.[0] as string
 			expect(second).not.toContain("added=[")
-
-			const idlePi = makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }] })
-			apply("idle", "adhoc", idlePi)
-			const idleLine = debugSpy.mock.calls.at(-1)?.[0] as string
-			expect(idleLine).toContain("profile=idle")
 		} finally {
 			delete process.env.KIMCHI_DEBUG_TOOL_SURFACE
 			debugSpy.mockRestore()

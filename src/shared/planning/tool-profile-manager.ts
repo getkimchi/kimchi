@@ -35,7 +35,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { BASH_CONTROL_TOOL_NAME } from "../../extensions/bash-background/bash-control-tool.js"
 import { getDisabledToolNames } from "../../extensions/prompt-construction/tool-visibility.js"
 import { isDefaultToolEnabled } from "../../settings-watcher.js"
-import { getToolsForProfile, SHARED_CORE_TOOLS, type ToolProfile } from "./tool-catalog.js"
+import { getToolsForProfile, type ToolProfile } from "./tool-catalog.js"
 import { getToolSessionScope } from "./tool-session-scope.js"
 
 // ---------------------------------------------------------------------------
@@ -63,8 +63,8 @@ let turnListenersByPi = new WeakSet<object>()
  * tools asynchronously (e.g. mcp-adapter after its SSE/OAuth init completes)
  * can ask the profile manager to re-derive the active set without knowing
  * which profile is active. Reapplying ensures late adapter registration cannot
- * widen a restrictive profile while still surfacing those tools in profiles
- * that preserve the full registered toolset.
+ * widen the Plan Mode surface. Outside Plan Mode there is no recorded profile,
+ * so the caller preserves the session's upstream-maintained active set instead.
  */
 let lastProfileByScope = new WeakMap<object, ToolProfile>()
 
@@ -120,28 +120,6 @@ export function isProviderReadOnlyTool(pi: ExtensionAPI, name: string): boolean 
 	return collectReadOnlyProviderNames(pi).includes(name)
 }
 
-/**
- * Per-scope restore state for the idle profile. `surfaceBaseline` is the
- * chat-surface the session should return to: captured at the first
- * restrictive (non-idle) profile apply, and normalized to the achieved
- * surface on every idle application. `lastApplied` is exactly what the
- * profile manager last wrote, so a deliberate idle can tell which names the
- * session actively gained or lost since then (upstream auto-activation of
- * late registrations, user/adapter toggles, visibility votes) and honor
- * them — a deactivation outlives every subsequent idle apply.
- */
-let surfaceBaselineByScope = new WeakMap<object, string[]>()
-/** The registry when each scope's baseline was last set, to tell late registrations apart. */
-let registeredAtBaselineByScope = new WeakMap<object, ReadonlySet<string>>()
-let lastAppliedByScope = new WeakMap<object, string[]>()
-
-const SHARED_CORE_TOOL_NAMES = new Set(SHARED_CORE_TOOLS.map((tool) => tool.name))
-
-function setBaseline(scope: object, pi: ExtensionAPI, names: string[]): void {
-	surfaceBaselineByScope.set(scope, names)
-	registeredAtBaselineByScope.set(scope, new Set(pi.getAllTools().map((t) => t.name)))
-}
-
 /** What caused a tool-profile snapshot: a deliberate apply, or a deferred resnapshot. */
 export type ProfileApplyTrigger = "apply" | "resnapshot"
 
@@ -157,111 +135,32 @@ export function debugToolSurface(line: () => string): void {
 }
 
 /**
- * Core logic for `apply()` — sets the active tool list from the catalog and
+ * Core logic for `apply()` — sets the Plan Mode tool list from the catalog and
  * sets the snapshot-applied flag. Exported separately for the tool-profile
  * layer to use without triggering the cooperative-layer no-op guard in
  * `applyCooperativeTweak()`.
- *
- * Idle restores the captured pre-profile baseline plus names the session
- * gained and minus names it lost. Registered is not active: extension tools
- * such as `tool_search` can register `defaultActive: false`, and an idle
- * snapshot must not activate them merely because the profile manager ran.
  *
  * @internal — not for direct use outside the tool-profile layer.
  */
 export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: ProfileApplyTrigger = "apply"): void {
 	installTurnBoundaryReset(pi)
 	const scope = getToolSessionScope(pi)
-	const previousActive = [...new Set(pi.getActiveTools())]
 	const disabled = getDisabledToolNames(pi)
-	const lastApplied = lastAppliedByScope.get(scope) ?? []
 
-	// Capture the pre-profile chat surface exactly once per scope, at the
-	// session's first restrictive profile apply. Later idle restores re-derive
-	// from it, so a widening profile (implementation's full-registry union)
-	// can never reshape what chat returns to.
-	if (trigger === "apply" && profile !== "idle" && !surfaceBaselineByScope.has(scope)) {
-		setBaseline(scope, pi, previousActive)
+	let allowedNames = getToolsForProfile(profile).map((tool) => tool.name)
+
+	// Read-only MCP direct tools registered with a planning provider stay
+	// visible while planning (see src/extensions/mcp/read-only.ts); the
+	// gateway and all write-capable tools remain catalog-excluded.
+	const catalogNames = new Set(allowedNames)
+	for (const name of collectReadOnlyProviderNames(pi)) {
+		if (!catalogNames.has(name)) allowedNames.push(name)
 	}
 
-	// Fold external activations into the baseline regardless of the profile
-	// in force: a tool registered and auto-activated mid-restrictive-profile
-	// (MCP server connecting during plan mode or a running ferment) is part
-	// of the session's surface, not of the profile's widening, and must
-	// survive the profile's exit. Only REGISTERED names fold — profile
-	// utilities the manager itself applied are already in lastApplied, and
-	// ephemeral admissions (planning read-only providers) are unregistered.
-	// A shared-core tool that registered after the baseline was taken (session
-	// messages turned on mid-plan) folds too, even though the planning profile
-	// lists it: had it registered before the profile, it would be in the
-	// baseline already, and the plan's exit must not strip it.
-	const baseline = surfaceBaselineByScope.get(scope)
-	if (baseline) {
-		const registeredNames = new Set(pi.getAllTools().map((t) => t.name))
-		const registeredAtBaseline = registeredAtBaselineByScope.get(scope)
-		const externallyActivated = previousActive.filter(
-			(name) =>
-				registeredNames.has(name) &&
-				!baseline.includes(name) &&
-				(!lastApplied.includes(name) || (SHARED_CORE_TOOL_NAMES.has(name) && !registeredAtBaseline?.has(name))),
-		)
-		if (externallyActivated.length > 0) {
-			surfaceBaselineByScope.set(scope, [...baseline, ...externallyActivated])
-		}
-	}
-
-	// Registry-derived profiles rebuild additively on resnapshot, mirroring
-	// upstream's `_refreshToolRegistry` (previous active set + newly registered
-	// tools): sampling `getAllTools()` alone can persist a partial registry
-	// during an async registration wave. Planning profiles never sample it.
-	let allowedNames: string[]
-	if (profile === "idle") {
-		// Idle restores baseline + admissions − removals, never the raw registry:
-		// registered is not active, and `tool_search` registers
-		// `defaultActive: false`, so a registry union would activate it without
-		// any user opt-in. Default-active tools come from the captured baseline.
-		if (trigger === "resnapshot") {
-			// Stale-registry guard: carry the mid-turn surface exactly, without
-			// sampling the registry, so a mid-rebuild can't shrink it.
-			allowedNames = previousActive.filter((name) => !disabled.has(name))
-		} else {
-			// Deliberate restore (exiting a profile or the per-turn idle
-			// re-assert): baseline ∪ gained − lost, still registered, never
-			// vote-disabled. Ephemeral profile-admitted
-			// names (planning read-only providers) are not registry entries and
-			// leave with the profile that admitted them. Names the session lost
-			// since the last snapshot stay lost — a user/adapter deactivation
-			// outlives every idle apply. Two carve-outs: an empty previousActive
-			// (pending-plan-review suppression wipes the surface on purpose)
-			// carries no loss signal, and a restrictive profile whose apply
-			// overwrote a deactivation during its lifetime is the profile's
-			// documented widening, not a user toggle.
-			const gained = previousActive.filter((n) => !lastApplied.includes(n))
-			const lost =
-				previousActive.length === 0
-					? new Set<string>()
-					: new Set(lastApplied.filter((n) => !previousActive.includes(n)))
-			const registered = new Set(pi.getAllTools().map((t) => t.name))
-			const restorable = [...new Set([...(surfaceBaselineByScope.get(scope) ?? previousActive), ...gained])]
-			allowedNames = restorable.filter((name) => !lost.has(name) && registered.has(name) && !disabled.has(name))
-		}
-	} else {
-		const tools = getToolsForProfile(profile)
-		allowedNames = tools.map((t) => t.name)
-
-		// Read-only MCP direct tools registered with a planning provider stay
-		// visible while planning (see src/extensions/mcp/read-only.ts); the
-		// gateway and all write-capable tools remain catalog-excluded.
-		const catalogNames = new Set(allowedNames)
-		for (const name of collectReadOnlyProviderNames(pi)) {
-			if (!catalogNames.has(name)) allowedNames.push(name)
-		}
-
-		// Filter out tools that the cooperative visibility layer has voted to
-		// hide.  Without this, a snapshot apply would re-surface tools that
-		// another extension disabled, undoing the cooperative vote.
-		allowedNames = allowedNames.filter((name) => !disabled.has(name))
-	}
+	// Filter out tools that the cooperative visibility layer has voted to
+	// hide. Without this, a snapshot apply would re-surface tools that
+	// another extension disabled, undoing the cooperative vote.
+	allowedNames = allowedNames.filter((name) => !disabled.has(name))
 
 	// The `defaultTools` setting (`-name` modifiers) deactivates builtins at
 	// session construction (initialActiveToolNames); every snapshot must
@@ -292,13 +191,6 @@ export function applyCore(profile: ToolProfile, pi: ExtensionAPI, trigger: Profi
 	pi.setActiveTools(allowedNames)
 	snapshotAppliedByScope.set(scope, true)
 	lastProfileByScope.set(scope, profile)
-	lastAppliedByScope.set(scope, allowedNames)
-	if (profile === "idle") {
-		// The achieved surface becomes the restore surface: names a widening
-		// profile dragged in are forgotten here, and idle resnapshots fold
-		// late admissions (e.g. freshly registered MCP tools) into it.
-		setBaseline(scope, pi, allowedNames)
-	}
 }
 
 /**
@@ -343,9 +235,6 @@ export function resetAll(): void {
 	snapshotAppliedByScope = new WeakMap()
 	turnListenersByPi = new WeakSet()
 	lastProfileByScope = new WeakMap()
-	surfaceBaselineByScope = new WeakMap()
-	registeredAtBaselineByScope = new WeakMap()
-	lastAppliedByScope = new WeakMap()
 }
 
 /**

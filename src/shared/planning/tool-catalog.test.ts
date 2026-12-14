@@ -73,14 +73,6 @@ describe("WRITE_TOOLS", () => {
 })
 
 describe("getToolsForProfile", () => {
-	it("idle returns only the shared core", () => {
-		expect(namesOf(getToolsForProfile("idle"))).toEqual(SHARED_NAMES)
-	})
-
-	it("worker leaves tool management to the Agent manager", () => {
-		expect(getToolsForProfile("worker")).toEqual([])
-	})
-
 	it("planning-adhoc keeps read-only tools, V2 tools, submit_plan, and bash control", () => {
 		const names = namesOf(getToolsForProfile("planning-adhoc"))
 		for (const name of SHARED_NAMES.filter((name) => name !== "mcp")) expect(names).toContain(name)
@@ -98,7 +90,7 @@ describe("getToolsForProfile", () => {
 
 describe("routing metadata", () => {
 	it("marks only questionnaire as interactive", () => {
-		const profiles: ToolProfile[] = ["idle", "worker", "planning-adhoc"]
+		const profiles: ToolProfile[] = ["planning-adhoc"]
 		for (const profile of profiles) {
 			for (const tool of getToolsForProfile(profile)) {
 				expect(tool.routing).toBe(tool.name === "questionnaire" ? "interactive" : undefined)
