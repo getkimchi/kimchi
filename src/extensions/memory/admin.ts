@@ -1262,7 +1262,14 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 			// ran, which stays true — deleting it would re-import the old files
 			// on the next memory-enabled session and resurrect wiped memories.
 			for (const entry of readdirSync(deps.memoryRoot)) {
-				if (entry === "capture.lock" || entry === "capture.lock.lock" || entry === ".agent-memory-migrated") continue
+				if (
+					entry === "capture.lock" ||
+					entry === "capture.lock.lock" ||
+					entry === ".agent-memory-migrated" ||
+					entry === "reset-epoch.json" ||
+					entry === ".reset-epoch.lock"
+				)
+					continue
 				rmSync(join(deps.memoryRoot, entry), { recursive: true, force: true })
 			}
 		} finally {
