@@ -114,21 +114,11 @@ const KNOWN_REGISTRARS: BlockRegistrar[] = [
  *
  *  Static system-prompt blocks must not import from these modules. Dynamic
  *  blocks may import from them only when the resulting variability is
- *  intentional and bounded (e.g. ferment lifecycle, permission mode).
+ *  intentional and bounded (e.g. Ferment V3 run state, permission mode).
  *
  *  Each entry covers the relative and src-rooted spellings used by registrars
  *  in src/extensions so an import is caught however it is written. */
-const VOLATILE_STORE_MODULES = [
-	"../todos/store",
-	"./store",
-	"src/extensions/todos/store",
-	"../ferment/state",
-	"./state",
-	"src/extensions/ferment/state",
-	"../ferment/todo-sync",
-	"./todo-sync",
-	"src/extensions/ferment/todo-sync",
-]
+const VOLATILE_STORE_MODULES = ["../todos/store", "./store", "src/extensions/todos/store", "./state"]
 
 const VOLATILE_SYMBOLS = [
 	"getActive(",
