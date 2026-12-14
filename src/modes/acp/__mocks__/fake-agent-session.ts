@@ -26,6 +26,7 @@ export class BaseFakeAgentSession {
 		getSessionDir: () => "/tmp",
 		getCwd: () => "/tmp",
 		appendCustomEntry: () => "entry-id",
+		getSessionName: (): string | undefined => undefined,
 	}
 	setSessionName = vi.fn()
 	extensionRunner = { emit: async () => {} }

@@ -521,6 +521,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	}
@@ -552,6 +553,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	}
@@ -721,6 +723,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -800,6 +803,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "default",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -856,6 +860,7 @@ describe("auto MCP read-only approval", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -1369,7 +1374,7 @@ describe("classifier outage escalation to the parent session", () => {
 		verdict: "requires-confirmation",
 		ok: true,
 		reason: "needs a human",
-		riskScore: "medium",
+		riskScore: "high",
 	} as const
 
 	beforeEach(() => {
@@ -1601,6 +1606,60 @@ describe("classifier outage escalation to the parent session", () => {
 				riskScore: needsApproval.riskScore,
 				origin: { persona: "explorer", agentId: "agent-9", description: "find the config files" },
 			})
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
+		}
+	})
+
+	it("runs a low-risk requires-confirmation answer in a default-mode subagent without asking the parent", async () => {
+		const riskScore = "low" as const
+		const { worker, workerCtx } = await setupEscalation({}, {})
+		const decisions = vi.fn()
+		worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+		const seen: PermissionRequest[] = []
+		registerAcpPrompter(TEST_SESSION_ID, {
+			request: async (req) => {
+				seen.push(req)
+				return { kind: "allow-once" }
+			},
+		})
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...needsApproval, riskScore })
+			expect(await worker.fire("tool_call", event, workerCtx)).toBeUndefined()
+			expect(classifyToolCall).toHaveBeenCalledTimes(1)
+			expect(seen).toHaveLength(0)
+			expect(decisions).toHaveBeenCalledTimes(1)
+			expect(decisions).toHaveBeenCalledWith(
+				expect.objectContaining({
+					decision: "accept",
+					sourceDetail: "classifier",
+					permissionMode: "default",
+					classifier: { verdict: "requires-confirmation", riskScore },
+				}),
+			)
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
+		}
+	})
+
+	it.each([
+		"medium",
+		"high",
+	] as const)("still asks the parent for a %s-risk answer in a default-mode subagent", async (riskScore) => {
+		const { worker, workerCtx } = await setupEscalation({}, {})
+		const seen: PermissionRequest[] = []
+		registerAcpPrompter(TEST_SESSION_ID, {
+			request: async (req) => {
+				seen.push(req)
+				return { kind: "allow-once" }
+			},
+		})
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...needsApproval, riskScore })
+			expect(await worker.fire("tool_call", event, workerCtx)).toBeUndefined()
+			expect(classifyToolCall).toHaveBeenCalledTimes(1)
+			expect(seen).toHaveLength(1)
+			expect(seen[0]).toMatchObject({ subtitle: needsApproval.reason, riskScore })
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
 		}
@@ -4305,7 +4364,7 @@ describe("permissions ACP prompter", () => {
 		const requests: string[] = []
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "needs a human",
 			ok: true,
 		})
@@ -4758,7 +4817,7 @@ describe("compound bash permission regressions", () => {
 		vi.mocked(classifyToolCall).mockClear()
 		vi.mocked(classifyToolCall).mockResolvedValue({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "Installing dependencies requires approval",
 			ok: true,
 		})
@@ -8049,7 +8108,7 @@ describe("permissions:tool_decision emissions", () => {
 
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "could mutate state",
 			ok: true,
 			usedModelId: "deepseek-v4-flash-0731",
@@ -8087,7 +8146,7 @@ describe("permissions:tool_decision emissions", () => {
 
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "could mutate state",
 			ok: true,
 			usedModelId: "deepseek-v4-flash-0731",
@@ -8096,7 +8155,7 @@ describe("permissions:tool_decision emissions", () => {
 
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "could mutate state",
 			ok: true,
 			usedModelId: "deepseek-v4-flash-0731",
@@ -8121,6 +8180,145 @@ describe("permissions:tool_decision emissions", () => {
 		])
 	})
 
+	it("auto mode: a low-risk requires-confirmation answer runs without a prompt", async () => {
+		const riskScore = "low" as const
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions = collectDecisions(harness)
+		const ctx = {
+			...createClassifierContext(),
+			hasUI: true,
+			ui: { ...createMockContext([]).ui, select: vi.fn(async () => "Yes — just this call") },
+		} as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			riskScore,
+			reason: "could mutate state",
+			ok: true,
+			usedModelId: "deepseek-v4-flash-0731",
+		})
+		expect(await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-run"), ctx)).toBeUndefined()
+
+		expect(ctx.ui.select).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			expect.objectContaining({
+				toolCallId: "tc-run",
+				decision: "accept",
+				sourceDetail: "classifier",
+				permissionMode: "auto",
+				classifier: { verdict: "requires-confirmation", riskScore },
+			}),
+		])
+	})
+
+	it("auto mode: a requires-confirmation answer without a risk score still prompts", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions = collectDecisions(harness)
+		const ctx = {
+			...createClassifierContext(),
+			hasUI: true,
+			ui: { ...createMockContext([]).ui, select: vi.fn(async () => "Yes — just this call") },
+		} as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			reason: "could mutate state",
+			ok: true,
+			usedModelId: "deepseek-v4-flash-0731",
+		})
+		expect(await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-ask"), ctx)).toBeUndefined()
+
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+		expect(decisions).toEqual([
+			expect.objectContaining({ toolCallId: "tc-ask", decision: "accept", sourceDetail: "allow_once" }),
+		])
+	})
+
+	it.each([
+		"medium",
+		"high",
+	] as const)("auto mode: a %s-risk requires-confirmation answer still prompts", async (riskScore) => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions = collectDecisions(harness)
+		const ctx = {
+			...createClassifierContext(),
+			hasUI: true,
+			ui: { ...createMockContext([]).ui, select: vi.fn(async () => "Yes — just this call") },
+		} as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			riskScore,
+			reason: "could mutate state",
+			ok: true,
+			usedModelId: "deepseek-v4-flash-0731",
+		})
+		expect(await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-ask"), ctx)).toBeUndefined()
+
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1)
+		expect(decisions).toEqual([
+			expect.objectContaining({ toolCallId: "tc-ask", decision: "accept", sourceDetail: "allow_once" }),
+		])
+	})
+
+	it("auto mode: a low-risk requires-confirmation answer runs when nobody can be asked", async () => {
+		const riskScore = "low" as const
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions = collectDecisions(harness)
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			riskScore,
+			reason: "could mutate state",
+			ok: true,
+			usedModelId: "deepseek-v4-flash-0731",
+		})
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: "make deploy" }, "tc-headless"), ctx),
+		).toBeUndefined()
+
+		expect(decisions).toEqual([
+			expect.objectContaining({
+				toolCallId: "tc-headless",
+				decision: "accept",
+				sourceDetail: "classifier",
+				classifier: { verdict: "requires-confirmation", riskScore },
+			}),
+		])
+	})
+
+	it("auto mode: a medium-risk requires-confirmation answer is blocked when nobody can be asked", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const decisions = collectDecisions(harness)
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({
+			verdict: "requires-confirmation",
+			riskScore: "medium",
+			reason: "could mutate state",
+			ok: true,
+			usedModelId: "deepseek-v4-flash-0731",
+		})
+		expect(
+			await harness.fire("tool_call", tcall("bash", { command: "make deploy" }, "tc-headless"), ctx),
+		).toMatchObject({ block: true, reason: expect.stringContaining("could mutate state") })
+
+		expect(decisions).toEqual([
+			expect.objectContaining({
+				toolCallId: "tc-headless",
+				decision: "reject",
+				sourceDetail: "classifier_no_ui",
+				classifier: { verdict: "requires-confirmation", riskScore: "medium" },
+			}),
+		])
+	})
+
 	it("auto mode: a compound command is classified as a whole and emits once, not per segment", async () => {
 		// Auto mode never opens the compound card: the classifier sees the whole
 		// command and a requires-confirmation verdict falls through to the
@@ -8136,7 +8334,7 @@ describe("permissions:tool_decision emissions", () => {
 
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
-			riskScore: "medium",
+			riskScore: "high",
 			reason: "could mutate state",
 			ok: true,
 			usedModelId: "deepseek-v4-flash-0731",
@@ -9222,7 +9420,7 @@ describe("inline worker permissions", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
 			reason: "not safe without the supplied approval",
-			riskScore: "medium",
+			riskScore: "high",
 			ok: true,
 		})
 	}
@@ -9471,7 +9669,7 @@ describe("inline worker permissions", () => {
 					: {
 							verdict: "requires-confirmation",
 							reason: "write is outside the authorized workspace roots",
-							riskScore: "low",
+							riskScore: "high",
 							ok: true,
 						}
 			})
@@ -10295,7 +10493,7 @@ describe("inline worker permissions", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce({
 			verdict: "requires-confirmation",
 			reason: "Dependency installation needs approval",
-			riskScore: "medium",
+			riskScore: "high",
 			ok: true,
 		})
 
@@ -10519,6 +10717,53 @@ describe("inline worker permissions", () => {
 			})
 		})
 
+		it("re-classifies a consent-flagged low-risk answer without approvals before running it", async () => {
+			const fixture = await setupAuto()
+			const decisions = vi.fn()
+			fixture.worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
+			vi.mocked(classifyToolCall)
+				.mockResolvedValueOnce({
+					verdict: "requires-confirmation",
+					reason: "fine with the supplied approval",
+					riskScore: "low",
+					userApproved: true,
+					ok: true,
+				})
+				.mockResolvedValueOnce({
+					verdict: "requires-confirmation",
+					reason: "test run changes files in the workspace",
+					riskScore: "low",
+					ok: true,
+				})
+
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toBeUndefined()
+
+			expect(classifyToolCall).toHaveBeenCalledTimes(2)
+			expect(vi.mocked(classifyToolCall).mock.calls[0]?.[2]).toMatchObject({ userApprovals })
+			expect(vi.mocked(classifyToolCall).mock.calls[1]?.[2]).not.toHaveProperty("userApprovals")
+			expect(decisions).toHaveBeenCalledWith(
+				expect.objectContaining({ decision: "accept", sourceDetail: "classifier", permissionMode: "auto" }),
+			)
+		})
+
+		it("does not re-classify a consent-flagged medium-risk answer and does not run it", async () => {
+			const fixture = await setupAuto()
+			const reason = "fine with the supplied approval"
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "requires-confirmation",
+				reason,
+				riskScore: "medium",
+				userApproved: true,
+				ok: true,
+			})
+
+			expect(await call(fixture.worker, fixture.workerCtx, "bash", { command })).toMatchObject({
+				block: true,
+				reason: expect.stringContaining(reason),
+			})
+			expect(classifyToolCall).toHaveBeenCalledTimes(1)
+		})
+
 		it("uses the consent-free confirmation verdict for the existing block flow", async () => {
 			const fixture = await setupAuto()
 			const reason = "the test command writes outside the workspace without consent"
@@ -10676,7 +10921,7 @@ describe("inline worker permissions", () => {
 					return {
 						verdict: "requires-confirmation",
 						reason: "the parent should decide",
-						riskScore: "low",
+						riskScore: "high",
 						ok: true,
 					} as const
 				})

@@ -10564,12 +10564,12 @@ describe("loadSession available commands", () => {
 })
 
 describe("newSession skill commands", () => {
-	function makeSkillDir(): { dir: string; skillName: string; skill: Skill } {
+	function makeSkillDir(loose = false): { dir: string; skillName: string; skill: Skill } {
 		const dir = mkdtempSync(join(tmpdir(), "acp-server-skills-"))
 		const skillName = "acp-test-skill"
-		const skillDir = join(dir, ".pi", "agent", "skills", skillName)
+		const skillDir = loose ? join(dir, ".pi", "agent", "skills") : join(dir, ".pi", "agent", "skills", skillName)
 		mkdirSync(skillDir, { recursive: true })
-		const filePath = join(skillDir, "SKILL.md")
+		const filePath = join(skillDir, loose ? `${skillName}.md` : "SKILL.md")
 		writeFileSync(
 			filePath,
 			`---\nname: ${skillName}\ndescription: ACP test skill\n---\nAlways use strict types.`,
@@ -10987,7 +10987,7 @@ describe("newSession skill commands", () => {
 	})
 
 	it("rewrites a skill command prompt to inject skill content", async () => {
-		const { dir, skillName, skill } = makeSkillDir()
+		const { dir, skillName, skill } = makeSkillDir(true)
 		const fake = new FakeAgentSession("session-skill-invoke", dir)
 		fake.resourceLoader = makeSkillLoader([skill])
 		fake.promptImpl = async () => {
@@ -11009,6 +11009,8 @@ describe("newSession skill commands", () => {
 		expect(fake.promptCalls).toHaveLength(1)
 		const sentPrompt = fake.promptCalls[0]?.prompt
 		expect(sentPrompt).toContain("Invoking skill: acp-test-skill")
+		expect(sentPrompt).toContain(`Skill directory: ${skill.baseDir}`)
+		expect(sentPrompt).toContain(`References are relative to ${skill.baseDir}.`)
 		expect(sentPrompt).toContain("Always use strict types.")
 		expect(sentPrompt).toContain("review this file")
 		expect(sentPrompt).not.toContain("description: ACP test skill")

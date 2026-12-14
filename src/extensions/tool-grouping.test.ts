@@ -940,12 +940,15 @@ function makeFakeToolHarness(index: number): FakeToolHarness {
 }
 
 describe("interstitial assistant commentary across model cycles", () => {
-	function fakeAssistantMessage(text: string): AssistantMessageComponent {
+	function fakeAssistantMessage(
+		text: string,
+		stopReason: AssistantMessage["stopReason"] = "toolUse",
+	): AssistantMessageComponent {
 		const message = {
 			role: "assistant" as const,
 			timestamp: 1,
 			content: [{ type: "text" as const, text }],
-			stopReason: "stop" as const,
+			stopReason,
 			provider: "test",
 			api: "test",
 			model: "test",
@@ -963,7 +966,7 @@ describe("interstitial assistant commentary across model cycles", () => {
 		const first = makeFakeToolHarness(200)
 		const interim = fakeAssistantMessage("INTERIM_COLLAPSE_MARKER")
 		const second = makeFakeToolHarness(201)
-		const finalMessage = fakeAssistantMessage("FINAL_COLLAPSE_MARKER")
+		const finalMessage = fakeAssistantMessage("FINAL_COLLAPSE_MARKER", "stop")
 		const parent = new Container()
 		parent.addChild(first.fake)
 		parent.addChild(interim)
@@ -1263,6 +1266,28 @@ describe("fold render patches", () => {
 		await endSession()
 	})
 
+	it("quiet work keeps stop with tool calls in one folded row", async () => {
+		settings.mode = "all"
+		setQuietWorkOverrideForTest(true)
+		await startIdleSession()
+		const parent = chat(
+			message([x("FIRST_NOTE"), call("A")]),
+			tool("A"),
+			message([x("STOP_TOOL_NOTE"), call("B")], { stopReason: "stop" }),
+			tool("B"),
+			message([x("FINAL_ANSWER")]),
+		)
+		const out = text(parent.render(80))
+		expect(out.match(/Done · /g)).toHaveLength(1)
+		expect(out).toContain("read 2 files")
+		expect(out).not.toContain("FIRST_NOTE")
+		expect(out).not.toContain("STOP_TOOL_NOTE")
+		expect(out).not.toContain("call-A")
+		expect(out).not.toContain("call-B")
+		expect(out).toContain("FINAL_ANSWER")
+		await endSession()
+	})
+
 	it("quiet work marks a single failed web_fetch row as failed", async () => {
 		settings.mode = "tools"
 		setQuietWorkOverrideForTest(true)
@@ -1390,7 +1415,7 @@ describe("fold render patches", () => {
 
 	it("an interstitial message hidden in all mode renders nothing", () => {
 		settings.mode = "all"
-		const note = message([x("BETWEEN")])
+		const note = message([x("BETWEEN")], { stopReason: "toolUse" })
 		chat(tool("A"), tool("B"), note, tool("C"), tool("D"))
 		expect(note.render(80)).toEqual([])
 	})

@@ -240,6 +240,14 @@ export interface PermissionToolDecisionPayload {
 		/** Reason of each dismissal, in order. */
 		modeChangeSources: ModeChangeReason[]
 	}
+	/** Present on decisions that follow a successful classification: what the
+	 *  classifier answered. Enums only. An accept with verdict
+	 *  "requires-confirmation" ran because its risk score was low. */
+	classifier?: {
+		verdict: ClassifierVerdict
+		/** Absent when the classifier returned no valid score. */
+		riskScore?: RiskScore
+	}
 }
 
 /** Compile-time exhaustiveness guard: a ModeChangeReason union member that is

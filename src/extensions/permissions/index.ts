@@ -186,6 +186,7 @@ import {
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
 import type {
+	ClassifierResult,
 	ModeChangeReason,
 	PermissionMode,
 	PermissionModeState,
@@ -306,6 +307,23 @@ function canPrompt(ctx: ExtensionContext, worker = false): boolean {
 /** Shared classifier fast path; consent-based acceptance has separate guards. */
 function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailable: boolean): boolean {
 	return mode === "auto" || !promptAvailable
+}
+
+/**
+ * Whether a classifier answer lets the call run where a "safe" verdict would:
+ * a "safe" verdict, or a "requires-confirmation" verdict scored low. A medium
+ * or high score, an answer without a score and a failed classification still
+ * need a person.
+ */
+function classifierAnswerRunsUnprompted(verdict: ClassifierResult): boolean {
+	if (!verdict.ok) return false
+	return verdict.verdict === "safe" || verdict.riskScore === "low"
+}
+
+/** What a successful classification answered, for the decision event. Enums only. */
+function classifierDecisionFacts(verdict: ClassifierResult): PermissionToolDecisionPayload["classifier"] {
+	if (!verdict.ok) return undefined
+	return { verdict: verdict.verdict, ...(verdict.riskScore ? { riskScore: verdict.riskScore } : {}) }
 }
 
 function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
@@ -2653,13 +2671,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 					}
 
-					// `userApproved` says consent applied, not that the safe verdict relied on it.
+					// `userApproved` says consent applied, not that the answer relied on it.
 					// If deterministic consent did not accept the call, ask whether the identical
-					// call is safe without approvals before abandoning the ordinary safe fast path.
+					// call may run without approvals before abandoning the ordinary fast path.
 					if (
 						mode === "auto" &&
-						verdict.ok &&
-						verdict.verdict === "safe" &&
+						classifierAnswerRunsUnprompted(verdict) &&
 						consentRequested &&
 						!consentAccepted &&
 						canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)
@@ -2753,11 +2770,17 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
+					// A low score runs like "safe": a medium or high score or an
+					// unscored answer needs a person. The answer check guards both
+					// paths. Consent acceptance was decided above on a "safe" verdict,
+					// which always passes it, so consent behaviour is unchanged.
 					if (
-						verdict.verdict === "safe" &&
+						classifierAnswerRunsUnprompted(verdict) &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
 					) {
-						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
+						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return undefined
 					}
 					if (!promptAvailable) {
@@ -2775,7 +2798,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 							return settledOutcome
 						}
-						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui")
+						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return {
 							block: true,
 							reason: `Classifier: ${verdict.reason}${
