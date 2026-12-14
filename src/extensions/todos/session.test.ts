@@ -66,6 +66,18 @@ describe("todo session replay helpers", () => {
 		expect(getWriteTodosDetails(messageEntry("write_todos", details))).toEqual(details)
 	})
 
+	it("does not replay a legacy confirm_todos result as a write", () => {
+		const legacyConfirmDetails = {
+			schemaVersion: TODO_TOOL_RESULT_SCHEMA_VERSION,
+			scope: { kind: "global" },
+			todos: [{ id: 1, content: "do it", status: "pending" }],
+			confirmedAt: "2026-01-01T00:00:00.000Z",
+			inputRevision: 2,
+		}
+
+		expect(getWriteTodosDetails(messageEntry("confirm_todos", legacyConfirmDetails))).toBeUndefined()
+	})
+
 	it("ignores unrelated entries", () => {
 		expect(getWriteTodosDetails(messageEntry("bash", validDetails()))).toBeUndefined()
 		expect(getWriteTodosDetails(messageEntry(TODO_TOOL_NAMES[0], validDetails(), "assistant"))).toBeUndefined()

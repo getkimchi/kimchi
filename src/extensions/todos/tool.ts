@@ -156,6 +156,13 @@ export function projectTodoCall(current: readonly TodoItem[], params: TodosToolP
 	if (!hasTodos && !hasEdits) return { kind: "invalid", error: MODE_ERROR }
 	if (hasTodos) {
 		if (hasEdits) return { kind: "invalid", error: MODE_ERROR }
+		const emptyTodos = (params.todos ?? []).filter((draft) => !normalizeText(draft.content))
+		if (emptyTodos.length > 0) {
+			return {
+				kind: "error",
+				error: `${emptyTodos.length} full-list todo(s) with empty content — content is required. Nothing was changed.`,
+			}
+		}
 		return { kind: "projected", todos: params.todos as TodoDraft[] }
 	}
 

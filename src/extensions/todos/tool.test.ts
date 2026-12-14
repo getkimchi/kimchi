@@ -110,6 +110,30 @@ describe("todos full-list mode", () => {
 		expect(getTodosForScope(GLOBAL_TODO_SCOPE, "session")).toEqual([])
 	})
 
+	it("rejects full-list entries with empty content before writing", async () => {
+		const tools = registeredTools()
+		const ctx = fakeCtx("session")
+		await tools.todos.execute("w-0", { todos: [{ content: "existing", status: "pending" }] }, undefined, undefined, ctx)
+		const before = getTodosForScope(GLOBAL_TODO_SCOPE, "session")
+
+		const result = await tools.todos.execute(
+			"w-1",
+			{
+				todos: [
+					{ content: "  ", status: "pending" },
+					{ content: "replacement", status: "pending" },
+				],
+			},
+			undefined,
+			undefined,
+			ctx,
+		)
+
+		expect(result.details).toBeNull()
+		expect(result.content[0].text).toContain("1 full-list todo(s) with empty content")
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, "session")).toEqual(before)
+	})
+
 	it("names items a rewrite drops — an omitted item is a deletion and gets said", async () => {
 		const tools = registeredTools()
 		const ctx = fakeCtx("session")
@@ -525,6 +549,35 @@ describe("todos edit mode (update/add/remove)", () => {
 		expect(renamed?.activeForm).toBeUndefined()
 	})
 
+	it("preserves concurrent updates to different ids", async () => {
+		const ctx = fakeCtx("session")
+		const tools = await seed(ctx)
+
+		await Promise.all([
+			tools.todos.execute("u-1", { update: [{ id: 1, status: "completed" }] }, undefined, undefined, ctx),
+			tools.todos.execute("u-2", { update: [{ id: 2, status: "in_progress" }] }, undefined, undefined, ctx),
+		])
+
+		const todos = getTodosForScope(GLOBAL_TODO_SCOPE, "session")
+		expect(todos.find((todo) => todo.id === 1)?.status).toBe("completed")
+		expect(todos.find((todo) => todo.id === 2)?.status).toBe("in_progress")
+	})
+
+	it("preserves concurrent adds without dropping items or reusing ids", async () => {
+		const tools = registeredTools()
+		const ctx = fakeCtx("session")
+
+		await Promise.all([
+			tools.todos.execute("a-1", { add: [{ content: "alpha" }] }, undefined, undefined, ctx),
+			tools.todos.execute("a-2", { add: [{ content: "bravo" }] }, undefined, undefined, ctx),
+			tools.todos.execute("a-3", { add: [{ content: "charlie" }] }, undefined, undefined, ctx),
+		])
+
+		const todos = getTodosForScope(GLOBAL_TODO_SCOPE, "session")
+		expect(todos.map((todo) => todo.content)).toEqual(["alpha", "bravo", "charlie"])
+		expect(todos.map((todo) => todo.id)).toEqual([1, 2, 3])
+	})
+
 	it("rejects add and update with empty or whitespace-only content — nothing applied", async () => {
 		const ctx = fakeCtx("session")
 		const tools = await seed(ctx)
@@ -606,10 +659,12 @@ describe("todos mode validation", () => {
 	]) {
 		it(`rejects ambiguous or empty calls: ${JSON.stringify(args).slice(0, 60)}`, async () => {
 			const tools = registeredTools()
+			recordAdmittedInputRevision("session", "e-1", 7)
 			const result = await tools.todos.execute("e-1", args, undefined, undefined, fakeCtx("session"))
 
 			expect(result.details).toBeNull()
 			expect(result.content[0].text).toContain("Pass exactly one mode")
+			expect(takeAdmittedInputRevision("session", "e-1")).toBeUndefined()
 		})
 	}
 })

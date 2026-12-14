@@ -4337,7 +4337,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ status: "complete", completionConfidence: "tested" })
 	})
 
-	it("does not start when only part of the Todo toolset is visible", async () => {
+	it("does not start when the todos tool is not visible", async () => {
 		harness.setActiveTools([...FERMENT_V2_TOOL_NAMES])
 		await harness.command("keep going")
 
