@@ -964,21 +964,47 @@ export async function updateModelsConfig(
  * discovery against the API and reloads models.json into the registry, so
  * the caller can retry its lookup against fresh data. Returns false when
  * no refresh is possible (no API key or no models.json path) or when it
- * failed: callers keep their not-found error in that case. */
+ * failed: callers keep their not-found error in that case.
+ *
+ * Concurrent misses share one refresh (an in-flight promise — concurrent
+ * sessions must not race models.json writes), and at most one attempt runs
+ * per cooldown window: after a refresh, a second miss within the window is
+ * a typo or a retry loop, not new information. */
+const MODEL_CONFIG_REFRESH_COOLDOWN_MS = 30_000
+let modelConfigRefreshInFlight: Promise<boolean> | undefined
+let modelConfigRefreshLastAttemptAt = 0
+
 export async function refreshModelConfigForLookup(
 	modelsJsonPath: string | undefined,
 	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
 ): Promise<boolean> {
-	const apiKey = loadConfig().apiKey || process.env.KIMCHI_API_KEY
-	if (!modelsJsonPath || !apiKey) return false
-	try {
-		await updateModelsConfig(modelsJsonPath, apiKey)
-		// The discovery already wrote the file; the registry only reloads it.
-		await registry.refresh({ allowNetwork: false })
-		return true
-	} catch {
-		return false
-	}
+	if (!modelsJsonPath) return false
+	if (modelConfigRefreshInFlight) return modelConfigRefreshInFlight
+	if (Date.now() - modelConfigRefreshLastAttemptAt < MODEL_CONFIG_REFRESH_COOLDOWN_MS) return false
+	modelConfigRefreshInFlight = (async () => {
+		try {
+			// Inside the try on purpose: a config that cannot be read (corrupted
+			// mid-session) must degrade to the not-found error, not throw.
+			const apiKey = loadConfig().apiKey || process.env.KIMCHI_API_KEY
+			if (!apiKey) return false
+			await updateModelsConfig(modelsJsonPath, apiKey)
+			// The discovery already wrote the file; the registry only reloads it.
+			await registry.refresh({ allowNetwork: false })
+			return true
+		} catch {
+			return false
+		} finally {
+			modelConfigRefreshLastAttemptAt = Date.now()
+			modelConfigRefreshInFlight = undefined
+		}
+	})()
+	return modelConfigRefreshInFlight
+}
+
+/** @internal — test hook resetting the refresh coalescing state. */
+export function __resetModelConfigRefreshForTest(): void {
+	modelConfigRefreshInFlight = undefined
+	modelConfigRefreshLastAttemptAt = 0
 }
 
 export async function discoverModelsConfig(

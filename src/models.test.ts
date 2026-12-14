@@ -14,6 +14,7 @@ import { modelDeprecationsPath, readModelDeprecations } from "./model-deprecatio
 import {
 	__clearModelDescriptionsForTest,
 	__clearModelThinkingLevelsForTest,
+	__resetModelConfigRefreshForTest,
 	buildModelsConfig,
 	discoverModelsConfig,
 	getModelDescription,
@@ -40,10 +41,14 @@ vi.mock("./config.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./config.js")>()
 	return {
 		...actual,
-		loadConfig: () =>
-			({ apiKey: process.env.KIMCHI_API_KEY ?? "", region: undefined }) as unknown as ReturnType<
-				typeof actual.loadConfig
-			>,
+		// A vi.fn so individual tests can override one call (e.g. the refresh
+		// helper's unreadable-config guard).
+		loadConfig: vi.fn(
+			() =>
+				({ apiKey: process.env.KIMCHI_API_KEY ?? "", region: undefined }) as unknown as ReturnType<
+					typeof actual.loadConfig
+				>,
+		),
 	}
 })
 
@@ -2302,6 +2307,7 @@ describe("refreshModelConfigForLookup", () => {
 	let modelsJsonPath: string
 
 	beforeEach(() => {
+		__resetModelConfigRefreshForTest()
 		tempDir = mkdtempSync(join(tmpdir(), "kimchi-models-refresh-test-"))
 		modelsJsonPath = join(tempDir, "models.json")
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", tempDir)
@@ -2347,6 +2353,51 @@ describe("refreshModelConfigForLookup", () => {
 		const registry = { refresh: vi.fn() }
 		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
 		expect(registry.refresh).not.toHaveBeenCalled()
+	})
+
+	it("should not throw when the config cannot be read — the not-found error stands", async () => {
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementationOnce(() => {
+			throw new Error("corrupted config")
+		})
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it("should coalesce concurrent misses into one refresh", async () => {
+		let releaseFetch!: () => void
+		vi.mocked(fetch).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					releaseFetch = () => resolve({ ok: true, json: async () => ({ models: [KIMI] }) } as Response)
+				}),
+		)
+		const registryA = { refresh: vi.fn(async () => undefined) }
+		const registryB = { refresh: vi.fn(async () => undefined) }
+		const first = refreshModelConfigForLookup(modelsJsonPath, registryA)
+		const second = refreshModelConfigForLookup(modelsJsonPath, registryB)
+		releaseFetch()
+		await expect(first).resolves.toBe(true)
+		await expect(second).resolves.toBe(true)
+		// One discovery serves both: the second caller never fetches on its own.
+		expect(fetch).toHaveBeenCalledTimes(1)
+	})
+
+	it("should skip the refresh inside the cooldown window after an attempt", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
+
+		// A second miss within the window is a typo or a retry loop, not new
+		// information: no fetch, no reload, the caller keeps its error.
+		const registry2 = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(false)
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(registry2.refresh).not.toHaveBeenCalled()
 	})
 })
 
