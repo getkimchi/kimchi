@@ -73,6 +73,7 @@ export function compactOutcomeText(outcome: CompactResponse): string {
 export async function handleCompact(
 	getTarget: (sessionId: string) => SessionTurnTarget | undefined,
 	params: Record<string, unknown>,
+	beforeCompact?: (target: SessionTurnTarget) => void,
 ): Promise<CompactResponse> {
 	const sessionId = params.sessionId
 	if (typeof sessionId !== "string" || sessionId.length === 0) {
@@ -101,12 +102,14 @@ export async function handleCompact(
 		)
 	}
 
-	// Credential freshness gate, shared by this handler and the /compact
-	// command: a session stamped stale by a credential mutation (e.g. a logout
-	// whose refresh sweep failed) must not compact — session.compact() submits
-	// model work with the runtime's captured auth snapshot. Invoked
-	// synchronously immediately before submission, with no intervening await,
-	// so the check itself cannot go stale.
+	// Optional upstream hook (failed/stale commands can still replay) runs
+	// first; then the credential freshness gate, shared by this handler and
+	// the /compact command: a session stamped stale by a credential mutation
+	// (e.g. a logout whose refresh sweep failed) must not compact —
+	// session.compact() submits model work with the runtime's captured auth
+	// snapshot. Invoked synchronously immediately before submission, with no
+	// intervening await, so the check itself cannot go stale.
+	beforeCompact?.(target)
 	target.assertCredentialsFresh()
 
 	try {

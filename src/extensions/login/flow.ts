@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { type Component, Container, type TUI } from "@earendil-works/pi-tui"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import { refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { shouldReusePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
 import { kimchiSsoExtensionOAuth, loginWithKimchiOauth } from "../../cli-auth/oauth.js"
@@ -587,6 +588,7 @@ async function configureKimchiToken(
 	// If the process stops between these writes, startup sync repairs auth.json from
 	// config.json on the next launch.
 	options.persistConfig?.()
+	await refreshOrgPolicyAfterLogin()
 	let authSynchronized = false
 	try {
 		await syncKimchiAuth(host.modelRegistry, token)
@@ -662,6 +664,7 @@ export async function completeKimchiSsoLogin(host: KimchiBrowserLoginHost): Prom
 	const organizationId = (credential as { orgId?: string }).orgId
 	try {
 		if (isRegionId(region)) writeRegion(region)
+		await refreshOrgPolicyAfterLogin()
 		host.showStatus?.("Refreshing Kimchi models…")
 		await refreshKimchiModels(credential.access, undefined, {
 			allowCachedFallback: true,

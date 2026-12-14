@@ -8,8 +8,8 @@ import {
 import { Box, type Component, Container, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { ToolBlockView } from "../components/tool-block.js"
 import { formatThinkingTime } from "./format.js"
+import { brailleFrameAt } from "./spinner.js"
 import {
-	formatToolTimer,
 	frameToolBlockLines,
 	hasWorkedDuration,
 	isBlankLine,
@@ -65,6 +65,13 @@ let sessionUi: Pick<ExtensionUIContext, "theme" | "getToolsExpanded"> | undefine
 /** `ctx.isIdle`, captured at `session_start`. Tells a running tool from an interrupted one. */
 let sessionIsIdle: (() => boolean) | undefined
 
+/**
+ * The longest time each running row showed, by row key. A finished row starts
+ * from it, so its time never goes backwards. Keyed by call id, not component:
+ * ctrl+t rebuilds the components.
+ */
+const shownElapsed = new Map<string, number>()
+
 /** Reset every session-scoped global. Called from `session_start` (and tests). */
 export function resetToolGroupingSessionState(cwd?: string): void {
 	setCollapseWorkSessionCwd(cwd)
@@ -74,6 +81,7 @@ export function resetToolGroupingSessionState(cwd?: string): void {
 	sessionIsIdle = undefined
 	resetWorkViewState()
 	resetFoldPlanCache()
+	shownElapsed.clear()
 }
 
 // ---------------------------------------------------------------------------
@@ -235,10 +243,18 @@ function withThinking(bounds: TimeBounds, thought: FoldSegment["thought"]): Time
 /** The row only paints with `fg`, so a plain stub works without a session UI. */
 export type RowTheme = Pick<Theme, "fg">
 
+/**
+ * The agent often recovers from a failed call, so the row reads as failed only
+ * when no call in it succeeded.
+ */
+function nothingSucceeded(segment: FoldSegment): boolean {
+	return segment.failedCount > 0 && segment.tools.every((tool) => tool.failed || tool.interrupted)
+}
+
 /** One colour for the row's icon and its stroke. */
 function segmentColour(segment: FoldSegment): "accent" | "error" | "success" {
 	if (segment.inProgress) return "accent"
-	return segment.failedCount > 0 ? "error" : "success"
+	return nothingSucceeded(segment) ? "error" : "success"
 }
 
 function countText(count: number, label: string): string {
@@ -248,6 +264,11 @@ function countText(count: number, label: string): string {
 /** No duration known (a resume): just `thought`. */
 export function formatThoughtCount(thought: { durationMs?: number }): string {
 	return thought.durationMs === undefined ? "thought" : `thought ${formatThinkingTime(thought.durationMs)}`
+}
+
+/** Empty when there is no time to show. */
+function formatRowTimer(ms: number): string {
+	return ms <= 0 ? "" : formatThinkingTime(ms)
 }
 
 /** The row's left text: status icon, duration, counts, failures and interruptions. */
@@ -264,7 +285,10 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	// no end, and its row would otherwise keep counting after the interruption.
 	const end = isInProgress ? Date.now() : endedAt
 	// No start or end time (a resumed session, an interrupted call): say "Done", never "0s".
-	const timer = startedAt !== undefined && end !== undefined ? formatToolTimer(end - startedAt) : ""
+	const measured = startedAt !== undefined && end !== undefined ? end - startedAt : 0
+	const elapsed = Math.max(measured, shownElapsed.get(segment.key) ?? 0)
+	if (isInProgress && elapsed > 0) shownElapsed.set(segment.key, elapsed)
+	const timer = formatRowTimer(elapsed)
 	const failedCount = segment.failedCount
 	// A failure must not read as success, so the count gets the error colour.
 	const failedSuffix = failedCount > 0 ? ` · ${theme.fg("error", countText(failedCount, "failed"))}` : ""
@@ -278,9 +302,10 @@ function rowHeaderLeft(segment: FoldSegment, theme: RowTheme): string {
 	const colour = segmentColour(segment)
 	if (isInProgress) {
 		const duration = timer ? `Working for ${timer}` : "Working…"
-		return `${theme.fg(colour, "⟳")} ${duration}${notes}`
+		// Braille is one cell wide in every font. Some fonts draw "⟳" over the space after it.
+		return `${theme.fg(colour, brailleFrameAt(Date.now()))} ${duration}${notes}`
 	}
-	const icon = theme.fg(colour, failedCount > 0 ? "✗" : "✓")
+	const icon = theme.fg(colour, nothingSucceeded(segment) ? "✗" : "✓")
 	const duration = timer ? `Worked for ${timer}` : "Done"
 	return `${icon} ${duration}${notes}`
 }
@@ -700,11 +725,12 @@ export function maybeInjectCollapseWorkSetting(list: unknown): boolean {
 		} else {
 			writeErrorReported = false
 			if (oldMode !== newValue) {
-				// Row keys and the open level belong to the old mode's rows, so the
-				// new mode starts folded. Upstream full output is left as it is. The
-				// TUI repaints after the key press that called us.
+				// Row keys, times and the open level belong to the old mode's rows, so
+				// the new mode starts folded. Upstream full output is left as it is.
+				// The TUI repaints after the key press that called us.
 				resetWorkViewState()
 				invalidateFoldPlans()
+				shownElapsed.clear()
 				publishSettingChanged({ oldMode, newMode: newValue, scope: result.scope })
 			}
 		}

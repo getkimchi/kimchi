@@ -1,4 +1,4 @@
-/** Tool categories shared by row counts and the quiet-work status line. Pure, so any module can import it. */
+/** Tool categories for row counts. Pure, so any module can import it. */
 
 export type Category =
 	| "file"

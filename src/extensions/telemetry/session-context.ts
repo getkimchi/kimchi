@@ -3,7 +3,8 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { getMe } from "../../api/me.js"
 import type { TelemetryConfig } from "../../config.js"
 import { isAcpSessionHost } from "../../modes/acp/state.js"
-import { readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
+import { getOrgReportingRevision } from "../../org-policy.js"
+import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
 import { getOsMetadata } from "../../utils/os-metadata.js"
 import { getDetectedVersion } from "../../utils.js"
 import { getAgentWorkerParentSessionId, isAgentWorker } from "../agent-worker-context.js"
@@ -50,6 +51,7 @@ const V2_AMBIENT_ERROR_MESSAGE_ATTRIBUTES = new Set(["error_message", "error.mes
 // ---------------------------------------------------------------------------
 
 let telemetryId: string | undefined
+let accumulatorRevision: number | undefined
 const sharedAccumulators = new Map<string, CumulativeState>()
 
 function getOrCreateAccumulator(telemetryId: string): CumulativeState {
@@ -65,6 +67,7 @@ function getOrCreateAccumulator(telemetryId: string): CumulativeState {
 export function _resetSharedAccumulators(): void {
 	if (telemetryId) sharedAccumulators.delete(telemetryId)
 	telemetryId = undefined
+	accumulatorRevision = undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +79,7 @@ export type TuiStartupMode = "fullscreen" | "regular"
 
 export class TelemetryContext {
 	config: TelemetryConfig
+	readonly canReport = captureTelemetryPolicyGate()
 	telemetryId: string
 	/**
 	 * The pi session id of the session this context is bound to, captured at
@@ -183,7 +187,12 @@ export class TelemetryContext {
 	constructor(config: TelemetryConfig) {
 		this.config = config
 		this.osMetadata = getOsMetadata()
-		if (!telemetryId) telemetryId = crypto.randomUUID()
+		const revision = getOrgReportingRevision()
+		if (accumulatorRevision !== revision) {
+			_resetSharedAccumulators()
+			accumulatorRevision = revision
+		}
+		telemetryId ??= crypto.randomUUID()
 		this.telemetryId = telemetryId
 		this.telemetryStartMs = Date.now()
 		this.cumulative = getOrCreateAccumulator(this.telemetryId)
@@ -198,8 +207,7 @@ export class TelemetryContext {
 	}
 
 	reset(): void {
-		if (!telemetryId) telemetryId = crypto.randomUUID()
-		this.telemetryId = telemetryId
+		if (!this.canReport()) return
 		this.telemetryStartMs = Date.now()
 		this.currentModel = "unknown"
 		this.turnIndex = 0
@@ -319,6 +327,7 @@ export class TelemetryContext {
 		ctx?: ExtensionContext,
 		commonOverrides?: TelemetryAttributes,
 	): void {
+		if (!this.canReport()) return
 		const ferment = getActiveFerment()
 		const fermentV2 = this.fermentV2Context
 		const eventAttrs: TelemetryAttributes =
@@ -399,6 +408,7 @@ export class TelemetryContext {
 
 	/** Append a pre-built log record to the buffer and schedule/trigger a flush. */
 	private enqueueLogRecord(record: LogRecord): void {
+		if (!this.canReport()) return
 		this.logBuffer.push(record)
 		if (this.logBuffer.length >= LOG_BATCH_MAX_SIZE) {
 			this.flushLogBuffer()
@@ -407,11 +417,21 @@ export class TelemetryContext {
 		}
 	}
 
+	retire(): void {
+		this.logBuffer = []
+		this.stopLogFlushTimer()
+		this.stopFlushTimer()
+	}
+
 	flushLogBuffer(): void {
 		this.stopLogFlushTimer()
+		if (!this.canReport()) {
+			this.logBuffer = []
+			return
+		}
 		if (this.logBuffer.length === 0) return
 		const records = this.logBuffer.splice(0)
-		this.track(this.userEmailReady.then(() => sendLogBatch(this.config, records, this.userEmail)))
+		this.track(this.userEmailReady.then(() => sendLogBatch(this.config, records, this.userEmail, this.canReport)))
 	}
 
 	private stopLogFlushTimer(): void {
@@ -422,6 +442,7 @@ export class TelemetryContext {
 	}
 
 	flushMetrics(): void {
+		if (!this.canReport()) return
 		const consent = readEffectiveTelemetryConfig()
 		if (!this.config.enabled || !consent.enabled || this.cumulative.prCost?.consentVersion !== consent.consentVersion)
 			this.cumulative.prCost = undefined
@@ -430,6 +451,7 @@ export class TelemetryContext {
 		if (metrics.length > 0) {
 			this.track(
 				this.userEmailReady.then(() => {
+					if (!this.canReport()) return
 					const currentConsent = readEffectiveTelemetryConfig()
 					const allowPRCostMetrics =
 						this.config.enabled && currentConsent.enabled && prCost?.consentVersion === currentConsent.consentVersion
@@ -457,6 +479,7 @@ export class TelemetryContext {
 							this.config.enabled &&
 							prCost === this.cumulative.prCost &&
 							prCost?.consentVersion === current.consentVersion,
+						this.canReport,
 					)
 				}),
 			)

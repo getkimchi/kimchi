@@ -28,7 +28,10 @@ the same `messageId` omit `_meta` — **unless the value changed**, in which cas
 the next chunk re-carries a corrected `_meta`. A client applies the rule
 **last-wins per `messageId`**: the latest `_meta` seen on any chunk of a
 message is that message's attribution; chunks without `_meta` inherit the last
-seen for that id. Since ACP transports are ordered and lossless, every **model
+seen for that id. On text chunks the same `kimchi.dev` object also carries
+`sourceTimestamp` ([acp-replay-timestamps.md](acp-replay-timestamps.md)), so it
+is sent and corrected together with attribution. Since ACP transports are
+ordered and lossless, every **model
 response** that streams at least one chunk announces its attribution.
 Harness-synthesized chunks are not model responses and carry no `_meta` — for
 example the image-refusal warning the agent emits when the selected model has

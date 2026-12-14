@@ -2,10 +2,11 @@
 // From the client's point of view an outstanding session/prompt with no
 // updates is indistinguishable from a hang — but under the hood the agent may
 // be waiting out a rate-limit deadline (auto_retry_*), running compaction
-// (compaction_*), or retrying a failed summary (summarization_retry_*). None
-// of these affect the transcript or turn outcome, so none fit a schema
-// session-update type; they ride a kimchi.dev ext notification instead,
-// carrying the sessionId explicitly (ext notifications are not session-scoped
+// (compaction_*), or retrying a failed summary (summarization_retry_*). These
+// details predate native compaction updates and have no general schema activity
+// surface, so they ride a kimchi.dev ext notification (compaction additionally
+// emits its native lifecycle for clients with session.compaction), carrying
+// the sessionId explicitly (ext notifications are not session-scoped
 // on the wire) so the client can pin the activity to the running stream.
 
 import type { AgentContext } from "@agentclientprotocol/sdk/unstable"

@@ -108,9 +108,10 @@ test("reconnect surfaces session-scoped prompt commands in autocomplete and the 
 			await waitForText(terminal, "MCP Servers", { timeoutMs: STREAM_TIMEOUT_MS })
 			// Session-scoped listings must not render as a cache miss. 5.3.2's
 			// withSessionMetadata() overlays this session's private catalog.
+			await waitForText(terminal, /fixture-srv\s+6 tools\s+connected/, { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(fullText(terminal)).not.toContain("(not cached)")
-			expect(fullText(terminal)).toContain("fixture-srv  0/6")
-			trace.step("panel shows this session's catalog through the upstream overlay")
+			expect(fullText(terminal)).toContain("no direct tools")
+			trace.step("panel shows this session's proxy-only catalog")
 		},
 	)
 })
@@ -143,8 +144,8 @@ test("in-panel reconnect shows a private catalog through the upstream session ov
 			await fixture.mcp.waitForEvent("prompts_listed", { after: checkpoint, timeoutMs: STREAM_TIMEOUT_MS })
 			// The refresh must use withSessionMetadata(), not loadMetadataCache()
 			// alone: private and zero-TTL catalogs never validate persistently.
+			await waitForText(terminal, /fixture-srv\s+6 tools\s+connected/, { timeoutMs: STREAM_TIMEOUT_MS })
 			expect(fullText(terminal)).not.toContain("(not cached)")
-			expect(fullText(terminal)).toContain("fixture-srv  0/6")
 			trace.step("in-panel ctrl+r renders the session's private catalog")
 		},
 	)

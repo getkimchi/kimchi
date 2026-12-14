@@ -120,8 +120,9 @@ local.entities[E]    → local.categories[cat(E)]  → registry default
   an old category label, migrate any stored category overrides to per-entity
   states: dropping an override that explicitly enabled a default-off member
   would lose that explicit intent; the remaining defaults stay in force.
-- The org policy is fetched at session startup, so managed changes apply to
-  **new sessions**; local settings.json edits apply mid-session.
+- [Org policy](org-policy.md) is fetched at process startup and refreshed after
+  Kimchi sign-in. Managed changes apply to the next redaction operation after
+  refresh; local settings.json edits also apply mid-session.
 - Under an org FORCE_* resource lock on `extensions.pii-redaction`, the
   local settings file is not read at all; only the managed policy applies.
 

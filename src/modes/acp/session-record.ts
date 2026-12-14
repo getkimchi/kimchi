@@ -98,6 +98,8 @@ export type SessionRecord = {
 	 * cancelled prompt resolves "cancelled" instead of starting its turn.
 	 */
 	pendingPrompts?: Set<PendingPrompt>
+	/** Manual compaction admitted by ACP, including before Pi sets isCompacting. */
+	manualCompaction?: boolean
 	/** Tracks the ordinary turn an extension command queued inside the running prompt. */
 	commandTurn?: CommandTurnTracker
 	/**
@@ -220,6 +222,8 @@ export type SessionRecord = {
 	skillCommands: Map<string, AcpSkillInfo>
 	/** Mirrors this session's Todo store writes to ACP `plan` updates. */
 	planTracker?: AcpPlanTracker
+	/** ACP compaction currently in flight; persisted lifecycle rows make the ID replay-stable. */
+	activeCompactionId?: string
 
 	/** Present only for announced child routes; keeps root run boundaries out of child streams. */
 	subagentParentSessionId?: string

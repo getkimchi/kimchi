@@ -24,6 +24,10 @@ class FakeAgentSession extends BaseFakeAgentSession {
 	private promptResolve: (() => void) | undefined
 	private promptReject: ((err: unknown) => void) | undefined
 
+	waitForPrompt(): Promise<void> {
+		return vi.waitFor(() => expect(this.promptResolve).toBeDefined())
+	}
+
 	override prompt(): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
 			this.promptResolve = resolve
@@ -77,7 +81,7 @@ describe("KimchiAcpAgent extMethod feedback", () => {
 			sessionId: "sess-1",
 			prompt: [{ type: "text", text: "do work" }],
 		})
-		await Promise.resolve()
+		await session.waitForPrompt()
 		armRatingWindow("sess-1", AUTO_WINDOW)
 		session.finishTurn()
 		expect(await promptPromise).toEqual({ stopReason: "end_turn" })
@@ -227,7 +231,7 @@ describe("KimchiAcpAgent extMethod feedback", () => {
 			sessionId: "sess-1",
 			prompt: [{ type: "text", text: "do work" }],
 		})
-		await Promise.resolve()
+		await session.waitForPrompt()
 		armRatingWindow("sess-1", AUTO_WINDOW)
 
 		session.rejectTurn(new Error("provider exploded"))
