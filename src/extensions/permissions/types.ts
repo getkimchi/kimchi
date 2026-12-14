@@ -104,6 +104,7 @@ export type ModeChangeReason =
 	| "cloud_spawn_failed" // revert to plan mode when a cloud-agent spawn fails
 	| "command"
 	| "session_start"
+	| "org_policy"
 	| "controller" // ACP/IDE SessionPermissionFlagController setMode callback
 
 export interface PermissionModeState {

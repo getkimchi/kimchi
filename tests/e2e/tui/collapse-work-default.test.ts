@@ -4,6 +4,7 @@ import { expect, test } from "@microsoft/tui-test"
 import { STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import {
 	ALPHA,
+	COOKING_PHRASE,
 	FINAL,
 	finishedRows,
 	NOTE,
@@ -41,13 +42,14 @@ test("a fresh user gets collapse work all with quiet work", async ({ terminal })
 		},
 		async (_fixture, trace) => {
 			terminal.submit("Read the file and run the command")
-			await waitForText(terminal, /Running command {2}\ds/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, COOKING_PHRASE, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, "running 1 command", { full: false })
 			const running = viewText(terminal)
 			expect(running).not.toContain(SECRET)
 			expect(running).not.toContain("sleep 3")
 			expect(running).not.toContain("No output yet")
-			trace.step("while the command runs: activity on the status line, no thinking text, no live block")
+			expect(running).not.toMatch(/Running command/)
+			trace.step("while the command runs: a cooking phrase on the status line, no thinking text, no live block")
 
 			await waitForText(terminal, FINAL, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })

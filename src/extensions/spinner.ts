@@ -60,6 +60,9 @@ const COOKING_FRAMES: readonly {
 	{ frames: ["⊙", "⊚", "⊙", "⊚"], message: "Tossing everything together", intervalMs: 140 },
 ]
 
+/** Every phrase the working status line can show. */
+export const COOKING_PHRASES: readonly string[] = COOKING_FRAMES.map((frame) => frame.message)
+
 const DOT_STATES = ["", ".", "..", "..."] as const
 
 const DOT_CYCLE_MS = 500
@@ -81,52 +84,14 @@ export interface WorkingAnimator {
 	resume(): void
 }
 
-// Slower than most cooking frames, so the quiet line never paints more often
-// than the cooking animation did.
-const QUIET_FRAME_MS = 120
+const BRAILLE_FRAME_MS = 120
 
 /** The braille frame for a moment in time, for text that repaints without its own timer. */
 export function brailleFrameAt(nowMs: number): string {
-	return BRAILLE_FRAMES[Math.floor(nowMs / QUIET_FRAME_MS) % BRAILLE_FRAMES.length] ?? ""
+	return BRAILLE_FRAMES[Math.floor(nowMs / BRAILLE_FRAME_MS) % BRAILLE_FRAMES.length] ?? ""
 }
 
-/**
- * The quiet-work line: braille glyph frames, text from `messageSource` on each
- * frame. No dots and no phrase rotation, so only the glyph and the timer move.
- */
-function createSourcedAnimator(
-	onUpdate: (char: string, message: string) => void,
-	messageSource: () => string,
-): WorkingAnimator {
-	let spinIdx = 0
-	let frameId: ReturnType<typeof setInterval> | undefined
-	let initId: ReturnType<typeof setTimeout> | undefined
-	const frame = () => {
-		onUpdate(BRAILLE_FRAMES[spinIdx] ?? "", messageSource())
-		spinIdx = (spinIdx + 1) % BRAILLE_FRAMES.length
-	}
-	const start = () => {
-		if (frameId !== undefined) return
-		// Paint at once, like the cooking animator, so no older message lingers.
-		initId = setTimeout(frame, 0)
-		frameId = setInterval(frame, QUIET_FRAME_MS)
-	}
-	const clear = () => {
-		clearTimeout(initId)
-		clearInterval(frameId)
-		initId = undefined
-		frameId = undefined
-	}
-	start()
-	return { stop: clear, pause: clear, resume: start }
-}
-
-/** With `messageSource`, the quiet-work line; without it, the cooking phrases. */
-export function createWorkingAnimator(
-	onUpdate: (char: string, message: string) => void,
-	messageSource?: () => string,
-): WorkingAnimator {
-	if (messageSource) return createSourcedAnimator(onUpdate, messageSource)
+export function createWorkingAnimator(onUpdate: (char: string, message: string) => void): WorkingAnimator {
 	let frameIdx = _resumeFrameIdx
 	let spinIdx = 0
 	let dotIdx = 0

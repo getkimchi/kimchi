@@ -47,8 +47,16 @@ A server may return the same original tool name more than once in `tools/list`.
 first copy silently when the original name and invocation route match. The route is the
 server plus the resource URI, or neither for a plain tool, so two servers sharing one
 canonical name stay fail-closed along with distinct original names, tool/resource pairs,
-and different resource URIs. Startup and reconnect warnings report skipped names
+and non-distinct resource routes. Startup and reconnect warnings report skipped names
 generically, bounded to 64 characters each, at most five names plus a remainder count.
+
+Distinct resource routes that normalize to one canonical name acquire
+URI-derived semantic qualifiers and a stable SHA-256 route hash instead of all being
+dropped. Every collision alias includes the hash, so adding or removing semantic
+siblings cannot rename an existing resource. Qualifier derivation excludes URI
+credentials and query/fragment data. Existing noncolliding names stay byte-identical,
+descriptions and execution continue to target the original resource URI, and these
+aliases are deliberately a Kimchi-local fix with no upstream issue or PR.
 
 Names over 128 characters now end in an underscore and the first eight hexadecimal
 characters of the SHA-256 hash of the complete pre-truncation name. The head retains
@@ -59,15 +67,21 @@ may need updating. Each overlong name logs one sanitized debug line per truncati
 instead of a warning.
 
 `resolveToolNameOwnership` in `types.ts` owns the shared selection rule, over a grouping
-helper shared with `resolveUniqueNameOwnership`. Its runtime, d`.ts`, and source map stay
-generated from the patched source, and the regression tests reach the source mirrors by
+helper shared with `resolveUniqueNameOwnership`. `disambiguateResourceCollisions` runs
+before that ownership check for live, cached, and direct resource surfaces. The optional
+`transformConfig` hook applies credential refresh during initialization without forcing
+file-backed configuration into programmatic mode or discarding panel/write-back behavior.
+The `getConfigSources` mappings keep Kimchi's repointed global/project files authoritative
+instead of falling back to import semantics. Runtime, d`.ts`, and source maps stay
+generated from the patched source, and regression tests reach the source mirrors by
 relative path rather than through a test-only package export.
 
 Removal criterion: upstream keeps one copy of a repeated original tool with equivalent
-routing in live, cached, and direct metadata paths, uses stable collision-proof
-suffixes for long names on every naming path, retains fail-closed behavior for route
-and cross-name collisions, and renders bounded skipped-tool diagnostics. Then delete
-this feature's source and dist hunks and `src/extensions/mcp/tool-collision-patch.test.ts`.
+routing in live, cached, and direct metadata paths, provides stable semantic aliases
+for same-named resources with distinct URIs, uses stable collision-proof suffixes for
+long names on every naming path, retains fail-closed behavior for route and cross-name
+collisions, and renders bounded skipped-tool diagnostics. Then delete this feature's
+source and dist hunks and `src/extensions/mcp/tool-collision-patch.test.ts`.
 
 Rebase trap: live metadata uses the TypeScript source while
 `pi-mcp-adapter/metadata-cache` resolves to `dist/metadata-cache.js`; keep ownership,

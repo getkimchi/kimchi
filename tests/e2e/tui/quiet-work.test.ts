@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { COOKING_PHRASE } from "./support/collapse-work-scenario.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, setCollapseWorkMode, setQuietWork, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
@@ -283,8 +284,8 @@ test("quiet work: no thinking text is on screen while the model thinks", async (
 		},
 		async (_fixture, trace) => {
 			terminal.submit("Think about it")
-			await waitForText(terminal, /Thinking/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("the status line says Thinking")
+			await waitForText(terminal, COOKING_PHRASE, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the status line shows a cooking phrase")
 			for (let sample = 0; sample < 10; sample++) {
 				const view = viewText(terminal)
 				if (view.includes(FINAL)) break
@@ -300,7 +301,7 @@ test("quiet work: no thinking text is on screen while the model thinks", async (
 	)
 })
 
-test("quiet work: the status line names a slow command", async ({ terminal }) => {
+test("quiet work: a slow command shows a cooking phrase and folds into a row", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -322,12 +323,13 @@ test("quiet work: the status line names a slow command", async ({ terminal }) =>
 		},
 		async (_fixture, trace) => {
 			terminal.submit("Run the slow command")
-			await waitForText(terminal, /Running command {2}\ds/, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("the status line names the command with a timer")
+			await waitForText(terminal, COOKING_PHRASE, { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the status line shows a cooking phrase")
 			await waitForText(terminal, "running 1 command", { full: false })
 			const running = viewText(terminal)
 			expect(running).not.toContain("sleep 3")
 			expect(running).not.toContain("No output yet")
+			expect(running).not.toMatch(/Running command/)
 			trace.step("while it runs, the row shows progress and the command's block stays hidden")
 			await waitForText(terminal, FINAL, { full: false })
 			await waitForText(terminal, (text) => finishedRows(text).length === 1, { full: false })

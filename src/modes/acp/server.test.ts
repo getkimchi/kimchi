@@ -1291,17 +1291,17 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} = {},
 	) {
 		const begin = vi.fn(
-			async (): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
+			async (_params: Record<string, unknown>): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
 				outcomes.begin ?? {
 					requestId: "req-1",
 					authorizeUrl: "https://login.kimchi.dev/authorize?x=1",
 					expiresAt: "2026-01-01T00:00:00.000Z",
 				},
 		)
-		// Status-aware, like the real manager: only a terminal authenticated
-		// settle hands a credential to the settle tail — a parked
-		// org_selection_required settle (or an error) must surface undefined so
-		// a bug persisting a phantom credential cannot hide behind the fake.
+		const beginForAuthenticate = vi.fn((region: Parameters<SsoFlowManager["beginForAuthenticate"]>[0]) =>
+			begin({ region }),
+		)
+		// Only an authenticated outcome makes a credential available to consume.
 		let lastSettle: "authenticated" | "parked" | "error" | undefined
 		const awaitResult = vi.fn(async (): Promise<Awaited<ReturnType<SsoFlowManager["awaitResult"]>>> => {
 			if (outcomes.awaitResultError !== undefined) {
@@ -1325,17 +1325,22 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			credential: { access: "castai_v1_sso-token" } as OAuthCredentials,
 			org: { id: "org-1", name: "Acme" },
 		}
-		const takeSettledCredential = vi.fn(() => (lastSettle === "authenticated" ? settledCredential : undefined))
+		const takeSettledCredential = vi.fn((_params: Record<string, unknown>, _orgId: string) => {
+			if (lastSettle !== "authenticated") throw new Error("No authenticated SSO flow to consume")
+			lastSettle = undefined
+			return settledCredential
+		})
 		// Single cast at the injection seam: the object is typed against the
 		// Pick the server actually consumes, so a new consumed method breaks the
 		// type check instead of silently staying behind.
-		const manager = { begin, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
+		const manager = { begin, beginForAuthenticate, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
 			SsoFlowManager,
-			"begin" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
+			"begin" | "beginForAuthenticate" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
 		>
 		return {
 			manager: manager as SsoFlowManager,
 			begin,
+			beginForAuthenticate,
 			awaitResult,
 			selectOrg,
 			cancel,
@@ -1613,10 +1618,9 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 			expect(result).toEqual({})
 			// Region pinned from the method id — never setPendingOAuthRegion.
-			expect(sso.begin).toHaveBeenCalledWith({ region: "us" })
+			expect(sso.beginForAuthenticate).toHaveBeenCalledWith("us")
 			expect(sso.awaitResult).toHaveBeenCalledWith({ requestId: "req-1" })
-			// The settle tail runs server-side on the settled credential.
-			expect(sso.takeSettledCredential).toHaveBeenCalled()
+			expect(sso.takeSettledCredential).toHaveBeenCalledExactlyOnceWith({ requestId: "req-1" }, "org-1")
 			expect(updateModelsConfig).toHaveBeenCalledWith(join(tempAgentDir, "models.json"), "castai_v1_sso-token", {
 				allowCachedFallback: true,
 				organizationId: "org-1",
@@ -2884,6 +2888,41 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 		const result = await promptP
 		expect(result.stopReason).toBe("end_turn")
+	})
+
+	it("keeps a follow-up's expanded text when a matching steer is consumed later", async () => {
+		const { conn: recordingConn, updates } = createRecordingConnection()
+		const localAgent = new KimchiAcpAgent(recordingConn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		const { sessionId: sid } = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "queue_update", steering: [], followUp: ["expanded source"] } as AgentSessionEvent)
+			sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
+			fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+			fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+			fake.emit(agentEnd())
+		}
+		const sessions = Reflect.get(localAgent, "sessions") as Map<
+			string,
+			{ steerEchoRewrites: Array<{ original: string; rewritten: string }> }
+		>
+		const promptP = localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "go" }] })
+		await promptP
+
+		const echoed = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
+		expect(echoed).toHaveLength(2)
+		expect(echoed.map((item) => item.update)).toMatchObject([
+			{
+				content: { type: "text", text: "expanded source" },
+			},
+			{
+				content: { type: "text", text: "/skill:review" },
+			},
+		])
 	})
 
 	// Arms a turn that hangs until abort() runs — emulating a still-running
@@ -4450,9 +4489,9 @@ describe("KimchiAcpAgent messageId on streaming chunks", () => {
 
 // Per-message model attribution (docs/acp-model-attribution.md): the first
 // chunk emitted for a messageId carries `_meta["kimchi.dev"]` naming the
-// served and requested models as provider refs; later chunks of the same id
-// carry none unless the value changed (a mid-stream responseModel
-// correction). Replay after loadSession re-emits it from the persisted
+// served and requested models as provider refs. Later timestamped text chunks
+// preserve that attribution; thought chunks stay deduplicated unless the value
+// changed (a mid-stream responseModel correction). Replay after loadSession re-emits it from the persisted
 // message tuple, so attribution survives reload.
 describe("KimchiAcpAgent per-message model attribution", () => {
 	let fake: FakeAgentSession
@@ -4516,7 +4555,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		return updates.filter((u) => u.update.sessionUpdate === update).map((u) => u.update._meta)
 	}
 
-	it("attaches _meta on the first chunk of a message and not on later chunks", async () => {
+	it("sends model attribution and source time only on a message's first chunk", async () => {
 		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -4531,10 +4570,39 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			undefined,
 		])
+	})
+
+	it("preserves emitted attribution on a message_end text remainder", async () => {
+		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			emitDelta("text_delta", 0, "hel", routed)
+			fake.emit({
+				type: "message_end",
+				message: partialMessage({
+					model: "auto",
+					responseModel: "glm-5.3",
+					content: [{ type: "text", text: "hello" }],
+				}),
+			})
+			fake.emit(agentEnd())
+		}
+
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] })
+
+		const expectedMeta = {
+			"kimchi.dev": {
+				modelId: "kimchi-dev/glm-5.3",
+				requestedModelId: "kimchi-dev/auto",
+				sourceTimestamp: "1970-01-01T00:00:00.000Z",
+			},
+		}
+		expect(metasFor("agent_message_chunk")).toEqual([expectedMeta, undefined])
 	})
 
 	it("attaches the same _meta on the first agent_thought_chunk", async () => {
@@ -4557,7 +4625,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		])
 	})
 
-	it("re-attaches a corrected _meta when responseModel arrives mid-stream", async () => {
+	it("re-sends source time with corrected model attribution", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// First delta: the pick is not yet known — attribution falls back to
@@ -4574,12 +4642,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			undefined,
@@ -4599,6 +4669,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4625,6 +4696,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4656,6 +4728,8 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 			.filter((u) => u.update.sessionUpdate === "agent_message_chunk")
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(texts).toEqual(["first paragraph\nsecond paragraph"])
+		// The notice is synthesized: no source time, no attribution.
+		expect(metasFor("agent_message_chunk")).toEqual([undefined])
 	})
 
 	it("emits a zero-length correction chunk when responseModel arrives only at message_end", async () => {
@@ -4686,12 +4760,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4736,6 +4812,9 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 
 		// Both corrections are zero-length and carry the corrected tuple.
 		const corrected = { "kimchi.dev": { modelId: "kimchi-dev/glm-5.3", requestedModelId: "kimchi-dev/auto" } }
+		const correctedText = {
+			"kimchi.dev": { ...corrected["kimchi.dev"], sourceTimestamp: "1970-01-01T00:00:00.000Z" },
+		}
 		const emptyChunks = updates.filter((u) => {
 			if (u.update.sessionUpdate !== "agent_message_chunk" && u.update.sessionUpdate !== "agent_thought_chunk")
 				return false
@@ -4744,7 +4823,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		})
 		expect(emptyChunks.map((u) => [u.update.sessionUpdate, u.update._meta])).toEqual([
 			["agent_thought_chunk", corrected],
-			["agent_message_chunk", corrected],
+			["agent_message_chunk", correctedText],
 		])
 	})
 
@@ -4794,12 +4873,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -6193,6 +6274,41 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		])
 	})
 
+	it("sends live terminal tool updates without a result time", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "tc-source", toolName: "bash", args: { command: "x" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "tc-source",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "captured result" }] },
+				isError: false,
+			})
+			const message = {
+				role: "toolResult" as const,
+				toolCallId: "tc-source",
+				toolName: "bash",
+				content: [{ type: "text" as const, text: "captured result" }],
+				details: {},
+				isError: false,
+				timestamp: 1_700_000_100_001,
+			}
+			fake.emit({ type: "message_start", message })
+			fake.emit({ type: "message_end", message })
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const toolUpdates = updates.filter((u) => u.update.sessionUpdate === "tool_call_update")
+		expect(toolUpdates.at(-1)?.update).toMatchObject({
+			toolCallId: "kt.bash.0",
+			status: "completed",
+			_meta: { piToolCallId: "tc-source" },
+		})
+		// Replay carries resultCreatedAt; live clients already know when the terminal arrived.
+		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
+	})
+
 	// Helper to build a toolcall_delta message_update event with a given toolCallId,
 	// name and partial arguments. Used by the incremental-delta streaming tests below.
 	function makeToolcallDelta(toolCallId: string, name: string, args: Record<string, unknown>): AgentSessionEvent {
@@ -6878,14 +6994,19 @@ describe("generated artifacts (live turns)", () => {
 		rmSync(tmpDir, { recursive: true, force: true })
 	})
 
-	const assistantMessageEnd = (text: string, content?: unknown[]): AgentSessionEvent => ({
+	const assistantMessageEnd = (text: string, content?: unknown[], timestamp = 0): AgentSessionEvent => ({
 		type: "message_end",
-		message: makeAssistantMessage(content ?? [{ type: "text", text }]),
+		message: makeAssistantMessage(content ?? [{ type: "text", text }], timestamp),
 	})
 
 	// Emits one text_delta/thinking_delta on the given content index (mirrors
 	// the model-attribution suite's emitDelta helper).
-	const emitDelta = (type: "text_delta" | "thinking_delta", contentIndex: number, delta: string): void => {
+	const emitDelta = (
+		type: "text_delta" | "thinking_delta",
+		contentIndex: number,
+		delta: string,
+		timestamp = 0,
+	): void => {
 		fake.emit({
 			type: "message_update",
 			assistantMessageEvent: {
@@ -6894,7 +7015,7 @@ describe("generated artifacts (live turns)", () => {
 				contentIndex,
 				partial: {} as unknown as AssistantMessage,
 			},
-			message: makeAssistantMessage(),
+			message: makeAssistantMessage(undefined, timestamp),
 		})
 	}
 
@@ -6982,11 +7103,12 @@ describe("generated artifacts (live turns)", () => {
 
 	it("emits tool-declared artifacts mid-turn (before review UI), no duplicate at turn end", async () => {
 		const plan = join(tmpDir, "plan.md")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(plan, "# Plan")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// A text block must already exist for mid-turn attachment.
-			emitDelta("text_delta", 0, "First part ")
+			emitDelta("text_delta", 0, "First part ", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-declare",
@@ -7004,8 +7126,8 @@ describe("generated artifacts (live turns)", () => {
 				isError: false,
 			})
 			// Streaming continues for the same turn AFTER tool completion.
-			emitDelta("text_delta", 0, "second part")
-			fake.emit(assistantMessageEnd("First part second part"))
+			emitDelta("text_delta", 0, "second part", sourceTimestamp)
+			fake.emit(assistantMessageEnd("First part second part", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 		const res = await agent.prompt({ sessionId, prompt: [{ type: "text", text: "plan" }] })
@@ -7014,6 +7136,11 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].uri).toBe(pathToFileURL(plan).href)
+		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
+			modelId: "anthropic/claude",
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
+		})
 		const chipIdx = updates.findIndex(
 			(u) =>
 				u.update.sessionUpdate === "agent_message_chunk" &&
@@ -8027,10 +8154,11 @@ describe("generated artifacts (live turns)", () => {
 	// carried — otherwise the chip chunk would wipe the model label.
 	it("merges the block's model attribution into the artifact chunk meta", async () => {
 		const target = join(tmpDir, "slides.pptx")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(target, "pptx")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
-			emitDelta("text_delta", 0, "Here.")
+			emitDelta("text_delta", 0, "Here.", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-merge",
@@ -8044,7 +8172,7 @@ describe("generated artifacts (live turns)", () => {
 				result: { content: [{ type: "text", text: "done" }] },
 				isError: false,
 			})
-			fake.emit(assistantMessageEnd("Here."))
+			fake.emit(assistantMessageEnd("Here.", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 
@@ -8054,8 +8182,10 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
 			modelId: expect.stringContaining("claude"),
 			requestedModelId: expect.stringContaining("claude"),
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
 		})
 	})
 
@@ -8267,11 +8397,13 @@ describe("generated artifacts (replay)", () => {
 					uri: content.uri,
 					name: content.name,
 					mimeType: content.mimeType,
+					meta,
 				},
 			]
 		})
 
 	it("emits artifact link chunks for a turn whose tool call produced a file", async () => {
+		const sourceTimestamp = 1_700_000_000_123
 		const fake = new FakeAgentSession("loaded-artifacts")
 		fake.branch = [
 			userTextEntry("make slides", "u1", null),
@@ -8282,6 +8414,7 @@ describe("generated artifacts (replay)", () => {
 				],
 				"a1",
 				"u1",
+				sourceTimestamp,
 			),
 			// The file need not exist anymore — replay skips the existence check.
 			toolResultEntry("tc-r1", "bash", "saved to assets/out.pptx", false, "tr1", "a1"),
@@ -8310,6 +8443,12 @@ describe("generated artifacts (replay)", () => {
 			name: "out.pptx",
 			uri: pathToFileURL("/tmp/assets/out.pptx").href,
 			mimeType: expect.stringContaining("presentationml"),
+			meta: {
+				type: "artifact",
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+				sourceTimestamp: "2023-11-14T22:13:20.123Z",
+			},
 		})
 		// Same messageId as the replayed text chunk — the chip attaches to the
 		// turn's last text block, reusing the block id (live/replay parity)
@@ -12259,6 +12398,31 @@ describe("setSessionConfigOption", () => {
 			expect((outcome?.update as { content: { text: string } }).content.text).not.toContain("fake compaction summary")
 		})
 
+		it("holds sign-in admission while direct compaction is still starting", async () => {
+			const fake = new FakeAgentSession("test-session-compact-admission")
+			let finishCompaction!: () => void
+			fake.compactImpl = async () => {
+				await new Promise<void>((resolve) => {
+					finishCompaction = resolve
+				})
+				return { summary: "summary", firstKeptEntryId: "entry-1", tokensBefore: 100 }
+			}
+			const { agent } = makeRecordingAgent(fake)
+			const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const compacting = agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })
+			try {
+				await vi.waitFor(() => expect(fake.compactCalls).toHaveLength(1))
+				expect(fake.isCompacting).toBe(false)
+				await expect(agent.unstable_logout({})).rejects.toThrow(/Wait for current work/)
+				await expect(agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })).rejects.toThrow(
+					/compaction is already in progress/,
+				)
+			} finally {
+				finishCompaction?.()
+			}
+			await expect(compacting).resolves.toMatchObject({ status: "completed" })
+		})
+
 		it("omits the token count when the compaction result has none", async () => {
 			const fake = new FakeAgentSession("test-session-compact-notokens")
 			fake.compactImpl = async () => ({
@@ -13787,7 +13951,7 @@ function assistantTextEntry(text: string, id = "a1", parentId: string | null = n
 // Variant that builds an assistant entry from arbitrary content blocks (text,
 // thinking, toolCall). Used by replay tests to drop in mixed-block fixtures
 // without re-spelling the message envelope each time.
-function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null): unknown {
+function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null, timestamp = 0): unknown {
 	return {
 		type: "message",
 		id,
@@ -13808,7 +13972,7 @@ function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | 
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			},
 			stopReason: "stop",
-			timestamp: 0,
+			timestamp,
 		},
 	}
 }
@@ -14766,6 +14930,12 @@ describe("KimchiAcpAgent loadSession", () => {
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(messageTexts).toEqual(["before ", " after"])
 		expect(thoughtTexts).toEqual(["inner", "raw thought"])
+		expect(updates.find((u) => u.update.sessionUpdate === "agent_thought_chunk")?.update._meta).toEqual({
+			"kimchi.dev": {
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+			},
+		})
 	})
 
 	it("treats a concurrent session/cancel during replay as a no-op (no turn active)", async () => {
@@ -17185,6 +17355,7 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		title?: string
 		rawInput?: unknown
 		rawOutput?: { content?: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }
+		_meta?: Record<string, unknown>
 	}
 	const toolCalls = (): ToolCallWireUpdate[] =>
 		updates.filter((u) => u.update.sessionUpdate === "tool_call").map((u) => u.update as unknown as ToolCallWireUpdate)
@@ -17510,6 +17681,9 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayCalls[0]?.status).toBe("in_progress")
 		const replayUpdates = updatesFor(heldAcpId)
 		expect(replayUpdates[0]?.status).toBe("in_progress")
+		expect(replayUpdates[0]?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(replayUpdates[0]?.rawOutput).toBeDefined()
+		expect(replayUpdates[0]?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 		expect(replayUpdates.some(isTerminal)).toBe(false)
 
 		// The exit watcher still owns finality after the reload.
@@ -17574,11 +17748,15 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayed.some((u) => u.status === "in_progress")).toBe(false)
 		// The replayed outcome is the persisted settle: terminal details matching
 		// the terminal status, no in-flight handoff markers.
-		const details = replayed[replayed.length - 1]?.rawOutput?.details
+		const finalUpdate = replayed[replayed.length - 1]
+		const details = finalUpdate?.rawOutput?.details
 		expect(details?.handoff).toBeUndefined()
 		expect(details?.exited).toBe(true)
-
 		expect(details?.exitCode).toBe(0)
+		// The selected settle has no source ToolResultMessage time. It must not
+		// inherit the handoff's valid timestamp: 0, nor leak replay-local time.
+		expect(finalUpdate?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(finalUpdate?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 	})
 
 	// Regression for the wake-replay zombie row (settle→wake transcript):

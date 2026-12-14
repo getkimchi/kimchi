@@ -9,8 +9,7 @@ import { createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 
 vi.mock("../../config.js", () => ({
-	getEnvironmentApiKey: () => undefined,
-	readApiKeyFromConfigFile: () => undefined,
+	resolveEffectiveApiKey: () => undefined,
 	resolveEndpoints: () => ({ castApiUrl: "https://gateway.invalid" }),
 }))
 
@@ -121,7 +120,7 @@ describe("org-gateway provider authentication", () => {
 
 	it("resolves the current provider token on each request and retains the organization header", async () => {
 		const { buildBuiltinGatewayServer, GATEWAY_SERVER_NAME } = await import("./gateway.js")
-		const gateway = buildBuiltinGatewayServer()
+		const gateway = buildBuiltinGatewayServer(cwd)
 		if (!gateway) throw new Error("expected the built-in gateway entry")
 		const { createMcpAdapter } = await import("pi-mcp-adapter")
 		let currentToken = FIRST_TOKEN
