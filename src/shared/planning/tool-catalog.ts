@@ -89,7 +89,6 @@ export const WRITE_TOOLS: ToolEntry[] = [
 
 const PLANNING_CORE_TOOLS = SHARED_CORE_TOOLS.filter((tool) => tool.name !== "mcp")
 
-export function getToolsForProfile(profile: ToolProfile): ToolEntry[] {
-	void profile
+export function getToolsForProfile(_profile: ToolProfile): ToolEntry[] {
 	return [...PLANNING_CORE_TOOLS, ...ADHOC_MODE_TOOLS, ...SHARED_PLANNING_TOOLS, ...WRITE_TOOLS]
 }

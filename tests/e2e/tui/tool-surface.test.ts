@@ -7,12 +7,13 @@
  * With ferment enabled (the default), that idle snapshot activated upstream's
  * default-inactive extension tools (`codemode`, `tool_search`) even when the
  * user never configured them — while a ferment-disabled session skipped the
- * snapshot and correctly kept them out. The idle profile now derives from the
- * active surface upstream maintains, so both toggles behave identically.
+ * snapshot and correctly kept them out. Outside Plan Mode no profile is
+ * applied, so the chat surface is the one upstream maintains and both toggles
+ * behave identically.
  *
  * Baseline update (#1756): the guided codemode extension is now default-active
- * by design, so `codemode` belongs on the wire in every chat session; the idle
- * profile must additionally NOT cause its default-off state to flip back.
+ * by design, so `codemode` belongs on the wire in every chat session; outside
+ * Plan Mode no profile is applied to override that upstream-maintained state.
  * `tool_search` remains default-inactive upstream and must stay out in all
  * four scenarios (it is the name that still witnesses the registry-union bug).
  *
