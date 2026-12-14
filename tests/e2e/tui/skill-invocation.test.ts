@@ -13,13 +13,19 @@ test("invoking a loose skill includes its base directory before the first infere
 		{
 			artifactName: "skill-invocation-loose",
 			trustWorkDir: true,
+			seedHome: (_homeDir, workDir) => {
+				const skillsDir = join(workDir, ".kimchi", "skills")
+				mkdirSync(skillsDir, { recursive: true })
+				writeFileSync(
+					join(skillsDir, "loose.md"),
+					"---\nname: loose\ndescription: Loose skill\n---\nRead ./notes.md next to this file.",
+				)
+			},
 			responses: [{ stream: ["Acknowledged."], responseModel: "kimi-k3" }],
 		},
 		async (fixture, trace) => {
 			const skillsDir = join(realpathSync(fixture.workDir), ".kimchi", "skills")
 			const skillFile = join(skillsDir, "loose.md")
-			mkdirSync(skillsDir, { recursive: true })
-			writeFileSync(skillFile, "---\nname: loose\ndescription: Loose skill\n---\nRead ./notes.md next to this file.")
 
 			terminal.submit("/skill:loose go")
 			await waitForText(terminal, "Acknowledged.", { timeoutMs: STREAM_TIMEOUT_MS })
