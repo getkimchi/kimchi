@@ -453,7 +453,9 @@ Map each assistant turn to a **task class** based on the dominant activity in th
 | `build` | `edit`, `write`, `bash` (compilation / test execution) dominates |
 | `review` | `lsp_diagnostics`, review comments |
 | `research` | `web_search`, `web_fetch` calls |
-| `orchestration` | `Agent`, `resume_subagent`, `get_subagent_result` |
+| `orchestration` | `Agent`, `resume_subagent`, `get_subagent_result`, `start_ferment_step`, `complete_ferment_step` |
+
+The two legacy `*_ferment_step` names are retained only as classification aliases for previously recorded V1 transcripts. They do not trigger V1 re-registration, resume, lifecycle mutation, or replay.
 
 If a turn has mixed tools, classify by the most frequent tool family. If tie, prefer: orchestration > plan > build > review > research > explore.
 
