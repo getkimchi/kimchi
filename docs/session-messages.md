@@ -47,7 +47,10 @@ The agent uses three tools:
   still lists live sessions read-only; after a no, it lists subagents and points to
   `/session-messages enable`.
   A session's name is its session name (set with `/name` or picked after the first turn)
-  or, before that, the folder name. The ref is the last six characters of the session id.
+  or, before that, the folder name. The ref normally uses the last six characters of the
+  session id. If you resume an open session in another terminal, the second terminal gets
+  a temporary ref so replies go to the terminal that sent the message. Both terminals
+  still share one saved conversation. Use `/branch <name>` for a separate conversation.
 - `message_agent` takes `to` and the text. `to` is a subagent ID, a session name or tag, or
   `name [ref]` when two sessions share a name. A subagent ID wins over a session name.
 - `watch_session` takes a session and sends one notice back when that session finishes its
