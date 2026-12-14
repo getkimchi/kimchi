@@ -336,7 +336,7 @@ describe("apply", () => {
 		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash"])
 	})
 
-	it("planning-adhoc profile includes Ferment V2 state tools and excludes legacy Ferment/write tools", () => {
+	it("planning-adhoc profile includes Ferment V2 state tools and excludes write tools", () => {
 		const pi = makeMockPi()
 
 		apply("planning-adhoc", "adhoc", pi)

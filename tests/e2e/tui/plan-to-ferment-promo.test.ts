@@ -89,7 +89,7 @@ test("plan-to-ferment promotion — Start as ferment starts the ordinary V3 flow
 			const approvedTurn = JSON.stringify(approvedRequest?.body)
 			expect(approvedTurn).toContain("## /ferment run")
 			expect(approvedTurn).toContain("Implement a streaming think parser")
-			trace.step("approved plan sent a normal user turn with the V3 nudge and no V1 state or tools")
+			trace.step("approved plan sent a normal user turn with the V3 nudge")
 		},
 	)
 })

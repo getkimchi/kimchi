@@ -48,10 +48,4 @@ describe("plan-mode-supplement", () => {
 			expect(planModeSupplement).toContain("## Chunks")
 		})
 	})
-
-	describe("no ferment-specific content", () => {
-		it("does not reference confirm_ferment_completion_criteria", () => {
-			expect(planModeSupplement).not.toContain("confirm_ferment_completion_criteria")
-		})
-	})
 })

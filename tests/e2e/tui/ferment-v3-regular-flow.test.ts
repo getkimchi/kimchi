@@ -46,7 +46,7 @@ test("an idle /ferment sends an ordinary prompt with the research-and-scope nudg
 			const body = JSON.stringify(request.body)
 			expect(body).toContain("explain the existing answer file")
 			expect(fullText(terminal)).not.toContain("Ferment couldn't open a PR")
-			trace.step("ordinary no-change flow kept the run active with no V1 tools or hidden turn")
+			trace.step("ordinary no-change flow kept the run active with no hidden turn")
 		},
 	)
 })
