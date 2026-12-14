@@ -2013,13 +2013,14 @@ describe("ensureHideThinkingBlockDefault", () => {
 })
 
 describe("firstRunSettingsDefaults", () => {
-	it("seeds the explicit new-user default set with the migration marker and no collapseWork", () => {
+	it("seeds the explicit new-user default set with the migration markers and no collapseWork", () => {
 		expect(firstRunSettingsDefaults()).toEqual({
 			quietStartup: true,
 			theme: "kimchi-minimal",
 			retry: RETRY_DEFAULTS,
 			hideThinkingBlock: true,
 			collapseWorkMigration: 1,
+			permissionModeMigration: 1,
 		})
 	})
 

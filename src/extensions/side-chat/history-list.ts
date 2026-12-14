@@ -10,10 +10,10 @@ import {
 	type Component,
 	type Focusable,
 	SelectList,
-	type SelectListTheme,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui"
+import { selectListTheme } from "../../components/select-list-theme.js"
 
 export interface HistoryItem {
 	id: string
@@ -77,16 +77,5 @@ export class HistoryList implements Component, Focusable {
 
 	invalidate(): void {
 		this.list?.invalidate()
-	}
-}
-
-/** `getSelectListTheme()` reads the module-global theme; build it from the one passed in. */
-function selectListTheme(theme: Theme): SelectListTheme {
-	return {
-		selectedPrefix: (text) => theme.fg("accent", text),
-		selectedText: (text) => theme.fg("accent", text),
-		description: (text) => theme.fg("muted", text),
-		scrollInfo: (text) => theme.fg("muted", text),
-		noMatch: (text) => theme.fg("muted", text),
 	}
 }

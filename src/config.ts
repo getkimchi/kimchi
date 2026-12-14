@@ -6,6 +6,7 @@ import type { RetrySettings } from "@earendil-works/pi-coding-agent"
 import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { readJson, writeJson } from "./config/json.js"
+import { PERMISSION_MODE_MIGRATION_KEY, PERMISSION_MODE_MIGRATION_VERSION } from "./extensions/permissions/constants.js"
 import { COLLAPSE_WORK_MIGRATION_KEY, COLLAPSE_WORK_MIGRATION_VERSION } from "./extensions/work-collapse-settings.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
@@ -176,8 +177,8 @@ export function upgradeLegacyRetrySettings(retry: unknown): RetrySettings | unde
  * exists these values are never rewritten (see the `ensure*` helpers below,
  * which only fill gaps for files predating a given key). `collapseWork` is
  * left unset on purpose, so it follows the reader default and a later change
- * of that default reaches the user. The migration marker means a brand-new
- * file is never touched by the collapseWork migration.
+ * of that default reaches the user. The migration markers mean a brand-new
+ * file is never touched by the collapseWork or permission-mode migration.
  */
 export function firstRunSettingsDefaults(): Record<string, unknown> {
 	return {
@@ -188,6 +189,7 @@ export function firstRunSettingsDefaults(): Record<string, unknown> {
 		retry: structuredClone(RETRY_DEFAULTS),
 		hideThinkingBlock: true,
 		[COLLAPSE_WORK_MIGRATION_KEY]: COLLAPSE_WORK_MIGRATION_VERSION,
+		[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
 	}
 }
 

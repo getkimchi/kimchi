@@ -92,7 +92,13 @@ import {
 } from "./classifier-health.js"
 import { resolveClassifierCandidates } from "./classifier-models.js"
 import { registerCommands } from "./commands.js"
-import { type LoadedConfig, loadConfig } from "./config.js"
+import {
+	type LoadedConfig,
+	loadConfig,
+	takeLegacyDefaultMigrationNotice,
+	whenConfigWritesSettled,
+	writeDefaultModeToUserConfig,
+} from "./config.js"
 import {
 	BUILTIN_DENY,
 	DANGEROUS_BYPASS_FLAG,
@@ -965,6 +971,109 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, mode, reason)
 	}
 
+	/** Mode-change reasons that count as the user changing a setting. The sticky
+	 *  user-config write must not fire for lifecycle-driven moves — ferment
+	 *  elevation/restore, plan-approval release, org-policy clamps, questionnaire
+	 *  promotion, spawn-failure reverts — those are per-session state, not a
+	 *  preference the user wants every future session to start in.
+	 *
+	 *  A controller set (an ACP client's set_config_option) is not saved either:
+	 *  an ACP client keeps its own default mode and sends it with each new
+	 *  session (Kimchi Studio does, from its Chat/Code settings), so saving it
+	 *  would overwrite the mode the user picked in the TUI every time. */
+	const STICKY_USER_MODE_REASONS: ReadonlySet<ModeChangeReason> = new Set(["user_shift_tab", "command"])
+
+	/**
+	 * Persist a user-chosen mode as `defaultMode` in the user's global
+	 * permissions.json so it survives restarts and new sessions, and warn when
+	 * a higher-precedence source (KIMCHI_PERMISSIONS env, a trusted project or
+	 * local config, a --permissions-config override) will keep the saved choice
+	 * from being the effective mode of new sessions. Never throws: a refused or
+	 * failed write degrades to a warning and the session keeps its runtime mode.
+	 * The write runs in the background (it may wait for another process's
+	 * lock); saves queue in call order, and session shutdown waits for them.
+	 */
+	function persistStickyDefaultMode(ctx: ExtensionContext, mode: PermissionMode): void {
+		void writeDefaultModeToUserConfig(mode)
+			.then((result) => {
+				if (!result.written) {
+					warnStickyOnce(ctx, `permissions: could not save default mode: ${result.error}`)
+					return
+				}
+				const override = stickyDefaultOverrideFor(ctx, mode)
+				if (override) warnStickyOnce(ctx, `permissions: default mode saved, but ${override}`)
+			})
+			.catch(() => {
+				// The session may have ended before the save settled: nowhere to report.
+			})
+	}
+
+	/** Sticky-save warnings already shown in this session. Cycling with
+	 *  shift+tab saves on every step; the same override or failure is reported
+	 *  once instead of on every keypress. */
+	const shownStickyWarnings = new Set<string>()
+
+	function warnStickyOnce(ctx: ExtensionContext, message: string): void {
+		if (shownStickyWarnings.has(message)) return
+		shownStickyWarnings.add(message)
+		notifyUser(ctx, message, "warning")
+	}
+
+	/** Human-readable name of the higher-precedence source that wins new sessions
+	 *  over the saved user default, or undefined when the save takes effect.
+	 *  Exactly one warning names the single highest-precedence source that
+	 *  applies — a matching source is silent and masks every lower one, since
+	 *  the lower source cannot be effective anyway. */
+	function stickyDefaultOverrideFor(ctx: ExtensionContext, mode: PermissionMode): string | undefined {
+		const cliConfigPath = cliPermissionsConfigPath()
+		const { loaded } = loadConfig({ cwd: ctx.cwd, cliConfigPath })
+		// What a new session launched like this one starts in: the startup
+		// precedence, minus the runtime and resumed-session modes it won't have.
+		const next = resolveMode({
+			flag: cliMode,
+			env: process.env[PERMISSIONS_ENV_KEY],
+			config: loaded.config.defaultMode,
+		})
+		if (next.mode === mode) return undefined
+		if (next.source === "flag") {
+			const flagName =
+				next.mode === "plan" ? "--plan" : next.mode === "auto" ? "--auto" : "--yolo / --dangerously-skip-permissions"
+			return `the ${flagName} launch flag overrides it in sessions launched with that flag`
+		}
+		if (next.source === "env")
+			return `the KIMCHI_PERMISSIONS=${next.mode} environment variable overrides it in new sessions`
+		// A file that fails to load above every file setting a mode forces
+		// "default" (loadConfig), whatever the user's file says.
+		if (loaded.brokenModeFile)
+			return `${loaded.brokenModeFile} fails to load, so new sessions start in "default" until it is fixed`
+		// A --permissions-config file replaces the global choice entirely, even a
+		// sparse one with no defaultMode of its own: the session then falls back to
+		// the built-in default instead of the user's file.
+		if (cliConfigPath)
+			return `the --permissions-config file (${loaded.paths.cliOverride ?? cliConfigPath}) replaces the global choice in new sessions`
+		switch (loaded.defaultModeSource) {
+			case "local":
+				return `${loaded.paths.local} overrides it in new sessions`
+			case "project":
+				return `${loaded.paths.project} overrides it in new sessions`
+			default:
+				return undefined
+		}
+	}
+
+	/** A permissions CLI flag. A worker has no flags of its own registered, so
+	 *  it reads the parent process's parsed arguments. */
+	function readCliFlag(name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined {
+		if (!isWorker) return pi.getFlag(name)
+		const value = getParsedCliArgs().options[name]
+		return Array.isArray(value) ? value.join(",") : value
+	}
+
+	function cliPermissionsConfigPath(): string | undefined {
+		const value = readCliFlag("permissions-config")
+		return typeof value === "string" ? value : undefined
+	}
+
 	function allRules(): Rule[] {
 		if (isWorker) return [...session.all(), ...(workerRules ?? [...configRules, ...builtinRules])]
 		return [...session.all(), ...configRules, ...builtinRules]
@@ -1178,6 +1287,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		appliedPermissionMode = next
 		if (reason !== "session_start" && reason !== "org_policy" && next.initiatedBy === "user")
 			maybePersistPermissionMode(ctx, reason)
+		if (!isWorker && next.initiatedBy === "user" && STICKY_USER_MODE_REASONS.has(reason))
+			persistStickyDefaultMode(ctx, next.mode)
 		pi.events.emit(PERMISSION_EVENTS.MODE_CHANGED, { from, to: next, reason })
 	}
 
@@ -1292,15 +1403,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		})
 
 	function doLoadConfig(ctx: ExtensionContext): { errors: string[] } {
-		const cliOptions = isWorker ? getParsedCliArgs().options : undefined
-		const readCliFlag = (name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined => {
-			if (!isWorker) return pi.getFlag(name)
-			const value = cliOptions?.[name]
-			return Array.isArray(value) ? value.join(",") : value
-		}
 		const { loaded: lc, errors } = loadConfig({
 			cwd: ctx.cwd,
-			cliConfigPath: readCliFlag("permissions-config") as string | undefined,
+			cliConfigPath: cliPermissionsConfigPath(),
 			cliAllow: splitFlag(readCliFlag("allow-tool")),
 			cliDeny: splitFlag(readCliFlag("deny-tool")),
 		})
@@ -1431,7 +1536,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current: PermissionModeState =
 			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
-		if (initial.requested !== current.mode) {
+		// The built-in default is not a request: when the org policy disallows
+		// it, the session starts in the nearest allowed mode without a warning
+		// every session — nobody asked for the mode that was refused.
+		const requestedBuiltinDefault = initial.state.source === "config" && loaded.defaultModeConfigured !== true
+		if (initial.requested !== current.mode && !requestedBuiltinDefault) {
 			// The org policy silently downgraded the requested startup mode (CLI
 			// flag, env, persisted entry, config default). Say so — the status line
 			// shows the effective mode, but nothing else explains the difference.
@@ -1439,6 +1548,15 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				`mode "${initial.requested}" is not allowed by your organization's policy — starting in "${current.mode}". ` +
 				`Allowed: ${[...getAllowedModes()].join(", ")}`
 			notifyUser(ctx, message, "warning")
+		}
+		// UI-only: a print session's stdout is its answer. It stays pending for
+		// the next session with a UI in this process (ACP hosts many).
+		if (ctx.hasUI && takeLegacyDefaultMigrationNotice()) {
+			ctx.ui.notify(
+				"Permissions: Kimchi now starts in auto mode. Safe tool calls run without asking, while others still require approval.\n" +
+					"To change the mode, run /permissions or press Shift+Tab.",
+				"info",
+			)
 		}
 		let next = current
 		// Active ferment → elevate so scoping/lifecycle work can proceed without
@@ -1664,7 +1782,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		})
 	})
 
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		if (isWorker) {
 			// The run is over. A call that was allowed but whose result never
 			// arrived (the run was stopped first) did not complete.
@@ -1692,6 +1810,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		currentCtx = undefined
 		appliedPermissionMode = undefined
 		applyingPermissionMode = false
+		// A mode chosen just before quitting must still reach the user config.
+		await whenConfigWritesSettled()
 	})
 
 	if (!isWorker) {
@@ -2779,6 +2899,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			getSession: () => session,
 			getLoaded: () => loaded,
 			getPermissionMode: () => getRuntimePermissionMode().mode,
+			// Read fresh: a sticky save lands in the background, after the picker opened.
+			getSavedDefaultMode: (ctx) =>
+				clampMode(loadConfig({ cwd: ctx.cwd, cliConfigPath: cliPermissionsConfigPath() }).loaded.config.defaultMode),
 			setPermissionMode: (ctx, mode) =>
 				changeMode(ctx, getRuntimePermissionMode().mode, { mode, initiatedBy: "user", source: "runtime" }, "command"),
 			rebuildConfigRules,
