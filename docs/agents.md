@@ -380,8 +380,8 @@ Delivery semantics are preserved, not upgraded: background completions arrive
 as notifications in the branch (including from a foreground agent detached
 with Ctrl+B after the branch), while foreground and resumed agents keep their
 usual surface — no completion notification, result reachable via
-`get_subagent_result`. A Ferment worker's `submit_agent_report` is documented
-against its record, so a report submitted after the branch is still accepted.
+`get_subagent_result`. Bounded continuation remains available through
+`resume_subagent`; legacy lifecycle records are inert on resume.
 
 Starting a fresh session with `/new` behaves like switching to an unrelated
 session (resume, the session picker): local subagents are stopped because a
@@ -406,8 +406,7 @@ again. The stop applies to the attempt the dialog listed: if the agent is
 resumed while the dialog is open, the new attempt keeps running, and its
 completion wakes the model as usual. Cloud agents are not
 listed and keep running. A queued cloud agent also stays queued and starts
-later. Internal system agents (such as the Ferment grader) are not listed or
-stopped either. Ctrl+X still stops the most recent background agent. It is not a user
+later. Ctrl+X still stops the most recent background agent. It is not a user
 stop, so its completion starts a new parent turn, as before.
 See [bash-commands.md](bash-commands.md#stopping-background-commands).
 

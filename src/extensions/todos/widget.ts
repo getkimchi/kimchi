@@ -243,39 +243,14 @@ export function summarizeTodos(sessionId: string): string {
  *  keeps each row tight against the header — row numbers were dropped in
  *  favor of `/todos done <n>` references, so there's no per-row prefix
  *  the indent needs to align with. */
-function todoLine(todo: TodoItem, theme: Theme, scope: TodoScope, spinnerFrame: number, spinning = true): string {
+function todoLine(todo: TodoItem, theme: Theme, spinnerFrame: number, spinning = true): string {
 	const symbol =
 		todo.status === "in_progress" && spinning
 			? BRAILLE_FRAMES[spinnerFrame % BRAILLE_FRAMES.length]
 			: TODO_SYMBOL[todo.status]
-	const isFerment = scope.kind === "ferment"
 	const prefix = " "
 
-	// Phase header — bold accent (bridge-written: "[Phase N] Name")
-	if (isFerment && todo.content.startsWith("[Phase ")) {
-		if (todo.status === "completed") {
-			return `${prefix} ${theme.fg("success", symbol)} ${theme.fg("dim", todo.content)}`
-		}
-		return `${prefix} ${theme.fg("accent", symbol)} ${theme.fg("accent", theme.bold(todo.activeForm ?? todo.content))}`
-	}
-
-	// Ferment step item — dim the prefix arrow (bridge-written: "↳ description")
-	if (isFerment && todo.content.startsWith("↳ ")) {
-		const arrow = "↳ "
-		const text = todo.content.slice(arrow.length)
-		if (todo.status === "completed") {
-			return `${prefix} ${theme.fg("success", symbol)} ${theme.fg("dim", arrow)}${theme.fg("dim", text)}`
-		}
-		if (todo.status === "blocked") {
-			return `${prefix} ${theme.fg("warning", symbol)} ${theme.fg("dim", arrow)}${theme.fg("warning", text)}`
-		}
-		if (todo.status === "in_progress") {
-			return `${prefix} ${theme.fg("accent", symbol)} ${theme.fg("dim", arrow)}${theme.fg("accent", todo.activeForm ?? text)}`
-		}
-		return `${prefix} ${theme.fg("dim", symbol)} ${theme.fg("dim", arrow)}${text}`
-	}
-
-	// All other todos (global, ferment-step sub-tasks) — standard rendering
+	// All todos use ordinary global rendering.
 	if (todo.status === "completed") return `${prefix} ${theme.fg("success", symbol)} ${theme.fg("dim", todo.content)}`
 	if (todo.status === "blocked") return `${prefix} ${theme.fg("warning", symbol)} ${theme.fg("warning", todo.content)}`
 	if (todo.status === "in_progress") {
@@ -287,22 +262,16 @@ function todoLine(todo: TodoItem, theme: Theme, scope: TodoScope, spinnerFrame: 
 /** Numbered row for `/todos` notify output. Applies a `N. ` prefix in place
  *  of the strip's blank indent so the `/todos done <n>` index lines stay
  *  intelligible; the positions restart per scope group. */
-function numberedTodoLine(todo: TodoItem, displayIndex: number, theme: Theme, scope: TodoScope): string {
+function numberedTodoLine(todo: TodoItem, displayIndex: number, theme: Theme): string {
 	const index = `${displayIndex + 1}`.padStart(2)
 	// Notify text is static — use the first spinner frame so in_progress rows
 	// stay distinguishable without the tick. Strip the leading indent (one
 	// space in the strip) and re-prefix with the row number.
-	return todoLine(todo, theme, scope, 0).replace(/^ /, ` ${index}. `)
+	return todoLine(todo, theme, 0).replace(/^ /, ` ${index}. `)
 }
 
 /** Short scope name for the one-line widget header (no "Todos · " prefix). */
-function formatScopeLabel(scope: TodoScope): string {
-	if (scope.kind === "ferment") {
-		return `Ferment (${scope.phaseId})`
-	}
-	if (scope.kind === "ferment-step") {
-		return `Step (${scope.phaseId}/${scope.stepId})`
-	}
+function formatScopeLabel(_scope: TodoScope): string {
 	return "Global"
 }
 
@@ -332,7 +301,7 @@ function buildFullTodoBodyRows(
 		for (const todo of group.todos) {
 			rows.push({
 				kind: "todo",
-				text: todoLine(todo, theme, group.scope, spinnerFrame, spinning),
+				text: todoLine(todo, theme, spinnerFrame, spinning),
 				status: todo.status,
 			})
 		}
@@ -357,65 +326,27 @@ function clampScrollOffset(offset: number, rowCount: number, viewport: number): 
 	return Math.max(0, Math.min(offset, Math.max(0, rowCount - viewport)))
 }
 
-/** Collect all non-empty scopes from the store, grouped by kind.
- *  Returns ferment scopes first (sorted by phaseId), then step scopes,
- *  then global. This lets the widget show the full ferment hierarchy
- *  (phase header + steps, step sub-tasks, global todos) in one view. */
+/** Collect all non-empty global todo scopes. Legacy keys normalize to global. */
 interface WidgetScopeGroup {
 	scope: TodoScope
 	todos: TodoItem[]
 }
 
 function collectWidgetScopes(sessionId: string): WidgetScopeGroup[] {
-	const state = getTodoState(sessionId)
-	const scopeKeys = Object.keys(state.byScope)
-	if (scopeKeys.length === 0) return []
-
-	const fermentScopes: WidgetScopeGroup[] = []
-	const stepScopes: WidgetScopeGroup[] = []
-	let globalGroup: WidgetScopeGroup | undefined
-
-	for (const scopeKey of scopeKeys) {
+	const groups = new Map<TodoScope, TodoItem[]>()
+	for (const [scopeKey, scopeState] of Object.entries(getTodoState(sessionId).byScope)) {
 		let scope: TodoScope | undefined
 		try {
 			scope = parseTodoScopeKey(scopeKey)
 		} catch {
 			continue
 		}
-		const scopeState = state.byScope[scopeKey]
-		if (!scopeState || scopeState.todos.length === 0) continue
-
-		const todos = [...scopeState.todos].sort((a, b) => a.id - b.id)
-
-		if (scope.kind === "global") {
-			globalGroup = { scope, todos }
-			continue
-		}
-
-		if (scope.kind === "ferment") {
-			fermentScopes.push({ scope, todos })
-			continue
-		}
-
-		if (scope.kind === "ferment-step") {
-			stepScopes.push({ scope, todos })
-		}
+		if (scopeState.todos.length === 0) continue
+		const existing = groups.get(scope) ?? []
+		existing.push(...scopeState.todos)
+		groups.set(scope, existing)
 	}
-
-	// Sort ferment scopes by phaseId for stable ordering
-	fermentScopes.sort((a, b) => {
-		const pa = (a.scope as { phaseId: string }).phaseId
-		const pb = (b.scope as { phaseId: string }).phaseId
-		return pa < pb ? -1 : pa > pb ? 1 : 0
-	})
-	stepScopes.sort((a, b) => {
-		const pa = a.scope as { phaseId: string; stepId: string }
-		const pb = b.scope as { phaseId: string; stepId: string }
-		if (pa.phaseId !== pb.phaseId) return pa.phaseId < pb.phaseId ? -1 : 1
-		return pa.stepId < pb.stepId ? -1 : pa.stepId > pb.stepId ? 1 : 0
-	})
-
-	return [...fermentScopes, ...stepScopes, ...(globalGroup ? [globalGroup] : [])]
+	return [...groups].map(([scope, todos]) => ({ scope, todos: [...todos].sort((a, b) => a.id - b.id) }))
 }
 
 /** Count todos across scope groups. */
@@ -454,7 +385,7 @@ export function buildTodoLines(theme: Theme, sessionId: string): string[] {
 		lines.push("")
 		let groupIndex = 0
 		for (const todo of group.todos) {
-			lines.push(numberedTodoLine(todo, groupIndex, theme, group.scope))
+			lines.push(numberedTodoLine(todo, groupIndex, theme))
 			groupIndex++
 		}
 		lines.push("")

@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path"
  * Project-local entries (relative to a directory) whose presence makes a
  * folder trust-requiring for the Kimchi harness: config, permissions, hooks
  * (bash, kimchi-native, claude), skills, agents, memory, MCP servers, tags,
- * plans, ferments, and agent rules (`.agents/rules`).
+ * plans, historical-state trust markers, and agent rules (`.agents/rules`).
  *
  * This is the single source of truth for kimchi-side detection. The pi patch
  * (patches/@earendil-works__pi-coding-agent@1.3.0.patch) embeds the same
@@ -28,6 +28,7 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
 	".kimchi/mcp.json",
 	".kimchi/tags.json",
 	".kimchi/plans",
+	// Untouched historical files still require trust; the runtime does not load them.
 	".kimchi/ferments",
 	".pi/agent/skills",
 	".claude/skills",
@@ -46,7 +47,7 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
  * so pi prompts (or fail-closes headlessly) before loading anything. This
  * gate is the enforcement side: every kimchi-side reader of project-local
  * resources — `loadConfig()`, permissions, bash hooks, skill roots, agents
- * settings/personas/memory, tags, ferment objective files — must consult
+ * settings/personas/memory, and tags — must consult
  * `isProjectScopeAllowed()` and skip project/local scope while it is closed.
  *
  * Fails closed: a cwd with no recorded decision is untrusted, so a cloned

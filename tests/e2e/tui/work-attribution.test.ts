@@ -304,20 +304,14 @@ test("work that /ferment starts records its account from the first planning requ
 			artifactName: "work-scope-ferment",
 			account,
 			gitInit: true,
-			extraArgs: ["--init-git"],
 			models,
-			responses: [{ stream: ["I'll outline the scope."] }],
+			responses: [{ stream: ["Finished reviewing the cache layer."] }],
 		},
 		async (fixture, trace) => {
 			await waitForText(terminal, PROMPT_READY)
-			// Type then submit separately: a one-shot "/ferment\r" can race startup.
-			terminal.write("/ferment")
-			await waitForText(terminal, "/ferment")
-			terminal.submit("")
-			await waitForText(terminal, "would you like to ferment")
-			terminal.submit("Add a cache layer")
-			await waitForText(terminal, "I'll outline the scope.")
-			trace.step("the ferment's planning turn started without a typed message")
+			terminal.submit("/ferment add a cache layer")
+			await waitForText(terminal, "Finished reviewing the cache layer")
+			trace.step("the V3 /ferment run completed an ordinary implementation turn")
 			const sent = new Set(
 				fixture.fake.requests
 					.filter((request) => request.url.startsWith("/openai/v1/chat/completions"))

@@ -667,10 +667,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	// upstream turns those into requestRender() — a hidden indicator that keeps
 	// firing still redraws the screen behind a static prompt. Currently:
 	//   - questionnaire       (questionnaire.ts)
-	//   - ask_user / confirm  (ferment/prompt-ui.ts)
-	//   - permission prompts   (permissions/prompts.ts)
-	//   - step recovery        (ferment/tools/steps.ts)
-	//   - phase boundary       (ferment/tools/phases.ts)
+	//   - permission prompts  (permissions/prompts.ts)
 	// Command handlers (/agents, /theme, /mcp, etc.) do NOT need this — they run
 	// when the agent is idle, so the indicator is already off.
 	// Ferment V2 can hold this same indicator across its settled evaluator call;

@@ -10,7 +10,7 @@ import { getVersion } from "../../utils.js"
 import { resolveRoleGuideline } from "../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import type { ModelRegistry } from "../orchestration/model-registry/index.js"
 import type { ModelRole } from "../orchestration/model-registry/types.js"
-import { isFermentOneshotRequested, isPrintModeEnabled } from "../print-mode.js"
+import { isPrintModeEnabled } from "../print-mode.js"
 import { escapeClosingMarker } from "../steer-marker.js"
 import type { ContextFile } from "./context-files.js"
 import { renderSystemPromptBlocks, type SuppressibleSection } from "./system-prompt-blocks.js"
@@ -437,7 +437,7 @@ function kimchiOwnSections(parts: PromptParts): string[] {
 	// Plain --print sessions skip the ~2,100-token practices payload; the
 	// tool-independent safety rules live in CORE_GUIDELINES, which Kimchi's own
 	// prompt always carries.
-	if (parts.mode === "subagent" || !isPrintModeEnabled() || isFermentOneshotRequested()) {
+	if (parts.mode === "subagent" || !isPrintModeEnabled()) {
 		sections.push(buildWorkingPracticesSection(parts.currentModelId, parts.registry))
 	}
 	if (parts.hasUserLoop) {

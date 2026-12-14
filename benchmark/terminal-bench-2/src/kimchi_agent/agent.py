@@ -297,7 +297,6 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             type="bool",
             default=True,
         ),
-        CliFlag("ferment-oneshot", cli="--ferment-oneshot", type="bool"),
     ]
 
     def __init__(self, *args, **kwargs):
@@ -318,7 +317,9 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
 
         super().__init__(*args, **kwargs)
         if multi_model_requested or self.model_name == "multi-model":
-            raise ValueError("multi-model mode was removed; use model_name='kimchi-dev/auto' or a concrete provider/model")
+            raise ValueError(
+                "multi-model mode was removed; use model_name='kimchi-dev/auto' or a concrete provider/model"
+            )
         self._disable_compaction = disable_compaction
         self._memory_enabled = memory_enabled
         self._ferment_v2_enabled = ferment_v2_enabled
@@ -570,15 +571,6 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
         kimchi_tags = self._merge_kimchi_tags(user_tags)
         self._extra_env["KIMCHI_TAGS"] = kimchi_tags
 
-        # When the bench opts into a one-shot ferment per trial, pin the ferments
-        # directory under /logs/agent — which is bind-mounted to
-        # jobs/<run>/<task>__<trial>/agent/ on the host. The snapshot
-        # (<uuid>.json) and append-only event log (<uuid>.events.jsonl) then end
-        # up alongside kimchi.txt and sessions/ for post-run inspection.
-        ferment_env: dict[str, str] = {}
-        if self._resolved_flags.get("ferment-oneshot"):
-            ferment_env["KIMCHI_FERMENTS_DIR"] = f"{CONTAINER_LOGS_DIR}/ferments"
-
         env = {
             # Configure Kimchi's own harness-level breaker for benchmark runs.
             # Harbor trial retries and non-Kimchi agents use separate policies.
@@ -587,7 +579,6 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             ),
             "KIMCHI_TAGS": kimchi_tags,
             "PI_PACKAGE_DIR": PI_PACKAGE_DIR,
-            **ferment_env,
         }
         # anthropic/* and moonshotai/* models use the native provider APIs;
         # forward the provider key and do NOT set KIMCHI_API_KEY (the gateway

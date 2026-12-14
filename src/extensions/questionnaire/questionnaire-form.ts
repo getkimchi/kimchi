@@ -1,14 +1,10 @@
 /**
  * Shared questionnaire form renderer.
  *
- * One `ui.custom` component, driven by the questionnaire reducer, used by both
- * the generic `questionnaire` tool and ferment's `ask_user` prompt UI. The
- * reducer, key handling, and effect application were already identical between
- * the two call sites; this module also unifies the rendering so there is a
- * single look-and-feel (and a single place to change it).
- *
- * Callers differ only in their header content: the `questionnaire` tool passes
- * a single `title`; ferment's `promptForm` passes `title` + `description`.
+ * The generic `questionnaire` tool uses one `ui.custom` component driven by
+ * the questionnaire reducer. The reducer owns key handling and effect
+ * application; this module owns the component's rendering and look-and-feel.
+ * Callers can provide an optional `title` and `description` for the header.
  */
 
 import { getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent"

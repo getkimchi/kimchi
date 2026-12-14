@@ -36,8 +36,7 @@ These run in every mode that allows them, without the classifier:
 
 - read-only tools and read-only bash commands,
 - `skill`, todo reconciliation, web reads and read-only MCP calls,
-- debugger inspection of a stopped session (`debug_locals`, `debug_backtrace`),
-- the Ferment worker-report tool.
+- debugger inspection of a stopped session (`debug_locals`, `debug_backtrace`).
 
 Two details:
 

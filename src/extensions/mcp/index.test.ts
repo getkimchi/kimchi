@@ -56,7 +56,7 @@ const cliState = vi.hoisted(() => ({
 }))
 const planning = vi.hoisted(() => ({
 	applyCooperativeTweak: vi.fn(() => true),
-	currentProfile: undefined as "planning-adhoc" | "planning-ferment" | "idle" | undefined,
+	currentProfile: undefined as "planning-adhoc" | "idle" | undefined,
 	reapplyCurrentProfile: vi.fn<typeof ToolProfileManager.reapplyCurrentProfile>(() => false),
 	registerReadOnlyToolProvider: vi.fn<typeof ToolProfileManager.registerReadOnlyToolProvider>(() => () => {}),
 }))
@@ -820,17 +820,14 @@ describe("upstream MCP adapter facade", () => {
 
 		planning.currentProfile = undefined
 		cliState.plan = false
-		profiles.apply("idle", "adhoc", harness.api)
+		profiles.clearCurrentProfile(harness.api) // production Plan-exit forgets the profile
 		api.setActiveTools(api.getActiveTools().filter((name) => name !== "mcp"))
-		profiles.reapplyCurrentProfile(harness.api)
+		expect(profiles.reapplyCurrentProfile(harness.api)).toBe(false)
 		expect(harness.getActiveToolNames()).not.toContain("mcp")
 		profiles.resetAll()
 	})
 
-	it.each([
-		"idle",
-		"planning-adhoc",
-	] as const)("keeps adapter removals excluded from later profiles when removed during %s", async (profile) => {
+	it.each(["no profile", "Plan exit"])("keeps adapter removals excluded after resync with %s", async (surface) => {
 		const profiles = await vi.importActual<typeof ToolProfileManager>("../../shared/planning/tool-profile-manager.js")
 		profiles.resetAll()
 		planning.reapplyCurrentProfile.mockImplementation(profiles.reapplyCurrentProfile)
@@ -839,18 +836,22 @@ describe("upstream MCP adapter facade", () => {
 		harness.api.registerTool(tool("read", "Read"))
 		mcpAdapterExtension(harness.api)
 		await start(harness)
-		profiles.apply("idle", "adhoc", harness.api)
 		const api = upstream.api
 		if (!api) throw new Error("Adapter was not installed")
 		api.registerTool(tool("docs_get_issue", "MCP: get_issue"))
 		api.registerTool(tool("docs_delete_issue", "MCP: delete_issue"))
-		profiles.apply(profile, "adhoc", harness.api)
+
+		if (surface === "Plan exit") {
+			const prePlanActive = api.getActiveTools()
+			profiles.apply("planning-adhoc", "adhoc", harness.api)
+			profiles.clearCurrentProfile(harness.api)
+			harness.api.setActiveTools(prePlanActive) // permissions restores through the raw host API
+		}
 
 		// This is upstream's fallback when the host has no unregisterTool.
 		const active = api.getActiveTools()
 		expect(active).toContain("docs_delete_issue")
 		api.setActiveTools(active.filter((name) => name !== "docs_delete_issue"))
-		profiles.apply("idle", "adhoc", harness.api)
 		harness.emitEvent("pi-mcp-adapter/status/v1", { servers: [] })
 
 		expect(harness.getActiveToolNames()).toContain("docs_get_issue")
@@ -1182,23 +1183,6 @@ describe("upstream MCP adapter facade", () => {
 
 		expect(gatewayExecute).toHaveBeenCalledOnce()
 		expect(result).toMatchObject({ content: [{ type: "text", text: "ok" }] })
-	})
-
-	it("keeps MCP blocked for the ferment planning profile", async () => {
-		configState.config = { mcpServers: { docs: { command: "docs" } } }
-		planning.currentProfile = "planning-ferment"
-		permissionState.mode = "auto"
-		const gatewayExecute = vi.fn(tool("mcp", "MCP").execute)
-		const harness = createExtensionApi()
-		mcpAdapterExtension(harness.api)
-		await start(harness)
-		upstream.api?.registerTool({ ...tool("mcp", "MCP"), execute: gatewayExecute })
-
-		const gateway = harness.getRegisteredTools().find(({ name }) => name === "mcp")
-		const result = await gateway?.execute("gateway", { action: "list" }, undefined, undefined, createToolContext())
-
-		expect(gatewayExecute).not.toHaveBeenCalled()
-		expect(result).toMatchObject({ isError: true })
 	})
 
 	it("allows MCP calls outside planning profiles", async () => {
@@ -2316,7 +2300,6 @@ describe("upstream MCP adapter facade", () => {
 		harness.api.registerTool(tool("write", "Write"))
 		mcpAdapterExtension(harness.api)
 		await start(harness)
-		profiles.apply("idle", "adhoc", harness.api)
 		expect(harness.getActiveToolNames()).toEqual(expect.arrayContaining(["read", "write"]))
 
 		const api = upstream.api
