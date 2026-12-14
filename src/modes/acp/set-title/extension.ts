@@ -1,24 +1,12 @@
-// Session title validation and persistence, shared by the canonical ACP
-// `session/set_title` method and the `_kimchi.dev/set_session_title` extension.
-//
-// Both surfaces write the same `session_info` entry to the session JSONL, so the
-// validation and normalization live here: one implementation, no drift.
+// Canonical ACP title normalization and the legacy title extension handler.
+// The legacy extension deliberately retains its original raw-input contract;
+// canonical normalization must not leak into that compatibility surface.
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 
-/** Maximum stored title length. Longer titles are rejected with -32602. */
+/** Maximum title length: normalized canonical input or raw legacy input. */
 export const SESSION_TITLE_MAX_LENGTH = 256
-
-export type NormalizeSessionTitleOptions = {
-	/**
-	 * Accept a title that is empty after normalization and store it as such.
-	 * An empty `session_info` name clears the session title in pi, so the
-	 * Kimchi extension keeps that behavior; the canonical ACP method does not
-	 * (the spec requires a non-empty title).
-	 */
-	allowEmpty?: boolean
-}
 
 /**
  * Validate and normalize a session title.
@@ -28,10 +16,9 @@ export type NormalizeSessionTitleOptions = {
  * response carries the stored title, which may differ from the requested one.
  *
  * Throws `RequestError.invalidParams` (-32602) for a non-string title, a title
- * that is empty after normalization (unless `allowEmpty`), or a title over the
- * length limit.
+ * that is empty after normalization, or a title over the length limit.
  */
-export function normalizeSessionTitle(title: unknown, options: NormalizeSessionTitleOptions = {}): string {
+export function normalizeSessionTitle(title: unknown): string {
 	if (typeof title !== "string") {
 		throw RequestError.invalidParams(undefined, "title is required and must be a string")
 	}
@@ -42,7 +29,6 @@ export function normalizeSessionTitle(title: unknown, options: NormalizeSessionT
 		.replace(/\s+/g, " ")
 		.trim()
 	if (normalized.length === 0) {
-		if (options.allowEmpty) return ""
 		throw RequestError.invalidParams(undefined, "title must not be empty")
 	}
 	if (normalized.length > SESSION_TITLE_MAX_LENGTH) {
@@ -75,12 +61,24 @@ export function handleSetSessionTitle(
 		throw RequestError.invalidParams(undefined, "sessionId is required and must be a non-empty string")
 	}
 
-	// An empty title clears the name in pi; the extension has always allowed it.
-	const title = normalizeSessionTitle(params.title, { allowEmpty: true })
+	const title = params.title
+	if (typeof title !== "string") {
+		throw RequestError.invalidParams(undefined, "title is required and must be a string")
+	}
 
 	const session = getSession(sessionId)
 	if (!session) {
 		throw RequestError.invalidParams(undefined, `unknown sessionId ${sessionId}`)
+	}
+
+	// Preserve the pre-canonical extension contract: validate the raw input
+	// length and pass it through unchanged. Pi applies its own newline/trim
+	// sanitization; an empty result clears the title as it always has.
+	if (title.length > SESSION_TITLE_MAX_LENGTH) {
+		throw RequestError.invalidParams(
+			undefined,
+			`title must be no longer than 256 characters (received: ${title.length})`,
+		)
 	}
 
 	session.setSessionName(title)

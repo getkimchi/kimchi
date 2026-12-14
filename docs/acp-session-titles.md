@@ -85,14 +85,14 @@ original contract, so existing Kimchi clients see no change:
 - `-32602` (not `-32002`) for an unknown session.
 - An empty title clears the name.
 
-Both surfaces share one validation core
-(`src/modes/acp/set-title/extension.ts`), so a title accepted by one
-is accepted by the other.
+The canonical normalizer is not applied to the extension. The extension validates
+the raw input length and passes the original title to Pi, preserving its legacy
+whitespace and clearing behavior. The two contracts intentionally differ.
 
 ## Where the code lives
 
 | Concern | File |
 | --- | --- |
-| Shared validation and the extension handler | `src/modes/acp/set-title/extension.ts` |
+| Canonical normalization and the legacy extension handler | `src/modes/acp/set-title/extension.ts` |
 | Appending a title to a saved session | `src/modes/acp/set-title/persisted.ts` |
 | The canonical handler and capability advertisement | `src/modes/acp/server.ts` |

@@ -31,17 +31,22 @@ export async function findSessionPathById(sessionsRoot: string, sessionId: strin
 		dirs = (await readdir(sessionsRoot, { withFileTypes: true }))
 			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
 			.map((entry) => join(sessionsRoot, entry.name))
-	} catch {
-		return null
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+		throw error
 	}
+	let discoveryError: unknown
 	for (const dir of dirs) {
 		try {
 			const match = resolveSessionPathById(dir, sessionId)
 			if (match) return match
-		} catch {
-			// An unreadable project directory must not hide sessions elsewhere.
+		} catch (error) {
+			// An unreadable project directory must not hide sessions elsewhere,
+			// but a failed lookup is not proof that the session is absent.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") discoveryError ??= error
 		}
 	}
+	if (discoveryError !== undefined) throw discoveryError
 	return null
 }
 

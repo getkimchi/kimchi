@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable, Writable } from "node:stream"
@@ -18,7 +18,9 @@ import { createRecordingConnection } from "../__mocks__/recording-connection.js"
 import { KimchiAcpAgent, registerAcpAgentHandlers } from "../server.js"
 import { encodeCwdDir } from "../session-file.js"
 import type { SubagentSessionCreatedEvent } from "../subagents.js"
-import { appendSessionTitle, setPersistedSessionTitle } from "./persisted.js"
+import { appendSessionTitle, findSessionPathById, setPersistedSessionTitle } from "./persisted.js"
+
+const canDenyDirectoryRead = process.platform !== "win32" && (process.getuid?.() ?? 0) !== 0
 
 class FakeAgentSession extends BaseFakeAgentSession {
 	// The ACP server reads the stored name back to answer the canonical
@@ -396,6 +398,34 @@ describe("session/set_title over the wire", () => {
 })
 
 describe("setPersistedSessionTitle", () => {
+	it("propagates a sessions-root failure instead of reporting an unknown session", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-root-error-"))
+		directories.push(agentDir)
+		const rootFile = join(agentDir, "not-a-directory")
+		writeFileSync(rootFile, "not a sessions directory", "utf8")
+
+		await expect(findSessionPathById(rootFile, "saved-1")).rejects.toMatchObject({ code: "ENOTDIR" })
+	})
+
+	it.runIf(canDenyDirectoryRead)(
+		"scans healthy directories but preserves an unreadable-directory failure",
+		async () => {
+			const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-dir-error-"))
+			directories.push(agentDir)
+			const path = writeSavedSession(agentDir, "saved-readable")
+			const sessionsRoot = join(agentDir, "sessions")
+			const blocked = join(sessionsRoot, "000-blocked")
+			mkdirSync(blocked, { recursive: true })
+			chmodSync(blocked, 0o000)
+			try {
+				await expect(findSessionPathById(sessionsRoot, "saved-readable")).resolves.toBe(path)
+				await expect(findSessionPathById(sessionsRoot, "missing")).rejects.toMatchObject({ code: "EACCES" })
+			} finally {
+				chmodSync(blocked, 0o700)
+			}
+		},
+	)
+
 	it("returns null when no session file matches the id", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "kimchi-acp-title-missing-"))
 		directories.push(agentDir)

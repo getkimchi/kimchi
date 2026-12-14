@@ -38,10 +38,6 @@ describe("normalizeSessionTitle", () => {
 	it("collapses whitespace and newlines into single spaces", () => {
 		expect(normalizeSessionTitle("  Fix   the\nlogin\r\nbug  ")).toBe("Fix the login bug")
 	})
-
-	it("allows an empty title when asked (the Kimchi extension clears the name)", () => {
-		expect(normalizeSessionTitle("   ", { allowEmpty: true })).toBe("")
-	})
 })
 
 describe("KimchiAcpAgent extMethod set_session_title", () => {
@@ -58,6 +54,35 @@ describe("KimchiAcpAgent extMethod set_session_title", () => {
 
 		expect(result).toEqual({})
 		expect(session.setSessionName).toHaveBeenCalledWith("My Session")
+	})
+
+	it("preserves repeated whitespace for the legacy extension", async () => {
+		const session = new FakeAgentSession("sess-1")
+		const agent = makeAgent(session)
+		await agent.initialize({ protocolVersion: 1 })
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_session_title, { sessionId: "sess-1", title: "Fix  login" })
+
+		expect(session.setSessionName).toHaveBeenCalledWith("Fix  login")
+	})
+
+	it("checks the legacy length limit before any title normalization", async () => {
+		const session = new FakeAgentSession("sess-1")
+		const agent = makeAgent(session)
+		await agent.initialize({ protocolVersion: 1 })
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_session_title, {
+				sessionId: "sess-1",
+				title: `${"a".repeat(256)} `,
+			}),
+		).rejects.toMatchObject({
+			code: -32602,
+			message: "Invalid params: title must be no longer than 256 characters (received: 257)",
+		})
+		expect(session.setSessionName).not.toHaveBeenCalled()
 	})
 
 	it("throws invalidParams when sessionId is missing", async () => {
