@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { STREAM_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import { COOKING_PHRASE } from "./support/collapse-work-scenario.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, setCollapseWorkMode, setQuietWork, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
@@ -16,6 +16,7 @@ const NOTE = "QUIET_NOTE_MARKER"
 const INTERIM = "QUIET_INTERIM_MARKER"
 const FINAL = "QUIET_WORK_COMPLETE"
 const SECRET = "SECRET_THINKING_WORD"
+const BEFORE_CLOSURE_ANSWER = "BEFORE_CLOSURE_ANSWER_STAYS_VISIBLE"
 
 const REASONING_MODELS: FakeModel[] = [
 	{
@@ -228,6 +229,59 @@ test("quiet work all: Esc during a command keeps one row and the last note under
 			expect(view).not.toContain(NOTE)
 			expect(view).not.toContain(FINAL)
 			trace.step("after Esc one row stays, with the last note under it")
+		},
+	)
+})
+
+test("quiet work all: the answer before an agent-started completion run stays visible", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-run-end-answer",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "create-todo",
+							function: {
+								name: "create_todos",
+								arguments: JSON.stringify({
+									scope: { kind: "global" },
+									todos: [{ content: "Keep this item open", status: "pending" }],
+								}),
+							},
+						},
+					],
+				},
+				{ stream: ["One pending item recorded."] },
+				{ stream: [BEFORE_CLOSURE_ANSWER] },
+				// The unfinished global list starts a completion run. Its tool
+				// work must not swallow the preceding run's distinct answer.
+				{ toolCalls: [read("read-a", 0, "a.txt")] },
+				{ stream: ["Completion run finished."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Create one pending global todo")
+			await waitForText(terminal, "One pending item recorded.")
+			await waitForTurnToSettle(fixture.fake.requests)
+			trace.step("an unfinished global todo is ready")
+
+			terminal.submit("any blockers?")
+			await waitForText(terminal, "Completion run finished.", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForTurnToSettle(fixture.fake.requests)
+			await waitForText(terminal, "read 1 file", { full: false })
+			expect(viewText(terminal)).toContain(BEFORE_CLOSURE_ANSWER)
+			trace.step("the response remains visible after the completion run settles")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Read a.txt", { full: false })
+			expect(viewText(terminal)).toContain(BEFORE_CLOSURE_ANSWER)
+			trace.step("ctrl+o expands the row without hiding the response")
 		},
 	)
 })

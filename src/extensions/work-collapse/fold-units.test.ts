@@ -1,6 +1,16 @@
-import { initTheme, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent"
+import type { AssistantMessage } from "@earendil-works/pi-ai"
+import {
+	AssistantMessageComponent,
+	initTheme,
+	ToolExecutionComponent,
+	UserMessageComponent,
+} from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal, Spacer, Text, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it } from "vitest"
+import { createContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { createAssistantEntry } from "../__mocks__/session-entries.js"
+import promptEnrichmentExtension from "../prompt-construction/prompt-enrichment.js"
 import {
 	collectFoldUnits,
 	getFoldPlan,
@@ -19,8 +29,8 @@ const tool = (id: string, extra: Record<string, unknown> = {}) => ({
 	...extra,
 })
 
-function assistant(children: object[], isStreaming?: boolean) {
-	return { lastMessage: { role: "assistant" }, contentContainer: { children }, isStreaming }
+function assistant(children: object[], isStreaming?: boolean, stopReason?: unknown, content: object[] = []) {
+	return { lastMessage: { role: "assistant", stopReason, content }, contentContainer: { children }, isStreaming }
 }
 
 const closed = () => false
@@ -138,6 +148,77 @@ describe("collectFoldUnits", () => {
 	it("maps anything else to a breaker", () => {
 		const notice = new Text("cache miss", 0, 0)
 		expect(collectFoldUnits([notice], false)).toEqual([{ kind: "breaker", ref: notice }])
+	})
+})
+
+describe("collectFoldUnits run-end boundaries", () => {
+	const text = () => tagMessagePart(new Text("answer", 0, 0), "text")
+
+	it("adds a message breaker after finished text from a stopped run", () => {
+		const part = text()
+		const message = assistant([part], false, "stop")
+		expect(collectFoldUnits([message], false)).toEqual([
+			{ kind: "text", ref: part, live: false },
+			{ kind: "breaker", ref: message },
+		])
+	})
+
+	it("adds no run-end breaker for stop with tool calls", () => {
+		const part = text()
+		const message = assistant([part], false, "stop", [{ type: "toolCall" }])
+		expect(collectFoldUnits([message], false)).toEqual([{ kind: "text", ref: part, live: false }])
+	})
+
+	it.each(["toolUse", "error", "length", "aborted"])("adds no run-end breaker after a %s message", (stopReason) => {
+		const part = text()
+		expect(collectFoldUnits([assistant([part], false, stopReason)], false)).toEqual([
+			{ kind: "text", ref: part, live: false },
+		])
+	})
+
+	it.each([
+		["streaming", true, "stop"],
+		["without a stop reason", false, undefined],
+	])("adds no run-end breaker to a %s message", (_name, streaming, stopReason) => {
+		const part = text()
+		expect(collectFoldUnits([assistant([part], streaming, stopReason)], false)).toEqual([
+			{ kind: "text", ref: part, live: streaming },
+		])
+	})
+
+	it("adds no run-end breaker after a thinking-only message", () => {
+		const thinking = tagMessagePart(new Text("thought", 0, 0), "thinking")
+		expect(collectFoldUnits([assistant([thinking], false, "stop")], false)).toEqual([
+			{ kind: "thinking", ref: thinking, live: false },
+		])
+	})
+
+	it("adds no breaker after real <done></done> suppression leaves no text part", async () => {
+		initTheme("default")
+		const shared = createExtensionApi()
+		promptEnrichmentExtension(() => [])(shared.api)
+		const message = createAssistantEntry([{ type: "text", text: "<done></done>" }], { stopReason: "stop" }).message
+		const ctx = createContext()
+		await shared.emit("tool_execution_start", {}, ctx)
+		await shared.emit("input", { source: "user" }, ctx)
+		await shared.emit(
+			"turn_end",
+			{ message: { ...message, content: [{ type: "text", text: "I will delegate this." }] } },
+			ctx,
+		)
+		await shared.emit(
+			"message_update",
+			{
+				message,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "<done></done>", partial: message },
+			},
+			ctx,
+		)
+		const [result] = await shared.emit("message_end", { message }, ctx)
+		const suppressed = (result as { message: AssistantMessage }).message
+		expect(suppressed.content).toEqual([])
+		const component = new AssistantMessageComponent(suppressed, false)
+		expect(collectFoldUnits([component], false)).toEqual([])
 	})
 })
 
