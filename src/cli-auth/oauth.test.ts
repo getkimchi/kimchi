@@ -333,15 +333,41 @@ describe("loginWithKimchiOauth", () => {
 	})
 
 	it("aborts before authorization or token exchange when PKCE hashing fails", async () => {
+		// Reserve and release a concrete port so rebinding it below proves the
+		// callback listener was never started before PKCE challenge generation.
+		const portReservation = createServer()
+		await new Promise<void>((resolve, reject) => {
+			portReservation.once("error", reject)
+			portReservation.listen(0, "127.0.0.1", resolve)
+		})
+		const callbackPort = (portReservation.address() as AddressInfo).port
+		await new Promise<void>((resolve, reject) => {
+			portReservation.close((error) => (error ? reject(error) : resolve()))
+		})
+
 		vi.mocked(createHash).mockImplementationOnce(() => {
 			throw new Error("synthetic SHA-256 failure")
 		})
 		const { callbacks, authUrls } = makeCallbacks()
 
-		await expect(login(configFor(mock.url), callbacks)).rejects.toThrow("synthetic SHA-256 failure")
+		await expect(loginWithKimchiOauth(configFor(mock.url), callbacks, { callbackPort })).rejects.toThrow(
+			"synthetic SHA-256 failure",
+		)
 
 		expect(authUrls).toEqual([])
 		expect(mock.requests).toEqual([])
+
+		const portProbe = createServer()
+		try {
+			await new Promise<void>((resolve, reject) => {
+				portProbe.once("error", reject)
+				portProbe.listen(callbackPort, "127.0.0.1", resolve)
+			})
+		} finally {
+			if (portProbe.listening) {
+				await new Promise<void>((resolve) => portProbe.close(() => resolve()))
+			}
+		}
 	})
 
 	it("fails with guidance when the chosen callback port is already in use", async () => {
