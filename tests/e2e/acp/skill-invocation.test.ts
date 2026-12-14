@@ -30,7 +30,7 @@ describe("ACP integration — explicit loose skill invocation", () => {
 		const result = (await Promise.race([
 			fixture.conn.request("session/prompt", {
 				sessionId,
-				prompt: [{ type: "text", text: "/skill:loose go" }],
+				prompt: [{ type: "text", text: "/skill:loose run-companion-check" }],
 			}),
 			delay(PROMPT_TIMEOUT_MS).then(() => {
 				throw new Error("loose skill prompt timed out")
@@ -38,15 +38,24 @@ describe("ACP integration — explicit loose skill invocation", () => {
 		])) as { stopReason: string }
 		expect(result.stopReason).toBe("end_turn")
 
-		const chatBodies = fixture.fake.requests
-			.filter((r) => r.method === "POST" && r.url?.includes("/chat/completions"))
-			.map((r) => JSON.stringify(r.body))
-		expect(chatBodies.length).toBeGreaterThan(0)
-		expect(chatBodies[0]).toContain("Invoking skill: loose")
-		expect(chatBodies[0]).toContain(`Skill directory: ${skillsDir}`)
-		expect(chatBodies[0]).toContain(`References are relative to ${skillsDir}.`)
-		expect(chatBodies[0]).toContain("Read ./notes.md next to this file.")
-		expect(chatBodies[0]).toContain("go")
-		expect(chatBodies[0]).not.toContain('"name": "skill_view"')
+		const requests = fixture.fake.requests.filter(
+			(r) =>
+				r.method === "POST" &&
+				r.url?.includes("/chat/completions") &&
+				!JSON.stringify(r.body).includes("Generate a concise, descriptive title for this conversation:"),
+		)
+		expect(requests).toHaveLength(1)
+		const messages = requests[0]?.body as { messages?: Array<{ role: string; content?: unknown }> }
+		const firstRequest = JSON.stringify(messages)
+		expect(firstRequest).toContain("Invoking skill: loose")
+		expect(firstRequest).toContain(`Skill directory: ${skillsDir}`)
+		expect(firstRequest).toContain(`References are relative to ${skillsDir}.`)
+		expect(firstRequest).toContain("Read ./notes.md next to this file.")
+		expect(firstRequest).toContain("run-companion-check")
+		const toolCalls = messages.messages
+			?.filter((message) => message.role === "assistant" && Array.isArray(message.content))
+			.flatMap((message) => message.content as Array<{ type: string; name?: string }>)
+			.filter((part) => part.type === "toolCall" && part.name === "skill_view")
+		expect(toolCalls).toEqual([])
 	})
 })

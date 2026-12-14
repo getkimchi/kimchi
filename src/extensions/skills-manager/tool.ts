@@ -109,9 +109,10 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 					? (result.content ?? "")
 					: formatSkillViewResult(result)
 				: (result.error ?? "Error")
+			const { skill_file: _skillFile, ...details } = result
 			return {
 				content: [{ type: "text" as const, text }],
-				details: result,
+				details,
 			}
 		},
 	}

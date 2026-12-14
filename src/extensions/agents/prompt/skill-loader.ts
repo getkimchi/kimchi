@@ -8,6 +8,7 @@
 
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
+import { basename } from "node:path"
 import type { Skill } from "@earendil-works/pi-coding-agent"
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent"
 import { resolveSkillRoots } from "../../../shared/skill-discovery/resolve-skill-roots.js"
@@ -116,7 +117,9 @@ export function preloadSkills(skillNames: string[], cwd: string): PreloadedSkill
 		}
 
 		try {
-			const content = `${readFileSync(skill.filePath, "utf-8").trim()}\nSkill directory: ${skill.baseDir}`
+			const metadata =
+				basename(skill.filePath) === "SKILL.md" ? `Skill directory: ${skill.baseDir}` : `Skill file: ${skill.filePath}`
+			const content = `${readFileSync(skill.filePath, "utf-8").trim()}\n${metadata}`
 			results.push({ name, content })
 		} catch {
 			results.push({ name, content: `(Skill "${name}" found but could not be read: ${skill.filePath})` })

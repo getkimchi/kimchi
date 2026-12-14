@@ -61,7 +61,7 @@ describe("preloadSkills", () => {
 		const results = preloadSkills(["loose-skill"], cwd)
 		expect(results).toHaveLength(1)
 		expect(results[0].content).toContain("Read ./notes.md next to this file.")
-		expect(results[0].content).toContain(`Skill directory: ${skillsDir}`)
+		expect(results[0].content).toContain(`Skill file: ${join(skillsDir, "loose-skill.md")}`)
 	})
 })
 

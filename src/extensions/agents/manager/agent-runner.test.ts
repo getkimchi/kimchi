@@ -901,7 +901,7 @@ describe("runAgent — telemetry extension", () => {
 
 	it("forwards explicit skill metadata without brief trigger-matching", async () => {
 		const { preloadSkills } = await import("../prompt/skill-loader.js")
-		vi.mocked(preloadSkills).mockReturnValue([{ name: "pdf", content: "PDF SKILL\nSkill directory: /skills/pdf" }])
+		vi.mocked(preloadSkills).mockReturnValueOnce([{ name: "pdf", content: "PDF SKILL\nSkill directory: /skills/pdf" }])
 		const session = makeFakeSession({})
 		mockCreateAgentSession.mockResolvedValue({
 			session: session as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],

@@ -24,6 +24,7 @@ describe("createSkillViewTool", () => {
 		const res = await tool.execute("call-1", { name: "loose" })
 		expect(res.content[0].text).toContain("Skill file: /skills/loose.md")
 		expect(res.content[0].text).not.toContain("Skill directory:")
+		expect(res.details).not.toHaveProperty("skill_file")
 	})
 
 	it("bumps usage on success", async () => {

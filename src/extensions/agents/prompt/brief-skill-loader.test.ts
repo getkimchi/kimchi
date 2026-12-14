@@ -84,7 +84,7 @@ describe("scanBriefSkills", () => {
 
 		const { matched } = await scanBriefSkills("use loose", cwd, opts(home))
 		expect(matched).toHaveLength(1)
-		expect(matched[0]?.content).toContain(`Skill directory: ${harnessSkills(home)}`)
+		expect(matched[0]?.content).toContain(`Skill file: ${join(harnessSkills(home), "loose.md")}`)
 	})
 
 	it("matches an extension trigger from a harness skill", async () => {
