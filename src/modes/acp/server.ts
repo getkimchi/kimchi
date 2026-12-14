@@ -5244,10 +5244,6 @@ export function registerAcpAgentHandlers(app: ReturnType<typeof agent>, getAgent
 		.onRequest(methods.agent.session.fork, ({ params }) => getAgent().forkSession(params))
 		.onRequest(methods.agent.session.close, ({ params }) => getAgent().closeSession(params))
 		.onRequest(methods.agent.session.setConfigOption, ({ params }) => getAgent().setSessionConfigOption(params))
-		// session/set_title (canonical ACP): registered before the wildcard
-		// ext-method handler so the SDK's typed route wins over the raw
-		// fallback. The SDK parses the params with the generated zod schema, so
-		// a malformed request fails with -32602 before the handler runs.
 		.onRequest(methods.agent.session.setTitle, ({ params }) => getAgent().setSessionTitle(params))
 		.onRequest(methods.agent.session.prompt, ({ params }) => getAgent().prompt(params))
 		.onNotification(methods.agent.session.cancel, ({ params }) => getAgent().cancel(params))
