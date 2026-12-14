@@ -10,12 +10,12 @@ export function makeResourceLoader(opts: {
 	onReload?: () => void | Promise<void>
 	onRefreshSkills?: (session: unknown) => void | Promise<void>
 }): ResourceLoader {
-	const skills = (opts.skills ?? []).map((skill) => ({
-		...skill,
-		baseDir: skill.baseDir ?? dirname(skill.filePath),
-	}))
+	const skills = opts.skills ?? []
 	return {
-		getSkills: () => ({ skills, diagnostics: [] }),
+		getSkills: () => ({
+			skills: skills.map((skill) => ({ ...skill, baseDir: skill.baseDir ?? dirname(skill.filePath) })),
+			diagnostics: [],
+		}),
 		getExtensions: () => ({ extensions: [], errors: [], runtime: undefined }),
 		getPrompts: () => ({ prompts: [], diagnostics: [] }),
 		getThemes: () => ({ themes: [], diagnostics: [] }),
