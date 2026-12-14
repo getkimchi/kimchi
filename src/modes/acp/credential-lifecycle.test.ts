@@ -199,6 +199,94 @@ describe("stampAfterMutation (login/preparation sweep)", () => {
 	})
 })
 
+describe("recoverStaleSession (creation/load-window reconciliation)", () => {
+	it("returns the current epoch untouched when nothing mutated since capture", async () => {
+		const { record, refresh } = fakeRecord()
+		const lifecycle = new AcpCredentialLifecycle(() => [record])
+
+		await expect(lifecycle.recoverStaleSession(record, 0, () => true)).resolves.toEqual({ epoch: 0, usable: true })
+		// Fast path: no overlay removal, no refresh, no stamp churn.
+		expect(removeKeys).not.toHaveBeenCalled()
+		expect(refresh).not.toHaveBeenCalled()
+		expect(record.credentialEpoch).toBe(0)
+		expect(lifecycle.isStale(record)).toBe(false)
+	})
+
+	it("removes overlays before exactly one no-network refresh and stamps the current epoch", async () => {
+		const { record, refresh } = fakeRecord()
+		const lifecycle = lifecycleOver(new Map<string, SessionRecord>())
+		await lifecycle.stampAfterMutation() // publishes epoch 1 with no live sessions
+		const order: string[] = []
+		removeKeys.mockImplementation(async () => {
+			order.push("remove")
+		})
+		refresh.mockImplementation(async () => {
+			order.push("refresh")
+		})
+
+		await expect(lifecycle.recoverStaleSession(record, 0, () => true)).resolves.toEqual({ epoch: 1, usable: true })
+		// Kimchi overlays must be gone before the refresh; exactly one refresh,
+		// without network.
+		expect(order).toEqual(["remove", "refresh"])
+		expect(refresh).toHaveBeenCalledTimes(1)
+		expect(refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		// Stamped with the CURRENT epoch, not the captured one.
+		expect(record.credentialEpoch).toBe(1)
+		expect(lifecycle.isStale(record)).toBe(false)
+		// Recovery is not a mutation: the epoch itself did not advance.
+		expect(lifecycle.epoch).toBe(1)
+	})
+
+	it("returns the captured epoch unusable when the overlay removal rejects, without throwing or refreshing", async () => {
+		const { record, refresh } = fakeRecord()
+		const lifecycle = lifecycleOver(new Map<string, SessionRecord>())
+		await lifecycle.stampAfterMutation() // epoch 1
+		removeKeys.mockRejectedValue(new Error("overlay removal failed"))
+
+		await expect(lifecycle.recoverStaleSession(record, 0, () => true)).resolves.toEqual({ epoch: 0, usable: false })
+		expect(refresh).not.toHaveBeenCalled()
+		// The record keeps its captured stamp: stale, so its prompt preflight
+		// rejects through the auth-required path instead of submitting.
+		expect(record.credentialEpoch).toBe(0)
+		expect(lifecycle.isStale(record)).toBe(true)
+		expect(lifecycle.epoch).toBe(1)
+	})
+
+	it("returns the captured epoch unusable when the refresh rejects, without throwing", async () => {
+		const { record, refresh } = fakeRecord()
+		const lifecycle = lifecycleOver(new Map<string, SessionRecord>())
+		await lifecycle.stampAfterMutation() // epoch 1
+		removeKeys.mockResolvedValue()
+		refresh.mockRejectedValue(new Error("stale provider cache"))
+
+		await expect(lifecycle.recoverStaleSession(record, 0, () => true)).resolves.toEqual({ epoch: 0, usable: false })
+		expect(removeKeys).toHaveBeenCalledTimes(1)
+		expect(refresh).toHaveBeenCalledTimes(1)
+		expect(record.credentialEpoch).toBe(0)
+		expect(lifecycle.isStale(record)).toBe(true)
+	})
+
+	it("never authenticates a post-logout session by refresh alone: unusable auth keeps the captured epoch", async () => {
+		const { record, refresh } = fakeRecord()
+		const lifecycle = lifecycleOver(new Map<string, SessionRecord>())
+		await lifecycle.stampAfterMutation() // epoch 1
+		removeKeys.mockResolvedValue()
+		refresh.mockResolvedValue()
+
+		// The removal and refresh both succeed, but the caller's predicate sees
+		// no durable configured auth (a logout emptied the stores): a refresh
+		// alone must never authenticate the session.
+		await expect(lifecycle.recoverStaleSession(record, 0, () => false)).resolves.toEqual({
+			epoch: 0,
+			usable: false,
+		})
+		expect(removeKeys).toHaveBeenCalledTimes(1)
+		expect(refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		expect(record.credentialEpoch).toBe(0)
+		expect(lifecycle.isStale(record)).toBe(true)
+	})
+})
+
 describe("invalidateAfterLogout (logout sweep)", () => {
 	it("publishes the epoch and cancels/latches every session before any removal", async () => {
 		const idle = fakeRecord()

@@ -18,6 +18,14 @@ export function sessionCredentialEpochStaleError(): RequestError {
 	return RequestError.authRequired({ kind: "auth" }, `credentials changed: auth required. ${AUTH_REQUIRED_HINT}`)
 }
 
+/** Result of {@link AcpCredentialLifecycle.recoverStaleSession}: the epoch the
+ * session's record is stamped with afterwards, and whether its runtime resolved
+ * usable configured auth. */
+export interface RecoveredStaleSession {
+	epoch: number
+	usable: boolean
+}
+
 /**
  * Single owner of the credential-mutation gate and epoch sweeps.
  *
@@ -110,6 +118,51 @@ export class AcpCredentialLifecycle {
 			),
 		)
 		this.credentialEpoch = nextEpoch
+	}
+
+	/**
+	 * Recover one session whose creation/load window straddled a credential
+	 * mutation: the host captured the epoch before its factory/loader ran and
+	 * calls this from inside `withGate`, so the published epoch is stable for the
+	 * whole call. This is NOT a credential mutation: it never increments the
+	 * epoch and never refreshes other sessions.
+	 *
+	 * - Fast path: the epoch is unchanged, so the runtime's snapshot is current —
+	 *   return without touching the runtime (no overlay removal, no refresh).
+	 * - Otherwise sequentially detach the runtime's Kimchi API-key overlays and
+	 *   refresh it exactly once without network, mirroring the logout sweep. A
+	 *   rejected removal or refresh returns the captured epoch/unusable without
+	 *   throwing: the record stays stamped stale, so its prompt preflight keeps
+	 *   rejecting through the auth-required path instead of submitting provider
+	 *   work with the pre-mutation credential.
+	 * - After a successful removal+refresh, stamp the CURRENT epoch only when the
+	 *   caller's `hasUsableAuth()` is true. A logout that left no durable
+	 *   configured auth therefore returns the captured epoch/unusable — a refresh
+	 *   alone must never authenticate a session whose credentials were revoked.
+	 */
+	async recoverStaleSession(
+		record: SessionRecord,
+		capturedEpoch: number,
+		hasUsableAuth: () => boolean,
+	): Promise<RecoveredStaleSession> {
+		if (this.credentialEpoch === capturedEpoch) {
+			return { epoch: this.credentialEpoch, usable: true }
+		}
+		try {
+			// Kimchi overlays must be gone before the no-network refresh.
+			await removeKimchiRuntimeApiKeys(record.session.modelRuntime)
+			await record.session.modelRuntime.refresh({ allowNetwork: false })
+		} catch {
+			record.credentialEpoch = capturedEpoch
+			return { epoch: capturedEpoch, usable: false }
+		}
+		if (!hasUsableAuth()) {
+			record.credentialEpoch = capturedEpoch
+			return { epoch: capturedEpoch, usable: false }
+		}
+		const currentEpoch = this.credentialEpoch
+		record.credentialEpoch = currentEpoch
+		return { epoch: currentEpoch, usable: true }
 	}
 
 	/**

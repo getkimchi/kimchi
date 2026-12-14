@@ -1104,6 +1104,9 @@ export class KimchiAcpAgent {
 			try {
 				return await performKimchiLogout({
 					authPath: loginAuthPath(this.agentDir),
+					// Independent agent-dir models path — never derived from the
+					// login auth store, which may resolve to a home fallback.
+					modelsPath: join(this.agentDir, "models.json"),
 					invalidateRuntime: () => this.invalidateSessionsAfterLogout(),
 				})
 			} finally {
@@ -1153,10 +1156,9 @@ export class KimchiAcpAgent {
 	}
 
 	private async newSessionTracked(params: NewSessionRequest, mark: StartMark | undefined): Promise<NewSessionResponse> {
-		// Capture the credential epoch BEFORE creating the session: a mutation completing
-		// while the factory runs leaves the new runtime's snapshot pre-mutation, so the
-		// epoch check below rejects the session through the existing auth-required path
-		// (the catch disposes the orphan); the gate is deliberately NOT held here.
+		// Capture the credential epoch BEFORE creating the session. A mutation completing during the factory/bind
+		// window leaves a pre-mutation snapshot, so the in-gate reconciliation below refreshes it once,
+		// accepting only usable configured auth; the gate is NOT held over the factory/bind windows themselves.
 		const credentialEpoch = this.credentialEpoch
 		const { resources } = readAcpSessionSetup(params)
 		const session = await this.sessionFactory({
@@ -1168,12 +1170,6 @@ export class KimchiAcpAgent {
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
 		let ownFlagController: SessionPermissionFlagController | undefined
 		try {
-			if (this.credentialEpoch !== credentialEpoch) {
-				// A credential mutation completed during creation: the runtime captured
-				// pre-mutation auth and must never start provider work. Reject through the
-				// auth-required path; the catch below disposes the orphan session.
-				throw sessionCredentialEpochStaleError()
-			}
 			const initialMode = this.getInitialPermissionMode(session)
 			assertSessionHasModel(session)
 			// Credential gate (work item #367): a keyless machine must reject
@@ -1199,8 +1195,8 @@ export class KimchiAcpAgent {
 				thinkingLevelByModel: readSessionThinkingSelections(session.sessionManager.getEntries()),
 				unsubscribe: () => {},
 				cwd: session.sessionManager.getCwd(),
-				// Stamped with the captured epoch: a mutation completing between the check above and
-				// registration leaves this session stale by construction — its prompt preflight rejects.
+				// Stamped with the captured epoch; the in-gate reconciliation below
+				// re-stamps it after recovery, else the session rejects via auth-required.
 				credentialEpoch,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
@@ -1235,15 +1231,31 @@ export class KimchiAcpAgent {
 			record.resourceOptions = resources
 			this.skillWatcher.addSession(record)
 
-			record.unsubscribe = session.subscribe((event) => this.onSessionEvent(sessionId, event))
-			this.subagentRegistry.release(sessionId)
-			this.sessions.set(sessionId, record)
+			// Post-bind reconciliation + registration run as ONE critical section on the credential
+			// gate: a pre-mutation snapshot is recovered (one no-network refresh) and accepted only
+			// with usable auth, else rejects via the catch; the stamp + `sessions.set` are atomic with the epoch check.
+			await this.withAuthGate(async () => {
+				if (this.credentialEpoch !== credentialEpoch) {
+					const recovered = await this.credentialLifecycle.recoverStaleSession(record, credentialEpoch, () =>
+						this.sessionModelStillHasAuth(session),
+					)
+					if (!recovered.usable) {
+						// A logout (or a failed removal/refresh) left the runtime without usable
+						// auth: reject through the existing auth-required path; the catch disposes
+						// the orphan session.
+						throw sessionCredentialEpochStaleError()
+					}
+				}
+				record.unsubscribe = session.subscribe((event) => this.onSessionEvent(sessionId, event))
+				this.subagentRegistry.release(sessionId)
+				this.sessions.set(sessionId, record)
 
-			this.flushPendingSubagentEvents(sessionId)
-			this.startPlanTracker(record, sessionId)
+				this.flushPendingSubagentEvents(sessionId)
+				this.startPlanTracker(record, sessionId)
 
-			this.scheduleAvailableCommandsUpdate(sessionId)
-			this.scheduleProjectTrustUpdate(sessionId)
+				this.scheduleAvailableCommandsUpdate(sessionId)
+				this.scheduleProjectTrustUpdate(sessionId)
+			})
 
 			this.restoreModelThinking(record)
 			const configOptions = buildConfigOptions(
@@ -1845,11 +1857,9 @@ export class KimchiAcpAgent {
 		replayHistory: boolean,
 		perfLoad: AcpPerfLoad,
 	): Promise<LoadSessionResponse> {
-		// Captured before the loader runs, mirroring newSession. Loads stay presence-only
-		// (no auth-required gate on the load itself): a mutation completing while the loader
-		// ran leaves the runtime's snapshot pre-mutation, so it is refreshed without network
-		// before exposure; a failed refresh leaves the session stamped stale so its prompt
-		// preflight returns the existing -32000 auth-required error.
+		// Captured before the loader runs, mirroring newSession. Loads stay presence-only (no auth gate on the
+		// load itself): the in-gate reconciliation below refreshes a pre-mutation snapshot once without
+		// network; without usable auth it stays stamped stale, so its prompt preflight keeps the -32000 error.
 		const credentialEpoch = this.credentialEpoch
 		// Atomic ownership transfer mirrors newSession but covers the full
 		// register → replay → respond path: a throw at any point after the
@@ -1862,21 +1872,6 @@ export class KimchiAcpAgent {
 			...params,
 			holdOAuthTurn: getClientOptedIntoMcpOAuthTurn(this.clientCapabilities),
 		})
-		let sessionEpoch = credentialEpoch
-		if (this.credentialEpoch !== credentialEpoch) {
-			const epochBeforeRefresh = this.credentialEpoch
-			await session.modelRuntime.refresh({ allowNetwork: false }).then(
-				() => {
-					// Stamp fresh only when no further mutation raced the refresh; otherwise
-					// stay stale and let the prompt preflight reject conservatively.
-					if (this.credentialEpoch === epochBeforeRefresh) sessionEpoch = epochBeforeRefresh
-				},
-				() => {
-					// Failed refresh: stay stamped stale (presence-only load contract — the
-					// session loads, but can never use the pre-mutation credential).
-				},
-			)
-		}
 		const initialMode = this.getInitialPermissionMode(session)
 		const sessionId = session.sessionId
 		let ownPrompter: ReturnType<typeof createAcpPermissionPrompter> | undefined
@@ -1915,7 +1910,8 @@ export class KimchiAcpAgent {
 				// The session header cwd was validated against params.cwd above, so
 				// the session manager's cwd is the session's true cwd.
 				cwd: session.sessionManager.getCwd(),
-				credentialEpoch: sessionEpoch,
+				// Stamped with the captured epoch; re-stamped in-gate after recovery when usable auth remains.
+				credentialEpoch,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -1946,17 +1942,25 @@ export class KimchiAcpAgent {
 			record.resourceOptions = resources
 			this.skillWatcher.addSession(record)
 
-			record.unsubscribe = session.subscribe((event) => this.onSessionEvent(sessionId, event))
-			this.subagentRegistry.release(sessionId)
-			this.sessions.set(sessionId, record)
-
-			this.flushPendingSubagentEvents(sessionId)
-			this.startPlanTracker(record, sessionId)
-
-			// Seed the block counter from the persisted branch so replay emits the
-			// same messageIds the live turn would have — and so any new block the
-			// user creates after the load gets a fresh, non-colliding id.
-			this.seedBlockCounterFromBranch(session, record)
+			// Post-bind reconciliation + registration run as ONE critical section on the credential gate,
+			// mirroring newSession: a pre-mutation snapshot is recovered (one no-network refresh); loads
+			// stay PRESENCE-ONLY — an unrecoverable session is still registered stamped stale; replay stays outside the gate.
+			await this.withAuthGate(async () => {
+				if (this.credentialEpoch !== credentialEpoch) {
+					await this.credentialLifecycle.recoverStaleSession(record, credentialEpoch, () =>
+						this.sessionModelStillHasAuth(session),
+					)
+				}
+				record.unsubscribe = session.subscribe((event) => this.onSessionEvent(sessionId, event))
+				this.subagentRegistry.release(sessionId)
+				this.sessions.set(sessionId, record)
+				this.flushPendingSubagentEvents(sessionId)
+				this.startPlanTracker(record, sessionId)
+				// Seed the block counter from the persisted branch so replay emits the
+				// same messageIds the live turn would have — and so any new block the
+				// user creates after the load gets a fresh, non-colliding id.
+				this.seedBlockCounterFromBranch(session, record)
+			})
 
 			// Replay BEFORE the response resolves so client sees a coherent transcript
 			// when the loadSession promise settles. No turn context is created, so a
@@ -2772,14 +2776,14 @@ export class KimchiAcpAgent {
 		return { record, configReporter }
 	}
 
-	private async doShutdown(_cause: "signal" | "disconnect"): Promise<void> {
+	private async doShutdown(cause: "signal" | "disconnect"): Promise<void> {
 		this.commandsRefresher.cancel()
 		this.skillWatcher.close()
 		this.unsubPlanReviewClosed()
-		// Join the credential-mutation gate before session teardown: an in-flight login or
-		// prompt-preparation tail must complete (or fail) before the sessions it may still
-		// refresh are disposed (the tail absorbs gate errors by construction).
-		await this.credentialLifecycle.join()
+		// Join the credential-mutation gate before teardown ONLY on the signal path: an in-flight login tail
+		// must finish before its sessions are disposed. On disconnect the launcher races shutdown() against a
+		// ~1s exit window, so disposal skips the join; the cleared sessions map makes the late stamp sweep a no-op.
+		if (cause === "signal") await this.credentialLifecycle.join()
 		// Drain any in-flight turn promises before tearing down the session.
 		// On the signal path we process.exit immediately so this is mostly
 		// cosmetic, but runAcpMode's finally also calls shutdown when conn.closed

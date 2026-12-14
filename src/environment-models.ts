@@ -1,6 +1,6 @@
 import { InMemoryModelsStore } from "@earendil-works/pi-ai"
 import { ModelRuntime, type ProviderConfig } from "@earendil-works/pi-coding-agent"
-import { getEnvironmentApiKey, resolveEndpoints } from "./config.js"
+import { getEnvironmentApiKey, isRuntimeApiKeyRetired, resolveEndpoints } from "./config.js"
 import { isKimchiProvider } from "./kimchi-provider.js"
 import {
 	buildModelsConfig,
@@ -189,4 +189,63 @@ export function installEnvironmentModels(
 		rediscover,
 		getEnvironmentApiKey,
 	)
+}
+
+/**
+ * Guard upstream's launch CLI `--api-key` against post-logout replay.
+ *
+ * Upstream's session factory re-applies `parsed.apiKey` on every runtime it
+ * creates — the initial one and each `/new`, `/resume`, and `/fork`
+ * recreation — by calling `modelRuntime.setRuntimeApiKey(model.provider,
+ * parsed.apiKey)`. After a Kimchi logout (`forgetRuntimeApiKey` marks the
+ * retirement bit) that replay would re-attach the detached launch key to the
+ * fresh runtime.
+ *
+ * The guard wraps the current `ModelRuntime.create` (i.e. it is installed
+ * AFTER `installEnvironmentModels`, so the environment wrapper stays
+ * innermost and its own seeding/removal behavior is preserved) and, on every
+ * returned runtime, wraps `setRuntimeApiKey` so a call is dropped only when
+ * ALL of the following hold:
+ *
+ * - the raw key equals the extracted launch CLI key (a different, fresh key
+ *   is deliberate re-authentication and passes through);
+ * - the actual target provider `isKimchiProvider` — decided from the
+ *   provider id upstream resolved, never inferred from `--provider`/
+ *   `--model`/`--models` string patterns, so arbitrary non-Kimchi targets
+ *   keep upstream's exact behavior;
+ * - `isRuntimeApiKeyRetired()` — before logout the launch key installs
+ *   exactly as upstream intends.
+ *
+ * Suppression drops the replay (`Promise.resolve()`): no value is written
+ * and upstream diagnostics are untouched. All other calls — other providers,
+ * other keys, pre-retirement installs — forward verbatim, including their
+ * options. The returned function restores the previous `ModelRuntime.create`
+ * so tests can scope the wrapper.
+ *
+ * Scope: this is process-local only. It does not revoke the key anywhere,
+ * touch the parent shell, or store any key material (the launch key is the
+ * already-extracted argv value held by the wrapper closure).
+ */
+export function installRuntimeApiKeyGuard(launchApiKey: string | undefined): () => void {
+	const previousCreate = ModelRuntime.create
+	const restore = () => {
+		ModelRuntime.create = previousCreate
+	}
+	// Without a launch CLI key nothing can match the filter — nothing to wrap.
+	if (!launchApiKey) return restore
+	type SetRuntimeApiKey = ModelRuntime["setRuntimeApiKey"]
+	ModelRuntime.create = async (options = {}) => {
+		const runtime = await previousCreate(options)
+		const upstreamSetter: SetRuntimeApiKey = runtime.setRuntimeApiKey.bind(runtime)
+		const guardedSetter = (...args: Parameters<SetRuntimeApiKey>): Promise<void> => {
+			const [providerId, apiKey] = args
+			if (apiKey === launchApiKey && isKimchiProvider(providerId) && isRuntimeApiKeyRetired()) {
+				return Promise.resolve()
+			}
+			return upstreamSetter(...args)
+		}
+		runtime.setRuntimeApiKey = guardedSetter
+		return runtime
+	}
+	return restore
 }

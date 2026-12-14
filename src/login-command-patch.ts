@@ -1,3 +1,5 @@
+import { join } from "node:path"
+
 /**
  * Patches the upstream pi SDK's `/login` slash command to offer Kimchi browser
  * authentication first, while preserving upstream subscription login.
@@ -14,6 +16,7 @@ import {
 	OAuthSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Spacer, Text } from "@earendil-works/pi-tui"
+import { defaultAgentDir } from "./agent-dir.js"
 import { performKimchiLogout } from "./auth/logout.js"
 import {
 	ensureOrgPolicyCurrent,
@@ -667,11 +670,17 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 						// instead of claiming success, and the org policy refresh
 						// follows the coordinator in a finally.
 						const logoutAuthPath = getKimchiAuthPath()
+						// Canonical startup-discovery models path (cli.ts's exact
+						// KIMCHI_CODING_AGENT_DIR resolution), never the login auth
+						// path: an explicit-dir login may resolve the auth store to
+						// the default-home fallback.
+						const logoutModelsPath = join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "models.json")
 						let revocation: Awaited<ReturnType<typeof performKimchiLogout>>["revocation"] | undefined
 						const loggedOut = await runTuiLogin(im, async () => {
 							try {
 								const result = await performKimchiLogout({
 									authPath: logoutAuthPath,
+									modelsPath: logoutModelsPath,
 									invalidateRuntime: async () => {
 										await removeKimchiRuntimeApiKeys(modeLike.session.modelRuntime)
 										await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "", logoutAuthPath)

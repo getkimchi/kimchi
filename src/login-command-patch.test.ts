@@ -1601,6 +1601,113 @@ it("keeps the resolved logout store stable: the explicit local store is cleared,
 	}
 })
 
+it("scrubs the experimental models key through the canonical agent-dir models path, never the login auth fallback", async () => {
+	// The explicit local dir holds both a raw experimental key in models.json
+	// and the Kimchi credential in auth.json, so loginAuthPath resolves the
+	// local store. The models scrub must target this dir's models.json —
+	// deriving it from the auth store could silently point elsewhere.
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-tui-logout-models-scrub-"))
+	vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+	const seed = {
+		providers: {
+			"kimchi-dev": { baseUrl: "https://llm.kimchi.dev/openai/v1", apiKey: "$KIMCHI_API_KEY", models: [] },
+			"kimchi-experimental": {
+				baseUrl: "https://llm.kimchi.dev/experimental/openai/v1",
+				apiKey: "fake-legacy-raw-key",
+				models: [],
+			},
+			"my-custom": { baseUrl: "https://custom.example.com", apiKey: "fake-unrelated-key", models: [] },
+		},
+	}
+	writeFileSync(join(dir, "models.json"), JSON.stringify(seed, null, 2))
+	writeFileSync(
+		join(dir, "auth.json"),
+		`${JSON.stringify({ "kimchi-dev": { type: "api_key", key: "fake-stored-key" } }, null, 2)}\n`,
+		{ mode: 0o600 },
+	)
+
+	try {
+		const registry = makeFakeModelRegistry()
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showStatus)
+		await flushAsyncLogin()
+
+		expect(fakeIm.showStatus).toHaveBeenCalledWith("Logged out of Kimchi")
+		expect(fakeIm.showError).not.toHaveBeenCalled()
+		// The raw key is gone and the placeholder is in; every unrelated
+		// provider and field survives byte-for-value.
+		const after = JSON.parse(readFileSync(join(dir, "models.json"), "utf-8")) as {
+			providers: Record<string, { apiKey?: string }>
+		}
+		expect(after.providers["kimchi-experimental"]?.apiKey).toBe("$KIMCHI_API_KEY")
+		expect(after.providers["my-custom"]).toEqual(seed.providers["my-custom"])
+		expect(readFileSync(join(dir, "models.json"), "utf-8")).not.toContain("fake-legacy-raw-key")
+		// The local auth store's Kimchi entry was cleared by the same logout.
+		const authAfter = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8")) as Record<string, unknown>
+		expect(Object.keys(authAfter).filter((id) => id.startsWith("kimchi"))).toEqual([])
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+it("reports the fixed clear_experimental_models_key failure while still completing every other cleanup step", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "kimchi-tui-logout-models-fail-"))
+	vi.stubEnv("KIMCHI_CODING_AGENT_DIR", dir)
+	writeFileSync(
+		join(dir, "models.json"),
+		JSON.stringify({ providers: { "kimchi-experimental": { apiKey: "fake-legacy-raw-key", models: [] } } }),
+	)
+	writeFileSync(
+		join(dir, "auth.json"),
+		`${JSON.stringify({ "kimchi-dev": { type: "api_key", key: "fake-stored-key" } }, null, 2)}\n`,
+		{ mode: 0o600 },
+	)
+	vi.spyOn(modelsModule, "clearExperimentalApiKey").mockRejectedValueOnce(
+		new Error("models scrub failed for fake-legacy-raw-key"),
+	)
+	// Resolved BEFORE the logout clears auth.json: a later loginAuthPath(dir)
+	// re-computation would fall back to the default home store.
+	const expectedAuthPath = loginAuthPath(dir)
+
+	try {
+		const registry = makeFakeModelRegistry()
+		const fakeIm = makeFakeInteractiveMode(registry)
+		fakeIm.getLogoutProviderOptions.mockResolvedValue([
+			{ id: "kimchi-dev", name: "Kimchi", authType: "api_key", status: { configured: true } },
+		])
+
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showOAuthSelector
+		await patched.call(fakeIm, "logout")
+		fakeIm.selectorComponent.handleInput("\n")
+		await waitForMockCall(fakeIm.showError)
+		await flushAsyncLogin()
+
+		// The caller-visible failure is the fixed secret-free aggregate label.
+		expect(fakeIm.showError).toHaveBeenCalledWith(
+			"Logout failed: Kimchi logout could not complete local credential cleanup",
+		)
+		for (const call of fakeIm.showError.mock.calls) {
+			expect(String(call[0])).not.toContain("fake-legacy-raw-key")
+		}
+		// Every other local cleanup step still ran.
+		expect(configModule.clearApiKey).toHaveBeenCalledOnce()
+		const authAfter = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8")) as Record<string, unknown>
+		expect(Object.keys(authAfter).filter((id) => id.startsWith("kimchi"))).toEqual([])
+		expect(piAuthModule.syncPiAuth).toHaveBeenCalledWith(expectedAuthPath, join(dir, "models.json"), "")
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
 it("preserves upstream logout behavior for non-Kimchi providers", async () => {
 	const registry = makeFakeModelRegistry()
 	const fakeIm = makeFakeInteractiveMode(registry)

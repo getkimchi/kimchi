@@ -26,6 +26,7 @@ import {
 	getApiKeySource,
 	getConfiguredLegacyMcpKeys,
 	getEnvironmentApiKey,
+	isRuntimeApiKeyRetired,
 	loadConfig,
 	MAX_LANGUAGE_SETTING_LENGTH,
 	normalizeLanguageSetting,
@@ -1510,6 +1511,49 @@ describe("forgetRuntimeApiKey", () => {
 		expect(getEnvironmentApiKey()).toBeUndefined()
 		expect(getApiKeySource()).toBe("config")
 		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+	})
+
+	// Native state owner for the launch-key retirement bit: forget marks it,
+	// a fresh explicit capture clears it, and neither stores key material.
+	it("marks the startup key retired on forget regardless of prior capture", () => {
+		// beforeEach already ran forgetRuntimeApiKey(): retirement may already
+		// be marked before any capture in this process — the bit is sticky by
+		// design and only a fresh explicit capture clears it.
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(isRuntimeApiKeyRetired()).toBe(false)
+
+		forgetRuntimeApiKey()
+
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+		// Repeated forget keeps retirement: the launch CLI key detached by logout
+		// stays guarded even when no env capture ever ran.
+		forgetRuntimeApiKey()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+	})
+
+	it("clears retirement on a fresh explicit capture (deliberate re-authentication)", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		forgetRuntimeApiKey()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+
+		// Restart-with-explicit-key semantics: the same value re-supplied through
+		// the existing capture path is deliberate reauthentication — the user
+		// reentered the key, so replay must be allowed again.
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(isRuntimeApiKeyRetired()).toBe(false)
+	})
+
+	it("keeps retirement when capture runs without a newly supplied key", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		forgetRuntimeApiKey()
+		// A capture with no fresh env value is a re-read of retained state, not
+		// a deliberate re-supply: retirement survives.
+		expect(captureApiKeyFromEnvironment()).toBeUndefined()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
 	})
 })
 

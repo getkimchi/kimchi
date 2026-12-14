@@ -1,6 +1,7 @@
 import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import { revokeKimchiRefreshToken } from "../cli-auth/oauth.js"
 import { clearApiKey, forgetRuntimeApiKey } from "../config.js"
+import { clearExperimentalApiKey } from "../models.js"
 import { clearPiAuth, collectDistinctKimchiOAuthCredentials } from "../pi-auth.js"
 
 /**
@@ -24,6 +25,10 @@ export interface KimchiLogoutResult {
 export interface KimchiLogoutOptions {
 	/** Path to the pi auth.json credential store. */
 	authPath: string
+	/** Independent path to the agent-dir models.json whose experimental
+	 *  provider key must be scrubbed. Never derived from `authPath`: an
+	 *  explicit-dir login may resolve the auth store to a home fallback. */
+	modelsPath: string
 	/** Optional config.json path whose saved API key should be cleared. */
 	configPath?: string
 	/**
@@ -40,6 +45,7 @@ type KimchiLogoutLocalStep =
 	| "forget_runtime_api_key"
 	| "clear_config_api_key"
 	| "clear_auth_file"
+	| "clear_experimental_models_key"
 	| "invalidate_runtime"
 
 /**
@@ -52,6 +58,7 @@ const LOCAL_STEP_FAILURE_MESSAGES: Record<KimchiLogoutLocalStep, string> = {
 	forget_runtime_api_key: "Forgetting the runtime-captured Kimchi API key failed",
 	clear_config_api_key: "Clearing the saved Kimchi API key from the config file failed",
 	clear_auth_file: "Clearing the saved Kimchi OAuth credentials from the auth file failed",
+	clear_experimental_models_key: "Clearing the Kimchi API key from the models file failed",
 	invalidate_runtime: "Invalidating live Kimchi auth runtimes failed",
 }
 
@@ -115,6 +122,10 @@ export async function performKimchiLogout(options: KimchiLogoutOptions): Promise
 			run: async () => {
 				removedByClear = await clearPiAuth(options.authPath)
 			},
+		},
+		{
+			step: "clear_experimental_models_key",
+			run: () => clearExperimentalApiKey(options.modelsPath),
 		},
 		{ step: "invalidate_runtime", run: options.invalidateRuntime },
 	]

@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { OAuthCredentials } from "@earendil-works/pi-ai/oauth"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { revokeKimchiRefreshToken } from "../cli-auth/oauth.js"
 import { captureApiKeyFromEnvironment, clearApiKey, forgetRuntimeApiKey, getEnvironmentApiKey } from "../config.js"
+import { clearExperimentalApiKey } from "../models.js"
 import { clearPiAuth, collectDistinctKimchiOAuthCredentials } from "../pi-auth.js"
 import { performKimchiLogout } from "./logout.js"
 
@@ -54,14 +55,29 @@ vi.mock("../pi-auth.js", async (importOriginal) => {
 	}
 })
 
+// Real scrub against the temp models path by default (wrapped only to record
+// ordering); individual tests override with mockRejectedValueOnce.
+vi.mock("../models.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../models.js")>()
+	return {
+		...actual,
+		clearExperimentalApiKey: vi.fn(async (modelsPath: string) => {
+			events.push("clearExperimentalApiKey")
+			return actual.clearExperimentalApiKey(modelsPath)
+		}),
+	}
+})
+
 const collectMock = vi.mocked(collectDistinctKimchiOAuthCredentials)
 const clearPiAuthMock = vi.mocked(clearPiAuth)
 const revokeMock = vi.mocked(revokeKimchiRefreshToken)
 const clearApiKeyMock = vi.mocked(clearApiKey)
+const clearExperimentalApiKeyMock = vi.mocked(clearExperimentalApiKey)
 const forgetRuntimeApiKeyMock = vi.mocked(forgetRuntimeApiKey)
 
 let dir: string
 let authPath: string
+let modelsPath: string
 
 function makeInvalidateRuntime() {
 	return vi.fn(async () => {
@@ -94,6 +110,9 @@ beforeEach(() => {
 	events.length = 0
 	dir = mkdtempSync(join(tmpdir(), "kimchi-logout-"))
 	authPath = join(dir, "auth.json")
+	// Independent temp models path: the scrub must never silently target the
+	// developer's real models.json or the resolved login store.
+	modelsPath = join(dir, "models.json")
 })
 
 afterEach(() => {
@@ -109,7 +128,7 @@ describe("performKimchiLogout", () => {
 			return [fakeCredential("fake-refresh-a"), fakeCredential("fake-refresh-b")]
 		})
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(events).toEqual([
@@ -117,6 +136,7 @@ describe("performKimchiLogout", () => {
 			"forgetRuntimeApiKey",
 			"clearApiKey",
 			"clearPiAuth",
+			"clearExperimentalApiKey",
 			"invalidateRuntime",
 			"revoke:fake-refresh-a",
 			"revoke:fake-refresh-b",
@@ -129,7 +149,12 @@ describe("performKimchiLogout", () => {
 		seedAuth({ "kimchi-dev": fakeCredential("fake-refresh-live") })
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const result = await performKimchiLogout({ authPath, configPath: join(dir, "config.json"), invalidateRuntime })
+		const result = await performKimchiLogout({
+			authPath,
+			modelsPath,
+			configPath: join(dir, "config.json"),
+			invalidateRuntime,
+		})
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(getEnvironmentApiKey()).toBeUndefined()
@@ -145,7 +170,7 @@ describe("performKimchiLogout", () => {
 		const second = fakeCredential("fake-refresh-b")
 		collectMock.mockResolvedValueOnce([first, second])
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(2)
@@ -162,7 +187,7 @@ describe("performKimchiLogout", () => {
 		)
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime })
 
 		// Revocation failure alone never throws.
 		expect(result).toEqual({ revocation: { status: "unconfirmed" } })
@@ -179,7 +204,7 @@ describe("performKimchiLogout", () => {
 		revokeMock.mockRejectedValueOnce(new Error("fake-refresh-a revocation failed"))
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime })
 
 		expect(result).toEqual({ revocation: { status: "unconfirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(2)
@@ -189,7 +214,7 @@ describe("performKimchiLogout", () => {
 		// authPath does not exist: no saved refresh tokens at all.
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime })
 
 		expect(result).toEqual({ revocation: { status: "not_required" } })
 		expect(revokeMock).not.toHaveBeenCalled()
@@ -205,7 +230,7 @@ describe("performKimchiLogout", () => {
 			"kimchi-dev/anthropic": { type: "api_key", key: "fake-stored-key" },
 		})
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "not_required" } })
 		expect(revokeMock).not.toHaveBeenCalled()
@@ -224,7 +249,7 @@ describe("performKimchiLogout", () => {
 			"kimchi-dev/openai-codex": { type: "oauth", access: "fake-access", refresh: "fake-codex-refresh" },
 		})
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(2)
@@ -246,7 +271,7 @@ describe("performKimchiLogout", () => {
 		seedAuth({ "kimchi-dev": replacement })
 		collectMock.mockResolvedValueOnce([initial])
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(events.slice(-2)).toEqual(["revoke:fake-refresh-a", "revoke:fake-refresh-b"])
@@ -267,7 +292,7 @@ describe("performKimchiLogout", () => {
 			fakeCredential("fake-refresh-distinct"),
 		])
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(2)
@@ -283,7 +308,7 @@ describe("performKimchiLogout", () => {
 		collectMock.mockResolvedValueOnce([])
 		clearPiAuthMock.mockResolvedValueOnce([fakeCredential("fake-refresh-removed-only")])
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(1)
@@ -304,7 +329,7 @@ describe("performKimchiLogout", () => {
 			return [fakeCredential("fake-refresh-initial")]
 		})
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "confirmed" } })
 		expect(revokeMock).toHaveBeenCalledTimes(1)
@@ -320,7 +345,7 @@ describe("performKimchiLogout", () => {
 		// step so this test isolates the collection-failure classification.
 		clearPiAuthMock.mockResolvedValueOnce([])
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime })
 
 		expect(result).toEqual({ revocation: { status: "unconfirmed" } })
 		expect(revokeMock).not.toHaveBeenCalled()
@@ -341,7 +366,9 @@ describe("performKimchiLogout", () => {
 		writeFileSync(authPath, content, { mode: 0o600 })
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const thrown = await performKimchiLogout({ authPath, invalidateRuntime }).catch((error: unknown) => error)
+		const thrown = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime }).catch(
+			(error: unknown) => error,
+		)
 
 		// Local cleanup failed closed (the malformed store cannot be cleared by
 		// a silent rewrite) and the revocation outcome is unconfirmed — never
@@ -365,7 +392,9 @@ describe("performKimchiLogout", () => {
 		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-secret")])
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const thrown = await performKimchiLogout({ authPath, invalidateRuntime }).catch((error: unknown) => error)
+		const thrown = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime }).catch(
+			(error: unknown) => error,
+		)
 
 		expect(thrown).toBeInstanceOf(AggregateError)
 		const aggregate = thrown as AggregateError
@@ -391,7 +420,9 @@ describe("performKimchiLogout", () => {
 		})
 		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-secret")])
 
-		const thrown = await performKimchiLogout({ authPath, invalidateRuntime }).catch((error: unknown) => error)
+		const thrown = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime }).catch(
+			(error: unknown) => error,
+		)
 
 		expect(thrown).toBeInstanceOf(AggregateError)
 		const aggregate = thrown as AggregateError
@@ -415,7 +446,9 @@ describe("performKimchiLogout", () => {
 		revokeMock.mockRejectedValueOnce(new Error('HTTP 500 body={"error":"server"} for token=fake-refresh-leaky'))
 		const invalidateRuntime = makeInvalidateRuntime()
 
-		const thrown = await performKimchiLogout({ authPath, invalidateRuntime }).catch((error: unknown) => error)
+		const thrown = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime }).catch(
+			(error: unknown) => error,
+		)
 
 		expect(thrown).toBeInstanceOf(AggregateError)
 		const aggregate = thrown as AggregateError
@@ -443,9 +476,11 @@ describe("performKimchiLogout", () => {
 		// step so this test isolates the read-failure classification.
 		clearPiAuthMock.mockResolvedValueOnce([])
 
-		const thrown = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() }).catch(
-			(error: unknown) => error,
-		)
+		const thrown = await performKimchiLogout({
+			authPath,
+			modelsPath,
+			invalidateRuntime: makeInvalidateRuntime(),
+		}).catch((error: unknown) => error)
 
 		expect(thrown).toBeInstanceOf(AggregateError)
 		const aggregate = thrown as AggregateError
@@ -472,6 +507,7 @@ describe("performKimchiLogout", () => {
 		collectMock.mockResolvedValueOnce(credentials)
 
 		const thrown = await performKimchiLogout({
+			modelsPath,
 			authPath,
 			invalidateRuntime: makeInvalidateRuntime(),
 		}).catch((error: unknown) => error)
@@ -495,9 +531,9 @@ describe("performKimchiLogout", () => {
 		})
 		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-a")])
 
-		await expect(performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })).rejects.toThrow(
-			AggregateError,
-		)
+		await expect(
+			performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() }),
+		).rejects.toThrow(AggregateError)
 
 		expect(clearApiKeyMock).toHaveBeenCalledTimes(1)
 		expect(clearPiAuthMock).toHaveBeenCalledTimes(1)
@@ -510,7 +546,7 @@ describe("performKimchiLogout", () => {
 		})
 		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-a")])
 
-		await expect(performKimchiLogout({ authPath, invalidateRuntime })).rejects.toThrow(AggregateError)
+		await expect(performKimchiLogout({ authPath, modelsPath, invalidateRuntime })).rejects.toThrow(AggregateError)
 
 		expect(revokeMock).toHaveBeenCalledTimes(1)
 	})
@@ -519,7 +555,7 @@ describe("performKimchiLogout", () => {
 		vi.stubEnv("KIMCHI_API_KEY", "fake-env-api-key")
 		expect(captureApiKeyFromEnvironment()).toBe("fake-env-api-key")
 
-		const result = await performKimchiLogout({ authPath, invalidateRuntime: makeInvalidateRuntime() })
+		const result = await performKimchiLogout({ authPath, modelsPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(result).toEqual({ revocation: { status: "not_required" } })
 		expect(forgetRuntimeApiKeyMock).toHaveBeenCalledTimes(1)
@@ -533,7 +569,7 @@ describe("performKimchiLogout", () => {
 	it("clears the saved config API key at the provided config path", async () => {
 		const configPath = join(dir, "config.json")
 
-		await performKimchiLogout({ authPath, configPath, invalidateRuntime: makeInvalidateRuntime() })
+		await performKimchiLogout({ authPath, modelsPath, configPath, invalidateRuntime: makeInvalidateRuntime() })
 
 		expect(clearApiKeyMock).toHaveBeenCalledWith(configPath)
 	})
@@ -543,6 +579,7 @@ describe("performKimchiLogout", () => {
 		collectMock.mockResolvedValueOnce([fakeCredential("fake-refresh-a")])
 
 		await performKimchiLogout({
+			modelsPath,
 			authPath,
 			invalidateRuntime: makeInvalidateRuntime(),
 			signal: controller.signal,
@@ -550,5 +587,110 @@ describe("performKimchiLogout", () => {
 
 		expect(revokeMock).toHaveBeenCalledTimes(1)
 		expect(revokeMock).toHaveBeenCalledWith(fakeCredential("fake-refresh-a"), controller.signal)
+	})
+
+	it("no-ops the models scrub when the file is missing: no file is created", async () => {
+		const result = await performKimchiLogout({
+			modelsPath,
+			authPath,
+			invalidateRuntime: makeInvalidateRuntime(),
+		})
+
+		expect(result).toEqual({ revocation: { status: "not_required" } })
+		expect(clearExperimentalApiKeyMock).toHaveBeenCalledWith(modelsPath)
+		expect(existsSync(modelsPath)).toBe(false)
+	})
+
+	it("scrubs a legacy raw experimental key to the placeholder while preserving every unrelated provider and field", async () => {
+		const legacy = {
+			providers: {
+				"kimchi-dev": {
+					baseUrl: "https://llm.kimchi.dev/openai/v1",
+					apiKey: "$KIMCHI_API_KEY",
+					api: "openai-completions",
+					models: [{ id: "kimi-k2.5", name: "Kimi K2.5" }],
+				},
+				"kimchi-experimental": {
+					baseUrl: "https://llm.kimchi.dev/experimental/openai/v1",
+					apiKey: "fake-legacy-raw-key",
+					api: "openai-completions",
+					models: [{ id: "kimi-k2.5-exp", name: "Kimi K2.5 Exp" }],
+				},
+				"my-custom": {
+					baseUrl: "https://custom.example.com",
+					apiKey: "fake-unrelated-key",
+					models: [{ id: "custom-model", name: "Custom" }],
+				},
+			},
+		}
+		writeFileSync(modelsPath, JSON.stringify(legacy, null, 2))
+
+		const result = await performKimchiLogout({
+			modelsPath,
+			authPath,
+			invalidateRuntime: makeInvalidateRuntime(),
+		})
+
+		expect(result).toEqual({ revocation: { status: "not_required" } })
+		const after = JSON.parse(readFileSync(modelsPath, "utf-8"))
+		expect(after.providers["kimchi-experimental"].apiKey).toBe("$KIMCHI_API_KEY")
+		expect(after.providers["kimchi-experimental"].baseUrl).toBe("https://llm.kimchi.dev/experimental/openai/v1")
+		expect(after.providers["kimchi-experimental"].models).toEqual(legacy.providers["kimchi-experimental"].models)
+		expect(after.providers["kimchi-dev"]).toEqual(legacy.providers["kimchi-dev"])
+		expect(after.providers["my-custom"]).toEqual(legacy.providers["my-custom"])
+		// No residue anywhere in the file: a restarted process with no explicit
+		// login has no offline path back to the removed raw key.
+		expect(readFileSync(modelsPath, "utf-8")).not.toContain("fake-legacy-raw-key")
+	})
+
+	it.each([
+		["non-object document (null)", "null"],
+		["non-object document (array)", "[]"],
+		["non-object document (string)", '"not a models store"'],
+		["truncated JSON", '{ "providers": { "kimchi-experimental": { "apiKey": "fake-raw'],
+	])("treats a malformed models store (%s) as a fixed secret-free local failure without rewriting it", async (_description, content) => {
+		writeFileSync(modelsPath, content as string)
+		seedAuth({ "kimchi-dev": fakeCredential("fake-refresh-a") })
+		const invalidateRuntime = makeInvalidateRuntime()
+
+		const thrown = await performKimchiLogout({
+			modelsPath,
+			authPath,
+			invalidateRuntime,
+		}).catch((error: unknown) => error)
+
+		expect(thrown).toBeInstanceOf(AggregateError)
+		const aggregate = thrown as AggregateError
+		const messages = aggregate.errors.map((error) => (error as Error).message)
+		expect(messages).toContain("Clearing the Kimchi API key from the models file failed")
+		// Fixed, secret-free label only: no raw file bytes or paths leak.
+		expect(`${aggregate.message}${messages.join()}`).not.toContain("models store")
+		// No rewrite: the malformed bytes survive untouched.
+		expect(readFileSync(modelsPath, "utf-8")).toBe(content)
+		// Remaining local cleanup and the revocation still ran.
+		expect(invalidateRuntime).toHaveBeenCalledTimes(1)
+		expect(revokeMock).toHaveBeenCalledTimes(1)
+	})
+
+	it("a failing experimental-key clear still attempts all remaining cleanup and revocation with the fixed label", async () => {
+		clearExperimentalApiKeyMock.mockRejectedValueOnce(new Error("models scrub failed for fake-legacy-raw-key"))
+		seedAuth({ "kimchi-dev": fakeCredential("fake-refresh-a") })
+		const invalidateRuntime = makeInvalidateRuntime()
+
+		const thrown = await performKimchiLogout({
+			modelsPath,
+			authPath,
+			invalidateRuntime,
+		}).catch((error: unknown) => error)
+
+		expect(thrown).toBeInstanceOf(AggregateError)
+		const messages = (thrown as AggregateError).errors.map((error) => (error as Error).message)
+		expect(messages).toContain("Clearing the Kimchi API key from the models file failed")
+		expect(messages.join()).not.toContain("fake-legacy-raw-key")
+		expect(invalidateRuntime).toHaveBeenCalledTimes(1)
+		expect(revokeMock).toHaveBeenCalledTimes(1)
+		// The auth-file clear still ran.
+		const after = readAuth()
+		expect(Object.keys(after).filter((id) => id.startsWith("kimchi"))).toEqual([])
 	})
 })

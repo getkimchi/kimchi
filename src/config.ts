@@ -30,12 +30,22 @@ const KIMCHI_CONFIG_PATH = resolve(homedir(), ".config", "kimchi", "config.json"
 
 let startupApiKey: string | undefined
 
+// Process-local retirement mark for the launch CLI `--api-key`: set by
+// forgetRuntimeApiKey, cleared by a fresh explicit capture. Purely local —
+// no key material is stored here (see extractCliApiKey for the launch key).
+let runtimeApiKeyRetired = false
+
 /**
  * Retain the launch-time override privately, then strip it from process.env.
  * Bash tools and MCP servers inherit that environment; leaving the key there
  * can expose it through tool output. Do not persist it over the saved login.
+ *
+ * A newly supplied key is deliberate re-authentication: it clears the
+ * retirement mark a previous forgetRuntimeApiKey set, so the launch-key
+ * replay guard stops treating this process's key as detached.
  */
 export function captureApiKeyFromEnvironment(): string | undefined {
+	if (process.env.KIMCHI_API_KEY) runtimeApiKeyRetired = false
 	startupApiKey = process.env.KIMCHI_API_KEY || startupApiKey
 	delete process.env.KIMCHI_API_KEY
 	return startupApiKey
@@ -43,6 +53,16 @@ export function captureApiKeyFromEnvironment(): string | undefined {
 
 export function getEnvironmentApiKey(): string | undefined {
 	return startupApiKey || process.env.KIMCHI_API_KEY || undefined
+}
+
+/**
+ * True once forgetRuntimeApiKey detached this process's startup key and no
+ * fresh capture has re-supplied one. The runtime API-key guard consults this
+ * bit so a post-logout `/new` (or `/resume` / `/fork`) factory replay of the
+ * launch CLI `--api-key` cannot re-attach the detached key.
+ */
+export function isRuntimeApiKeyRetired(): boolean {
+	return runtimeApiKeyRetired
 }
 
 /**
@@ -67,6 +87,9 @@ export function getEnvironmentApiKey(): string | undefined {
  */
 export function forgetRuntimeApiKey(): void {
 	startupApiKey = undefined
+	// Mark the launch key retired so the runtime API-key guard suppresses any
+	// upstream factory replay of the launch CLI `--api-key` after logout.
+	runtimeApiKeyRetired = true
 	// Uncaptured inherited key defense: a caller that never ran
 	// captureApiKeyFromEnvironment() (an embedded runtime, a spawned child
 	// with KIMCHI_API_KEY in its environment) would otherwise keep reading
