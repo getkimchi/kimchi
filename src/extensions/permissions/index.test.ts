@@ -220,6 +220,10 @@ beforeEach(() => {
 })
 afterEach(async () => {
 	await flushWorkSummaries()
+	// A user mode change saves the default in the background. Let it land before
+	// its directory goes: a lock retry scheduled after the removal would otherwise
+	// fall into the next test's fake clock and never settle.
+	await whenConfigWritesSettled()
 	vi.unstubAllEnvs()
 	rmSync(attributionDir, { recursive: true, force: true })
 })
