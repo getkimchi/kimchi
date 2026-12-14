@@ -19,12 +19,13 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Four gated scenarios, one per shipped regression class:
+Five gated scenarios, one per shipped regression class:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
+| `skills` | clean HOME with 160 real user skills, one fake-LLM prompt, then quit | work units | superlinear first-prompt skill-registry construction (#2070); submit echo is advisory |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 
@@ -131,7 +132,7 @@ Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
 asserts byte-identical output, runs the product's own validators over the
 aged fixture (`tools/perf/validate-fixture.ts`, needs bun), smoke-runs all
-four gated scenarios, and asserts the aged reporting queue actually engaged
+five gated scenarios, and asserts the aged reporting queue actually engaged
 (its state file is rewritten when the 413-rejected pass applies backoff).
 The CI workflow runs it as its first step, before the timed scenarios.
 
@@ -164,6 +165,14 @@ deliberate feature cost, runner-class migration), regenerate via
 `pnpm run perf:budgets` (or the workflow's calibrate dispatch) and put the
 reason in the commit message.
 
+`skills.instr` is a clearly marked **provisional, non-calibrated sentinel**.
+Replace it through the calibrate dispatch on the pinned Linux arm64 CI runner
+on master before merge. That calibration intentionally measures master with
+the quadratic skill registry still present, so the new gate stops this cost
+from growing further; getkimchi/kimchi#2070 lowers the calibrated limit after
+its linear-registry fix lands. Local A/B runs prove detector engagement and
+are not calibration data.
+
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
 context (arch, commit, runner, counter tier). Every gated work metric
@@ -179,8 +188,8 @@ backend is for local runs only.
 Budgets only go down, and a weekly workflow proposes the change.
 
 The perf gate runs every night on master at 02:43 UTC. Each run uploads
-a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
-`idle.jsonl`. The ratchet reads these artifacts.
+a `perf-gate-runs` artifact with `session.jsonl`, `skills.jsonl`, `resume.jsonl`
+and `idle.jsonl`. The ratchet reads these artifacts.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
 master runs created in the exact 7 days before it starts. The window
@@ -293,6 +302,17 @@ translation pass, rather than a large set of already-settled rows. Its
 selfcheck asserts both counts before launch. Idle homes retain the default
 zero markers.
 
+The skills fixture reuses the ordinary clean HOME and adds exactly 160 user
+skill directories under `.config/kimchi/user-skills`, also named explicitly
+in `skillPaths`. This deliberately uses the discovered tier, not the managed
+harness/bundled roots excluded from the first-prompt command-derived registry
+seed whose construction this lane measures. Every directory contains a real
+`SKILL.md` whose `name` matches its directory and whose YAML frontmatter has
+a nonempty `description`. The selfcheck asserts the exact names and contents,
+the 160-skill count, discovery configuration, and byte-identical regeneration,
+then smoke-runs the session lifecycle with one prompt and no tools or
+thinking turns. Submit echo remains advisory; `skills.instr` work is gated.
+
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the
 transcription in the same PR that bumps the schema.
@@ -308,6 +328,16 @@ post-regression one (or, for the idle detector, a code-level fault):
 | resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over their then-current budgets (pre-READY boundary) |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
+| skills | local three-rep A/B; CI calibrates master with the quadratic registry | master quadratic registry vs #2070 linear registry | DETECTED: 4.12x median work, 3.43x median CPU |
+
+The skills detection proof ran three fresh repetitions per binary on an Apple
+M4 Pro using the macOS `instructions` tier. Master measured 44.004-44.091G
+instructions and 4.283-4.493s CPU; #2070 measured 10.608-10.744G and
+1.256-1.409s. Median ratios were 4.125x work and 3.433x CPU. Submit echo was
+38-50 ms on master (42 ms median) and 38-39 ms with #2070 (39 ms median), and
+is advisory for this lane. These measurements prove the detector engages;
+CI still calibrates its budget on master with the quadratic registry in place,
+and #2070 lowers that calibrated limit later.
 
 The resume figures are historical: they were measured before the READY
 boundary and have not been re-run against it.

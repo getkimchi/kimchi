@@ -41,6 +41,12 @@
    "budget_note": "Enter to message-entry (blocking pre-request work)"
   }
  },
+ "skills": {
+  "instr": {
+   "limit": 1000000000000000,
+   "budget_note": "PROVISIONAL NON-CALIBRATED SENTINEL: replace with the CI calibrate dispatch on master before merge; master intentionally still has the quadratic skill registry, and #2070 lowers the calibrated limit later"
+  }
+ },
  "resume": {
   "load_instr": {
    "limit": 8908548752,
