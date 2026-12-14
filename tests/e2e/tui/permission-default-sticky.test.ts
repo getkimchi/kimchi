@@ -25,6 +25,19 @@ function userPermissions(homeDir: string): string {
 	return join(homeDir, ".config", "kimchi", "harness", "permissions.json")
 }
 
+/** Poll the user-level permissions.json until it saves `mode`; return its parsed content. */
+async function waitForSavedMode(homeDir: string, mode: string): Promise<Record<string, unknown>> {
+	const deadline = Date.now() + STARTUP_TIMEOUT_MS
+	let last: unknown
+	while (Date.now() < deadline) {
+		const path = userPermissions(homeDir)
+		last = existsSync(path) ? JSON.parse(readFileSync(path, "utf-8")) : undefined
+		if ((last as Record<string, unknown> | undefined)?.defaultMode === mode) return last as Record<string, unknown>
+		await new Promise((resolve) => setTimeout(resolve, 100))
+	}
+	throw new Error(`defaultMode ${mode} not saved within ${STARTUP_TIMEOUT_MS}ms; last: ${JSON.stringify(last)}`)
+}
+
 /** No KIMCHI_PERMISSIONS override: the mode comes from config/built-in default. */
 const NO_MODE_ENV = { KIMCHI_PERMISSIONS: "" }
 
@@ -49,8 +62,8 @@ test("fresh session starts in auto and a shift+tab choice survives a real restar
 		// The user cycles the mode with shift+tab: auto → yolo.
 		terminal.write("\x1b[Z")
 		await waitForText(terminal, /yolo(?: → shift\+tab)? · basic\b/, { timeoutMs: 5_000, full: false })
-		const saved = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
-		expect(saved).toEqual({ defaultMode: "yolo" })
+		// The mode is saved in the background after the status line updates: wait for it.
+		expect(await waitForSavedMode(fixture.homeDir, "yolo")).toEqual({ defaultMode: "yolo" })
 
 		terminal.submit("/quit")
 		await waitForText(terminal, exitMarker, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })

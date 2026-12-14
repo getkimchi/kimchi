@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import type { AcpFixture } from "./support/acp-fixture.js"
 import { startAcpFixture } from "./support/acp-fixture.js"
-import { prompt } from "./support/scenarios.js"
+import { prompt, waitFor } from "./support/scenarios.js"
 
 describe("permission mode default and stickiness on ACP", () => {
 	let fixture: AcpFixture | undefined
@@ -64,8 +64,14 @@ describe("permission mode default and stickiness on ACP", () => {
 		// The user-level config carries only the sticky choice; the migration
 		// marker lives in the harness settings.json, so an older build still
 		// accepts permissions.json after a downgrade.
+		// The mode is saved in the background after the request returns: wait for it.
 		const harnessDir = join(home, ".config", "kimchi", "harness")
-		expect(JSON.parse(readFileSync(join(harnessDir, "permissions.json"), "utf-8"))).toEqual({ defaultMode: "plan" })
+		const permissionsPath = join(harnessDir, "permissions.json")
+		const saved = await waitFor(
+			() => (existsSync(permissionsPath) ? JSON.parse(readFileSync(permissionsPath, "utf-8")) : undefined),
+			(value) => value?.defaultMode === "plan",
+		)
+		expect(saved).toEqual({ defaultMode: "plan" })
 		expect(JSON.parse(readFileSync(join(harnessDir, "settings.json"), "utf-8")).permissionModeMigration).toBe(1)
 
 		await fixture.stop()
