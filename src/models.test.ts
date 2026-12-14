@@ -2346,6 +2346,24 @@ describe("model picker labels", () => {
 			"kimchi-dev/kt_cloud": block("KT", "kimi-k3"),
 		})
 		expect(getModelLabel("kimchi-dev/kt/kimi-k3")).toBe("kimi-k3 (kt-test)")
-		expect(getModelLabel("kimchi-dev/kt_cloud/kimi-k3")).toBe("kimi-k3 (KT Cloud — Kimchi key)")
+		expect(getModelLabel("kimchi-dev/kt_cloud/kimi-k3")).toBe("kimi-k3 (KT — Kimchi-managed)")
+	})
+
+	it("should label a managed row even when no sibling block serves the model", () => {
+		// Provenance is not conditional on a sibling existing: a managed-only
+		// model must still say whose key serves it.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt_cloud": block("KT", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt_cloud/solar-pro4")).toBe("solar-pro4 (KT — Kimchi-managed)")
+	})
+
+	it("should not label an own-registration row when no sibling block serves the model", () => {
+		// Instance names exist to tell own registrations apart — alone, they
+		// are noise.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt": block("kt-test", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt/solar-pro4")).toBeUndefined()
 	})
 })
