@@ -50,19 +50,16 @@ describe("ACP integration — empty done acknowledgement", () => {
 		expect(bodies, "provider request count").toHaveLength(4)
 	})
 
-	// Known ACP gap, also hit by a bare `<done>` on master: with no nudge
-	// pending, raw text deltas reach the client as agent_message_chunk before
-	// the message_end fallback can withhold the marker. The stored message is
-	// still cleaned. Fixing it means holding back a trailing chunk that could
-	// still become a bare marker, in src/modes/acp/live-message-projection.ts.
-	// When that lands this test passes unexpectedly: drop `.fails`.
-	it.fails("hides a non-pending empty done response without starting a nudge", async () => {
-		const explanation = "Instead, I made a premature comparison."
+	const nonPendingExplanation = "Instead, I made a premature comparison."
+
+	/** One tool-call answer with an explanation, then a bare `<done></done>`
+	 *  while no nudge is pending. */
+	async function runNonPendingEmptyDone(artifactName: string) {
 		const acpFixture = await startAcpFixture({
-			artifactName: "acp-non-pending-empty-done",
+			artifactName,
 			responses: [
 				{
-					stream: [explanation],
+					stream: [nonPendingExplanation],
 					toolCalls: [{ function: { name: "bash", arguments: JSON.stringify({ command: "echo hi" }) } }],
 				},
 				{ stream: ["<done></done>"] },
@@ -70,15 +67,30 @@ describe("ACP integration — empty done acknowledgement", () => {
 		})
 		fixture = acpFixture
 		const sessionId = await newSession(acpFixture, acpFixture.workDir)
-
 		const result = await prompt(acpFixture, sessionId, "run echo hi and explain the result")
+		return { acpFixture, sessionId, result }
+	}
+
+	it("settles a non-pending empty done response without a nudge", async () => {
+		const { acpFixture, sessionId, result } = await runNonPendingEmptyDone("acp-non-pending-empty-done")
 		expect(result.stopReason, "non-pending prompt stop reason").toBe("end_turn")
-		const streamed = agentMessageTexts(acpFixture, sessionId).join("")
-		expect(streamed).toContain(explanation)
-		expect(streamed).not.toContain("<done")
-		expect(streamed).not.toContain("</done>")
+		expect(agentMessageTexts(acpFixture, sessionId).join("")).toContain(nonPendingExplanation)
 		const bodies = chatCompletionBodies(acpFixture)
 		expect(sentNudges(bodies)).toEqual({ continuation: false, second: false, emptyTurn: false })
 		expect(bodies, "provider request count").toHaveLength(2)
+	})
+
+	// Known ACP gap, also hit by a bare `<done>` on master: with no nudge
+	// pending, raw text deltas reach the client as agent_message_chunk before
+	// the message_end fallback can withhold the marker. The stored message is
+	// still cleaned. Fixing it means holding back a trailing chunk that could
+	// still become a bare marker, in src/modes/acp/live-message-projection.ts.
+	// When that lands this test passes unexpectedly: drop `.fails`. Only the
+	// marker checks live here, so the gap cannot mask other regressions.
+	it.fails("hides a non-pending empty done marker from agent_message_chunk", async () => {
+		const { acpFixture, sessionId } = await runNonPendingEmptyDone("acp-non-pending-empty-done-leak")
+		const streamed = agentMessageTexts(acpFixture, sessionId).join("")
+		expect(streamed).not.toContain("<done")
+		expect(streamed).not.toContain("</done>")
 	})
 })
