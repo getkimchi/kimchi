@@ -1613,6 +1613,7 @@ describe("classifier outage escalation to the parent session", () => {
 
 	it("runs a low-risk requires-confirmation answer in a default-mode subagent without asking the parent", async () => {
 		const riskScore = "low" as const
+		pinDefaultMode("default")
 		const { worker, workerCtx } = await setupEscalation({}, {})
 		const decisions = vi.fn()
 		worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
