@@ -528,7 +528,9 @@ The matching and upload described above normally run in a separate process, off 
 
 Kimchi does the work inside its own process instead when it cannot use the worker: in a run from source, when the worker file is missing or belongs to another release (for example in the middle of an update), when the worker could not be started, when the ledger's write lock could not be taken for a reason other than a busy ledger, or after it has crashed three times within ten minutes. In those cases the work can delay typing, as it did before the worker existed. The result is the same either way.
 
-After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker or ran inline and why, the live worker's pid and build, and when the last pass finished. `/pr-reporting status` shows this in a `Reconciliation` row. `/pr-reporting status` and `/work` warn when no reconciliation pass has finished for three minutes.
+After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker, ran inline, or was deferred, and why, the live worker's pid and build, and when the last pass finished. `/pr-reporting status` shows this in a `Reconciliation` row. `/pr-reporting status` and `/work` warn when no reconciliation pass has finished for three minutes.
+
+A source run, the e2e inline seam, or a ledger that cannot grant a writer epoch reconciles in the session (`inline`). A packaged build whose worker is missing, mismatched, fails to start, or crashes three times in ten minutes does not: running a pass on the input thread is the stall the worker removes. It records `deferred` with the reason, skips the pass, and retries the worker after 30 seconds, doubling up to 10 minutes, until a worker pass completes. Durable results already in the ledger keep displaying while a pass is deferred.
 
 ## Turning Cost per PR off
 

@@ -5,23 +5,12 @@ import { afterEach, expect, it, vi } from "vitest"
 import {
 	ATTEMPTING_WORKER,
 	BINARY_PATH,
-	type Outcome,
 	PACKAGE_DIR,
 	processes,
 	runScenario,
 	stopReconciliationFixtures,
 } from "./support/reconcile-worker.js"
 import { prompt, waitFor } from "./support/scenarios.js"
-
-let referenceOutcome: Outcome | undefined
-
-async function reference(): Promise<Outcome> {
-	if (!referenceOutcome) {
-		const inline = await runScenario({ label: "reference-inline", inline: true })
-		referenceOutcome = inline.outcome
-	}
-	return referenceOutcome
-}
 
 afterEach(async () => {
 	await stopReconciliationFixtures()
@@ -66,7 +55,6 @@ it("records the same outcome in the worker as in-process", async () => {
 	expect(worker.workerSamples.some((count) => count > 0)).toBe(true)
 	expect(worker.workerChildrenAtEnd).toBeGreaterThanOrEqual(1)
 	const inline = await runScenario({ label: "compare-inline", inline: true })
-	referenceOutcome = inline.outcome
 	expect(inline.workerSamples.every((count) => count === 0)).toBe(true)
 	expect(inline.workerChildrenAtEnd).toBe(0)
 	expect(inline.status).toMatchObject({ mode: "inline", inlineReason: "seam" })
@@ -74,38 +62,42 @@ it("records the same outcome in the worker as in-process", async () => {
 	expect(inline.outcome).toEqual(worker.outcome)
 })
 
-it("runs in-process when the worker file belongs to another build", async () => {
+it("defers reconciliation when the worker file belongs to another build", async () => {
 	const temporary = mkdtempSync(join(tmpdir(), "kimchi-worker-other-build-"))
 	try {
 		const packageDir = join(temporary, "kimchi")
 		cpSync(PACKAGE_DIR, packageDir, { recursive: true })
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.build"), "0".repeat(40))
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), ATTEMPTING_WORKER)
-		const run = await runScenario({ label: "other-build", packageDir })
+		const run = await runScenario({ label: "other-build", packageDir, expectDeferred: true })
 		expect(run.workerSamples.every((count) => count === 0)).toBe(true)
 		expect(run.workerChildrenAtEnd).toBe(0)
-		expect(run.status).toMatchObject({ mode: "inline", inlineReason: "build-mismatch" })
+		expect(run.status).toMatchObject({ mode: "deferred", deferredReason: "build-mismatch" })
+		expect(run.status.inlineReason).toBeUndefined()
 		expect(run.status.worker).toBeUndefined()
 		expect(existsSync(join(packageDir, "bridge", "lib", "ATTEMPTED"))).toBe(false)
-		expect(run.outcome).toEqual(await reference())
+		// No pass finished: neither a worker nor the session reconciled.
+		expect(run.status.lastPassAt).toBeUndefined()
 	} finally {
 		rmSync(temporary, { recursive: true, force: true })
 	}
 })
 
-it("falls back in-process when the worker cannot start", async () => {
+it("defers reconciliation when the worker cannot start", async () => {
 	const temporary = mkdtempSync(join(tmpdir(), "kimchi-worker-cannot-start-"))
 	try {
 		const packageDir = join(temporary, "kimchi")
 		cpSync(PACKAGE_DIR, packageDir, { recursive: true })
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), ATTEMPTING_WORKER)
-		const run = await runScenario({ label: "cannot-start", packageDir })
+		const run = await runScenario({ label: "cannot-start", packageDir, expectDeferred: true })
 		expect(run.workerChildrenAtEnd).toBe(0)
 		// The replacement exits before writing its readiness message, so the launch fails at handshake.
-		expect(run.status).toMatchObject({ mode: "inline", inlineReason: "handshake" })
+		expect(run.status).toMatchObject({ mode: "deferred", deferredReason: "handshake" })
+		expect(run.status.inlineReason).toBeUndefined()
 		expect(run.status.worker).toBeUndefined()
 		expect(existsSync(join(packageDir, "bridge", "lib", "ATTEMPTED"))).toBe(true)
-		expect(run.outcome).toEqual(await reference())
+		// No pass finished: neither a worker nor the session reconciled.
+		expect(run.status.lastPassAt).toBeUndefined()
 	} finally {
 		rmSync(temporary, { recursive: true, force: true })
 	}

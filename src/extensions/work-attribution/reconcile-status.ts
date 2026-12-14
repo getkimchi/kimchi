@@ -5,14 +5,18 @@ import { writeFileAtomic } from "../../config/json.js"
 import type { WorkerUnavailableReason } from "./reconcile-worker-launch.js"
 
 export type ReconciliationInlineReason = WorkerUnavailableReason | "no-epoch" | "spawn" | "handshake" | "crashes"
+/** Why a packaged build is waiting for its background worker instead of reconciling in the session. */
+export type ReconciliationDeferredReason = Exclude<ReconciliationInlineReason, "seam" | "source-run" | "no-epoch">
 
 export interface ReconciliationStatus {
 	version: 1
 	/** The Kimchi process that holds the reconciliation lease and wrote this file. */
 	pid: number
-	mode: "worker" | "inline"
+	mode: "worker" | "inline" | "deferred"
 	/** Present only when mode is "inline". */
 	inlineReason?: ReconciliationInlineReason
+	/** Present only when mode is "deferred": the pass did not run and will be retried. */
+	deferredReason?: ReconciliationDeferredReason
 	/** Present only when mode is "worker" and the child was alive when the file was written. */
 	worker?: { pid: number; build: string }
 	/** Epoch milliseconds: when the last pass that ran to its end finished. Absent until one has. */
@@ -26,6 +30,15 @@ export interface ReconciliationStatus {
 }
 
 export const RECONCILIATION_STALE_MS = 3 * 60_000
+
+const deferredReasons = new Set<ReconciliationDeferredReason>([
+	"unpinned",
+	"no-worker-file",
+	"build-mismatch",
+	"spawn",
+	"handshake",
+	"crashes",
+])
 
 const inlineReasons = new Set<ReconciliationInlineReason>([
 	"seam",
@@ -67,6 +80,10 @@ function isInlineReason(value: unknown): value is ReconciliationInlineReason {
 	return typeof value === "string" && (inlineReasons as ReadonlySet<string>).has(value)
 }
 
+function isDeferredReason(value: unknown): value is ReconciliationDeferredReason {
+	return typeof value === "string" && (deferredReasons as ReadonlySet<string>).has(value)
+}
+
 function processRunning(pid: number): boolean {
 	try {
 		process.kill(pid, 0)
@@ -78,7 +95,7 @@ function processRunning(pid: number): boolean {
 
 function parseStatus(value: unknown): ReconciliationStatus | undefined {
 	if (!isObject(value) || value.version !== 1 || !isPid(value.pid)) return undefined
-	if (value.mode !== "worker" && value.mode !== "inline") return undefined
+	if (value.mode !== "worker" && value.mode !== "inline" && value.mode !== "deferred") return undefined
 	if (
 		value.lastPassOutcome !== "completed" &&
 		value.lastPassOutcome !== "canceled" &&
@@ -95,6 +112,8 @@ function parseStatus(value: unknown): ReconciliationStatus | undefined {
 	if (value.lastPassAt !== undefined && !isTimestamp(value.lastPassAt)) return undefined
 	if (value.inlineReason !== undefined && (!isInlineReason(value.inlineReason) || value.mode !== "inline"))
 		return undefined
+	if (value.deferredReason !== undefined && (!isDeferredReason(value.deferredReason) || value.mode !== "deferred"))
+		return undefined
 	const worker = value.worker
 	if (worker !== undefined) {
 		if (value.mode !== "worker" || !isObject(worker) || !isPid(worker.pid)) return undefined
@@ -105,6 +124,7 @@ function parseStatus(value: unknown): ReconciliationStatus | undefined {
 		pid: value.pid,
 		mode: value.mode,
 		...(value.inlineReason === undefined ? {} : { inlineReason: value.inlineReason }),
+		...(value.deferredReason === undefined ? {} : { deferredReason: value.deferredReason }),
 		...(worker === undefined ? {} : { worker: { pid: worker.pid as number, build: worker.build as string } }),
 		...(value.lastPassAt === undefined ? {} : { lastPassAt: value.lastPassAt }),
 		lastPassOutcome: value.lastPassOutcome,

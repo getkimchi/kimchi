@@ -71,14 +71,37 @@ export const WORKER_STALL_RERUN_LIMIT = 2
 export const WRITER_BUSY_RETRY_MS = 1_000
 export const WRITER_BUSY_RETRY_LIMIT = 5
 
-/** Worker health for this process: off after a failed start, or after too many crashes. */
+/** A packaged build that cannot use its worker waits and retries, first after this long, doubling up to the cap. */
+export const WORKER_RETRY_BASE_MS = 30_000
+export const WORKER_RETRY_MAX_MS = 10 * 60_000
+
+/** Worker health for this process: off after a failed start or too many crashes, until its retry time. */
 const workerHealth = {
 	disabled: false,
 	disabledReason: undefined as "spawn" | "handshake" | "crashes" | undefined,
 	crashes: [] as number[],
+	backoffMs: 0,
+	retryAt: 0,
 }
 /** Test-only: forget recorded worker failures. */
 export function resetReconcileWorkerHealthForTests(): void {
+	workerHealth.disabled = false
+	workerHealth.disabledReason = undefined
+	workerHealth.crashes = []
+	workerHealth.backoffMs = 0
+	workerHealth.retryAt = 0
+}
+
+function disableWorker(reason: "spawn" | "handshake" | "crashes"): void {
+	workerHealth.disabled = true
+	workerHealth.disabledReason = reason
+	workerHealth.backoffMs = Math.min(WORKER_RETRY_MAX_MS, Math.max(WORKER_RETRY_BASE_MS, workerHealth.backoffMs * 2))
+	workerHealth.retryAt = Date.now() + workerHealth.backoffMs
+}
+
+/** Gives a disabled worker another chance once its backoff has passed. */
+function reviveWorkerWhenDue(): void {
+	if (!workerHealth.disabled || Date.now() < workerHealth.retryAt) return
 	workerHealth.disabled = false
 	workerHealth.disabledReason = undefined
 	workerHealth.crashes = []
@@ -282,16 +305,25 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 			if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
 				if (workerHealth.crashes.length === WORKER_CRASH_LIMIT)
 					trackWorkerMetric({ kind: "workerFallback", outcome: "crashes" })
-				workerHealth.disabled = true
-				workerHealth.disabledReason = "crashes"
-				debug("Reconcile worker failed %d times; running passes in-process", WORKER_CRASH_LIMIT)
+				disableWorker("crashes")
+				debug("Reconcile worker failed %d times; deferring passes", WORKER_CRASH_LIMIT)
 			}
 			owner.worker?.kill()
 		}
+		reviveWorkerWhenDue()
 		const resolution = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunchOrReason(agentDir)
 		launch = resolution && "launch" in resolution ? resolution.launch : undefined
 		launchReason = resolution && "reason" in resolution ? resolution.reason : undefined
-		if (launch === undefined || epoch === undefined) {
+		// Only a source run, the test seam, or a ledger that cannot grant an epoch reconcile in the session.
+		// Every other packaged-build failure waits for the worker: a pass on the keystroke thread is the stall
+		// the worker exists to remove.
+		const inProcessAllowed = epoch === undefined || launchReason === "seam" || launchReason === "source-run"
+		if (launch === undefined && !inProcessAllowed) {
+			owner.worker?.kill()
+			mode = "deferred"
+			lastPassOutcome = "canceled"
+			debug("Reconcile worker unavailable (%s); deferring this pass", workerHealth.disabledReason ?? launchReason)
+		} else if (launch === undefined || epoch === undefined) {
 			owner.worker?.kill()
 			await runInProcess()
 			lastPassOutcome = signal.aborted ? "canceled" : "completed"
@@ -377,17 +409,15 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					}
 					if (error.kind === "spawn" || error.kind === "handshake") {
 						trackWorkerMetric({ kind: "workerFallback", outcome: error.kind })
-						workerHealth.disabled = true
-						workerHealth.disabledReason = error.kind
-						debug("Reconcile worker unavailable (%s): %s; running passes in-process", error.kind, error.message)
+						disableWorker(error.kind)
+						debug("Reconcile worker unavailable (%s): %s; deferring passes", error.kind, error.message)
 					} else {
 						recordWorkerCrash(error)
 					}
 					owner.worker?.kill()
 					if (workerHealth.disabled && !signal.aborted) {
-						mode = "inline"
-						await runInProcess()
-						lastPassOutcome = "completed"
+						mode = "deferred"
+						lastPassOutcome = "canceled"
 					}
 				}
 			} finally {
@@ -398,14 +428,17 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		owner.passFrozen = false
 		if (reachedPass && !compromised && !owner.controller.signal.aborted) {
 			if (lastPassOutcome === "completed") owner.lastPassAt = Date.now()
+			if (lastPassOutcome === "completed" && mode === "worker") workerHealth.backoffMs = 0
 			workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= Date.now() - WORKER_CRASH_WINDOW_MS)
 			const workerPid = owner.worker?.pid
-			const inlineReason = epoch === undefined ? "no-epoch" : (workerHealth.disabledReason ?? launchReason)
+			const unavailableReason = epoch === undefined ? "no-epoch" : (workerHealth.disabledReason ?? launchReason)
+			const deferredReason = mode === "deferred" && unavailableReason !== "no-epoch" ? unavailableReason : undefined
 			writeReconciliationStatus(agentDir, {
 				version: 1,
 				pid: process.pid,
 				mode,
-				...(mode === "inline" && inlineReason ? { inlineReason } : {}),
+				...(mode === "inline" && unavailableReason ? { inlineReason: unavailableReason } : {}),
+				...(deferredReason && deferredReason !== "seam" && deferredReason !== "source-run" ? { deferredReason } : {}),
 				...(mode === "worker" && workerPid !== undefined && launch
 					? { worker: { pid: workerPid, build: launch.build } }
 					: {}),
