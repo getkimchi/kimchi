@@ -21,6 +21,17 @@
 // Key: the session's SessionManager instance — object identity is the
 // session-runtime identity here.
 const overrides = new WeakMap<object, boolean>()
+let resetEpoch = 0
+
+/** Incremented after a successful store reset, regardless of which surface initiated it. */
+export function bumpMemoryResetEpoch(): void {
+	resetEpoch++
+}
+
+/** Live runtimes compare this epoch to discard facts from deleted stores. */
+export function getMemoryResetEpoch(): number {
+	return resetEpoch
+}
 
 /** The session's memory override, or undefined when it sits at the default. */
 export function getSessionMemoryOverride(key: object): boolean | undefined {

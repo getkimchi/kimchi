@@ -106,7 +106,7 @@ import {
 import { recallNeedFacets, recallNeedFingerprint, shouldEvaluateRecallNeed } from "./recall-need.js"
 import { createScopedSearcher } from "./scoped-searcher.js"
 import { memoryProcessEnabled } from "./session-eligibility.js"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
+import { getMemoryResetEpoch, getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import {
 	createMemoryTelemetryReporter,
 	type MemoryGateStatus,
@@ -340,6 +340,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		let sessionKey: object | undefined = deps.overrideSessionKey
 		let lastActive: boolean | undefined
 		let recallGeneration = 0
+		let handledResetEpoch = getMemoryResetEpoch()
 		let activeDeadline: RecallDeadline | undefined
 		const beginRecallDeadline = (scheduledStep: string, timeoutMs: number): RecallDeadline => {
 			activeDeadline?.cancel("droppedStale")
@@ -1010,6 +1011,16 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		}
 
 		pi.on("before_agent_start", async (event, ctx) => {
+			const resetEpoch = getMemoryResetEpoch()
+			if (handledResetEpoch !== resetEpoch) {
+				handledResetEpoch = resetEpoch
+				digest = undefined
+				deliveredKeys.clear()
+				deliveredFacts.length = 0
+				pendingRecallQuery = undefined
+				resetLoopRecallState()
+				captureWiring.resetIncrement()
+			}
 			// Extension-triggered runs rebuild the base prompt too. Reattach only
 			// the memory bytes already delivered in this session; retrieval, capture,
 			// telemetry, and recall-state changes remain user-turn-only.

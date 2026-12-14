@@ -23,6 +23,7 @@ import { acquireCaptureLock } from "./lock.js"
 import { dedupeMemory, maintainMemory, rollbackMaintenance, type SnapshotStore } from "./maintenance.js"
 import { isMemoryKind, type MemoryKind, type MemoryMetadata, readMemoryMetadata } from "./metadata.js"
 import { resolveProjectScope, sanitizeScopeId } from "./scope.js"
+import { bumpMemoryResetEpoch } from "./session-toggle.js"
 
 /** Pluralized "memory"/"memories" for user-facing strings (the team's
  *  terminology; code identifiers keep "facts"). */
@@ -1266,6 +1267,7 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 		} finally {
 			await release()
 		}
+		bumpMemoryResetEpoch()
 		return { ok: true, scope: "all", facts, stores: stores.length, pendingJobs }
 	}
 
@@ -1294,6 +1296,7 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 	} finally {
 		await release()
 	}
+	bumpMemoryResetEpoch()
 	return { ok: true, scope: scopeId, facts }
 }
 

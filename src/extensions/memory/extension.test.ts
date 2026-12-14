@@ -13,7 +13,7 @@ import { adminDeleteFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
 import { MEMORY_PRE_REQUEST_TIMEOUT_MS, TURN_RECALL_QUERY_MAX_CHARS } from "./config.js"
 import { createMemoryExtension, type MemorySearcher, memoryEnabledNotice } from "./index.js"
 import { MemoryPanel } from "./memory-panel.js"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
+import { bumpMemoryResetEpoch, getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import { createMemorySaveTool } from "./tools.js"
 import { createRecallRecorder } from "./trace.js"
 
@@ -330,6 +330,26 @@ describe("memory extension", () => {
 		getHandler("session_compact")({ type: "session_compact" }, fakeCtx)
 		expect(await start(customStartEvent(), fakeCtx)).toBeUndefined()
 		expect(search).toHaveBeenCalledTimes(1)
+	})
+
+	it("invalidates a delivered digest when a store reset happens before a wake", async () => {
+		let calls = 0
+		const search = vi.fn(async () => {
+			calls++
+			return calls === 1 ? [{ memory: "deleted fact", score: 0.9 }] : []
+		})
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const first = await start(startEvent("first user turn"), fakeCtx)
+		expect(first?.systemPrompt).toContain("deleted fact")
+
+		bumpMemoryResetEpoch()
+		expect(await start(customStartEvent(), fakeCtx)).toBeUndefined()
+		expect(calls).toBe(1)
+
+		const next = await start(startEvent("after the store reset"), fakeCtx)
+		expect(next?.systemPrompt).toBe(`${BASE_PROMPT}${memoryEnabledNotice()}`)
+		expect(next?.systemPrompt).not.toContain("deleted fact")
+		expect(calls).toBe(2)
 	})
 
 	it("omits memory on custom-message runs after the session is toggled off", async () => {

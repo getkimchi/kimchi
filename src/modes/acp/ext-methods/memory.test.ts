@@ -13,7 +13,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import type { AdminBackend, AdminMemoryItem } from "../../../extensions/memory/admin.js"
 import { readMemoryMetadata } from "../../../extensions/memory/metadata.js"
 import { resolveProjectScope } from "../../../extensions/memory/scope.js"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "../../../extensions/memory/session-toggle.js"
+import {
+	getMemoryResetEpoch,
+	getSessionMemoryOverride,
+	setSessionMemoryOverride,
+} from "../../../extensions/memory/session-toggle.js"
 import { BaseFakeAgentSession, makeAcpConn, makeAcpSessionFactory } from "../__mocks__/fake-agent-session.js"
 import { AVAILABLE_EXT_METHODS } from "../capabilities.js"
 import { KimchiAcpAgent } from "../server.js"
@@ -485,12 +489,14 @@ describe("handleMemoryReset", () => {
 			personal: [fact("p1", "personal fact")],
 			"a/b": [fact("q1", "project fact")],
 		})
+		const epochBefore = getMemoryResetEpoch()
 		const result = (await handleMemoryReset(options, { scope: "personal", confirm: true })) as {
 			ok: boolean
 			scope: string
 			facts: number
 		}
 		expect(result).toEqual({ ok: true, scope: "personal", facts: 1 })
+		expect(getMemoryResetEpoch()).toBe(epochBefore + 1)
 		const personalBackend = [...backends.entries()].find(([path]) => path.includes("personal"))?.[1]
 		const projectBackend = [...backends.entries()].find(([path]) => path.includes("projects"))?.[1]
 		expect(personalBackend?.isDeletedAll()).toBe(true)
