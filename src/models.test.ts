@@ -24,6 +24,7 @@ import {
 	isTransientModelsError,
 	ModelsFetchError,
 	readExperimentalModels,
+	refreshModelConfigForLookup,
 	registerAutoDescriptionFallback,
 	registerDeprecationMarkers,
 	registerModelDescription,
@@ -2293,6 +2294,59 @@ describe("chatgpt feed entries", () => {
 	it("omits kimchi-dev/openai-codex when the feed has no chatgpt entries", () => {
 		const { providers } = buildModelsConfig([KIMI] as never, "https://gw.example")
 		expect(providers["kimchi-dev/openai-codex"]).toBeUndefined()
+	})
+})
+
+describe("refreshModelConfigForLookup", () => {
+	let tempDir: string
+	let modelsJsonPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-models-refresh-test-"))
+		modelsJsonPath = join(tempDir, "models.json")
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", tempDir)
+		vi.stubEnv("KIMCHI_API_KEY", "test-key")
+		vi.stubGlobal("fetch", vi.fn())
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+		vi.unstubAllEnvs()
+		vi.restoreAllMocks()
+	})
+
+	it("returns false without a models.json path — nothing to refresh into", async () => {
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(undefined, registry)).resolves.toBe(false)
+		expect(registry.refresh).not.toHaveBeenCalled()
+	})
+
+	it("returns false without an API key — the caller keeps its not-found error", async () => {
+		vi.stubEnv("KIMCHI_API_KEY", "")
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it("should refresh and reload the registry when the provider list changed", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
+		expect(registry.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		expect(existsSync(modelsJsonPath)).toBe(true)
+	})
+
+	it("returns false when the discovery fails — the not-found error stands", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [] }),
+		} as Response)
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(registry.refresh).not.toHaveBeenCalled()
 	})
 })
 

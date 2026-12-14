@@ -14,7 +14,7 @@ import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@e
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
-import { resolveEndpoints } from "./config.js"
+import { loadConfig, resolveEndpoints } from "./config.js"
 import {
 	clearCredentialStale,
 	clearRefreshedCredentialStale,
@@ -955,6 +955,29 @@ export async function updateModelsConfig(
 	}
 	return {
 		models: result.models,
+	}
+}
+
+/** Refresh the model config for a lookup the running session's registry
+ * cannot serve — the provider list may have changed since the session
+ * started (a newly entitled surface, a new registration). Re-runs the
+ * discovery against the API and reloads models.json into the registry, so
+ * the caller can retry its lookup against fresh data. Returns false when
+ * no refresh is possible (no API key or no models.json path) or when it
+ * failed: callers keep their not-found error in that case. */
+export async function refreshModelConfigForLookup(
+	modelsJsonPath: string | undefined,
+	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
+): Promise<boolean> {
+	const apiKey = loadConfig().apiKey || process.env.KIMCHI_API_KEY
+	if (!modelsJsonPath || !apiKey) return false
+	try {
+		await updateModelsConfig(modelsJsonPath, apiKey)
+		// The discovery already wrote the file; the registry only reloads it.
+		await registry.refresh({ allowNetwork: false })
+		return true
+	} catch {
+		return false
 	}
 }
 

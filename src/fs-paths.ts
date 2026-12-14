@@ -110,3 +110,10 @@ export function normalizeAtFileArgs(
 	})
 	return { args: normalized, directoryArgs }
 }
+
+/** The session's models.json path — the agent dir that entry.ts pins via
+ * KIMCHI_CODING_AGENT_DIR. Undefined outside a harness entry. */
+export function kimchiModelsJsonPath(): string | undefined {
+	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
+	return agentDir ? resolve(agentDir, "models.json") : undefined
+}

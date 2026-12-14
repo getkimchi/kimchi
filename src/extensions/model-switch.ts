@@ -1,6 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
+import { kimchiModelsJsonPath } from "../fs-paths.js"
+import { refreshModelConfigForLookup } from "../models.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../shared/model-ref.js"
 import { resolveEffectiveModel } from "./auto-model/state.js"
 import { startNewInteractiveSessionWithModel } from "./interactive-model-session.js"
@@ -140,7 +142,13 @@ export default function modelSwitchExtension(
 					}
 				}
 
-				const target = findModelByRef(ctx.modelRegistry, model)
+				// A miss may just mean the provider list changed after this session
+				// started (a newly entitled surface): refresh the model config once
+				// and retry before reporting not-found.
+				let target = findModelByRef(ctx.modelRegistry, model)
+				if (!target && (await refreshModelConfigForLookup(kimchiModelsJsonPath(), ctx.modelRegistry))) {
+					target = findModelByRef(ctx.modelRegistry, model)
+				}
 				if (!target) {
 					return {
 						content: [

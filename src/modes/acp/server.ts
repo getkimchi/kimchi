@@ -184,7 +184,12 @@ import {
 	parseModelThinkingLevel,
 	readSessionThinkingSelections,
 } from "../../model-thinking.js"
-import { applyOrganizationHeader, getModelDescription, updateModelsConfig } from "../../models.js"
+import {
+	applyOrganizationHeader,
+	getModelDescription,
+	refreshModelConfigForLookup,
+	updateModelsConfig,
+} from "../../models.js"
 import { oauthConfigForRegion, ssoAvailableRegions } from "../../oauth-config.js"
 import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../../pi-auth.js"
 import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
@@ -1413,7 +1418,13 @@ export class KimchiAcpAgent {
 		if (!parsed) {
 			throw RequestError.invalidParams(undefined, `invalid model format: "${value}". expected "provider/modelId".`)
 		}
-		const target = findModelByRef(modelRegistry, value)
+		// A miss may just mean the provider list changed after this session
+		// started (a newly entitled surface): refresh the model config once
+		// and retry before reporting not-found.
+		let target = findModelByRef(modelRegistry, value)
+		if (!target && (await refreshModelConfigForLookup(join(this.agentDir, "models.json"), modelRegistry))) {
+			target = findModelByRef(modelRegistry, value)
+		}
 		if (!target) {
 			throw RequestError.invalidParams(
 				undefined,
