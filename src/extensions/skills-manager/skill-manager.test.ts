@@ -553,31 +553,31 @@ describe("SkillManager", () => {
 		})
 
 		it("preserves the exact loose entry file after relocation", async () => {
-		const sourceDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-before-"))
-		const sourcePath = join(sourceDir, "loose-skill.md")
-		writeFileSync(sourcePath, "---\nname: loose-skill\ndescription: single file\n---\nLoose body.")
-		mgr.setDiscoveredSkillsProvider(() => [
-			discoveredSkill({ name: "loose-skill", description: "single file", filePath: sourcePath }),
-		])
-
-		const movedDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-after-"))
-		const movedPath = join(movedDir, "loose-skill.md")
-		try {
-			renameSync(sourceDir, movedDir)
+			const sourceDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-before-"))
+			const sourcePath = join(sourceDir, "loose-skill.md")
+			writeFileSync(sourcePath, "---\nname: loose-skill\ndescription: single file\n---\nLoose body.")
 			mgr.setDiscoveredSkillsProvider(() => [
-				discoveredSkill({ name: "loose-skill", description: "single file", filePath: movedPath }),
+				discoveredSkill({ name: "loose-skill", description: "single file", filePath: sourcePath }),
 			])
-			const result = await mgr.view("loose-skill")
-			expect(result.success).toBe(true)
-			expect(result.content).toContain("Loose body.")
-			expect(result.skill_file).toBe(movedPath)
-		} finally {
-			rmSync(sourceDir, { recursive: true, force: true })
-			rmSync(movedDir, { recursive: true, force: true })
-		}
-	})
 
-	it("refuses to load a discovered skill hidden with disableModelInvocation", async () => {
+			const movedDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-after-"))
+			const movedPath = join(movedDir, "loose-skill.md")
+			try {
+				renameSync(sourceDir, movedDir)
+				mgr.setDiscoveredSkillsProvider(() => [
+					discoveredSkill({ name: "loose-skill", description: "single file", filePath: movedPath }),
+				])
+				const result = await mgr.view("loose-skill")
+				expect(result.success).toBe(true)
+				expect(result.content).toContain("Loose body.")
+				expect(result.skill_file).toBe(movedPath)
+			} finally {
+				rmSync(sourceDir, { recursive: true, force: true })
+				rmSync(movedDir, { recursive: true, force: true })
+			}
+		})
+
+		it("refuses to load a discovered skill hidden with disableModelInvocation", async () => {
 			// Mirror of the prompt catalog's visibility rule: hidden skills are
 			// user-invocation-only (/skill:name), so the model-facing skill_view
 			// must treat them as not found rather than expose their instructions.
