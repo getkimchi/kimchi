@@ -55,3 +55,10 @@ then drop the whole file, rules included. A fresh install gets the marker with i
 first-run settings. After the migration, `default` chosen again is kept like any other
 mode. An unreadable or invalid file is left unchanged with a warning, and the migration
 runs again on the next start.
+
+The migration never touches project files. Older Kimchi also wrote `"defaultMode":
+"default"` into `.kimchi/permissions.json` when rules were saved to the project, and that
+file outranks the user's choice and the built-in `auto`. Such a project keeps starting in
+`default`. When the user changes the mode there, Kimchi names the file that overrides it.
+To follow the user's choice instead, delete the `defaultMode` line from the project file.
+Project files are often committed and shared, so Kimchi leaves that edit to the team.
