@@ -1,4 +1,9 @@
-import { classifyLLMGatewayError, type LLMGatewayErrorReason, type ModelRetiredInfo } from "./llm-gateway-error.js"
+import {
+	classifyLLMGatewayError,
+	type LLMGatewayErrorReason,
+	type ModelRetiredInfo,
+	stripControlChars,
+} from "./llm-gateway-error.js"
 
 /**
  * Where the sanitized message is going to be shown. Each context gets a
@@ -66,6 +71,7 @@ const REASON_CATEGORY: Record<LLMGatewayErrorReason, ReasonCategory> = {
 	context_window_exceeded: { retryable: false, label: "context window exceeded" },
 	invalid_request_payload: { retryable: false, label: "invalid request payload" },
 	model_retired: { retryable: false, label: "model retired" },
+	platform_key_unavailable: { retryable: false, label: "platform key unavailable" },
 }
 
 // Auth/billing patterns mirror the classifier's NON_GATEWAY_PROVIDER_VERDICT_RE
@@ -74,7 +80,7 @@ const REASON_CATEGORY: Record<LLMGatewayErrorReason, ReasonCategory> = {
 // error was deliberately left unclassified as a non-gateway provider verdict.
 const AUTH_RE = /unauthorized|authentication[_\s]?(?:error|failed)|invalid api key|\b401\b|\b403\b|permission denied/i
 const BILLING_RE =
-	/quota|billing|insufficient_quota|out of budget|usage limit|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b/i
+	/quota|billing|insufficient_quota|out of budget|exhausted (?:its |your )?credits|out of credits|usage limit|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b/i
 
 /**
  * User-facing hint composed from a retired-model verdict's replacement
@@ -153,6 +159,14 @@ export function formatSanitizedErrorMessage(
 	context: ErrorSurfaceContext,
 	opts: FormatSanitizedErrorOptions,
 ): string {
+	// The platform-key 503 body is the one raw string that renders verbatim:
+	// it is Kimchi-authored, user-facing by construction ("your own providers
+	// still work"), and carries no provider internals — sanitizing it into the
+	// generic provider-5xx message would discard its actionable guidance.
+	// Control characters still go, the same hardening every other raw-ish
+	// render applies: the match only requires the phrase, so a crafted body
+	// could carry ANSI after it.
+	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return stripControlChars(rawError)
 	const { category, retiredHint } = resolveReasonInfo(rawError, context)
 	const retryable = opts.retryable ?? category.retryable
 	// Non-retryable errors surface immediately — "exhausted" is meaningless.

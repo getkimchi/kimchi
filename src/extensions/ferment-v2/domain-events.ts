@@ -65,6 +65,7 @@ export type FermentV2EvaluatorFailureType =
 	| "context_window_exceeded"
 	| "invalid_request_payload"
 	| "model_retired"
+	| "platform_key_unavailable"
 	| "call_failed"
 	| "incomplete_review"
 

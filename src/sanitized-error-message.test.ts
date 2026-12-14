@@ -115,6 +115,23 @@ describe("formatSanitizedErrorMessage", () => {
 			expect(message).toBe("The request could not be completed (billing or quota limit). Please retry your request.")
 		})
 
+		it("should surface an out-of-credits 402 as the billing case — same as serverless", () => {
+			// The proxy's 402 body for an exhausted provider-credit balance; the
+			// pre-configured (platform-key) surface returns the same shape.
+			const message = formatSanitizedErrorMessage(
+				"the provider for model kimi-k3 has exhausted its credits and cannot process requests",
+				ctx,
+				{ exhausted: true },
+			)
+			expect(message).toBe("The request could not be completed (billing or quota limit). Please retry your request.")
+		})
+
+		it("renders the platform-key 503 body verbatim — it is Kimchi-authored user guidance", () => {
+			const raw = "Kimchi-provided KT models are temporarily unavailable; your own providers still work"
+			const message = formatSanitizedErrorMessage(raw, ctx, { exhausted: true })
+			expect(message).toBe(raw)
+		})
+
 		it("unclassified unknown error surfaces as 'provider error'", () => {
 			const message = formatSanitizedErrorMessage("something completely unprecedented happened", ctx, {
 				exhausted: true,

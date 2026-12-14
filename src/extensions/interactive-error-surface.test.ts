@@ -89,6 +89,18 @@ describe("interceptShowError (pure decision)", () => {
 		)
 		expect(result).toContain("context window exceeded")
 	})
+
+	it("should render the platform-key 503 body verbatim — without control characters", () => {
+		// The pre-configured surface's crafted message: Kimchi-authored user
+		// guidance, rendered as-is rather than sanitized into the generic
+		// provider-5xx text. Control characters still go — the match only
+		// requires the phrase, so a crafted body must not repaint the terminal.
+		// The ESC introducer is stripped; the literal "[2J" left behind is
+		// inert text, the same trade-off every stripControlChars consumer makes.
+		const body = "Kimchi-provided KT models are temporarily unavailable; your own providers still work"
+		const result = interceptShowError(`${body}\u001b[2J`, undefined)
+		expect(result).toBe(`${body}[2J`)
+	})
 })
 
 describe("patchedShowError (prototype patch end-to-end)", () => {
