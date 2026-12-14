@@ -46,6 +46,7 @@ function createMockTheme(): Theme {
 	// production code and stripAnsi in test assertions agree on what's visible.
 	const COLOR_CODE: Record<string, string> = {
 		dim: "\x1b[2m",
+		text: "\x1b[37m",
 		accent: "\x1b[36m",
 		warning: "\x1b[33m",
 		error: "\x1b[31m",
@@ -656,6 +657,19 @@ describe("compact-form builders", () => {
 	})
 })
 
+describe("model segment styling", () => {
+	it("uses the text role for the model id in the main and controls-line pools", () => {
+		const theme = createMockTheme()
+		const context = { ctx: createMockContext(), theme, statusLineData: createMockStatusLineData() }
+		const expected = "\x1b[37mclaude-opus-4-6\x1b[0m \x1b[2m→ ctrl+p\x1b[0m"
+
+		for (const segments of [buildStatusLineSegments(context, new Set()), buildControlsLineSegments(context)]) {
+			expect(segments.find((segment) => segment.id === "model")?.text).toBe(expected)
+		}
+		expect(theme.fg).toHaveBeenCalledWith("text", "claude-opus-4-6")
+	})
+})
+
 describe("SHORTCUT_TAIL regex", () => {
 	// Real ANSI from the production code paths.
 	//   permissions: this.theme.fg("dim", "→ shift+tab")
@@ -739,6 +753,30 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 		const raw = lines[lines.length - 1]
 		return { raw, visible: stripAnsi(raw) }
 	}
+
+	it.each([
+		80, 120,
+	])("width %i: preserves exact segment styling, order, separators, and right-aligned hint", (width) => {
+		withPinned([], () => {
+			const { raw } = renderAt(width)
+			const context =
+				width === 80
+					? "\x1b[36m0%\x1b[39m \x1b[2mctx\x1b[0m"
+					: `\x1b[2m${"░".repeat(16)}\x1b[0m \x1b[36m0%\x1b[39m \x1b[2mctx\x1b[0m`
+			const content =
+				"● default \x1b[2m→ shift+tab\x1b[0m" +
+				" \x1b[2m·\x1b[0m " +
+				"\x1b[37mclaude-opus-4-6\x1b[0m \x1b[2m→ ctrl+p\x1b[0m" +
+				" \x1b[2m·\x1b[0m " +
+				context
+			const hint = "\x1b[2m/ for commands\x1b[0m"
+			const expected = `${content}${" ".repeat(width - visibleWidth(content) - visibleWidth(hint))}${hint}`
+
+			expect(raw).toBe(expected)
+			expect(visibleWidth(raw)).toBe(width)
+			expect(raw.endsWith(hint)).toBe(true)
+		})
+	})
 
 	it("width 160: no pinned elements — hint is padded to far right", () => {
 		const { raw, visible } = renderAt(160)
