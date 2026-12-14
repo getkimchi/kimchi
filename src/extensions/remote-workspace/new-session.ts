@@ -8,6 +8,7 @@ import { randomInt } from "node:crypto"
 import { basename } from "node:path"
 import type { WorkspaceCredentials, WorkspaceStatus } from "../../sandbox/cloud/types.js"
 import { detectColorMode } from "../../terminal-bg-probe.js"
+import { claimRawInputCapture } from "../shared-input.js"
 import { getSideChatHost, missingHarnessMembers } from "../side-chat/harness.js"
 import { info, refuse, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
@@ -69,12 +70,25 @@ export function connectingBanner(name: string): string {
 	return `Connecting to ${name}…`
 }
 
+/**
+ * Holds the raw input capture until `stop()`: without it, the global Ctrl+C
+ * listener sees the key first, and a second press quits kimchi. Every caller
+ * stops the progress before ssh takes the terminal.
+ */
 function sessionProgress(ctx: TeleportContext, action: SessionAction, target: WorkspaceTarget): TeleportProgress {
-	return createTeleportProgress(ctx.ui, {
+	const release = claimRawInputCapture()
+	const progress = createTeleportProgress(ctx.ui, {
 		title: PROGRESS_TITLE,
 		header: sessionProgressHeader(action, target.name, target.status),
 		hint: SESSION_PROGRESS_HINT,
 	})
+	return {
+		...progress,
+		stop() {
+			progress.stop()
+			release()
+		},
+	}
 }
 
 function randomSuffix(): string {

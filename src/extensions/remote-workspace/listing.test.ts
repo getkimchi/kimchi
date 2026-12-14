@@ -11,6 +11,7 @@ import {
 	keptNodes,
 	keptTitles,
 	resetListingCache,
+	setKeptOwner,
 	startListing,
 } from "./listing.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, WorkspaceChats } from "./service.js"
@@ -611,5 +612,53 @@ describe("keptTitles", () => {
 		t.chats.get("a")?.resolve({ sessions: [titled("s-1", "Fix the build")], saved: [] })
 		await load
 		expect(keptTitles("a")).toBeUndefined()
+	})
+})
+
+describe("setKeptOwner", () => {
+	async function keepFor(owner: string): Promise<void> {
+		setKeptOwner(owner)
+		const a = settled(node("a"), 1)
+		const t = controlled([[a]])
+		const listing = startListing(t.service, new AbortController().signal)
+		await listing.fresh
+		const load = listing.loadChats(a, new AbortController().signal)
+		t.chats.get("a")?.resolve({
+			sessions: [
+				{
+					workspaceId: "a",
+					workspaceName: "a",
+					sessionName: "s-1",
+					status: "active",
+					clientConnected: false,
+					title: "Fix",
+				},
+			],
+			saved: [],
+		})
+		await load
+	}
+
+	it("keeps the list, chats and titles for the same owner", async () => {
+		await keepFor("owner-a")
+		setKeptOwner("owner-a")
+		expect(keptNodes()).toEqual([settled(node("a"), 1)])
+		expect(keptChats("a")).toBeDefined()
+		expect(keptTitles("a")).toEqual(new Map([["s-1", "Fix"]]))
+	})
+
+	it("drops the list, chats and titles when the owner changes", async () => {
+		await keepFor("owner-a")
+		setKeptOwner("owner-b")
+		expect(keptNodes()).toBeUndefined()
+		expect(keptChats("a")).toBeUndefined()
+		expect(keptTitles("a")).toBeUndefined()
+	})
+
+	it("does not give the old owner's state back after a switch back", async () => {
+		await keepFor("owner-a")
+		setKeptOwner("owner-b")
+		setKeptOwner("owner-a")
+		expect(keptNodes()).toBeUndefined()
 	})
 })

@@ -17,6 +17,7 @@ import {
 	keptChats,
 	keptNodes,
 	keptTitles,
+	setKeptOwner,
 	startListing,
 } from "./listing.js"
 import { attachSession, chatGoneNotice, goneNotice, openSavedChat, startNewSession } from "./new-session.js"
@@ -137,7 +138,8 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 	// The first backend call can be slow; show that something is happening.
 	showLoading(ctx)
 	try {
-		await service.identity()
+		const { orgId, userId } = await service.identity()
+		setKeptOwner(`${ctx.endpoint ?? ""}\n${orgId}\n${userId ?? ""}`)
 	} catch (err) {
 		refuse(ctx, `Could not verify your credentials: ${errorText(err)}`)
 	} finally {

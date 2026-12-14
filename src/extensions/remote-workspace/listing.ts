@@ -10,16 +10,25 @@ import { isRunning, type RemoteWorkspaceNode, type RemoteWorkspaceService, type 
 /** Probes and chat preloads together: each spawns ssh, and a preload also starts a remote kimchi. */
 export const BACKGROUND_LIMIT = 3
 
+/** Who the kept state belongs to: another account must never see it. */
+let keptOwner: string | undefined
 let keptList: RemoteWorkspaceNode[] | undefined
 const keptChatsById = new Map<string, WorkspaceChats>()
 /** By workspace ID, then tmux session name. */
 const keptTitlesById = new Map<string, Map<string, string>>()
 
-/** For tests: forget the kept list and sessions. */
+/** Forget the kept owner, list and sessions. */
 export function resetListingCache(): void {
+	keptOwner = undefined
 	keptList = undefined
 	keptChatsById.clear()
 	keptTitlesById.clear()
+}
+
+/** Call before reading the kept state. A new owner, such as after `/login` as another account, starts with nothing kept. */
+export function setKeptOwner(owner: string): void {
+	if (owner !== keptOwner) resetListingCache()
+	keptOwner = owner
 }
 
 /** The last list, with every probe that settled; undefined before the first list. */

@@ -66,9 +66,10 @@ function tmuxSection(): string {
 
 function kimchiSection(): string {
 	// A login shell finds kimchi where the session will start it. Profile
-	// output can come first, so keep only the last line.
+	// output can come first, so keep only the last line. On failure that output
+	// is still captured, so drop it.
 	return [
-		"kpath=$(bash -lc 'command -v kimchi' 2>/dev/null </dev/null) && kpath=$(printf '%s\\n' \"$kpath\" | tail -n 1)",
+		"if kpath=$(bash -lc 'command -v kimchi' 2>/dev/null </dev/null); then kpath=$(printf '%s\\n' \"$kpath\" | tail -n 1); else kpath=; fi",
 		'[ -n "$kpath" ] || kpath=none',
 		"printf 'kimchi=%s\\n' \"$kpath\"",
 	].join("\n")

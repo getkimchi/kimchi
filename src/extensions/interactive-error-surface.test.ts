@@ -170,6 +170,29 @@ describe("patched showExtensionNotify", () => {
 		])
 	})
 
+	it("shows a plain extension error as it is", () => {
+		applyInteractiveErrorSurfacePatch()
+		imProto.showExtensionNotify?.call(imProto, "Workspace alpha was not found.", "error")
+		expect(seen).toEqual(["error:Workspace alpha was not found."])
+	})
+
+	it("sanitizes an extension error that carries a request error no retry can fix", () => {
+		applyInteractiveErrorSurfacePatch()
+		const raw = 'Review failed: 400 Bad Request {"error":{"message":"tools must be an array","code":"400"}}'
+		imProto.showExtensionNotify?.call(imProto, raw, "error")
+		expect(seen).toHaveLength(1)
+		expect(seen[0]).toContain("error:The request could not be completed (bad request)")
+		expect(seen[0]).not.toContain('{"error"')
+		expect(seen[0]).not.toContain("Review failed")
+	})
+
+	it("sends notices that are not errors to the original notify", () => {
+		applyInteractiveErrorSurfacePatch()
+		imProto.showExtensionNotify?.call(imProto, "400 Bad Request", "warning")
+		imProto.showExtensionNotify?.call(imProto, "Saved.", "info")
+		expect(seen).toEqual(["warning:400 Bad Request", "info:Saved."])
+	})
+
 	it("still patches showError when upstream has no showExtensionNotify", () => {
 		imProto.showExtensionNotify = undefined
 		applyInteractiveErrorSurfacePatch()

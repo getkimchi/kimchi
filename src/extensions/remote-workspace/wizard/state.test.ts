@@ -10,6 +10,7 @@ import {
 	nextSignInCursor,
 	reduceWizard,
 	selectedSecretMappings,
+	selectedSpec,
 	type TemplatesState,
 	templateRows,
 	type WizardKey,
@@ -30,6 +31,7 @@ const CREATE = 4
 const PYTHON: WorkspaceTemplateSummary = { id: "t-1", name: "python", description: "Python 3.12" }
 const NODE: WorkspaceTemplateSummary = { id: "t-2", name: "node", description: "Node and pnpm" }
 const LOADED: TemplatesState = { status: "loaded", items: [PYTHON, NODE] }
+const SPEC = { resources: { cpu: "500m" }, egressPolicy: { denyByDefault: true, allowed: ["github.com:443"] } }
 
 function start(overrides: Partial<WizardState> = {}): WizardState {
 	return { ...withTemplates(initialWizardState({ firstWorkspace: false, name: "proj" }), LOADED), ...overrides }
@@ -267,6 +269,44 @@ describe("template step", () => {
 		expect(press(state, enter).state.template).toEqual({ kind: "default" })
 	})
 
+	it("starts with no workspace file", () => {
+		expect(initialWizardState({ firstWorkspace: false, name: "x" }).workspaceFile).toEqual({ status: "none" })
+	})
+
+	it("Enter on Default with a valid workspace file picks Default", () => {
+		const state = start({
+			stepIndex: TEMPLATE,
+			templates: { status: "loaded", items: [] },
+			workspaceFile: { status: "found", spec: SPEC },
+		})
+		const picked = press(state, enter).state
+		expect(picked.template).toEqual({ kind: "default" })
+		expect(picked.stepIndex).toBe(GIT)
+	})
+
+	it("Enter on Default with a broken workspace file does nothing", () => {
+		const state = start({
+			stepIndex: TEMPLATE,
+			templates: { status: "loaded", items: [] },
+			workspaceFile: { status: "invalid", message: "bad file" },
+		})
+		expect(press(state, enter)).toEqual({ state, effects: [] })
+	})
+
+	it("a broken workspace file does not block a template or the console row", () => {
+		const broken = { status: "invalid" as const, message: "bad file" }
+		expect(press(start({ stepIndex: TEMPLATE, workspaceFile: broken }), enter).state.template).toEqual({
+			kind: "template",
+			template: PYTHON,
+		})
+		const failed = start({
+			stepIndex: TEMPLATE,
+			templates: { status: "failed", message: "HTTP 500" },
+			workspaceFile: broken,
+		})
+		expect(press(failed, down, enter).effects).toEqual([{ kind: "open-templates-console" }])
+	})
+
 	it("Enter on the console row asks to open the console and keeps the state", () => {
 		const state = press(onTemplate(), down, down).state
 		const result = press(state, enter)
@@ -276,6 +316,33 @@ describe("template step", () => {
 
 	it("withTemplates resets the cursor", () => {
 		expect(withTemplates(start({ templateCursor: 2 }), LOADED).templateCursor).toBe(0)
+	})
+})
+
+describe("selectedSpec", () => {
+	const found = { status: "found" as const, spec: SPEC }
+
+	it("is the file's spec when Default was picked", () => {
+		expect(selectedSpec(start({ template: { kind: "default" }, workspaceFile: found }))).toEqual(SPEC)
+	})
+
+	it("is undefined for Default without a file", () => {
+		expect(selectedSpec(start({ template: { kind: "default" } }))).toBeUndefined()
+	})
+
+	it("is undefined for Default with a broken file", () => {
+		const invalid = { status: "invalid" as const, message: "bad" }
+		expect(selectedSpec(start({ template: { kind: "default" }, workspaceFile: invalid }))).toBeUndefined()
+	})
+
+	it("is undefined for a template, even with a file", () => {
+		expect(selectedSpec(start({ template: { kind: "template", template: PYTHON }, workspaceFile: found }))).toBe(
+			undefined,
+		)
+	})
+
+	it("is undefined before a template is chosen", () => {
+		expect(selectedSpec(start({ workspaceFile: found }))).toBeUndefined()
 	})
 })
 

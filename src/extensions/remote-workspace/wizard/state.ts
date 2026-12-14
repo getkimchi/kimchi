@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
-import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
+import type { WorkspaceSpecConfig, WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import type { GitApp } from "../git-connect/client.js"
 import { canSignIn, doneHosts, type GitRow, gitRows } from "../git-connect/rows.js"
 
@@ -48,6 +48,12 @@ export type GitSignIn = { app: GitApp; phase: "opening" } | { app: GitApp; phase
 
 export type TemplateChoice = { kind: "default" } | { kind: "template"; template: WorkspaceTemplateSummary }
 
+/** `kimchi_workspace.yaml`, used only by Default: the API takes a template or a spec, never both. */
+export type WorkspaceFileState =
+	| { status: "none" }
+	| { status: "found"; spec: WorkspaceSpecConfig }
+	| { status: "invalid"; message: string }
+
 export interface WizardState {
 	title: string
 	stepIndex: number
@@ -58,6 +64,7 @@ export interface WizardState {
 	filter: string
 	templateCursor: number
 	template?: TemplateChoice
+	workspaceFile: WorkspaceFileState
 	git: GitAppsState
 	gitCursor: number
 	gitSignIn?: GitSignIn
@@ -90,7 +97,11 @@ export interface WizardResult {
 
 export const NAME_REQUIRED_MESSAGE = "Enter a name for the workspace."
 
-export function initialWizardState(input: { firstWorkspace: boolean; name: string }): WizardState {
+export function initialWizardState(input: {
+	firstWorkspace: boolean
+	name: string
+	workspaceFile?: WorkspaceFileState
+}): WizardState {
 	return {
 		title: input.firstWorkspace ? "Create your first workspace" : "Create a workspace",
 		stepIndex: 0,
@@ -98,6 +109,7 @@ export function initialWizardState(input: { firstWorkspace: boolean; name: strin
 		templates: { status: "loading" },
 		filter: "",
 		templateCursor: 0,
+		workspaceFile: input.workspaceFile ?? { status: "none" },
 		git: { status: "loading" },
 		gitCursor: 0,
 		credentials: { status: "loading" },
@@ -184,6 +196,12 @@ export function selectedSecretMappings(state: WizardState): Record<string, strin
 	const checked = rows.filter((r) => !state.credentialsUnchecked.has(r.secretId))
 	if (rows.length > 0 && checked.length === rows.length) return undefined
 	return Object.fromEntries(checked.map((r) => [r.env, r.secretId]))
+}
+
+/** The spec a create sends: the file's values, only when Default was picked. */
+export function selectedSpec(state: WizardState): WorkspaceSpecConfig | undefined {
+	if (state.template?.kind !== "default" || state.workspaceFile.status !== "found") return undefined
+	return state.workspaceFile.spec
 }
 
 export type TemplateRow =

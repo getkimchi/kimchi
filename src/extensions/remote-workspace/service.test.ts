@@ -242,6 +242,17 @@ describe("listedNodes", () => {
 		expect(nodes[0]?.row.pvcSizeBytes).toBeUndefined()
 	})
 
+	it("cleans escape codes from the name", () => {
+		const [node] = listedNodes([ws("w-1", "evil\x1b]52;c;aGk=\x07name\x1b[2J")])
+		expect(node?.row.name).toBe("evilname")
+		expect(node?.row.displayName).not.toContain("\x1b")
+	})
+
+	it("keeps a plain name unchanged", () => {
+		const [node] = listedNodes([ws("w-1", "My Workspace_1")])
+		expect(node?.row.name).toBe("My Workspace_1")
+	})
+
 	it("returns no nodes for no workspaces", () => {
 		expect(listedNodes([])).toEqual([])
 		expect(probeAuthMock).not.toHaveBeenCalled()

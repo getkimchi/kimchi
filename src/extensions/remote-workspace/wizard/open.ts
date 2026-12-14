@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto"
-import { basename } from "node:path"
 import { resolveEndpoints } from "../../../config.js"
 import { withRawInputCapture } from "../../shared-input.js"
 import type { TeleportContext } from "../../teleport/types.js"
@@ -13,6 +12,7 @@ import { openUrlWithFallback } from "../open-url.js"
 import type { RemoteWorkspaceService, WorkspaceTarget } from "../service.js"
 import { type CreateClient, createCreateClient } from "./create-client.js"
 import { createCredentialsReloader, loadCredentials } from "./credentials.js"
+import { defaultWorkspaceName } from "./default-name.js"
 import { createErrorMessage, startErrorMessage } from "./errors.js"
 import { runGitSignIn } from "./git-sign-in.js"
 import {
@@ -21,6 +21,7 @@ import {
 	goToStep,
 	initialWizardState,
 	selectedSecretMappings,
+	selectedSpec,
 	type TemplatesState,
 	type WizardState,
 	withCredentials,
@@ -29,6 +30,7 @@ import {
 } from "./state.js"
 import { WIZARD_STEPS } from "./steps.js"
 import { createWizardComponent, type WizardExit } from "./wizard-component.js"
+import { readWorkspaceFile } from "./workspace-file.js"
 
 export type CreateWizardOutcome =
 	| { kind: "cancelled" }
@@ -37,6 +39,8 @@ export type CreateWizardOutcome =
 	| { kind: "created"; workspace: WorkspaceTarget; next: "session" | "shell" | "done" }
 
 export const WIZARD_CANCEL_MESSAGE = "No workspace was created. Run /remote-workspaces when you're ready."
+export const WIZARD_CANCEL_AFTER_FAILURE_MESSAGE =
+	"The workspace may have been created. Check /remote-workspaces before you create another one."
 export const TEMPLATE_CONSOLE_NEXT = "Create the template in the console, then run /remote-workspaces again."
 /** True in both phases: Esc during the create call waits for it, and never undoes it. */
 export const CREATE_PROGRESS_HINT = "Esc stops waiting. The workspace is still created."
@@ -63,6 +67,7 @@ export interface CreateWizardDeps {
 	client?: CreateClient
 	gitClient?: GitClient
 	newId?: () => string
+	newName?: () => string
 	showWizard?: (ctx: TeleportContext, options: ShowWizardOptions) => Promise<WizardExit>
 }
 
@@ -141,7 +146,17 @@ type CreateResult =
 	/** The workspace exists but is not usable yet; the user was told. */
 	| { kind: "stopped" }
 
-async function createAndWait(
+/** Holds the raw input capture: without it, the global Ctrl+C listener sees the key first and can quit kimchi. */
+function createAndWait(
+	ctx: TeleportContext,
+	client: CreateClient,
+	id: string,
+	state: WizardState,
+): Promise<CreateResult> {
+	return withRawInputCapture(() => createAndWaitCaptured(ctx, client, id, state))
+}
+
+async function createAndWaitCaptured(
 	ctx: TeleportContext,
 	client: CreateClient,
 	id: string,
@@ -163,7 +178,13 @@ async function createAndWait(
 
 	try {
 		progress.step("Creating workspace")
-		await client.create({ id, name, templateName, secretMappings: selectedSecretMappings(state) })
+		await client.create({
+			id,
+			name,
+			templateName,
+			spec: selectedSpec(state),
+			secretMappings: selectedSecretMappings(state),
+		})
 		progress.complete("Workspace created")
 	} catch (err) {
 		progress.stop()
@@ -225,7 +246,13 @@ export async function openCreateWizard(
 
 	// One id for every retry: a failed create may still have made the workspace.
 	const id = (deps.newId ?? randomUUID)()
-	let state = initialWizardState({ firstWorkspace: opts.firstWorkspace, name: basename(ctx.cwd) })
+	let createFailed = false
+	let state = initialWizardState({
+		firstWorkspace: opts.firstWorkspace,
+		name: (deps.newName ?? defaultWorkspaceName)(),
+		// Read once: the Default row and the create must agree on the same values.
+		workspaceFile: readWorkspaceFile(ctx.cwd),
+	})
 	while (true) {
 		const exit = await show(ctx, {
 			initial: state,
@@ -237,7 +264,7 @@ export async function openCreateWizard(
 			gitClient,
 		})
 		if (exit.kind === "cancel") {
-			ctx.ui.notify(WIZARD_CANCEL_MESSAGE, "info")
+			ctx.ui.notify(createFailed ? WIZARD_CANCEL_AFTER_FAILURE_MESSAGE : WIZARD_CANCEL_MESSAGE, "info")
 			return { kind: "cancelled" }
 		}
 		if (exit.kind === "open-templates-console") {
@@ -250,6 +277,7 @@ export async function openCreateWizard(
 
 		const result = await createAndWait(ctx, client, id, exit.state)
 		if (result.kind === "retry") {
+			createFailed = true
 			// Keep every answer; only the error is new.
 			state = { ...goToStep(exit.state, createIndex, WIZARD_STEPS), createError: result.message }
 			continue

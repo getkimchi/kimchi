@@ -255,8 +255,43 @@ describe("renderWizard", () => {
 
 	it("shows Default for an org without templates", () => {
 		const out = text(state({ stepIndex: 1, templates: { status: "loaded", items: [] } }))
-		expect(out).toContain("Default")
+		expect(out).toContain("Default  server defaults")
 		expect(out).not.toContain("No templates match.")
+	})
+
+	describe("with kimchi_workspace.yaml", () => {
+		const noTemplates = { stepIndex: 1, templates: { status: "loaded" as const, items: [] } }
+
+		it("says Default uses the file", () => {
+			const out = text(state({ ...noTemplates, workspaceFile: { status: "found", spec: { dependencies: ["jq"] } } }))
+			expect(out).toContain("Default  from kimchi_workspace.yaml")
+			expect(out).not.toContain("server defaults")
+		})
+
+		it("marks Default and shows every problem when the file is broken", () => {
+			const message = 'Invalid cpu value "x" in kimchi_workspace.yaml\nInvalid dependencies[0] in kimchi_workspace.yaml'
+			const out = text(state({ ...noTemplates, workspaceFile: { status: "invalid", message } }))
+			expect(out).toContain("Default  kimchi_workspace.yaml has errors")
+			expect(out).toContain('Invalid cpu value "x" in kimchi_workspace.yaml')
+			expect(out).toContain("Invalid dependencies[0] in kimchi_workspace.yaml")
+			expect(out).toContain("Fix kimchi_workspace.yaml, then run /remote-workspaces again.")
+		})
+
+		it("shows no file error when templates hide the Default row", () => {
+			const out = text(state({ stepIndex: 1, workspaceFile: { status: "invalid", message: "bad file" } }))
+			expect(out).not.toContain("bad file")
+			expect(out).not.toContain("Fix kimchi_workspace.yaml")
+		})
+
+		it("names the file on the Create tab only for Default", () => {
+			const found = { status: "found" as const, spec: { dependencies: ["jq"] } }
+			expect(text(state({ stepIndex: 4, template: { kind: "default" }, workspaceFile: found }))).toContain(
+				"Template: Default (from kimchi_workspace.yaml)",
+			)
+			expect(
+				text(state({ stepIndex: 4, template: { kind: "template", template: BIG }, workspaceFile: found })),
+			).not.toContain("kimchi_workspace.yaml")
+		})
 	})
 
 	it("says when the filter matches nothing", () => {

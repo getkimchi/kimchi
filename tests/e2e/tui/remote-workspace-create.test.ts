@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import {
@@ -307,6 +309,58 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 					spec: { secretMappings: {} },
 				})
 				trace.step("the 403 reason shows on the Create tab with the answers kept")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("Default creates the workspace from the repo's kimchi_workspace.yaml", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: [] })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-workspace-file",
+				responses: [],
+				seedHome: (_home, workDir) => {
+					writeFileSync(
+						join(workDir, "kimchi_workspace.yaml"),
+						'resources:\n  cpu: "500m"\negressPolicy:\n  denyByDefault: true\n  allowed:\n    - github.com:443\n',
+					)
+					return { env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }
+				},
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspaces")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "from kimchi_workspace.yaml", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).not.toContain("server defaults")
+				trace.step("the Default row says it uses the file")
+
+				terminal.submit("")
+				terminal.submit("")
+				await waitForText(terminal, "You have no credentials yet.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Template: Default (from kimchi_workspace.yaml)", {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				terminal.submit("")
+				await waitForText(terminal, "is ready", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				expect(puts(fake)).toHaveLength(1)
+				expect(puts(fake)[0]?.body).toEqual({
+					description: expect.any(String),
+					options: {},
+					spec: {
+						resources: { cpu: "500m" },
+						egressPolicy: { denyByDefault: true, allowed: ["github.com:443"] },
+						secretMappings: {},
+					},
+				})
+				trace.step("the create sends the file's values under spec")
 			},
 		)
 	} finally {

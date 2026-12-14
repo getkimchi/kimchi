@@ -210,7 +210,8 @@ export function listedNodes(workspaces: Workspace[]): RemoteWorkspaceNode[] {
 		const node: RemoteWorkspaceNode = {
 			row: {
 				id: ws.id,
-				name: ws.name,
+				// User text from the API: it must not control the local terminal. The slug is already safe.
+				name: cleanRemoteText(ws.name),
 				displayName: slugMap.get(ws.id) ?? ws.name,
 				sshAlias: aliases.get(ws.id),
 				status: ws.status,

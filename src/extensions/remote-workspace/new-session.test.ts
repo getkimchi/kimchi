@@ -43,6 +43,7 @@ vi.mock("../../terminal-bg-probe.js", () => ({ detectColorMode: m.detectColorMod
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { createContext } from "../__mocks__/context.js"
 import { createSideChatHost } from "../__mocks__/side-chat-host.js"
+import { isRawInputCaptureActive } from "../shared-input.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
@@ -767,6 +768,63 @@ describe("attachSession", () => {
 		const { ctx } = makeCtx({ mode: "print" })
 		await expect(attachSession(ctx, TARGET, SESSION)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
+	})
+})
+
+describe("raw input capture while the progress is open", () => {
+	/** Records the capture during connect and at the ssh handover. */
+	function recordCapture() {
+		const seen: { connect?: boolean; handover?: boolean } = {}
+		m.connectWorkspace.mockImplementation(async () => {
+			seen.connect = isRawInputCaptureActive()
+			return CREDS
+		})
+		m.runChild.mockImplementation(async () => {
+			seen.handover = isRawInputCaptureActive()
+			return 0
+		})
+		return seen
+	}
+
+	it("holds it while a new session starts, and releases it before ssh takes the terminal", async () => {
+		const seen = recordCapture()
+		await startNewSession(makeCtx().ctx, TARGET)
+		expect(seen).toEqual({ connect: true, handover: false })
+		expect(isRawInputCaptureActive()).toBe(false)
+	})
+
+	it("releases it when a new session is refused", async () => {
+		state.prepare = prepareOutput({ kimchi: "none" })
+		await expect(startNewSession(makeCtx().ctx, TARGET)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(isRawInputCaptureActive()).toBe(false)
+	})
+
+	it("holds it while a saved chat opens, and releases it before ssh takes the terminal", async () => {
+		const seen = recordCapture()
+		await openSavedChat(makeCtx().ctx, TARGET, CHAT)
+		expect(seen).toEqual({ connect: true, handover: false })
+		expect(isRawInputCaptureActive()).toBe(false)
+	})
+
+	it("releases it when the open asks the caller about an unknown session", async () => {
+		state.list = "tmux=tmux 3.4\nbusy\t1\t2\t0\t/home/sandbox/repo\n"
+		await expect(openSavedChat(makeCtx().ctx, TARGET, CHAT)).resolves.toBe("unknown")
+		expect(isRawInputCaptureActive()).toBe(false)
+	})
+
+	it("holds it while an attach connects, and releases it before ssh takes the terminal", async () => {
+		const seen = recordCapture()
+		await attachSession(makeCtx().ctx, TARGET, { sessionName: "fix-login" })
+		expect(seen).toEqual({ connect: true, handover: false })
+		expect(isRawInputCaptureActive()).toBe(false)
+	})
+
+	it("releases it when an attach is refused", async () => {
+		m.connectWorkspace.mockRejectedValue(new ConnectError("auth", "Authentication failed: 401"))
+		await expect(attachSession(makeCtx().ctx, TARGET, { sessionName: "fix-login" })).rejects.toBeInstanceOf(
+			TeleportRefusal,
+		)
+		expect(isRawInputCaptureActive()).toBe(false)
 	})
 })
 

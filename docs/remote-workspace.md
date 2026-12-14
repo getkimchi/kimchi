@@ -331,8 +331,9 @@ sits in place of the editor.
 
 The tabs show `■` when done and `□` when not. The last tab, `Create`, has no box.
 
-1. **Name.** The current folder name is filled in. The name is trimmed and must not be empty
-   (`Enter a name for the workspace.`).
+1. **Name.** A random name is filled in, the same kind as the console suggests: an adjective,
+   a noun and 4 hex characters (for example `noble-willow-281e`). The name is trimmed and must
+   not be empty (`Enter a name for the workspace.`).
 2. **Template.** Type to filter by name or description. Each row shows the description and the
    size the template sets (for example `4 vCPU · 8Gi`). CPU is shown in vCPU, so `4000m` reads
    `4 vCPU` and `250m` reads `0.25 vCPU`. The last row, `+ Create new template…`,
@@ -381,6 +382,7 @@ call to finish and does not undo it. When the workspace is ready, kimchi asks wh
 | State | What you see |
 |---|---|
 | You press `Esc` in the wizard | `No workspace was created. Run /remote-workspaces when you're ready.` |
+| You press `Esc` in the wizard after a create failed | `The workspace may have been created. Check /remote-workspaces before you create another one.` A failed call may still have made it |
 | Quota reached (HTTP 429) | `You've reached your workspace limit: <reason>.` on the Create tab. Your answers stay |
 | Not allowed, or the org requires a template (HTTP 403/409) | `<server reason> Ask an admin, or pick another template.` on the Create tab. Your answers stay |
 | A selected credential was deleted (HTTP 403) | `A selected credential is no longer available. Refresh the list on the Credentials step.` on the Create tab. Your answers stay |
@@ -593,7 +595,8 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
 
 ### Known limits
 
-- A chat that is open in Kimchi Studio or in a manual ssh shell looks like a saved chat. Opening
+- kimchi only sees chats that run in the workspace's tmux sessions. A chat that is open outside
+  tmux, for example in Kimchi Studio or in a manual ssh shell, looks like a saved chat. Opening
   it again runs two kimchis on one chat, and the chat can split into two branches.
 - Forked chats are not in the list. Use `/resume` in the workspace for them.
 - Chats in a custom session folder (`--session-dir`) cannot be opened from the list.

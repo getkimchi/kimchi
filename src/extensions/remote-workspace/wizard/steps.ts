@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import { cpuQuantityToMillicores } from "../../../sandbox/cloud/resources.js"
 import type { WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
+import { WORKSPACE_FILE_NAME } from "../../../sandbox/cloud/workspace-file.js"
 import { formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { gitSummary } from "../git-connect/rows.js"
 import { credentialsLabel, credentialsStep } from "./credentials-step.js"
@@ -20,6 +21,11 @@ import {
 export const TEMPLATE_PROMPT = "Which template should this workspace use?"
 export const CONSOLE_TEMPLATE_ROW = "+ Create new template…"
 export const DEFAULT_TEMPLATE_ROW = "Default"
+const DEFAULT_SERVER_HINT = "server defaults"
+const DEFAULT_FILE_HINT = `from ${WORKSPACE_FILE_NAME}`
+const DEFAULT_FILE_INVALID_HINT = `${WORKSPACE_FILE_NAME} has errors`
+/** The file is read when the wizard opens, so a fix shows only after it opens again. */
+const WORKSPACE_FILE_FIX_HINT = `Fix ${WORKSPACE_FILE_NAME}, then run /remote-workspaces again.`
 const TEMPLATE_ROWS_VISIBLE = 8
 
 /** "4 vCPU · 8Gi": only the parts the template sets. */
@@ -30,9 +36,13 @@ export function templateSizeText(template: WorkspaceTemplateSummary): string | u
 	return parts.length > 0 ? parts.join(" · ") : undefined
 }
 
-export function templateLabel(choice: WizardState["template"]): string {
+export function templateLabel(state: WizardState): string {
+	const choice = state.template
 	if (!choice) return "Not chosen"
-	return choice.kind === "default" ? DEFAULT_TEMPLATE_ROW : choice.template.name
+	if (choice.kind === "template") return choice.template.name
+	return state.workspaceFile.status === "found"
+		? `${DEFAULT_TEMPLATE_ROW} (${DEFAULT_FILE_HINT})`
+		: DEFAULT_TEMPLATE_ROW
 }
 
 export function gitLabel(git: WizardState["git"]): string {
@@ -66,10 +76,22 @@ const nameStep: WizardStep = {
 	},
 }
 
-function renderTemplateRow(theme: Theme, templateRow: TemplateRow, selected: boolean, width: number): string {
+function defaultRowHint(theme: Theme, file: WizardState["workspaceFile"]): string {
+	if (file.status === "found") return theme.fg("dim", DEFAULT_FILE_HINT)
+	if (file.status === "invalid") return theme.fg("error", DEFAULT_FILE_INVALID_HINT)
+	return theme.fg("dim", DEFAULT_SERVER_HINT)
+}
+
+function renderTemplateRow(
+	theme: Theme,
+	state: WizardState,
+	templateRow: TemplateRow,
+	selected: boolean,
+	width: number,
+): string {
 	if (templateRow.kind === "console") return row(theme, selected, theme.fg("accent", CONSOLE_TEMPLATE_ROW), width)
 	if (templateRow.kind === "default") {
-		return row(theme, selected, `${DEFAULT_TEMPLATE_ROW}  ${theme.fg("dim", "server defaults")}`, width)
+		return row(theme, selected, `${DEFAULT_TEMPLATE_ROW}  ${defaultRowHint(theme, state.workspaceFile)}`, width)
 	}
 	const { template } = templateRow
 	const size = templateSizeText(template)
@@ -106,10 +128,18 @@ const templateStep: WizardStep = {
 		const end = Math.min(rows.length, start + TEMPLATE_ROWS_VISIBLE)
 		for (let i = start; i < end; i++) {
 			const templateRow = rows[i]
-			if (templateRow) lines.push(renderTemplateRow(theme, templateRow, i === state.templateCursor, width))
+			if (templateRow) lines.push(renderTemplateRow(theme, state, templateRow, i === state.templateCursor, width))
 		}
 		if (rows.length > TEMPLATE_ROWS_VISIBLE) {
 			lines.push(theme.fg("dim", truncateToWidth(`${start + 1}-${end} of ${rows.length}`, Math.max(1, width))))
+		}
+		// Shown with the Default row, so the user sees why Enter does nothing on it.
+		if (state.workspaceFile.status === "invalid" && rows.some((r) => r.kind === "default")) {
+			lines.push("")
+			// The spec check lists one problem per line.
+			for (const problem of state.workspaceFile.message.split("\n"))
+				lines.push(...wrap(theme.fg("error", problem), width))
+			lines.push(...wrap(theme.fg("dim", WORKSPACE_FILE_FIX_HINT), width))
 		}
 		return lines
 	},
@@ -132,6 +162,8 @@ const templateStep: WizardStep = {
 			const picked = rows[state.templateCursor]
 			if (!picked) return { state, effects: [] }
 			if (picked.kind === "console") return { state, effects: [{ kind: "open-templates-console" }] }
+			// A broken file must not fall back to server defaults the user did not ask for.
+			if (picked.kind === "default" && state.workspaceFile.status === "invalid") return { state, effects: [] }
 			const template = picked.kind === "default" ? { kind: "default" as const } : picked
 			return { state: goToStep({ ...state, template }, state.stepIndex + 1, steps), effects: [] }
 		}
@@ -154,7 +186,7 @@ const createStep: WizardStep = {
 	render(state, theme, width) {
 		const lines = [
 			...wrap(`${theme.fg("muted", "Name:")} ${state.name.trim() || theme.fg("dim", "Not set")}`, width),
-			...wrap(`${theme.fg("muted", "Template:")} ${templateLabel(state.template)}`, width),
+			...wrap(`${theme.fg("muted", "Template:")} ${templateLabel(state)}`, width),
 			...wrap(`${theme.fg("muted", "Connections:")} ${gitLabel(state.git)}`, width),
 			...wrap(`${theme.fg("muted", "Credentials:")} ${credentialsLabel(state)}`, width),
 			"",

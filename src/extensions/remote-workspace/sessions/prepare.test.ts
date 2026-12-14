@@ -269,12 +269,15 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 
 	function fakeTool(name: string, body: string): void {
 		const path = join(bin, name)
+		// Writing through a symlink would overwrite the real tool.
+		rmSync(path, { force: true })
 		writeFileSync(path, `#!${bashPath}\n${body}\n`)
 		chmodSync(path, 0o755)
 	}
 
 	function run(script: string): { stdout: string; status: number | null } {
-		const result = spawnSync(join(bin, "bash"), ["-s"], {
+		// The real bash runs the script, so a test can fake the inner login shell.
+		const result = spawnSync(bashPath ?? "bash", ["-s"], {
 			input: script,
 			encoding: "utf-8",
 			env: { HOME: home, PATH: bin },
@@ -492,6 +495,24 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 	it("starts in HOME for an unsafe reused folder", () => {
 		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: ".." })).stdout)
 		expect(result).toEqual({ clone: "none", cwd: home })
+	})
+
+	// A fake login shell: a real `bash -l` reads /etc/profile, which can change
+	// PATH and find a kimchi installed on this machine.
+	it.each([
+		["found, no profile output", "echo /opt/kimchi/bin/kimchi", "/opt/kimchi/bin/kimchi"],
+		[
+			"found, profile output first",
+			'echo "Welcome to the sandbox"; echo /opt/kimchi/bin/kimchi',
+			"/opt/kimchi/bin/kimchi",
+		],
+		["missing, profile output", 'echo "Welcome to the sandbox"; exit 1', undefined],
+		["missing, no output", "exit 1", undefined],
+	])("reports kimchi when %s", (_label, loginShell, kimchiPath) => {
+		fakeTool("bash", loginShell)
+		const { stdout } = run(buildPrepareScript())
+		expect(stdout).toContain(`kimchi=${kimchiPath ?? "none"}\n`)
+		expect(parsePrepareOutput(stdout).kimchiPath).toBe(kimchiPath)
 	})
 
 	it("is not swallowed by a child that reads stdin", () => {

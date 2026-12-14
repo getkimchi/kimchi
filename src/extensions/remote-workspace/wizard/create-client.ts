@@ -2,7 +2,7 @@ import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
 import { authenticateWorkspaceProbe, createOrUpdateWorkspace } from "../../../sandbox/cloud/auth.js"
 import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import { getSecretMappings, listSecretSummaries } from "../../../sandbox/cloud/secrets.js"
-import type { SecretSummary, WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
+import type { SecretSummary, WorkspaceSpecConfig, WorkspaceTemplateSummary } from "../../../sandbox/cloud/types.js"
 import { listWorkspaceTemplates } from "../../../sandbox/cloud/workspace-templates.js"
 
 export interface CreateClient {
@@ -18,6 +18,8 @@ export interface CreateClient {
 		id: string
 		name: string
 		templateName?: string
+		/** The `kimchi_workspace.yaml` values. Only without a template: the API refuses both. */
+		spec?: WorkspaceSpecConfig
 		secretMappings?: Record<string, string>
 	}): Promise<void>
 	waitUntilReady(id: string, signal: AbortSignal, onStep: (step: "starting") => void): Promise<void>
@@ -49,11 +51,12 @@ export function createCreateClient(deps: CreateClientDeps): CreateClient {
 		// The PUT takes no abort signal: once sent, the workspace may exist, so the caller must learn the result.
 		async create(input) {
 			// There is no POST create: a PUT to an unknown id creates the workspace.
-			// "Default" sends neither templateName nor spec, so the server uses its own defaults.
+			// "Default" without kimchi_workspace.yaml sends neither, so the server uses its own defaults.
 			await createOrUpdateWorkspace(orgId, input.id, deps.credentials(), input.name, {
 				endpoint,
 				fetch: deps.fetch,
 				...(input.templateName ? { templateName: input.templateName } : {}),
+				...(input.spec ? { spec: input.spec } : {}),
 				...(input.secretMappings ? { secretMappings: input.secretMappings } : {}),
 			})
 		},

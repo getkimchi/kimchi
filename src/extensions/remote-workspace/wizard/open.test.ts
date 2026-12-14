@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { type Component, stripTerminalSequences } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { createContext } from "../../__mocks__/context.js"
 import { createFakeRemoteWorkspaceService } from "../../__mocks__/remote-workspace-service.js"
 import { testTheme } from "../../__mocks__/theme.js"
+import { isRawInputCaptureActive } from "../../shared-input.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import type { GitApp, GitClient } from "../git-connect/client.js"
 import type { CreateClient } from "./create-client.js"
@@ -87,7 +91,7 @@ async function run(ctx: TeleportContext, deps: CreateWizardDeps, firstWorkspace 
 		ctx,
 		createFakeRemoteWorkspaceService({ orgId: "org-7" }),
 		{ firstWorkspace },
-		{ gitClient: fakeGitClient(), newId: () => "ws-new", ...deps },
+		{ gitClient: fakeGitClient(), newId: () => "ws-new", newName: () => "proj", ...deps },
 	)
 }
 
@@ -101,11 +105,15 @@ afterEach(() => {
 })
 
 describe("openCreateWizard", () => {
-	it("opens the wizard with the folder name, the title and the template list", async () => {
+	it("opens the wizard with the suggested name, the title and the template list", async () => {
 		const ctx = makeCtx()
 		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
-		await run(ctx, { client: fakeClient(), showWizard }, true)
-		expect(shown[0]?.initial).toMatchObject({ title: "Create your first workspace", name: "proj", stepIndex: 0 })
+		await run(ctx, { client: fakeClient(), showWizard, newName: () => "noble-willow-281e" }, true)
+		expect(shown[0]?.initial).toMatchObject({
+			title: "Create your first workspace",
+			name: "noble-willow-281e",
+			stepIndex: 0,
+		})
 		await expect(shown[0]?.templates).resolves.toEqual({
 			status: "loaded",
 			items: [{ id: "t-1", name: "python", description: "Python" }],
@@ -137,6 +145,21 @@ describe("openCreateWizard", () => {
 		expect(shown[1]?.initial.git).toEqual(connected)
 	})
 
+	it("suggests a console-style name, not the folder name, by default", async () => {
+		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+		await run(makeCtx(), { client: fakeClient(), showWizard, newName: undefined })
+		expect(shown[0]?.initial.name).toMatch(/^[a-z]+-[a-z]+-[0-9a-f]{4}$/)
+	})
+
+	it("keeps the suggested name on a retry after a failed create", async () => {
+		const client = fakeClient({ create: vi.fn(async () => Promise.reject(new Error("boom"))) })
+		const newName = vi.fn(() => "calm-otter-0a1b")
+		const { showWizard, shown } = scriptedWizard(submitWith(), () => ({ kind: "cancel" }))
+		await run(makeCtx(), { client, showWizard, newName })
+		expect(shown[1]?.initial.name).toBe("calm-otter-0a1b")
+		expect(newName).toHaveBeenCalledTimes(1)
+	})
+
 	it("titles a later workspace 'Create a workspace'", async () => {
 		const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
 		await run(makeCtx(), { client: fakeClient(), showWizard })
@@ -157,6 +180,16 @@ describe("openCreateWizard", () => {
 		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
 		expect(notices(ctx, "info")).toEqual(["No workspace was created. Run /remote-workspaces when you're ready."])
 		expect(client.create).not.toHaveBeenCalled()
+	})
+
+	it("cancel after a failed create says the workspace may exist", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient({ create: vi.fn(async () => Promise.reject(new Error("This operation was aborted"))) })
+		const { showWizard } = scriptedWizard(submitWith(), () => ({ kind: "cancel" }))
+		await expect(run(ctx, { client, showWizard })).resolves.toEqual({ kind: "cancelled" })
+		expect(notices(ctx, "info")).toEqual([
+			"The workspace may have been created. Check /remote-workspaces before you create another one.",
+		])
 	})
 
 	it("the console template row opens the new-template page and hands off", async () => {
@@ -329,6 +362,79 @@ describe("openCreateWizard", () => {
 		expect(client.create).toHaveBeenCalledWith({ id: "ws-new", name: "proj", templateName: undefined })
 	})
 
+	describe("with kimchi_workspace.yaml", () => {
+		let dir: string
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "wizard-open-"))
+		})
+		afterEach(() => {
+			rmSync(dir, { recursive: true, force: true })
+		})
+
+		function ctxWithFile(content: string): TeleportContext {
+			writeFileSync(join(dir, "kimchi_workspace.yaml"), content)
+			return { ...makeCtx(), cwd: dir }
+		}
+
+		const FILE = 'resources:\n  cpu: "500m"\negressPolicy:\n  allowed:\n    - github.com:443\n'
+		const SPEC = { resources: { cpu: "500m" }, egressPolicy: { allowed: ["github.com:443"] } }
+
+		it("Default sends the file as the spec, beside the credential choice", async () => {
+			const ctx = ctxWithFile(FILE)
+			const client = fakeClient()
+			vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+			const answers = submitWith({
+				template: { kind: "default" },
+				credentials: CREDENTIALS,
+				credentialsUnchecked: new Set(["s-gh"]),
+			})
+			const { showWizard, shown } = scriptedWizard(answers)
+			await run(ctx, { client, showWizard })
+			expect(shown[0]?.initial.workspaceFile).toEqual({ status: "found", spec: SPEC })
+			expect(client.create).toHaveBeenCalledWith({
+				id: "ws-new",
+				name: "proj",
+				templateName: undefined,
+				spec: SPEC,
+				secretMappings: { NPM_TOKEN: "s-npm" },
+			})
+		})
+
+		it("a template sends only the template, not the file", async () => {
+			const ctx = ctxWithFile(FILE)
+			const client = fakeClient()
+			vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+			await run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })
+			expect(vi.mocked(client.create).mock.calls[0]?.[0]).toEqual({
+				id: "ws-new",
+				name: "proj",
+				templateName: "python",
+				spec: undefined,
+				secretMappings: undefined,
+			})
+		})
+
+		it("a broken file opens the wizard with the error that names the file", async () => {
+			const ctx = ctxWithFile('resources:\n  cpu: "lots"\n')
+			const { showWizard, shown } = scriptedWizard(() => ({ kind: "cancel" }))
+			await run(ctx, { client: fakeClient(), showWizard })
+			expect(shown[0]?.initial.workspaceFile).toMatchObject({
+				status: "invalid",
+				message: expect.stringContaining("kimchi_workspace.yaml"),
+			})
+		})
+	})
+
+	it("Default without kimchi_workspace.yaml sends no spec", async () => {
+		const ctx = makeCtx()
+		const client = fakeClient()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+		const { showWizard, shown } = scriptedWizard(submitWith({ template: { kind: "default" } }))
+		await run(ctx, { client, showWizard })
+		expect(shown[0]?.initial.workspaceFile).toEqual({ status: "none" })
+		expect(vi.mocked(client.create).mock.calls[0]?.[0]?.spec).toBeUndefined()
+	})
+
 	it.each([
 		["Start a new session here", "session"],
 		["Open a shell", "shell"],
@@ -378,6 +484,7 @@ describe("openCreateWizard", () => {
 		})
 		expect(client.waitUntilReady).toHaveBeenCalledTimes(1)
 		expect(outcome).toMatchObject({ kind: "created", workspace: { id: "ws-new" } })
+		expect(notices(ctx, "info")).toEqual([])
 	})
 
 	it("every retry uses the same id, so a lost reply cannot make a second workspace", async () => {
@@ -492,6 +599,49 @@ describe("openCreateWizard", () => {
 			kind: "cancelled",
 		})
 		expect(notices(ctx, "info")[0]).toContain("is still starting")
+	})
+
+	describe("raw input capture while the progress is open", () => {
+		it("holds it during the create and the wait, and releases it before the next question", async () => {
+			const ctx = makeCtx()
+			const seen: boolean[] = []
+			vi.mocked(ctx.ui.select).mockImplementation(async () => {
+				seen.push(isRawInputCaptureActive())
+				return "Done"
+			})
+			const client = fakeClient({
+				create: vi.fn(async () => {
+					seen.push(isRawInputCaptureActive())
+				}),
+				waitUntilReady: vi.fn(async () => {
+					seen.push(isRawInputCaptureActive())
+				}),
+			})
+			await run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })
+			expect(seen).toEqual([true, true, false])
+		})
+
+		it("releases it after a failed create, so the wizard shows again without it", async () => {
+			const ctx = makeCtx()
+			const client = fakeClient({ create: vi.fn(async () => Promise.reject(new Error("HTTP 500"))) })
+			const captured: boolean[] = []
+			const { showWizard } = scriptedWizard(submitWith(), () => {
+				captured.push(isRawInputCaptureActive())
+				return { kind: "cancel" }
+			})
+			await run(ctx, { client, showWizard })
+			expect(captured).toEqual([false])
+			expect(isRawInputCaptureActive()).toBe(false)
+		})
+
+		it("releases it when the workspace does not start", async () => {
+			const ctx = makeCtx()
+			const client = fakeClient({ waitUntilReady: vi.fn(async () => Promise.reject(new Error("boom"))) })
+			await expect(run(ctx, { client, showWizard: scriptedWizard(submitWith()).showWizard })).resolves.toEqual({
+				kind: "cancelled",
+			})
+			expect(isRawInputCaptureActive()).toBe(false)
+		})
 	})
 
 	describe("progress overlay copy", () => {

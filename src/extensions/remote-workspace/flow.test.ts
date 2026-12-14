@@ -362,6 +362,57 @@ describe("runRemoteWorkspace: the kept list", () => {
 		await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
 		expect(keptChats("w-1")).toBeDefined()
 	})
+
+	describe("after a sign-in as another account", () => {
+		const BETA = workspace({ id: "w-2", name: "beta" })
+
+		it.each([
+			{ change: "org", seed: { orgId: "org-other" } },
+			{ change: "user", seed: { userId: "user-other" } },
+		])("does not show the kept list of another $change, and waits for the fresh list", async ({ seed }) => {
+			await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+			const { ctx, ui } = makeCtx()
+			await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ ...seed, trees: [[BETA]] }))
+			expect(pickMock.mock.calls[1]?.[1]).toEqual([BETA])
+			expect(ui.setWidget).toHaveBeenCalledWith(LOADING_WIDGET, [LOADING_TEXT])
+		})
+
+		it("does not show the kept list of another endpoint", async () => {
+			await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+			const { ctx } = makeCtx()
+			await runRemoteWorkspace(
+				{ ...ctx, endpoint: "http://other" },
+				createFakeRemoteWorkspaceService({ trees: [[BETA]] }),
+			)
+			expect(pickMock.mock.calls[1]?.[1]).toEqual([BETA])
+		})
+
+		it("refuses, and shows nothing of the old account, when the fresh list fails", async () => {
+			await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+			const { ctx, ui } = makeCtx()
+			const service = createFakeRemoteWorkspaceService({
+				orgId: "org-other",
+				failures: { listWorkspaces: new Error("500 down") },
+			})
+			await expect(runRemoteWorkspace(ctx, service)).rejects.toBeInstanceOf(TeleportRefusal)
+			expect(ui.notify).toHaveBeenCalledWith("Could not list workspaces: 500 down", "error")
+			expect(pickMock).toHaveBeenCalledTimes(1)
+			expect(keptNodes()).toBeUndefined()
+		})
+
+		it("drops the kept chats and titles of the old account", async () => {
+			loadThenPick({ action: "open-terminal", node: ALPHA })
+			await runRemoteWorkspace(makeCtx().ctx, createFakeRemoteWorkspaceService({ trees: [[ALPHA]] }))
+			expect(keptChats("w-1")).toBeDefined()
+			expect(keptTitles("w-1")).toBeDefined()
+			await runRemoteWorkspace(
+				makeCtx().ctx,
+				createFakeRemoteWorkspaceService({ orgId: "org-other", trees: [[ALPHA]] }),
+			)
+			expect(keptChats("w-1")).toBeUndefined()
+			expect(keptTitles("w-1")).toBeUndefined()
+		})
+	})
 })
 
 describe("runRemoteWorkspace: actions", () => {

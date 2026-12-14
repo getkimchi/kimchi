@@ -58,6 +58,26 @@ describe("createCreateClient", () => {
 		expect(body).toEqual({ description: "proj", options: {} })
 	})
 
+	it("creates with Default and kimchi_workspace.yaml: the file values under spec, no templateName", async () => {
+		const fetch = fakeFetch()
+		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
+		const spec = { resources: { cpu: "500m" }, dependencies: ["jq"], egressPolicy: { allowed: ["github.com:443"] } }
+		await client.create({ id: "id-1", name: "proj", spec })
+		expect(bodyOf(callsTo(fetch, "PUT")[0]?.[1])).toEqual({ description: "proj", options: {}, spec })
+	})
+
+	it("merges a credential selection into the file spec", async () => {
+		const fetch = fakeFetch()
+		const client = createCreateClient({ credentials: () => ({ token: "key" }), endpoint: BASE, orgId: ORG, fetch })
+		const spec = { dependencies: ["jq"] }
+		await client.create({ id: "id-1", name: "proj", spec, secretMappings: { NPM_TOKEN: "s-1" } })
+		expect(bodyOf(callsTo(fetch, "PUT")[0]?.[1])).toEqual({
+			description: "proj",
+			options: {},
+			spec: { dependencies: ["jq"], secretMappings: { NPM_TOKEN: "s-1" } },
+		})
+	})
+
 	it.each([
 		["a selection", { NPM_TOKEN: "s-1" }],
 		["an empty selection", {}],
