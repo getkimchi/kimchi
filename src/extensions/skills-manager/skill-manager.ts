@@ -575,7 +575,9 @@ export class SkillManager {
 	async view(
 		name: string,
 		filePath?: string,
-	): Promise<SkillManageResult & { content?: string; linked_files?: Record<string, string[]>; skill_dir?: string }> {
+	): Promise<
+		SkillManageResult & { content?: string; linked_files?: Record<string, string[]>; skill_dir?: string; skill_file?: string }
+	> {
 		const loc = await this._findSkill(name)
 		if (!loc) {
 			return { success: false, error: `Skill '${name}' not found.` }
@@ -626,9 +628,11 @@ export class SkillManager {
 			message: `Loaded skill '${name}'.`,
 			content,
 			// Folder-based skills expose their resolved directory so agents can run
-			// bundled scripts (e.g. scripts/pdf.mjs) without deriving paths. Skipped
-			// for loose single-file skills: skillDir may be a shared skills root.
+			// bundled scripts (e.g. scripts/pdf.mjs) without deriving paths. Loose
+			// single-file skills expose only the exact entry file instead, without
+			// presenting the shared skills root as the skill's directory.
 			...(!loc.singleFile ? { skill_dir: loc.skillDir } : {}),
+			...(loc.singleFile ? { skill_file: join(loc.skillDir, loc.entryFile) } : {}),
 			...(Object.keys(linked_files).length > 0 ? { linked_files } : {}),
 		}
 	}

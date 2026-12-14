@@ -543,8 +543,9 @@ describe("SkillManager", () => {
 				const result = await mgr.view("loose-skill")
 				expect(result.success).toBe(true)
 				expect(result.content).toContain("Loose body.")
-				// Loose single-file skills have no own directory: skillDir may be a
-				// shared skills root, so it must not be exposed as the skill's dir.
+				// Return an actionable entry path without exposing the shared skills
+				// root as the skill directory or admitting linked-file reads.
+				expect(result.skill_file).toBe(loosePath)
 				expect(result.skill_dir).toBeUndefined()
 			} finally {
 				rmSync(discoveredDir, { recursive: true, force: true })

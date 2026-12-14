@@ -18,10 +18,11 @@ describe("createSkillViewTool", () => {
 		expect((res.details as { skill_dir?: string }).skill_dir).toBe("/skills/pdf")
 	})
 
-	it("omits the directory line for single-file skills", async () => {
-		const { manager, tracker } = makeViewMocks({ success: true, content: "Body." })
+	it("renders the exact entry file without a directory line for single-file skills", async () => {
+		const { manager, tracker } = makeViewMocks({ success: true, content: "Body.", skill_file: "/skills/loose.md" })
 		const tool = createSkillViewTool(manager, tracker)
 		const res = await tool.execute("call-1", { name: "loose" })
+		expect(res.content[0].text).toContain("Skill file: /skills/loose.md")
 		expect(res.content[0].text).not.toContain("Skill directory:")
 	})
 

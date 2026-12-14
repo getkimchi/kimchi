@@ -68,10 +68,12 @@ async function sessionReviewWriteGuard(name: string, tracker: UsageTracker): Pro
 export function formatSkillViewResult(result: {
 	content?: string
 	skill_dir?: string
+	skill_file?: string
 	linked_files?: Record<string, string[]>
 }): string {
 	return [
 		result.content ?? "",
+		result.skill_file ? `\nSkill file: ${result.skill_file}` : "",
 		result.skill_dir ? `\nSkill directory: ${result.skill_dir}` : "",
 		result.linked_files ? `\nLinked files: ${JSON.stringify(result.linked_files)}` : "",
 	].join("")
