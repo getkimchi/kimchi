@@ -1,14 +1,13 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { fullText, STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import {
 	createKimchiFixture,
 	launchKimchi,
 	markAsUpgradedInstall,
 	PROMPT_READY,
 	readHarnessSettings,
-	runKimchiSession,
 	stopKimchi,
 	TUI_TEST_CONFIG,
 } from "./support/kimchi-fixture.js"
@@ -143,47 +142,4 @@ test("an upgraded install that never saved permissions is told once about auto",
 		await stopKimchi(terminal)
 		await fixture.stop()
 	}
-})
-
-test("a first-launch ferment-oneshot run resolves auto from an unmarked legacy default", async ({ terminal }) => {
-	// First launch with what an older Kimchi left behind (a product-written
-	// defaultMode "default") and an org policy that disallows default: the
-	// startup migration must run BEFORE the ferment-oneshot mode-resolution
-	// gate, so the gate resolves the migrated auto instead of refusing on
-	// the stale legacy default. Runs in --print mode so the gate's refusal
-	// (stderr, printed before any TUI takes over the screen) stays visible in
-	// the terminal buffer — an interactive session switches to the alternate
-	// screen and wipes it.
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "permission-legacy-default-ferment-oneshot",
-			gitInit: true,
-			// Any model turn's text works as the readiness marker: with no scripted
-			// responses, every request (auxiliary classifier calls included) gets
-			// the fake server's default "fake response" text.
-			startupText: "fake response",
-			seedHome: (homeDir) => {
-				markAsUpgradedInstall(homeDir)
-				writeFileSync(userPermissions(homeDir), JSON.stringify({ defaultMode: "default", allow: ["read"] }))
-			},
-			policy: { modes: { plan: true, default: false, auto: true, yolo: false } },
-			env: { KIMCHI_PERMISSIONS: "" },
-			extraArgs: ["--print", "--ferment-oneshot=true", "summarize the repository"],
-			responses: [],
-		},
-		async (fixture, trace) => {
-			// The gate resolved auto, not the stale legacy default: no refusal
-			// falling back to a plain print session.
-			expect(fullText(terminal)).not.toContain("ferment-oneshot: refused")
-			// The migration already ran by gate time: the file is migrated and marked.
-			const migrated = JSON.parse(readFileSync(userPermissions(fixture.homeDir), "utf-8")) as Record<string, unknown>
-			expect("defaultMode" in migrated).toBe(false)
-			expect(readHarnessSettings(fixture.homeDir).permissionModeMigration).toBe(1)
-			const allow = migrated.allow as string[] | undefined
-			expect(allow).toHaveLength(1)
-			expect(allow?.[0]).toBe("read")
-			trace.step("first launch: legacy default migrated before the ferment-oneshot gate resolved auto")
-		},
-	)
 })

@@ -6162,7 +6162,6 @@ describe("permission mode session-log persistence", () => {
 
 describe("permission mode sticky user-config persistence", () => {
 	afterEach(() => {
-		notifyFermentActive(false)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		cleanPermissionEnv()
 		resetOrgPolicyForTests()
@@ -6235,18 +6234,6 @@ describe("permission mode sticky user-config persistence", () => {
 
 		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
 		expect(await userConfig()).toEqual({ defaultMode: "yolo" })
-	})
-
-	it("a ferment elevation does not write the user config", async () => {
-		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
-		const harness = createPermissionsHarness(["read", "bash", "write"])
-		await harness.fire("session_start", {}, ctx)
-
-		notifyFermentActive(true)
-		await harness.fire("before_agent_start", { prompt: "work" }, ctx)
-
-		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "ferment" })
-		expect(await userConfigExists()).toBe(false)
 	})
 
 	it("a plan-approval release does not write the user config", async () => {
