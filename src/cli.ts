@@ -197,6 +197,7 @@ import telemetryExtension from "./extensions/telemetry/index.js"
 import { perfExtension } from "./extensions/telemetry/perf/extension.js"
 import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
 import { shouldSkipStartupLoad } from "./extensions/telemetry/perf/startup-skip.js"
+import { perfSubmitConfirmer, perfSubmitObserver } from "./extensions/telemetry/perf/submit-mark.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -996,7 +997,11 @@ async function cliMain(): Promise<void> {
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
 				orgPolicyBindingExtension,
-				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
+				// First input observer: takes the session's submit mark so perf.run can
+				// report the pre-run phase separately. The session's final factory confirms it.
+				perfSubmitObserver,
+				// Immediately after the clock-only perf observer and before every other
+				// input/tool_call handler; see RunOutcomeTracker.earlyObserver.
 				runOutcomeTracker.earlyObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
@@ -1225,8 +1230,8 @@ async function cliMain(): Promise<void> {
 				rateLimitNoticeExtension,
 				// Keep last: the byte budget is measured after every other request transform.
 				imagePayloadBudgetExtension,
-				// Registers no request transform. Keep last: upstream stops at the first handler that
-				// cancels a session switch or fork, so a cancelled switch never sets the perf pending mark.
+				// Registers no request transform. Keep after every extension that can cancel a session
+				// switch or fork, so a cancelled switch never sets the perf pending mark.
 				perfExtension,
 			]
 
@@ -1236,8 +1241,11 @@ async function cliMain(): Promise<void> {
 				{},
 				{ skipStartupLoad: shouldSkipStartupLoad({ wizardRan: interactiveBeforeSession, args: rawArgs }) },
 			)
-			const sessionFactories = (resources?: SessionResourceFlags) =>
-				sessionLaunch.withBashParserGate(extensionFactories(resources))
+			// ACP appends its confirmer after its own MCP and subagent factories instead.
+			const sessionFactories = (resources?: SessionResourceFlags) => [
+				...sessionLaunch.withBashParserGate(extensionFactories(resources)),
+				...(IS_ACP_MODE ? [] : [perfSubmitConfirmer]),
+			]
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				const parsedPiArgs = parsePiArgs(stripAdditionalSkillsPathsArg(piArgs))

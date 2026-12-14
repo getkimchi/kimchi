@@ -324,6 +324,10 @@ Normalize by `perf.duration_ms` (for example CPU per second). Data is approximat
 
 One record per agent run, sent at `agent_settled`. A run starts at its first `agent_start`: a user prompt, an extension-triggered turn (for example an agent wake), an extension `sendUserMessage`, or a prompt deferred while the previous run settled. A prompt sent while a run streams joins that run and is not a new run. The period runs from the first `agent_start` to `agent_settled`, so retries and continues are inside it. Work before the first `agent_start` (pre-prompt compaction, `before_agent_start` handlers) is not included. `perf.duration_ms` is mostly model wait. `perf.cpu_ms` is the part kimchi spends itself.
 
+For a run started by a submitted prompt, four optional attributes report the pre-run work. An observer registered before every other `input` handler takes a **submit mark** when the prompt enters pi's `input` hooks. Only inputs not sourced from an extension take a mark (TUI `interactive`, ACP `rpc`, print mode). The mark is confirmed only when the input reaches the dedicated perf confirmer's `input` handler, registered last in TUI, print and ACP — an input an earlier handler returns as `handled` never reaches it, so it leaves no mark. At `agent_start` a confirmed mark is consumed to calculate the input and setup phases. A new input replaces the session's previous mark, and a mark is discarded at `session_shutdown` or when its input arrives while a run is already open (that prompt joins the open run). Extension-sourced input and extension-triggered wake runs discard any stale or abandoned mark.
+
+Total user wait for a submit-marked run is `pre_run_input_ms + pre_run_setup_ms + duration_ms`. The equivalent process CPU total is `pre_run_input_cpu_ms + pre_run_setup_cpu_ms + cpu_ms`.
+
 The perf extension observes runs in main sessions, ACP sessions and in-process subagent sessions. A run still open at `session_shutdown` is dropped without a record. Side-chat sessions load no kimchi extensions, so their runs are not observed.
 
 `session.parent_id` is sent only when the run happens inside an in-process worker (subagent). Other attributes beyond the common set:
@@ -335,12 +339,16 @@ The perf extension observes runs in main sessions, ACP sessions and in-process s
 | `perf.aborted` | bool | yes | `agent_settled.aborted` |
 | `perf.overlapped` | bool | yes | See [run_index](#run_index-and-overlapped) |
 | `perf.rss_end_bytes` | integer | yes | RSS at `agent_settled` |
+| `perf.pre_run_input_ms` | integer | submit-marked runs only | Wall time from the submit mark to the last `input` handler (the end of pi's `input` hooks) |
+| `perf.pre_run_input_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_input_ms` |
+| `perf.pre_run_setup_ms` | integer | submit-marked runs only | Wall time from the end of pi's `input` hooks to `agent_start` (pre-prompt compaction and `before_agent_start` handlers) |
+| `perf.pre_run_setup_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_setup_ms` |
 | `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes. Assumes `CLK_TCK == 100` |
 | `perf.read_bytes`, `perf.write_bytes` | integer | Linux only | `rchar` / `wchar` delta over the run |
 
 ### `perf.load`
 
-One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, so it includes the `session_start` work of every other extension (the perf extension is registered last).
+One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, after every other extension with a `session_start` handler.
 
 | Path | `perf.reason` | Period start | Period end |
 |------|---------------|--------------|------------|
@@ -404,6 +412,10 @@ Records go to the logs endpoint through `sendLogBatch()` (its own retries). A ba
 
 ### Known limits
 
+- **Disk-loaded extension input hooks.** Input hooks of extensions loaded from disk (user-installed packages) run before the submit mark and are not included in `perf.pre_run_input_ms` or `perf.pre_run_input_cpu_ms`. Kimchi's own extensions, MCP included, are inline and are included.
+- **Concurrent pre-run prompts.** If concurrent prompts are confirmed before the first run's `agent_start`, only the later submit mark survives.
+- **Duplicate ACP teardown.** A duplicate teardown can discard a live session's submit mark.
+- **Pre-run contention.** Pre-run work does not contribute to `perf.overlapped`.
 - **Prompts before the first `session_start`.** The startup skip detects only the setup wizard and the bare `--resume` picker. The `startup` period can still include the project trust prompt, pi's missing-cwd prompt, the "fork this session into the current directory?" confirm, and first-time setup. Use percentiles, not means.
 - **Compare loads within one group.** Load durations are comparable only within one `source`, one `reason`, and (for ACP) the same start boundary. TUI `/resume` ends at `session_start`, before the history renders. ACP `load` includes building and queuing the transcript replay, and `load`, `resume` and `fork` include recovered-subagent projection. An ACP `fork` starts at `forkSession()` entry (includes validation and the file copy), while ACP `load` and `resume` start at `loadSessionFresh()` entry.
 - **Switch during a run.** A non-ACP switch started during a run includes the abort of that run, and any turn pi runs while it waits for idle, in the load period.

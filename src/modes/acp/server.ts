@@ -294,7 +294,7 @@ import {
 	type PendingPrompt,
 	type SessionRecord,
 } from "./session-record.js"
-import { AcpSessionResourceLoader } from "./session-resource-loader.js"
+import { AcpSessionResourceLoader, composeAcpExtensionFactories } from "./session-resource-loader.js"
 import { handleSetSessionTitle, normalizeSessionTitle } from "./set-title/extension.js"
 import { setPersistedSessionTitle } from "./set-title/persisted.js"
 import { emitSkillAutoloadUpdate } from "./skill-autoload-updates.js"
@@ -4755,15 +4755,15 @@ async function createSessionSettings(
 		systemPrompt: options.systemPrompt,
 		noContextFiles,
 		...skillOptions,
-		extensionFactories: [
-			...(typeof options.extensionFactories === "function"
+		extensionFactories: composeAcpExtensionFactories(
+			typeof options.extensionFactories === "function"
 				? options.extensionFactories({ noSkills: skillOptions.noSkills, noContextFiles })
-				: options.extensionFactories),
-			...(mcpExtension ? [mcpExtension] : []),
-			...(onSubagentSessionCreated
-				? [subagentSessionCreatedExtension(onSubagentSessionCreated, onSubagentSessionFailed)]
-				: []),
-		],
+				: options.extensionFactories,
+			mcpExtension,
+			onSubagentSessionCreated
+				? subagentSessionCreatedExtension(onSubagentSessionCreated, onSubagentSessionFailed)
+				: undefined,
+		),
 	})
 	const resourceLoader = new AcpSessionResourceLoader({
 		nativePrompt: prompt,
