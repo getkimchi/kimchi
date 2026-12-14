@@ -51,15 +51,18 @@ it("runs the reconciliation pass in a worker process", async () => {
 })
 
 it("records the same outcome in the worker as in-process", async () => {
-	const worker = await runScenario({ label: "compare-worker" })
+	const worker = await runScenario({ label: "compare-worker", settle: true })
 	expect(worker.workerSamples.some((count) => count > 0)).toBe(true)
 	expect(worker.workerChildrenAtEnd).toBeGreaterThanOrEqual(1)
-	const inline = await runScenario({ label: "compare-inline", inline: true })
+	const inline = await runScenario({ label: "compare-inline", inline: true, settle: true })
 	expect(inline.workerSamples.every((count) => count === 0)).toBe(true)
 	expect(inline.workerChildrenAtEnd).toBe(0)
 	expect(inline.status).toMatchObject({ mode: "inline", inlineReason: "seam" })
 	expect(inline.status.worker).toBeUndefined()
-	expect(inline.outcome).toEqual(worker.outcome)
+	// recordKinds is sampled while passes still run, so record equality is checked on the settled ledger.
+	expect({ ...inline.outcome, recordKinds: undefined }).toEqual({ ...worker.outcome, recordKinds: undefined })
+	expect(worker.settledRecords?.length).toBeGreaterThan(0)
+	expect(inline.settledRecords).toEqual(worker.settledRecords)
 })
 
 it("defers reconciliation when the worker file belongs to another build", async () => {
