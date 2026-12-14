@@ -1809,7 +1809,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 						followUps: [],
 						shared: { artifacts: [], paths: [], commands: [] },
 						suiteOutcome: {
-							status: "not_run",
+							status: "unknown",
 							note: "Review was cancelled before initial worktree preparation completed.",
 						},
 						timeLimitReached,
@@ -1863,7 +1863,10 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 						orchestrator: { id: "orchestrator", status: "running", worktreePath: prepared.orchestrator.path },
 						followUps: [],
 						shared: { artifacts: [], paths: [], commands: [] },
-						suiteOutcome: { status: "not_run", note: "The orchestrator has not reported a relevant-test outcome." },
+						suiteOutcome: {
+							status: "unknown",
+							note: "No relevant-test outcome was reported before the review finished.",
+						},
 						unresolvedQuestions: [],
 						resolvedEnvironmentGaps: [],
 					},

@@ -938,6 +938,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			}),
 		)
 		expect(result.summary).toMatchObject({
+			checks: {
+				status: "unknown",
+				reason: "Review was cancelled before initial worktree preparation completed.",
+			},
 			relevant_tests_failed: false,
 			completion: {
 				reviewers_total: 2,
@@ -2438,6 +2442,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toContain("Fallback orchestration")
 		expect(result.findings).toHaveLength(1)
 		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.summary.checks).toEqual({
+			status: "unknown",
+			reason: "No relevant-test outcome was reported before the review finished.",
+		})
 		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
 			{
 				status: "unavailable",

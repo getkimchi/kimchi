@@ -26,6 +26,7 @@ export function hasFailingCommittedTests(suiteOutcome: ReviewSuiteOutcome | unde
 	return (
 		!staticReview &&
 		suiteOutcome?.status !== "not_run" &&
+		suiteOutcome?.status !== "unknown" &&
 		suiteOutcome?.relevant_failures === true &&
 		suiteOutcome.failing_commands?.some((command) => command.trim().length > 0) === true
 	)

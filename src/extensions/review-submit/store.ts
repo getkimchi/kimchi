@@ -163,7 +163,7 @@ export interface ReviewCoverage {
 }
 
 export interface ReviewSummaryChecks {
-	status: "ran" | "partial" | "not_run" | "static"
+	status: "ran" | "partial" | "not_run" | "unknown" | "static"
 	reason?: string
 }
 
@@ -1050,8 +1050,8 @@ export async function submitSummary(input: SummaryInput, context: ReviewSubmitCo
 		}
 		const unknown = validateFields(input.checks as unknown as Record<string, unknown>, ["status", "reason"])
 		if (unknown) return unknown
-		if (!["ran", "partial", "not_run", "static"].includes(input.checks.status)) {
-			return invalidField("checks.status", "checks.status must be ran, partial, not_run, or static.")
+		if (!["ran", "partial", "not_run", "unknown", "static"].includes(input.checks.status)) {
+			return invalidField("checks.status", "checks.status must be ran, partial, not_run, unknown, or static.")
 		}
 		if (input.checks.reason !== undefined) {
 			const error = validateString(input.checks.reason, "checks.reason", 300)
