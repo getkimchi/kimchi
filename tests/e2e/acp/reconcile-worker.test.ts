@@ -69,7 +69,22 @@ it("defers reconciliation when the worker file belongs to another build", async 
 		cpSync(PACKAGE_DIR, packageDir, { recursive: true })
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.build"), "0".repeat(40))
 		writeFileSync(join(packageDir, "bridge", "lib", "worker.mjs"), ATTEMPTING_WORKER)
-		const run = await runScenario({ label: "other-build", packageDir, expectDeferred: true })
+		const run = await runScenario({
+			label: "other-build",
+			packageDir,
+			expectDeferred: true,
+			afterOutcome: async ({ fixture, sessionId }) => {
+				// A client that never asks sees no trace of the deferral in the turn it just ran.
+				expect(JSON.stringify(fixture.client.extNotifications)).not.toContain("Waiting for the background worker")
+				expect((await prompt(fixture, sessionId, "/pr-reporting status")).stopReason).toBe("end_turn")
+				const printed = await waitFor(
+					() => JSON.stringify(fixture.client.extNotifications),
+					(text) => text.includes("Reconciliation"),
+				)
+				expect(printed).toContain("Waiting for the background worker")
+				expect(printed).toContain("belongs to another version")
+			},
+		})
 		expect(run.workerSamples.every((count) => count === 0)).toBe(true)
 		expect(run.workerChildrenAtEnd).toBe(0)
 		expect(run.status).toMatchObject({ mode: "deferred", deferredReason: "build-mismatch" })

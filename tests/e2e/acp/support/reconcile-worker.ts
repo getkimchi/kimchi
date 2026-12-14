@@ -40,6 +40,7 @@ export interface ReconciliationStatus {
 	pid: number
 	mode: "worker" | "inline" | "deferred"
 	inlineReason?: string
+	deferredReason?: string
 	worker?: { pid: number; build: string }
 	lastPassAt?: number
 	lastPassOutcome: "completed" | "canceled" | "failed"
@@ -73,7 +74,6 @@ export interface ScenarioOptions {
 export interface ScenarioRun {
 	/** Absent when the scenario expects deferred passes. */
 	outcome: Outcome | undefined
-	workRecordKinds: string[]
 	workerSamples: number[]
 	workerChildrenAtEnd: number
 	workerCommands: string[]
@@ -301,7 +301,6 @@ export async function runScenario(options: ScenarioOptions): Promise<ScenarioRun
 		await options.afterOutcome?.({ fixture, sessionId, status })
 		return {
 			outcome,
-			workRecordKinds: [...new Set(readWorkRecords(agentDir).map((record) => record.type))],
 			workerSamples,
 			workerChildrenAtEnd,
 			workerCommands,
