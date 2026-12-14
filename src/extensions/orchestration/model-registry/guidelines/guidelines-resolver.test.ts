@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ModelMetadata } from "../../../../models.js"
-import { CORE_GUIDELINES } from "../../../prompt-construction/system-prompt.js"
+import { DOING_THE_TASK_SECTION } from "../../../prompt-construction/system-prompt.js"
 import { MODEL_CAPABILITIES, ModelRegistry } from "../index.js"
 import { buildRoleGuidelinesSection, resolveRoleGuideline } from "./guidelines-resolver.js"
 
@@ -197,8 +197,10 @@ describe("builtin-model guideline content", () => {
 	})
 
 	it("universal core guidelines warn against interactive CLI commands and prescribe non-interactive flags", () => {
-		expect(CORE_GUIDELINES).toContain("Never run interactive commands")
-		expect(CORE_GUIDELINES).toContain("GIT_EDITOR=true")
-		expect(CORE_GUIDELINES).toContain("/dev/null")
+		// The rule moved from CORE_GUIDELINES (removed) into the task section
+		// of the system prompt — see src/extensions/prompt-construction/system-prompt.ts.
+		expect(DOING_THE_TASK_SECTION).toContain("Commands must be non-interactive")
+		expect(DOING_THE_TASK_SECTION).toContain("GIT_EDITOR=true")
+		expect(DOING_THE_TASK_SECTION).toContain("/dev/null")
 	})
 })

@@ -63,13 +63,12 @@ it.each(SCENARIOS)(
 			} else {
 				expect(codemodeDescription).toBeUndefined()
 			}
+			// The codemode guidance is no longer a system-prompt section: the
+			// tool's own description carries it, and the tool only appears when
+			// it is enabled.
 			expect(prompt.includes("Use `codemode` when intermediate output can be filtered before it reaches you")).toBe(
-				expectCodemode,
+				false,
 			)
-			// Pi's own per-tool guidelines are curated out of the prompt: they
-			// duplicate kimchi's guidance or the tool descriptions, or contradict
-			// the implementation (bash's PI_* env claim). True regardless of the
-			// codemode toggle — the exclusion is by tool name, not availability.
 			expect(prompt).not.toContain("Use read to examine files instead of cat or sed.")
 			expect(prompt).not.toContain("Use codemode to batch independent tool calls (Promise.allSettled),")
 		} finally {

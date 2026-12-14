@@ -2,7 +2,7 @@ import { statSync } from "node:fs"
 import { expect, test } from "@microsoft/tui-test"
 import { STREAM_TIMEOUT_MS, viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
-import { chatRequests, systemPromptOf } from "./support/wire-requests.js"
+import { chatRequests, systemPromptOf, toolDescriptionOf } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -96,9 +96,14 @@ test("background bash: slow command + independent read + final outcome via one b
 			// message (role user), and exactly once.
 			await waitForTurnToSettle(fixture.fake.requests)
 			const systemPrompt = systemPromptOf(chatRequests(fixture)[0])
-			expect(systemPrompt).toContain("harness-owned safety limit")
+			// The background-bash rules live in the bash tool's description now,
+			// not in the system prompt.
+			expect(systemPrompt).not.toContain("harness-owned safety limit")
 			expect(systemPrompt).not.toContain("the bash tool's `timeout` parameter")
 			expect(systemPrompt).not.toContain("default 60s")
+			const bashDescription = toolDescriptionOf(chatRequests(fixture)[0], "bash")
+			expect(bashDescription).toContain("harness-owned safety limit")
+			expect(bashDescription).not.toContain("the bash tool's `timeout` parameter")
 			expect(contains("[Background bash process ended", "tool")).toBe(true)
 			expect(contains("[Background bash process ended", "user")).toBe(false)
 			// The handoff result names the live log and teaches the watch

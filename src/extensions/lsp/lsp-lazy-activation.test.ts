@@ -54,8 +54,9 @@ vi.mock("./servers.js", async (importOriginal) => {
 	return { ...original, detectServerForPath: vi.fn(original.detectServerForPath) }
 })
 
-// Capture the registered lsp-tools block to assert the prompt flips after
-// activation (it renders on the next prompt rebuild in real sessions).
+// Capture registered system-prompt blocks. The LSP extension registers none
+// (its guidance rides on the lsp_* tool descriptions), so the capture stays
+// empty — the assertions below check the tools are revealed instead.
 const blockCapture = vi.hoisted(() => ({
 	block: undefined as { id: string; render: () => string | undefined } | undefined,
 }))
@@ -168,9 +169,8 @@ describe("lazy activation — trigger, single-winner, and reset", () => {
 		for (const name of LSP_TOOL_NAMES) {
 			expect(activeTools(ext)).not.toContain(name)
 		}
-		// …and the prompt block renders nothing.
-		expect(blockCapture.block?.id).toBe("lsp-tools")
-		expect(blockCapture.block?.render()).toBeUndefined()
+		// …and no LSP system-prompt block is registered at all.
+		expect(blockCapture.block).toBeUndefined()
 
 		// The agent scaffolds the project: marker first, then source. The
 		// marker write alone must not activate — marker files (.toml, .json,
@@ -195,8 +195,8 @@ describe("lazy activation — trigger, single-winner, and reset", () => {
 
 		// The statusline mirrors the session-start activation message…
 		expect(ctx.ui.setStatus).toHaveBeenCalledWith("lsp", "LSP: pyright")
-		// …and the prompt block now renders guidance for the next rebuild.
-		expect(blockCapture.block?.render()).toContain("Language Server Protocol")
+		// …and no prompt block was added mid-session either.
+		expect(blockCapture.block).toBeUndefined()
 		expect(debug).toHaveBeenCalledWith(expect.stringContaining("activated mid-session"))
 	})
 
@@ -519,8 +519,7 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 		expect(activeTools(ext)).toContain("lsp_diagnostics")
 
 		// The session-start winner serves every subsequent file op — the lazy
-		// path never runs, so no activation steer (the lsp-tools prompt block
-		// has covered guidance from turn 0).
+		// path never runs, so no activation steer.
 		await fireToolResult(ext, writeToolResult(path.join(dir, "main.py")), ctx)
 		expect(activationSteers(ext)).toHaveLength(0)
 	})

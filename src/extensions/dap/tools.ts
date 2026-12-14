@@ -656,7 +656,7 @@ export function createLayer2Tools(deps: DapToolDeps): ToolDefinition[] {
 			name: "debug_state_at",
 			label: "DAP: Capture State at Line",
 			description:
-				"Get the actual runtime value of variables at a specific line — faster than writing a repro or reasoning through code. Sets a breakpoint at file:line, runs to it, and returns locals (with one level of nested struct fields), backtrace, evaluated expressions, and stdout/stderr. Use the `evaluated` parameter to inspect specific expressions. For Go/dlv: field access works (e.g. 'cache.capacity', 'cache.items', 'cache.lru') and built-in functions work (e.g. 'len(cache.items)'), but method calls on unexported fields fail (e.g. 'cache.lru.Len()'). If evaluation fails, just pass the variable name and inspect its fields in the locals output. Auto-launches and terminates a session if no session_id is given." +
+				"Get the actual runtime value of variables at a specific line — faster than writing a repro or reasoning through code. Prefer this over tracing variable values by hand: a breakpoint plus one call shows the actual value in a fraction of the tokens it takes to reason through the code, and it can still be wrong. Sets a breakpoint at file:line, runs to it, and returns locals (with one level of nested struct fields), backtrace, evaluated expressions, and stdout/stderr. Use the `evaluated` parameter to inspect specific expressions. For Go/dlv: field access works (e.g. 'cache.capacity', 'cache.items', 'cache.lru') and built-in functions work (e.g. 'len(cache.items)'), but method calls on unexported fields fail (e.g. 'cache.lru.Len()'). If evaluation fails, just pass the variable name and inspect its fields in the locals output. Auto-launches and terminates a session if no session_id is given." +
 				INTERACTIVE_DISCOVERY_LINE,
 			promptSnippet: "Get actual runtime values at a breakpoint (replaces repro scripts)",
 			parameters: StateAtSchema,
@@ -683,7 +683,7 @@ export function createLayer2Tools(deps: DapToolDeps): ToolDefinition[] {
 			name: "debug_last_error",
 			label: "DAP: Capture Last Error",
 			description:
-				"Find out why a program throws and what local state caused it — no need to add logging or reason about the error path. Runs the program until it throws, then returns the exception type/message, locals at the throw site, backtrace, and stdout/stderr. Returns null if the program completes without throwing." +
+				"Find out why a program throws and what local state caused it — no need to add logging or reason about the error path. Prefer this over reasoning about the error path by hand. Runs the program until it throws, then returns the exception type/message, locals at the throw site, backtrace, and stdout/stderr. Returns null if the program completes without throwing." +
 				INTERACTIVE_DISCOVERY_LINE,
 			promptSnippet: "Run until exception and capture throw-site state",
 			parameters: LastErrorSchema,

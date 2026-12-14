@@ -29,7 +29,7 @@ import promptEnrichmentExtension, {
 	_resetDeprecatedNotificationTracking,
 	stripEmptyToolCalls,
 } from "./prompt-enrichment.js"
-import { composeHandlerRegistration, toolNamesFromSection } from "./test-utils.js"
+import { composeHandlerRegistration } from "./test-utils.js"
 import { createToolVisibility } from "./tool-visibility.js"
 
 function makeUser(text: string): OrchestratorMessages[number] {
@@ -267,21 +267,17 @@ describe("prompt enrichment tool visibility", () => {
 		const active = await handler({}, ctx)
 		expect(active?.systemPrompt).toContain("- Claim complete only after evidence.")
 		expect(active?.systemPrompt).not.toContain("Use codemode to batch independent tool calls.")
-		expect(active?.systemPrompt).toContain(
-			"Use `codemode` when intermediate output can be filtered before it reaches you",
-		)
 
 		mock.api.setActiveTools([])
 		const inactive = await handler({}, ctx)
 		expect(inactive?.systemPrompt).not.toContain("- Claim complete only after evidence.")
-		expect(inactive?.systemPrompt).not.toContain("Use `codemode` when")
 	})
 
-	it("omits hidden tools from the rendered available tools section", async () => {
+	it("omits hidden tools from the rendered prompt", async () => {
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>()
 		const tools = [
 			{ name: "read", description: "Read file contents" },
-			{ name: "bash", description: "Execute shell commands" },
+			{ name: "bash", description: "Execute shell commands", promptGuidelines: ["Hidden bash guidance."] },
 		] as ToolInfo[]
 		let activeTools = tools.map((tool) => tool.name)
 		const pi = {
@@ -309,18 +305,20 @@ describe("prompt enrichment tool visibility", () => {
 		try {
 			const result = (await beforeAgentStart({}, createContext({ hasUI: false }))) as { systemPrompt: string }
 
-			expect(toolNamesFromSection(result.systemPrompt)).toContain("read")
-			expect(toolNamesFromSection(result.systemPrompt)).not.toContain("bash")
+			// The prompt carries no tool list (the API payload does), so a hidden
+			// tool must not leak through its prompt guidelines either.
+			expect(result.systemPrompt).not.toContain("## Available Tools")
+			expect(result.systemPrompt).not.toContain("Hidden bash guidance.")
 		} finally {
 			visibility.enable(["bash"])
 		}
 	})
 
-	it("omits inactive tools from the rendered available tools section", async () => {
+	it("omits inactive tools from the rendered prompt", async () => {
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>()
 		const tools = [
 			{ name: "read", description: "Read file contents" },
-			{ name: "bash", description: "Execute shell commands" },
+			{ name: "bash", description: "Execute shell commands", promptGuidelines: ["Inactive bash guidance."] },
 		] as ToolInfo[]
 		const pi = {
 			appendEntry: vi.fn(),
@@ -341,8 +339,8 @@ describe("prompt enrichment tool visibility", () => {
 
 		const result = (await beforeAgentStart({}, createContext({ hasUI: false }))) as { systemPrompt: string }
 
-		expect(toolNamesFromSection(result.systemPrompt)).toContain("read")
-		expect(toolNamesFromSection(result.systemPrompt)).not.toContain("bash")
+		expect(result.systemPrompt).not.toContain("## Available Tools")
+		expect(result.systemPrompt).not.toContain("Inactive bash guidance.")
 	})
 })
 
@@ -421,7 +419,7 @@ describe("prompt enrichment language pin", () => {
 		expect(text).toContain("Reply in ko.")
 	})
 
-	it("falls back to the adaptive rule, with no reminder, when no language is pinned", async () => {
+	it("carries no language rule, with no reminder, when no language is pinned", async () => {
 		vi.spyOn(config, "loadConfig").mockReturnValue({ apiKey: "" } as ReturnType<typeof config.loadConfig>)
 		const { beforeAgentStart, handlers } = buildPromptExtensionWithHandlers()
 		const contextHook = handlers.get("context")
@@ -429,7 +427,9 @@ describe("prompt enrichment language pin", () => {
 
 		const ctx = createContext({ hasUI: false })
 		const result = (await beforeAgentStart({}, ctx)) as { systemPrompt: string; message?: unknown }
-		expect(result.systemPrompt).toContain("Respond in the language the user writes in")
+		// Models mirror the user's language by default; only a pinned language
+		// earns a rule.
+		expect(result.systemPrompt).not.toContain("Respond in the language the user writes in")
 		expect(result.systemPrompt).not.toContain("Always respond in")
 		expect(result.message).toBeUndefined()
 
@@ -790,14 +790,13 @@ describe("custom system prompt", () => {
 
 		expect(result.systemPrompt.startsWith("You are the stage reviewer.")).toBe(true)
 		expect(result.systemPrompt.endsWith("Appended last.")).toBe(true)
-		expect(result.systemPrompt).toContain("## Available Tools")
 		expect(result.systemPrompt).toContain("## Environment")
 		for (const kimchiText of [
 			"You are Kimchi",
 			"## Language",
-			"## Guidelines",
-			"## Factual Accuracy",
-			"## Tool Selection",
+			"## Doing the task",
+			"## Done means the task's criteria pass",
+			"## Working with the user",
 		]) {
 			expect(result.systemPrompt).not.toContain(kimchiText)
 		}

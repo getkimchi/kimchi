@@ -199,17 +199,6 @@ const FAKE_NATIVE_SERVER = {
 	pullDiagnostics: true,
 }
 
-/** Python via pyright — the server added in #1385 after which the system
- *  prompt's hardcoded "currently TypeScript and Go" line went stale. */
-const FAKE_PYRIGHT_SERVER = {
-	name: "pyright",
-	language: "Python",
-	command: "pyright-langserver",
-	args: ["--stdio"],
-	extensions: ["py", "pyw"],
-	installHint: "npm i -g pyright",
-}
-
 async function callTool(
 	pi: PiStub,
 	name: string,
@@ -429,69 +418,17 @@ describe("session hooks", () => {
 // 3. System prompt block
 // =============================================================================
 
-describe("system prompt block", () => {
-	it("calls createSystemPromptBlocks with the pi instance and 'lsp' owner", () => {
-		const pi = makePi()
-		lspExtension(pi)
-		expect(promptMod.createSystemPromptBlocks).toHaveBeenCalledWith(pi, "lsp")
-	})
-
-	it("registers a block with id 'lsp-tools'", () => {
-		const pi = makePi()
-		lspExtension(pi)
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		expect(block).toBeDefined()
-	})
-
-	it("lsp-tools block renders LSP guidance text", async () => {
+describe("no system prompt block", () => {
+	// The LSP guidance used to be a system-prompt block. It now rides on the
+	// lsp_* tool descriptions, so the extension registers no prompt block at
+	// all — nothing is added to every session's prompt.
+	it("registers no system-prompt block", async () => {
 		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
 		const pi = makePi()
 		lspExtension(pi)
 		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		expect(block).toBeDefined()
-		const rendered = block?.render()
-		expect(rendered).toContain("Language Server Protocol")
-		expect(rendered).toContain("lsp_diagnostics")
-		expect(rendered).toContain("lsp_hover")
-		expect(rendered).toContain("lsp_definition")
-		expect(rendered).toContain("lsp_references")
-		expect(rendered).toContain("lsp_rename")
-	})
-
-	it("availability line lists the active server's language, not a hardcoded set", async () => {
-		// Regression: the line used to hardcode "currently TypeScript and
-		// Go", telling a TypeScript session that Go was covered and a Python
-		// session (pyright) that nothing was. It must derive from the active
-		// servers instead.
-		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		const rendered = block?.render() ?? ""
-		expect(rendered).toContain("this session: TypeScript")
-		expect(rendered).not.toContain("TypeScript and Go")
-	})
-
-	it("names Python when pyright is the active server", async () => {
-		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_PYRIGHT_SERVER])
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		const rendered = block?.render() ?? ""
-		expect(rendered).toContain("this session: Python")
-	})
-
-	it("names Go when gopls is the active server", async () => {
-		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_GO_SERVER])
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		const rendered = block?.render() ?? ""
-		expect(rendered).toContain("this session: Go")
+		expect(pi.capturedBlocks.find((b) => b.id === "lsp-tools")).toBeUndefined()
+		expect(promptMod.createSystemPromptBlocks).not.toHaveBeenCalled()
 	})
 })
 
@@ -587,31 +524,8 @@ describe("no degraded warning notification", () => {
 	})
 })
 
-describe("prompt block gating on active servers", () => {
-	it("render returns undefined when activeServers is empty", async () => {
-		vi.mocked(serversMod.detectServers).mockReturnValue([])
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		expect(block).toBeDefined()
-		expect(block?.render()).toBeUndefined()
-	})
-
-	it("render returns LSP_SYSTEM_PROMPT when a server is active", async () => {
-		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: false })
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		expect(block).toBeDefined()
-		const rendered = block?.render()
-		expect(rendered).toContain("Language Server Protocol")
-	})
-})
-
 describe("no regression when a server is present", () => {
-	it("sets normal status, renders prompt block, and does not warn", async () => {
+	it("sets normal status and does not warn", async () => {
 		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
 		vi.mocked(serversMod.detectMissingCandidates).mockReturnValue([])
 		const setStatus = vi.fn()
@@ -620,8 +534,6 @@ describe("no regression when a server is present", () => {
 		lspExtension(pi)
 		await pi.fireSessionStart({ hasUI: true, ui: { setStatus, notify } })
 		expect(setStatus).toHaveBeenCalledWith("lsp", `LSP: ${FAKE_SERVER.name}`)
-		const block = pi.capturedBlocks.find((b) => b.id === "lsp-tools")
-		expect(block?.render()).toContain("Language Server Protocol")
 		await pi.fireBeforeAgentStart()
 		expect(notify).not.toHaveBeenCalled()
 	})
