@@ -394,11 +394,8 @@ async function streamLinesFromFd(
 		}
 		stream.once("close", () => resolveClose())
 	})
-	const onAbort = () => {
-		stream.destroy()
-	}
-	signal?.addEventListener("abort", onAbort, { once: true })
-	const rl = createInterface({ input: stream, crlfDelay: Infinity })
+	// Destroying the stream alone leaves readline waiting for a line and blocks Pi's next completion.
+	const rl = createInterface({ input: stream, crlfDelay: Infinity, signal })
 	try {
 		for await (const line of rl) {
 			if (signal?.aborted) break
@@ -407,7 +404,6 @@ async function streamLinesFromFd(
 	} catch {
 		if (!signal?.aborted) streamErrored = true
 	} finally {
-		signal?.removeEventListener("abort", onAbort)
 		rl.close()
 		stream.destroy()
 		await closed
@@ -1862,8 +1858,13 @@ export function createPastSessionsExtension(options: PastSessionsOptions = {}): 
 		const withPastSessions = (current: AutocompleteProvider): AutocompleteProvider => ({
 			triggerCharacters: current.triggerCharacters,
 			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
-			applyCompletion: (lines, cursorLine, cursorCol, item, prefix) =>
-				current.applyCompletion(lines, cursorLine, cursorCol, item, prefix),
+			applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+				// Pi keeps the previous menu selectable while it refreshes suggestions.
+				const before = lines[cursorLine].slice(0, cursorCol)
+				const active = prefix.startsWith("@") && !before.endsWith(prefix) ? typedTag(before) : prefix
+				if (active === undefined) return { lines, cursorLine, cursorCol }
+				return current.applyCompletion(lines, cursorLine, cursorCol, item, active)
+			},
 			async getSuggestions(lines, cursorLine, cursorCol, autocompleteOptions) {
 				const signal = autocompleteOptions?.signal
 				if (signal?.aborted) return null

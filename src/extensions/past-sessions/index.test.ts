@@ -5,6 +5,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	ReadStream,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -16,7 +17,11 @@ import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
-import type { AutocompleteProvider, AutocompleteSuggestions } from "@earendil-works/pi-tui"
+import {
+	type AutocompleteProvider,
+	type AutocompleteSuggestions,
+	CombinedAutocompleteProvider,
+} from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { INTERNAL_SESSION_ENTRY, SUBAGENT_SESSION_ENTRY } from "../../session-visibility.js"
 import { createContext, createToolContext } from "../__mocks__/context.js"
@@ -1028,6 +1033,47 @@ describe("past-sessions extension", () => {
 	})
 
 	describe("TUI @ autocomplete & session-messages coexistence", () => {
+		it("releases the next file query when typing interrupts a session read", async ({ onTestFinished }) => {
+			const ws = makeWorkspace()
+			writeSessionFile(ws.sessionsDir, { id: ID_1, cwd: ws.repoA, entries: simpleConversation("hello", "hi") })
+			const { harness, ctx, wrappers } = setupExtension(
+				{ sessionsDir: ws.sessionsDir, liveDir: ws.liveDir, workRepository: async (cwd) => cwd },
+				{ cwd: ws.repoA },
+			)
+			await harness.emit("session_start", {}, ctx)
+			const file = { value: "@files.md", label: "files.md" }
+			const provider = wrappers[0](makeBaseProvider([file]))
+			const controller = new AbortController()
+			// Interrupt while readline is waiting for data, before it receives a line or EOF.
+			const read = vi.spyOn(ReadStream.prototype, "_read").mockImplementationOnce(() => controller.abort())
+			onTestFinished(() => read.mockRestore())
+			expect(await provider.getSuggestions(["@"], 0, 1, { signal: controller.signal })).toBeNull()
+			expect(await provider.getSuggestions(["@files"], 0, 6, { signal: new AbortController().signal })).toEqual({
+				prefix: "@files",
+				items: [file],
+			})
+		})
+
+		it("replaces the whole @ token when accepting a directory before the menu refreshes", async () => {
+			const ws = makeWorkspace()
+			const { harness, ctx, wrappers } = setupExtension({ sessionsDir: ws.sessionsDir }, { cwd: ws.repoA })
+			await harness.emit("session_start", {}, ctx)
+			const provider = wrappers[0](new CombinedAutocompleteProvider([], ws.repoA))
+			const directory = { value: "@guide/", label: "guide/" }
+			const before = "read @files"
+			expect(provider.applyCompletion([`${before} please`], 0, before.length, directory, "@")).toEqual({
+				lines: ["read @guide/ please"],
+				cursorLine: 0,
+				cursorCol: "read @guide/".length,
+			})
+			const moved = "read @files and"
+			expect(provider.applyCompletion([moved], 0, moved.length, directory, "@")).toEqual({
+				lines: [moved],
+				cursorLine: 0,
+				cursorCol: moved.length,
+			})
+		})
+
 		it("stacks live -> closed -> files when session-messages is enabled, and closed -> files when disabled, without intercepting input", async () => {
 			const ws = makeWorkspace()
 			const prefFile = join(ws.root, "session-messages.json")
