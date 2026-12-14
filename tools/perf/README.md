@@ -165,13 +165,11 @@ deliberate feature cost, runner-class migration), regenerate via
 `pnpm run perf:budgets` (or the workflow's calibrate dispatch) and put the
 reason in the commit message.
 
-`skills.instr` is a clearly marked **provisional, non-calibrated sentinel**.
-Replace it through the calibrate dispatch on the pinned Linux arm64 CI runner
-on master before merge. That calibration intentionally measures master with
-the quadratic skill registry still present, so the new gate stops this cost
-from growing further; getkimchi/kimchi#2070 lowers the calibrated limit after
-its linear-registry fix lands. Local A/B runs prove detector engagement and
-are not calibration data.
+`skills.instr` was calibrated through the calibrate dispatch on master with
+the quadratic skill registry still present (13.61G instructions median on the
+Linux arm64 runner), so the gate stops this cost from growing further;
+getkimchi/kimchi#2070 lowers the limit after its linear-registry fix lands.
+Local A/B runs prove detector engagement and are not calibration data.
 
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration

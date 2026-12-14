@@ -43,8 +43,8 @@
  },
  "skills": {
   "instr": {
-   "limit": 1000000000000000,
-   "budget_note": "PROVISIONAL NON-CALIBRATED SENTINEL: replace with the CI calibrate dispatch on master before merge; master intentionally still has the quadratic skill registry, and #2070 lowers the calibrated limit later"
+   "limit": 17014280590,
+   "budget_note": "whole first-prompt session work with 160 user skills; catches superlinear skill-registry construction. Calibrated on master with the quadratic registry (d0c34f21b, cgroup-instructions, 13.61G median); getkimchi/kimchi#2070 lowers it"
   }
  },
  "resume": {
