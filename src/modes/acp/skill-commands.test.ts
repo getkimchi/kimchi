@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { ResourceLoader, Skill } from "@earendil-works/pi-coding-agent"
 import { describe, expect, it } from "vitest"
 
@@ -21,12 +21,12 @@ function makeSkill(dir: string, name: string, description: string, body = "Skill
 	return filePath
 }
 
-function makeSkillInfo(name: string, description: string, filePath: string): Skill {
+function makeSkillInfo(name: string, description: string, filePath: string, baseDir = dirname(filePath)): Skill {
 	return {
 		name,
 		description,
 		filePath,
-		baseDir: filePath,
+		baseDir,
 		sourceInfo: { source: "test", path: filePath, scope: "user", origin: "top-level" },
 	} as unknown as Skill
 }
@@ -47,6 +47,7 @@ describe("discoverAcpSkillCommands", () => {
 		])
 		const skills = discoverAcpSkillCommands(loader)
 		expect(skills.map((s) => s.name)).toEqual(["alpha", "zebra"])
+		expect(skills.map((s) => s.baseDir)).toEqual(["/a", "/z"])
 	})
 
 	it("returns an empty array when the loader reports no skills", () => {
@@ -58,7 +59,7 @@ describe("discoverAcpSkillCommands", () => {
 describe("buildSkillAvailableCommands", () => {
 	it("builds ACP AvailableCommand entries with skill:<name> command names", () => {
 		const skills: AcpSkillInfo[] = [
-			{ name: "typescript-safety", description: "TypeScript safety patterns", filePath: "/x/SKILL.md" },
+			{ name: "typescript-safety", description: "TypeScript safety patterns", filePath: "/x/SKILL.md", baseDir: "/x" },
 		]
 		const commands = buildSkillAvailableCommands(skills)
 		expect(commands).toEqual([
@@ -71,7 +72,7 @@ describe("buildSkillAvailableCommands", () => {
 	})
 
 	it("falls back to a generated description when the skill has none", () => {
-		const skills: AcpSkillInfo[] = [{ name: "empty-desc", description: "", filePath: "/x/SKILL.md" }]
+		const skills: AcpSkillInfo[] = [{ name: "empty-desc", description: "", filePath: "/x/SKILL.md", baseDir: "/x" }]
 		const commands = buildSkillAvailableCommands(skills)
 		expect(commands[0]?.description).toBe("Invoke the empty-desc skill")
 		expect(commands[0]?.name).toBe("skill:empty-desc")
@@ -81,7 +82,7 @@ describe("buildSkillAvailableCommands", () => {
 describe("tryParseSkillCommand", () => {
 	it("returns undefined for text without the /skill: prefix", async () => {
 		const skills = new Map<string, AcpSkillInfo>([
-			["typescript-safety", { name: "typescript-safety", description: "", filePath: "" }],
+			["typescript-safety", { name: "typescript-safety", description: "", filePath: "", baseDir: "" }],
 		])
 		expect(await tryParseSkillCommand("hello world", skills)).toBeUndefined()
 		expect(await tryParseSkillCommand("/typescript-safety", skills)).toBeUndefined()
@@ -89,14 +90,14 @@ describe("tryParseSkillCommand", () => {
 
 	it("returns undefined for unknown command names", async () => {
 		const skills = new Map<string, AcpSkillInfo>([
-			["typescript-safety", { name: "typescript-safety", description: "", filePath: "" }],
+			["typescript-safety", { name: "typescript-safety", description: "", filePath: "", baseDir: "" }],
 		])
 		expect(await tryParseSkillCommand("/skill:unknown", skills)).toBeUndefined()
 	})
 
 	it("returns undefined when the skill file cannot be read", async () => {
 		const skills = new Map<string, AcpSkillInfo>([
-			["missing", { name: "missing", description: "", filePath: "/no/such/SKILL.md" }],
+			["missing", { name: "missing", description: "", filePath: "/no/such/SKILL.md", baseDir: "/no/such" }],
 		])
 		expect(await tryParseSkillCommand("/skill:missing", skills)).toBeUndefined()
 	})
@@ -105,7 +106,7 @@ describe("tryParseSkillCommand", () => {
 		const dir = mkdtempSync(join(tmpdir(), "acp-skill-frontmatter-"))
 		const filePath = makeSkill(dir, "frontmatter-skill", "Frontmatter test", "Use strict types.")
 		const skills = new Map<string, AcpSkillInfo>([
-			["frontmatter-skill", { name: "frontmatter-skill", description: "", filePath }],
+			["frontmatter-skill", { name: "frontmatter-skill", description: "", filePath, baseDir: dirname(filePath) }],
 		])
 		const result = await tryParseSkillCommand("/skill:frontmatter-skill review this", skills)
 		expect(result).toBeDefined()
@@ -170,25 +171,29 @@ describe("buildSkillCommandPrompt", () => {
 	it("includes skill-directory metadata for document-script fallbacks", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "acp-skill-metadata-"))
 		const filePath = makeSkill(dir, "pdf", "PDF tools", "Run node <skill-dir>/scripts/pdf.mjs.")
-		const skills = new Map<string, AcpSkillInfo>([["pdf", { name: "pdf", description: "PDF tools", filePath }]])
+		const skills = new Map<string, AcpSkillInfo>([
+			["pdf", { name: "pdf", description: "PDF tools", filePath, baseDir: "/canonical-pdf-root" }],
+		])
 		const rewrite = await tryParseSkillCommand("/skill:pdf extract report", skills)
 		if (!rewrite) throw new Error("expected the pdf skill command to parse")
 		const prompt = buildSkillCommandPrompt(rewrite)
-		const skillDir = join(dir, "pdf")
+		const skillDir = "/canonical-pdf-root"
 		expect(prompt).toContain(`Skill directory: ${skillDir}`)
 		expect(prompt).toContain(`References are relative to ${skillDir}.`)
 		expect(prompt).toContain("Run node <skill-dir>/scripts/pdf.mjs.")
 	})
 
-	it("omits directory metadata for loose single-file skills", async () => {
+	it("preserves directory metadata for loose single-file skills", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "acp-skill-loose-"))
 		const filePath = join(dir, "standalone.md")
-		writeFileSync(filePath, "---\ndescription: Standalone\n---\nStandalone body.")
+		writeFileSync(filePath, "---\ndescription: Standalone\n---\nRead ./notes.md next to this file.")
 		const skills = new Map<string, AcpSkillInfo>([
-			["standalone", { name: "standalone", description: "Standalone", filePath }],
+			["standalone", { name: "standalone", description: "Standalone", filePath, baseDir: dir }],
 		])
 		const rewrite = await tryParseSkillCommand("/skill:standalone", skills)
 		if (!rewrite) throw new Error("expected the loose skill command to parse")
-		expect(buildSkillCommandPrompt(rewrite)).toBe("Invoking skill: standalone\n\nStandalone body.")
+		expect(buildSkillCommandPrompt(rewrite)).toBe(
+			`Invoking skill: standalone\nSkill directory: ${dir}\nReferences are relative to ${dir}.\n\nRead ./notes.md next to this file.`,
+		)
 	})
 })

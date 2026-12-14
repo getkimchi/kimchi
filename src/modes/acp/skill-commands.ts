@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises"
-import { basename, dirname } from "node:path"
 import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable"
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent"
 import { stripFrontmatter } from "@earendil-works/pi-coding-agent"
@@ -9,6 +8,7 @@ export interface AcpSkillInfo {
 	readonly name: string
 	readonly description: string
 	readonly filePath: string
+	readonly baseDir: string
 }
 
 /**
@@ -26,6 +26,7 @@ export function discoverAcpSkillCommands(loader: ResourceLoader): AcpSkillInfo[]
 				name: skill.name,
 				description: skill.description ?? "",
 				filePath: skill.filePath,
+				baseDir: skill.baseDir,
 			})
 		}
 	}
@@ -95,7 +96,7 @@ export interface SkillCommandRewrite {
 	readonly skillName: string
 	readonly remainingText: string
 	readonly skillContent: string
-	readonly skillDir?: string
+	readonly skillDir: string
 }
 
 /**
@@ -125,8 +126,7 @@ export async function tryParseSkillCommand(
 	}
 
 	const skillContent = stripFrontmatter(rawContent).trim()
-	const skillDir = basename(skill.filePath) === "SKILL.md" ? dirname(skill.filePath) : undefined
-	return { skillName: skill.name, remainingText: remaining, skillContent, skillDir }
+	return { skillName: skill.name, remainingText: remaining, skillContent, skillDir: skill.baseDir }
 }
 
 /**
