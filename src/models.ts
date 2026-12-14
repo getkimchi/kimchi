@@ -963,8 +963,14 @@ export async function updateModelsConfig(
  * started (a newly entitled surface, a new registration). Re-runs the
  * discovery against the API and reloads models.json into the registry, so
  * the caller can retry its lookup against fresh data. Returns false when
- * no refresh is possible (no API key) or when it failed: callers keep
- * their not-found error in that case.
+ * no refresh is possible (an env-key session, no API key) or when it
+ * failed: callers keep their not-found error in that case.
+ *
+ * Login sessions only: env-key sessions install their providers as a
+ * startup overlay that survives registry refreshes, so a refresh here
+ * would update the file and the label registries but never the session's
+ * own model list — a half-refreshed state. Returning false keeps their
+ * not-found error clean.
  *
  * Concurrent misses share one refresh (an in-flight promise — they must
  * not race models.json writes), and at most one attempt runs per cooldown
@@ -978,14 +984,14 @@ export async function refreshModelConfigForLookup(
 	modelsJsonPath: string,
 	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
 ): Promise<boolean> {
+	if (getEnvironmentApiKey()) return false
 	if (modelConfigRefreshInFlight) return modelConfigRefreshInFlight
 	if (Date.now() - modelConfigRefreshLastAttemptAt < MODEL_CONFIG_REFRESH_COOLDOWN_MS) return false
 	modelConfigRefreshInFlight = (async () => {
 		try {
 			// Inside the try on purpose: a config that cannot be read (corrupted
 			// mid-session) must degrade to the not-found error, not throw.
-			// The environment key outranks the saved login, as everywhere else.
-			const apiKey = getEnvironmentApiKey() ?? loadConfig().apiKey
+			const apiKey = loadConfig().apiKey
 			if (!apiKey) return false
 			await updateModelsConfig(modelsJsonPath, apiKey)
 			// The discovery already wrote the file; the registry only reloads it.

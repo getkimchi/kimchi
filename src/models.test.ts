@@ -2306,13 +2306,18 @@ describe("refreshModelConfigForLookup", () => {
 	let tempDir: string
 	let modelsJsonPath: string
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		__resetModelConfigRefreshForTest()
 		tempDir = mkdtempSync(join(tmpdir(), "kimchi-models-refresh-test-"))
 		modelsJsonPath = join(tempDir, "models.json")
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", tempDir)
-		vi.stubEnv("KIMCHI_API_KEY", "test-key")
 		vi.stubGlobal("fetch", vi.fn())
+		// A login session: the key comes from the saved config, the environment
+		// carries none — the refresh's target mode.
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementation(
+			() => ({ apiKey: "test-key", region: undefined }) as unknown as ReturnType<typeof loadConfig>,
+		)
 	})
 
 	afterEach(() => {
@@ -2322,30 +2327,26 @@ describe("refreshModelConfigForLookup", () => {
 	})
 
 	it("returns false without an API key — the caller keeps its not-found error", async () => {
-		vi.stubEnv("KIMCHI_API_KEY", "")
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementationOnce(
+			() => ({ apiKey: "", region: undefined }) as unknown as ReturnType<typeof loadConfig>,
+		)
 		const registry = { refresh: vi.fn() }
 		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
 		expect(fetch).not.toHaveBeenCalled()
 	})
 
-	it("should prefer the environment key over the saved login", async () => {
-		const { loadConfig } = await import("./config.js")
-		vi.mocked(loadConfig).mockImplementationOnce(
-			() => ({ apiKey: "saved-login-key", region: undefined }) as unknown as ReturnType<typeof loadConfig>,
-		)
-		vi.mocked(fetch).mockResolvedValueOnce({
-			ok: true,
-			json: async () => ({ models: [KIMI] }),
-		} as Response)
-		const registry = { refresh: vi.fn(async () => undefined) }
-		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
-		expect(fetch).toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer test-key" }) }),
-		)
-		// The queued config key was never consumed (the env key won before
-		// loadConfig ran) — drop it so it cannot fire in a later test.
-		vi.mocked(loadConfig).mockReset()
+	it("returns false in an env-key session — the provider list is frozen there, no refresh", async () => {
+		// Env-key sessions install their providers as a startup overlay that
+		// survives registry refreshes: a refresh here would update the file and
+		// the labels but never the session's model list. Doing nothing keeps the
+		// not-found error clean instead of leaving a half-refreshed state.
+		vi.stubEnv("KIMCHI_API_KEY", "env-key")
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+		expect(registry.refresh).not.toHaveBeenCalled()
+		expect(existsSync(modelsJsonPath)).toBe(false)
 	})
 
 	it("should refresh and reload the registry when the provider list changed", async () => {
@@ -2370,8 +2371,6 @@ describe("refreshModelConfigForLookup", () => {
 	})
 
 	it("should not throw when the config cannot be read — the not-found error stands", async () => {
-		// Empty env key so the resolution reaches loadConfig at all.
-		vi.stubEnv("KIMCHI_API_KEY", "")
 		const { loadConfig } = await import("./config.js")
 		vi.mocked(loadConfig).mockImplementationOnce(() => {
 			throw new Error("corrupted config")
