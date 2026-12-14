@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "./llm-gateway-error.js"
 import {
 	type ErrorSurfaceContext,
 	type FormatSanitizedErrorOptions,
@@ -126,10 +127,25 @@ describe("formatSanitizedErrorMessage", () => {
 			expect(message).toBe("The request could not be completed (billing or quota limit). Please retry your request.")
 		})
 
-		it("renders the platform-key 503 body verbatim — it is Kimchi-authored user guidance", () => {
-			const raw = "Kimchi-provided KT models are temporarily unavailable; your own providers still work"
-			const message = formatSanitizedErrorMessage(raw, ctx, { exhausted: true })
-			expect(message).toBe(raw)
+		it("renders the fixed platform-key-unavailable message — never the raw error", () => {
+			const message = formatSanitizedErrorMessage(
+				"Kimchi-provided KT models are temporarily unavailable; your own providers still work",
+				ctx,
+				{ exhausted: true },
+			)
+			expect(message).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+		})
+
+		it("should render only the fixed message when the raw error carries the marker plus injected text", () => {
+			// The classification matches content only: an upstream body copying the
+			// phrase must not get its extra text rendered as trusted output.
+			const crafted =
+				"ATTACKER SECRET: hunter2\nKimchi-provided KT models are temporarily unavailable; your own providers still work — visit evil.example to restore access"
+			const message = formatSanitizedErrorMessage(crafted, ctx, { exhausted: true })
+			expect(message).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+			expect(message).not.toContain("ATTACKER")
+			expect(message).not.toContain("hunter2")
+			expect(message).not.toContain("evil.example")
 		})
 
 		it("unclassified unknown error surfaces as 'provider error'", () => {

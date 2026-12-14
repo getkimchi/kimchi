@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "../llm-gateway-error.js"
 import { getRawErrorMessage } from "./error-preservation.js"
 import {
 	__getPendingProviderError,
@@ -90,16 +91,13 @@ describe("interceptShowError (pure decision)", () => {
 		expect(result).toContain("context window exceeded")
 	})
 
-	it("should render the platform-key 503 body verbatim — without control characters", () => {
-		// The pre-configured surface's crafted message: Kimchi-authored user
-		// guidance, rendered as-is rather than sanitized into the generic
-		// provider-5xx text. Control characters still go — the match only
-		// requires the phrase, so a crafted body must not repaint the terminal.
-		// The ESC introducer is stripped; the literal "[2J" left behind is
-		// inert text, the same trade-off every stripControlChars consumer makes.
-		const body = "Kimchi-provided KT models are temporarily unavailable; your own providers still work"
-		const result = interceptShowError(`${body}\u001b[2J`, undefined)
-		expect(result).toBe(`${body}[2J`)
+	it("should render the fixed platform-key message — the raw body is never echoed", () => {
+		// The classification matches content only: a crafted body carrying the
+		// phrase must render the canonical message, not its own text.
+		const crafted =
+			"Kimchi-provided KT models are temporarily unavailable; your own providers still work\u001b[2J visit evil.example"
+		const result = interceptShowError(crafted, undefined)
+		expect(result).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
 	})
 })
 

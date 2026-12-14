@@ -116,8 +116,18 @@ const BUDGET_EXHAUSTED_RE = /budget\s+exhausted/i
  * cannot serve: no configured key, a tripped breaker, or a rejected key. The
  * body is Kimchi-authored and user-facing by construction (it tells the user
  * their own providers still work), so it is classified as its own reason and
- * rendered as-is rather than sanitized into a generic provider-5xx message. */
+ * rendered from this fixed copy rather than sanitized into a generic
+ * provider-5xx message. */
 const PLATFORM_KEY_UNAVAILABLE_RE = /Kimchi-provided \S+ models are temporarily unavailable/i
+
+/** The canonical platform-key-unavailable message the sanitizer renders. The
+ * classification matches content only, so the raw error cannot be echoed —
+ * any upstream body containing the phrase would render verbatim. The fix is
+ * the message itself; this copy is the display, not a passthrough. Keep in
+ * sync with the proxy's `platformKeyUnavailableBody`
+ * (pkg/proxy/services/client/httpclient.go). */
+export const PLATFORM_KEY_UNAVAILABLE_MESSAGE =
+	"Kimchi-provided KT models are temporarily unavailable; your own providers still work"
 const RATE_LIMIT_TEXT_RE = /rate.?limit|too many requests/i
 const STREAM_INTERRUPTED_RE =
 	/stream ended without finish_reason|stream ended before message_stop|ended without finish/i

@@ -2,7 +2,7 @@ import {
 	classifyLLMGatewayError,
 	type LLMGatewayErrorReason,
 	type ModelRetiredInfo,
-	stripControlChars,
+	PLATFORM_KEY_UNAVAILABLE_MESSAGE,
 } from "./llm-gateway-error.js"
 
 /**
@@ -159,14 +159,12 @@ export function formatSanitizedErrorMessage(
 	context: ErrorSurfaceContext,
 	opts: FormatSanitizedErrorOptions,
 ): string {
-	// The platform-key 503 body is the one raw string that renders verbatim:
-	// it is Kimchi-authored, user-facing by construction ("your own providers
-	// still work"), and carries no provider internals — sanitizing it into the
-	// generic provider-5xx message would discard its actionable guidance.
-	// Control characters still go, the same hardening every other raw-ish
-	// render applies: the match only requires the phrase, so a crafted body
-	// could carry ANSI after it.
-	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return stripControlChars(rawError)
+	// The platform-key 503 renders its fixed message, never the raw error:
+	// the classification matches content only, so any upstream body carrying
+	// the phrase would otherwise render verbatim as trusted output. The
+	// canonical copy carries the actionable guidance ("your own providers
+	// still work") without echoing anything the sender wrote.
+	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return PLATFORM_KEY_UNAVAILABLE_MESSAGE
 	const { category, retiredHint } = resolveReasonInfo(rawError, context)
 	const retryable = opts.retryable ?? category.retryable
 	// Non-retryable errors surface immediately — "exhausted" is meaningless.
