@@ -552,9 +552,6 @@ export function classifyToolError(toolName: string, fullMsg: string): ToolErrorC
 	if (msg.startsWith("Denied by the connected client's permission policy")) {
 		return { kind: "declined", message: "Client policy denied" }
 	}
-	if (toolName === "ask_user" && msg.startsWith("ask_user could not route the question (user_cancelled)")) {
-		return { kind: "declined", message: "Question cancelled" }
-	}
 
 	// Tool-scoped families.
 	if (WRITE_EDIT_TOOLS.has(toolName)) {

@@ -2931,7 +2931,7 @@ describe("permissions plan-mode tool visibility", () => {
 		await harness.fire("session_start", {}, createMockContext([]))
 
 		expect(harness.activeTools().sort()).toEqual(["bash", "read", ...TODO_TOOL_NAMES, ...FERMENT_V2_TOOL_NAMES].sort())
-		for (const toolName of ["propose_ferment_scoping", "edit", "write"]) {
+		for (const toolName of ["edit", "write"]) {
 			expect(harness.activeTools()).not.toContain(toolName)
 		}
 	})

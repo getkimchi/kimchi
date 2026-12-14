@@ -241,11 +241,6 @@ describe("classifyToolError — tool scoping (negative cases)", () => {
 		expect(c.message).toBe("Path not found")
 	})
 
-	it("does not apply the ask_user cancellation pattern to other tools", () => {
-		const c = classifyToolError("bash", "ask_user could not route the question (user_cancelled): User cancelled")
-		expect(c.kind).toBe("failure")
-	})
-
 	it("applies cross-tool harness gates on any tool", () => {
 		const c = classifyToolError("write", "Declined by user")
 		expect(c.kind).toBe("declined")

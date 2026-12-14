@@ -208,21 +208,21 @@ describe("apply", () => {
 		expect(vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]).not.toContain("tool_search")
 	})
 
-	it("an emptied active surface (plan-review suppression) does not wipe the baseline", () => {
-		// propose_ferment_scoping's review gate suppresses ALL tools via
-		// setActiveTools([]) while the review is pending. Abandoning the
-		// ferment in that window must not treat the wipe as a mass user
-		// deactivation — the baseline is chat's own surface, not the empty
-		// observed set, and remains intact for the rest of the session.
+	it("an emptied active surface does not wipe the baseline", () => {
+		// A caller may suppress ALL tools via setActiveTools([]), for example
+		// while an interactive decision is pending. Restoring the idle profile
+		// in that window must not treat the wipe as a mass user deactivation —
+		// the baseline is chat's own surface, not the empty observed set, and
+		// remains intact for the rest of the session.
 		const pi = makeMockPi({
 			allTools: [{ name: "read" }, { name: "bash" }, { name: "custom_tool" }, { name: "grep" }],
 			activeTools: ["read", "bash", "custom_tool"],
 		})
 
 		apply("planning-adhoc", "adhoc", pi)
-		pi.setActiveTools([]) // pending review suppression
+		pi.setActiveTools([]) // caller suppression
 
-		apply("idle", "adhoc", pi) // abandon while suppressed
+		apply("idle", "adhoc", pi) // restore while suppressed
 
 		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
 		expect(restored).toEqual(expect.arrayContaining(["read", "bash", "custom_tool"]))
@@ -336,10 +336,6 @@ describe("apply", () => {
 		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash"])
 	})
 
-	// Regression: implementation-ferment previously used a fixed catalog snapshot,
-	// causing MCP/custom/third-party tools registered by other extensions to
-	// silently disappear when a ferment phase activated.
-
 	it("planning-adhoc profile includes Ferment V2 state tools and excludes legacy Ferment/write tools", () => {
 		const pi = makeMockPi()
 
@@ -349,17 +345,17 @@ describe("apply", () => {
 		for (const name of FERMENT_V2_TOOL_NAMES) {
 			expect(calledWith).toContain(name)
 		}
-		for (const name of ["propose_ferment_scoping", "start_ferment_step", "edit", "write"]) {
+		for (const name of ["edit", "write"]) {
 			expect(calledWith).not.toContain(name)
 		}
 	})
 
-	it("applyCore on a PEER pi excludes a cross-extension vote cast on the shared bus (the DAP→ferment case)", () => {
+	it("applyCore on a PEER pi excludes a cross-extension vote cast on the shared bus", () => {
 		// pi-mono hands each extension its own ExtensionAPI; a full-toolset
-		// snapshot taken under ferment's pi must still respect votes DAP cast
-		// under DAP's pi. The shared synchronous bus is the session identity,
-		// exactly as in the real runner (resource-loader creates one bus per
-		// session).
+		// snapshot taken under another extension's pi must still respect votes
+		// DAP cast under DAP's pi. The shared synchronous bus is the session
+		// identity, exactly as in the real runner (resource-loader creates one
+		// bus per session).
 		const handlers = new Map<string, Set<(d: unknown) => void>>()
 		const events = {
 			on: (c: string, h: (d: unknown) => void) => {
@@ -373,7 +369,7 @@ describe("apply", () => {
 			},
 		}
 		const dapPi = makeMockPi({ allTools: [{ name: "bash" }, { name: "edit" }], events })
-		const fermentPi = makeMockPi({
+		const profilePi = makeMockPi({
 			allTools: [{ name: "bash" }, { name: "edit" }],
 			activeTools: ["bash", "edit"],
 			events,
@@ -382,12 +378,12 @@ describe("apply", () => {
 		// DAP votes to defer a tool under its own pi at session_start.
 		createToolVisibility(dapPi).disable(["bash"])
 
-		// Ferment applies the full-toolset "idle" profile under ITS pi at
-		// before_agent_start. The vote must be visible cross-pi, so the
+		// Another extension applies the full-toolset "idle" profile under ITS
+		// pi at before_agent_start. The vote must be visible cross-pi, so the
 		// snapshot must NOT re-surface bash.
-		apply("idle", "adhoc", fermentPi)
+		apply("idle", "adhoc", profilePi)
 
-		const calledWith = (fermentPi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string[]
+		const calledWith = (profilePi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string[]
 		expect(calledWith).not.toContain("bash")
 		expect(calledWith).toContain("edit")
 	})

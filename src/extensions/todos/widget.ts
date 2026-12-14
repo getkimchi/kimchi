@@ -243,7 +243,7 @@ export function summarizeTodos(sessionId: string): string {
  *  keeps each row tight against the header — row numbers were dropped in
  *  favor of `/todos done <n>` references, so there's no per-row prefix
  *  the indent needs to align with. */
-function todoLine(todo: TodoItem, theme: Theme, _scope: TodoScope, spinnerFrame: number, spinning = true): string {
+function todoLine(todo: TodoItem, theme: Theme, spinnerFrame: number, spinning = true): string {
 	const symbol =
 		todo.status === "in_progress" && spinning
 			? BRAILLE_FRAMES[spinnerFrame % BRAILLE_FRAMES.length]
@@ -262,12 +262,12 @@ function todoLine(todo: TodoItem, theme: Theme, _scope: TodoScope, spinnerFrame:
 /** Numbered row for `/todos` notify output. Applies a `N. ` prefix in place
  *  of the strip's blank indent so the `/todos done <n>` index lines stay
  *  intelligible; the positions restart per scope group. */
-function numberedTodoLine(todo: TodoItem, displayIndex: number, theme: Theme, scope: TodoScope): string {
+function numberedTodoLine(todo: TodoItem, displayIndex: number, theme: Theme): string {
 	const index = `${displayIndex + 1}`.padStart(2)
 	// Notify text is static — use the first spinner frame so in_progress rows
 	// stay distinguishable without the tick. Strip the leading indent (one
 	// space in the strip) and re-prefix with the row number.
-	return todoLine(todo, theme, scope, 0).replace(/^ /, ` ${index}. `)
+	return todoLine(todo, theme, 0).replace(/^ /, ` ${index}. `)
 }
 
 /** Short scope name for the one-line widget header (no "Todos · " prefix). */
@@ -301,7 +301,7 @@ function buildFullTodoBodyRows(
 		for (const todo of group.todos) {
 			rows.push({
 				kind: "todo",
-				text: todoLine(todo, theme, group.scope, spinnerFrame, spinning),
+				text: todoLine(todo, theme, spinnerFrame, spinning),
 				status: todo.status,
 			})
 		}
@@ -385,7 +385,7 @@ export function buildTodoLines(theme: Theme, sessionId: string): string[] {
 		lines.push("")
 		let groupIndex = 0
 		for (const todo of group.todos) {
-			lines.push(numberedTodoLine(todo, groupIndex, theme, group.scope))
+			lines.push(numberedTodoLine(todo, groupIndex, theme))
 			groupIndex++
 		}
 		lines.push("")

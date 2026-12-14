@@ -121,7 +121,6 @@ describe("Ferment V3 ACP flow", () => {
 		const requestBodies = chatRequests(fixture).map((request) => JSON.stringify(request.body))
 		expect(requestBodies[0]).toContain("## /ferment run")
 		expect(requestBodies.join("\n")).not.toContain("The /ferment task is complete")
-		expect(requestBodies.join("\n")).not.toContain("list_ferments")
 		expect(result.chunks).toContain(PR_URL)
 		expect(result.chunks).toContain("PR Watch isn't available in this client")
 		expect(result.chunks).not.toContain("The /ferment task is complete")

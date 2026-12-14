@@ -24,7 +24,7 @@ export const DEFAULT_READ_TOOLS = new Set([
 	"mcp",
 ])
 
-export const DEFAULT_WRITE_TOOLS = new Set(["edit", "write", "lsp_rename", "ask_user", "steer_subagent", "Agent"])
+export const DEFAULT_WRITE_TOOLS = new Set(["edit", "write", "lsp_rename", "steer_subagent", "Agent"])
 
 export const DEFAULT_NEUTRAL_TOOLS = new Set(["list_models", "set_model"])
 

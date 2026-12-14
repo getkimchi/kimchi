@@ -50,14 +50,6 @@ describe("plan-mode-supplement", () => {
 	})
 
 	describe("no ferment-specific content", () => {
-		it("does not reference ask_user tool", () => {
-			expect(planModeSupplement).not.toContain("ask_user")
-		})
-
-		it("does not reference propose_ferment_scoping", () => {
-			expect(planModeSupplement).not.toContain("propose_ferment_scoping")
-		})
-
 		it("does not reference confirm_ferment_completion_criteria", () => {
 			expect(planModeSupplement).not.toContain("confirm_ferment_completion_criteria")
 		})

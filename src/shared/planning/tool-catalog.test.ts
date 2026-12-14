@@ -6,7 +6,6 @@ import {
 	SHARED_CORE_TOOLS,
 	type ToolEntry,
 	type ToolProfile,
-	USER_DECISION_TOOL_NAMES,
 	WRITE_TOOLS,
 } from "./tool-catalog.js"
 
@@ -52,24 +51,9 @@ const SHARED_NAMES = [
 	...TODO_TOOL_NAMES,
 	...FERMENT_V2_TOOL_NAMES,
 ]
-const V1_TOOL_NAMES = [
-	"propose_ferment_scoping",
-	"scope_ferment",
-	"activate_ferment_phase",
-	"start_ferment_step",
-	"complete_ferment_step",
-	"list_ferments",
-	"ask_user",
-	"submit_agent_report",
-]
-
 describe("SHARED_CORE_TOOLS", () => {
 	it("contains discovery, workflow, MCP, debug, Todo, and V2 tools", () => {
 		expect(namesOf(SHARED_CORE_TOOLS)).toEqual(SHARED_NAMES)
-	})
-
-	it("does not contain V1 lifecycle or worker-report tools", () => {
-		for (const name of V1_TOOL_NAMES) expect(namesOf(SHARED_CORE_TOOLS)).not.toContain(name)
 	})
 })
 
@@ -104,9 +88,9 @@ describe("getToolsForProfile", () => {
 		expect(names).not.toContain("mcp")
 	})
 
-	it("planning-adhoc never exposes V1 lifecycle or write tools", () => {
+	it("planning-adhoc does not expose write or agent-management tools", () => {
 		const names = namesOf(getToolsForProfile("planning-adhoc"))
-		for (const name of [...V1_TOOL_NAMES, "edit", "write", "Agent", "get_subagent_result"]) {
+		for (const name of ["edit", "write", "Agent", "get_subagent_result"]) {
 			expect(names).not.toContain(name)
 		}
 	})
@@ -131,13 +115,9 @@ describe("user decision tools", () => {
 		expect(isUserDecisionTool("Submit_Plan")).toBe(true)
 	})
 
-	it("does not classify V1 tools or ordinary reads as user decisions", () => {
-		for (const name of ["read", "", "ask_user", "propose_ferment_scoping"]) {
+	it("does not classify ordinary reads or empty names as user decisions", () => {
+		for (const name of ["read", ""]) {
 			expect(isUserDecisionTool(name)).toBe(false)
 		}
-	})
-
-	it("contains no V1 lifecycle names", () => {
-		for (const name of USER_DECISION_TOOL_NAMES) expect(V1_TOOL_NAMES).not.toContain(name)
 	})
 })

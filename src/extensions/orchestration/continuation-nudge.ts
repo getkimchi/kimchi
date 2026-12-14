@@ -475,6 +475,7 @@ export const UI_ONLY_CUSTOM_TYPES: ReadonlySet<string> = Object.freeze(
 	new Set([
 		"prompt-summary",
 		"curator-notification",
+		// V1 message types remain here so resumed old sessions never send them to the model.
 		"ferment_breadcrumb",
 		"ferment_worktree_warning",
 		"ferment_ack",

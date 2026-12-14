@@ -28,15 +28,6 @@ describe("SHARED_PLANNING_PROCESS", () => {
 		}
 	})
 
-	it("is mode-agnostic and contains no ferment-specific tool references", () => {
-		// Should NOT reference ferment-specific tools
-		const fermentTools = ["propose_ferment_scoping", "confirm_ferment_completion_criteria", "ask_user"]
-
-		for (const tool of fermentTools) {
-			expect(SHARED_PLANNING_PROCESS).not.toContain(tool)
-		}
-	})
-
 	it("is mode-agnostic and contains no plan-mode-specific tool references", () => {
 		// Should NOT reference plan-mode-specific markers or tools
 		const planModeSpecifics = ["PLAN_COMPLETE", "questionnaire", "<done>", "<!-- PLAN_COMPLETE -->"]
