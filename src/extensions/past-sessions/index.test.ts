@@ -1077,7 +1077,6 @@ describe("past-sessions extension", () => {
 		it("stacks live -> closed -> files when session-messages is enabled, and closed -> files when disabled, without intercepting input", async () => {
 			const ws = makeWorkspace()
 			const prefFile = join(ws.root, "session-messages.json")
-			writeFileSync(prefFile, JSON.stringify({ enabled: true }))
 
 			// Seed closed session in repoA
 			writeSessionFile(ws.sessionsDir, {
@@ -1105,13 +1104,11 @@ describe("past-sessions extension", () => {
 			const mainApi = createExtensionApi()
 			mainApi.api.getSessionName = vi.fn(() => "Main")
 			const wrappers: Array<(p: AutocompleteProvider) => AutocompleteProvider> = []
-			const confirmSpy = vi.fn(async () => true)
 			const mainCtx = createContext({
 				mode: "tui",
 				cwd: ws.repoA,
 				ui: {
 					addAutocompleteProvider: vi.fn((w) => wrappers.push(w)),
-					confirm: confirmSpy,
 				},
 				sessionManager: { getSessionId: vi.fn(() => ID_CURRENT) },
 			})
@@ -1145,18 +1142,17 @@ describe("past-sessions extension", () => {
 			expect(enabledLabels[2]).toBe("src/index.ts")
 
 			// Disable session-messages -> closed sessions STILL appear above files!
-			writeFileSync(prefFile, JSON.stringify({ enabled: false }))
+			writeFileSync(prefFile, JSON.stringify({ disabled: true }))
 			const disabledRes = await stacked.getSuggestions(["@"], 0, 1, {
 				signal: new AbortController().signal,
 				force: false,
 			})
 			expect(disabledRes?.items.map((item) => item.label)).toEqual(["@checkout-fix", "src/index.ts"])
 
-			// Submitting a prompt starting with @checkout-fix NEVER triggers session-messages writeDirect or allow()!
-			writeFileSync(prefFile, JSON.stringify({})) // undecided preference
+			// Messages on: a leading tag for a closed session reaches no live session.
+			writeFileSync(prefFile, JSON.stringify({}))
 			const inputResults = await mainApi.emit("input", { text: "@checkout-fix summarize what changed" }, mainCtx)
 			expect(inputResults.every((r) => r === undefined)).toBe(true)
-			expect(confirmSpy).not.toHaveBeenCalled()
 		})
 
 		it("supports wrapper boundaries, hyphen/case-folded matching, dedup of already-tagged sessions, max 5 limit, duplicate slugs, abort, and throwing base provider", async () => {
@@ -1472,7 +1468,6 @@ describe("past-sessions extension", () => {
 		it("appends -ref to closed @tag when base slug collides with a live peer branch/alias so session-messages never wakes the live peer", async () => {
 			const ws = makeWorkspace()
 			const prefFile = join(ws.root, "session-messages.json")
-			writeFileSync(prefFile, JSON.stringify({ enabled: true }))
 
 			// Initialize ws.repoB as a real git repo on branch `fix-auth` for the live peer
 			execFileSync("git", ["init"], { cwd: ws.repoB, stdio: "ignore" })
@@ -1508,13 +1503,11 @@ describe("past-sessions extension", () => {
 			const mainApi = createExtensionApi()
 			mainApi.api.getSessionName = vi.fn(() => "Main")
 			const wrappers: Array<(p: AutocompleteProvider) => AutocompleteProvider> = []
-			const confirmSpy = vi.fn(async () => true)
 			const mainCtx = createToolContext({
 				mode: "tui",
 				cwd: ws.repoA,
 				ui: {
 					addAutocompleteProvider: vi.fn((w) => wrappers.push(w)),
-					confirm: confirmSpy,
 				},
 				sessionManager: { getSessionId: vi.fn(() => ID_CURRENT), getSessionFile: vi.fn(() => undefined) },
 			})
@@ -1539,10 +1532,9 @@ describe("past-sessions extension", () => {
 			expect(labels).toContain("@fix-auth-4cee5e")
 			expect(labels).not.toContain("@fix-auth")
 
-			// Typing the closed tag in session-messages triggers zero direct send, zero prompt, and zero peer delivery
+			// Typing the closed tag in session-messages triggers zero direct send and zero peer delivery.
 			const inputResults = await mainApi.emit("input", { text: "@fix-auth-4cee5e what changed?" }, mainCtx)
 			expect(inputResults.every((r) => r === undefined)).toBe(true)
-			expect(confirmSpy).not.toHaveBeenCalled()
 			expect(peerSendMessage).not.toHaveBeenCalled()
 
 			// And read_session resolves @fix-auth-4cee5e directly to the closed session

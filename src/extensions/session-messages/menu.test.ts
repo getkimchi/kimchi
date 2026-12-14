@@ -33,11 +33,12 @@ it("shows every setting in plain words with its saved value, approvals from the 
 	expect(uncapped.description).toContain(
 		"With No limit, agents can keep messaging each other until you write in a session or press Esc.",
 	)
-	expect(menuItems({ ...saved, enabled: undefined })[0].currentValue).toBe("Not asked yet")
+	expect(menuItems({ ...saved, enabled: false })[0].currentValue).toBe("Off")
 })
 
 it("saves each row's new value under its own setting", () => {
-	expect(savedChange("enabled", "Off")).toEqual({ enabled: false })
+	expect(savedChange("enabled", "Off")).toEqual({ disabled: true })
+	expect(savedChange("enabled", "On")).toEqual({ disabled: false })
 	expect(savedChange("questions", "Session that asked")).toEqual({ questions: "requester" })
 	expect(savedChange("approvals", "Asking agent, its user for risky calls")).toEqual({ approvals: "agent" })
 	expect(savedChange("approvals", "Asking agent alone")).toEqual({ approvals: "requester" })

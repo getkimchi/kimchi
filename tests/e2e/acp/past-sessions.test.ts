@@ -112,7 +112,7 @@ it("plain ACP client without sessionMessages opt-in lists and reads a closed ses
 		clientMeta: { "kimchi.dev": { backgroundRuns: false } },
 		homeDirOverride: homeDir,
 		seedHome: (home, work) => {
-			writeFileSync(join(home, ".config", "kimchi", "harness", "session-messages.json"), '{"enabled":false}')
+			writeFileSync(join(home, ".config", "kimchi", "harness", "session-messages.json"), '{"disabled":true}')
 			seededPath = seedClosedSessions(home, work)
 			beforeContent = readFileSync(seededPath, "utf8")
 			beforeMtimeMs = statSync(seededPath).mtimeMs
@@ -182,7 +182,7 @@ it("registers both tools on session #2+ in one ACP server and excludes concurren
 		clientMeta: { "kimchi.dev": { backgroundRuns: false } },
 		homeDirOverride: homeDir,
 		seedHome: (home, work) => {
-			writeFileSync(join(home, ".config", "kimchi", "harness", "session-messages.json"), '{"enabled":false}')
+			writeFileSync(join(home, ".config", "kimchi", "harness", "session-messages.json"), '{"disabled":true}')
 			seedClosedSessions(home, work)
 		},
 		responses: [
