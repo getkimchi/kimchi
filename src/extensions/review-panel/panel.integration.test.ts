@@ -24,6 +24,7 @@ import { GitCommandError } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
+import { resolveReviewPanel } from "./lenses.js"
 import {
 	ReviewOrchestrationStore,
 	type ReviewSetupState,
@@ -32,8 +33,13 @@ import {
 } from "./orchestration-state.js"
 import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
-import { ReviewPanelStateStore } from "./state.js"
-import type { ReviewOrchestrationProgress, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
+import { createInitialPanelState, ReviewPanelStateStore } from "./state.js"
+import type {
+	ReviewOrchestrationProgress,
+	ReviewPanelProgress,
+	ReviewPanelRestoredProgress,
+	RunReviewPanelOptions,
+} from "./types.js"
 
 vi.mock("../env.js", () => ({ detectEnv: vi.fn().mockResolvedValue({ os: "linux", shell: "bash" }) }))
 vi.mock("../agents/prompt/prompts.js", () => ({
@@ -2748,6 +2754,33 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.state.candidates[0]?.id).toBe("spec-1")
 	})
 
+	it("restores setup when no orchestration progress was persisted", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const reviewTarget = await target()
+		const selection = resolveReviewPanel({ lenses: ["spec"], concurrency: 1 })
+		await ReviewPanelStateStore.create(
+			createInitialPanelState(reviewTarget, selection, { lenses: ["spec"], all: false, concurrency: 1 }, outputDir),
+			outputDir,
+		)
+		let restored: ReviewPanelRestoredProgress | undefined
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-setup-worktrees"),
+			execute: true,
+			onRestore: (update) => {
+				restored = update
+			},
+		})
+
+		expect(restored).toMatchObject({
+			progress: { phase: "setup" },
+			orchestration: { phase: "setup", followUps: [] },
+		})
+	})
+
 	it("resumes the persisted orchestrator session with durable candidates after a crash", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
@@ -2775,12 +2808,16 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		let resumePrompt = ""
 		let resumePermissionMode: unknown
 		let resumeUserApprovals: unknown
+		let restored: ReviewPanelRestoredProgress | undefined
 		const resumed = await wrapUpReviewPanel({
 			ctx,
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "resume-worktrees"),
 			execute: true,
+			onRestore: (update) => {
+				restored = update
+			},
 			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 				resumeDurations.push(options.maxDuration)
 				resumePrompt = prompt
@@ -2788,6 +2825,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				resumeUserApprovals = options.userApprovals
 				return runAgent(parent, type, prompt, options)
 			},
+		})
+		expect(restored).toMatchObject({
+			progress: {
+				phase: "reconciling",
+				lenses: [{ id: "spec", status: "submitted", candidateCount: 1 }],
+				counts: { candidates: 1 },
+			},
+			orchestration: { phase: "reconciling", followUps: [] },
 		})
 		expect(resumed.findings).toHaveLength(1)
 		expect(resumed.state.scope.diff).toMatchObject({
@@ -2911,7 +2956,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect.objectContaining({ id: "follow-up-1", status: "submitted" }),
 		])
 		const progressOrder: string[] = []
-		let restored: ReviewOrchestrationProgress | undefined
+		let restored: ReviewPanelRestoredProgress | undefined
+		let completed: ReviewOrchestrationProgress | undefined
 		const spawnAgent = vi.fn(() => {
 			throw new Error("A reusable wrap-up must not start an orchestrator")
 		})
@@ -2923,9 +2969,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			rootDir: join(sandbox, "resume-reusable-worktrees"),
 			execute: true,
 			spawnAgent,
+			onRestore: (update) => {
+				restored = update
+				progressOrder.push("restore")
+			},
 			onOrchestrationProgress: (update) => {
 				if (update.phase !== "complete") return
-				restored = update
+				completed = update
 				progressOrder.push("orchestration:complete")
 			},
 			onProgress: (update) => {
@@ -2934,12 +2984,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 
 		expect(spawnAgent).not.toHaveBeenCalled()
-		expect(restored).toEqual({
+		expect(restored).toMatchObject({
+			progress: {
+				phase: "reconciling",
+				lenses: [{ id: "spec", status: "submitted", candidateCount: 1 }],
+			},
+			orchestration: {
+				phase: "finalizing",
+				followUps: [{ id: "follow-up-1", status: "submitted", candidateCount: 1 }],
+			},
+		})
+		expect(completed).toEqual({
 			phase: "complete",
 			fallback: false,
 			followUps: [{ id: "follow-up-1", status: "submitted", candidateCount: 1 }],
 		})
-		expect(progressOrder).toEqual(["orchestration:complete", "panel:complete"])
+		expect(progressOrder).toEqual(["restore", "orchestration:complete", "panel:complete"])
 	})
 
 	it.each([

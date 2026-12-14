@@ -531,9 +531,13 @@ runs emit additive events shaped as:
 to final artifact writing; a successful review ends with `done`. Lens status is
 `queued`, `running`, `submitted`, `failed`, or `cancelled`; `candidates` is that
 lens's submitted candidate count, not the final finding count. Lenses retain
-selection order, and wrap-up uses the persisted lens order. `verify.queued` and
-`verify.running` count follow-ups in those states; `verify.done` counts every
-terminal follow-up, including failed and cancelled work.
+selection order, and wrap-up uses the persisted lens order. Wrap-up's first
+snapshot comes from restored durable panel and orchestration state: a reusable
+final reconciliation starts at Report, unfinished work starts at its derived
+Review or Verify state, and only a session without prior orchestration progress
+starts at Setup. Restoration does not reset candidate or terminal follow-up
+counts. `verify.queued` and `verify.running` count follow-ups in those states;
+`verify.done` counts every terminal follow-up, including failed and cancelled work.
 
 The optional `activity` is one of the widget's fixed coarse labels: `reading
 files`, `running commands`, `starting follow-up`, `follow-up running`, `waiting
