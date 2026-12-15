@@ -946,3 +946,63 @@ describe("parseMultipleChoiceInput", () => {
 		})
 	})
 })
+
+// ─── header propagation ───────────────────────────────────────────────────────
+
+describe("promptQuestionnaireFallback — header", () => {
+	// Non-TUI surfaces (ACP/rpc) have no header region of their own. The header
+	// carries the planning-mode completion criteria, so dropping it would leave
+	// those clients without the context the TUI form shows.
+	it("prepends the header to the first question prompt", async () => {
+		const select = vi.fn(async (_title: string, _options: string[]) => "Yes, looks good")
+		const ui = makeUI({ select })
+		const header = "I'll consider this done when:\n1. Tests pass"
+
+		await promptQuestionnaireFallback(
+			ui,
+			[
+				makeQuestion({
+					id: "criteria",
+					type: "single",
+					prompt: "Do these completion criteria look right?",
+					options: [{ id: "yes", label: "Yes, looks good" }] as QuestionOption[],
+				}),
+			],
+			header,
+		)
+
+		const title = select.mock.calls[0][0] as string
+		expect(title).toContain("I'll consider this done when:")
+		expect(title).toContain("1. Tests pass")
+		expect(title).toContain("Do these completion criteria look right?")
+	})
+
+	it("does not repeat the header on later questions", async () => {
+		const input = vi.fn(async (_title: string, _placeholder?: string) => "yes")
+		const ui = makeUI({ input })
+		const header = "Form header context"
+
+		await promptQuestionnaireFallback(
+			ui,
+			[
+				makeQuestion({ id: "a", type: "text", prompt: "First question?" }),
+				makeQuestion({ id: "b", type: "text", prompt: "Second question?" }),
+			],
+			header,
+		)
+
+		const titles = input.mock.calls.map((call) => call[0] as string)
+		expect(titles[0]).toContain(header)
+		expect(titles[1]).not.toContain(header)
+		expect(titles[1]).toContain("Second question?")
+	})
+
+	it("leaves the prompt unchanged when no header is supplied", async () => {
+		const input = vi.fn(async (_title: string, _placeholder?: string) => "yes")
+		const ui = makeUI({ input })
+
+		await promptQuestionnaireFallback(ui, [makeQuestion({ id: "a", type: "text", prompt: "Only question?" })])
+
+		expect(input.mock.calls[0][0]).toBe("Only question?")
+	})
+})
