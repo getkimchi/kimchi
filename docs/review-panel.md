@@ -19,7 +19,28 @@ Wrap-up's optional `onRestore` callback receives one combined panel/orchestratio
 
 ## Selection and orchestration
 
-The default panel is `spec`, `standards`, `operational`, and `adversarial`; `--all` adds `security`. Repeated `--lens` values are deduplicated, and explicit lens selection cannot be combined with `--all`. Explicit `--concurrency` wins, with effective slots capped at the lens count. Without it, the local panel budgets 1 GiB per lens, independently of CPU count: `max(1, min(lens count, floor(memory GiB)))`. A 1 CPU / 2 GiB sandbox therefore gets two slots, while less than 1 GiB still gets one. Adequate memory runs the whole selected panel together. `panel.json` records the effective `slotCount` and a `concurrencyReason` explaining the explicit or resource-derived choice.
+The default panel is `spec`, `standards`, `operational`, and `adversarial`; `--all` adds `security` and never implicitly selects custom lenses. Repeated and comma-separated `--lens` values are deduplicated in command-line order, and explicit lens selection cannot be combined with `--all`.
+
+Custom definitions are objects under `review.lenses` in global or trusted project config. Global config is always eligible; project config uses the existing trust gate and wins when both tiers define the same key. Manifest runs deliberately use only global config. For example:
+
+```json
+{
+  "review": {
+    "lenses": {
+      "db-migrations": { "name": "DB Migrations", "focus": "Review migration idempotency and rollback safety." },
+      "api-compat": { "name": "API Compatibility", "focus": "Review all existing callers for contract breakage." }
+    }
+  }
+}
+```
+
+The key is the stable custom ID and writer name. It has 1–32 characters, starts with a lowercase letter, and otherwise contains only lowercase letters, digits, and `-`. Built-in IDs and internal writer IDs (`orchestrator`, `final`, and `follow-up-<n>`) are reserved by the same validation for config and persisted definitions, before any reviewer worktree is created. `focus` is required and limited to 1–1000 trimmed characters. `name` is optional (defaulting to the key), limited to 1–40 trimmed characters, and must have positive visible width after terminal-control sanitization without `/`, `:`, or Unicode format (general category Cf) characters. Unknown entry fields are invalid. Config loading retains per-entry errors without affecting unrelated settings, and selecting an invalid entry fails with `invalid_arguments`. Duplicate display names are disambiguated for presentation only. Finding IDs append a sequence suffix to the config key, and identity parsing splits on the final `-<seq>`.
+
+A custom lens runs only when named by `--lens`; configured entries do not replace the default panel by themselves. Thus `--lens db-migrations` selects one custom lens and `--lens spec,db-migrations` mixes built-in and custom work. Unknown IDs fail with `invalid_arguments` listing valid built-in and custom IDs, and selecting more than 8 custom lenses fails before worktree creation. Built-ins stay in registry order and selected custom lenses follow their first `--lens` occurrence. Explicit memory/concurrency accounting includes every selected lens.
+
+The panel persists each selected, validated `{id, name, focus, source}` definition in `panel.json`; `source` is `global` or `project` and appears as `global config` or `project config` in reviewer/report headers. State loading accepts only the persisted custom IDs, so changing config cannot alter resume or wrap-up. Custom and built-in prompts put focus text in a labelled delimited block before non-overridable tool rules and the finding contract, and every lens ignores generated files. Human-facing reports, summaries, and TUI progress use custom names when available; ID-only and ACP/print progress shapes remain unchanged and carry the custom ID. Usage reporting combines all custom lenses under `custom`, never a name-derived metric label.
+
+Explicit `--concurrency` wins, with effective slots capped at the lens count. Without it, the local panel budgets 1 GiB per lens, independently of CPU count: `max(1, min(lens count, floor(memory GiB)))`. A 1 CPU / 2 GiB sandbox therefore gets two slots, while less than 1 GiB still gets one. Adequate memory runs the whole selected panel together. `panel.json` records the effective `slotCount` and a `concurrencyReason` explaining the explicit or resource-derived choice.
 
 The coordinator pre-checks lens and orchestrator worktrees. One orchestrator prepares its own worktree and starts lenses with `start_lenses`, a required bounded source-attributed `change_brief`, a verified recipe/not-needed/unavailable declaration for executing reviews, and a structured shared setup. A recipe is accepted only for commands that already exited 0 at the same command text and normalized, realpath-validated relative cwd in the orchestrator worktree. Absolute output redirect destinations are rejected except the exact device sinks `/dev/null`, `/dev/stdout`, `/dev/stderr`, and `/dev/fd/<n>`; relative destinations resolve independently in each destination worktree. The coordinator replays it directly into every lens/follow-up worktree, with sequential commands per worktree, one retry, timeout/abort handling, and logs in scratch. Preparation is pipelined with the existing FIFO reviewer slot queue, but setup replay itself runs one worktree at a time in lens registry order and then follow-up request order, regardless of the reviewer slot count. Later worktrees prepare while early lenses execute, and an agent waits only for its own outcome. Reserve settles queued preparation as unavailable and prevents post-reserve launches. Replay commands receive ignored/EOF stdin rather than interactive input. Only `prepared` and `not_needed` outcomes get Bash; unavailable, failed, cutoff, or otherwise unprepared worktrees get the static `read`/`grep`/`find` profile.
 

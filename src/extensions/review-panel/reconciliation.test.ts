@@ -17,7 +17,7 @@ import {
 	finalizeReviewPanel as finalizeReviewPanelWithPinnedHead,
 	readReconciliationHistory,
 } from "./finalize.js"
-import { type ReviewLensId, resolveReviewPanel } from "./lenses.js"
+import { assertReviewLensId, type ReviewLensId, resolveReviewPanel } from "./lenses.js"
 import {
 	REVIEW_ORCHESTRATION_STATE_VERSION,
 	REVIEW_SETUP_STATE_VERSION,
@@ -29,6 +29,7 @@ import {
 	buildFinalFallback,
 	candidateInputDigest,
 	capFinalReviewFindings,
+	orderedCandidates,
 	readFinalFindings,
 	readFindingWriter,
 	reviewPanelPaths,
@@ -251,6 +252,15 @@ describe("review panel reconciliation and fallback", () => {
 
 	afterEach(() => rmSync(sandbox, { recursive: true, force: true }))
 
+	it("orders candidates by the selected custom lens order, not ID suffixes", () => {
+		const candidates = [candidate("z-last", 1), candidate("spec", 1), candidate("a-first", 1)]
+		expect(orderedCandidates(candidates, ["spec", "a-first", "z-last"]).map((entry) => entry.id)).toEqual([
+			"spec-1",
+			"a-first-1",
+			"z-last-1",
+		])
+	})
+
 	it("accepts optional reader-facing reviewed text within its tight bounds", async () => {
 		const base = semantic([], [])
 		const output: SemanticReconciliation = {
@@ -441,8 +451,8 @@ describe("review panel reconciliation and fallback", () => {
 		candidates: ReviewPanelCandidate[],
 		stateOutputDir = outputDir,
 	): Promise<ReviewPanelStateStore> {
-		const lenses = [...new Set(candidates.map((entry) => entry.lens as ReviewLensId))]
-		const selected = lenses.length > 0 ? lenses : (["spec"] as ReviewLensId[])
+		const lenses = [...new Set(candidates.map((entry) => assertReviewLensId(entry.lens)))]
+		const selected: ReviewLensId[] = lenses.length > 0 ? lenses : ["spec"]
 		const selection = resolveReviewPanel({ lenses: selected })
 		const state = createInitialPanelState(
 			target(contextDir),

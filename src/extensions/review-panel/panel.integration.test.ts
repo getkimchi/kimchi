@@ -14,6 +14,7 @@ import { type AgentSession, CURRENT_SESSION_VERSION, ModelRuntime } from "@earen
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { customReviewLensFixture } from "../__mocks__/review-lenses.js"
 import { runAgent } from "../agents/manager/agent-runner.js"
 import { registerAgents } from "../agents/personas/agent-types.js"
 import { DEFAULT_CONFIG } from "../permissions/constants.js"
@@ -199,7 +200,7 @@ function agentName(context: TranscriptContext): string {
 	if (serialized.includes("You are the review orchestrator")) return "orchestrator"
 	const followUp = /FOLLOW_UP_TEST ([1-3])/.exec(serialized)
 	if (followUp) return `follow-up-${followUp[1]}`
-	const match = /REVIEW_LENS (spec|standards|operational|adversarial|security)/.exec(serialized)
+	const match = /REVIEW_LENS ([a-z][a-z0-9-]{0,31})/.exec(serialized)
 	if (!match) throw new Error(`Scripted provider could not identify the child prompt: ${serialized.slice(0, 500)}`)
 	return match[1]
 }
@@ -315,7 +316,16 @@ function javascriptString(value: string): string {
 	return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`
 }
 
-const WORKTREE_IDS = ["orchestrator", "spec", "standards", "operational", "adversarial", "security"]
+const WORKTREE_IDS = [
+	"orchestrator",
+	"spec",
+	"standards",
+	"operational",
+	"adversarial",
+	"security",
+	"db-migrations",
+	"api-compat",
+]
 function setupNotes(staticReview = false, failed = false) {
 	return WORKTREE_IDS.map((worktree) => ({
 		worktree,
@@ -394,7 +404,9 @@ function defaultScript(call: ScriptCall): ScriptTurn {
 						environment_gaps:
 							call.agent === "spec"
 								? [{ kind: "dependency", name: "fixture-private", note: "Credentials unavailable." }]
-								: [],
+								: call.agent === "db-migrations"
+									? [{ kind: "dependency", name: "fixture-private", note: "Credentials unavailable." }]
+									: [],
 					},
 				},
 			],
@@ -548,6 +560,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			rootDir: join(sandbox, "worktrees"),
 			execute: true,
 			agent: { maxTurns: 20, maxDuration: 30, inactivityTimeout: 30_000 },
+			...(extra.lenses === undefined && extra.customLenses
+				? { lenses: extra.customLenses.map((lens) => lens.id) }
+				: {}),
 			...extra,
 		}
 	}
@@ -828,6 +843,198 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(
 			commands.filter((command) => command.includes(" ls-tree ") && command.endsWith("-- callers.ts")),
 		).toHaveLength(1)
+	})
+
+	it("runs a custom-only panel end to end and resumes its persisted definitions", async () => {
+		const customLenses = [
+			customReviewLensFixture(
+				"db-migrations",
+				"Database Migrations",
+				"Focus on rollback safety and migration idempotency.",
+				"project",
+			),
+		]
+		const { ctx, requests } = await scriptedContext(defaultScript)
+		const usageWriters: string[] = []
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				customLenses,
+				onChildUsage: (usage) => {
+					usageWriters.push(usage.writer)
+				},
+			}),
+		)
+
+		expect(result.state.lenses).toHaveLength(1)
+		expect(result.state.lenses[0]).toMatchObject({
+			id: customLenses[0]?.id,
+			name: "Database Migrations",
+			writer: customLenses[0]?.id,
+			status: "submitted",
+		})
+		expect(result.progress.lenses[0]?.name).toBe("Database Migrations")
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]?.derived_from).toEqual([`${customLenses[0]?.id}-1`])
+		expect(result.summary.body).toContain(
+			"Database Migrations:1 dependency/fixture-private: Credentials unavailable. [unresolved]",
+		)
+		expect(usageWriters).toContain("custom")
+		expect(usageWriters).not.toContain(customLenses[0]?.id)
+		const metrics = await readReviewAgentMetrics(outputDir)
+		expect(metrics.filter((metric) => metric.role === "lens").map((metric) => metric.writer)).toEqual(["custom"])
+		const customRequest = requests.find((request) => request.agent === customLenses[0]?.id)
+		const customPrompt = JSON.stringify(customRequest?.context.messages)
+		expect(customPrompt).toContain("=== BEGIN LENS FOCUS")
+		expect(customPrompt).toContain("Focus on rollback safety and migration idempotency.")
+		expect(customPrompt).toContain("Ignore generated files.")
+		expect(
+			JSON.stringify(
+				requests.filter((request) => request.agent === "orchestrator").map((request) => request.context.messages),
+			),
+		).toContain("Database Migrations")
+
+		const store = await ReviewPanelStateStore.load(outputDir)
+		expect(store.state.panel.customLenses).toEqual(customLenses)
+		expect(store.state.panel).not.toHaveProperty("availableCustomLenses")
+		await store.close()
+		const requestCount = requests.length
+		const wrapped = await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "worktrees"),
+			execute: true,
+		})
+		expect(requests).toHaveLength(requestCount)
+		expect(wrapped.state.panel.customLenses).toEqual(customLenses)
+		expect(wrapped.state.lenses[0]?.name).toBe("Database Migrations")
+		expect(wrapped.findings[0]?.derived_from).toEqual([`${customLenses[0]?.id}-1`])
+
+		const persisted = JSON.parse(readFileSync(reviewPanelPaths(outputDir).statePath, "utf8"))
+		const restoredId = "stable-restored-lens"
+		persisted.panel.customLenses[0].id = restoredId
+		persisted.panel.resolved[0].id = restoredId
+		persisted.panel.resolved[0].writer = restoredId
+		persisted.lenses[0].id = restoredId
+		persisted.lenses[0].writer = restoredId
+		persisted.lenses[0].candidateIds = [`${restoredId}-1`]
+		persisted.candidates[0].id = `${restoredId}-1`
+		persisted.candidates[0].lens = restoredId
+		persisted.candidates[0].finding.id = `${restoredId}-1`
+		persisted.candidates[0].finding.writer = restoredId
+		writeFileSync(reviewPanelPaths(outputDir).statePath, JSON.stringify(persisted))
+		const restored = await ReviewPanelStateStore.load(outputDir)
+		expect(restored.state.lenses[0]).toMatchObject({ id: restoredId, writer: restoredId, name: "Database Migrations" })
+		expect(restored.state.candidates[0]).toMatchObject({ id: `${restoredId}-1`, lens: restoredId })
+		await restored.close()
+
+		persisted.lenses[0].id = "unknown-lens-99"
+		writeFileSync(reviewPanelPaths(outputDir).statePath, JSON.stringify(persisted))
+		await expect(ReviewPanelStateStore.load(outputDir)).rejects.toThrow("invalid or duplicate lens")
+	})
+
+	it("writes config-source labels in fresh and restored fallback custom-lens reports", async () => {
+		const customLenses = [
+			customReviewLensFixture("db-migrations", "Database Migrations", "Review migration safety.", "global"),
+			customReviewLensFixture("api-compat", "API Compatibility", "Review existing callers.", "project"),
+		]
+		let resuming = false
+		let resumeWaitRequested = false
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (resuming && !resumeWaitRequested) {
+				resumeWaitRequested = true
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }] }
+			}
+			return nextOrchestratorStep(call)
+		}
+		const { ctx, requests } = await scriptedContext(script)
+		await runReviewPanel(runOptions(ctx, await target(), { customLenses }))
+		for (const custom of customLenses) {
+			const report = JSON.parse(
+				readFileSync(join(reviewPanelPaths(outputDir).agentReportsDir, `${custom.id}.json`), "utf8"),
+			)
+			expect(report).toMatchObject({
+				id: custom.id,
+				name: custom.name,
+				source: custom.source === "project" ? "project config" : "global config",
+			})
+			rmSync(join(reviewPanelPaths(outputDir).agentReportsDir, `${custom.id}.json`))
+		}
+		const store = await ReviewPanelStateStore.load(outputDir)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "fallback",
+				reason: "Deterministic fallback checkpoint; semantic reconciliation is pending.",
+			}
+		})
+		await store.close()
+		const requestCount = requests.length
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-missing-custom-report-worktrees"),
+			execute: true,
+			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+				resuming = true
+				return runAgent(parent, type, prompt, options)
+			},
+		})
+
+		const reports = requests
+			.slice(requestCount)
+			.filter((request) => request.agent === "orchestrator")
+			.flatMap((request) => toolJson(request.context, "wait_for_results"))
+			.flatMap((value) => (value as { results?: Array<{ id?: string; name?: string; source?: string }> }).results ?? [])
+		for (const custom of customLenses) {
+			expect(reports).toContainEqual(
+				expect.objectContaining({
+					id: custom.id,
+					name: custom.name,
+					source: custom.source === "project" ? "project config" : "global config",
+					report: "",
+				}),
+			)
+		}
+	})
+
+	it("rejects an internal writer ID before creating review worktrees", async () => {
+		const custom = customReviewLensFixture("orchestrator", "Conflicting writer", "Focus.")
+		const { ctx, requests } = await scriptedContext(defaultScript)
+
+		await expect(runReviewPanel(runOptions(ctx, await target(), { customLenses: [custom] }))).rejects.toThrow(
+			"reserved internal review writer ID",
+		)
+
+		expect(requests).toHaveLength(0)
+		expect(existsSync(join(sandbox, "worktrees"))).toBe(false)
+	})
+
+	it("disambiguates duplicate custom names when one lens fails", async () => {
+		const customLenses = [
+			customReviewLensFixture("db-migrations", "Database Migrations", "Inspect the submitted review path."),
+			customReviewLensFixture("api-compat", "Database Migrations", "Inspect the failed review path."),
+		]
+		const script: PanelScript = (call) => {
+			if (call.agent === "orchestrator") return nextOrchestratorStep(call, { failedSetup: true })
+			if (call.agent === "db-migrations") return defaultScript(call)
+			throw new Error("Scripted duplicate-name lens failure")
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { customLenses }))
+
+		expect(result.state.lenses.map((lens) => lens.status)).toEqual(["submitted", "failed"])
+		const [submitted, failed] = customLenses.map((lens) => lens.id)
+		if (!submitted || !failed) throw new Error("Expected two duplicate-name display labels")
+		expect(result.summary.body).toContain(`Unfinished reviewers: ${failed}.`)
+		expect(result.summary.body).toContain("Setup unavailable:")
+		expect(result.summary.body).toContain(`${submitted}: Private fixture credentials are unavailable.`)
+		expect(result.summary.body).toContain(`${failed}: Private fixture credentials are unavailable.`)
+		expect(result.summary.body).toContain(
+			`${submitted}:1 dependency/fixture-private: Credentials unavailable. [unresolved]`,
+		)
 	})
 
 	it("publishes a mixed triage submission with enforced findings and summary sections", async () => {

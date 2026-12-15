@@ -10,6 +10,7 @@ import type {
 	ReviewSummaryRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
+import type { CustomReviewLensSource } from "./custom-lenses.js"
 import type { ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
 
 export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
@@ -42,6 +43,10 @@ export interface ReviewPanelCandidate {
 
 export interface ReviewLensRunState {
 	id: ReviewLensId
+	/** Custom display name; built-ins use their ID. */
+	name?: string
+	/** Config tier recorded with a custom lens at panel creation. */
+	source?: CustomReviewLensSource
 	writer: string
 	status: ReviewLensStatus
 	reasons: string[]
@@ -166,6 +171,8 @@ export interface ReviewPanelRunState {
 	panel: ReviewPanelArguments & {
 		resolved: Array<{
 			id: ReviewLensId
+			name?: string
+			source?: CustomReviewLensSource
 			writer: string
 			focus: string
 			reasons: string[]
@@ -183,6 +190,9 @@ export interface ReviewPanelRunState {
 
 export interface ReviewPanelLensProgress {
 	id: ReviewLensId
+	/** Custom display name; omitted for built-ins and when only an ID is carried on the wire. */
+	name?: string
+	source?: CustomReviewLensSource
 	writer: string
 	status: ReviewLensStatus
 	reasons: string[]
