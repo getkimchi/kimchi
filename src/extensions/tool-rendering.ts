@@ -3275,7 +3275,7 @@ function getStringArg(args: unknown, ...keys: string[]): string {
 
 /** Sanitizes each line separately, for text that needs its line breaks and indentation, such as Markdown. */
 function sanitizeLines(text: string): string {
-	return text.replace(/\t/g, "   ").split(/\r?\n/).map(sanitizeTerminalDisplayText).join("\n")
+	return normalizeToLf(text).replace(/\t/g, "   ").split("\n").map(sanitizeTerminalDisplayText).join("\n")
 }
 
 function getStringArrayArg(args: unknown, ...keys: string[]): string[] {

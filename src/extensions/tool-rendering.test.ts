@@ -1917,6 +1917,20 @@ describe("tool header sanitization (untrusted display text)", () => {
 		expect(lines[first + 3]).toMatch(/fi$/)
 	})
 
+	it("expanded bash command treats a bare CR as a line break", () => {
+		const renderCall = registeredRenderCall("bash")
+		const component = renderCall(
+			{ command: "echo one\recho two" },
+			plainTheme,
+			createToolRenderContext({ argsComplete: true, expanded: true }),
+		)
+		const lines = component.render(120).map((line: string) => stripSgr(line).trimEnd())
+
+		const first = lines.findIndex((line: string) => line.endsWith("echo one"))
+		expect(first).toBeGreaterThan(0)
+		expect(lines[first + 1]).toMatch(/echo two$/)
+	})
+
 	it("summarizeOpenAiToolCall strips OSC attack sequences from web_search query", () => {
 		// Use an OSC sequence (not plain SGR) so it is clearly not theme output.
 		const QUERY_OSC = "\x1b]0;stolen-title\x07"
@@ -2004,5 +2018,16 @@ describe("tool header sanitization (untrusted display text)", () => {
 		expect(lines.some((line) => line.endsWith("- first"))).toBe(true)
 		expect(lines.some((line) => line.endsWith("- second"))).toBe(true)
 		expect(lines.some((line) => line.endsWith("   indented"))).toBe(true)
+	})
+
+	it.each([
+		["CR", "\r"],
+		["CRLF", "\r\n"],
+	])("submit_plan keeps Markdown blocks when the plan uses %s line endings", (_name, eol) => {
+		const plan = ["# Heading", "- first", "- second"].join(eol)
+		const lines = renderToolCall("submit_plan", { plan }, 80).map((line) => stripSgr(line).trimEnd())
+		expect(lines.some((line) => line.endsWith("Heading"))).toBe(true)
+		expect(lines.some((line) => line.endsWith("- first"))).toBe(true)
+		expect(lines.some((line) => line.endsWith("- second"))).toBe(true)
 	})
 })

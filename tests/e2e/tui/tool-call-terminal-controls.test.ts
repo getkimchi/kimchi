@@ -68,10 +68,10 @@ test("collapsed codemode error does not emit result terminal controls", async ({
 	// The script throws with unique attack sequences embedded in the error
 	// message so codemodeFailureReason picks them up for the collapsed row.
 	// The purpose is benign to isolate the error-row sink.
-	const script = [
-		"// @description: benign-codemode-purpose",
-		`throw new Error("Error: begin-sgr${CODEMODE_SGR}end-sgr begin-osc0bel${CODEMODE_OSC0_BEL}end-osc0bel begin-osc52st${CODEMODE_OSC52_ST}end-osc52st");`,
-	].join("\n")
+	// Keep the message short: the row is cut at 120 characters, and a cut payload
+	// would pass the checks below without any sanitizing.
+	const message = `one${CODEMODE_SGR} two${CODEMODE_OSC0_BEL} three${CODEMODE_OSC52_ST} four`
+	const script = ["// @description: benign-codemode-purpose", `throw new Error(${JSON.stringify(message)});`].join("\n")
 
 	await runKimchiSession(
 		terminal,
@@ -102,13 +102,10 @@ test("collapsed codemode error does not emit result terminal controls", async ({
 			expect(raw).not.toContain(CODEMODE_OSC0_BEL)
 			expect(raw).not.toContain(CODEMODE_OSC52_ST)
 
-			// Assert the collapsed row still carries the failure label and
-			// readable error fragments so the fix does not make the row empty.
-			// Use fragments that appear early in the reason (before 120-col truncation).
+			// The whole message is readable, so no payload was cut off or removed with its text.
 			const view = viewText(terminal)
 			expect(view).toContain("Script failed:")
-			expect(view).toContain("begin-sgr")
-			expect(view).toContain("begin-osc0bel")
+			expect(view).toContain("one two three four")
 
 			trace.step("collapsed codemode error row contains no attack sequences in raw PTY output")
 		},
