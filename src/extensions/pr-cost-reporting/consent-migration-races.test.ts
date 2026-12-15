@@ -5,6 +5,7 @@ import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
 import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { lock } from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as reportingConfig from "../../config.js"
 import {
 	readPrReportingPolicy,
 	readPrReportingPreferences,
@@ -194,6 +195,7 @@ describe("PR reporting policy concurrency", () => {
 			return original(root)
 		})
 		vi.mocked(lock).mockRejectedValueOnce(Object.assign(new Error("policy lock denied"), { code: "EACCES" }))
+		const policyReads = vi.spyOn(reportingConfig, "readPrReportingPolicy")
 		const pending = reconcilePrReportingConsent(agentDir, configPath)
 		await waitForHook(() => reading)
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
@@ -201,6 +203,7 @@ describe("PR reporting policy concurrency", () => {
 		await bridge.setReportingConsent(agentDir, "on")
 		gate.signal()
 		await expect(pending).resolves.toBe("error")
+		expect(policyReads.mock.calls.length).toBeGreaterThanOrEqual(2)
 		expect(readPrReportingPreferences(configPath).consent).toBe("off")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
 		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
@@ -208,6 +211,23 @@ describe("PR reporting policy concurrency", () => {
 
 	it("preserves a command choice completed before forced activation", async () => {
 		await choosePrReportingConsent(agentDir, "off", configPath)
+		const events: string[] = []
+		const policyLockPath = join(agentDir, ".pr-reporting-consent.lock")
+		const realLock = vi.mocked(lock).getMockImplementation()
+		if (!realLock) throw new Error("missing consent lock to wrap")
+		vi.mocked(lock).mockImplementation(async (file, options) => {
+			const release = await realLock(file, options)
+			return async () => {
+				const result = await release()
+				if (options?.lockfilePath === policyLockPath) events.push("policy-lock-release")
+				return result
+			}
+		})
+		const writePolicy = reportingConfig.writePrReportingPolicy
+		vi.spyOn(reportingConfig, "writePrReportingPolicy").mockImplementation((enforcement, previous, path) => {
+			events.push("policy-write")
+			writePolicy(enforcement, previous, path)
+		})
 		const writer = vi.mocked(bridge.setReportingConsent).getMockImplementation()
 		if (!writer) throw new Error("missing consent writer to wrap")
 		const gate = deferredSignal()
@@ -226,6 +246,8 @@ describe("PR reporting policy concurrency", () => {
 		gate.signal()
 		await expect(command).resolves.toBe("synchronized")
 		await activation
+		expect(events.indexOf("policy-lock-release")).toBeGreaterThanOrEqual(0)
+		expect(events.indexOf("policy-lock-release")).toBeLessThan(events.indexOf("policy-write"))
 		expect(readPrReportingPreferences(configPath).consent).toBe("on")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "on" })
 		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
