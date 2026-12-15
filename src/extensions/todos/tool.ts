@@ -138,10 +138,11 @@ const MODE_ERROR =
 	"Pass exactly one mode: `todos` (full list), any combination of `update`/`add`/`remove` (targeted edits), or `confirm` (check-in). Modes cannot be combined."
 
 /** Project what a `todos` call would store against a current list, without
- *  writing. Shared by the executor and by ferment-v2 completion detection so
- *  the two can't drift. Edits apply in a fixed order — remove, update, add —
- *  and unknown ids reject the whole call with the live id set. */
-export function projectTodoCall(current: readonly TodoItem[], params: TodosToolParams): TodoCallProjection {
+ *  writing. Single source for the executor's pre-check and its in-window
+ *  re-projection so the two can't drift. Edits apply in a fixed order —
+ *  remove, update, add — and unknown ids reject the whole call with the
+ *  live id set. */
+function projectTodoCall(current: readonly TodoItem[], params: TodosToolParams): TodoCallProjection {
 	const hasTodos = params.todos !== undefined
 	const hasConfirm = params.confirm !== undefined
 	const updates = (params.update ?? []).filter(Boolean)
@@ -182,6 +183,19 @@ export function projectTodoCall(current: readonly TodoItem[], params: TodosToolP
 			.filter(Boolean)
 			.join("; ")
 		return { kind: "error", error: `${parts} — content is required. Nothing was changed.` }
+	}
+
+	const seenUpdateIds = new Set<number>()
+	const duplicateUpdateIds = new Set<number>()
+	for (const edit of updates) {
+		if (seenUpdateIds.has(edit.id)) duplicateUpdateIds.add(edit.id)
+		seenUpdateIds.add(edit.id)
+	}
+	if (duplicateUpdateIds.size > 0) {
+		return {
+			kind: "error",
+			error: `Duplicate update id(s): ${[...duplicateUpdateIds].map((id) => `#${id}`).join(", ")} — each id may appear at most once in update. Nothing was changed.`,
+		}
 	}
 
 	const byId = new Map(current.map((todo) => [todo.id, todo]))

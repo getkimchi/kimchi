@@ -79,6 +79,24 @@ describe("steer outcome watcher — site adoptions", () => {
 		expect(outcomes(emitted)).toEqual([expect.objectContaining({ kind: "todo_staleness", outcome: "complied" })])
 	})
 
+	it.each([
+		{ label: "successful", details: { confirm: true, inputRevision: 2 } },
+		{ label: "failed", details: { confirm: true, failed: true, inputRevision: 2 } },
+	])("todo_staleness: a $label confirm is not compliance", async ({ details }) => {
+		const { pi, emitted, fire } = makePi()
+		const { sendHiddenSteer } = await import("./todos/staleness-steers.js")
+		sendHiddenSteer(pi, "todo-staleness", "refresh the list", {}, { steerKind: "todo_staleness", sessionId: "session" })
+
+		await fire("tool_execution_end", { toolName: "todos", result: { details } })
+		expect(outcomes(emitted)).toHaveLength(0)
+
+		await fire("tool_execution_end", {
+			toolName: "todos",
+			result: { details: { schemaVersion: 1, scope: { kind: "global" }, todos: [] } },
+		})
+		expect(outcomes(emitted)).toEqual([expect.objectContaining({ kind: "todo_staleness", outcome: "complied" })])
+	})
+
 	it("todo_staleness: expired when the window closes on non-todo work", async () => {
 		const { pi, emitted, fire } = makePi()
 		const { sendHiddenSteer } = await import("./todos/staleness-steers.js")

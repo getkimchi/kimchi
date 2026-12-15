@@ -5,6 +5,7 @@ import {
 	recordAdmittedInputRevision,
 	takeAdmittedInputRevision,
 } from "./reconciliation.js"
+import { RETIRED_TODO_TOOL_NAMES } from "./session.js"
 import { __resetTodoStore, GLOBAL_TODO_SCOPE, getTodosForScope, subscribeTodoStore } from "./store.js"
 import { isTodoConfirmInput, isTodoConfirmResult, registerTodosTool, TODO_TOOL_NAMES, TODOS_TOOL_NAME } from "./tool.js"
 
@@ -25,15 +26,7 @@ function registeredTools() {
 	return Object.fromEntries(registerTool.mock.calls.map(([tool]) => [tool.name, tool]))
 }
 
-const RETIRED_TODO_VERBS = [
-	"create_todos",
-	"update_todos",
-	"add_todo",
-	"mark_todo",
-	"clear_todos",
-	"write_todos",
-	"confirm_todos",
-]
+const RETIRED_TODO_VERBS = [...RETIRED_TODO_TOOL_NAMES, "confirm_todos"]
 
 describe("todos tool registration", () => {
 	it("registers exactly the one todos tool — confirm_todos is gone too", () => {
@@ -573,6 +566,29 @@ describe("todos edit mode (update/add/remove)", () => {
 		const todos = getTodosForScope(GLOBAL_TODO_SCOPE, "session")
 		expect(todos.map((todo) => todo.content)).toEqual(["alpha", "bravo", "charlie"])
 		expect(todos.map((todo) => todo.id)).toEqual([1, 2, 3])
+	})
+
+	it("rejects duplicate update ids instead of silently keeping only the last edit", async () => {
+		const ctx = fakeCtx("session")
+		const tools = await seed(ctx)
+		const before = getTodosForScope(GLOBAL_TODO_SCOPE, "session")
+
+		const result = await tools.todos.execute(
+			"e-1",
+			{
+				update: [
+					{ id: 1, status: "completed" },
+					{ id: 1, note: "later note" },
+				],
+			},
+			undefined,
+			undefined,
+			ctx,
+		)
+
+		expect(result.details).toBeNull()
+		expect(result.content[0].text).toContain("Duplicate update id(s): #1")
+		expect(getTodosForScope(GLOBAL_TODO_SCOPE, "session")).toEqual(before)
 	})
 
 	it("rejects add and update with empty or whitespace-only content — nothing applied", async () => {
