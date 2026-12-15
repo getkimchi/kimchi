@@ -7,11 +7,14 @@ import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import type { LoadedConfig } from "./config.js"
 import { PERMISSION_MODE_SESSION_ENTRY_TYPE } from "./mode.js"
 import {
+	bindPermissionModeToFile,
 	clearInitialPermissionMode,
 	clearPermissionModeEnv,
 	createSessionPermissionFlagController,
+	dropPermissionModeOfOtherFile,
 	getInitialPermissionMode,
 	getPermissionMode,
+	getPermissionModeEnvKey,
 	getPersistedPermissionMode,
 	type InitialPermissionModeResolution,
 	persistPermissionModeIfChanged,
@@ -20,6 +23,7 @@ import {
 	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
 } from "./mode-controller.js"
+import { unregisterSessionPermissionFlagController } from "./mode-controller-registry.js"
 import type { PermissionMode, PermissionModeState } from "./types.js"
 
 vi.mock("../../api/org-settings.js", () => ({
@@ -709,5 +713,46 @@ describe("org-policy mode clamping", () => {
 		await seedOrgPolicy(undefined)
 		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, "yolo", TEST_CONFIG)
 		expect(resolved.mode).toBe("yolo")
+	})
+})
+
+describe("live mode of a session file", () => {
+	const sessionId = "sess-live-file"
+	const yolo: PermissionModeState = { mode: "yolo", source: "runtime", initiatedBy: "user" }
+
+	afterEach(() => {
+		unregisterSessionPermissionFlagController(sessionId)
+		clearPermissionModeEnv(sessionId)
+	})
+
+	it.each([["/b.jsonl"], [undefined]])("drops the mode and its env record for another file: %s", (otherFile) => {
+		setPermissionMode(sessionId, yolo)
+		bindPermissionModeToFile(sessionId, "/a.jsonl")
+
+		dropPermissionModeOfOtherFile(sessionId, otherFile)
+
+		expect(getPermissionMode(sessionId)).toBeUndefined()
+		expect(process.env[getPermissionModeEnvKey(sessionId)]).toBeUndefined()
+	})
+
+	it.each([["/a.jsonl"], [undefined]])("keeps the mode for the same file: %s", (file) => {
+		setPermissionMode(sessionId, yolo)
+		bindPermissionModeToFile(sessionId, file)
+
+		dropPermissionModeOfOtherFile(sessionId, file)
+
+		expect(getPermissionMode(sessionId)).toEqual(yolo)
+	})
+
+	it("keeps a mode that no file was recorded for", () => {
+		setPermissionMode(sessionId, yolo)
+		dropPermissionModeOfOtherFile(sessionId, "/a.jsonl")
+		expect(getPermissionMode(sessionId)).toEqual(yolo)
+	})
+
+	it("does nothing when the session has no live mode", () => {
+		bindPermissionModeToFile(sessionId, "/a.jsonl")
+		dropPermissionModeOfOtherFile(sessionId, "/b.jsonl")
+		expect(getPermissionMode(sessionId)).toBeUndefined()
 	})
 })

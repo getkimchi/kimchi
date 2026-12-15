@@ -79,6 +79,10 @@ The launch flags, runtime or inherited `yolo`, `KIMCHI_PERMISSIONS=yolo`, and an
 mode change after opening remain fresh opt-ins. A configured `defaultMode: "yolo"` also
 remains effective as an independent user choice, without a foreign-downgrade warning.
 
+A runtime mode belongs to one session file. If another file with the same session ID is
+opened in the same process, for example a shared copy that was sent back, it does not take
+over the runtime `yolo`.
+
 ## Upgrading from the "default" default
 
 Before auto, the built-in mode was `default`, and saving allow/deny rules wrote

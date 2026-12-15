@@ -6,6 +6,7 @@ import { PERMISSION_MODE_SESSION_ENTRY_TYPE, parseModeString, resolveMode } from
 import {
 	getSessionPermissionFlagController,
 	registerSessionPermissionFlagController,
+	unregisterSessionPermissionFlagController,
 } from "./mode-controller-registry.js"
 import { clampMode, isModeAllowed } from "./policy.js"
 import type { SessionRestoreOrigin } from "./session-restore-origin.js"
@@ -129,6 +130,23 @@ export function getPermissionMode(sessionId: string): PermissionModeState | unde
 		return state
 	}
 	return undefined
+}
+
+// Session files can share an ID, for example a shared copy that was sent back.
+const liveModeFiles = new WeakMap<SessionPermissionFlagController, string | undefined>()
+
+/** Record which session file the live mode of this session ID was set for. */
+export function bindPermissionModeToFile(sessionId: string, sessionFile: string | undefined): void {
+	const controller = getSessionPermissionFlagController(sessionId)
+	if (controller) liveModeFiles.set(controller, sessionFile)
+}
+
+/** Drop a live mode that was set for another session file with the same ID. */
+export function dropPermissionModeOfOtherFile(sessionId: string, sessionFile: string | undefined): void {
+	const controller = getSessionPermissionFlagController(sessionId)
+	if (!controller || !liveModeFiles.has(controller) || liveModeFiles.get(controller) === sessionFile) return
+	unregisterSessionPermissionFlagController(sessionId)
+	clearPermissionModeEnv(sessionId)
 }
 
 /**

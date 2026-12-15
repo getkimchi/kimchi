@@ -104,7 +104,9 @@ import { createEscalatedTerminalInteraction, type EscalatedPromptResult } from "
 import { takeForeignForkSanitizationCount } from "./foreign-session-log.js"
 import { flagModeFromOptions, resolveMode } from "./mode.js"
 import {
+	bindPermissionModeToFile,
 	clearInitialPermissionMode,
+	dropPermissionModeOfOtherFile,
 	getPermissionMode,
 	getPersistedPermissionMode,
 	type InitialPermissionModeRegistration,
@@ -1454,6 +1456,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		}
 		if (isLaunch) finishSessionLaunch(ctx.sessionManager)
 
+		const sessionId = ctx.sessionManager.getSessionId()
+		// Consent to yolo in one file must not cover another file with the same ID.
+		dropPermissionModeOfOtherFile(sessionId, sessionFile)
 		const initial = resolveInitialPermissionModeDetailed(
 			ctx.sessionManager,
 			permissionsEnvFlag,
@@ -1464,7 +1469,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		if (initialPermissionModeRegistration) {
 			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
 		}
-		const sessionId = ctx.sessionManager.getSessionId()
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current: PermissionModeState =
 			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
@@ -1491,6 +1495,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			)
 		}
 		changeMode(ctx, current.mode, current, "session_start")
+		bindPermissionModeToFile(sessionId, sessionFile)
 
 		if (initial.foreignYoloDowngraded) {
 			notifyUser(

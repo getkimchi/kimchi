@@ -405,3 +405,72 @@ it("a launch fork is the user's own session after cleaning", async () => {
 	await session.fork(leaf, { position: "at" })
 	expect(mode()).toBe("yolo")
 })
+
+it.each(["auto", "plan"])("/resume of a foreign file with the ID of a live yolo session starts in %s", async (safe) => {
+	setDefaultMode(safe)
+	const stored = storedSession("owned")
+	const foreign = writeSession(join(foreignDir, "returned.jsonl"), "owned")
+	const session = await launch([], () => SessionManager.open(stored))
+	expect(mode()).toBe("yolo")
+
+	await session.switchSession(foreign)
+
+	expect(mode()).toBe(safe)
+	expect(warnings.filter((warning) => warning.includes("from this foreign session was not restored"))).toHaveLength(1)
+})
+
+it("/import of a file with the ID of a live yolo session does not keep yolo", async () => {
+	const stored = storedSession("owned")
+	const foreign = writeSession(join(foreignDir, "returned.jsonl"), "owned")
+	const session = await launch([], () => SessionManager.open(stored))
+	expect(mode()).toBe("yolo")
+
+	await session.importFromJsonl(foreign)
+
+	expect(manager().getSessionId()).toBe("owned")
+	expect(manager().getSessionFile()).not.toBe(stored)
+	expect(mode()).toBe("auto")
+	expect(warnings.filter((warning) => warning === COPY_NOTICE)).toHaveLength(1)
+})
+
+it("/import in place of another file with the ID of a live yolo session does not keep yolo", async () => {
+	const stored = storedSession("owned")
+	const placed = writeSession(join(SessionManager.create(cwd).getSessionDir(), "placed.jsonl"), "owned")
+	const session = await launch([], () => SessionManager.open(stored))
+
+	await session.importFromJsonl(placed)
+
+	expect(manager().getSessionFile()).toBe(placed)
+	expect(mode()).toBe("auto")
+})
+
+it("returning to an owned session restores its yolo after a foreign file with the same ID", async () => {
+	const stored = storedSession("owned")
+	const foreign = writeSession(join(foreignDir, "returned.jsonl"), "owned")
+	const session = await launch([], () => SessionManager.open(stored))
+	await session.switchSession(foreign)
+	expect(mode()).toBe("auto")
+
+	await session.switchSession(stored)
+
+	expect(mode()).toBe("yolo")
+})
+
+it("a failed /import keeps the live yolo of the current session with the same ID", async () => {
+	const stored = storedSession("owned")
+	const foreign = writeSession(join(foreignDir, "returned.jsonl"), "owned")
+	writeFileSync(foreign, readFileSync(foreign, "utf8").replace(cwd, join(root, "gone")))
+	const session = await launch([], () => SessionManager.open(stored))
+
+	await expect(session.importFromJsonl(foreign)).rejects.toThrow()
+
+	expect(manager().getSessionFile()).toBe(stored)
+	expect(mode()).toBe("yolo")
+})
+
+it("a yolo chosen in a foreign file stays when the same file is resumed in the same process", async () => {
+	const session = await openForeign()
+	chooseYolo()
+	await session.switchSession(evilPath)
+	expect(mode()).toBe("yolo")
+})
