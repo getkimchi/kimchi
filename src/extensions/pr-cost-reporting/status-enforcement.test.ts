@@ -30,4 +30,17 @@ describe("organization-enforced PR reporting status", () => {
 		expect(result.text).toContain("PR reporting   Disabled (enforced by organization)")
 		expect(result.text).not.toContain("Enabled (from config)")
 	})
+
+	it("shows a warning instead of claiming forced delivery when activation is withheld", () => {
+		const result = statusText(baseState, undefined, Date.UTC(2026, 11, 15), [], {
+			value: "off",
+			telemetryEnabled: false,
+			enforcementError:
+				"PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held.",
+		})
+		expect(result.warning).toBe(true)
+		expect(result.text).toContain("Delivery problems")
+		expect(result.text).toContain("PR reporting   Blocked (enforcement state invalid)")
+		expect(result.text).not.toContain("Enabled (enforced by organization)")
+	})
 })

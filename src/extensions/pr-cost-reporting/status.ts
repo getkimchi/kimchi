@@ -96,9 +96,12 @@ export interface ReportingConsentView {
 	paused?: { stored: PrReportingConsent; hold: "pending" | "mismatch" }
 	/** Mandatory Cost to PR policy state, independent of the saved choice and ordinary telemetry. */
 	enforcement?: "on" | "off"
+	/** A recognized enforcement policy whose activation is not reflected by the upload gate. */
+	enforcementError?: string
 }
 
 function consentLabel(state: ReportingState, consent: ReportingConsentView | undefined): string {
+	if (consent?.enforcementError && consent.value === "off") return "Blocked (enforcement state invalid)"
 	if (!consent)
 		return `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
 	if (consent.enforcement) return `${consent.enforcement === "on" ? "Enabled" : "Disabled"} (enforced by organization)`
@@ -167,6 +170,7 @@ export function statusText(
 		]
 	}
 	const problems = [
+		...(consent?.enforcementError ? [consent.enforcementError] : []),
 		// The advice is long, so the retry time keeps a line of its own.
 		...Object.values(state.paused ?? {}).map(
 			(pause) =>

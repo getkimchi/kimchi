@@ -217,6 +217,10 @@ async function reconcileStoredPrReportingConsent(
 	}
 }
 
+function enforcementAfterRelease(): "on" | "off" | undefined {
+	return prReportingEnforcement()
+}
+
 /** Apply or release organization enforcement without turning its mirror into a new user choice. */
 export async function reconcilePrReportingConsent(
 	agentDir: string,
@@ -228,9 +232,14 @@ export async function reconcilePrReportingConsent(
 		return reconcileStoredPrReportingConsent(agentDir, configPath)
 	try {
 		if (current.invalid) {
+			if (enforcement) throw new Error("Invalid PR reporting policy metadata")
 			const preferences = readPrReportingPreferences(configPath)
-			if (preferences.invalidSync && !enforcement) return reconcileStoredPrReportingConsent(agentDir, configPath)
-			throw new Error("Invalid PR reporting policy metadata")
+			if (preferences.invalidSync) return reconcileStoredPrReportingConsent(agentDir, configPath)
+			const legacy = await readReportingConsentSnapshot(agentDir)
+			const choice = preferences.consent ?? "off"
+			await applyPrReportingChoice(agentDir, choice, configPath, legacy.legacyVersion)
+			clearPrReportingPolicy(configPath)
+			return "synchronized"
 		}
 		const preferences = readPrReportingPreferences(configPath)
 		const legacy = await readReportingConsentSnapshot(agentDir)
@@ -250,11 +259,18 @@ export async function reconcilePrReportingConsent(
 		}
 		const choice = preferences.consent ?? current.policy?.previous
 		if (!choice) throw new Error("Missing PR reporting choice before enforcement")
-		if (preferences.invalidSync) {
+		if (preferences.invalidSync || preferences.sync?.state === "conflict") {
 			await recordPrReportingConflict(agentDir, choice, legacy, configPath)
+			if (enforcementAfterRelease()) return "unchanged"
+			clearPrReportingPolicy(configPath)
 			return "conflict"
 		}
 		await applyPrReportingChoice(agentDir, choice, configPath, legacy.legacyVersion)
+		const relocked = enforcementAfterRelease()
+		if (relocked) {
+			writePrReportingPolicy(relocked, choice, configPath)
+			return "unchanged"
+		}
 		clearPrReportingPolicy(configPath)
 		return "synchronized"
 	} catch (error) {

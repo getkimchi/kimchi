@@ -16,6 +16,6 @@ export function prReportingEnforcement(): PrReportingEnforcement {
 export function effectivePrReportingConsent(configPath?: string, agentDir?: string): PrReportingConsent | undefined {
 	const current = readPrReportingPolicy(configPath)
 	const enforcement = prReportingEnforcement()
-	if (current.invalid || (enforcement && !current.policy)) return "off"
+	if (enforcement && (current.invalid || !current.policy)) return "off"
 	return enforcement ?? readPrReportingConsent(configPath, agentDir)
 }

@@ -9,7 +9,7 @@ import {
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { prReportingConsentAgentDir } from "../../agent-dir.js"
-import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
+import { hasPrReportingConflict, inspectPrReportingConsent, readPrReportingPolicy } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import { readReconciliationStatus, reconciliationHealth } from "../work-attribution/reconcile-status.js"
@@ -26,7 +26,7 @@ import {
 	reconcilePrReportingConsent,
 	settlePrReportingConsent,
 } from "./consent-migration.js"
-import { prReportingEnforcement } from "./policy.js"
+import { effectivePrReportingConsent, prReportingEnforcement } from "./policy.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const ARGUMENT_COMPLETIONS = [
@@ -59,9 +59,8 @@ async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
  * skipped that would have run.
  */
 function consentHeld(): boolean {
-	return (
-		prReportingEnforcement() === undefined && inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
-	)
+	if (prReportingEnforcement() && !readPrReportingPolicy(undefined).policy) return true
+	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
@@ -153,7 +152,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			if (!started) return
 			// A choice that could not be settled at start or by its command is retried here, before
 			// the pass this turn requests.
-			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && ctx.hasUI)
+			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && !prReportingEnforcement() && ctx.hasUI)
 				ctx.ui.notify(CONFLICT_WARNING, "warning")
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
@@ -212,6 +211,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
 					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
 					const enforcement = prReportingEnforcement()
+					const effectiveConsent = effectivePrReportingConsent(undefined, consentAgentDir())
 					if (!enforcement && hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const now = Date.now()
 					const startedAt = reconciliationStartedAt()
@@ -225,10 +225,14 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 						// The config key wins once it exists; before that the legacy state.json
 						// value is the only recorded choice.
 						(consent || enforcement) && {
-							value: consent ?? "off",
+							value: effectiveConsent ?? "off",
 							telemetryEnabled: isTelemetryEnabled(),
 							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
-							enforcement,
+							enforcement: effectiveConsent === enforcement ? enforcement : undefined,
+							enforcementError:
+								enforcement && effectiveConsent !== enforcement
+									? "PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
+									: undefined,
 						},
 						{
 							status: reconciliationStatus,

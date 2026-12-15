@@ -18,6 +18,7 @@ import {
 	writePrReportingConflict,
 	writePrReportingConsent,
 } from "../../config.js"
+import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { seedLegacyReportingEnabled, writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/host-ports.js"
@@ -47,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks()
+	resetOrgPolicyForTests()
 	chmodSync(directory, 0o700)
 	rmSync(directory, { recursive: true, force: true })
 	__resetPrReportingConflictFallbacksForTest()
@@ -585,6 +587,46 @@ describe("real queue and config reconciliation", () => {
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
 		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("preserves an existing conflict instead of turning it into synchronized opt-in on release", async () => {
+		await choosePrReportingConsent(agentDir, "on", configPath)
+		writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingPreferences(configPath).sync?.state).toBe("conflict")
+	})
+
+	it("keeps enforcement metadata when the lock re-engages during restoration", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await reconcilePrReportingConsent(agentDir, configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		const setConsent = vi.mocked(bridge.setReportingConsent).getMockImplementation()
+		if (!setConsent) throw new Error("missing consent writer to wrap")
+		vi.spyOn(bridge, "setReportingConsent").mockImplementation(async (directory, choice, options) => {
+			await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+			return setConsent(directory, choice, options)
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		expect(effectivePrReportingConsent(configPath)).toBe("on")
+	})
+
+	it("repairs stale invalid metadata back to the saved choice after enforcement is gone", async () => {
+		await choosePrReportingConsent(agentDir, "on", configPath)
+		const config = JSON.parse(readFileSync(configPath, "utf8"))
+		config.prReportingPolicy = { protocol: 1, enforcement: "on" }
+		writeFileSync(configPath, JSON.stringify(config))
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).invalid).toBe(false)
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingConsent(configPath)).toBe("on")
+		expect(effectivePrReportingConsent(configPath)).toBe("on")
 	})
 
 	it("does not activate forced reporting when its restoration record cannot be saved", async () => {
