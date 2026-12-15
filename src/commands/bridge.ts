@@ -22,7 +22,10 @@ import { stableExecutablePath } from "../update/paths.js"
  * dir next to the binary's auxiliary files, and the bridge CLI the installer
  * maintained at ~/.local/bin/kimchi-bridge.
  */
-const BRIDGE_USAGE = "Usage: kimchi bridge setup|remove [claude|codex|both]|enable|disable|status"
+const BRIDGE_USAGE = [
+	"Usage: kimchi bridge setup|remove [claude|codex|both]|enable|disable|status",
+	"       kimchi bridge setup claude-desktop [--reauthorize]",
+].join("\n")
 const BRIDGE_CLIENTS = new Set(["claude", "codex", "both"])
 
 /** Default to both clients; an unrecognised selector is rejected. */
@@ -33,7 +36,7 @@ function selectClient(client?: string): string | undefined {
 
 export async function runBridge(args: string[]): Promise<number | undefined> {
 	const verb = args[0]
-	if (verb === "setup") return bridgeSetup(args[1])
+	if (verb === "setup") return bridgeSetup(args.slice(1))
 	if (verb === "enable") return bridgeEnable()
 	if (verb === "disable") return bridgeDisable()
 	if (verb === "remove") return bridgeRemove(args[1])
@@ -103,9 +106,18 @@ function runBridgeCli(args: string[]): boolean {
 	return result.status === 0
 }
 
-async function bridgeSetup(client?: string): Promise<number> {
+function bridgeSetup(args: string[]): number {
+	const [client, flag] = args
+	if (client === "claude-desktop" && args.length <= 2 && (flag === undefined || flag === "--reauthorize")) {
+		if (process.platform !== "darwin") {
+			console.error("Claude Desktop subscription setup requires macOS.")
+			return 1
+		}
+		if (!runInstaller("install-code")) return 1
+		return runBridgeCli(["gateway", "setup-claude-desktop", ...args.slice(1)]) ? 0 : 1
+	}
 	const selected = selectClient(client)
-	if (!selected) {
+	if (!selected || args.length > 1) {
 		console.error(BRIDGE_USAGE)
 		return 1
 	}
