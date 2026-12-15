@@ -276,6 +276,12 @@ Each path reports its own loads, so one delivery counts once: `skill_view` repor
 
 > **Privacy:** skill names are written by users and can name companies, customers or internal systems, so `skill.name` is sent only when the skill came from the `bundled` source **and** its name is on `BUNDLED_SKILL_NAMES` (the skills in `resources/skills/`; a test keeps the two equal). A user skill that reuses a bundled name sends no name. Paths, descriptions, skill contents, trigger keywords and prompt text are never sent. Neither are pi's issue messages: they hold full paths and, for YAML errors, lines of the skill file; only the kind is sent.
 
+**Not covered yet** (known limitations):
+- **Subagents.** In-process subagents send no `skills.session_state`, and their skill loads (brief-matched pre-loads and their `Skill` tool) send no `skill.loaded`. Covering them needs a decision on whether a child's loads count toward the parent session or the child's.
+- **Plan mode.** Plan mode does not offer `skill_view`, so the model reads a SKILL.md with `read` there, and that load is not recorded.
+- **`catalog_chars` in ACP** measures the `## Skills` section only; ACP sessions also carry an "Available Skills" list that it does not count.
+- **Rare misreports:** a skill file removed after discovery is reported as a successful `/skill:` load; with the working directory at the filesystem root, project skills are reported as `config`.
+
 ## Steer / Nudge Events
 
 Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:outcome` / `steer:aborted` pi.events channels (`steer-events.ts`); this handler (`handlers/steers.ts`) forwards them to OTLP on an attribute allowlist. Payload content, tool args, command text, file paths, and free text are never transmitted — payloads are structured fields only.

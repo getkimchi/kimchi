@@ -16,7 +16,8 @@ export const SKILLS_TELEMETRY_CHANNEL = "skills:telemetry"
 
 /** How a skill body entered the context: the model's skill_view call, a
  *  prompt-trigger auto-load, or the user's `/skill:<name>` command. */
-export type SkillLoadTrigger = "model" | "autoload" | "user"
+export const SKILL_LOAD_TRIGGERS = ["model", "autoload", "user"] as const
+export type SkillLoadTrigger = (typeof SKILL_LOAD_TRIGGERS)[number]
 
 /** The skills a session started with, by source, plus the size of the
  *  catalog the model sees. Published once per session start, at its first

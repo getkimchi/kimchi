@@ -49,7 +49,7 @@ describe("skills telemetry handler", () => {
 			"skills.count_config": "1",
 			"skills.count_project": "3",
 			"skills.catalog_chars": "4210",
-			turn_index: "0",
+			turn_index: "1", // no turn has started: the one about to start
 		})
 	})
 
@@ -77,7 +77,7 @@ describe("skills telemetry handler", () => {
 		expect(record?.attrs).toMatchObject({
 			"skill.issue_kind": "duplicate_name",
 			"skill.issue_count": "2",
-			turn_index: "0",
+			turn_index: "1", // no turn has started: the one about to start
 		})
 	})
 
@@ -155,6 +155,52 @@ describe("skills telemetry handler", () => {
 			"skill.name",
 			"skill.success",
 		])
+	})
+})
+
+describe("skills telemetry handler: turn index", () => {
+	let originalFetch: typeof globalThis.fetch
+
+	beforeEach(() => {
+		originalFetch = globalThis.fetch
+		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+	})
+
+	afterEach(() => {
+		globalThis.fetch = originalFetch
+	})
+
+	async function turnIndexes(tm: TelemetryContext): Promise<string[]> {
+		tm.flushLogBuffer()
+		await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+		return logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).map((e) => e.attrs.turn_index ?? "")
+	}
+
+	const sessionState = { event: "session_state", counts: COUNTS, catalogChars: 1 }
+	const userLoad = { event: "loaded", trigger: "user", name: "pdf", success: true, source: "bundled" }
+	const modelLoad = { event: "loaded", trigger: "model", name: "pdf", success: true, source: "bundled" }
+
+	// The skills manager registers before telemetry, so its input and
+	// turn_start facts arrive before telemetry advances the turn.
+	it("stamps facts published before a turn starts with the turn that is about to start", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, userLoad) // input of prompt 1
+		handleSkillsTelemetry(tm, sessionState) // skills-manager turn_start, before telemetry's
+		tm.advanceTurn() // telemetry turn_start: turn 1
+		handleSkillsTelemetry(tm, modelLoad) // skill_view during turn 1
+		tm.endTurn()
+		handleSkillsTelemetry(tm, userLoad) // input of prompt 2
+		tm.advanceTurn() // turn 2
+
+		expect(await turnIndexes(tm)).toEqual(["1", "1", "1", "2"])
+	})
+
+	it("stamps the running turn when telemetry advanced first", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		tm.advanceTurn()
+		handleSkillsTelemetry(tm, sessionState)
+
+		expect(await turnIndexes(tm)).toEqual(["1"])
 	})
 })
 

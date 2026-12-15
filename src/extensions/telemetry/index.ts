@@ -776,6 +776,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			handleBeforeAgentStart(telemetryCtx, ctx, event)
 		})
 		pi.on("agent_end", async (event, ctx) => {
+			telemetryCtx.endTurn()
 			if (!telemetryCtx.canReport()) return
 			handleAgentEnd(telemetryCtx, ctx, event)
 		})
@@ -785,6 +786,9 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			// upstream's event.turnIndex resets per agent run, so it is ignored
 			// in favor of kimchi's own 1-based strictly-increasing counter.
 			telemetryCtx.advanceTurn()
+		})
+		pi.on("turn_end", () => {
+			telemetryCtx.endTurn()
 		})
 		pi.on("before_provider_headers", (event) => {
 			if (!telemetryCtx.canReport()) return

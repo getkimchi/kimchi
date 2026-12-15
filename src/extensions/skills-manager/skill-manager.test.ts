@@ -372,6 +372,8 @@ describe("SkillManager", () => {
 			expect(result.success).toBe(true)
 			expect(result.content).toContain("Bundled body.")
 			expect(result.skill_dir).toBe(join(bundledDir, "bundled-skill"))
+			// The skills telemetry classifies the source from this path.
+			expect(result.entry_path).toBe(join(bundledDir, "bundled-skill", "SKILL.md"))
 		})
 
 		it("view exposes the resolved directory for a folder-based harness skill with scripts", async () => {
@@ -383,6 +385,7 @@ describe("SkillManager", () => {
 			expect(result.success).toBe(true)
 			expect(result.skill_dir).toBe(join(tmpDir, "scripted-skill"))
 			expect(result.linked_files?.scripts).toContain("scripts/run.mjs")
+			expect(result.entry_path).toBe(join(tmpDir, "scripted-skill", "SKILL.md"))
 		})
 
 		it("harness skill shadows a bundled skill with the same name", async () => {
@@ -472,6 +475,7 @@ describe("SkillManager", () => {
 				const result = await mgr.view("project-skill")
 				expect(result.success).toBe(true)
 				expect(result.content).toContain("Project body.")
+				expect(result.entry_path).toBe(join(skillDir, "SKILL.md"))
 			} finally {
 				rmSync(discoveredDir, { recursive: true, force: true })
 			}
@@ -482,6 +486,7 @@ describe("SkillManager", () => {
 			const result = await mgr.view("ghost-skill")
 			expect(result.success).toBe(false)
 			expect(result.error).toContain("not found")
+			expect(result.entry_path).toBeUndefined()
 		})
 
 		it("harness and bundled skills shadow the discovered tier", async () => {
@@ -547,6 +552,7 @@ describe("SkillManager", () => {
 				// root as the skill directory or admitting linked-file reads.
 				expect(result.skill_file).toBe(loosePath)
 				expect(result.skill_dir).toBeUndefined()
+				expect(result.entry_path).toBe(loosePath)
 			} finally {
 				rmSync(discoveredDir, { recursive: true, force: true })
 			}

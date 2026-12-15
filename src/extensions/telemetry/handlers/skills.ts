@@ -7,9 +7,9 @@
  * where, which kinds of load issues they hit, and how skills get loaded.
  * No ClickHouse sink.
  */
-import type { SkillRootKind } from "../../../shared/skill-discovery/resolve-skill-roots.js"
+import { SKILL_ROOT_KINDS, type SkillRootKind } from "../../../shared/skill-discovery/resolve-skill-roots.js"
 import { SKILL_ISSUE_KINDS } from "../../skills-manager/skill-issues.js"
-import type { SkillLoadTrigger } from "../../skills-manager/telemetry-events.js"
+import { SKILL_LOAD_TRIGGERS } from "../../skills-manager/telemetry-events.js"
 import type { TelemetryContext } from "../session-context.js"
 
 export const SKILLS_TELEMETRY_RECORDS = {
@@ -37,8 +37,8 @@ export const BUNDLED_SKILL_NAMES: ReadonlySet<string> = new Set([
 	"xlsx",
 ])
 
-const SOURCES: readonly SkillRootKind[] = ["bundled", "harness", "agent", "config", "project"]
-const TRIGGERS: readonly SkillLoadTrigger[] = ["model", "autoload", "user"]
+const SOURCES = SKILL_ROOT_KINDS
+const TRIGGERS = SKILL_LOAD_TRIGGERS
 
 function asRecord(raw: unknown): Record<string, unknown> | undefined {
 	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
@@ -74,7 +74,7 @@ function handleSessionState(tm: TelemetryContext, payload: Record<string, unknow
 		"skills.count_project": count("project"),
 		"skills.catalog_chars": payload.catalogChars,
 		...(payload.issueCount !== undefined ? { "skills.issue_count": payload.issueCount } : {}),
-		turn_index: tm.turnIndex,
+		turn_index: tm.currentOrNextTurn(),
 	})
 }
 
@@ -85,7 +85,7 @@ function handleIssue(tm: TelemetryContext, payload: Record<string, unknown>): vo
 	tm.emit(SKILLS_TELEMETRY_RECORDS.ISSUE, {
 		"skill.issue_kind": payload.kind,
 		"skill.issue_count": payload.count,
-		turn_index: tm.turnIndex,
+		turn_index: tm.currentOrNextTurn(),
 	})
 }
 
@@ -102,6 +102,6 @@ function handleLoaded(tm: TelemetryContext, payload: Record<string, unknown>): v
 		...(source ? { "skill.source": source } : {}),
 		...(name ? { "skill.name": name } : {}),
 		"skill.success": payload.success,
-		turn_index: tm.turnIndex,
+		turn_index: tm.currentOrNextTurn(),
 	})
 }

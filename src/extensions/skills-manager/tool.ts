@@ -104,7 +104,7 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 			params: { name: string; file_path?: string },
 			_signal: AbortSignal | undefined,
 			_onUpdate: unknown,
-			ctx: Pick<ExtensionContext, "cwd">,
+			ctx: ExtensionContext,
 		) {
 			const result = await manager.view(params.name, params.file_path)
 			if (result.success) {

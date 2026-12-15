@@ -3,7 +3,7 @@ import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent"
 import type { SkillRootKind } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { getSessionSystemPrompt } from "../../utils/session-system-prompt-store.js"
 import { measureSkillsCatalog } from "../prompt-construction/system-prompt.js"
-import { getSessionSkillIssues, SKILL_ISSUE_KINDS } from "./skill-issues.js"
+import { clearSessionSkillIssues, getSessionSkillIssues, SKILL_ISSUE_KINDS } from "./skill-issues.js"
 import { classifySkillPath } from "./skill-source.js"
 import { parseSkillCommand } from "./skill-triggers.js"
 import { SKILLS_TELEMETRY_CHANNEL, type SkillLoadTrigger, type SkillsTelemetryEvent } from "./telemetry-events.js"
@@ -56,7 +56,8 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 			trigger: fact.trigger,
 			name: fact.name,
 			success: fact.success,
-			...(fact.entryPath ? { source: sourceOf(fact.entryPath, cwd) } : {}),
+			// A failed load has no source, even when a skill file was found.
+			...(fact.success && fact.entryPath ? { source: sourceOf(fact.entryPath, cwd) } : {}),
 		})
 	}
 
@@ -66,8 +67,13 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 	// load issues. Read that capture: ctx.getSystemPrompt() rebuilds
 	// the whole prompt on every call, which costs real time with many skills.
 	let sessionStateSent = false
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
 		sessionStateSent = false
+		// pi loads (or reloads) the skills before session_start, so issue
+		// counts from an earlier prompt no longer describe them: the next
+		// prompt records fresh ones, and a run that starts without a prompt
+		// leaves them out.
+		clearSessionSkillIssues(ctx.sessionManager.getSessionId())
 	})
 	pi.on("turn_start", (_event, ctx) => {
 		if (sessionStateSent) return
