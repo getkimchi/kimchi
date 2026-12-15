@@ -91,6 +91,18 @@ describe("review orchestration durable state", () => {
 		await expect(ReviewOrchestrationStore.load(outputDir)).rejects.toThrow(paths.orchestrationPath)
 	})
 
+	it("loads a persisted unknown suite outcome", async () => {
+		const paths = reviewPanelPaths(outputDir)
+		const unknownOutcome = {
+			status: "unknown",
+			note: "No relevant-test outcome was reported before the review finished.",
+		}
+		write(paths.setupPath, setup)
+		write(paths.orchestrationPath, { ...orchestration, suiteOutcome: unknownOutcome })
+
+		await expect(readReviewOrchestrationState(outputDir)).resolves.toMatchObject({ suiteOutcome: unknownOutcome })
+	})
+
 	it("loads existing v1 sidecars with optional fields omitted", async () => {
 		const paths = reviewPanelPaths(outputDir)
 		write(paths.setupPath, { ...setup, schema_version: "review-setup/v1" })

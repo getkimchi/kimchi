@@ -346,7 +346,10 @@ still determines Verdict. Notes marked pre-existing or not shown to be related
 do not prove a change failure. `full` means every scoped relevant command chosen completed, whether
 passed or failed; `partial` means some chosen checks could not complete due to
 timeout, missing tool, or environment. Deliberately not running the full
-repository suite is not partial by itself. The same shared helper writes optional
+repository suite is not partial by itself. If no relevant-test outcome was
+accepted before finalization, the panel uses `unknown`; this does not claim that
+tests did or did not run. Coordinator submissions still use only `full`,
+`partial`, or `not_run`. The same shared helper writes optional
 `reviewed`, `checks`, `relevant_tests_failed`, and `completion` fields to
 `summary/final.json`; it does not infer failure from note text, and the
 verdict requires both `suite_outcome.relevant_failures` and non-empty
@@ -359,9 +362,10 @@ with deadline/cutoff time-limit state rather than ordinary cancellation.
 The collapsed block aligns optional reader-facing Reviewed text and Checks with
 Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
 ran` in success green, uses error red for change-related relevant-test failure,
-and uses warning yellow for `Some relevant tests didn't run: <reason>` or
-`Relevant tests didn't run: <reason>` without such a failure. `Code not run
-(static review)` is muted because static mode is a choice, not a failure. A
+and uses warning yellow for `Some relevant tests didn't run: <reason>`,
+`Relevant tests didn't run: <reason>`, or `Relevant-test outcome unknown:
+<reason>` without such a failure. `Code not run (static review)` is muted
+because static mode is a choice, not a failure. A
 warning describes the time limit, failed reviewers, or partial reviewer
 coverage; complete coverage adds no reviewer-finished text. These colours use
 only the TUI theme; NO_COLOR and Markdown preserve the same text without ANSI

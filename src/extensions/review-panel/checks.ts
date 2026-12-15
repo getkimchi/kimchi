@@ -20,12 +20,11 @@ export function reviewChecksForOutcome(
 	if (staticReview) return { status: "static", reason: "Static review" }
 	const reason = outcome?.note
 		? boundedText(sanitizeReviewDisplayText(outcome.note), CHECK_REASON_MAX_BYTES)
-		: "No focused checks were selected"
-	return outcome?.status === "full"
-		? { status: "ran" }
-		: outcome?.status === "partial"
-			? { status: "partial", reason }
-			: { status: "not_run", reason }
+		: "No relevant-test outcome was reported before the review finished."
+	if (outcome?.status === "full") return { status: "ran" }
+	if (outcome?.status === "partial") return { status: "partial", reason }
+	if (outcome?.status === "not_run") return { status: "not_run", reason }
+	return { status: "unknown", reason }
 }
 
 export function reviewChecksPresentation(
@@ -51,7 +50,9 @@ export function reviewChecksPresentation(
 					? "Relevant tests ran"
 					: checks.status === "partial"
 						? `Some relevant tests didn't run: ${displayReason}`
-						: `Relevant tests didn't run: ${displayReason}`,
+						: checks.status === "not_run"
+							? `Relevant tests didn't run: ${displayReason}`
+							: `Relevant-test outcome unknown: ${displayReason}`,
 		tone:
 			checks.status === "static"
 				? "muted"

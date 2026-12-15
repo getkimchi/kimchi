@@ -368,6 +368,7 @@ describe("Round 8 display behavior", () => {
 		["full", "complete", "Relevant tests ran"],
 		["partial", "complete", "Some relevant tests didn't run: Fixture note."],
 		["not_run", "complete", "Relevant tests didn't run: Fixture note."],
+		["unknown", "complete", "Relevant-test outcome unknown: Fixture note."],
 		["full", "partial", "Relevant tests ran · 1 of 2 reviewers finished; some areas may not have been checked."],
 	] as const)("formats Checks for %s and %s coverage", (status, coverageStatus, expected) => {
 		const coverage = details().coverage
@@ -490,7 +491,9 @@ describe("review Markdown structure", () => {
 		expect(source).toContain("## ✔ Review done · 2 findings")
 		expect(source).toContain("## ✔ Review done · 2 findings · feature → main")
 		expect(source).toContain("**Verdict:** Only minor issues found")
-		expect(source).toContain("**Checks:** Relevant tests didn't run: No focused checks were selected")
+		expect(source).toContain(
+			"**Checks:** Relevant-test outcome unknown: No relevant-test outcome was reported before the review fin…",
+		)
 		expect(source).not.toContain("final findings from")
 		expect(source).not.toContain("accepted candidate")
 		expect(source).not.toContain("Priority counts:")
@@ -552,7 +555,7 @@ describe("review Markdown structure", () => {
 		})
 		expect(buildReviewResultMarkdown(partial, false)).toContain("## ▲ 1 of 2 reviewers finished · no findings")
 		expect(buildReviewResultMarkdown(partial, false)).toContain(
-			"**Checks:** Relevant tests didn't run: No focused checks were selected · 1 of 2 reviewers finished; some areas may not have been checked.",
+			"**Checks:** Relevant-test outcome unknown: No relevant-test outcome was reported before the review fin… · 1 of 2 reviewers finished; some areas may not have been checked.",
 		)
 		const failed = details({
 			coverage: { ...details().coverage, status: "partial", unfinished_lenses: ["spec"], submitted_lenses: 0 },
@@ -576,7 +579,7 @@ describe("review Markdown structure", () => {
 			"**Verdict:** No issues introduced by this change (1 pre-existing)",
 		)
 		expect(markdown).toContain(
-			"**Checks:** Relevant tests didn't run: No focused checks were selected · 0 of 2 reviewers finished; some areas may not have been checked.",
+			"**Checks:** Relevant-test outcome unknown: No relevant-test outcome was reported before the review fin… · 0 of 2 reviewers finished; some areas may not have been checked.",
 		)
 		expect(markdown).not.toContain("accepted candidate")
 		expect(markdown).not.toContain("Priority counts:")
@@ -1063,7 +1066,7 @@ describe("assistant-style Markdown rendering", () => {
 		]) {
 			expect(output).toContain(compactText(field))
 		}
-		expect(output).toContain("Relevanttestsdidn'trun:Nofocusedcheckswereselected")
+		expect(output).toContain("Relevant-testoutcomeunknown:Norelevant-testoutcomewasreportedbeforethereviewfin…")
 		expect(renderReviewResult(source)).toBe(buildReviewResultMarkdown(source, true))
 	})
 })
