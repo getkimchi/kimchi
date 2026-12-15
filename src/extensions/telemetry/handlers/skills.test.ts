@@ -53,20 +53,20 @@ describe("skills telemetry handler", () => {
 		})
 	})
 
-	it("adds skills.issue_count when the session's issues are known", async () => {
+	it("adds skills.issue_total when the session's issues are known", async () => {
 		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10, issueCount: 3 })
+		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10, issueTotal: 3 })
 
 		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
-		expect(record?.attrs["skills.issue_count"]).toBe("3")
+		expect(record?.attrs["skills.issue_total"]).toBe("3")
 	})
 
-	it("leaves skills.issue_count out when the session's issues are unknown", async () => {
+	it("leaves skills.issue_total out when the session's issues are unknown", async () => {
 		const tm = new TelemetryContext(makeConfig())
 		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10 })
 
 		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
-		expect(record?.attrs).not.toHaveProperty("skills.issue_count")
+		expect(record?.attrs).not.toHaveProperty("skills.issue_total")
 	})
 
 	it("emits skill.issue with the kind as a value and its count", async () => {
@@ -214,7 +214,7 @@ describe("skills telemetry handler: malformed payloads", () => {
 		["a missing count", { event: "session_state", counts: { ...COUNTS, project: undefined }, catalogChars: 1 }],
 		["a negative count", { event: "session_state", counts: { ...COUNTS, agent: -1 }, catalogChars: 1 }],
 		["a fractional catalog size", { event: "session_state", counts: COUNTS, catalogChars: 1.5 }],
-		["a negative issue total", { event: "session_state", counts: COUNTS, catalogChars: 1, issueCount: -1 }],
+		["a negative issue total", { event: "session_state", counts: COUNTS, catalogChars: 1, issueTotal: -1 }],
 		["an unknown issue kind", { event: "issue", kind: 'name "secret" collision', count: 1 }],
 		["a zero issue count", { event: "issue", kind: "duplicate_name", count: 0 }],
 		["a non-numeric issue count", { event: "issue", kind: "duplicate_name", count: "2" }],

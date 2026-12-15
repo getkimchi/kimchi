@@ -27,7 +27,7 @@ export interface SkillsSessionStateTelemetry {
 	counts: Record<SkillRootKind, number>
 	catalogChars: number
 	/** Skill load issues pi reported, all kinds; absent when unknown. */
-	issueCount?: number
+	issueTotal?: number
 }
 
 /** Skill load issues of one kind in a session, published with the session
