@@ -22,7 +22,7 @@ test("completed todos stop pinning the overlay", async ({ terminal }) => {
 					stream: ["Setting up todos."],
 					toolCalls: [
 						{
-							id: "call_write_todos",
+							id: "call_todos_write",
 							function: {
 								name: "todos",
 								arguments: JSON.stringify({

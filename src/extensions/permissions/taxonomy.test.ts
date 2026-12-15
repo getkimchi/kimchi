@@ -59,8 +59,8 @@ describe("classifyTool", () => {
 		expect(classifyTool("workflow_submit_deployment")).toBe("unknown")
 	})
 
-	it("classifies todo reconciliation as read-only control plane", () => {
-		expect(classifyTool("confirm_todos")).toBe("readOnly")
+	it("classifies the todos control plane as read-only", () => {
+		expect(classifyTool("todos")).toBe("readOnly")
 	})
 
 	it("classifies past-session recall tools as read-only", () => {

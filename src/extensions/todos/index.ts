@@ -240,16 +240,14 @@ function describeWorkToolCall(event: ToolCallEvent): string {
 	return event.toolName
 }
 
-function reconciliationInstruction(revision: number): string {
-	return `Reconcile the todo list with the user's latest direction and the work already done before further work tools: add newly requested work, remove obsolete items, revise statuses — or, if a list is still accurate, confirm it with confirm_todos, passing its complete current id+status set and inputRevision ${revision}.`
-}
-
 function todosReconciliationInstruction(revision: number, scopeHint: string): string {
 	return `Reconcile the todo list with the user's latest direction and the work already done before further work tools: add newly requested work, remove obsolete items, revise statuses — or, if a list is still accurate, confirm it with todos, passing {confirm: ${revision}}${scopeHint}.`
 }
 
-// ACP clients keep the legacy block copy: deferral is a non-ACP exemption, so
-// their failed-call text must stay byte-identical (docs/acp-compat.md rule 1).
+// ACP clients keep the legacy gate sentence: deferral is a non-ACP exemption,
+// so the rest of their failed-call text stays byte-identical (docs/acp-compat.md
+// rule 1). The instruction still names the registered todos tool — the retired
+// confirm verb no longer exists.
 const LEGACY_CHECKIN_BLOCK_GATE =
 	"Every non-todo tool is gated — submitting a plan included: reconcile or confirm the list first, then proceed."
 
@@ -264,9 +262,7 @@ function checkinBlockReason(
 ): string {
 	const scopeHint =
 		pending.length > 1 ? " Each pending list needs its own confirmation — pass the matching scope to todos." : ""
-	const instruction = legacyAcpCopy
-		? reconciliationInstruction(revision)
-		: todosReconciliationInstruction(revision, scopeHint)
+	const instruction = todosReconciliationInstruction(revision, scopeHint)
 	const gateSentence = legacyAcpCopy
 		? LEGACY_CHECKIN_BLOCK_GATE
 		: "Further work calls may be gated — submitting a plan included: reconcile or confirm the list first, then proceed."

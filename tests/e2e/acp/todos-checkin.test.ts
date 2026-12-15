@@ -510,6 +510,10 @@ describe("ACP integration — legacy large-write check-in behavior", () => {
 			expect(calls).toHaveLength(2)
 			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).toContain("Todo check-in pending")
 			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).toContain(LEGACY_GATE_COPY)
+			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).toContain(
+				"confirm it with todos, passing {confirm: 2}",
+			)
+			expect(terminalRawOutput(fixture, sessionId, calls[0], "failed")).not.toContain("confirm_todos")
 			expect(terminalRawOutput(fixture, sessionId, calls[1])).toContain("Successfully wrote")
 			expect(terminalRawOutput(fixture, sessionId, calls[1])).not.toContain(DEFERRED_REMINDER)
 

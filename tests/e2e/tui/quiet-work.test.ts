@@ -285,7 +285,7 @@ test("quiet work all: the answer before an agent-started completion run stays vi
 				{
 					toolCalls: [
 						{
-							id: "create-todo",
+							id: "call_todos_create",
 							function: {
 								name: "todos",
 								arguments: JSON.stringify({
@@ -504,7 +504,7 @@ test("quiet work: a single operation expands to its result before and after comp
 				{
 					toolCalls: [
 						{
-							id: "call_confirm_todos",
+							id: "call_todos_confirm",
 							function: {
 								name: "todos",
 								arguments: JSON.stringify({ confirm: 1 }),
@@ -524,7 +524,7 @@ test("quiet work: a single operation expands to its result before and after comp
 				{
 					toolCalls: [
 						{
-							id: "call_confirm_todos_after_compaction",
+							id: "call_todos_confirm_after_compaction",
 							function: {
 								name: "todos",
 								arguments: JSON.stringify({ confirm: 2 }),
@@ -560,7 +560,7 @@ test("quiet work: a single operation expands to its result before and after comp
 				(text) => (text.match(/(?:Worked for|Done)[^\n]*ran 1 operation/g) ?? []).length === 2,
 				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
 			)
-			await settleAfterDoneMarker(fixture, "call_confirm_todos_after_compaction")
+			await settleAfterDoneMarker(fixture, "call_todos_confirm_after_compaction")
 			terminal.keyPress("o", { ctrl: true })
 			await waitForText(terminal, "for full output", { full: false })
 			terminal.keyPress("o", { ctrl: true })

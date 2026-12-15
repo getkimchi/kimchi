@@ -6,6 +6,7 @@ import type {
 	Theme,
 } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { isAcpSessionHost } from "../../modes/acp/state.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { STEER_EVENTS } from "../steer-events.js"
@@ -42,6 +43,15 @@ vi.mock("../../resources/store.js", async (importOriginal) => {
 	}
 })
 
+vi.mock("../../modes/acp/state.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../modes/acp/state.js")>()
+	return {
+		...actual,
+		isAcpSessionHost: vi.fn(() => false),
+	}
+})
+
+const isAcpSessionHostMock = vi.mocked(isAcpSessionHost)
 const isResourceEnabledMock = vi.mocked(isResourceEnabled)
 
 const theme = {
@@ -818,6 +828,29 @@ describe("early todo nudge", () => {
 					ctx,
 				),
 			).toEqual({ block: false })
+		})
+
+		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {
+			isAcpSessionHostMock.mockReturnValue(true)
+			try {
+				const harness = createTodosHarness()
+				const ctx = createContext("session", [])
+				await harness.fire("session_start", { reason: "new" }, ctx)
+				applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, "session", {
+					origin: "tool",
+					inputRevision: 0,
+				})
+
+				await fireInput(harness, ctx)
+				const result = (await fireWork(harness, ctx, "w1")) as { block: boolean; reason?: string }
+				const reason = result.reason ?? ""
+				expect(result.block).toBe(true)
+				expect(reason).toContain("Every non-todo tool is gated")
+				expect(reason).toContain("confirm it with todos, passing {confirm: 1}")
+				expect(reason).not.toContain("confirm_todos")
+			} finally {
+				isAcpSessionHostMock.mockReturnValue(false)
+			}
 		})
 
 		it("registers blocked tool calls for the collapsed transcript display, disposed with the session", async () => {

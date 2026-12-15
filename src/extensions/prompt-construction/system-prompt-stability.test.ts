@@ -473,7 +473,7 @@ describe("system prompt stability contract", () => {
 
 		it("does not count todo tool calls toward the threshold", async () => {
 			for (let i = 0; i < TODO_EARLY_NUDGE_THRESHOLD - 2; i++) await fireToolExecutionEnd("bash")
-			for (let i = 0; i < 3; i++) await fireToolExecutionEnd("write_todos")
+			for (let i = 0; i < 3; i++) await fireToolExecutionEnd("todos")
 			expect(earlyNudgeCalls()).toHaveLength(0)
 
 			await fireToolExecutionEnd("read")
