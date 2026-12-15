@@ -9,6 +9,7 @@ import {
 	type ResolvedReviewPanel,
 	type ReviewOrchestrationProgress,
 	type ReviewPanelProgress,
+	type ReviewPanelRestoredProgress,
 	type ReviewPanelResult,
 	resolveReviewPanel,
 	runReviewPanel,
@@ -152,7 +153,7 @@ function cliDirectories(ctx: ExtensionCommandContext) {
 }
 
 interface Reporter {
-	scope: (target: ResolvedReviewTarget, runDirectory?: string) => void
+	scope: (target: ResolvedReviewTarget, runDirectory?: string, restored?: ReviewPanelRestoredProgress) => void
 	selection: (selection: ResolvedReviewPanel) => void
 	progress: (progress: ReviewPanelProgress) => void
 	orchestration: (progress: ReviewOrchestrationProgress) => void
@@ -195,7 +196,7 @@ function reviewResultSummary(
 
 interface ReviewProgressTracker {
 	model(): ReviewProgressModel | undefined
-	scope(target: ResolvedReviewTarget): void
+	scope(target: ResolvedReviewTarget, restored?: ReviewPanelRestoredProgress): void
 	selection(selection: ResolvedReviewPanel): void
 	progress(progress: ReviewPanelProgress): void
 	orchestration(progress: ReviewOrchestrationProgress): void
@@ -214,8 +215,8 @@ function reviewProgressTracker(): ReviewProgressTracker {
 	}
 	return {
 		model: () => model,
-		scope(target) {
-			model = { target }
+		scope(target, restored) {
+			model = { target, ...restored }
 			changed()
 		},
 		selection(selection) {
@@ -261,8 +262,8 @@ function nonTuiReporter(
 		)
 	}
 	return {
-		scope(target, runDirectory) {
-			tracker.scope(target)
+		scope(target, runDirectory, restored) {
+			tracker.scope(target, restored)
 			if (!visible) return
 			const scope = target.scope
 			scopeLines = [`Review ${scope.kind}; ${scope.files.changed} changed files`]
@@ -349,8 +350,8 @@ function tuiReporter(
 		)
 	}
 	return {
-		scope(nextTarget) {
-			tracker.scope(nextTarget)
+		scope(nextTarget, _runDirectory, restored) {
+			tracker.scope(nextTarget, restored)
 			if (!visible) return
 			paint()
 		},
@@ -684,27 +685,38 @@ async function runHeadless(
 				throw new ReviewTargetError("missing_submit_tool", `Review startup is missing ${required}.`)
 		}
 		const execute = !isPlanReview(ctx)
-		report.scope(prepared.target)
+		if (!wrapUp) report.scope(prepared.target)
 		if (wrapUp) {
-			const result = await deps.wrapUp({
-				ctx,
-				pi,
-				outputDir: prepared.manifest.output_dir,
-				expected: {
-					baseSha: prepared.manifest.base_sha,
-					headSha: prepared.manifest.head_sha,
-					checkoutPath: prepared.manifest.checkout_path,
-					contextDir: prepared.manifest.context_dir,
+			let restored = false
+			let result: ReviewPanelResult
+			try {
+				result = await deps.wrapUp({
+					ctx,
+					pi,
 					outputDir: prepared.manifest.output_dir,
-				},
-				execute,
-				environmentGaps: headlessEnvironmentGaps(),
-				deadline: prepared.deadlineMs,
-				signal: termination.signal,
-				onProgress: report.progress,
-				onOrchestrationProgress: report.orchestration,
-				onChildUsage: (usage) => emitReviewChildUsage(usage),
-			})
+					expected: {
+						baseSha: prepared.manifest.base_sha,
+						headSha: prepared.manifest.head_sha,
+						checkoutPath: prepared.manifest.checkout_path,
+						contextDir: prepared.manifest.context_dir,
+						outputDir: prepared.manifest.output_dir,
+					},
+					execute,
+					environmentGaps: headlessEnvironmentGaps(),
+					deadline: prepared.deadlineMs,
+					signal: termination.signal,
+					onProgress: report.progress,
+					onOrchestrationProgress: report.orchestration,
+					onRestore: (persisted) => {
+						restored = true
+						report.scope(prepared.target, undefined, persisted)
+					},
+					onChildUsage: (usage) => emitReviewChildUsage(usage),
+				})
+			} finally {
+				// A missing or unreadable persisted panel never advanced beyond setup.
+				if (!restored) report.scope(prepared.target)
+			}
 			if (getParsedCliArgs().options["allow-install"] === true && result.state.allowInstall !== true) {
 				announceReviewNotice(
 					ctx,
