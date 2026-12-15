@@ -255,7 +255,6 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	BASH_CONTROL_TOOL_NAME,
 	...FERMENT_V2_TOOL_NAMES,
 	...TODO_TOOL_NAMES,
-
 ]
 
 /** Open or queued permission prompts per event bus (a session's own and its

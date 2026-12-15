@@ -45,7 +45,7 @@ const TODO_STATUS_PARAMETER = Type.Union([
 ])
 
 const SCOPE_DESCRIPTION =
-	'Which todo list to target. Omit for auto-routing: while exactly one ferment step is running, writes go to that step\'s list; otherwise they go to the global list. To target a specific list, pass {kind:"global"}, {kind:"ferment-step",phaseId:"...",stepId:"..."}. The ferment phase scope ({kind:"ferment",phaseId}) is managed by the ferment lifecycle and cannot be written directly.'
+	'Which todo list to target. Omit it, pass "global", or pass {kind:"global"} to use the only supported list. New writes accept only global.'
 
 const ACTIVE_FORM_DESCRIPTION =
 	"Present-continuous label shown while the item is in progress, e.g. 'Writing auth tests'. Not a category tag like 'task' or 'step'."
@@ -207,7 +207,6 @@ export function projectTodoCall(current: readonly TodoItem[], params: TodosToolP
 						status: edit.status ?? todo.status,
 						activeForm: edit.activeForm ?? todo.activeForm,
 						note: edit.note ?? todo.note,
-						_syncKey: todo._syncKey,
 					}
 				: { ...todo },
 		)
@@ -312,17 +311,11 @@ function isNoOpListWrite(incoming: WriteTodosParams["todos"], current: readonly 
 
 /** Check whether a projection equals the current list (edit-mode no-op). */
 function projectionsMatch(projected: readonly TodoDraft[], current: readonly TodoItem[]): boolean {
-	const folded: WriteTodosParams["todos"] = projected.map((draft) => {
-		// Strip the internal field before the store-semantics comparison —
-		// carried through anyway (reducer + current both keep it).
-		const { _syncKey: _ignored, ...rest } = draft as TodoDraft & { _syncKey?: string }
-		return rest
-	})
-	return isNoOpListWrite(folded, current)
+	return isNoOpListWrite([...projected], current)
 }
 
 /** Replace-list args never carry back the fields the model cannot see in
- *  state injection (activeForm, note) or the stored-internal _syncKey, so a
+ *  state injection (activeForm, note), so a
  *  routine rewrite would silently wipe them. Merge them forward from the
  *  stored item for drafts that keep an existing id: omission preserves the
  *  stored value, an explicit value (including "") replaces it. Id-less
@@ -343,7 +336,6 @@ function mergeDraftFieldsWithStored(
 			...draft,
 			activeForm: draft.activeForm ?? existing.activeForm,
 			note: draft.note ?? existing.note,
-			_syncKey: existing._syncKey,
 		}
 	})
 	return merged ? result : drafts

@@ -9197,17 +9197,7 @@ describe("inline worker permissions", () => {
 			parents.push({ harness: parent, ctx: parentCtx })
 		}
 		const worker = createPermissionsHarness(
-			[
-				"read",
-				"write",
-				"edit",
-				"bash",
-				"Skill",
-				"questionnaire",
-				"todos",
-				"web_search",
-				"debug_locals",
-			],
+			["read", "write", "edit", "bash", "Skill", "questionnaire", "todos", "web_search", "debug_locals"],
 			{},
 			undefined,
 			createWorkerPermissionsExtension({

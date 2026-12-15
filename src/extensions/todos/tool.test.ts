@@ -203,7 +203,7 @@ describe("todos full-list mode", () => {
 		unsubscribe()
 	})
 
-	it("merges back invisible fields on id-matched rewrites: activeForm, note, _syncKey survive status flips", async () => {
+	it("merges back invisible fields on id-matched rewrites: activeForm and note survive status flips", async () => {
 		const tools = registeredTools()
 		const ctx = fakeCtx("session")
 		await tools.todos.execute(
@@ -215,7 +215,6 @@ describe("todos full-list mode", () => {
 						status: "in_progress",
 						activeForm: "doing alpha",
 						note: "first note",
-						_syncKey: "anchor",
 					},
 					{ content: "bravo", status: "pending", note: "second note" },
 				],
@@ -244,7 +243,6 @@ describe("todos full-list mode", () => {
 			status: "completed",
 			activeForm: "doing alpha",
 			note: "first note",
-			_syncKey: "anchor",
 		})
 		expect(after.find((todo) => todo.id === 2)).toMatchObject({ status: "in_progress", note: "second note" })
 
@@ -408,7 +406,7 @@ describe("todos edit mode (update/add/remove)", () => {
 			"seed",
 			{
 				todos: [
-					{ content: "alpha", status: "in_progress", activeForm: "doing alpha", note: "a", _syncKey: "anchor" },
+					{ content: "alpha", status: "in_progress", activeForm: "doing alpha", note: "a" },
 					{ content: "bravo", status: "pending" },
 					{ content: "charlie", status: "pending" },
 				],
@@ -444,7 +442,6 @@ describe("todos edit mode (update/add/remove)", () => {
 			status: "completed",
 			activeForm: "doing alpha",
 			note: "a",
-			_syncKey: "anchor",
 		})
 		expect(after.find((todo) => todo.id === 2)?.status).toBe("in_progress")
 		expect(after.find((todo) => todo.id === 3)?.status).toBe("pending")
@@ -729,5 +726,4 @@ describe("todos confirm mode (the check-in path)", () => {
 			expect(result.content[0].text).toContain("non-negative integer")
 		}
 	})
-
 })
