@@ -10,13 +10,14 @@ import {
 	readPrReportingPreferences,
 	writePrReportingConflict,
 	writePrReportingConsent,
+	writePrReportingPolicy,
 } from "../../config.js"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, reconcilePrReportingConsent } from "./consent-migration.js"
-import { effectivePrReportingConsent } from "./policy.js"
+import { effectivePrReportingConsent, prReportingConsentHeld } from "./policy.js"
 
 installKimchiHostPorts()
 
@@ -178,6 +179,76 @@ describe("PR reporting policy concurrency", () => {
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingPreferences(configPath).consent).toBe("on")
 		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("does not adopt a policy mirror installed during a read-only fallback", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		const original = bridge.readReportingConsentSnapshot
+		const gate = deferredSignal()
+		let reading = false
+		vi.spyOn(bridge, "readReportingConsentSnapshot").mockImplementation(async (root) => {
+			if (!reading) {
+				reading = true
+				await gate.wait
+			}
+			return original(root)
+		})
+		vi.mocked(lock).mockRejectedValueOnce(Object.assign(new Error("policy lock denied"), { code: "EACCES" }))
+		const pending = reconcilePrReportingConsent(agentDir, configPath)
+		await waitForHook(() => reading)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		writePrReportingPolicy("on", "off", configPath)
+		await bridge.setReportingConsent(agentDir, "on")
+		gate.signal()
+		await expect(pending).resolves.toBe("error")
+		expect(readPrReportingPreferences(configPath).consent).toBe("off")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("preserves a command choice completed before forced activation", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		const writer = vi.mocked(bridge.setReportingConsent).getMockImplementation()
+		if (!writer) throw new Error("missing consent writer to wrap")
+		const gate = deferredSignal()
+		let writing = false
+		vi.spyOn(bridge, "setReportingConsent").mockImplementation(async (root, choice, options) => {
+			if (!writing) {
+				writing = true
+				await gate.wait
+			}
+			return writer(root, choice, options)
+		})
+		const command = choosePrReportingConsent(agentDir, "on", configPath)
+		await waitForHook(() => writing)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		const activation = reconcilePrReportingConsent(agentDir, configPath)
+		gate.signal()
+		await expect(command).resolves.toBe("synchronized")
+		await activation
+		expect(readPrReportingPreferences(configPath).consent).toBe("on")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "on" })
+		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("repairs an overtaken mirror while enforcement remains active", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await reconcilePrReportingConsent(agentDir, configPath)
+		await bridge.setReportingConsent(agentDir, "off")
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPreferences(configPath).consent).toBe("off")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("does not activate FORCE_ON without metadata or its consent lock", async () => {
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		vi.mocked(lock).mockRejectedValueOnce(Object.assign(new Error("policy lock denied"), { code: "EACCES" }))
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("error")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingPreferences(configPath).consent).toBeUndefined()
+		expect(prReportingConsentHeld(configPath, agentDir)).toBe(true)
 	})
 
 	it.each([false, true])("does not repair policy without its consent lock (malformed: %s)", async (malformed) => {

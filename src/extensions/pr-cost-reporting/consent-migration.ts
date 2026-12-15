@@ -135,9 +135,11 @@ async function recordPrReportingConflict(
 	choice: PrReportingConsent,
 	legacy: ReportingConsentSnapshot,
 	configPath: string | undefined,
+	pauseMirror = true,
 ): Promise<void> {
 	writePrReportingConflict(choice, legacy, configPath)
-	if (legacy.choice === "off" || readPrReportingPreferences(configPath).sync?.state !== "conflict") return
+	if (!pauseMirror || legacy.choice === "off" || readPrReportingPreferences(configPath).sync?.state !== "conflict")
+		return
 	try {
 		await setReportingConsent(agentDir, "off")
 	} catch (error) {
@@ -257,6 +259,46 @@ async function withPrReportingLock<T>(
 	}
 }
 
+function requiresReportingLock(configPath?: string): boolean {
+	const policy = readPrReportingPolicy(configPath)
+	return prReportingEnforcement() !== undefined || policy.policy !== undefined || policy.invalid
+}
+
+/** Acquisition failure permits a read-only assessment, never preference adoption or mirror writes. */
+async function reconcileReadonlyPrReportingConsent(
+	agentDir: string,
+	configPath?: string,
+): Promise<ConsentMigrationOutcome> {
+	if (requiresReportingLock(configPath)) throw new Error("reporting policy requires its consent lock")
+	const legacy = await readReportingConsentSnapshot(agentDir)
+	const preferences = readPrReportingPreferences(configPath)
+	// Policy may have engaged while the snapshot was awaiting I/O. Never inherit that mirror now.
+	if (requiresReportingLock(configPath)) throw new Error("reporting policy requires its consent lock")
+	if (hasPrReportingConflict(configPath)) return "blocked"
+	const decision = decidePrReportingSync({
+		config: preferences.consent,
+		sync: preferences.sync,
+		legacy,
+		invalidSync: preferences.invalidSync,
+	})
+	switch (decision.action) {
+		case "blocked":
+			return "blocked"
+		case "unchanged":
+		case "synchronize":
+			return "unchanged"
+		case "conflict":
+		case "stale":
+			await recordPrReportingConflict(agentDir, decision.choice, legacy, configPath, false)
+			return "conflict"
+		case "initialize":
+			return !preferences.consent && legacy.choice === "follow-telemetry" ? "unchanged" : "error"
+		case "adopt-legacy":
+		case "apply-config":
+			return "error"
+	}
+}
+
 /** Repair both a failed mirror write and an overtaken value, never recording a new user choice. */
 async function synchronizeEnforcedMirror(agentDir: string, enforcement: "on" | "off"): Promise<void> {
 	const legacy = await readReportingConsentSnapshot(agentDir)
@@ -312,12 +354,7 @@ export async function reconcilePrReportingConsent(
 		return await withPrReportingLock(
 			agentDir,
 			() => reconcilePrReportingConsentWithinLock(agentDir, configPath),
-			() => {
-				const policy = readPrReportingPolicy(configPath)
-				if (prReportingEnforcement() || policy.policy || policy.invalid)
-					throw new Error("reporting policy requires its consent lock")
-				return reconcileStoredPrReportingConsent(agentDir, configPath)
-			},
+			() => reconcileReadonlyPrReportingConsent(agentDir, configPath),
 		)
 	} catch (error) {
 		console.error(`kimchi: could not reconcile PR reporting policy: ${configErrorMessage(error)}`)
