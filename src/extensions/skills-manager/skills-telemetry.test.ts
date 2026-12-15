@@ -111,7 +111,7 @@ describe("registerSkillsTelemetry", () => {
 				event: "session_state",
 				counts: { bundled: 0, harness: 0, agent: 0, config: 0, project: 0 },
 				catalogChars: 0,
-				issueCount: 3,
+				issueTotal: 3,
 			},
 			{ event: "issue", kind: "duplicate_name", count: 2 },
 			{ event: "issue", kind: "missing_description", count: 1 },
@@ -129,7 +129,7 @@ describe("registerSkillsTelemetry", () => {
 		await pi.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, ctx)
 
 		expect(getSessionSkillIssues(ctx.sessionManager.getSessionId())).toBeUndefined()
-		expect(published).toEqual([expect.not.objectContaining({ issueCount: expect.anything() })])
+		expect(published).toEqual([expect.not.objectContaining({ issueTotal: expect.anything() })])
 		expect(published[0]).toMatchObject({ event: "session_state" })
 	})
 
@@ -151,7 +151,7 @@ describe("registerSkillsTelemetry", () => {
 
 		await pi.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, ctx)
 
-		expect(published).toEqual([expect.objectContaining({ event: "session_state", issueCount: 0 })])
+		expect(published).toEqual([expect.objectContaining({ event: "session_state", issueTotal: 0 })])
 	})
 
 	it("publishes the session state once per session start", async () => {

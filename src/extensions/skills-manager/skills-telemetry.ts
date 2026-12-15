@@ -85,12 +85,12 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 		// Recorded when the session was prompted (skill-issues.ts); absent if
 		// this run did not start from a prompt, and then left out, not 0.
 		const issues = getSessionSkillIssues(sessionId)
-		const issueCount = issues ? SKILL_ISSUE_KINDS.reduce((sum, kind) => sum + (issues[kind] ?? 0), 0) : undefined
+		const issueTotal = issues ? SKILL_ISSUE_KINDS.reduce((sum, kind) => sum + (issues[kind] ?? 0), 0) : undefined
 		publish({
 			event: "session_state",
 			counts,
 			catalogChars: measureSkillsCatalog(systemPrompt),
-			...(issueCount !== undefined ? { issueCount } : {}),
+			...(issueTotal !== undefined ? { issueTotal } : {}),
 		})
 		for (const kind of SKILL_ISSUE_KINDS) {
 			const count = issues?.[kind]

@@ -63,7 +63,7 @@ function handleSessionState(tm: TelemetryContext, payload: Record<string, unknow
 	const counts = asRecord(payload.counts)
 	if (!counts || !isCount(payload.catalogChars)) return
 	if (!SOURCES.every((source) => isCount(counts[source]))) return
-	if (payload.issueCount !== undefined && !isCount(payload.issueCount)) return
+	if (payload.issueTotal !== undefined && !isCount(payload.issueTotal)) return
 	const count = (source: SkillRootKind) => counts[source] as number
 	tm.emit(SKILLS_TELEMETRY_RECORDS.SESSION_STATE, {
 		"skills.discovered_count": SOURCES.reduce((sum, source) => sum + count(source), 0),
@@ -73,7 +73,7 @@ function handleSessionState(tm: TelemetryContext, payload: Record<string, unknow
 		"skills.count_config": count("config"),
 		"skills.count_project": count("project"),
 		"skills.catalog_chars": payload.catalogChars,
-		...(payload.issueCount !== undefined ? { "skills.issue_count": payload.issueCount } : {}),
+		...(payload.issueTotal !== undefined ? { "skills.issue_total": payload.issueTotal } : {}),
 		turn_index: tm.currentOrNextTurn(),
 	})
 }
