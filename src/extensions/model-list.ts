@@ -1,7 +1,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { getModelDescription, getModelThinkingLevels } from "../models.js"
+import { getModelDescription, getModelThinkingEngageable, getModelThinkingLevels } from "../models.js"
 import { thinkingColumnValue } from "../thinking-levels.js"
 import { isAutoRoutedModel, splitModelDisplayName } from "./auto-model/constants.js"
 import { resolveEffectiveModel } from "./auto-model/state.js"
@@ -81,17 +81,35 @@ export function resolveModelThinkingLevels(
 }
 
 /**
+ * Whether the /thinking control can do anything for this model. Undefined
+ * when the registry has no entry (custom providers) — callers treat that
+ * as engageable, preserving the pre-registry display for them.
+ */
+export function resolveModelThinkingEngageable(
+	model: Model<Api>,
+	getEngageable: (ref: string) => boolean | undefined = getModelThinkingEngageable,
+): boolean {
+	return getEngageable(modelRefFromModel(model)) ?? true
+}
+
+/**
  * One pipe-separated listing row:
  * `model | context | thinking | vision | reasoning`, plus a trailing
  * description segment when available. The thinking cell renders curated
  * levels (comma+space, canonical order) or falls back to `on`/`off` from the
- * reasoning flag when the model has no curated levels.
+ * reasoning flag when the model has no curated levels — `off` when thinking
+ * cannot be engaged at all (no level map on the config).
  */
-export function formatModelListingLine(model: Model<Api>, description?: string, thinkingLevels?: string[]): string {
+export function formatModelListingLine(
+	model: Model<Api>,
+	description?: string,
+	thinkingLevels?: string[],
+	thinkingEngageable = true,
+): string {
 	const parts = [
 		modelRefFromModel(model),
 		String(model.contextWindow),
-		thinkingColumnValue(thinkingLevels, model.reasoning),
+		thinkingColumnValue(thinkingLevels, model.reasoning, thinkingEngageable),
 		model.input.includes("image") ? "yes" : "no",
 		model.reasoning ? "yes" : "no",
 	]
@@ -104,7 +122,7 @@ export default function modelListExtension(pi: ExtensionAPI) {
 		name: "list_models",
 		label: "List Models",
 		description:
-			"List available models with their characteristics as a table: model (provider/modelId ref), context window, thinking levels, vision, reasoning, and description when available. The thinking column shows the model's curated thinking levels as a comma-separated list in canonical order: off, minimal, low, medium, high, xhigh, max. 'on' means curated thinking without discrete levels (provider default applies), 'not curated' means the model reasons but its thinking levels have not been curated, and 'off' means it does not think. Use the ref (provider/modelId) values from this list with the set_model tool to switch models, or as the model parameter of the Agent tool when spawning subagents.",
+			"List available models with their characteristics as a table: model (provider/modelId ref), context window, thinking levels, vision, reasoning, and description when available. The thinking column shows the model's curated thinking levels as a comma-separated list in canonical order: off, minimal, low, medium, high, xhigh, max. 'on' means curated thinking without discrete levels (provider default applies), 'not curated' means the model reasons but its thinking levels have not been curated, and 'off' means it either does not think or its thinking cannot be engaged from the CLI (reasoning-inherent models — the reasoning column says which). Use the ref (provider/modelId) values from this list with the set_model tool to switch models, or as the model parameter of the Agent tool when spawning subagents.",
 		parameters: Type.Object({}),
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx: ExtensionContext) {
 			const lines: string[] = []
@@ -118,7 +136,14 @@ export default function modelListExtension(pi: ExtensionAPI) {
 				const sorted = [...models].sort((a, b) => modelRefFromModel(a).localeCompare(modelRefFromModel(b)))
 				lines.push(MODEL_LISTING_HEADER)
 				for (const model of sorted) {
-					lines.push(formatModelListingLine(model, resolveModelDescription(model), resolveModelThinkingLevels(model)))
+					lines.push(
+						formatModelListingLine(
+							model,
+							resolveModelDescription(model),
+							resolveModelThinkingLevels(model),
+							resolveModelThinkingEngageable(model),
+						),
+					)
 				}
 			}
 

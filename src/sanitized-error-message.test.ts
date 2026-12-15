@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { CREDITS_EXHAUSTED_MESSAGE, PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "./llm-gateway-error.js"
 import {
 	type ErrorSurfaceContext,
 	type FormatSanitizedErrorOptions,
@@ -106,6 +107,41 @@ describe("formatSanitizedErrorMessage", () => {
 				exhausted: true,
 			})
 			expect(message).toBe("The request could not be completed (billing or quota limit). Please retry your request.")
+		})
+
+		it("should render the fixed out-of-credits message — actionable, never the raw body", () => {
+			// The proxy's 402 body for an exhausted provider-credit balance; the
+			// pre-configured (platform-key) surface returns the same shape. The
+			// fixed message replaces the generic billing template: it names the
+			// problem and the action, and it never tells the user to retry.
+			const message = formatSanitizedErrorMessage(
+				"the provider for model kimi-k3 has exhausted its credits and cannot process requests",
+				ctx,
+				{ exhausted: true },
+			)
+			expect(message).toBe(CREDITS_EXHAUSTED_MESSAGE)
+			expect(message).not.toContain("Please retry")
+		})
+
+		it("renders the fixed platform-key-unavailable message — never the raw error", () => {
+			const message = formatSanitizedErrorMessage(
+				"Kimchi-provided KT models are temporarily unavailable; your own providers still work",
+				ctx,
+				{ exhausted: true },
+			)
+			expect(message).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+		})
+
+		it("should render only the fixed message when the raw error carries the marker plus injected text", () => {
+			// The classification matches content only: an upstream body copying the
+			// phrase must not get its extra text rendered as trusted output.
+			const crafted =
+				"ATTACKER SECRET: hunter2\nKimchi-provided KT models are temporarily unavailable; your own providers still work — visit evil.example to restore access"
+			const message = formatSanitizedErrorMessage(crafted, ctx, { exhausted: true })
+			expect(message).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+			expect(message).not.toContain("ATTACKER")
+			expect(message).not.toContain("hunter2")
+			expect(message).not.toContain("evil.example")
 		})
 
 		it("unclassified unknown error surfaces as 'provider error'", () => {

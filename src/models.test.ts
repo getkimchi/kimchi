@@ -18,6 +18,7 @@ import {
 	discoverModelsConfig,
 	getModelDescription,
 	getModelLabel,
+	getModelThinkingEngageable,
 	getModelThinkingLevels,
 	getModelVirtualIdentity,
 	injectExperimentalProvider,
@@ -1792,6 +1793,12 @@ describe("model thinking levels registry (/model table THINKING column)", () => 
 		expect(getModelThinkingLevels("kimchi-dev/glm-5-fp8")).toEqual(["low", "high", "max"])
 		expect(getModelThinkingLevels("kimchi-dev/minimax-m3")).toEqual([])
 		expect(getModelThinkingLevels("kimchi-dev/claude-sonnet-4-6")).toBeUndefined()
+
+		// Thinking engageability follows the level map: curated models with a
+		// map (gateway dialect) can engage /thinking; reasoning-inherent models
+		// without one (KT) cannot.
+		expect(getModelThinkingEngageable("kimchi-dev/kimi-k2.5")).toBe(true)
+		expect(getModelThinkingEngageable("kimchi-dev/minimax-m3")).toBe(true)
 	})
 
 	it("stamps curated-none models so the wire carries no explicit effort", async () => {
@@ -2328,5 +2335,35 @@ describe("model picker labels", () => {
 		})
 		expect(getModelLabel("kimchi-dev/openai/gpt-5.5")).toBe("gpt-5.5 (kimchi-dev/openai)")
 		expect(getModelLabel("kimchi-dev/openai-codex/gpt-5.5")).toBe("gpt-5.5 (kimchi-dev/openai-codex, subscription)")
+	})
+
+	it("should label a managed provider's sibling row with the platform-key marker, not the row name", () => {
+		// The KT shape: the org's own registration ("kt-test") next to the
+		// managed row ("KT") — the raw names are guesswork, the managed label
+		// must say whose key serves.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt": block("kt-test", "kimi-k3"),
+			"kimchi-dev/kt_cloud": block("KT", "kimi-k3"),
+		})
+		expect(getModelLabel("kimchi-dev/kt/kimi-k3")).toBe("kimi-k3 (kt-test)")
+		expect(getModelLabel("kimchi-dev/kt_cloud/kimi-k3")).toBe("kimi-k3 (KT — Kimchi-managed)")
+	})
+
+	it("should label a managed row even when no sibling block serves the model", () => {
+		// Provenance is not conditional on a sibling existing: a managed-only
+		// model must still say whose key serves it.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt_cloud": block("KT", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt_cloud/solar-pro4")).toBe("solar-pro4 (KT — Kimchi-managed)")
+	})
+
+	it("should not label an own-registration row when no sibling block serves the model", () => {
+		// Instance names exist to tell own registrations apart — alone, they
+		// are noise.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt": block("kt-test", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt/solar-pro4")).toBeUndefined()
 	})
 })

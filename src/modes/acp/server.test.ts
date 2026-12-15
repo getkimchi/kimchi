@@ -9566,6 +9566,46 @@ describe("terminal turn errors surface instead of silent end_turn", () => {
 		expect((err as { data?: unknown }).data).toEqual({ kind: "provider_5xx", httpStatusCode: 503 })
 	})
 
+	// The ACP wire contract: a present data.kind is what clients branch on.
+	// These two pin the PR's new reasons explicitly — the platform-key 503
+	// (previously provider_5xx) and the out-of-credits 402 (previously
+	// unclassified, so no data at all).
+	it("surfaces data.kind platform_key_unavailable for the platform-key 503", async () => {
+		const fake = new FakeAgentSession("session-kind-platform-key")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent("Kimchi-provided KT models are temporarily unavailable; your own providers still work"),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-platform-key", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "platform_key_unavailable" })
+	})
+
+	it("surfaces data.kind credits_exhausted for the out-of-credits 402", async () => {
+		const fake = new FakeAgentSession("session-kind-credits")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent(
+					"the provider for model glm-5.3-flash has exhausted its credits and cannot process requests",
+				),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-credits", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "credits_exhausted" })
+	})
+
 	// Each retry attempt carries its own message object, and preservation is
 	// write-once per object — so the terminal error must come from the FINAL
 	// attempt's preserved raw text, never a stale first-attempt error.

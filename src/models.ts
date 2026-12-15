@@ -626,6 +626,24 @@ export function getModelThinkingLevels(key: string): ModelThinkingLevel[] | unde
 	return modelThinkingLevelsRegistry().get(key)
 }
 
+type ThinkingEngageableRegistry = Map<string, boolean>
+
+function modelThinkingEngageableRegistry(): ThinkingEngageableRegistry {
+	const globals = process as typeof process & { __kimchiThinkingEngageable?: ThinkingEngageableRegistry }
+	if (!(globals.__kimchiThinkingEngageable instanceof Map)) {
+		globals.__kimchiThinkingEngageable = new Map()
+	}
+	return globals.__kimchiThinkingEngageable
+}
+
+/** Whether the /thinking control can do anything for a model: the persisted
+ * config carries a thinking level map, so a level selection maps onto the
+ * wire. Reasoning-inherent models without one (KT) reason but take no
+ * thinking parameter — the control is inert for them. */
+export function getModelThinkingEngageable(key: string): boolean | undefined {
+	return modelThinkingEngageableRegistry().get(key)
+}
+
 /** @internal — test hook clearing the process-global registry. */
 export function __clearModelThinkingLevelsForTest(): void {
 	modelThinkingLevelsRegistry().clear()
@@ -645,10 +663,20 @@ export function getModelLabel(key: string): string | undefined {
 	return modelLabelRegistry().get(key)
 }
 
+/** Managed (platform-key) provider types: these blocks serve on Kimchi's own
+ * key — the label states the vendor and the operator, so whose key serves
+ * (and what it bills) is visible on every managed row. */
+const MANAGED_PROVIDER_LABELS: Record<string, string> = {
+	kt_cloud: "KT — Kimchi-managed",
+}
+
 /** A model offered by several provider blocks gets one entry per block labelled
- *  with the provider instance name (block id when the feed names none); the
- *  ChatGPT-subscription block adds "subscription". Rebuilt from the full
- *  provider set on every registration. */
+ *  with the provider instance name (block id when the feed names none) — those
+ *  names exist to tell own registrations apart, so they apply only when a
+ *  sibling row needs telling apart. Managed (platform-key) blocks carry their
+ *  fixed label on EVERY row (single-block ones too — provenance is not
+ *  conditional on a sibling existing); the ChatGPT-subscription block adds
+ *  "subscription". Rebuilt from the full provider set on every registration. */
 function registerModelLabels(
 	providers: Record<string, { models?: Array<{ id: string; providerName?: string }> } | undefined>,
 ): void {
@@ -662,10 +690,12 @@ function registerModelLabels(
 		}
 	}
 	for (const [id, blocks] of blocksById) {
-		if (blocks.length < 2) continue
 		for (const block of blocks) {
 			const model = providers[block]?.models?.find((candidate) => candidate.id === id)
-			const instance = model?.providerName ?? block
+			const subProvider = block.startsWith("kimchi-dev/") ? block.slice("kimchi-dev/".length) : block
+			const managed = MANAGED_PROVIDER_LABELS[subProvider]
+			if (!managed && blocks.length < 2) continue
+			const instance = managed ?? model?.providerName ?? block
 			const subscription = block === CODEX_PROVIDER_ID ? ", subscription" : ""
 			labels.set(`${block}/${id}`, `${id} (${instance}${subscription})`)
 		}
@@ -685,6 +715,7 @@ export function registerModelInfoFromProviders(
 				id: string
 				description?: string
 				thinkingLevels?: ModelThinkingLevel[]
+				thinkingLevelMap?: unknown
 				providerName?: string
 				virtual?: "other"
 			}>
@@ -702,6 +733,7 @@ export function registerModelInfoFromProviders(
 			// is absent (uncurated).
 			if (Array.isArray(model.thinkingLevels)) registerModelThinkingLevels(key, model.thinkingLevels)
 			else modelThinkingLevelsRegistry().delete(key)
+			modelThinkingEngageableRegistry().set(key, model.thinkingLevelMap !== undefined)
 			if (model.virtual !== undefined) modelVirtualRegistry.set(key, model.virtual)
 			else modelVirtualRegistry.delete(key)
 		}
