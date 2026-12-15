@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { withCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isAgentWorker } from "../agent-worker-context.js"
+import { prUrlTelemetryAllowed } from "../pr-cost-reporting/consent.js"
 import { getPRWatcher } from "../pr-watch/index.js"
 import { createSystemPromptBlocks } from "../prompt-construction/system-prompt-blocks.js"
 import { observedCommandDirectory } from "../pull-request-status/command-anchor.js"
@@ -133,11 +134,16 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 				pr = await findRunPullRequest(run, directory, controller.signal)
 				if (pr || controller.signal.aborted) break
 			}
-			if (!pr || currentFermentRun(sessionId)?.id !== run.id) return
+			if (!pr) return
+			// The consent read can wait on the reporting queue lock, so it happens before the run is
+			// re-checked: a run that stops, is replaced or ends while it is pending sends no event, and
+			// nothing is awaited between the check and the emission itself.
+			const includePrUrl = await prUrlTelemetryAllowed()
+			if (currentFermentRun(sessionId)?.id !== run.id) return
 
 			data.publishSeen = false
 			const found = { ...run, pullRequestUrl: pr.url }
-			fermentRunPrOpened(pi, found, pr.provider, reusedExisting)
+			fermentRunPrOpened(pi, found, pr.provider, reusedExisting, includePrUrl)
 			const watcher = getPRWatcher(ctx.sessionManager)
 			const result = await watchFermentPR(pr, { watcher, ctx, signal: controller.signal })
 			fermentRunPrWatchStarted(pi, found, result)

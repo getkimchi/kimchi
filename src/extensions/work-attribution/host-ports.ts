@@ -1,12 +1,12 @@
 import { resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { type HostPorts, setDefaultHostPorts } from "@getkimchi/kimchi-bridge/reconcile"
-import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { loadConfig, readGitToken, readPrReportingConsent, resolveEndpoints } from "../../config.js"
+import { loadConfig, readGitToken, resolveEndpoints } from "../../config.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import { readE2eSeam } from "../e2e-seam.js"
+import { readLivePrReportingConsent } from "../pr-cost-reporting/consent.js"
 import { trackPRCostMetric } from "../telemetry/pr-cost.js"
 
 /**
@@ -69,7 +69,7 @@ export function kimchiHostPorts(): HostPorts {
 		endpoints: (cwd) => resolveEndpoints({ cwd }),
 		orgPolicy: () => ({ resourceEnabled: (id) => isResourceEnabled(id) }),
 		telemetryConsent: isTelemetryEnabled,
-		reportingConsent: () => readPrReportingConsent(undefined, prReportingConsentAgentDir(resolve(getAgentDir()))),
+		reportingConsent: () => readLivePrReportingConsent(),
 		metric: trackPRCostMetric,
 		fetch: (input, init) => fetch(input, init),
 	}

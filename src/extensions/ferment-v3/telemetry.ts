@@ -15,7 +15,9 @@ export type FermentRunTelemetryEvent =
 	  }
 	| {
 			name: "ferment_v3.pr_opened"
-			attributes: { run_id: string; provider: "github" | "gitlab"; reused_existing: boolean }
+			// pr_url is the provider's own PR URL, sent only when the user's PR-reporting choice allows
+			// it; the key is absent otherwise, leaving the event exactly what it is without consent.
+			attributes: { run_id: string; provider: "github" | "gitlab"; reused_existing: boolean; pr_url?: string }
 	  }
 	| {
 			name: "ferment_v3.pr_watch_started"
@@ -52,10 +54,17 @@ export function fermentRunPrOpened(
 	run: FermentRun,
 	provider: "github" | "gitlab",
 	reusedExisting: boolean,
+	includePrUrl: boolean,
 ): void {
+	const prUrl = includePrUrl ? run.pullRequestUrl : undefined
 	emit(pi, {
 		name: "ferment_v3.pr_opened",
-		attributes: { run_id: run.id, provider, reused_existing: reusedExisting },
+		attributes: {
+			run_id: run.id,
+			provider,
+			reused_existing: reusedExisting,
+			...(prUrl === undefined ? {} : { pr_url: prUrl }),
+		},
 	})
 }
 
