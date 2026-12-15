@@ -1,7 +1,14 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent"
-import { Box, Container, SettingsList, type SettingsListTheme, visibleWidth } from "@earendil-works/pi-tui"
+import {
+	Box,
+	type Component,
+	Container,
+	SettingsList,
+	type SettingsListTheme,
+	visibleWidth,
+} from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolBlockView } from "../components/tool-block.js"
 import { createContext } from "./__mocks__/context.js"
@@ -18,13 +25,14 @@ import registerToolGrouping, {
 	maybeInjectCollapseWorkSetting,
 	patchAddChild,
 	renderWorkRow,
+	renderWorkRowFooter,
 	resetToolGroupingSessionState,
 	rowHint,
 } from "./tool-grouping.js"
 import { patchAssistantMessageRender } from "./tool-rendering.js"
 import type { FoldSegment } from "./work-collapse/fold-plan.js"
 import { collectFoldUnits, resetFoldPlanCache } from "./work-collapse/fold-units.js"
-import { messagePartKind } from "./work-collapse/message-parts.js"
+import { messagePartKind, tagThinkingPart } from "./work-collapse/message-parts.js"
 import { setQuietWorkOverrideForTest } from "./work-collapse/quiet-work.js"
 import { classifyTool } from "./work-collapse/tool-category.js"
 import { applyExpandStep, getWorkViewLevel, isRowOpen, toggleRowOpen } from "./work-collapse/view-state.js"
@@ -1448,6 +1456,690 @@ describe("fold render patches", () => {
 		expect(d.render(80).length).toBeGreaterThan(0)
 		// The click toggled a row, not a tool's full output.
 		expect(a.expanded).toBe(false)
+	})
+
+	function withRows<T>(rows: number, run: () => T): T {
+		const previous = process.stdout.rows
+		process.stdout.rows = rows
+		try {
+			return run()
+		} finally {
+			process.stdout.rows = previous
+		}
+	}
+
+	function mouseAt(y: number, extra: Record<string, unknown> = {}): any {
+		return { type: "click", button: "left", x: 2, y, width: 80, height: 100, ...extra }
+	}
+
+	function footerY(component: any, width = 80): number {
+		const y = plain(component.render(width)).findIndex((line: string) => line.includes("click to collapse"))
+		expect(y).toBeGreaterThanOrEqual(0)
+		return y
+	}
+
+	describe("tool-member footers", () => {
+		function directToolRows() {
+			const tools = [tool("A"), tool("B"), tool("C"), tool("D"), tool("E"), tool("F")]
+			const parent = chat(...tools.slice(0, 3), message([x("BETWEEN_ROWS")]), ...tools.slice(3))
+			return { parent, tools }
+		}
+
+		it("draws one footer after the final member of a long open tool row", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const parent = chat(tool("A"), tool("B"), tool("C"))
+				const lines = plain(parent.render(80))
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("call-C")))
+				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("result-C")))
+			})
+		})
+
+		it("keeps short open and folded rows without a footer", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				const parent = chat(tool("A"), tool("B"), tool("C"))
+				process.stdout.rows = 10_000
+				applyExpandStep({ level: "open" })
+				expect(text(parent.render(80))).not.toContain("click to collapse")
+
+				process.stdout.rows = 2
+				applyExpandStep({ level: "folded" })
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).not.toContain("click to collapse")
+			})
+		})
+
+		it("suppresses the footer in full output", async () => {
+			const rows = process.stdout.rows
+			process.stdout.rows = 2
+			try {
+				settings.mode = "tools"
+				await startSession(() => true)
+				applyExpandStep({ level: "open" })
+				const parent = chat(tool("A"), tool("B"), tool("C"))
+				expect(getWorkViewLevel()).toBe("open")
+				expect(text(parent.render(80))).not.toContain("click to collapse")
+			} finally {
+				process.stdout.rows = rows
+				await endSession()
+			}
+		})
+
+		it("places a footer for a row opened by an individual click", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				const { parent, tools } = directToolRows()
+				parent.render(80)
+				const first = tools[0]
+				const header = plain(first.render(80)).findIndex((line: string) => line.includes("Done ·"))
+				expect(first.handleMouse({ type: "click", button: "left", x: 2, y: header, width: 80, height: 10 })).toEqual({
+					handled: true,
+				})
+
+				const lines = plain(parent.render(80))
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("result-C")))
+				expect(text(lines)).not.toContain("call-F")
+			})
+		})
+
+		it("matches the terminal-height boundary through the render patch", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const parent = chat(tool("A"), tool("B"), tool("C"))
+				process.stdout.rows = 10_000
+				const contentHeight = parent.render(80).length
+				expect(contentHeight).toBeGreaterThan(0)
+
+				process.stdout.rows = contentHeight
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).not.toContain("click to collapse")
+
+				process.stdout.rows = contentHeight - 1
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).toContain("click to collapse")
+			})
+		})
+
+		it.each([
+			["default", 1, false],
+			["default", 2, false],
+			["default", 5, false],
+			["default", 10, false],
+			["default", 20, false],
+			["default", 21, true],
+			["default", 80, true],
+			["outlines", 1, false],
+			["outlines", 2, false],
+			["outlines", 5, false],
+			["outlines", 10, false],
+			["outlines", 20, false],
+			["outlines", 21, true],
+			["outlines", 80, true],
+		] as const)("fits a %s footer at width %i", (mode, width, showsLabel) => {
+			const segment = segmentOf([mockTool("A"), mockTool("B")])
+			const lines = renderWorkRowFooter(segment, width, renderTheme, mode)
+			expect(lines.some((line) => line.includes("click to collapse"))).toBe(showsLabel)
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+			if (!showsLabel) expect(lines).toEqual([])
+		})
+
+		it("renders every direct tool exactly once while measuring a long open row", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const tools = [tool("A"), tool("B"), tool("C")]
+				const renders = tools.map((child) => vi.spyOn(child, "render"))
+				const parent = chat(...tools)
+				expect(text(parent.render(80))).toContain("click to collapse")
+				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
+			})
+		})
+
+		it("preserves one original render when footer processing fails for a normal member", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				chat(tool("A"), tool("B"), c)
+				const originalPartRenders = c.contentBox.children.map((part: Component) => vi.spyOn(part, "render"))
+				const setHeader = vi.spyOn(ToolBlockView.prototype, "setHeader").mockImplementationOnce(() => {
+					throw new Error("footer boom")
+				})
+
+				const lines = c.render(80)
+				setHeader.mockRestore()
+				for (const render of originalPartRenders) expect(render).toHaveBeenCalledTimes(1)
+				expect(lines).toEqual(classicToolRender.call(c, 80))
+				expect(text(lines)).not.toContain("click to collapse")
+			})
+		})
+
+		it("folds a footer row on left click without calling the member mouse handler", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const [a, b, c] = [tool("A"), tool("B"), tool("C")]
+				const memberMouse = vi.fn()
+				c.contentBox.handleMouse = memberMouse
+				chat(a, b, c).render(80)
+				expect(c.handleMouse(mouseAt(footerY(c)))).toEqual({ handled: true })
+				expect(isRowOpen("A")).toBe(false)
+				expect(memberMouse).not.toHaveBeenCalled()
+			})
+		})
+
+		it("folds only the first of two open rows when its footer is clicked", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const { parent, tools } = directToolRows()
+				parent.render(80)
+				expect(tools[2].handleMouse(mouseAt(footerY(tools[2])))).toEqual({ handled: true })
+				const output = text(parent.render(80))
+				expect(isRowOpen("A")).toBe(false)
+				expect(isRowOpen("D")).toBe(true)
+				expect(output).not.toContain("call-C")
+				expect(output).toContain("call-F")
+				expect(output.match(/click to collapse/g)).toHaveLength(1)
+			})
+		})
+
+		it("does not toggle a footer for press, non-left click, or pointer movement", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				chat(tool("A"), tool("B"), c).render(80)
+				const y = footerY(c)
+				expect(c.handleMouse(mouseAt(y, { type: "press" }))).toBeUndefined()
+				expect(c.handleMouse(mouseAt(y, { button: "right" }))).toBeUndefined()
+				expect(c.handleMouse(mouseAt(y, { type: "move", button: "none" }))).toBeUndefined()
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+
+		it("preserves forwarding and coordinate shifts for clicks outside a footer", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const [a, b, c] = [tool("A"), tool("B"), tool("C")]
+				const ownerMouse = vi.fn()
+				const memberMouse = vi.fn()
+				a.contentBox.handleMouse = ownerMouse
+				c.contentBox.handleMouse = memberMouse
+				chat(a, b, c).render(80)
+
+				c.handleMouse(mouseAt(0))
+				expect(memberMouse).toHaveBeenLastCalledWith(expect.objectContaining({ y: 0 }))
+				const memberLines = plain(c.render(80))
+				c.handleMouse(mouseAt(1))
+				expect(memberMouse).toHaveBeenLastCalledWith(expect.objectContaining({ y: 1 }))
+				c.handleMouse(mouseAt(memberLines.length))
+				// The existing tool handler clamps a click below its own content to
+				// its result region; the grouping patch must not alter that behaviour.
+				expect(memberMouse).toHaveBeenLastCalledWith(expect.objectContaining({ y: 1 }))
+
+				const ownerCallY = plain(a.render(80)).findIndex((line: string) => line.includes("call-A"))
+				const ownerHeaderHeight = ownerCallY
+				a.handleMouse(mouseAt(ownerCallY))
+				expect(ownerCallY - ownerHeaderHeight).toBe(0)
+				expect(ownerMouse).toHaveBeenLastCalledWith(expect.objectContaining({ y: 1 }))
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+
+		it("clears an old footer hit region after folding and rerendering", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				const parent = chat(tool("A"), tool("B"), c)
+				parent.render(80)
+				const oldY = footerY(c)
+				c.handleMouse(mouseAt(oldY))
+				parent.render(80)
+				expect(c.render(80)).toEqual([])
+				c.handleMouse(mouseAt(oldY))
+				expect(isRowOpen("A")).toBe(false)
+			})
+		})
+
+		it("removes an invisible footer and its hit region after narrowing below 21", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				chat(tool("A"), tool("B"), c).render(80)
+				const oldY = footerY(c)
+				const narrow = plain(c.render(20))
+				expect(text(narrow)).not.toContain("click to collapse")
+				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+				c.handleMouse(mouseAt(oldY, { width: 20 }))
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+
+		it("clears a stale footer after a render failure and returns the classic fallback", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const a = tool("A")
+				const b = tool("B")
+				const c = tool("C")
+				chat(a, b, c).render(80)
+				const oldY = footerY(c)
+				const setHeader = vi.spyOn(ToolBlockView.prototype, "setHeader").mockImplementationOnce(() => {
+					throw new Error("boom")
+				})
+				const fallback = c.render(80)
+				setHeader.mockRestore()
+				expect(fallback).toEqual(classicToolRender.call(c, 80))
+				c.handleMouse(mouseAt(oldY))
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+
+		it("consumes a stale footer in full output and leaves no hit target afterward", async () => {
+			const previous = process.stdout.rows
+			process.stdout.rows = 2
+			let full = false
+			try {
+				settings.mode = "tools"
+				await startSession(() => full)
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				const parent = chat(tool("A"), tool("B"), c)
+				parent.render(80)
+				const oldY = footerY(c)
+				full = true
+				expect(c.handleMouse(mouseAt(oldY))).toEqual({ handled: true })
+				expect(isRowOpen("A")).toBe(true)
+				full = false
+				c.handleMouse(mouseAt(oldY))
+				expect(isRowOpen("A")).toBe(true)
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).toContain("call-C")
+			} finally {
+				process.stdout.rows = previous
+				await endSession()
+			}
+		})
+	})
+
+	describe("assistant-member footers", () => {
+		function assistantOwnedRow() {
+			const m = message([th("plan"), call("A"), call("B"), th("tail")])
+			const a = tool("A")
+			const b = tool("B")
+			// Fold units enumerate a message's visible parts at its parent position.
+			// Put the direct tools first so the trailing thought is the row's final member.
+			const parent = chat(a, b, m)
+			const owner = (m as any).contentContainer.children.findLast(
+				(part: object) => messagePartKind(part) === "thinking",
+			)
+			const ownerMouse = vi.fn(() => ({ handled: true as const }))
+			owner.handleMouse = ownerMouse
+			return { m, parent, a, b, ownerMouse }
+		}
+
+		function messageBeforeToolsRow() {
+			const m = message([th("plan"), call("A"), call("B"), th("tail")])
+			const a = tool("A")
+			const b = tool("B")
+			const parent = chat(m, a, b)
+			return { m, parent, a, b }
+		}
+
+		function fullyVisibleAssistantRow() {
+			const a = tool("A")
+			const b = tool("B")
+			const m = message([th("tail")])
+			const parent = chat(a, b, m)
+			return { m, parent, a, b }
+		}
+
+		function openToolsMode(): void {
+			settings.mode = "tools"
+			applyExpandStep({ level: "open" })
+		}
+
+		it("lets trailing assistant thinking own the footer and folds through the assistant mouse path", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent, a, b, ownerMouse } = assistantOwnedRow()
+				const parts = (m as any).contentContainer.children as Component[]
+				const renders = parts.map((part) => vi.spyOn(part, "render"))
+
+				const output = plain(parent.render(80))
+				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const footer = output.findIndex((line) => line.includes("click to collapse"))
+				const assistantRow = output.findIndex((line) => line.includes("read 2 files"))
+				const trailingThinking = output.findLastIndex((line) => line.includes("THINKING_LABEL"))
+				expect(assistantRow).toBeGreaterThanOrEqual(0)
+				expect(footer).toBeGreaterThan(assistantRow)
+				expect(footer).toBeGreaterThan(trailingThinking)
+				expect(text(a.render(80))).not.toContain("click to collapse")
+				expect(text(b.render(80))).not.toContain("click to collapse")
+				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
+
+				const y = footerY(m)
+				expect(m.handleMouse(mouseAt(y))).toEqual({ handled: true })
+				expect(ownerMouse).not.toHaveBeenCalled()
+				expect(isRowOpen("A")).toBe(false)
+				expect(text(parent.render(80))).not.toContain("call-B")
+			})
+		})
+
+		it("uses actual message-then-tools order for placement, complete height, and the B click path", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent, b } = messageBeforeToolsRow()
+				const memberMouse = vi.fn()
+				b.contentBox.handleMouse = memberMouse
+
+				process.stdout.rows = 2
+				const longOutput = plain(parent.render(80))
+				expect(longOutput.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(longOutput.findIndex((line) => line.includes("result-B"))).toBeGreaterThanOrEqual(0)
+				expect(longOutput.findIndex((line) => line.includes("click to collapse"))).toBeGreaterThan(
+					longOutput.findIndex((line) => line.includes("result-B")),
+				)
+
+				process.stdout.rows = 10_000
+				resetFoldPlanCache()
+				const unfootered = plain(parent.render(80))
+				const contentHeight = unfootered.length
+				expect(text(unfootered)).not.toContain("click to collapse")
+				const assistantLines = plain(m.render(80))
+				expect(assistantLines).toEqual(unfootered.slice(0, assistantLines.length))
+
+				process.stdout.rows = contentHeight
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).not.toContain("click to collapse")
+
+				process.stdout.rows = contentHeight - 1
+				resetFoldPlanCache()
+				const output = plain(parent.render(80))
+				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(output.findIndex((line) => line.includes("click to collapse"))).toBeGreaterThan(
+					output.findIndex((line) => line.includes("result-B")),
+				)
+				expect(text(m.render(80))).not.toContain("click to collapse")
+
+				process.stdout.rows = 2
+				resetFoldPlanCache()
+				parent.render(80)
+				const y = footerY(b)
+				expect(b.handleMouse(mouseAt(y))).toEqual({ handled: true })
+				expect(memberMouse).not.toHaveBeenCalled()
+				expect(isRowOpen("A")).toBe(false)
+				expect(text(parent.render(80))).not.toContain("call-B")
+			})
+		})
+
+		it("records a fully visible assistant message instead of taking the unrelated all-visible early return", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent, a, b } = fullyVisibleAssistantRow()
+				const output = plain(parent.render(80))
+				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const footer = output.findIndex((line) => line.includes("click to collapse"))
+				const trailingThinking = output.findIndex((line) => line.includes("THINKING_LABEL"))
+				expect(trailingThinking).toBeGreaterThanOrEqual(0)
+				expect(footer).toBeGreaterThan(trailingThinking)
+				expect(text(a.render(80))).not.toContain("click to collapse")
+				expect(text(b.render(80))).not.toContain("click to collapse")
+				expect(text(m.render(80))).toContain("click to collapse")
+			})
+		})
+
+		it("places the footer above answer text that follows the row in the same message", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const m = message([th("tail"), x("FINAL_ANSWER")])
+				const answer = (m as any).contentContainer.children.find((part: object) => messagePartKind(part) === "text")
+				const answerMouse = vi.fn(() => ({ handled: true as const }))
+				answer.handleMouse = answerMouse
+				const parent = chat(tool("A"), tool("B"), m)
+				parent.render(80)
+
+				const lines = plain(m.render(80))
+				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
+				const footer = lineOf("click to collapse")
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(lineOf("THINKING_LABEL")).toBeGreaterThanOrEqual(0)
+				expect(footer).toBeGreaterThan(lineOf("THINKING_LABEL"))
+				expect(lineOf("FINAL_ANSWER")).toBeGreaterThan(footer)
+
+				// The answer moved down by the footer, and its clicks must follow it.
+				m.handleMouse(mouseAt(lineOf("FINAL_ANSWER"), { height: lines.length }))
+				expect(answerMouse).toHaveBeenCalledWith(expect.objectContaining({ y: 0 }))
+				expect(isRowOpen("A")).toBe(true)
+
+				expect(m.handleMouse(mouseAt(footer, { height: lines.length }))).toEqual({ handled: true })
+				expect(isRowOpen("A")).toBe(false)
+				expect(text(parent.render(80))).toContain("FINAL_ANSWER")
+			})
+		})
+
+		it("places the footer above the next row when one message ends a row and starts another", () => {
+			withRows(2, () => {
+				openToolsMode()
+				// Pi's own renderer, the fallback of thinking-steps, draws one part per
+				// thinking block. Thinking-steps merges them, so join two messages' parts.
+				const m = message([x("NOTE"), th("plan"), call("C"), call("D")])
+				const container = (m as any).contentContainer
+				container.children = [...(message([th("tail")]) as any).contentContainer.children, ...container.children]
+				const owner = container.children.findLast((part: object) => messagePartKind(part) === "thinking")
+				const ownerMouse = vi.fn(() => ({ handled: true as const }))
+				owner.handleMouse = ownerMouse
+				chat(tool("A"), tool("B"), m, tool("C"), tool("D")).render(80)
+
+				const lines = plain(m.render(80))
+				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				const note = lines.findIndex((line) => line.includes("NOTE"))
+				const nextRow = lines.findIndex((line) => line.includes("read 2 files"))
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const tail = lines.findIndex((line) => line.includes("THINKING_LABEL"))
+				expect(tail).toBeGreaterThanOrEqual(0)
+				expect(footer).toBeGreaterThan(tail)
+				expect(note).toBeGreaterThan(footer)
+				expect(nextRow).toBeGreaterThan(note)
+
+				const ownerLine = lines.findLastIndex((line) => line.includes("THINKING_LABEL"))
+				m.handleMouse(mouseAt(ownerLine, { height: lines.length }))
+				expect(ownerMouse).toHaveBeenCalledTimes(1)
+
+				expect(m.handleMouse(mouseAt(footer, { height: lines.length }))).toEqual({ handled: true })
+				expect(isRowOpen("A")).toBe(false)
+				expect(isRowOpen("C")).toBe(true)
+				const refolded = plain(m.render(80))
+				const header = refolded.findIndex((line) => line.includes("read 2 files"))
+				expect(m.handleMouse(mouseAt(header, { height: refolded.length }))).toEqual({ handled: true })
+				expect(isRowOpen("C")).toBe(false)
+			})
+		})
+
+		it("does not estimate heights when layout metadata is unavailable and still renders each part once", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent } = fullyVisibleAssistantRow()
+				expect(text(parent.render(80))).toContain("click to collapse")
+
+				const container = (m as any).contentContainer
+				const parts = container.children as Component[]
+				const renders = parts.map((part) => vi.spyOn(part, "render"))
+				// Warm the real width-60 render and its cache before hiding the layout.
+				// Upstream Container.render itself returns this.childLines.lines, so a
+				// no-op setter can only model unreadable metadata on a cached render.
+				expect(text(m.render(60))).toContain("click to collapse")
+				Object.defineProperty(container, "childLines", {
+					configurable: true,
+					get: () => undefined,
+					set: () => {},
+				})
+				let output: string[] = []
+				expect(() => {
+					output = plain(m.render(60))
+				}).not.toThrow()
+				expect(output.join("\n")).toContain("THINKING_LABEL")
+				expect(output.join("\n")).not.toContain("click to collapse")
+				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
+			})
+		})
+
+		it.each(["child identity", "width"] as const)("ignores stale layout metadata on %s mismatch", (mismatch) => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent } = fullyVisibleAssistantRow()
+				expect(text(parent.render(80))).toContain("click to collapse")
+
+				const container = (m as any).contentContainer
+				const layout = container.childLines
+				expect(Array.isArray(layout?.parts)).toBe(true)
+				container.childLines =
+					mismatch === "width"
+						? { ...layout, width: layout.width + 1 }
+						: { ...layout, children: [...layout.children].reverse() }
+				const output = text(m.render(80))
+				expect(output).toContain("THINKING_LABEL")
+				expect(output).not.toContain("click to collapse")
+			})
+		})
+
+		it("clears an assistant footer hit region after folding and rerendering", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent, ownerMouse } = assistantOwnedRow()
+				parent.render(80)
+				const oldY = footerY(m)
+				expect(m.handleMouse(mouseAt(oldY))).toEqual({ handled: true })
+				parent.render(80)
+				expect(isRowOpen("A")).toBe(false)
+				m.handleMouse(mouseAt(oldY))
+				expect(isRowOpen("A")).toBe(false)
+				expect(ownerMouse).not.toHaveBeenCalled()
+			})
+		})
+
+		it("clears an assistant footer hit region after full output rerenders without it", async () => {
+			const previous = process.stdout.rows
+			process.stdout.rows = 2
+			let full = false
+			try {
+				await startSession(() => full)
+				openToolsMode()
+				const { m, parent } = fullyVisibleAssistantRow()
+				parent.render(80)
+				const oldY = footerY(m)
+				full = true
+				resetFoldPlanCache()
+				expect(text(m.render(80))).not.toContain("click to collapse")
+				m.handleMouse(mouseAt(oldY))
+				expect(isRowOpen("A")).toBe(true)
+				full = false
+				resetFoldPlanCache()
+				expect(text(parent.render(80))).toContain("call-B")
+			} finally {
+				process.stdout.rows = previous
+				await endSession()
+			}
+		})
+
+		it("clears an assistant footer hit region after narrowing below 21", () => {
+			withRows(2, () => {
+				openToolsMode()
+				const { m, parent } = fullyVisibleAssistantRow()
+				parent.render(80)
+				const oldY = footerY(m)
+				const narrow = plain(m.render(20))
+				expect(narrow.join("\n")).not.toContain("click to collapse")
+				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+				m.handleMouse(mouseAt(oldY, { width: 20 }))
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+	})
+
+	describe("footers next to content that folding never hides", () => {
+		const longLines = (label: string) => Array.from({ length: 40 }, (_, index) => `${label}_${index}`)
+
+		/** Make the message's first part of this kind 40 lines high. */
+		function grow(m: any, kind: "text" | "thinking", label: string): void {
+			const part = m.contentContainer.children.find((child: object) => messagePartKind(child) === kind)
+			part.render = () => longLines(label)
+		}
+
+		it("keeps a short open row without a footer while a long answer streams below it", () => {
+			withRows(30, () => {
+				settings.mode = "all"
+				setQuietWorkOverrideForTest(true)
+				applyExpandStep({ level: "open" })
+				const answer = message([x("ANSWER")])
+				grow(answer, "text", "ANSWER")
+				const output = text(chat(message([call("A")]), tool("A"), answer).render(80))
+				expect(output).toContain("result-A")
+				expect(output).toContain("ANSWER_39")
+				expect(output).not.toContain("click to collapse")
+			})
+		})
+
+		it("keeps a short open row without a footer below long shown thinking", () => {
+			withRows(30, () => {
+				settings.mode = "all"
+				setQuietWorkOverrideForTest(true)
+				applyExpandStep({ level: "open" })
+				const thinking = message([th("plan"), call("A")])
+				// The fixture builds hidden thinking; ctrl+t shows it.
+				for (const part of (thinking as any).contentContainer.children)
+					if (messagePartKind(part) === "thinking") tagThinkingPart(part, { collapsed: false, label: false })
+				grow(thinking, "thinking", "THOUGHT")
+				const output = text(chat(thinking, tool("A")).render(80))
+				expect(output).toContain("THOUGHT_39")
+				expect(output).toContain("result-A")
+				expect(output).not.toContain("click to collapse")
+			})
+		})
+
+		it("draws the footer of a long quiet-work row above the live note", () => {
+			withRows(2, () => {
+				settings.mode = "all"
+				setQuietWorkOverrideForTest(true)
+				applyExpandStep({ level: "open" })
+				const a = tool("A")
+				const parent = chat(message([call("A")]), a, message([x("LIVE_NOTE")]))
+				const lines = plain(parent.render(80))
+				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(lineOf("click to collapse")).toBeGreaterThan(lineOf("result-A"))
+				expect(lineOf("LIVE_NOTE")).toBeGreaterThan(lineOf("click to collapse"))
+				expect(a.handleMouse(mouseAt(footerY(a)))).toEqual({ handled: true })
+				expect(isRowOpen("A")).toBe(false)
+				expect(text(parent.render(80))).toContain("LIVE_NOTE")
+			})
+		})
+	})
+
+	it.each([
+		["regular", false],
+		["fullscreen", true],
+	] as const)("in the %s TUI a long open row shows a footer: %s", (uiMode, shown) => {
+		withRows(2, () => {
+			settings.mode = "tools"
+			applyExpandStep({ level: "open" })
+			const tools = [tool("A"), tool("B")]
+			for (const child of tools) child.ui = { ...child.ui, mode: uiMode }
+			const output = text(chat(...tools).render(80))
+			expect(output).toContain("result-B")
+			expect(output.includes("click to collapse")).toBe(shown)
+		})
 	})
 
 	it("a member expanded by a click does not make the row hint say collapse", async () => {

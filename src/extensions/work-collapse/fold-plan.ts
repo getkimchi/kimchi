@@ -55,6 +55,11 @@ export type FoldRole =
 	/** Row header. `renderSelf`: also render the owner's own content below it. */
 	| { kind: "row"; segment: FoldSegment; renderSelf: boolean }
 
+export interface FoldMemberPlacement {
+	readonly segment: FoldSegment
+	readonly ownsFooter: boolean
+}
+
 export interface FoldPlan {
 	/** Only segments that got a row. */
 	segments: FoldSegment[]
@@ -62,6 +67,8 @@ export interface FoldPlan {
 	hasCurrentTurnRow: boolean
 	/** Unknown refs are `normal`. */
 	roleOf(ref: object): FoldRole
+	/** Only for parts that fold with a row, not for parts that always stay visible. */
+	memberPlacementOf(ref: object): FoldMemberPlacement | undefined
 }
 
 /**
@@ -289,6 +296,7 @@ export function planFold(
 	const roles = new Map<object, FoldRole>()
 	const segments: FoldSegment[] = []
 	const segmentOfTool = new Map<object, FoldSegment>()
+	const memberPlacements = new Map<object, FoldMemberPlacement>()
 
 	const kept = keptNoteIndexes(units, mode, options)
 	const keptRefs = new Set([...kept].map((index) => units[index]?.ref))
@@ -324,6 +332,13 @@ export function planFold(
 		roles.set(owner.ref, { kind: "row", segment, renderSelf: open || isLive(owner, options.quiet) })
 		for (const member of rest) roles.set(member.ref, open || isLive(member, options.quiet) ? NORMAL : HIDDEN)
 		for (const member of visible) roles.set(member.ref, NORMAL)
+
+		// Visible parts stay on screen when the row folds, so they do not make the
+		// row longer. The regular TUI gets no mouse clicks, so it has no footer.
+		const footerOwner = open && !options.regularTui ? candidates.at(-1) : undefined
+		for (const member of candidates) {
+			memberPlacements.set(member.ref, { segment, ownsFooter: member === footerOwner })
+		}
 	}
 
 	const newest = segments.at(-1)
@@ -356,5 +371,6 @@ export function planFold(
 		segments,
 		hasCurrentTurnRow: segments.some((segment) => segment.tools.some((tool) => currentTurn.has(tool.ref))),
 		roleOf: (ref) => roles.get(ref) ?? NORMAL,
+		memberPlacementOf: (ref) => memberPlacements.get(ref),
 	}
 }
