@@ -89,7 +89,7 @@ describe("registerSkillsTelemetry", () => {
 		expect(published).toEqual([
 			{
 				event: "session_state",
-				counts: { bundled: 2, harness: 1, agent: 0, config: 0, project: 1 },
+				counts: { bundled: 2, harness: 1, external: 1 },
 				catalogChars: measureSkillsCatalog(systemPrompt),
 			},
 		])
@@ -109,7 +109,7 @@ describe("registerSkillsTelemetry", () => {
 		expect(published).toEqual([
 			{
 				event: "session_state",
-				counts: { bundled: 0, harness: 0, agent: 0, config: 0, project: 0 },
+				counts: { bundled: 0, harness: 0, external: 0 },
 				catalogChars: 0,
 				issueTotal: 3,
 			},
@@ -140,7 +140,7 @@ describe("registerSkillsTelemetry", () => {
 			listSessionSkills: () => [],
 		})
 
-		reportLoad({ trigger: "autoload", name: "pdf", success: false, entryPath: `${BUNDLED}/pdf/SKILL.md` }, CWD)
+		reportLoad({ trigger: "autoload", name: "pdf", success: false, entryPath: `${BUNDLED}/pdf/SKILL.md` })
 
 		expect(published).toEqual([{ event: "loaded", trigger: "autoload", name: "pdf", success: false }])
 	})
@@ -183,13 +183,31 @@ describe("registerSkillsTelemetry", () => {
 			createContext({ cwd: CWD }),
 		)
 
-		expect(published).toEqual([{ event: "loaded", trigger: "user", name: "lint", success: true, source: "project" }])
+		expect(published).toEqual([{ event: "loaded", trigger: "user", name: "lint", success: true, source: "external" }])
 	})
 
 	it("publishes a failed user load, without a source, for a skill pi does not know", async () => {
 		await pi.emit("input", { type: "input", text: "/skill:nope", source: "interactive" }, createContext())
 
 		expect(published).toEqual([{ event: "loaded", trigger: "user", name: "nope", success: false }])
+	})
+
+	it("keeps the shared parsed name when pi's literal-space lookup fails on a newline", async () => {
+		pi.getCommands.mockReturnValue([skillCommand("docx", `${BUNDLED}/docx/SKILL.md`)])
+
+		await pi.emit(
+			"input",
+			{ type: "input", text: "/skill:docx\nsummarize this", source: "interactive" },
+			createContext(),
+		)
+
+		expect(published).toEqual([{ event: "loaded", trigger: "user", name: "docx", success: false }])
+	})
+
+	it("publishes nothing when the shared parser finds no raw skill name", async () => {
+		await pi.emit("input", { type: "input", text: "/skill: docx", source: "interactive" }, createContext())
+
+		expect(published).toEqual([])
 	})
 
 	it("publishes nothing for ordinary prompts and extension-sent input", async () => {

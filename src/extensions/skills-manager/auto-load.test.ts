@@ -696,7 +696,6 @@ describe("createSkillAutoLoader", () => {
 			expect(reported(reportLoad)).toEqual([
 				{ trigger: "autoload", name: "pdf", success: true, entryPath: "/skills/pdf/SKILL.md" },
 			])
-			expect(reportLoad.mock.calls[0][1]).toBe(ctx.cwd)
 		})
 
 		it("reports a failed autoload when the skill can no longer be read", async () => {

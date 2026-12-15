@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { type ExtensionAPI, loadSkillsFromDir, type ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { loadSkillsFromDir, type ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { SKILLS_TELEMETRY_CHANNEL } from "../skills-manager/telemetry-events.js"
 import claudeCodeSkillsExtension from "./index.js"
 
@@ -106,7 +107,7 @@ describe("Claude Code skills extension", () => {
 		expect(published).toEqual([
 			[
 				SKILLS_TELEMETRY_CHANNEL,
-				{ event: "loaded", trigger: "model", name: "typescript-safety", success: true, source: "agent" },
+				{ event: "loaded", trigger: "model", name: "typescript-safety", success: true, source: "external" },
 			],
 		])
 	})
@@ -358,23 +359,20 @@ function registerExtension(configuredSkillPaths: () => string[] = () => []): {
 	handlers: RegisteredHandlers
 	fireSessionStart: (cwd: string) => void
 } {
+	const harness = createExtensionApi()
 	const tools: ToolDefinition[] = []
-	const handlers: RegisteredHandlers = {}
-	claudeCodeSkillsExtension(
-		{
-			registerTool: (tool: ToolDefinition) => tools.push(tool),
-			events: { emit: (channel: string, data: unknown) => published.push([channel, data]) },
-			on: (event: keyof RegisteredHandlers, handler: NonNullable<RegisteredHandlers[keyof RegisteredHandlers]>) => {
-				handlers[event] = handler as never
-			},
-		} as unknown as ExtensionAPI,
-		configuredSkillPaths,
-	)
+	harness.api.events.on(SKILLS_TELEMETRY_CHANNEL, (data) => published.push([SKILLS_TELEMETRY_CHANNEL, data]))
+	claudeCodeSkillsExtension(harness.api, configuredSkillPaths)
+	const handlers: RegisteredHandlers = {
+		resources_discover: harness.getHandlers("resources_discover")[0] as RegisteredHandlers["resources_discover"],
+		session_start: harness.getHandlers("session_start")[0] as RegisteredHandlers["session_start"],
+	}
 	return {
 		tools,
 		handlers,
 		fireSessionStart: (cwd: string) => {
 			handlers.session_start?.({ type: "session_start" }, { cwd })
+			tools.splice(0, tools.length, ...harness.getRegisteredTools())
 		},
 	}
 }

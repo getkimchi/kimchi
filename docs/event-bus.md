@@ -169,3 +169,19 @@ Unlike steer/loop-guard payloads, no `interactive` flag is emitted: the redactio
 Kill switch: `KIMCHI_DISABLE_REDACTION_EVENTS=1`.
 
 **Consumers:** `telemetry/index.ts` (forwards as `pii_redaction.redacted` / `pii_redaction.session_affected` / `pii_redaction.engine_degraded` OTLP records; `session_affected` fires once per session on the first redaction).
+
+---
+
+## 9. Skills Telemetry
+
+**Source:** `src/extensions/skills-manager/telemetry-events.ts`
+
+Single envelope channel discriminated by `payload.event`:
+
+| Channel | Payload discriminator | Events |
+|---|---|---|
+| `skills:telemetry` | `SkillsTelemetryEvent` | `session_state`, `issue`, `loaded` |
+
+`session_state` carries counts by telemetry source (`bundled`, `harness`, `external`), catalog size and optional issue total. `issue` carries one issue kind and count. `loaded` carries the trigger, success flag and, only on success, the source. Payloads never carry file paths, descriptions, skill contents or prompt text.
+
+**Consumers:** `telemetry/index.ts` (validates and forwards them as `skills.session_state`, `skill.issue` and `skill.loaded` OTLP records).

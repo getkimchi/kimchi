@@ -1,4 +1,3 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { Static } from "typebox"
 import { Type } from "typebox"
 import type { SkillManageResult, SkillManager } from "./skill-manager.js"
@@ -99,13 +98,7 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 				}),
 			),
 		}),
-		async execute(
-			_toolCallId: string,
-			params: { name: string; file_path?: string },
-			_signal: AbortSignal | undefined,
-			_onUpdate: unknown,
-			ctx: ExtensionContext,
-		) {
+		async execute(_toolCallId: string, params: { name: string; file_path?: string }) {
 			const result = await manager.view(params.name, params.file_path)
 			if (result.success) {
 				void tracker.bumpUse(params.name)
@@ -113,15 +106,12 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 			// A linked-file read is not a skill load: only the entry file brings
 			// the skill's instructions into context.
 			if (!params.file_path) {
-				reportLoad(
-					{
-						trigger: "model",
-						name: params.name,
-						success: result.success,
-						...(result.entry_path ? { entryPath: result.entry_path } : {}),
-					},
-					ctx.cwd,
-				)
+				reportLoad({
+					trigger: "model",
+					name: params.name,
+					success: result.success,
+					...(result.entry_path ? { entryPath: result.entry_path } : {}),
+				})
 			}
 			// Linked-file reads return the bare file content; entry-file loads
 			// get the full result shape (skill dir + linked map).

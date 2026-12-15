@@ -1458,7 +1458,7 @@ describe("session isolation (concurrent instances)", () => {
 
 		session.events.emit(SKILLS_TELEMETRY_CHANNEL, {
 			event: "session_state",
-			counts: { bundled: 9, harness: 0, agent: 4, config: 0, project: 1 },
+			counts: { bundled: 9, harness: 0, external: 5 },
 			catalogChars: 3000,
 		})
 		session.events.emit(SKILLS_TELEMETRY_CHANNEL, {
@@ -1480,9 +1480,9 @@ describe("session isolation (concurrent instances)", () => {
 
 	it("sends no skills records when telemetry is disabled", async () => {
 		const { SKILLS_TELEMETRY_CHANNEL } = await import("../skills-manager/telemetry-events.js")
-		const { events } = createMockApi()
+		const { api, events } = createMockApi()
 		const { default: ext } = await import("./index.js")
-		ext(makeConfig({ enabled: false }))({ on: vi.fn(), events } as unknown as ExtensionAPI)
+		ext(makeConfig({ enabled: false }))(api)
 
 		events.emit(SKILLS_TELEMETRY_CHANNEL, { event: "loaded", trigger: "user", name: "pdf", success: true })
 

@@ -75,8 +75,8 @@ export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPath
 
 /**
  * Report one Skill tool load on the skills telemetry channel. The tool only
- * loads skills from Claude Code's folders, which the skills telemetry counts
- * as the `agent` source; a failed load carries no source.
+ * loads skills from Claude Code's folders, which telemetry counts as
+ * `external`; every failed load carries no source.
  */
 function reportSkillLoad(pi: ExtensionAPI, name: string, success: boolean): void {
 	const fact: SkillLoadedTelemetry = {
@@ -84,7 +84,7 @@ function reportSkillLoad(pi: ExtensionAPI, name: string, success: boolean): void
 		trigger: "model",
 		name,
 		success,
-		...(success ? { source: "agent" } : {}),
+		...(success ? { source: "external" } : {}),
 	}
 	try {
 		pi.events.emit(SKILLS_TELEMETRY_CHANNEL, fact)

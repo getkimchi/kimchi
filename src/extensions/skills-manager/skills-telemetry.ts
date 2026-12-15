@@ -1,10 +1,8 @@
-import { homedir } from "node:os"
 import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent"
-import type { SkillRootKind } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { getSessionSystemPrompt } from "../../utils/session-system-prompt-store.js"
 import { measureSkillsCatalog } from "../prompt-construction/system-prompt.js"
 import { clearSessionSkillIssues, getSessionSkillIssues, SKILL_ISSUE_KINDS } from "./skill-issues.js"
-import { classifySkillPath } from "./skill-source.js"
+import { classifySkillPath, type SkillSource } from "./skill-source.js"
 import { parseSkillCommand } from "./skill-triggers.js"
 import { SKILLS_TELEMETRY_CHANNEL, type SkillLoadTrigger, type SkillsTelemetryEvent } from "./telemetry-events.js"
 
@@ -17,8 +15,8 @@ export interface SkillLoadFact {
 	entryPath?: string
 }
 
-/** Publishes a load fact; `cwd` is the session's, for the source label. */
-export type SkillLoadReporter = (fact: SkillLoadFact, cwd: string) => void
+/** Publishes one load fact. */
+export type SkillLoadReporter = (fact: SkillLoadFact) => void
 
 export interface SkillsTelemetryOptions {
 	bundledDir: string | null
@@ -35,12 +33,10 @@ export interface SkillsTelemetryOptions {
  * so one delivery is counted once.
  */
 export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemetryOptions): SkillLoadReporter {
-	const sourceOf = (entryPath: string, cwd: string): SkillRootKind =>
+	const sourceOf = (entryPath: string): SkillSource =>
 		classifySkillPath(entryPath, {
 			bundledDir: options.bundledDir,
 			harnessDir: options.harnessDir,
-			cwd,
-			homeDir: homedir(),
 		})
 
 	// Telemetry is best-effort: a failing subscriber must never break a load.
@@ -50,14 +46,14 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 		} catch {}
 	}
 
-	const reportLoad: SkillLoadReporter = (fact, cwd) => {
+	const reportLoad: SkillLoadReporter = (fact) => {
 		publish({
 			event: "loaded",
 			trigger: fact.trigger,
 			name: fact.name,
 			success: fact.success,
-			// A failed load has no source, even when a skill file was found.
-			...(fact.success && fact.entryPath ? { source: sourceOf(fact.entryPath, cwd) } : {}),
+			// Every failed load has no source, even when a skill file was found.
+			...(fact.success && fact.entryPath ? { source: sourceOf(fact.entryPath) } : {}),
 		})
 	}
 
@@ -78,8 +74,8 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 	pi.on("turn_start", (_event, ctx) => {
 		if (sessionStateSent) return
 		sessionStateSent = true
-		const counts: Record<SkillRootKind, number> = { bundled: 0, harness: 0, agent: 0, config: 0, project: 0 }
-		for (const skill of options.listSessionSkills()) counts[sourceOf(skill.filePath, ctx.cwd)] += 1
+		const counts: Record<SkillSource, number> = { bundled: 0, harness: 0, external: 0 }
+		for (const skill of options.listSessionSkills()) counts[sourceOf(skill.filePath)] += 1
 		const sessionId = ctx.sessionManager.getSessionId()
 		const systemPrompt = getSessionSystemPrompt(sessionId) ?? ""
 		// Recorded when the session was prompted (skill-issues.ts); absent if
@@ -101,21 +97,29 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 	// `/skill:<name>` (pi expands it after input handlers) and the ACP
 	// server's "Invoking skill: <name>" rewrite. pi expands only names it
 	// has a skill command for, so a missing command is a failed load.
-	pi.on("input", (event, ctx) => {
+	pi.on("input", (event) => {
 		if (event.source === "extension" || typeof event.text !== "string") return
 		const invoked = parseSkillCommand(event.text)
 		if (!invoked) return
-		const command = pi.getCommands().find((c) => c.source === "skill" && c.name === `skill:${invoked.name}`)
-		reportLoad(
-			{
-				trigger: "user",
-				name: invoked.name,
-				success: command !== undefined,
-				...(command?.sourceInfo.path ? { entryPath: command.sourceInfo.path } : {}),
-			},
-			ctx.cwd,
-		)
+		const lookupName = piSkillLookupName(event.text, invoked.name)
+		const command = pi.getCommands().find((c) => c.source === "skill" && c.name === `skill:${lookupName}`)
+		reportLoad({
+			trigger: "user",
+			name: invoked.name,
+			success: command !== undefined,
+			...(command?.sourceInfo.path ? { entryPath: command.sourceInfo.path } : {}),
+		})
 	})
 
 	return reportLoad
+}
+
+/** Match pi's `_expandSkillCommand` lookup for the raw form: its name ends at
+ *  the first literal SPACE, not at a newline. Only lookup success and path use
+ *  this name; the published name comes from the shared parser, so arguments
+ *  after a newline never become prompt text in the telemetry payload. */
+function piSkillLookupName(text: string, parsedName: string): string {
+	if (!text.startsWith("/skill:")) return parsedName
+	const spaceIndex = text.indexOf(" ")
+	return spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex)
 }
