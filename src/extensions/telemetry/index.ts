@@ -29,6 +29,7 @@ import { PERMISSION_EVENTS, type PermissionToolDecisionPayload } from "../permis
 import { PII_REDACTION_EVENTS } from "../pii-redaction/redaction-events.js"
 import { REMOTE_WORKSPACE_EVENTS } from "../remote-workspace/telemetry-events.js"
 import { SIDE_CHAT_EVENTS } from "../side-chat/side-chat-events.js"
+import { SKILLS_TELEMETRY_CHANNEL } from "../skills-manager/telemetry-events.js"
 import { STEER_EVENTS } from "../steer-events.js"
 import { WORK_COLLAPSE_EVENTS } from "../work-collapse/events.js"
 import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
@@ -56,6 +57,7 @@ import {
 	SIDE_CHAT_HISTORY_REOPENED_EVENT,
 	SIDE_CHAT_WRAPPED_EVENT,
 } from "./handlers/side-chat.js"
+import { handleSkillsTelemetry } from "./handlers/skills.js"
 import { handleSteerAborted, handleSteerFired, handleSteerOutcome } from "./handlers/steers.js"
 import { handleToolExecutionEnd, handleToolExecutionStart } from "./handlers/tools.js"
 import { getAcpAttributes } from "./handlers/utils.js"
@@ -714,6 +716,13 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		pi.events.on(MEMORY_TELEMETRY_CHANNEL, (raw) => {
 			if (!isCtxEnabled(telemetryCtx)) return
 			handleMemoryTelemetry(telemetryCtx, raw)
+		})
+
+		// Skill counts per session and skill loads (skills-manager). The
+		// translator sends a skill's name only for allowlisted bundled skills.
+		pi.events.on(SKILLS_TELEMETRY_CHANNEL, (raw) => {
+			if (!isCtxEnabled(telemetryCtx)) return
+			handleSkillsTelemetry(telemetryCtx, raw)
 		})
 
 		// Workflow domain events (kimchi-workflows): one envelope channel covers the whole contract.

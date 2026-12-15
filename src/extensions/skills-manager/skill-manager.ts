@@ -581,6 +581,9 @@ export class SkillManager {
 			linked_files?: Record<string, string[]>
 			skill_dir?: string
 			skill_file?: string
+			/** The entry file that was read, so callers can tell the skill's
+			 *  source. Internal: never pass it on to the model or a client. */
+			entry_path?: string
 		}
 	> {
 		const loc = await this._findSkill(name)
@@ -639,6 +642,7 @@ export class SkillManager {
 			...(!loc.singleFile ? { skill_dir: loc.skillDir } : {}),
 			...(loc.singleFile ? { skill_file: join(loc.skillDir, loc.entryFile) } : {}),
 			...(Object.keys(linked_files).length > 0 ? { linked_files } : {}),
+			entry_path: targetPath,
 		}
 	}
 

@@ -1,0 +1,193 @@
+import { readdirSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { TelemetryConfig } from "../../../config.js"
+import { logEvents } from "../otlp-test-utils.js"
+import { TelemetryContext } from "../session-context.js"
+import { BUNDLED_SKILL_NAMES, handleSkillsTelemetry, SKILLS_TELEMETRY_RECORDS } from "./skills.js"
+
+function makeConfig(): TelemetryConfig {
+	return {
+		enabled: true,
+		endpoint: "http://localhost:4318/v1/logs",
+		metricsEndpoint: "http://localhost:4318/v1/metrics",
+		headers: {},
+		apiKey: "",
+	}
+}
+
+const COUNTS = { bundled: 9, harness: 2, agent: 5, config: 1, project: 3 }
+
+describe("skills telemetry handler", () => {
+	let originalFetch: typeof globalThis.fetch
+
+	beforeEach(() => {
+		originalFetch = globalThis.fetch
+		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+	})
+
+	afterEach(() => {
+		globalThis.fetch = originalFetch
+	})
+
+	async function recorded(tm: TelemetryContext, eventName: string) {
+		tm.flushLogBuffer()
+		await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+		return logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter((e) => e.eventName === eventName)
+	}
+
+	it("emits skills.session_state with the per-source counts, their total and the catalog size", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 4210 })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
+		expect(record?.attrs).toMatchObject({
+			"skills.discovered_count": "20",
+			"skills.count_bundled": "9",
+			"skills.count_harness": "2",
+			"skills.count_agent": "5",
+			"skills.count_config": "1",
+			"skills.count_project": "3",
+			"skills.catalog_chars": "4210",
+			turn_index: "0",
+		})
+	})
+
+	it("adds skills.issue_count when the session's issues are known", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10, issueCount: 3 })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
+		expect(record?.attrs["skills.issue_count"]).toBe("3")
+	})
+
+	it("leaves skills.issue_count out when the session's issues are unknown", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10 })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
+		expect(record?.attrs).not.toHaveProperty("skills.issue_count")
+	})
+
+	it("emits skill.issue with the kind as a value and its count", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "issue", kind: "duplicate_name", count: 2 })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.ISSUE)
+		expect(record?.attrs).toMatchObject({
+			"skill.issue_kind": "duplicate_name",
+			"skill.issue_count": "2",
+			turn_index: "0",
+		})
+	})
+
+	it("emits skill.loaded with the name of a bundled skill on the allowlist", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "loaded", trigger: "autoload", name: "pdf", success: true, source: "bundled" })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(record?.attrs).toMatchObject({
+			"skill.trigger": "autoload",
+			"skill.source": "bundled",
+			"skill.name": "pdf",
+			"skill.success": "true",
+		})
+	})
+
+	it("never sends the name of a skill from another source, even one that reuses a bundled name", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: true, source: "project" })
+		handleSkillsTelemetry(tm, {
+			event: "loaded",
+			trigger: "user",
+			name: "acme_testing_ci",
+			success: true,
+			source: "harness",
+		})
+
+		const records = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(records).toHaveLength(2)
+		for (const record of records) expect(record.attrs["skill.name"]).toBeUndefined()
+		expect(records.map((r) => r.attrs["skill.source"])).toEqual(["project", "harness"])
+	})
+
+	it("sends no name for a bundled-source skill that is not on the allowlist", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, {
+			event: "loaded",
+			trigger: "model",
+			name: "internal-tool",
+			success: true,
+			source: "bundled",
+		})
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(record?.attrs["skill.name"]).toBeUndefined()
+		expect(record?.attrs["skill.source"]).toBe("bundled")
+	})
+
+	it("reports a failed load without a source or name", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: false })
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(record?.attrs["skill.success"]).toBe("false")
+		expect(record?.attrs["skill.source"]).toBeUndefined()
+		expect(record?.attrs["skill.name"]).toBeUndefined()
+	})
+
+	it("copies only contract fields: extra payload properties never reach the wire", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, {
+			event: "loaded",
+			trigger: "model",
+			name: "pdf",
+			success: true,
+			source: "bundled",
+			entryPath: "/home/someone/secret/SKILL.md",
+		})
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(Object.values(record?.attrs ?? {})).not.toContain("/home/someone/secret/SKILL.md")
+		expect(Object.keys(record?.attrs ?? {}).filter((key) => key.startsWith("skill."))).toEqual([
+			"skill.trigger",
+			"skill.source",
+			"skill.name",
+			"skill.success",
+		])
+	})
+})
+
+describe("skills telemetry handler: malformed payloads", () => {
+	it.each([
+		["a non-object", "loaded"],
+		["an unknown event", { event: "unloaded", trigger: "model", name: "pdf", success: true }],
+		["an unknown trigger", { event: "loaded", trigger: "hook", name: "pdf", success: true }],
+		["an unknown source", { event: "loaded", trigger: "model", name: "pdf", success: true, source: "npm" }],
+		["a non-boolean success", { event: "loaded", trigger: "model", name: "pdf", success: "yes" }],
+		["a missing count", { event: "session_state", counts: { ...COUNTS, project: undefined }, catalogChars: 1 }],
+		["a negative count", { event: "session_state", counts: { ...COUNTS, agent: -1 }, catalogChars: 1 }],
+		["a fractional catalog size", { event: "session_state", counts: COUNTS, catalogChars: 1.5 }],
+		["a negative issue total", { event: "session_state", counts: COUNTS, catalogChars: 1, issueCount: -1 }],
+		["an unknown issue kind", { event: "issue", kind: 'name "secret" collision', count: 1 }],
+		["a zero issue count", { event: "issue", kind: "duplicate_name", count: 0 }],
+		["a non-numeric issue count", { event: "issue", kind: "duplicate_name", count: "2" }],
+	])("drops %s", (_label, payload) => {
+		const tm = new TelemetryContext(makeConfig())
+		const emit = vi.spyOn(tm, "emit")
+		handleSkillsTelemetry(tm, payload)
+		expect(emit).not.toHaveBeenCalled()
+	})
+})
+
+describe("BUNDLED_SKILL_NAMES", () => {
+	it("lists exactly the skills shipped in resources/skills", () => {
+		const resourcesSkills = fileURLToPath(new URL("../../../../resources/skills", import.meta.url))
+		const shipped = readdirSync(resourcesSkills, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => entry.name)
+			.sort()
+		expect(shipped.length).toBeGreaterThan(0)
+		expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(shipped)
+	})
+})

@@ -58,6 +58,7 @@ import {
 	type TriggerOrigin,
 	type TriggerRegistry,
 } from "./skill-triggers.js"
+import type { SkillLoadReporter } from "./skills-telemetry.js"
 import { formatSkillViewResult } from "./tool.js"
 import type { UsageTracker } from "./usage.js"
 
@@ -94,6 +95,8 @@ interface SessionAutoLoad {
 	 *  index at agent start, so the entry's turnIndex is derived from
 	 *  completed turns, not the previous run's last turn_start. */
 	turnsCompleted: number
+	/** The session's working directory, for the telemetry source label. */
+	cwd: string
 	registry?: TriggerRegistry
 	/** In-flight registry build, so concurrent builders dedupe. */
 	building?: Promise<TriggerRegistry>
@@ -111,6 +114,8 @@ export interface SkillAutoLoadOptions {
 	/** Discovered-tier skills (project / npm / skillPaths), as resolved by
 	 *  pi. Defaults to none — index.ts wires the real source. */
 	listDiscovered?: () => readonly Skill[]
+	/** Publishes each auto-load (not compaction re-sends) to telemetry. */
+	reportLoad?: SkillLoadReporter
 }
 
 interface SteerDetails {
@@ -127,10 +132,11 @@ export function createSkillAutoLoader(
 	const resourceEnabled = options.isResourceEnabled ?? isResourceEnabled
 	const listDiscovered = options.listDiscovered ?? (() => [])
 
-	function sessionState(sessionId: string): SessionAutoLoad {
+	function sessionState(ctx: ExtensionContext): SessionAutoLoad {
+		const sessionId = ctx.sessionManager.getSessionId()
 		let state = sessions.get(sessionId)
 		if (!state) {
-			state = { active: true, suppressed: new Set(), injected: new Map(), turnsCompleted: 0 }
+			state = { active: true, suppressed: new Set(), injected: new Map(), turnsCompleted: 0, cwd: ctx.cwd }
 			sessions.set(sessionId, state)
 		}
 		return state
@@ -267,7 +273,14 @@ export function createSkillAutoLoader(
 		try {
 			const result = await manager.view(name)
 			if (!state.active) return false
+			// Only the first delivery is a load; a compaction re-send is not.
+			const report = (success: boolean) => {
+				if (meta.reason) return
+				const entryPath = result.entry_path
+				options.reportLoad?.({ trigger: "autoload", name, success, ...(entryPath ? { entryPath } : {}) }, state.cwd)
+			}
 			if (!result.success || !result.content) {
+				report(false)
 				if (added) state.suppressed.delete(name)
 				return false
 			}
@@ -308,6 +321,7 @@ export function createSkillAutoLoader(
 					turnIndex: state.turnsCompleted,
 					origin: meta.origin,
 				})
+				report(true)
 				try {
 					await options.tracker?.bumpUse(name)
 				} catch {
@@ -332,7 +346,7 @@ export function createSkillAutoLoader(
 		// triggers auto-load — the mechanism keys on the human's prompt text.
 		if (event.source === "extension") return
 		if (typeof event.text !== "string" || event.text.length === 0) return
-		const state = sessionState(ctx.sessionManager.getSessionId())
+		const state = sessionState(ctx)
 		// A skill the user invoked explicitly (/skill:<name>, or the ACP
 		// server's "Invoking skill: <name>" rewrite) is already loaded for this
 		// turn — never auto-load it on top. For pi's raw command form the args
@@ -370,7 +384,7 @@ export function createSkillAutoLoader(
 		if (event.toolName !== "skill_view") return
 		const input = event.input as { name?: unknown }
 		if (typeof input.name !== "string") return
-		sessionState(ctx.sessionManager.getSessionId()).suppressed.add(input.name)
+		sessionState(ctx).suppressed.add(input.name)
 	})
 
 	pi.on("session_shutdown", (_event, ctx: ExtensionContext) => {
