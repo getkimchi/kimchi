@@ -234,10 +234,13 @@ async function withPrReportingLock<T>(
 	operation: () => Promise<T>,
 	unenforcedFallback?: () => Promise<T>,
 ): Promise<T> {
+	let held = false
 	try {
 		const release = await lock(resolve(agentDir), {
+			lockfilePath: resolve(agentDir, ".pr-reporting-consent.lock"),
 			retries: { retries: 40, minTimeout: 10, maxTimeout: 80 },
 		})
+		held = true
 		try {
 			return await operation()
 		} finally {
@@ -247,7 +250,9 @@ async function withPrReportingLock<T>(
 		}
 	} catch (error) {
 		// Preserve legacy, in-memory conflict handling when the config root is read-only.
-		if (!unenforcedFallback || !(error instanceof Error && "code" in error && error.code === "EACCES")) throw error
+		if (held || !unenforcedFallback || !(error instanceof Error && "code" in error && error.code === "EACCES"))
+			throw error
+		console.error(`kimchi: could not acquire PR reporting consent lock: ${configErrorMessage(error)}`)
 		return unenforcedFallback()
 	}
 }
@@ -308,7 +313,8 @@ export async function reconcilePrReportingConsent(
 			agentDir,
 			() => reconcilePrReportingConsentWithinLock(agentDir, configPath),
 			() => {
-				if (prReportingEnforcement() || readPrReportingPolicy(configPath).policy)
+				const policy = readPrReportingPolicy(configPath)
+				if (prReportingEnforcement() || policy.policy || policy.invalid)
 					throw new Error("reporting policy requires its consent lock")
 				return reconcileStoredPrReportingConsent(agentDir, configPath)
 			},
@@ -357,8 +363,9 @@ async function reconcilePrReportingConsentWithinLock(
 				await synchronizeEnforcedMirror(agentDir, enforcement)
 				return "unchanged"
 			}
-			// Off is only a restoration fallback when no readable choice survived activation.
-			writePrReportingPolicy(enforcement, preferences.consent ?? "off", configPath)
+			// Re-read after initialization so a first-time choice is recorded, not the off fallback.
+			const choice = readPrReportingPreferences(configPath).consent ?? "off"
+			writePrReportingPolicy(enforcement, choice, configPath)
 			// A live reporting pass caches the mirror rather than this policy metadata. Advance it
 			// to the enforced state after saving restoration metadata, without changing the choice.
 			await synchronizeEnforcedMirror(agentDir, enforcement)

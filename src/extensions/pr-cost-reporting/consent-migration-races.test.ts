@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
 import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
+import { lock } from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	readPrReportingPolicy,
@@ -18,6 +19,11 @@ import { choosePrReportingConsent, reconcilePrReportingConsent } from "./consent
 import { effectivePrReportingConsent } from "./policy.js"
 
 installKimchiHostPorts()
+
+vi.mock("proper-lockfile", async (importActual) => {
+	const actual = await importActual<typeof import("proper-lockfile")>()
+	return { ...actual, lock: vi.fn(actual.lock) }
+})
 
 function deferredSignal() {
 	let signal = () => {}
@@ -40,7 +46,9 @@ describe("PR reporting policy concurrency", () => {
 	let configPath: string
 	let agentDir: string
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		const { lock: realLock } = await vi.importActual<typeof import("proper-lockfile")>("proper-lockfile")
+		vi.mocked(lock).mockImplementation(realLock)
 		directory = mkdtempSync(join(tmpdir(), "kimchi-policy-races-"))
 		agentDir = join(directory, "agent")
 		mkdirSync(agentDir, { recursive: true })
@@ -159,6 +167,34 @@ describe("PR reporting policy concurrency", () => {
 		expect(readPrReportingPreferences(configPath).sync).toEqual(originalPending)
 		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("off")
 		expect(effectivePrReportingConsent(configPath, agentDir)).toBe("off")
+	})
+
+	it("restores the choice initialized on its first forced activation", async () => {
+		await bridge.setReportingConsent(agentDir, "on")
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "on" })
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPreferences(configPath).consent).toBe("on")
+		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it.each([false, true])("does not repair policy without its consent lock (malformed: %s)", async (malformed) => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await reconcilePrReportingConsent(agentDir, configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		if (malformed) {
+			const config = JSON.parse(readFileSync(configPath, "utf8"))
+			config.prReportingPolicy = { protocol: 1, enforcement: "on" }
+			writeFileSync(configPath, JSON.stringify(config))
+		}
+		vi.mocked(lock).mockRejectedValueOnce(Object.assign(new Error("policy lock denied"), { code: "EACCES" }))
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("error")
+		expect(readPrReportingPreferences(configPath).consent).toBe("off")
+		expect(readPrReportingPolicy(configPath).invalid).toBe(malformed)
+		expect((await bridge.readReportingConsentSnapshot(agentDir)).choice).toBe("on")
 	})
 
 	it.each([
