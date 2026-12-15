@@ -30,8 +30,10 @@ import {
 	checkpointReviewPanelFallback,
 	collectEnvironmentGaps,
 	environmentGapId,
+	evidenceLookupEnvironmentGaps,
 	type FinalizeReviewPanelOptions,
 	finalizeReviewPanel,
+	readReconciliationHistory,
 } from "./finalize.js"
 import { REVIEW_FINDING_CONTRACT_PROMPT } from "./finding-contract.js"
 import { type ReviewLensId, resolveReviewPanel } from "./lenses.js"
@@ -62,8 +64,11 @@ import {
 } from "./output.js"
 import { reviewDiffContextPrompt, STATIC_REVIEW_EXECUTION_GAP_PROMPT } from "./prompts.js"
 import {
-	preExistingPathExistsAtBase,
+	type PrevalidatedReconciliation,
+	preExistingPathLookupAtBase,
 	ReconciliationInvocationError,
+	reviewChangedPathsAtPinnedComparison,
+	reviewPathLookupAtHead,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
 import { readReviewResources } from "./resources.js"
@@ -589,7 +594,15 @@ async function finalizeWithWriterRescan(
 	outputDir: string,
 	options: Pick<
 		FinalizeReviewPanelOptions,
-		"hasVerifier" | "reconcile" | "environmentGaps" | "worktreeRoot" | "timeLimitReached"
+		| "hasVerifier"
+		| "reconcile"
+		| "prevalidatedReconciliation"
+		| "environmentGaps"
+		| "worktreeRoot"
+		| "timeLimitReached"
+		| "signal"
+		| "finalWriteDeadline"
+		| "evidenceLookupTimeoutMs"
 	>,
 ): Promise<ReviewPanelResult> {
 	for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -617,6 +630,9 @@ async function finalizeWithWriterRescan(
 		environmentGaps: options.environmentGaps,
 		worktreeRoot: options.worktreeRoot,
 		timeLimitReached: options.timeLimitReached,
+		signal: options.signal,
+		finalWriteDeadline: options.finalWriteDeadline,
+		evidenceLookupTimeoutMs: options.evidenceLookupTimeoutMs,
 	})
 }
 
@@ -685,6 +701,7 @@ class OrchestrationDriver {
 	private completionCursor = 0
 	private readonly completionWaiters = new Set<() => void>()
 	private orchestratorSessionId: string | undefined
+	private acceptedReconciliation: PrevalidatedReconciliation | undefined
 	private nextFollowUpId = 1
 	private progressPhase: ReviewOrchestrationProgress["phase"] = "setup"
 	private progressFallback = false
@@ -774,6 +791,7 @@ class OrchestrationDriver {
 		const result = await finalizeWithWriterRescan(this.options.store, this.options.outputDir, {
 			worktreeRoot: this.options.runner.worktrees.runDir,
 			hasVerifier: !failed && orchestrator.result?.reconciliation !== undefined,
+			prevalidatedReconciliation: this.acceptedReconciliation,
 			reconcile: async () => {
 				if (failed || !orchestrator.result?.reconciliation) {
 					throw new ReconciliationInvocationError(failed ?? "The orchestrator did not submit a final reconciliation.")
@@ -781,6 +799,9 @@ class OrchestrationDriver {
 				return orchestrator.result.reconciliation
 			},
 			environmentGaps: this.options.environmentGaps,
+			signal: this.options.signal,
+			finalWriteDeadline:
+				this.options.deadline === undefined ? undefined : this.options.deadline - this.options.headroomMs,
 		})
 		await this.options.orchestration.idle()
 		return result
@@ -1508,22 +1529,40 @@ class OrchestrationDriver {
 		await this.ingestTail
 		await rescanAllWriters(this.options.store, this.options.outputDir)
 		const scope = this.options.store.state.scope
+		const candidates = orderedCandidates(this.options.store.state.candidates)
+		const { threadHistoryDigest, contextHistoryDigest } = await readReconciliationHistory(
+			this.options.outputDir,
+			this.options.store.state.contextDir,
+		)
 		const validated = await validateSemanticReconciliation(
 			value,
-			this.options.store.state.candidates,
+			candidates,
 			{
 				writer: "final",
 				contextDir: this.options.store.state.contextDir,
 				outputDir: this.options.outputDir,
 			},
 			{
-				preExistingPathExists: (path) => preExistingPathExistsAtBase(scope.checkoutPath, scope.pinned.baseSha, path),
+				preExistingPathExists: (path, gitOptions) =>
+					preExistingPathLookupAtBase(scope.checkoutPath, scope.pinned.baseSha, path, gitOptions),
+				headPathExists: (path, gitOptions) =>
+					reviewPathLookupAtHead(scope.checkoutPath, scope.pinned.headSha, path, gitOptions),
+				pinnedChangedPaths: (gitOptions) =>
+					reviewChangedPathsAtPinnedComparison(
+						scope.checkoutPath,
+						scope.pinned.baseSha,
+						scope.pinned.headSha,
+						gitOptions,
+					),
+				signal: this.options.signal,
+				finalWriteDeadline:
+					this.options.deadline === undefined ? undefined : this.options.deadline - this.options.headroomMs,
 			},
 		)
 		await collectEnvironmentGaps(
 			this.options.store,
 			this.options.outputDir,
-			this.options.environmentGaps,
+			[...(this.options.environmentGaps ?? []), ...evidenceLookupEnvironmentGaps(validated.evidenceLookupNotes)],
 			orchestration.resolved_environment_gaps,
 		)
 		await this.options.orchestration.updateOrchestration((state) => {
@@ -1534,6 +1573,14 @@ class OrchestrationDriver {
 		})
 		const bash = this.orchestratorSessionId ? getSessionState(this.orchestratorSessionId) : undefined
 		if (bash) await bash.registry.shutdown()
+		this.acceptedReconciliation = {
+			submissionJson: JSON.stringify(value),
+			pinnedHeadSha: scope.pinned.headSha,
+			inputDigest: candidateInputDigest(candidates),
+			threadHistoryDigest,
+			contextHistoryDigest,
+			validated,
+		}
 	}
 
 	private async runOrchestrator(): Promise<{ result?: ReviewAgentResult; error?: string }> {
@@ -1834,6 +1881,8 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 					hasVerifier: false,
 					environmentGaps: options.environmentGaps,
 					timeLimitReached,
+					signal: options.signal,
+					finalWriteDeadline: deadline === undefined ? undefined : deadline - headroomMs,
 				})
 				await usage.flush()
 				options.onProgress?.(result.progress)
@@ -2022,6 +2071,8 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					worktreeRoot: runner?.worktrees.runDir,
 					hasVerifier: false,
 					environmentGaps: options.environmentGaps,
+					signal: options.signal,
+					finalWriteDeadline: deadline === undefined ? undefined : deadline - headroomMs,
 				})
 			} else {
 				const checkoutDeadline = armInitialPreparationDeadline(deadline, headroomMs, options.signal)
@@ -2069,6 +2120,8 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 						hasVerifier: false,
 						environmentGaps: options.environmentGaps,
 						timeLimitReached: orchestration.orchestrationState.timeLimitReached,
+						signal: options.signal,
+						finalWriteDeadline: deadline === undefined ? undefined : deadline - headroomMs,
 					})
 				} else {
 					const { runner: resumedRunner, worktree } = checkout

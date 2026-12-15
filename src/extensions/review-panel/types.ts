@@ -149,6 +149,8 @@ export interface ReviewReconciliationState {
 	/** Complete source IDs per final finding; derived_from is capped only in the published file. */
 	provenance?: Record<string, string[]>
 	provenanceTruncatedCount?: number
+	/** Semantic finding IDs with fully validated established-pattern evidence; absent in legacy state. */
+	validatedRootCausePatternIds?: string[]
 	semantic?: SemanticReconciliation
 }
 

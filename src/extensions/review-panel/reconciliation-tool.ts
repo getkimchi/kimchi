@@ -3,6 +3,7 @@ import { Type } from "typebox"
 import { registerReadOnlyToolProvider } from "../../shared/planning/tool-profile-manager.js"
 import { REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME } from "../../shared/review-submissions.js"
 import { REVIEW_FINDING_PRIORITIES, REVIEW_FINDING_TYPES, REVIEW_REPLY_VERDICTS } from "../review-submit/store.js"
+import { REVIEW_CITATION_GRAMMAR } from "./finding-contract.js"
 import { RECONCILIATION_TRIAGE_LIMITS, REVIEW_RECONCILIATION_VERSION, type SemanticReconciliation } from "./types.js"
 
 export const REVIEW_RECONCILIATION_TOOL = REVIEW_RECONCILIATION_SUBMISSION_TOOL_NAME
@@ -19,7 +20,11 @@ const evidenceKind = Type.Union([
 const triage = Type.Object(
 	{
 		origin: Type.Union([Type.Literal("introduced"), Type.Literal("pre_existing"), Type.Literal("unknown")]),
-		origin_evidence: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceCharacters }),
+		origin_evidence: Type.String({
+			minLength: 1,
+			maxLength: RECONCILIATION_TRIAGE_LIMITS.originEvidenceCharacters,
+			description: `Evidence for the root-cause origin. For a pre-existing established pattern, start with the exact labels and separator in 'Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]' and explain the same exposure. Negated, partial, or malformed forms do not qualify. ${REVIEW_CITATION_GRAMMAR} Both locations must normalize to other repository-relative paths, remain unchanged by the locally computed pinned diff, and resolve to non-symlink blobs at the pinned head; provider path coverage and history are not required.`,
+		}),
 		trigger: Type.Union([
 			Type.Literal("common"),
 			Type.Literal("occasional"),
@@ -27,7 +32,11 @@ const triage = Type.Object(
 			Type.Literal("contrived"),
 			Type.Literal("attacker_controlled"),
 		]),
-		trigger_note: Type.String({ minLength: 1, maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteCharacters }),
+		trigger_note: Type.String({
+			minLength: 1,
+			maxLength: RECONCILIATION_TRIAGE_LIMITS.triggerNoteCharacters,
+			description: `Required non-empty line. For P0-P2 common/occasional, cite at least one repository-relative path or path:line, including an extensionless root file, that shows the shipped caller, configuration, mode, or distribution channel. Paths accept non-control Unicode and #. ${REVIEW_CITATION_GRAMMAR} Affirmative, negated, and modal wording does not affect acceptance. Without a validated citation the coordinator normalizes the trigger to rare; P0/P1 security findings with explicit reachable harm floor at P2, while other trigger-capped findings become P3.`,
+		}),
 		deliberate: Type.Boolean(),
 		deliberate_evidence: Type.String({ maxLength: RECONCILIATION_TRIAGE_LIMITS.deliberateEvidenceCharacters }),
 		safety_boundary: Type.Boolean(),
@@ -61,7 +70,7 @@ const triage = Type.Object(
 	{
 		additionalProperties: false,
 		description:
-			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except deferred findings and P0/P1 security findings with reachable harm retain severity and type. Security, permission-control, and data-loss non-goals/known limits publish as deferred findings excluded from the verdict; other scope conflicts are summary-only. Done-when remains an ordinary finding, and pre-existing origin takes precedence over deferral.",
+			"Required for P0-P2. P3/P4 skip base-origin checks unless classifying scope. Rare/contrived triggers and non-safety deliberate design questions publish at P3, except deferred findings retain severity and P0/P1 security findings with explicit reachable harm retain security type and floor at P2 under a trigger cap. Unknown-origin P0/P1 non-security findings cap at P2; unknown-origin P0/P1 security findings with explicit reachable harm keep their priority. Security, permission-control, and data-loss non-goals/known limits publish as deferred findings excluded from the verdict; other scope conflicts are summary-only. Done-when remains an ordinary finding, and pre-existing origin takes precedence over deferral.",
 	},
 )
 
@@ -81,7 +90,7 @@ export function createReconciliationSubmissionExtension(
 			name: REVIEW_RECONCILIATION_TOOL,
 			label: "Submit Reconciliation Result",
 			description:
-				"Return the completed semantic reconciliation as structured fields. Omitted finding path, line, description, explanation, suggestion, and type copy from the first candidate. A merged finding may supply synthesized description, explanation, and suggestion fields. A retained single-candidate finding may also correct those body fields with a short correction_reason, required whenever any differs from its source candidate; candidate_ids and anchors stay unchanged, and normal validation applies. Every P0-P2 finding requires triage with base-origin evidence and a realistic-trigger classification; the coordinator applies caps and pre-existing exclusions deterministically. Optionally supply bounded pre_existing summary items and edge_cases_considered notes. Do not state finding counts or per-priority counts in orchestration.summary; the coordinator computes and prepends them. Optionally list environment gap IDs resolved by orchestrator verification. Submit it when final instead of describing the result in prose; if validation returns an error, correct the same submission.",
+				"Return the completed semantic reconciliation as structured fields. Omitted finding path, line, description, explanation, suggestion, and type copy from the first candidate. A merged finding may supply synthesized description, explanation, and suggestion fields. A retained single-candidate finding may also correct those body fields with a short correction_reason, required whenever any differs from its source candidate; candidate_ids and anchors stay unchanged, and normal validation applies. Every P0-P2 finding requires triage with root-cause origin evidence and a realistic-trigger classification; the coordinator applies evidence-based trigger and origin caps and pre-existing exclusions deterministically. Optionally supply bounded pre_existing summary items and edge_cases_considered notes. Do not state finding counts or per-priority counts in orchestration.summary; the coordinator computes and prepends them. Optionally list environment gap IDs resolved by orchestrator verification. Submit it when final instead of describing the result in prose; if validation returns an error, correct the same submission.",
 			parameters: Type.Object(
 				{
 					schema_version: Type.Literal(REVIEW_RECONCILIATION_VERSION),

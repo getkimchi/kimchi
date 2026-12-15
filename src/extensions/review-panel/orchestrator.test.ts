@@ -410,6 +410,24 @@ describe("review prompts", () => {
 		expect(prompt).not.toContain("duplicated validation invites future drift")
 	})
 
+	it("classifies origin by root cause with a pinned-head pattern check", () => {
+		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
+		for (const expected of [
+			"origin follows the root cause rather than merely the exact failure's absence at base",
+			"Before submitting a P0/P1 introduced finding whose mechanism lives partly in unchanged code",
+			"migrations and their deploy ordering, deploy/install hooks, configuration wiring, shared helpers, or framework conventions",
+			"history may supplement pinned-head files when available but must not be required because history can be shallow or minimal",
+			"resolve to non-symlink blobs at the pinned head",
+			"Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]",
+			"this change adds another instance",
+			"Record every mechanism and earlier instance checked in origin_evidence",
+			"earlier instances may have been removed and history is too shallow to tell",
+			"unknown-origin P0/P1 non-security findings are capped at P2 so they do not block",
+		]) {
+			expect(prompt).toContain(expected)
+		}
+	})
+
 	it("grounds trigger frequency and requires concrete safety harm", () => {
 		const prompt = buildReviewOrchestratorPrompt({ target, execute: false, worktrees: [] })
 		for (const expected of [
@@ -418,6 +436,8 @@ describe("review prompts", () => {
 			"an optional feature plus specific timing, concurrency between clients, a provider outage plus a specific state, or an unusual configuration value",
 			"contrived: crafted input nobody sends in normal use",
 			"Before rating common or occasional, check that the precondition exists in practice: the distribution channel, mode, configuration or caller is actually shipped and used, not only possible.",
+			"trigger_note must cite at least one repository-relative path or path:line that is a non-symlink blob at the pinned head",
+			"The coordinator ignores affirmative, negated, and modal wording",
 			"The change's stated purpose cannot itself count as crossing a boundary",
 			"A crossing needs harm beyond the intended behavior, such as data loss the user did not ask for or bypassing a permission prompt.",
 			"safety_boundary_harm: a one-line statement naming the concrete boundary (which security property, permission control, or data) and the harm that crosses it",
@@ -500,7 +520,13 @@ describe("review prompts", () => {
 			expect(prompt).toContain("if an alternative fully covered the check, do not file a gap")
 			expect(prompt).toContain("Report failing scoped tests as failing; no base rerun is needed")
 			expect(prompt).toContain("cite the callee's file:line in explanation")
+			expect(prompt).toContain("For P0–P2, explanation must cite at least one repository-relative path or path:line")
+			expect(prompt).toContain(
+				'In explanation, name at least one concrete earlier instance and the root-cause location using "Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]"',
+			)
 			expect(prompt).toContain("docs, or design")
+			expect(prompt).not.toContain("trigger_note")
+			expect(prompt).not.toContain("origin_evidence")
 		}
 	})
 

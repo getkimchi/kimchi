@@ -82,7 +82,8 @@ async function main(): Promise<void> {
 		git(repo, "config", "user.name", "Natural Exit Fixture")
 		git(repo, "config", "user.email", "exit@localhost")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\n")
-		git(repo, "add", "value.ts")
+		writeFileSync(join(repo, "callers.ts"), "export const shippedCaller = true\n")
+		git(repo, "add", "value.ts", "callers.ts")
 		git(repo, "commit", "-m", "base")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\nexport const risky = true\n")
 		git(repo, "add", "value.ts")
@@ -170,7 +171,7 @@ async function main(): Promise<void> {
 									origin: "introduced",
 									origin_evidence: "The pinned base lacks the changed path.",
 									trigger: "occasional",
-									trigger_note: "Every ordinary call reaches the changed path.",
+									trigger_note: "Verified: callers.ts:20 reaches the changed path on every ordinary call.",
 									deliberate: false,
 									deliberate_evidence: "",
 									safety_boundary: false,
