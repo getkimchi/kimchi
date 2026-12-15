@@ -2297,9 +2297,10 @@ describe("chatgpt feed entries", () => {
 		expect(supported(luna)).toEqual(["off", "low", "medium", "high", "xhigh", "max"])
 	})
 
-	it("omits kimchi-dev/openai-codex for an SSO organization: the gateway takes only an API key next to a ChatGPT login", () => {
+	it("builds kimchi-dev/openai-codex for an SSO organization too: the credential rides its own header", () => {
 		const { providers } = buildModelsConfig([KIMI, CODEX] as never, "https://gw.example", "org-123")
-		expect(providers["kimchi-dev/openai-codex"]).toBeUndefined()
+		const codex = providers["kimchi-dev/openai-codex"]
+		expect((codex.models as Array<{ id: string }>).map((m) => m.id)).toEqual(["gpt-5.5"])
 		expect(providers["kimchi-dev/chatgpt"]).toBeUndefined()
 	})
 

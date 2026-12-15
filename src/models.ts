@@ -493,12 +493,11 @@ export function buildModelsConfig(models: ModelMetadata[], endpoint?: string, or
 	}
 
 	// ChatGPT-subscription rows ride pi's Codex client under `kimchi-dev/openai-codex` (client
-	// login as Bearer) through the gateway; the Kimchi key header is added at
-	// runtime by the login extension. No chatgpt rows means no block, so the
-	// models disappear on refresh while the stored login stays in auth.json.
-	// SSO sessions get no block: the ChatGPT login takes `Authorization`, and
-	// the gateway reads `X-API-Key` only as an API key.
-	if (chatgptModels.length > 0 && !organizationId) {
+	// login as Bearer) through the gateway; the Kimchi credential travels in a
+	// header added at runtime by the login extension, since the ChatGPT login
+	// owns `Authorization`. No chatgpt rows means no block, so the models
+	// disappear on refresh while the stored login stays in auth.json.
+	if (chatgptModels.length > 0) {
 		providers[CODEX_PROVIDER_ID] = {
 			baseUrl: chatCompletionsApi(endpoint),
 			api: "openai-codex-responses",
