@@ -287,7 +287,7 @@ test("quiet work all: the answer before an agent-started completion run stays vi
 						{
 							id: "create-todo",
 							function: {
-								name: "create_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									scope: { kind: "global" },
 									todos: [{ content: "Keep this item open", status: "pending" }],
@@ -506,8 +506,8 @@ test("quiet work: a single operation expands to its result before and after comp
 						{
 							id: "call_confirm_todos",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
 							},
 						},
 					],
@@ -526,8 +526,8 @@ test("quiet work: a single operation expands to its result before and after comp
 						{
 							id: "call_confirm_todos_after_compaction",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 2, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 2 }),
 							},
 						},
 					],
@@ -589,8 +589,8 @@ test("quiet work all: a suppressed done marker preserves the final explanation",
 						{
 							id: "confirm-after-explanation",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
 							},
 						},
 					],
