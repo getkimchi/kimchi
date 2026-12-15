@@ -67,7 +67,14 @@ import { type ContextFile, loadContextFiles } from "./context-files.js"
 import { applyLanguageHint } from "./language-hint.js"
 import { isKimiK2Model, normalizeKimiToolCallIds } from "./normalize-kimi-tool-call-ids.js"
 import { hasUserLoop } from "./session-user-loop.js"
-import { buildSystemPrompt, DELEGATION_TOOL_NAMES, type EnvironmentInfo, type PromptMode } from "./system-prompt.js"
+import {
+	buildSystemPrompt,
+	DELEGATION_TOOL_NAMES,
+	type EnvironmentInfo,
+	formatEnvironmentUpdate,
+	type PromptMode,
+	sanitizeGitRemote,
+} from "./system-prompt.js"
 
 /** watchSteerOutcome classifier for the two continuation-nudge fire sites.
  *  Complied = the model calls a tool following the nudge; repeated = another
@@ -98,14 +105,14 @@ function safeUsername(): string {
 	}
 }
 
-function readGitRemote(cwd: string): string | undefined {
+/** undefined = no origin; null = unreadable, retain the last known value. */
+function readGitRemote(cwd: string): string | null | undefined {
 	try {
-		return (
-			execSync("git remote get-url origin", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() ||
-			undefined
-		)
+		const output = execSync("git remote --verbose", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+		const remote = output.match(/^origin\s+(.+?)\s+\(fetch\)$/m)?.[1]?.trim()
+		return remote ? sanitizeGitRemote(remote) : undefined
 	} catch {
-		return undefined
+		return null
 	}
 }
 
@@ -512,6 +519,13 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			// Tool-bearing responses and errored/aborted attempts are never
 			// marked: the guard must keep counting them.
 			pi.on("message_end", (event, ctx) => {
+				if (event.message.role === "custom" && event.message.customType === "environment_update") {
+					const environmentState = sessionEnvironments.get(ctx.sessionManager)
+					if (environmentState?.pendingValues !== undefined) {
+						environmentState.lastSentValues = environmentState.pendingValues
+						environmentState.pendingValues = undefined
+					}
+				}
 				if (event.message.role !== "assistant") return
 				const message = event.message as AssistantMessage
 				const sessionId = ctx.sessionManager.getSessionId()
@@ -717,7 +731,19 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 		const cachedHomeDir = homedir()
 
 		let cachedContextFiles: ContextFile[] | undefined
-		let cachedGitRemote: string | undefined | null = null
+		type SessionEnvironmentValues = Pick<
+			EnvironmentInfo,
+			"localDate" | "cwd" | "documentsDir" | "isGitRepo" | "gitBranch" | "gitRemote"
+		>
+		const gitRemoteWarnings = new WeakSet<object>()
+		const sessionEnvironments = new WeakMap<
+			object,
+			{
+				promptValues: SessionEnvironmentValues
+				lastSentValues: SessionEnvironmentValues
+				pendingValues?: SessionEnvironmentValues
+			}
+		>()
 
 		pi.on("resources_discover", async (event) => {
 			// Contribute Kimchi-only skill sources to pi's resource inventory so
@@ -763,11 +789,29 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			// through resources_discover above.
 			const skills = event.systemPromptOptions?.skills ?? []
 
-			const isGitRepo = existsSync(join(ctx.cwd, ".git", "HEAD"))
-			if (isGitRepo && cachedGitRemote === null) {
-				cachedGitRemote = readGitRemote(ctx.cwd)
+			const environmentState = sessionEnvironments.get(ctx.sessionManager)
+			const lastSentValues = environmentState?.lastSentValues
+			let currentValues = lastSentValues
+			if (environmentState === undefined || event.messageType === "user") {
+				const isGitRepo = existsSync(join(ctx.cwd, ".git", "HEAD"))
+				const gitRemote = isGitRepo ? readGitRemote(ctx.cwd) : undefined
+				currentValues = {
+					// Opt-in context-date override (KIMCHI_CONTEXT_DATE): benchmark
+					// replay runs anchor the clock to the dataset timeline.
+					localDate: process.env.KIMCHI_CONTEXT_DATE ?? new Date().toLocaleDateString("en-CA"),
+					cwd: ctx.cwd,
+					documentsDir: join(ctx.cwd, ".kimchi", "docs"),
+					isGitRepo,
+					gitBranch: isGitRepo ? getGitBranch(ctx.cwd) : undefined,
+					gitRemote: gitRemote === null ? lastSentValues?.gitRemote : gitRemote,
+				}
+				if (gitRemote === null && !gitRemoteWarnings.has(ctx.sessionManager)) {
+					gitRemoteWarnings.add(ctx.sessionManager)
+					console.warn(`[prompt-enrichment] unable to read Git remote for ${ctx.cwd}; retaining the previous value`)
+				}
 			}
-			const env: EnvironmentInfo = {
+			if (currentValues === undefined) throw new Error("session environment values were not initialized")
+			const currentEnvironment: EnvironmentInfo = {
 				os: cachedOs,
 				rawPlatform: cachedRawPlatform,
 				cpuArchitecture: cachedCpuArchitecture,
@@ -775,18 +819,26 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				osVersion: cachedOsVersion,
 				username: cachedUsername,
 				homeDir: cachedHomeDir,
-				cwd: ctx.cwd,
-				documentsDir: join(ctx.cwd, ".kimchi", "docs"),
-				// Opt-in context-date override (KIMCHI_CONTEXT_DATE): benchmark
-				// replay runs anchor the clock to the dataset timeline so
-				// relative-time questions resolve against the baked-in history
-				// rather than the real wall clock. Inert when unset; real-time
-				// consumers (TLS, session timestamps) are unaffected.
-				localDate: process.env.KIMCHI_CONTEXT_DATE ?? new Date().toLocaleDateString("en-CA"),
-				isGitRepo,
-				gitBranch: isGitRepo ? getGitBranch(ctx.cwd) : undefined,
-				gitRemote: isGitRepo ? (cachedGitRemote ?? undefined) : undefined,
+				...currentValues,
 			}
+
+			const environmentChanged =
+				lastSentValues !== undefined &&
+				(lastSentValues.localDate !== currentValues.localDate ||
+					lastSentValues.cwd !== currentValues.cwd ||
+					lastSentValues.isGitRepo !== currentValues.isGitRepo ||
+					lastSentValues.gitBranch !== currentValues.gitBranch ||
+					lastSentValues.gitRemote !== currentValues.gitRemote)
+			const environmentUpdate = event.messageType === "user" && environmentChanged
+			if (environmentState === undefined) {
+				sessionEnvironments.set(ctx.sessionManager, {
+					promptValues: currentValues,
+					lastSentValues: currentValues,
+				})
+			} else if (environmentUpdate) {
+				environmentState.pendingValues = currentValues
+			}
+			const env = environmentState ? { ...currentEnvironment, ...environmentState.promptValues } : currentEnvironment
 
 			const mode: PromptMode = subagentMode ? "subagent" : "single"
 
@@ -845,9 +897,16 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				delete process.env.KIMCHI_DEBUG_SESSION
 			}
 
-			// The pinned per-turn reminder is injected by the `context` hooks
-			// (applyLanguageHint), not returned here: a before_agent_start
-			// message would be persisted into the session once per turn.
+			if (environmentUpdate) {
+				return {
+					systemPrompt,
+					message: {
+						customType: "environment_update",
+						content: formatEnvironmentUpdate(currentEnvironment),
+						display: false,
+					},
+				}
+			}
 			return { systemPrompt }
 		})
 
@@ -872,6 +931,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 		// wrong-prompt export bug this module fixes.
 		pi.on("session_shutdown", async (event, ctx) => {
 			if (event.reason === "quit" || event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
+				sessionEnvironments.delete(ctx.sessionManager)
 				markSessionSystemPromptEnded(ctx.sessionManager.getSessionId())
 			}
 		})

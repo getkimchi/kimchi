@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { arch, version as osVersion, platform, release, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -381,6 +382,226 @@ describe("prompt enrichment environment context", () => {
 			}
 		}
 	})
+
+	it("freezes date and Git values per session and reports changes in model-only messages", async () => {
+		const dirs: string[] = []
+		const initRepo = (branch: string) => {
+			const cwd = mkdtempSync(join(tmpdir(), "kimchi-prompt-environment-"))
+			dirs.push(cwd)
+			execFileSync("git", ["init", "-b", branch], { cwd, stdio: "ignore" })
+			return cwd
+		}
+		const oldDate = process.env.KIMCHI_CONTEXT_DATE
+		const oldDebugSession = process.env.KIMCHI_DEBUG_SESSION
+		try {
+			const firstCwd = initRepo("main")
+			const secondCwd = initRepo("other")
+			const firstCtx = createContext({
+				cwd: firstCwd,
+				hasUI: false,
+				sessionManager: { getSessionId: () => "first-session" },
+			})
+			const secondCtx = createContext({
+				cwd: secondCwd,
+				hasUI: false,
+				sessionManager: { getSessionId: () => "second-session" },
+			})
+			const { beforeAgentStart, handlers } = buildPromptExtensionWithHandlers()
+			if (!beforeAgentStart) throw new Error("before_agent_start handler was not registered")
+			process.env.KIMCHI_CONTEXT_DATE = "2026-01-01"
+
+			type StartResult = { systemPrompt: string; message?: { customType: string; content: string; display: boolean } }
+			const first = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(first.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-01")
+			expect(first.systemPrompt).toContain("- Git branch (recorded at session start): main")
+			expect(first.message).toBeUndefined()
+
+			execFileSync("git", ["switch", "-c", "feature"], { cwd: firstCwd, stdio: "ignore" })
+			process.env.KIMCHI_CONTEXT_DATE = "2026-01-02"
+			const wake = (await beforeAgentStart({ messageType: "custom" }, firstCtx)) as StartResult
+			expect(wake.systemPrompt).toBe(first.systemPrompt)
+			expect(wake.message).toBeUndefined()
+
+			vi.mocked(config.loadConfig).mockImplementationOnce(() => {
+				throw new Error("config unavailable")
+			})
+			await expect(beforeAgentStart({ messageType: "user" }, firstCtx)).rejects.toThrow("config unavailable")
+
+			const changed = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(changed.systemPrompt).toBe(first.systemPrompt)
+			expect(changed.message).toEqual({
+				customType: "environment_update",
+				display: false,
+				content: [
+					"Environment update (session-start values are recorded in the system prompt):",
+					"- Current date: 2026-01-02",
+					`- Working directory: ${firstCwd}`,
+					"- Git repository: yes",
+					"- Git branch: feature",
+					"- Git remote: (not configured)",
+				].join("\n"),
+			})
+
+			const messageEnd = handlers.get("message_end")
+			if (!messageEnd) throw new Error("message_end handler was not registered")
+			await messageEnd(
+				{
+					message: {
+						role: "custom",
+						customType: "environment_update",
+						content: changed.message?.content,
+						display: false,
+					},
+				},
+				firstCtx,
+			)
+			const unchanged = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(unchanged.systemPrompt).toBe(first.systemPrompt)
+			expect(unchanged.message).toBeUndefined()
+
+			writeFileSync(join(firstCwd, ".kimchi"), "not a directory")
+			process.env.KIMCHI_DEBUG_SESSION = "debug-failure"
+			execFileSync("git", ["switch", "-c", "debug-failure"], { cwd: firstCwd, stdio: "ignore" })
+			await expect(beforeAgentStart({ messageType: "user" }, firstCtx)).rejects.toThrow(/ENOTDIR/)
+			rmSync(join(firstCwd, ".kimchi"))
+			delete process.env.KIMCHI_DEBUG_SESSION
+			const debugRecovered = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(debugRecovered.message?.content).toContain("- Git branch: debug-failure")
+
+			execFileSync("git", ["remote", "add", "origin", "https://user:secret@example.test/repo.git"], {
+				cwd: secondCwd,
+				stdio: "ignore",
+			})
+			const second = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(second.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-02")
+			expect(second.systemPrompt).toContain("- Git branch (recorded at session start): other")
+			expect(second.systemPrompt).toContain("- Git remote (recorded at session start): https://example.test/repo.git")
+			expect(second.systemPrompt).not.toContain("user:secret")
+			expect(second.systemPrompt).not.toContain("- Git branch (recorded at session start): main")
+
+			execFileSync("git", ["remote", "set-url", "origin", "https://other:secret2@example.test/next.git"], {
+				cwd: secondCwd,
+				stdio: "ignore",
+			})
+			const remoteChanged = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(remoteChanged.systemPrompt).toBe(second.systemPrompt)
+			expect(remoteChanged.message?.content).toContain("- Git remote: https://example.test/next.git")
+			expect(remoteChanged.message?.content).not.toContain("other:secret2")
+
+			execFileSync("git", ["config", "remote.origin.url", "git@example.test:org/repo.git"], {
+				cwd: secondCwd,
+				stdio: "ignore",
+			})
+			const scpChanged = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(scpChanged.message?.content).toContain("- Git remote: example.test:org/repo.git")
+			expect(scpChanged.message?.content).not.toContain("git@example.test")
+
+			execFileSync(
+				"git",
+				["config", "remote.origin.url", "https://review-user:review-token@example.com:bad/private/repo.git"],
+				{ cwd: secondCwd, stdio: "ignore" },
+			)
+			const malformedChanged = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(malformedChanged.message?.content).toContain("- Git remote: https://example.com:bad/private/repo.git")
+			expect(malformedChanged.message?.content).not.toContain("review-user:review-token")
+
+			const secondShutdown = handlers.get("session_shutdown")
+			if (!secondShutdown) throw new Error("session_shutdown handler was not registered")
+			await secondShutdown({ reason: "new" }, secondCtx)
+			const malformedInitial = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(malformedInitial.systemPrompt).toContain(
+				"- Git remote (recorded at session start): https://example.com:bad/private/repo.git",
+			)
+			expect(malformedInitial.systemPrompt).not.toContain("review-user:review-token")
+
+			for (const variant of [
+				{
+					remote: "https://review-user@:review-token@example.com:bad/private/malformed.git",
+					expected: "https://example.com:bad/private/malformed.git",
+					secret: "review-token",
+				},
+				{
+					remote: "ssh:review-user:review-token@example.test/repo.git",
+					expected: "example.test/repo.git",
+					secret: "review-token",
+				},
+			]) {
+				execFileSync("git", ["config", "remote.origin.url", variant.remote], { cwd: secondCwd, stdio: "ignore" })
+				const changedVariant = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+				expect({ remote: variant.remote, returned: changedVariant.message }).toMatchObject({
+					remote: variant.remote,
+					returned: { content: expect.stringContaining(`- Git remote: ${variant.expected}`) },
+				})
+				expect(changedVariant.message?.content).not.toContain(variant.secret)
+				await secondShutdown({ reason: "new" }, secondCtx)
+				const initialVariant = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+				expect(initialVariant.systemPrompt).toContain(variant.expected)
+				expect(initialVariant.systemPrompt).not.toContain(variant.secret)
+			}
+
+			for (const variant of [
+				{
+					remote: "https:/probe-user:probe-token@example.test/single.git",
+					expected: "https:/example.test/single.git",
+					secret: "probe-token",
+				},
+				{
+					remote: "https:////probe-user:probe-token@example.test/extra.git",
+					expected: "https:////example.test/extra.git",
+					secret: "probe-token",
+				},
+				{
+					remote: "//probe-user:probe-token@example.test/relative.git",
+					expected: "example.test/relative.git",
+					secret: "probe-token",
+				},
+			]) {
+				execFileSync("git", ["config", "remote.origin.url", variant.remote], { cwd: secondCwd, stdio: "ignore" })
+				const changedVariant = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+				expect({ remote: variant.remote, returned: changedVariant.message }).toMatchObject({
+					remote: variant.remote,
+					returned: { content: expect.stringContaining(`- Git remote: ${variant.expected}`) },
+				})
+				expect(changedVariant.message?.content).not.toContain(variant.secret)
+				await secondShutdown({ reason: "new" }, secondCtx)
+				const initialVariant = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+				expect(initialVariant.systemPrompt).toContain(variant.expected)
+				expect(initialVariant.systemPrompt).not.toContain(variant.secret)
+			}
+
+			execFileSync("git", ["config", "remote.origin.url", "https://example.test/repo with spaces.git"], {
+				cwd: secondCwd,
+				stdio: "ignore",
+			})
+			await secondShutdown({ reason: "new" }, secondCtx)
+			const whitespaceRemote = (await beforeAgentStart({ messageType: "user" }, secondCtx)) as StartResult
+			expect(whitespaceRemote.systemPrompt).toContain("https://example.test/repo with spaces.git")
+
+			firstCtx.cwd = secondCwd
+			const moved = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(moved.systemPrompt).toContain(`- Working directory: "${firstCwd}"`)
+			expect(moved.systemPrompt).toContain("- Git branch (recorded at session start): main")
+			expect(moved.systemPrompt).toContain(`- Documents directory: "${firstCwd}/.kimchi/docs"`)
+			expect(moved.message?.content).toContain(`- Working directory: ${secondCwd}`)
+			const movedWake = (await beforeAgentStart({ messageType: "custom" }, firstCtx)) as StartResult
+			expect(movedWake.systemPrompt).toBe(moved.systemPrompt)
+
+			const sessionShutdown = handlers.get("session_shutdown")
+			if (!sessionShutdown) throw new Error("session_shutdown handler was not registered")
+			await sessionShutdown({ reason: "new" }, firstCtx)
+			process.env.KIMCHI_CONTEXT_DATE = "2026-01-03"
+			const newSession = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(newSession.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-03")
+			expect(newSession.systemPrompt).toContain(`- Working directory: "${secondCwd}"`)
+			expect(newSession.message).toBeUndefined()
+		} finally {
+			if (oldDate === undefined) delete process.env.KIMCHI_CONTEXT_DATE
+			else process.env.KIMCHI_CONTEXT_DATE = oldDate
+			if (oldDebugSession === undefined) delete process.env.KIMCHI_DEBUG_SESSION
+			else process.env.KIMCHI_DEBUG_SESSION = oldDebugSession
+			for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+		}
+	}, 30_000)
 })
 
 describe("prompt enrichment language pin", () => {
