@@ -48,6 +48,37 @@ The org policy can still refuse the result. The session then starts in the neare
 mode and shows a warning, except when nobody chose the mode and the built-in default was
 the one refused.
 
+### Foreign session files
+
+A session file from outside Kimchi must not turn on `yolo` by itself. There are two cases.
+
+**A foreign file opened in place** does not restore a saved user-owned `yolo` entry. Kimchi
+warns and records the safe mode once at the end of the file, so opening it again does not
+repeat the warning. These files are foreign:
+
+- an explicit file path passed to `--session`, even inside Kimchi's session store;
+- a file opened with `/resume` or the RPC `switch_session` command from a folder outside
+  the store. After a foreign open, `/resume` lists the files next to the foreign file;
+- a file given to `/import` that is already in the current session folder.
+
+**A copy of a foreign file** is cleaned: saved user-owned `yolo` entries are disabled in the
+copy, and Kimchi shows a notice. The source file does not change, and other saved modes
+stay. After that, the copy is a normal Kimchi session. Copies are made by:
+
+- `--fork` with a file path, and `/import`;
+- `/fork` and `/clone` in a foreign session. The new session does not keep a `yolo` chosen
+  in the foreign session, so choose it again after the fork;
+- the "Fork" choice for a foreign session whose saved folder is missing.
+
+Managed ID, prefix, selector, recent, and ACP loads still restore their own saved `yolo`. A
+session folder set with `--session-dir`, the environment or settings counts as managed. Files
+that were put into the store by hand are trusted when they are opened from there. A `/fork`
+from an early message of such a file can restore its saved `yolo`.
+
+The launch flags, runtime or inherited `yolo`, `KIMCHI_PERMISSIONS=yolo`, and an explicit
+mode change after opening remain fresh opt-ins. A configured `defaultMode: "yolo"` also
+remains effective as an independent user choice, without a foreign-downgrade warning.
+
 ## Upgrading from the "default" default
 
 Before auto, the built-in mode was `default`, and saving allow/deny rules wrote

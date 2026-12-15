@@ -13,7 +13,7 @@ function initial(
 	requested: PermissionMode = mode,
 	source: PermissionModeSource = "config",
 ): InitialPermissionModeResolution {
-	return { state: current(mode, source), requested, explicit }
+	return { state: current(mode, source), requested, explicit, foreignYoloDowngraded: false }
 }
 
 describe("review permission-mode selection", () => {

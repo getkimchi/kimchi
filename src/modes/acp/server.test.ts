@@ -15214,6 +15214,7 @@ describe("ACP mode controller integration with permissions extension", () => {
 		return {
 			sessionManager: {
 				getSessionId: vi.fn().mockReturnValue(sessionId),
+				getSessionFile: () => undefined,
 				getEntries: () => [],
 			} as unknown as SessionManager,
 			cwd,
@@ -17693,6 +17694,40 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 			source: "runtime",
 			initiatedBy: "user",
 		})
+	})
+
+	it("loads a managed session with its saved yolo mode", async () => {
+		vi.stubEnv(PERMISSIONS_ENV_KEY, "")
+		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
+
+		const sessionId = "managed-yolo-mode"
+		const fake = new FakeAgentSession(sessionId, "/tmp")
+		const { conn, updates } = createRecordingConnection()
+		const agent = new KimchiAcpAgent(conn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+			sessionLoader: async () => asSession(fake),
+		})
+
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		await agent.setSessionConfigOption({
+			sessionId,
+			configId: "permissions-mode",
+			value: "yolo",
+		})
+		await agent.unstable_closeSession({ sessionId })
+
+		const res = await agent.loadSession({ sessionId, cwd: "/tmp", mcpServers: [] })
+
+		expect(res.configOptions?.find((option) => option.id === "permissions-mode")?.currentValue).toBe("yolo")
+		expect(getSessionPermissionFlagController(sessionId)?.getMode()).toEqual({
+			mode: "yolo",
+			source: "runtime",
+			initiatedBy: "user",
+		})
+		expect(fake.branch).toEqual([makePermissionModeEntry("yolo")])
+		expect(JSON.stringify(updates)).not.toContain("foreign session")
 	})
 
 	it("env var beats persisted mode when loading a session", async () => {

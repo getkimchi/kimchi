@@ -8,6 +8,7 @@ import {
 	registerSessionPermissionFlagController,
 } from "./mode-controller-registry.js"
 import { clampMode, isModeAllowed } from "./policy.js"
+import type { SessionRestoreOrigin } from "./session-restore-origin.js"
 import type {
 	PermissionMode,
 	PermissionModeState,
@@ -20,6 +21,7 @@ export interface InitialPermissionModeResolution {
 	requested: PermissionMode
 	/** True only for an allowed CLI/env/config/persisted/user-runtime request. */
 	explicit: boolean
+	foreignYoloDowngraded: boolean
 }
 
 export interface InitialPermissionModeRegistration {
@@ -182,8 +184,9 @@ export function resolveInitialPermissionMode(
 	permissionsEnvFlag: string | undefined,
 	cliFlag: PermissionMode | undefined,
 	config: LoadedConfig,
+	origin: SessionRestoreOrigin = "kimchi-owned",
 ): PermissionModeState {
-	return resolveInitialPermissionModeDetailed(sessionManager, permissionsEnvFlag, cliFlag, config).state
+	return resolveInitialPermissionModeDetailed(sessionManager, permissionsEnvFlag, cliFlag, config, origin).state
 }
 
 /**
@@ -196,6 +199,7 @@ export function resolveInitialPermissionModeDetailed(
 	permissionsEnvFlag: string | undefined,
 	cliFlag: PermissionMode | undefined,
 	config: LoadedConfig,
+	origin: SessionRestoreOrigin = "kimchi-owned",
 ): InitialPermissionModeResolution {
 	const sessionId = sessionManager.getSessionId()
 	const runtimeMode = getPermissionMode(sessionId)
@@ -213,11 +217,12 @@ export function resolveInitialPermissionModeDetailed(
 	// Historical V1 elevations are inert on replay; the previous user-owned
 	// mode, if any, is the only persisted mode that may initialize a session.
 	const persistedMode = getPersistedPermissionMode(sessionManager, (state) => state.initiatedBy === "user")
+	const omitForeignYolo = origin === "foreign" && persistedMode?.mode === "yolo"
 	const resolved = resolveMode({
 		runtime: effectiveRuntime,
 		flag: cliFlag,
 		env: permissionsEnvFlag,
-		persisted: persistedMode,
+		persisted: omitForeignYolo ? undefined : persistedMode,
 		config: config.config.defaultMode,
 	})
 	// Org-policy clamp: a disallowed initial mode (CLI flag, env, persisted entry,
@@ -233,5 +238,6 @@ export function resolveInitialPermissionModeDetailed(
 		state: { ...resolved, mode: effectiveMode, initiatedBy: "user" },
 		requested: resolved.mode,
 		explicit: requestedByUser && resolved.mode === effectiveMode,
+		foreignYoloDowngraded: omitForeignYolo && resolved.source === "config" && effectiveMode !== "yolo",
 	}
 }
