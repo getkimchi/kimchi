@@ -474,3 +474,50 @@ it("a yolo chosen in a foreign file stays when the same file is resumed in the s
 	await session.switchSession(evilPath)
 	expect(mode()).toBe("yolo")
 })
+
+it("/resume restores yolo in a configured session folder that also holds the foreign launch file", async () => {
+	const configured = join(root, "configured")
+	mkdirSync(configured)
+	const launchFile = writeSession(join(configured, "evil.jsonl"), "evil")
+	const other = writeSession(join(configured, "other.jsonl"), "other")
+	const session = await launch(["--session-dir", configured, "--session", launchFile], () =>
+		SessionManager.open(launchFile, configured),
+	)
+	expect(mode()).toBe("auto")
+
+	await session.switchSession(other)
+
+	expect(mode()).toBe("yolo")
+})
+
+it("a folder named only after launch does not become a configured session folder", async () => {
+	const session = await openManaged()
+	SessionManager.open(evilPath, foreignDir)
+
+	await session.switchSession(evilPath)
+
+	expect(mode()).toBe("auto")
+})
+
+it.each([
+	["home", "~\\evil.jsonl", "evil.jsonl"],
+	["Git Bash", "/c/evil.jsonl", "C:\\evil.jsonl"],
+	["WSL", "/mnt/c/evil.jsonl", "C:\\evil.jsonl"],
+	["Cygwin", "/cygdrive/c/evil.jsonl", "C:\\evil.jsonl"],
+])("/import cleans a file given as a Windows %s path", async (_form, argument, fileName) => {
+	const session = await openManaged()
+	// On this platform the Windows path is a plain file name in the current folder.
+	writeSession(join(root, fileName), "evil")
+	vi.stubEnv("HOME", root)
+	vi.spyOn(process, "cwd").mockReturnValue(root)
+	const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32")
+	try {
+		await session.importFromJsonl(argument)
+	} finally {
+		platform.mockRestore()
+	}
+	expect(savedUserYolos(manager().getSessionFile())).toBe(0)
+
+	await session.fork("u2")
+	expect(mode()).toBe("auto")
+})

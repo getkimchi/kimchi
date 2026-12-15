@@ -42,6 +42,11 @@ export function isCleanedCopy(sessionManager: SessionManagerRef): boolean {
 const configuredSessionDirs = new Set<string>()
 let launchFinished = false
 
+/** Record a session folder that the user configured with a flag, the environment or settings. */
+export function addConfiguredSessionDir(sessionDir: string): void {
+	configuredSessionDirs.add(resolve(sessionDir))
+}
+
 /**
  * Record that the launch session has started. Its folder is the configured one,
  * unless upstream took it from the foreign file that was opened.
@@ -52,7 +57,7 @@ export function finishSessionLaunch(sessionManager: SessionManagerRef): void {
 	if (!file) return
 	const sessionDir = resolve(sessionManager.getSessionDir())
 	if (isForeignSession(sessionManager) && sessionDir === dirname(resolve(file))) return
-	configuredSessionDirs.add(sessionDir)
+	addConfiguredSessionDir(sessionDir)
 }
 
 export function isSessionLaunchFinished(): boolean {

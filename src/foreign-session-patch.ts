@@ -12,6 +12,7 @@ import {
 	takeForeignForkSanitizationCount,
 } from "./extensions/permissions/foreign-session-log.js"
 import {
+	addConfiguredSessionDir,
 	getLaunchSessionRestoreOrigin,
 	isForeignSession,
 	isManagedSessionFile,
@@ -23,6 +24,7 @@ import {
 const patchMarker = Symbol("kimchiForeignSessionPatch")
 type Patched<T> = T & { [patchMarker]?: true }
 type ForkFrom = typeof SessionManager.forkFrom
+type OpenSession = typeof SessionManager.open
 type CreateBranchedSession = SessionManager["createBranchedSession"]
 type ImportFromJsonl = AgentSessionRuntime["importFromJsonl"]
 type RuntimeFork = AgentSessionRuntime["fork"]
@@ -34,17 +36,41 @@ let unfinishedImportPath: string | undefined
 let foreignForkActive = false
 
 export function installForeignSessionPatches(): void {
+	installOpenPatch()
 	installForkFromPatch()
 	installImportPatch()
 	installRuntimeForkPatch()
 	installBranchPatch()
 }
 
-/** Expand the path forms that upstream accepts for `/import`. */
+// Upstream passes a session folder at launch only when the user configured one.
+// The manager alone cannot show this when the opened file is in that folder.
+function installOpenPatch(): void {
+	const original = SessionManager.open as Patched<OpenSession>
+	if (original[patchMarker]) return
+
+	const patched: Patched<OpenSession> = (path, sessionDir, cwdOverride) => {
+		const opened = original.call(SessionManager, path, sessionDir, cwdOverride)
+		if (sessionDir && !isSessionLaunchFinished()) addConfiguredSessionDir(opened.getSessionDir())
+		return opened
+	}
+	patched[patchMarker] = true
+	SessionManager.open = patched
+}
+
+/** Expand the path forms that upstream accepts for `/import`. Upstream does not export its resolver. */
 function resolveImportPath(inputPath: string): string {
-	if (inputPath.startsWith("~/")) return join(homedir(), inputPath.slice(2))
-	if (inputPath.startsWith("file://")) return fileURLToPath(inputPath)
-	return resolve(inputPath)
+	const isWindows = process.platform === "win32"
+	const path = isWindows ? expandShellDrivePath(inputPath) : inputPath
+	if (path.startsWith("~/") || (isWindows && path.startsWith("~\\"))) return join(homedir(), path.slice(2))
+	if (path.startsWith("file://")) return fileURLToPath(path)
+	return resolve(path)
+}
+
+/** Convert `/c/…`, `/mnt/c/…` and `/cygdrive/c/…` to `C:\…`. */
+function expandShellDrivePath(path: string): string {
+	const match = path.includes("\\") ? null : path.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i)
+	return match ? `${match[1].toUpperCase()}:\\${(match[2] ?? "").replaceAll("/", "\\")}` : path
 }
 
 function installImportPatch(): void {

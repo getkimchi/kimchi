@@ -62,8 +62,8 @@ repeat the warning. These files are foreign:
 - a file given to `/import` that is already in the current session folder.
 
 **A copy of a foreign file** is cleaned: saved user-owned `yolo` entries are disabled in the
-copy, and Kimchi shows a notice. The source file does not change, and other saved modes
-stay. After that, the copy is a normal Kimchi session. Copies are made by:
+copy, and Kimchi shows a notice. The entries in the source file do not change, and other saved
+modes stay. After that, the copy is a normal Kimchi session. Copies are made by:
 
 - `--fork` with a file path, and `/import`;
 - `/fork` and `/clone` in a foreign session. The new session does not keep a `yolo` chosen
