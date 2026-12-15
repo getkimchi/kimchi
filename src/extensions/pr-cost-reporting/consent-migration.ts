@@ -259,7 +259,20 @@ export async function reconcilePrReportingConsent(
 		}
 		const choice = preferences.consent ?? current.policy?.previous
 		if (!choice) throw new Error("Missing PR reporting choice before enforcement")
-		if (preferences.invalidSync || preferences.sync?.state === "conflict") {
+		if (preferences.sync?.state === "conflict") {
+			if (enforcementAfterRelease()) return "unchanged"
+			// Preserve the original conflicting inputs verbatim; only the activation record is cleared.
+			try {
+				await setReportingConsent(agentDir, "off")
+			} catch (error) {
+				console.error(
+					`kimchi: could not pause the legacy reporting mirror after a conflict: ${configErrorMessage(error)}`,
+				)
+			}
+			clearPrReportingPolicy(configPath)
+			return "conflict"
+		}
+		if (preferences.invalidSync) {
 			await recordPrReportingConflict(agentDir, choice, legacy, configPath)
 			if (enforcementAfterRelease()) return "unchanged"
 			clearPrReportingPolicy(configPath)

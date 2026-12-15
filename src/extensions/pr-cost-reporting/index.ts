@@ -37,6 +37,8 @@ const ARGUMENT_COMPLETIONS = [
 
 const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
+const ACTIVATION_WARNING =
+	"PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
 
 /** Where consent is reconciled: the default agent directory, whichever one the session runs in. */
 function consentAgentDir(): string {
@@ -131,6 +133,9 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		const pending = consentMigration
 		const migration = await pending
 		if (migration === "error" && consentMigration === pending) consentMigration = undefined
+		if (migration === "error" && prReportingEnforcement() && event.reason !== "resume" && ctx.hasUI) {
+			ctx.ui.notify(ACTIVATION_WARNING, "warning")
+		}
 		if (
 			(migration === "conflict" || migration === "blocked") &&
 			!prReportingEnforcement() &&
@@ -151,8 +156,9 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			if (!started) return
 			// A choice that could not be settled at start or by its command is retried here, before
 			// the pass this turn requests.
-			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && !prReportingEnforcement() && ctx.hasUI)
-				ctx.ui.notify(CONFLICT_WARNING, "warning")
+			const migration = await settlePrReportingConsent(consentAgentDir())
+			if (migration === "error" && prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(ACTIVATION_WARNING, "warning")
+			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(CONFLICT_WARNING, "warning")
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
 	})

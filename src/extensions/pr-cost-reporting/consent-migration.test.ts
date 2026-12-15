@@ -592,13 +592,15 @@ describe("real queue and config reconciliation", () => {
 	it("preserves an existing conflict instead of turning it into synchronized opt-in on release", async () => {
 		await choosePrReportingConsent(agentDir, "on", configPath)
 		writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
+		await bridge.setReportingConsent(agentDir, "off")
+		const originalConflict = readPrReportingPreferences(configPath).sync
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
 		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
-		expect(readPrReportingPreferences(configPath).sync?.state).toBe("conflict")
+		expect(readPrReportingPreferences(configPath).sync).toEqual(originalConflict)
 	})
 
 	it("keeps enforcement metadata when the lock re-engages during restoration", async () => {
