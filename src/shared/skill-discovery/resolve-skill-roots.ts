@@ -18,7 +18,8 @@ import { findNearestAncestorPath } from "../../utils/find-nearest-ancestor.js"
  * deploy).
  */
 
-export type SkillRootKind = "bundled" | "harness" | "agent" | "config" | "project"
+export const SKILL_ROOT_KINDS = ["bundled", "harness", "agent", "config", "project"] as const
+export type SkillRootKind = (typeof SKILL_ROOT_KINDS)[number]
 
 export interface SkillRoot {
 	readonly dir: string

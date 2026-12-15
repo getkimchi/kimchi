@@ -5,16 +5,20 @@ import { type ExtensionAPI, loadSkillsFromDir, type ToolDefinition } from "@eare
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
+import { SKILLS_TELEMETRY_CHANNEL } from "../skills-manager/telemetry-events.js"
 import claudeCodeSkillsExtension from "./index.js"
 
 let dir: string
 let oldHome: string | undefined
 let oldAgentDir: string | undefined
 let oldEnableResources: string | undefined
+/** Facts the extension published on pi.events, as [channel, payload]. */
+let published: [string, unknown][]
 
 describe("Claude Code skills extension", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "kimchi-claude-code-skill-tool-"))
+		published = []
 		oldHome = process.env.HOME
 		process.env.HOME = join(dir, "home")
 		// Pin the resource-settings path to the temp home so bundled-skill
@@ -99,6 +103,12 @@ describe("Claude Code skills extension", () => {
 		expect(textResult(result)).toContain("Use generated types")
 		expect(result.details).toMatchObject({ success: true, name: "typescript-safety" })
 		expect(result.details).not.toEqual({ success: true, name: "typescript-safety", filePath: skillPath })
+		expect(published).toEqual([
+			[
+				SKILLS_TELEMETRY_CHANNEL,
+				{ event: "loaded", trigger: "model", name: "typescript-safety", success: true, source: "agent" },
+			],
+		])
 	})
 
 	it("does not load native skills through the Claude-compatible Skill tool", async () => {
@@ -177,6 +187,9 @@ describe("Claude Code skills extension", () => {
 			error: 'Claude Code skill "missing" was not found.',
 		})
 		expect(textResult(result)).toBe('Claude Code skill "missing" was not found.')
+		expect(published).toEqual([
+			[SKILLS_TELEMETRY_CHANNEL, { event: "loaded", trigger: "model", name: "missing", success: false }],
+		])
 	})
 
 	it("refuses a skill disabled by an enabled bundled skill, naming the declarer", async () => {
@@ -350,6 +363,7 @@ function registerExtension(configuredSkillPaths: () => string[] = () => []): {
 	claudeCodeSkillsExtension(
 		{
 			registerTool: (tool: ToolDefinition) => tools.push(tool),
+			events: { emit: (channel: string, data: unknown) => published.push([channel, data]) },
 			on: (event: keyof RegisteredHandlers, handler: NonNullable<RegisteredHandlers[keyof RegisteredHandlers]>) => {
 				handlers[event] = handler as never
 			},

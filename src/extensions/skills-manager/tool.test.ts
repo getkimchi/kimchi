@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { createToolContext } from "../__mocks__/context.js"
 import { SkillManager } from "./skill-manager.js"
 import { createSkillManageTool, createSkillViewTool, SkillManageSchema } from "./tool.js"
 import { UsageTracker } from "./usage.js"
@@ -10,7 +11,7 @@ describe("createSkillViewTool", () => {
 		const reportLoad = vi.fn()
 		return { manager, tracker, reportLoad }
 	}
-	const ctx = { cwd: "/project" }
+	const ctx = createToolContext({ cwd: "/project" })
 
 	it("renders the skill directory line when the skill exposes one", async () => {
 		const { manager, tracker, reportLoad } = makeViewMocks({

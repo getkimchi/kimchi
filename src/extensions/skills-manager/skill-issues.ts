@@ -44,8 +44,10 @@ export function classifySkillDiagnostic(diagnostic: Pick<ResourceDiagnostic, "ty
 	if (message.startsWith("name ")) return "invalid_name"
 	if (message.startsWith("description exceeds ")) return "description_too_long"
 	if (message === "description is required") return "missing_description"
-	if (message === "skill path does not exist") return "path_missing"
-	if (message === "skill path is not a markdown file") return "path_not_markdown"
+	// skills.js writes "skill path …"; the resource loader writes "Skill path …".
+	const lower = message.toLowerCase()
+	if (lower === "skill path does not exist") return "path_missing"
+	if (lower === "skill path is not a markdown file") return "path_not_markdown"
 	// Node file errors: "EACCES: permission denied, open '…'".
 	if (/^E[A-Z]+: /.test(message)) return "unreadable"
 	// YAML parser errors: "Map keys must be unique at line 2, column 1: …".
@@ -91,6 +93,12 @@ export function recordSessionSkillIssues(
 /** The session's issue counts, or `undefined` when none were recorded. */
 export function getSessionSkillIssues(sessionId: string): SkillIssueCounts | undefined {
 	return issuesBySession.get(sessionId)
+}
+
+/** Forget a session's counts: its skills were reloaded (session_start), so
+ *  the counts from its last prompt no longer describe them. */
+export function clearSessionSkillIssues(sessionId: string): void {
+	issuesBySession.delete(sessionId)
 }
 
 /** @internal Test helper. */

@@ -80,6 +80,10 @@ describe("classifySkillDiagnostic", () => {
 		}
 	})
 
+	it("matches the resource loader's capitalized path messages", () => {
+		expect(classifySkillDiagnostic({ type: "error", message: "Skill path does not exist" })).toBe("path_missing")
+	})
+
 	it("puts a message it does not know into other", () => {
 		expect(classifySkillDiagnostic({ type: "warning", message: "something new in pi" })).toBe("other")
 		expect(classifySkillDiagnostic({ type: "error", message: "boom" })).toBe("other")

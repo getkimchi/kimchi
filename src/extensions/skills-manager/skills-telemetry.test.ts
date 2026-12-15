@@ -4,7 +4,7 @@ import { _resetSessionSystemPromptStore, recordSessionSystemPrompt } from "../..
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { buildSystemPrompt, measureSkillsCatalog } from "../prompt-construction/system-prompt.js"
-import { _resetSessionSkillIssues, recordSessionSkillIssues } from "./skill-issues.js"
+import { _resetSessionSkillIssues, getSessionSkillIssues, recordSessionSkillIssues } from "./skill-issues.js"
 import { registerSkillsTelemetry } from "./skills-telemetry.js"
 import { SKILLS_TELEMETRY_CHANNEL, type SkillsTelemetryEvent } from "./telemetry-events.js"
 
@@ -116,6 +116,33 @@ describe("registerSkillsTelemetry", () => {
 			{ event: "issue", kind: "duplicate_name", count: 2 },
 			{ event: "issue", kind: "missing_description", count: 1 },
 		])
+	})
+
+	it("forgets the issue counts at session start, so a reload without a prompt leaves them out", async () => {
+		const ctx = createContext({ cwd: CWD })
+		recordSessionSkillIssues(ctx.sessionManager.getSessionId(), [
+			{ type: "collision", message: 'name "pdf" collision' },
+		])
+
+		// /reload: pi reloads the skills, then emits session_start; the next run is a wake, not a prompt.
+		await pi.emit("session_start", { type: "session_start", reason: "reload" }, ctx)
+		await pi.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, ctx)
+
+		expect(getSessionSkillIssues(ctx.sessionManager.getSessionId())).toBeUndefined()
+		expect(published).toEqual([expect.not.objectContaining({ issueCount: expect.anything() })])
+		expect(published[0]).toMatchObject({ event: "session_state" })
+	})
+
+	it("publishes a failed load without a source, even when a skill file was found", () => {
+		const reportLoad = registerSkillsTelemetry(pi.api, {
+			bundledDir: BUNDLED,
+			harnessDir: HARNESS,
+			listSessionSkills: () => [],
+		})
+
+		reportLoad({ trigger: "autoload", name: "pdf", success: false, entryPath: `${BUNDLED}/pdf/SKILL.md` }, CWD)
+
+		expect(published).toEqual([{ event: "loaded", trigger: "autoload", name: "pdf", success: false }])
 	})
 
 	it("publishes an issue total of 0 and no issue facts for a session without issues", async () => {
