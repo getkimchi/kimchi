@@ -183,6 +183,7 @@ import shellProfileMigrationExtension from "./extensions/shell-profile-migration
 import shutdownMarkerExtension from "./extensions/shutdown-marker.js"
 import sideChatExtension from "./extensions/side-chat/index.js"
 import skillsManagerExtension from "./extensions/skills-manager/index.js"
+import { observeSessionSkillIssues } from "./extensions/skills-manager/skill-issues.js"
 import startupUpdateExtension from "./extensions/startup-update.js"
 import statsExtension from "./extensions/stats/index.js"
 import statusExtension from "./extensions/status/index.js"
@@ -374,6 +375,8 @@ async function cliMain(): Promise<void> {
 	const runOutcomeTracker = createRunOutcomeTracker()
 	installOneShotCustomMessageGuard()
 	if (!IS_ACP_MODE) observeAgentSessionPrompts(AgentSession.prototype, runOutcomeTracker.notePrompt)
+	// Skill load issues for the skills telemetry (TUI, print and ACP sessions).
+	observeSessionSkillIssues(AgentSession.prototype)
 
 	// Monkey-patch AgentSession.prototype.exportToJsonl so ALL JSONL exports
 	// (interactive, ACP, and teleport mode) go through the secure workspace:
