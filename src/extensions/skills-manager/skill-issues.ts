@@ -14,6 +14,7 @@
  * skill file. Only the kind leaves this module, never a message or a path.
  */
 import type { AgentSession, ResourceDiagnostic } from "@earendil-works/pi-coding-agent"
+import { observeAgentSessionPrompts } from "../../run-outcome-prompt-patch.js"
 
 export const SKILL_ISSUE_KINDS = [
 	"duplicate_name",
@@ -106,19 +107,14 @@ export function _resetSessionSkillIssues(): void {
 	issuesBySession = new Map()
 }
 
-type ObservedSession = Pick<AgentSession, "prompt" | "resourceLoader" | "sessionManager">
-
 /**
  * Record each session's skill issues when it is prompted. Never throws into
  * the prompt: telemetry must not break a turn.
  */
 export function observeSessionSkillIssues(proto: Pick<AgentSession, "prompt">): void {
-	const original = proto.prompt
-	const wrapped: AgentSession["prompt"] = function (this: ObservedSession, text, options) {
+	observeAgentSessionPrompts(proto, (session) => {
 		try {
-			recordSessionSkillIssues(this.sessionManager.getSessionId(), this.resourceLoader.getSkills().diagnostics)
+			recordSessionSkillIssues(session.sessionManager.getSessionId(), session.resourceLoader.getSkills().diagnostics)
 		} catch {}
-		return original.call(this, text, options)
-	}
-	proto.prompt = wrapped
+	})
 }
