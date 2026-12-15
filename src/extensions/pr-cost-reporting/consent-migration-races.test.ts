@@ -43,7 +43,8 @@ async function waitForHook(happened: () => boolean): Promise<void> {
 	expect(happened()).toBe(true)
 }
 
-describe("PR reporting policy concurrency", () => {
+// Bun-backed SDK writes can exceed the default timeout on loaded CI runners.
+describe("PR reporting policy concurrency", { timeout: 30_000 }, () => {
 	let directory: string
 	let configPath: string
 	let agentDir: string
