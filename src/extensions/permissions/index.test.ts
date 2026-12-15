@@ -184,7 +184,8 @@ vi.mock("../ferment-v3/publish-permission.js", () => ({
 	isFermentRunPublish: vi.fn(async () => fermentPublish.allowed),
 }))
 
-vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
+vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../shared/skill-discovery/resolve-skill-roots.js")>()),
 	resolveBundledSkillsDir: vi.fn(() => bundledSkillsDirState.dir || null),
 }))
 
