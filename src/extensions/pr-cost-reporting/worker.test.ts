@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type * as outbox from "@getkimchi/kimchi-bridge/ledger"
+import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type * as costs from "../work-attribution/costs.js"
 import type * as summary from "../work-attribution/summary.js"
@@ -26,6 +27,7 @@ import {
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
+import { writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, reconcilePrReportingConsent } from "./consent-migration.js"
 
@@ -264,13 +266,24 @@ describe("server limits", () => {
 })
 
 describe("policy activation", () => {
-	it("delivers retained snapshots after enabling reporting in a quiet disabled session", async () => {
-		await choosePrReportingConsent(directory, "off")
+	it("retries activation and delivers retained snapshots without new work", async () => {
+		expect(await choosePrReportingConsent(directory, "off")).toBe("synchronized")
+		expect((await readReportingState(directory)).enabled).toBe(false)
 		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
+		expect((await readReportingState(directory)).enabled).toBe(false)
+		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
+		expect((await readReportingState(directory)).enabled).toBe(false)
 		expect(posts()).toEqual([])
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		vi.spyOn(bridge, "setReportingConsent")
+			.mockImplementation(writeLegacyReportingConsent)
+			.mockRejectedValueOnce(new Error("queue locked"))
+		expect(await reconcilePrReportingConsent(directory)).toBe("error")
+		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
+		expect(posts()).toEqual([])
+		expect((await bridge.readReportingConsentSnapshot(directory)).choice).toBe("off")
 		expect(await reconcilePrReportingConsent(directory)).toBe("unchanged")
-		expect((await readReportingState(directory)).enabled).toBe(true)
+		expect((await bridge.readReportingConsentSnapshot(directory)).choice).toBe("on")
 		http.mockClear()
 		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
 		expect(posts().map((payload) => [payload.repository.id, payload.requests.length])).toEqual([["42", 1]])

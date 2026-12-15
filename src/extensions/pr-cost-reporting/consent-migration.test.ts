@@ -592,17 +592,19 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("preserves an existing conflict instead of turning it into synchronized opt-in on release", async () => {
-		await choosePrReportingConsent(agentDir, "off", configPath)
-		await bridge.setReportingConsent(agentDir, "on")
+		await bridge.setReportingConsent(agentDir, "off")
+		writePrReportingConsent("off", configPath, await readReportingConsentSnapshot(agentDir))
 		writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
 		const originalConflict = readPrReportingPreferences(configPath).sync
-		expect(originalConflict).toMatchObject({ state: "conflict", config: "on", legacy: "on" })
+		expect(originalConflict).toMatchObject({ state: "conflict", config: "on", legacy: "off" })
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
 		await bridge.setReportingConsent(agentDir, "on")
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("off")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
 		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
 		expect(readPrReportingPreferences(configPath)).toMatchObject({ consent: "off", sync: originalConflict })
@@ -625,6 +627,7 @@ describe("real queue and config reconciliation", () => {
 		})
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
 		expect(readPrReportingPreferences(configPath).sync).toEqual(originalConflict)
 	})
 
@@ -642,6 +645,7 @@ describe("real queue and config reconciliation", () => {
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
 		expect(effectivePrReportingConsent(configPath)).toBe("on")
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
 	})
 
 	it("does not activate forced reporting when stored reconciliation fails", async () => {
