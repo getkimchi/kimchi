@@ -11088,7 +11088,11 @@ describe("unstable_setSessionModel", () => {
 			modelId: "provider-b/model-b",
 		})
 		expect(res).toEqual({})
-		expect(refreshModelConfigForLookup).toHaveBeenCalledWith("/tmp/fake-agent-dir/models.json", expect.anything())
+		expect(refreshModelConfigForLookup).toHaveBeenCalledWith(
+			"/tmp/fake-agent-dir/models.json",
+			expect.anything(),
+			expect.anything(),
+		)
 		expect(fake.model?.provider).toBe("provider-b")
 		expect(fake.model?.id).toBe("model-b")
 	})

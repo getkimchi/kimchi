@@ -7,6 +7,7 @@ import { refreshModelConfigForLookup } from "../models.js"
 import { availableModelRefs, findModelByRef, refFromModel, splitModelRef } from "../shared/model-ref.js"
 import { resolveEffectiveModel } from "./auto-model/state.js"
 import { startNewInteractiveSessionWithModel } from "./interactive-model-session.js"
+import { sessionInstallOAuth } from "./login/flow.js"
 import {
 	contextFitsModel,
 	getSafeContextWindow,
@@ -144,11 +145,16 @@ export default function modelSwitchExtension(
 				}
 
 				// The registry may be stale (the provider list changed since
-				// session start) — retry once against fresh data.
+				// session start) — retry once against fresh data. OAuth logins carry
+				// no API key, so the refresh needs their credential wiring.
 				let target = findModelByRef(ctx.modelRegistry, model)
 				if (
 					!target &&
-					(await refreshModelConfigForLookup(resolve(getAgentConfigDir(), "models.json"), ctx.modelRegistry))
+					(await refreshModelConfigForLookup(
+						resolve(getAgentConfigDir(), "models.json"),
+						ctx.modelRegistry,
+						sessionInstallOAuth(getAgentConfigDir()),
+					))
 				) {
 					target = findModelByRef(ctx.modelRegistry, model)
 				}

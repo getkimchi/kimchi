@@ -11,6 +11,7 @@ import type {
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import { loginAuthPath } from "./auth/gateway-credentials.js"
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
@@ -961,10 +962,13 @@ export async function updateModelsConfig(
 /** Refresh the model config for a lookup the running session's registry
  * cannot serve — the provider list may have changed since the session
  * started (a newly entitled surface, a new registration). Re-runs the
- * discovery against the API and reloads models.json into the registry, so
- * the caller can retry its lookup against fresh data. Returns false when
- * no refresh is possible (an env-key session, no API key) or when it
- * failed: callers keep their not-found error in that case.
+ * discovery against the API and reloads models.json into the caller's
+ * registry, so the caller can retry its lookup against fresh data.
+ * Covers every login class: API-key sessions discover with the stored
+ * key, OAuth sessions with the caller's installOAuth callback (the
+ * startup's own wiring). Returns false when no refresh is possible (an
+ * env-key session, no credential at all) or when it failed: callers keep
+ * their not-found error in that case.
  *
  * Login sessions only: env-key sessions install their providers as a
  * startup overlay that survives registry refreshes, so a refresh here
@@ -972,39 +976,62 @@ export async function updateModelsConfig(
  * own model list — a half-refreshed state. Returning false keeps their
  * not-found error clean.
  *
- * Concurrent misses share one refresh (an in-flight promise — they must
- * not race models.json writes), and at most one attempt runs per cooldown
- * window: after a refresh, a second miss within the window is a typo or a
- * retry loop, not new information. */
+ * The DISCOVERY is shared — one network round-trip serves every
+ * concurrent miss — but each caller reloads its own registry from the
+ * written file afterwards. A caller inside the cooldown window still
+ * reloads (the file is local); the window only stops repeat
+ * discoveries: a second miss soon after is a typo or a retry loop, not
+ * new information. */
 const MODEL_CONFIG_REFRESH_COOLDOWN_MS = 30_000
 let modelConfigRefreshInFlight: Promise<boolean> | undefined
 let modelConfigRefreshLastAttemptAt = 0
 
+async function reloadCallerRegistry(registry: {
+	refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>
+}): Promise<boolean> {
+	try {
+		await registry.refresh({ allowNetwork: false })
+		return true
+	} catch {
+		return false
+	}
+}
+
 export async function refreshModelConfigForLookup(
 	modelsJsonPath: string,
 	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
+	installOAuth?: (runtime: ModelRuntime) => void,
 ): Promise<boolean> {
 	if (getEnvironmentApiKey()) return false
-	if (modelConfigRefreshInFlight) return modelConfigRefreshInFlight
-	if (Date.now() - modelConfigRefreshLastAttemptAt < MODEL_CONFIG_REFRESH_COOLDOWN_MS) return false
-	modelConfigRefreshInFlight = (async () => {
-		try {
-			// Inside the try on purpose: a config that cannot be read (corrupted
-			// mid-session) must degrade to the not-found error, not throw.
-			const apiKey = loadConfig().apiKey
-			if (!apiKey) return false
-			await updateModelsConfig(modelsJsonPath, apiKey)
-			// The discovery already wrote the file; the registry only reloads it.
-			await registry.refresh({ allowNetwork: false })
-			return true
-		} catch {
-			return false
-		} finally {
-			modelConfigRefreshLastAttemptAt = Date.now()
-			modelConfigRefreshInFlight = undefined
-		}
-	})()
-	return modelConfigRefreshInFlight
+	if (!modelConfigRefreshInFlight && Date.now() - modelConfigRefreshLastAttemptAt >= MODEL_CONFIG_REFRESH_COOLDOWN_MS) {
+		modelConfigRefreshInFlight = (async () => {
+			try {
+				// Inside the try on purpose: a config that cannot be read (corrupted
+				// mid-session) must degrade to the not-found error, not throw.
+				const config = loadConfig()
+				const authPath = loginAuthPath(dirname(modelsJsonPath))
+				const oauthInstall = !config.apiKey ? installOAuth : undefined
+				const oauthCredential = oauthInstall ? readStoredCredential(KIMCHI_PROVIDER_ID, authPath) : undefined
+				const options: DiscoverModelsOptions =
+					oauthCredential?.type === "oauth" && oauthInstall
+						? { endpoint: config.customLlmEndpoint, refreshOAuth: { authPath, installOAuth: oauthInstall } }
+						: {}
+				if (!config.apiKey && !options.refreshOAuth) return false
+				await updateModelsConfig(modelsJsonPath, config.apiKey, options)
+				return true
+			} catch {
+				return false
+			} finally {
+				modelConfigRefreshLastAttemptAt = Date.now()
+				modelConfigRefreshInFlight = undefined
+			}
+		})()
+	}
+	const discovered = await modelConfigRefreshInFlight
+	if (discovered === false) return false
+	// The discovery wrote the file (or a recent attempt already did) — this
+	// caller's registry still needs its own reload before the retry.
+	return reloadCallerRegistry(registry)
 }
 
 /** @internal — test hook resetting the refresh coalescing state. */

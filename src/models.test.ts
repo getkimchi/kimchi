@@ -2395,11 +2395,14 @@ describe("refreshModelConfigForLookup", () => {
 		releaseFetch()
 		await expect(first).resolves.toBe(true)
 		await expect(second).resolves.toBe(true)
-		// One discovery serves both: the second caller never fetches on its own.
+		// One discovery serves both: the second caller never fetches on its
+		// own — but its OWN registry still reloads from the written file.
 		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(registryA.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		expect(registryB.refresh).toHaveBeenCalledWith({ allowNetwork: false })
 	})
 
-	it("should skip the refresh inside the cooldown window after an attempt", async () => {
+	it("should reload a second caller's registry inside the cooldown window without a new fetch", async () => {
 		vi.mocked(fetch).mockResolvedValueOnce({
 			ok: true,
 			json: async () => ({ models: [KIMI] }),
@@ -2408,11 +2411,28 @@ describe("refreshModelConfigForLookup", () => {
 		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
 
 		// A second miss within the window is a typo or a retry loop, not new
-		// information: no fetch, no reload, the caller keeps its error.
-		const registry2 = { refresh: vi.fn() }
-		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(false)
+		// information: no new discovery — but this caller's registry still
+		// reloads from the file the first attempt wrote, so a real model that
+		// appeared is found rather than reported missing.
+		const registry2 = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(true)
 		expect(fetch).toHaveBeenCalledTimes(1)
-		expect(registry2.refresh).not.toHaveBeenCalled()
+		expect(registry2.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+	})
+
+	it("should keep a failed discovery false for its caller, and a cooldown caller still reloads", async () => {
+		// A discovery that cannot fetch resolves false — that caller keeps its
+		// not-found error. A caller inside the cooldown window afterwards
+		// still reloads from the (unchanged) file: the retry decides, and a
+		// typo misses the same way it would have anyway.
+		vi.mocked(fetch).mockRejectedValue(new Error("network down"))
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(registry.refresh).not.toHaveBeenCalled()
+
+		const registry2 = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(true)
+		expect(registry2.refresh).toHaveBeenCalledWith({ allowNetwork: false })
 	})
 })
 
