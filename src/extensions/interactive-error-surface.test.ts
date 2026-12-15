@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "../llm-gateway-error.js"
+import { CREDITS_EXHAUSTED_MESSAGE, PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "../llm-gateway-error.js"
 import { getRawErrorMessage } from "./error-preservation.js"
 import {
 	__getPendingProviderError,
@@ -98,6 +98,15 @@ describe("interceptShowError (pure decision)", () => {
 			"Kimchi-provided KT models are temporarily unavailable; your own providers still work\u001b[2J visit evil.example"
 		const result = interceptShowError(crafted, undefined)
 		expect(result).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+	})
+
+	it("should render the fixed out-of-credits message — the 402 never passes through raw", () => {
+		// The reviewer's branch: the gateway's crafted 402 body used to fall
+		// into the non-provider passthrough (raw render + a wasted retry).
+		// Its own reason now renders the fixed actionable message instead.
+		const crafted = "the provider for model glm-5.3-flash has exhausted its credits and cannot process requests"
+		const result = interceptShowError(crafted, undefined)
+		expect(result).toBe(CREDITS_EXHAUSTED_MESSAGE)
 	})
 })
 

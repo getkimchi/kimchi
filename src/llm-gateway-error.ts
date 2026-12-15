@@ -11,6 +11,7 @@ export type LLMGatewayErrorReason =
 	| "invalid_request_payload"
 	| "model_retired"
 	| "platform_key_unavailable"
+	| "credits_exhausted"
 
 export const LLM_GATEWAY_INFRASTRUCTURE_EXIT_CODE = 74
 const LLM_GATEWAY_REQUEST_EXIT_CODE = 1
@@ -31,6 +32,7 @@ const LLM_GATEWAY_REASON_POLICIES: Record<
 	invalid_request_payload: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 	model_retired: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 	platform_key_unavailable: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
+	credits_exhausted: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 }
 
 /** A suggested_alternatives entry from a model_gone verdict: the gateway's
@@ -120,12 +122,27 @@ const BUDGET_EXHAUSTED_RE = /budget\s+exhausted/i
  * provider-5xx message. */
 const PLATFORM_KEY_UNAVAILABLE_RE = /Kimchi-provided \S+ models are temporarily unavailable/i
 
+/** The gateway's own 402 when the serving account is out of credits (the
+ * managed/pre-configured surface and serverless). Must precede the
+ * non-gateway provider-verdict match below: without its own reason the body
+ * falls into that class, which renders raw and retries — one wasted request
+ * and no billing presentation. */
+const CREDITS_EXHAUSTED_RE = /exhausted (?:its |your )?credits|out of credits/i
+
 /** The canonical platform-key-unavailable message the sanitizer renders,
  * never the raw error — the classification matches content only. Keep in sync
  * with the proxy's `platformKeyUnavailableBody`
  * (pkg/proxy/services/client/httpclient.go). */
 export const PLATFORM_KEY_UNAVAILABLE_MESSAGE =
 	"Kimchi-provided KT models are temporarily unavailable; your own providers still work"
+
+/** The canonical out-of-credits message the sanitizer renders, never the raw
+ * error. Keep in sync with the proxy's `simulateOutOfCreditsResponse` body
+ * (pkg/proxy/services/chat/chat.go) — same rule as the platform-key message:
+ * the classification matches content only, so nothing the sender wrote is
+ * echoed back. */
+export const CREDITS_EXHAUSTED_MESSAGE =
+	"The provider for this model has exhausted its credits and cannot process requests. Top up your balance to continue."
 const RATE_LIMIT_TEXT_RE = /rate.?limit|too many requests/i
 const STREAM_INTERRUPTED_RE =
 	/stream ended without finish_reason|stream ended before message_stop|ended without finish/i
@@ -331,6 +348,7 @@ export function classifyLLMGatewayError(rawMessage: string): LLMGatewayError | u
 	// Budget exhaustion is a terminal Kimchi verdict even when the gateway
 	// describes it using provider-verdict words such as "billing".
 	if (BUDGET_EXHAUSTED_RE.test(rawMessage)) return createError("budget_exhausted", rawMessage, status)
+	if (CREDITS_EXHAUSTED_RE.test(rawMessage)) return createError("credits_exhausted", rawMessage, status)
 	// Must precede the generic 5xx matching: the platform-key body says
 	// "temporarily unavailable", which would otherwise classify as provider_5xx.
 	if (PLATFORM_KEY_UNAVAILABLE_RE.test(rawMessage)) return createError("platform_key_unavailable", rawMessage, status)

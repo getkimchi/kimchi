@@ -1,4 +1,5 @@
 import {
+	CREDITS_EXHAUSTED_MESSAGE,
 	classifyLLMGatewayError,
 	type LLMGatewayErrorReason,
 	type ModelRetiredInfo,
@@ -72,6 +73,7 @@ const REASON_CATEGORY: Record<LLMGatewayErrorReason, ReasonCategory> = {
 	invalid_request_payload: { retryable: false, label: "invalid request payload" },
 	model_retired: { retryable: false, label: "model retired" },
 	platform_key_unavailable: { retryable: false, label: "platform key unavailable" },
+	credits_exhausted: { retryable: false, label: "credits exhausted" },
 }
 
 // Auth/billing patterns mirror the classifier's NON_GATEWAY_PROVIDER_VERDICT_RE
@@ -159,8 +161,9 @@ export function formatSanitizedErrorMessage(
 	context: ErrorSurfaceContext,
 	opts: FormatSanitizedErrorOptions,
 ): string {
-	// Never echo the raw error — the reason why lives on the message const.
+	// Never echo the raw error — the reasons why live on the message consts.
 	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return PLATFORM_KEY_UNAVAILABLE_MESSAGE
+	if (classifyLLMGatewayError(rawError)?.reason === "credits_exhausted") return CREDITS_EXHAUSTED_MESSAGE
 	const { category, retiredHint } = resolveReasonInfo(rawError, context)
 	const retryable = opts.retryable ?? category.retryable
 	// Non-retryable errors surface immediately — "exhausted" is meaningless.
