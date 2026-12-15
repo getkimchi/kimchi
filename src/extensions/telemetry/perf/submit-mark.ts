@@ -11,12 +11,15 @@ import { getPerfLane } from "./lane.js"
  * `perfSubmitConfirmer`, registered last by each session mode, confirms the
  * mark and takes the end-of-input readings used to split the pre-run phase.
  * `openRun` consumes it at `agent_start`.
- * Extension-sourced input discards any stale mark.
+ * Extension-sourced input discards any stale mark. Input queued into an already
+ * active run leaves the mark alone: pi marks a run active before `agent_start`, so
+ * the mark may still belong to the prompt that started that run.
  */
 export function perfSubmitObserver(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		const lane = getPerfLane()
-		if (!lane.active) return
+		// `streamingBehavior` is set only when the input joins an active run.
+		if (!lane.active || event.streamingBehavior !== undefined) return
 		try {
 			const sessionId = ctx.sessionManager.getSessionId()
 			if (event.source === "extension") {
@@ -36,6 +39,8 @@ export function perfSubmitConfirmer(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		const lane = getPerfLane()
 		if (!lane.active || isInProcessAgentWorker() || event.source === "extension") return
+		// The input joins an active run; the mark's end-of-input reading belongs to the prompt that started it.
+		if (event.streamingBehavior !== undefined) return
 		// Reaching this last handler means no earlier handler returned `handled`.
 		lane.confirmSubmit(ctx.sessionManager.getSessionId())
 	})
