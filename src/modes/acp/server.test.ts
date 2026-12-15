@@ -129,6 +129,7 @@ vi.mock(
 			...actual,
 			updateModelsConfig: vi.fn(),
 			applyOrganizationHeader: vi.fn(),
+			refreshModelConfigForLookup: vi.fn(),
 		})),
 )
 // Hermetic settle tail: keep clearPiAuth/syncPiAuth real (logout tests use
@@ -237,7 +238,12 @@ import {
 } from "../../extensions/telemetry/perf/lane.js"
 import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
-import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
+import {
+	__clearModelThinkingLevelsForTest,
+	refreshModelConfigForLookup,
+	registerModelThinkingLevels,
+	updateModelsConfig,
+} from "../../models.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../pi-auth.js"
 import { discoveredSelfHostedRegion, regionEndpoints } from "../../regions.js"
 import {
@@ -11099,6 +11105,59 @@ describe("newSession skill commands", () => {
 })
 
 describe("unstable_setSessionModel", () => {
+	it("should refresh the model config and retry when the session's registry misses the model", async () => {
+		// A session that outlived a provider-list change: the refresh reloads
+		// the registry, the retry finds the model, the switch proceeds.
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		const available = [{ provider: "provider-a", id: "model-a", name: "Model A" }]
+		fake.modelRegistry = { ...fake.modelRegistry, getAvailable: () => available }
+		const factory: AcpSessionFactory = async () => asSession(fake)
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: factory,
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockImplementationOnce(async () => {
+			available.push({ provider: "provider-b", id: "model-b", name: "Model B" })
+			return true
+		})
+		const res = await agent.unstable_setSessionModel({
+			sessionId: "stale-session",
+			modelId: "provider-b/model-b",
+		})
+		expect(res).toEqual({})
+		expect(refreshModelConfigForLookup).toHaveBeenCalledWith(
+			"/tmp/fake-agent-dir/models.json",
+			expect.anything(),
+			expect.anything(),
+		)
+		expect(fake.model?.provider).toBe("provider-b")
+		expect(fake.model?.id).toBe("model-b")
+	})
+
+	it("should keep the not-found error when the refresh cannot run", async () => {
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		fake.modelRegistry = {
+			...fake.modelRegistry,
+			getAvailable: () => [{ provider: "provider-a", id: "model-a", name: "Model A" }],
+		}
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockResolvedValueOnce(false)
+		await expect(
+			agent.unstable_setSessionModel({ sessionId: "stale-session", modelId: "provider-b/model-b" }),
+		).rejects.toMatchObject({ message: expect.stringContaining("model not found") })
+	})
+
 	it("switches to a valid model", async () => {
 		const fake = new FakeAgentSession("switch-session")
 		fake.model = { provider: "provider-a", id: "model-a" }
