@@ -9,13 +9,13 @@
  * compiled allowlist. Never add paths, descriptions, skill content or prompt
  * text to these payloads.
  */
-import type { SkillRootKind } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import type { SkillIssueKind } from "./skill-issues.js"
+import type { SkillSource } from "./skill-source.js"
 
 export const SKILLS_TELEMETRY_CHANNEL = "skills:telemetry"
 
-/** How a skill body entered the context: the model's skill_view call, a
- *  prompt-trigger auto-load, or the user's `/skill:<name>` command. */
+/** How a skill body entered the context: a model's skill_view or Claude Code
+ *  Skill tool call, a prompt-trigger auto-load, or the user's `/skill:<name>` command. */
 export const SKILL_LOAD_TRIGGERS = ["model", "autoload", "user"] as const
 export type SkillLoadTrigger = (typeof SKILL_LOAD_TRIGGERS)[number]
 
@@ -24,7 +24,7 @@ export type SkillLoadTrigger = (typeof SKILL_LOAD_TRIGGERS)[number]
  *  agent run. */
 export interface SkillsSessionStateTelemetry {
 	event: "session_state"
-	counts: Record<SkillRootKind, number>
+	counts: Record<SkillSource, number>
 	catalogChars: number
 	/** Skill load issues pi reported, all kinds; absent when unknown. */
 	issueTotal?: number
@@ -39,13 +39,13 @@ export interface SkillIssueTelemetry {
 }
 
 /** One skill body entering the context (or failing to). `source` is absent
- *  when the skill was not found. */
+ *  on every failed load. */
 export interface SkillLoadedTelemetry {
 	event: "loaded"
 	trigger: SkillLoadTrigger
 	name: string
 	success: boolean
-	source?: SkillRootKind
+	source?: SkillSource
 }
 
 export type SkillsTelemetryEvent = SkillsSessionStateTelemetry | SkillIssueTelemetry | SkillLoadedTelemetry

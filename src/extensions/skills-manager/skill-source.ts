@@ -1,5 +1,8 @@
-import { join, resolve, sep } from "node:path"
-import type { SkillRootKind } from "../../shared/skill-discovery/resolve-skill-roots.js"
+import { resolve, sep } from "node:path"
+
+/** Telemetry's skill-source vocabulary; discovery keeps its finer-grained kinds. */
+export const SKILL_SOURCES = ["bundled", "harness", "external"] as const
+export type SkillSource = (typeof SKILL_SOURCES)[number]
 
 /** The roots a session's skills are classified against. */
 export interface SkillSourceRoots {
@@ -7,36 +10,19 @@ export interface SkillSourceRoots {
 	readonly bundledDir: string | null
 	/** Skills installed through kimchi (`~/.config/kimchi/harness/skills`). */
 	readonly harnessDir: string
-	/** The session's working directory (the trusted project). */
-	readonly cwd: string
-	readonly homeDir: string
 }
-
-/** Folder prefix of the temporary copies kimchi makes of Claude Code skills
- *  (`~/.claude/skills`, project `.claude/skills`) before pi loads them; see
- *  claude-code-skills/definition.ts. */
-const CLAUDE_CODE_SKILLS_CACHE_PREFIX = "kimchi-claude-code-skills-"
-
-/** Other agents' skill folders under the home directory. */
-const HOME_AGENT_SKILL_DIRS = [join(".agents", "skills"), join(".claude", "skills"), join(".pi", "agent", "skills")]
 
 /**
  * Which source a loaded skill came from, decided from its entry file path
  * alone: string comparisons only, no file system access, so classifying a
- * large catalog costs nothing at session start.
- *
- * Order matters: kimchi's own roots first, then other agents' folders (also
- * when the project is the home directory), then the project, and anything
- * else was reached through a configured `skillPaths` entry.
+ * large catalog costs nothing at session start. Kimchi's own roots take
+ * precedence; every other location is external.
  */
-export function classifySkillPath(filePath: string, roots: SkillSourceRoots): SkillRootKind {
+export function classifySkillPath(filePath: string, roots: SkillSourceRoots): SkillSource {
 	const path = resolve(filePath)
 	if (roots.bundledDir && isUnder(path, roots.bundledDir)) return "bundled"
 	if (isUnder(path, roots.harnessDir)) return "harness"
-	if (path.split(sep).some((segment) => segment.startsWith(CLAUDE_CODE_SKILLS_CACHE_PREFIX))) return "agent"
-	if (HOME_AGENT_SKILL_DIRS.some((dir) => isUnder(path, join(roots.homeDir, dir)))) return "agent"
-	if (isUnder(path, roots.cwd)) return "project"
-	return "config"
+	return "external"
 }
 
 function isUnder(path: string, root: string): boolean {

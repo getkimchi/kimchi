@@ -7,10 +7,11 @@
  * where, which kinds of load issues they hit, and how skills get loaded.
  * No ClickHouse sink.
  */
-import { SKILL_ROOT_KINDS, type SkillRootKind } from "../../../shared/skill-discovery/resolve-skill-roots.js"
 import { SKILL_ISSUE_KINDS } from "../../skills-manager/skill-issues.js"
+import { SKILL_SOURCES, type SkillSource } from "../../skills-manager/skill-source.js"
 import { SKILL_LOAD_TRIGGERS } from "../../skills-manager/telemetry-events.js"
 import type { TelemetryContext } from "../session-context.js"
+import { asRecord } from "./utils.js"
 
 export const SKILLS_TELEMETRY_RECORDS = {
 	SESSION_STATE: "skills.session_state",
@@ -37,13 +38,6 @@ export const BUNDLED_SKILL_NAMES: ReadonlySet<string> = new Set([
 	"xlsx",
 ])
 
-const SOURCES = SKILL_ROOT_KINDS
-const TRIGGERS = SKILL_LOAD_TRIGGERS
-
-function asRecord(raw: unknown): Record<string, unknown> | undefined {
-	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
-}
-
 function isCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
@@ -62,16 +56,14 @@ export function handleSkillsTelemetry(tm: TelemetryContext, raw: unknown): void 
 function handleSessionState(tm: TelemetryContext, payload: Record<string, unknown>): void {
 	const counts = asRecord(payload.counts)
 	if (!counts || !isCount(payload.catalogChars)) return
-	if (!SOURCES.every((source) => isCount(counts[source]))) return
+	if (!SKILL_SOURCES.every((source) => isCount(counts[source]))) return
 	if (payload.issueTotal !== undefined && !isCount(payload.issueTotal)) return
-	const count = (source: SkillRootKind) => counts[source] as number
+	const count = (source: SkillSource) => counts[source] as number
 	tm.emit(SKILLS_TELEMETRY_RECORDS.SESSION_STATE, {
-		"skills.discovered_count": SOURCES.reduce((sum, source) => sum + count(source), 0),
+		"skills.discovered_count": SKILL_SOURCES.reduce((sum, source) => sum + count(source), 0),
 		"skills.count_bundled": count("bundled"),
 		"skills.count_harness": count("harness"),
-		"skills.count_agent": count("agent"),
-		"skills.count_config": count("config"),
-		"skills.count_project": count("project"),
+		"skills.count_external": count("external"),
 		"skills.catalog_chars": payload.catalogChars,
 		...(payload.issueTotal !== undefined ? { "skills.issue_total": payload.issueTotal } : {}),
 		turn_index: tm.currentOrNextTurn(),
@@ -90,9 +82,9 @@ function handleIssue(tm: TelemetryContext, payload: Record<string, unknown>): vo
 }
 
 function handleLoaded(tm: TelemetryContext, payload: Record<string, unknown>): void {
-	if (!isOneOf(payload.trigger, TRIGGERS) || typeof payload.success !== "boolean") return
-	if (payload.source !== undefined && !isOneOf(payload.source, SOURCES)) return
-	const source = payload.source
+	if (!isOneOf(payload.trigger, SKILL_LOAD_TRIGGERS) || typeof payload.success !== "boolean") return
+	if (payload.source !== undefined && !isOneOf(payload.source, SKILL_SOURCES)) return
+	const source = payload.success ? payload.source : undefined
 	const name =
 		source === "bundled" && typeof payload.name === "string" && BUNDLED_SKILL_NAMES.has(payload.name)
 			? payload.name

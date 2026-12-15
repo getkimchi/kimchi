@@ -16,7 +16,7 @@ function makeConfig(): TelemetryConfig {
 	}
 }
 
-const COUNTS = { bundled: 9, harness: 2, agent: 5, config: 1, project: 3 }
+const COUNTS = { bundled: 9, harness: 2, external: 9 }
 
 describe("skills telemetry handler", () => {
 	let originalFetch: typeof globalThis.fetch
@@ -45,12 +45,17 @@ describe("skills telemetry handler", () => {
 			"skills.discovered_count": "20",
 			"skills.count_bundled": "9",
 			"skills.count_harness": "2",
-			"skills.count_agent": "5",
-			"skills.count_config": "1",
-			"skills.count_project": "3",
+			"skills.count_external": "9",
 			"skills.catalog_chars": "4210",
 			turn_index: "1", // no turn has started: the one about to start
 		})
+		expect(Object.keys(record?.attrs ?? {}).filter((key) => key.startsWith("skills."))).toEqual([
+			"skills.discovered_count",
+			"skills.count_bundled",
+			"skills.count_harness",
+			"skills.count_external",
+			"skills.catalog_chars",
+		])
 	})
 
 	it("adds skills.issue_total when the session's issues are known", async () => {
@@ -96,7 +101,7 @@ describe("skills telemetry handler", () => {
 
 	it("never sends the name of a skill from another source, even one that reuses a bundled name", async () => {
 		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: true, source: "project" })
+		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: true, source: "external" })
 		handleSkillsTelemetry(tm, {
 			event: "loaded",
 			trigger: "user",
@@ -108,7 +113,7 @@ describe("skills telemetry handler", () => {
 		const records = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
 		expect(records).toHaveLength(2)
 		for (const record of records) expect(record.attrs["skill.name"]).toBeUndefined()
-		expect(records.map((r) => r.attrs["skill.source"])).toEqual(["project", "harness"])
+		expect(records.map((r) => r.attrs["skill.source"])).toEqual(["external", "harness"])
 	})
 
 	it("sends no name for a bundled-source skill that is not on the allowlist", async () => {
@@ -128,7 +133,7 @@ describe("skills telemetry handler", () => {
 
 	it("reports a failed load without a source or name", async () => {
 		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: false })
+		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: false, source: "bundled" })
 
 		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
 		expect(record?.attrs["skill.success"]).toBe("false")
@@ -211,8 +216,8 @@ describe("skills telemetry handler: malformed payloads", () => {
 		["an unknown trigger", { event: "loaded", trigger: "hook", name: "pdf", success: true }],
 		["an unknown source", { event: "loaded", trigger: "model", name: "pdf", success: true, source: "npm" }],
 		["a non-boolean success", { event: "loaded", trigger: "model", name: "pdf", success: "yes" }],
-		["a missing count", { event: "session_state", counts: { ...COUNTS, project: undefined }, catalogChars: 1 }],
-		["a negative count", { event: "session_state", counts: { ...COUNTS, agent: -1 }, catalogChars: 1 }],
+		["a missing count", { event: "session_state", counts: { ...COUNTS, external: undefined }, catalogChars: 1 }],
+		["a negative count", { event: "session_state", counts: { ...COUNTS, external: -1 }, catalogChars: 1 }],
 		["a fractional catalog size", { event: "session_state", counts: COUNTS, catalogChars: 1.5 }],
 		["a negative issue total", { event: "session_state", counts: COUNTS, catalogChars: 1, issueTotal: -1 }],
 		["an unknown issue kind", { event: "issue", kind: 'name "secret" collision', count: 1 }],
