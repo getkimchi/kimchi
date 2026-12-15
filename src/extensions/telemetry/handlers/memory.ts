@@ -4,6 +4,7 @@
  * reach the wire, even if a producer later adds sensitive data by mistake.
  */
 import type { TelemetryAttributes, TelemetryContext } from "../session-context.js"
+import { asRecord } from "./utils.js"
 
 export const MEMORY_TELEMETRY_RECORDS = {
 	SESSION_STATE: "memory.session_state",
@@ -64,10 +65,6 @@ const WAVE_COUNT_ATTRS = [
 	"pendingCount",
 	"oldestPendingMs",
 ] as const
-
-function asRecord(raw: unknown): Record<string, unknown> | undefined {
-	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
-}
 
 function allowed(value: unknown, values: readonly string[]): string | undefined {
 	return typeof value === "string" && values.includes(value) ? value : undefined
