@@ -8,7 +8,23 @@ import { type ModelRuntime, readStoredCredential } from "@earendil-works/pi-codi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "./credential-staleness.js"
 import { installKimchiOAuth } from "./extensions/login/flow.js"
-import { updateModelsConfig } from "./models.js"
+import { refreshModelConfigForLookup, updateModelsConfig } from "./models.js"
+
+// The helper reads the session's config (apiKey vs customLlmEndpoint); tests
+// drive it through this mutable state. Everything else in the module passes
+// through untouched.
+const configState: { apiKey: string; customLlmEndpoint: string | undefined } = {
+	apiKey: "",
+	customLlmEndpoint: undefined,
+}
+vi.mock("./config.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./config.js")>()
+	return {
+		...actual,
+		loadConfig: vi.fn(() => configState),
+	}
+})
+
 import { fakeOAuthDeps } from "./modes/acp/ext-methods/oauth-test-utils.js"
 
 const AI_ENABLER_MODEL = {
@@ -274,6 +290,50 @@ describe("OAuth-aware model discovery", () => {
 
 		expect(result.models.map((model) => model.slug)).toEqual(["kimi-k3.1-pro"])
 		expect(metadataUsedOrganization).toBe(true)
+	})
+
+	it("should refresh through the OAuth credential on a lookup miss and reload the caller's registry", async () => {
+		// The reviewer's regression: an OAuth session (no API key in the
+		// config) misses on a newly available model — the refresh must use
+		// the OAuth discovery path (token refresh included) and reload the
+		// caller's registry so the retry finds the model.
+		const requestOrder: string[] = []
+		let metadataUsedRefreshedToken = false
+		server = createServer((request, response) => {
+			if (request.method === "POST" && request.url === "/oauth/token") {
+				request.resume()
+				request.on("end", () => {
+					requestOrder.push("refresh")
+					response.writeHead(200, { "content-type": "application/json" })
+					response.end(JSON.stringify({ access_token: "replacement-fake-access", expires_in: 3600 }))
+				})
+				return
+			}
+			if (request.method === "GET" && request.url === "/v1/models/metadata?include_in_cli=true") {
+				requestOrder.push("metadata")
+				metadataUsedRefreshedToken = request.headers.authorization === "Bearer replacement-fake-access"
+				response.writeHead(200, { "content-type": "application/json" })
+				response.end(JSON.stringify({ models: [AI_ENABLER_MODEL, ANTHROPIC_MODEL] }))
+				return
+			}
+			response.writeHead(404).end()
+		})
+		const endpoint = await listen(server)
+		writeExpiringAuth(`${endpoint}/oauth/token`)
+		configState.customLlmEndpoint = endpoint
+
+		const registry = { refresh: vi.fn(async () => undefined) }
+		const refreshed = await refreshModelConfigForLookup(modelsPath, registry, installTestOAuth)
+
+		expect(refreshed).toBe(true)
+		expect(requestOrder).toEqual(["refresh", "metadata"])
+		expect(metadataUsedRefreshedToken).toBe(true)
+		expect(registry.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		const persisted = JSON.parse(readFileSync(modelsPath, "utf8")) as {
+			providers: Record<string, { models?: Array<{ id: string }> }>
+		}
+		const served = Object.values(persisted.providers).flatMap((provider) => provider.models ?? [])
+		expect(served.map((model) => model.id)).toContain(ANTHROPIC_MODEL.slug)
 	})
 
 	function installTestOAuth(runtime: ModelRuntime): void {

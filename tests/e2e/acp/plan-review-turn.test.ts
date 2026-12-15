@@ -10,7 +10,7 @@
 
 import type { ClientCapabilities } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, describe, expect, it } from "vitest"
-import { EXECUTE_LOCAL_DECISION_OPTION } from "../../../src/extensions/ferment/plan-review.js"
+import { EXECUTE_LOCAL_DECISION_OPTION } from "../../../src/extensions/permissions/prompts.js"
 import { ADVERTISED_CAPABILITIES } from "../../../src/modes/acp/capabilities.js"
 import { type AcpFixture, PROMPT_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"

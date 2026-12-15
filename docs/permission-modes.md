@@ -19,7 +19,7 @@ sends the mode from its Chat or Code settings at the first prompt. Saving that w
 overwrite the mode picked in the TUI every time, so Studio users choose their default in
 Studio's settings.
 
-Mode changes Kimchi makes on its own are not saved: ferment elevation and restore,
+Mode changes Kimchi makes on its own are not saved: a start-as-ferment revert,
 plan-approval release, questionnaire promotion, an org-policy clamp, and a revert after a
 failed cloud-agent spawn. Subagents never save.
 

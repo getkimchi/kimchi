@@ -111,19 +111,15 @@ describe("apply", () => {
 		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("srv_get_issue")
 	})
 
-	it("provider errors never break the planning snapshot, and non-planning profiles ignore providers", () => {
+	it("provider errors never break the planning snapshot", () => {
 		const pi = makeMockPi()
 		registerReadOnlyToolProvider(pi, () => {
 			throw new Error("provider blew up")
 		})
 		registerReadOnlyToolProvider(pi, () => ["srv_get_issue"])
 
-		expect(() => apply("planning-ferment", "ferment", pi)).not.toThrow()
+		expect(() => apply("planning-adhoc", "adhoc", pi)).not.toThrow()
 		expect(vi.mocked(pi.setActiveTools).mock.calls[0][0]).toContain("srv_get_issue")
-
-		// idle is not a planning profile: providers are only honoured while planning
-		apply("idle", "adhoc", pi)
-		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("srv_get_issue")
 	})
 
 	it("respects defaultTools: `-write` keeps write out of registry-derived snapshots", () => {
@@ -132,13 +128,8 @@ describe("apply", () => {
 		mockIsDefaultToolEnabled.mockImplementation((name) => name !== "write")
 		const pi = makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }, { name: "write" }] })
 
-		apply("idle", "adhoc", pi)
+		apply("planning-adhoc", "adhoc", pi)
 		expect(vi.mocked(pi.setActiveTools).mock.calls[0][0]).not.toContain("write")
-
-		apply("implementation-ferment", "ferment", pi)
-		// implementation merges the ferment catalog (which includes write) into
-		// the registry set; the defaultTools filter must win over both.
-		expect(vi.mocked(pi.setActiveTools).mock.calls[1][0]).not.toContain("write")
 	})
 
 	it("a provider registered on one pi never surfaces in another pi's snapshot", () => {
@@ -162,293 +153,23 @@ describe("apply", () => {
 		expect(isProviderReadOnlyTool(permissionsPi, "atlassian_getJiraIssue")).toBe(false)
 	})
 
-	it("idle preserves the active surface without unioning the whole registry", () => {
-		// Guided codemode is intentionally default-active; tool_search remains
-		// default-inactive upstream. The idle profile restores the ACTIVE set
-		// upstream maintains — reading the registry as its base would activate
-		// tool_search just because Ferment applied an idle snapshot. Default-on
-		// and user-enabled tools survive; never-activated registry entries do not.
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "write" },
-				{ name: "codemode" },
-				{ name: "tool_search" },
-				{ name: "propose_ferment_scoping" },
-			],
-			activeTools: ["read", "bash", "write", "codemode", "propose_ferment_scoping"],
-		})
-
-		apply("idle", "ferment", pi)
-
-		const calledWith = vi.mocked(pi.setActiveTools).mock.calls[0][0]
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("bash")
-		expect(calledWith).toContain("write")
-		expect(calledWith).toContain("codemode")
-		expect(calledWith).not.toContain("tool_search")
-		expect(calledWith).not.toContain("propose_ferment_scoping")
-	})
-
-	it("idle restores the pre-implementation baseline, not the implementation-widened surface", () => {
-		// implementation-ferment legitimately activates tool_search through its
-		// registry union. Exiting back to chat must forget that widening while
-		// keeping intentionally default-active codemode in the baseline.
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "codemode" },
-				{ name: "tool_search" },
-				{ name: "activate_ferment_phase" },
-			],
-			activeTools: ["read", "bash", "codemode"],
-		})
-
-		apply("implementation-ferment", "ferment", pi)
-		// Deliberate widening in scope: the registry union is active while implementing.
-		expect(pi.getActiveTools()).toContain("codemode")
-
-		apply("idle", "ferment", pi)
-
-		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
-		expect(restored).toEqual(expect.arrayContaining(["read", "bash", "codemode"]))
-		expect(restored).not.toContain("tool_search")
-	})
-
-	it("a deactivation outlives later idle applies and resnapshots", () => {
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "tool_search" }],
-			activeTools: ["read", "bash", "tool_search"],
-		})
-
-		apply("idle", "ferment", pi)
-		expect(pi.getActiveTools()).toContain("tool_search")
-
-		pi.setActiveTools(["read", "bash"]) // user/adapter deactivates
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]).not.toContain("tool_search")
-
-		apply("idle", "ferment", pi)
-		expect(vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]).not.toContain("tool_search")
-	})
-
-	it("an emptied active surface (plan-review suppression) does not wipe the baseline", () => {
-		// propose_ferment_scoping's review gate suppresses ALL tools via
-		// setActiveTools([]) while the review is pending. Abandoning the
-		// ferment in that window must not treat the wipe as a mass user
-		// deactivation — the baseline is chat's own surface, not the empty
-		// observed set, and remains intact for the rest of the session.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "list_ferments" }, { name: "grep" }],
-			activeTools: ["read", "bash", "list_ferments"],
-		})
-
-		apply("planning-ferment", "ferment", pi)
-		pi.setActiveTools([]) // pending review suppression
-
-		apply("idle", "ferment", pi) // abandon while suppressed
-
-		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
-		expect(restored).toEqual(expect.arrayContaining(["read", "bash", "list_ferments"]))
-		expect(restored).not.toContain("grep")
-	})
-
-	it("plan-mode exit restores the visibility-released tools on the next idle apply", () => {
-		// Ferment re-asserts idle before planning each turn. Plan mode's exit
-		// both releases votes and reactivates the tools; those tools count as
-		// later admissions rather than being lost from the baseline permanently.
+	it("plan-mode exit restores visibility-released tools without another profile apply", () => {
 		const hidden = ["bash", "edit", "write", "codemode"]
-		const active = ["read", "grep", "find", "ls", "list_ferments", ...hidden]
+		const active = ["read", "grep", "find", "ls", ...hidden]
 		const pi = makeMockPi({ activeTools: [...active], allTools: [...active, "tool_search"].map((name) => ({ name })) })
 		const visibility = createToolVisibility(pi)
 
-		apply("idle", "ferment", pi)
 		visibility.disable(hidden)
 		apply("planning-adhoc", "adhoc", pi)
-		apply("idle", "ferment", pi) // another turn before exiting
-		apply("planning-adhoc", "adhoc", pi)
 		visibility.enable(hidden)
-		clearCurrentProfile(pi) // permissions forgets the plan on mode exit
+		clearCurrentProfile(pi)
 
-		apply("idle", "ferment", pi)
 		for (const name of hidden) expect(pi.getActiveTools()).toContain(name)
 		expect(pi.getActiveTools()).not.toContain("tool_search")
+		expect(reapplyCurrentProfile(pi)).toBe(false)
 	})
 
-	it("tools registered and activated mid-restrictive-profile survive its exit", () => {
-		// An MCP server connecting (or any late upstream activation) while
-		// plan mode or an implementation ferment runs is part of the session's
-		// surface: it folds into the baseline even though the profile's own
-		// apply shadowed it at the time, and chat keeps it after the exit.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }],
-			activeTools: ["read", "bash"],
-		})
-
-		apply("implementation-ferment", "ferment", pi)
-		// Upstream registers + auto-activates a new MCP tool mid-implementation.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "bash" },
-			{ name: "mcp__server_get_record" },
-		])
-		pi.setActiveTools([...pi.getActiveTools(), "mcp__server_get_record"])
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-
-		apply("idle", "ferment", pi)
-
-		const restored = vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] as string[]
-		expect(restored).toContain("mcp__server_get_record")
-		expect(restored).toContain("read")
-	})
-
-	it("a shared tool registered mid-plan survives the plan's exit although the plan profile lists it", () => {
-		// Session messages register list_agents/message_agent/watch_session when
-		// the first message arrives, which can be while plan mode runs. The
-		// planning profile lists them, so they sit in lastApplied, yet they are
-		// the session's own tools: approving the plan must not strip them.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "write" }, { name: "submit_plan" }],
-			activeTools: ["read", "bash", "write"],
-		})
-
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("submit_plan")
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "bash" },
-			{ name: "write" },
-			{ name: "submit_plan" },
-			{ name: "message_agent" },
-		])
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("message_agent")
-
-		apply("idle", "adhoc", pi)
-
-		expect(pi.getActiveTools()).toContain("message_agent")
-		expect(pi.getActiveTools()).toContain("write")
-		// A planning-only utility registered from the start still leaves with the plan.
-		expect(pi.getActiveTools()).not.toContain("submit_plan")
-	})
-
-	it("idle profile restores the previously active surface minus ferment-only tools", () => {
-		// Simulate a real-world toolset: shared core tools + bash + write + a
-		// ferment-only tool. The idle profile keeps the active surface except
-		// the ferment-only tools — mirroring the pre-unification behaviour where
-		// exiting a ferment returned the user to their normal chat toolset.
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "write" },
-				{ name: "edit" },
-				{ name: "propose_ferment_scoping" }, // ferment-only — filtered out
-				{ name: "start_ferment_step" }, // ferment-only — filtered out
-			],
-			activeTools: ["read", "bash", "write", "edit", "propose_ferment_scoping", "start_ferment_step"],
-		})
-
-		apply("idle", "ferment", pi)
-
-		expect(pi.setActiveTools).toHaveBeenCalledOnce()
-		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash", "write", "edit"])
-	})
-
-	it("idle profile returns an empty array when no tools are registered", () => {
-		const pi = makeMockPi({ allTools: [] })
-
-		apply("idle", "ferment", pi)
-
-		expect(pi.setActiveTools).toHaveBeenCalledWith([])
-	})
-
-	it("idle profile filters tools hidden by a cooperative-visibility vote (the powershell-gate regression)", () => {
-		// Regression: the powershell gate used to vote only when the tool was
-		// already active (it never is), so the idle profile's full-registered-
-		// toolset base resurrected it mid-session after the first
-		// before_agent_start. With a vote cast (as the fixed gate does at
-		// session_start on non-Windows), the idle snapshot must exclude it.
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }, { name: "powershell" }],
-			activeTools: ["read", "bash", "powershell"],
-		})
-		createToolVisibility(pi).disable(["powershell"])
-		// Clear the disable's own setActiveTools call so the assertion observes
-		// the apply() snapshot only.
-		vi.mocked(pi.setActiveTools).mockClear()
-
-		apply("idle", "ferment", pi)
-
-		expect(pi.setActiveTools).toHaveBeenCalledWith(["read", "bash"])
-	})
-
-	// Regression: implementation-ferment previously used a fixed catalog snapshot,
-	// causing MCP/custom/third-party tools registered by other extensions to
-	// silently disappear when a ferment phase activated.
-	it("implementation-ferment profile includes MCP/custom tools registered by other extensions", () => {
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "my_custom_mcp_tool" }, // third-party tool
-				{ name: "another_mcp_tool" }, // third-party tool
-				{ name: "propose_ferment_scoping" }, // ferment-only — included in implementation
-			],
-		})
-
-		apply("implementation-ferment", "ferment", pi)
-
-		const calledWith = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
-		expect(calledWith).toContain("my_custom_mcp_tool")
-		expect(calledWith).toContain("another_mcp_tool")
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("bash")
-	})
-
-	it("implementation-ferment profile still includes all required ferment lifecycle tools", () => {
-		const pi = makeMockPi({
-			allTools: [{ name: "read" }, { name: "bash" }],
-		})
-
-		apply("implementation-ferment", "ferment", pi)
-
-		const calledWith = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
-		// Core ferment lifecycle tools must always be present
-		expect(calledWith).toContain("activate_ferment_phase")
-		expect(calledWith).toContain("complete_ferment_step")
-		expect(calledWith).toContain("complete_ferment")
-		expect(calledWith).toContain("edit")
-		expect(calledWith).toContain("write")
-		expect(calledWith).toContain("Agent")
-	})
-
-	it("implementation-ferment excludes adhoc-only tools (questionnaire) while keeping third-party tools", () => {
-		// The adhoc planning tool `questionnaire` must stay hidden: its ferment
-		// counterpart `ask_user` is the interactive-question surface inside a
-		// ferment. Regression for the getAllTools-base resurrecting first-party
-		// adhoc-only tools; third-party/MCP tools must still be preserved.
-		const pi = makeMockPi({
-			allTools: [
-				{ name: "read" },
-				{ name: "bash" },
-				{ name: "questionnaire" }, // catalog modes: ["adhoc"] — NOT ferment
-				{ name: "my_custom_mcp_tool" }, // third-party -> preserved
-			],
-		})
-
-		apply("implementation-ferment", "ferment", pi)
-
-		const calledWith = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
-		expect(calledWith).not.toContain("questionnaire")
-		expect(calledWith).toContain("my_custom_mcp_tool")
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("bash")
-	})
-
-	it("planning-adhoc profile includes Ferment V2 state tools and excludes legacy Ferment/write tools", () => {
+	it("planning-adhoc profile includes Ferment V2 state tools and excludes write tools", () => {
 		const pi = makeMockPi()
 
 		apply("planning-adhoc", "adhoc", pi)
@@ -457,17 +178,17 @@ describe("apply", () => {
 		for (const name of FERMENT_V2_TOOL_NAMES) {
 			expect(calledWith).toContain(name)
 		}
-		for (const name of ["propose_ferment_scoping", "start_ferment_step", "edit", "write"]) {
+		for (const name of ["edit", "write"]) {
 			expect(calledWith).not.toContain(name)
 		}
 	})
 
-	it("applyCore on a PEER pi excludes a cross-extension vote cast on the shared bus (the DAP→ferment case)", () => {
+	it("applyCore on a PEER pi excludes a cross-extension vote cast on the shared bus", () => {
 		// pi-mono hands each extension its own ExtensionAPI; a full-toolset
-		// snapshot taken under ferment's pi must still respect votes DAP cast
-		// under DAP's pi. The shared synchronous bus is the session identity,
-		// exactly as in the real runner (resource-loader creates one bus per
-		// session).
+		// snapshot taken under another extension's pi must still respect votes
+		// DAP cast under DAP's pi. The shared synchronous bus is the session
+		// identity, exactly as in the real runner (resource-loader creates one
+		// bus per session).
 		const handlers = new Map<string, Set<(d: unknown) => void>>()
 		const events = {
 			on: (c: string, h: (d: unknown) => void) => {
@@ -481,7 +202,7 @@ describe("apply", () => {
 			},
 		}
 		const dapPi = makeMockPi({ allTools: [{ name: "bash" }, { name: "edit" }], events })
-		const fermentPi = makeMockPi({
+		const profilePi = makeMockPi({
 			allTools: [{ name: "bash" }, { name: "edit" }],
 			activeTools: ["bash", "edit"],
 			events,
@@ -490,14 +211,13 @@ describe("apply", () => {
 		// DAP votes to defer a tool under its own pi at session_start.
 		createToolVisibility(dapPi).disable(["bash"])
 
-		// Ferment applies the full-toolset "idle" profile under ITS pi at
-		// before_agent_start. The vote must be visible cross-pi, so the
-		// snapshot must NOT re-surface bash.
-		apply("idle", "ferment", fermentPi)
+		// Another extension applies the Plan profile under ITS pi. The vote must
+		// be visible cross-pi, so the snapshot must NOT re-surface bash.
+		apply("planning-adhoc", "adhoc", profilePi)
 
-		const calledWith = (fermentPi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string[]
+		const calledWith = (profilePi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string[]
 		expect(calledWith).not.toContain("bash")
-		expect(calledWith).toContain("edit")
+		expect(calledWith).toContain("read")
 	})
 })
 
@@ -593,7 +313,7 @@ describe("per-session snapshot flag", () => {
 describe("reapplyCurrentProfile", () => {
 	it("re-applies a planning profile without exposing newly registered MCP tools", () => {
 		const pi = makeMockPi({ allTools: [{ name: "read" }] })
-		apply("planning-ferment", "ferment", pi)
+		apply("planning-adhoc", "adhoc", pi)
 
 		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
 			{ name: "read" },
@@ -620,137 +340,6 @@ describe("reapplyCurrentProfile", () => {
 		expect(reapplied).toBe(false)
 		expect(pi.setActiveTools).not.toHaveBeenCalled()
 	})
-
-	it("re-applies the idle profile, preserving active tools registered since the initial apply", () => {
-		// idle bases off the upstream-maintained active set: upstream activates
-		// default-active tools at registration, so a resnapshot must keep a
-		// newly-activated tool — while registered-but-inactive tools
-		// (defaultActive: false, e.g. tool_search) stay out.
-		const pi = makeMockPi({ allTools: [{ name: "read" }], activeTools: ["read"] })
-		apply("idle", "ferment", pi)
-
-		// A new tool registers and upstream auto-activates it, while an
-		// upstream-inactive extension tool registers without activating.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue([
-			{ name: "read" },
-			{ name: "server_get_record" },
-			{ name: "tool_search" },
-		])
-		pi.setActiveTools(["read", "server_get_record"])
-		vi.clearAllMocks()
-
-		reapplyCurrentProfile(pi)
-
-		const calledWith = (pi.setActiveTools as ReturnType<typeof vi.fn>).mock.calls[0][0] as string[]
-		expect(calledWith).toContain("read")
-		expect(calledWith).toContain("server_get_record")
-		expect(calledWith).not.toContain("tool_search")
-
-		// The admission also survives a later deliberate idle restore, not just
-		// the resnapshot that first observed it.
-		apply("idle", "ferment", pi)
-		expect(pi.getActiveTools()).toContain("server_get_record")
-	})
-})
-
-describe("registry churn resnapshot", () => {
-	// A resnapshot fired while the registry is mid-rebuild must not replace the
-	// active set with the partial getAllTools() sample: dropped tools stay
-	// uncallable for the rest of the turn.
-	const FULL_TOOLS = [
-		"read",
-		"bash",
-		"edit",
-		"write",
-		"grep",
-		"find",
-		"ls",
-		"skill_view",
-		"bash_control",
-		"mcp",
-		"mcp___mcpns_Cast_20_Data_20_Mesh",
-		"mcp___mcpns_Cloud_20_Graph",
-		"mcp____kimchi_studio_connector__atlassian",
-		"mcp__castai",
-		"mcp__context7",
-		"mcp__npm_search",
-		"mcp__sequential_thinking",
-		"list_ferments",
-		"questionnaire",
-		"submit_plan",
-		"create_todos",
-		"update_todos",
-		"add_todo",
-		"mark_todo",
-		"clear_todos",
-		"Agent",
-		"dispatch_to_cloud_agent",
-		"web_fetch",
-		"web_search",
-		"set_model",
-		"list_models",
-	]
-	const PARTIAL_TOOLS_28 = FULL_TOOLS.filter((n) => !["skill_view", "list_ferments", "list_models"].includes(n))
-	const PARTIAL_TOOLS_14 = PARTIAL_TOOLS_28.filter(
-		(n) =>
-			!["edit", "write", "bash_control", "mcp", "Agent", "dispatch_to_cloud_agent", "set_model"].includes(n) &&
-			!n.startsWith("mcp__"),
-	)
-
-	const asTools = (names: string[]) => names.map((name) => ({ name }))
-	const lastActiveCall = (pi: ExtensionAPI): string[] => vi.mocked(pi.setActiveTools).mock.calls.at(-1)?.[0] ?? []
-
-	it("a reapply against a mid-rebuild registry preserves the previously active tools", () => {
-		const pi = makeMockPi({ allTools: asTools(FULL_TOOLS), activeTools: [...FULL_TOOLS] })
-		apply("idle", "adhoc", pi)
-		expect(pi.getActiveTools()).toHaveLength(31)
-
-		// Registry shows 28 of 31.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(PARTIAL_TOOLS_28))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(lastActiveCall(pi)).toEqual(expect.arrayContaining(FULL_TOOLS))
-		expect(pi.getActiveTools()).toHaveLength(31)
-
-		// Registry down to 14: the narrowing must not stack.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(PARTIAL_TOOLS_14))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(lastActiveCall(pi)).toEqual(expect.arrayContaining(FULL_TOOLS))
-		expect(pi.getActiveTools()).toHaveLength(31)
-
-		// Registry rebuilt; the next reapply converges.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(FULL_TOOLS))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-		expect(pi.getActiveTools()).toHaveLength(31)
-	})
-
-	it("implementation-ferment preserves previously active tools through a partial rebuild", () => {
-		const pi = makeMockPi({ allTools: asTools(["read", "bash", "questionnaire"]) })
-		apply("implementation-ferment", "ferment", pi)
-		expect(pi.getActiveTools()).toEqual(expect.arrayContaining(["read", "bash"]))
-		expect(pi.getActiveTools()).not.toContain("questionnaire")
-
-		// Mid-rebuild: only `read` re-registered. reapplyCurrentProfile passes
-		// the "resnapshot" trigger, so the active set is unioned back in.
-		;(pi.getAllTools as ReturnType<typeof vi.fn>).mockReturnValue(asTools(["read"]))
-		expect(reapplyCurrentProfile(pi)).toBe(true)
-
-		const active = lastActiveCall(pi)
-		expect(active).toEqual(expect.arrayContaining(["read", "bash"]))
-		// Deliberate profile constraints still win: adhoc-only tools stay out.
-		expect(active).not.toContain("questionnaire")
-	})
-
-	it("a deliberate profile switch replaces instead of carrying the previous profile over", () => {
-		// Leaving planning for idle must drop planning's read-only provider
-		// admissions rather than carry them through the active set.
-		const pi = makeMockPi({ allTools: asTools(["read", "bash", "edit"]) })
-		registerReadOnlyToolProvider(pi, () => ["srv_get_issue"])
-		apply("planning-adhoc", "adhoc", pi)
-		expect(pi.getActiveTools()).toContain("srv_get_issue")
-
-		apply("idle", "adhoc", pi)
-		expect(lastActiveCall(pi)).not.toContain("srv_get_issue")
-	})
 })
 
 describe("tool-surface debug logging", () => {
@@ -759,37 +348,25 @@ describe("tool-surface debug logging", () => {
 		try {
 			// Flag off: no logging.
 			delete process.env.KIMCHI_DEBUG_TOOL_SURFACE
-			apply("idle", "adhoc", makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }] }))
+			apply("planning-adhoc", "adhoc", makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }] }))
 			expect(debugSpy).not.toHaveBeenCalled()
 
-			// Flag on: first apply logs the addition. implementation-ferment
-			// unions the registry, so read/bash show up as added.
+			// Flag on: the first planning apply logs its additions.
 			process.env.KIMCHI_DEBUG_TOOL_SURFACE = "1"
 			const pi = makeMockPi({ allTools: [{ name: "read" }, { name: "bash" }], activeTools: [] })
-			apply("implementation-ferment", "adhoc", pi)
+			apply("planning-adhoc", "adhoc", pi)
 			expect(debugSpy).toHaveBeenCalledTimes(1)
 			const line = debugSpy.mock.calls[0]?.[0] as string
-			expect(line).toContain("[tool-surface] apply profile=implementation-ferment")
+			expect(line).toContain("[tool-surface] apply profile=planning-adhoc")
 			expect(line).toContain("trigger=apply")
 			expect(line).toContain("added=[")
 			expect(line).toContain("read")
 			expect(line).toContain("bash")
 
 			// Same-profile re-apply: nothing new added.
-			apply("implementation-ferment", "adhoc", pi)
+			apply("planning-adhoc", "adhoc", pi)
 			const second = debugSpy.mock.calls[1]?.[0] as string
 			expect(second).not.toContain("added=[")
-
-			// Idle logs its removed=[...] transition when stripping ferment-only
-			// tools — idle is the profile whose removals matter most.
-			const idlePi = makeMockPi({
-				allTools: [{ name: "read" }, { name: "bash" }, { name: "start_ferment_step" }],
-				activeTools: ["read", "bash", "start_ferment_step"],
-			})
-			apply("idle", "ferment", idlePi)
-			const idleLine = debugSpy.mock.calls.at(-1)?.[0] as string
-			expect(idleLine).toContain("profile=idle")
-			expect(idleLine).toContain("removed=[start_ferment_step]")
 		} finally {
 			delete process.env.KIMCHI_DEBUG_TOOL_SURFACE
 			debugSpy.mockRestore()

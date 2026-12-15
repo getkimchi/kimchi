@@ -18,6 +18,17 @@ export function perfExtension(pi: ExtensionAPI): void {
 		return retained
 	}
 
+	pi.on("before_agent_start", (event, ctx) => {
+		const lane = getPerfLane()
+		if (event.messageType !== "custom" || !lane.active || isInProcessAgentWorker()) return
+		try {
+			// A custom wake must not inherit an abandoned prompt's pre-run attributes.
+			lane.discardSubmitMark(ctx.sessionManager.getSessionId())
+		} catch {
+			// Telemetry must not interrupt the agent lifecycle.
+		}
+	})
+
 	pi.on("agent_start", (_event, ctx) => {
 		const lane = getPerfLane()
 		if (!lane.active || mark !== undefined) return
@@ -81,6 +92,7 @@ export function perfExtension(pi: ExtensionAPI): void {
 		}
 		if (retained !== undefined) {
 			lane.releaseRunIndex(retained, event.reason === "reload")
+			lane.discardSubmitMark(retained)
 			retained = undefined
 		}
 		if (!lane.active || event.reason !== "quit" || !ownsCliMainSession(lane)) return

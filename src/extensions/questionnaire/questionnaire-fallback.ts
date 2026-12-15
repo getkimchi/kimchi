@@ -97,11 +97,16 @@ export function parseMultipleChoiceInput(input: string, options: QuestionOption[
 export async function promptQuestionnaireFallback(
 	ui: ExtensionUIContext,
 	questions: Question[],
+	/** Form header. Non-TUI surfaces have no separate header region of their own,
+	 *  so the header is prepended to the first question's prompt. Dropping it
+	 *  would leave ACP clients without the context the TUI form shows. */
+	header?: string,
 ): Promise<QuestionnaireResult> {
 	const answers: Answer[] = []
+	const heading = header?.trim()
 
-	for (const question of questions) {
-		const questionText = question.prompt
+	for (const [index, question] of questions.entries()) {
+		const questionText = index === 0 && heading ? `${heading}\n\n${question.prompt}` : question.prompt
 
 		switch (question.type) {
 			case "text": {

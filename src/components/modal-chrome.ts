@@ -2,9 +2,8 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 
 /**
- * Shared modal frame drawing — a titled, rounded box used by every overlay
- * dialog: the feedback dialogs (rate-response, model-switch) and the ferment
- * plan review.
+ * Shared modal frame drawing — a titled, rounded box used by the feedback
+ * overlay dialogs (rate-response, model-switch).
  *
  * Pi's `Box` only applies padding and a background, and `DynamicBorder` draws a
  * plain horizontal rule — neither renders a titled box, so the frame is drawn

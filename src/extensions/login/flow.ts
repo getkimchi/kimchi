@@ -138,6 +138,15 @@ export function createKimchiProviderOAuth(authPath: string, owner?: object): Ext
  * models on a bare runtime. Idempotent; wraps `refresh` so sub-providers
  * created by a catalog refresh (updateModelsConfig) get registered too.
  */
+/**
+ * The installOAuth callback for mid-session model-config refreshes — the
+ * startup's own wiring, reusable after boot (see refreshModelConfigForLookup).
+ */
+export function sessionInstallOAuth(agentDir: string): (runtime: ModelRuntime) => void {
+	const authPath = loginAuthPath(agentDir)
+	return (runtime) => installKimchiOAuth(runtime, authPath)
+}
+
 export function installKimchiOAuth(runtime: ModelRuntime, authPath: string, owner: object = runtime): void {
 	const kimchiOAuth = createKimchiProviderOAuth(authPath, owner)
 	const registered = new Set<string>()

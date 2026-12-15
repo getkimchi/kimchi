@@ -50,12 +50,11 @@ export default function plannotatorExtension(pi: ExtensionAPI): void {
 		// Skip subagent sessions — they don't run plan reviews
 		if (process.env[PARENT_SESSION_ID_ENV_KEY]) return
 
-		// Subscribe-side gating: emitters always emit (even in headless/oneshot),
-		// but this adapter only subscribes in interactive TUI sessions. Opening
-		// plannotator's browser in bench/CI would block on a human that isn't
-		// there. Future integrations (logging, alternative reviewers) can
-		// subscribe independently.
-		if (!ctx.hasUI || pi.getFlag("ferment-oneshot") === true) return
+		// Subscribe-side gating: emitters always emit, but this adapter only
+		// subscribes in interactive TUI sessions. Opening plannotator's browser
+		// in bench/CI would block on a human that isn't there. Future integrations
+		// (logging, alternative reviewers) can subscribe independently.
+		if (!ctx.hasUI) return
 
 		// kimchi:plan-review-request → plannotator:request plan-review (browser UI)
 		unsubscribeRequest = onPlanReviewRequest(pi, (payload: PlanReviewRequestPayload) => {

@@ -15,6 +15,8 @@ Every surface resolves a pinned target and calls the same fresh-panel path. `exe
 
 `ReviewPanelResult` exposes panel state, progress, final findings, summary, and artifact paths. Finding count never implies complete coverage: every selected lens must have a non-error terminal result and a valid summary or accepted candidate.
 
+Wrap-up's optional `onRestore` callback receives one combined panel/orchestration snapshot after durable writers and unfinished states are recovered, before ordinary live progress callbacks. Headless reporting seeds from this snapshot instead of starting a new setup lifecycle. A final reusable reconciliation restores as finalizing, an unfinished review restores at its derived review/verification state, and state that never started orchestration restores as setup.
+
 ## Selection and orchestration
 
 The default panel is `spec`, `standards`, `operational`, and `adversarial`; `--all` adds `security`. Repeated `--lens` values are deduplicated, and explicit lens selection cannot be combined with `--all`. Explicit `--concurrency` wins, with effective slots capped at the lens count. Without it, the local panel budgets 1 GiB per lens, independently of CPU count: `max(1, min(lens count, floor(memory GiB)))`. A 1 CPU / 2 GiB sandbox therefore gets two slots, while less than 1 GiB still gets one. Adequate memory runs the whole selected panel together. `panel.json` records the effective `slotCount` and a `concurrencyReason` explaining the explicit or resource-derived choice.

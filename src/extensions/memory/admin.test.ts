@@ -772,8 +772,8 @@ describe("runAdminCommand — reset", () => {
 		expect(result.text).toContain("2 store(s)")
 		expect(result.text).toContain("2 fact(s)")
 		expect(result.text).toContain("1 pending job(s)")
-		// Everything except the lock artifacts is gone.
-		expect(readdirSync(h.root).sort()).toEqual(["capture.lock", "capture.lock.lock"])
+		// Locks and the external reset marker survive the wipe.
+		expect(readdirSync(h.root).sort()).toEqual(["capture.lock", "capture.lock.lock", "reset-epoch.json"])
 		expect(existsSync(join(h.root, "personal"))).toBe(false)
 		expect(existsSync(join(h.root, "projects"))).toBe(false)
 	})

@@ -239,6 +239,13 @@ describe("modelListExtension", () => {
 			expect(line).toBe("kimchi-dev/kimi-k9 | 400000 | on | yes | yes")
 		})
 
+		it("should render off for a curated-none reasoning model whose thinking cannot be engaged", () => {
+			// The KT shape: reasoning is inherent, no level map on the config —
+			// /thinking is inert, the reasoning column carries the fact.
+			const line = formatModelListingLine(toModel(MODELS[2]), undefined, [], false)
+			expect(line).toBe("kimchi-dev/kimi-k9 | 400000 | off | yes | yes")
+		})
+
 		it("collapses whitespace and truncates over-long descriptions to one line", () => {
 			const long = `line one\nline two   \n${"word ".repeat(50)}`
 			const described = toModel(MODELS[0])

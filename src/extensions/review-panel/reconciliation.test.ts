@@ -338,7 +338,7 @@ describe("review panel reconciliation and fallback", () => {
 
 	it("never emits the failing committed tests footer for a static review", async () => {
 		const failingCommands = ["pnpm exec vitest run src/commit.test.ts"]
-		const suiteOutcome: ReviewSuiteOutcome = {
+		const suiteOutcome: NonNullable<SemanticReconciliation["orchestration"]>["suite_outcome"] = {
 			status: "full",
 			note: "Static state carrying a stale failure flag.",
 			relevant_failures: true,

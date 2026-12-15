@@ -1,4 +1,4 @@
-import { getTodoScopeKey, normalizeTodoScope } from "./scope.js"
+import { getTodoScopeKey } from "./scope.js"
 import {
 	TODO_STATUSES,
 	TODO_TOOL_RESULT_SCHEMA_VERSION,
@@ -85,17 +85,12 @@ function normalizeIncomingTodos(scopeTodos: unknown, nextId: number): { todos: T
 
 		const activeForm = normalizeOptionalText(todo.activeForm)
 		const note = normalizeOptionalText(todo.note)
-		// Preserve the internal _syncKey (set by the auto-sync bridge) so it
-		// survives the round-trip from draft → stored item. The widget ignores
-		// it during rendering; the bridge uses it for deterministic correlation.
-		const syncKey = normalizeOptionalText(todo._syncKey)
 		result.push({
 			id,
 			content,
 			status,
 			...(activeForm ? { activeForm } : {}),
 			...(note ? { note } : {}),
-			...(syncKey ? { _syncKey: syncKey } : {}),
 		})
 	}
 
@@ -114,7 +109,7 @@ export function reduceReplaceList(
 		throw new Error(`Unsupported todo action '${String(params.action)}'`)
 	}
 
-	const scope = normalizeTodoScope(params.scope)
+	const scope: TodoScope = { kind: "global" }
 	const scopeKey = getTodoScopeKey(scope)
 	const existing = state.byScope[scopeKey]
 	const nextTodoId = existing?.nextId ?? FIRST_TODO_ID

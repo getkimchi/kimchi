@@ -131,6 +131,7 @@ vi.mock(
 			updateModelsConfig: vi.fn(),
 			applyOrganizationHeader: vi.fn(),
 			clearExperimentalApiKey: vi.fn(),
+			refreshModelConfigForLookup: vi.fn(),
 		})),
 )
 // Hermetic settle tail: keep clearPiAuth/syncPiAuth real (logout tests use
@@ -256,6 +257,7 @@ import {
 	__clearModelThinkingLevelsForTest,
 	buildModelsConfig,
 	clearExperimentalApiKey,
+	refreshModelConfigForLookup,
 	registerModelThinkingLevels,
 	updateModelsConfig,
 } from "../../models.js"
@@ -299,7 +301,6 @@ import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {
@@ -11624,6 +11625,46 @@ describe("terminal turn errors surface instead of silent end_turn", () => {
 		expect((err as { data?: unknown }).data).toEqual({ kind: "provider_5xx", httpStatusCode: 503 })
 	})
 
+	// The ACP wire contract: a present data.kind is what clients branch on.
+	// These two pin the PR's new reasons explicitly — the platform-key 503
+	// (previously provider_5xx) and the out-of-credits 402 (previously
+	// unclassified, so no data at all).
+	it("surfaces data.kind platform_key_unavailable for the platform-key 503", async () => {
+		const fake = new FakeAgentSession("session-kind-platform-key")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent("Kimchi-provided KT models are temporarily unavailable; your own providers still work"),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-platform-key", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "platform_key_unavailable" })
+	})
+
+	it("surfaces data.kind credits_exhausted for the out-of-credits 402", async () => {
+		const fake = new FakeAgentSession("session-kind-credits")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent(
+					"the provider for model glm-5.3-flash has exhausted its credits and cannot process requests",
+				),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-credits", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "credits_exhausted" })
+	})
+
 	// Each retry attempt carries its own message object, and preservation is
 	// write-once per object — so the terminal error must come from the FINAL
 	// attempt's preserved raw text, never a stale first-attempt error.
@@ -13117,6 +13158,59 @@ describe("newSession skill commands", () => {
 })
 
 describe("unstable_setSessionModel", () => {
+	it("should refresh the model config and retry when the session's registry misses the model", async () => {
+		// A session that outlived a provider-list change: the refresh reloads
+		// the registry, the retry finds the model, the switch proceeds.
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		const available = [{ provider: "provider-a", id: "model-a", name: "Model A" }]
+		fake.modelRegistry = { ...fake.modelRegistry, getAvailable: () => available }
+		const factory: AcpSessionFactory = async () => asSession(fake)
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: factory,
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockImplementationOnce(async () => {
+			available.push({ provider: "provider-b", id: "model-b", name: "Model B" })
+			return true
+		})
+		const res = await agent.unstable_setSessionModel({
+			sessionId: "stale-session",
+			modelId: "provider-b/model-b",
+		})
+		expect(res).toEqual({})
+		expect(refreshModelConfigForLookup).toHaveBeenCalledWith(
+			"/tmp/fake-agent-dir/models.json",
+			expect.anything(),
+			expect.anything(),
+		)
+		expect(fake.model?.provider).toBe("provider-b")
+		expect(fake.model?.id).toBe("model-b")
+	})
+
+	it("should keep the not-found error when the refresh cannot run", async () => {
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		fake.modelRegistry = {
+			...fake.modelRegistry,
+			getAvailable: () => [{ provider: "provider-a", id: "model-a", name: "Model A" }],
+		}
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockResolvedValueOnce(false)
+		await expect(
+			agent.unstable_setSessionModel({ sessionId: "stale-session", modelId: "provider-b/model-b" }),
+		).rejects.toMatchObject({ message: expect.stringContaining("model not found") })
+	})
+
 	it("switches to a valid model", async () => {
 		const fake = new FakeAgentSession("switch-session")
 		fake.model = { provider: "provider-a", id: "model-a" }

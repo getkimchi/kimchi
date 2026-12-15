@@ -1,20 +1,17 @@
 /**
  * Shared questionnaire form renderer.
  *
- * One `ui.custom` component, driven by the questionnaire reducer, used by both
- * the generic `questionnaire` tool and ferment's `ask_user` prompt UI. The
- * reducer, key handling, and effect application were already identical between
- * the two call sites; this module also unifies the rendering so there is a
- * single look-and-feel (and a single place to change it).
- *
- * Callers differ only in their header content: the `questionnaire` tool passes
- * a single `title`; ferment's `promptForm` passes `title` + `description`.
+ * The generic `questionnaire` tool uses one `ui.custom` component driven by
+ * the questionnaire reducer. The reducer owns key handling and effect
+ * application; this module owns the component's rendering and look-and-feel.
+ * Callers can provide an optional `title` and `description` for the header.
  */
 
 import { getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
-import { Editor, Key, type KeyId, matchesKey, type TUI, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { Editor, Key, type KeyId, Markdown, matchesKey, type TUI, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
+import { createMarkdownTheme } from "./markdown-theme.js"
 import {
 	type Answer,
 	allRequiredAnswered,
@@ -36,9 +33,12 @@ export interface QuestionFormResult {
 }
 
 export interface QuestionFormHeader {
-	/** Bold heading line shown above the questions. */
+	/** Bold heading line shown above the questions. A multi-line title is
+	 *  rendered as a markdown body instead of one bold block — that is how the
+	 *  planning-mode criteria list reaches this form (the `questionnaire`
+	 *  tool's `header` parameter). */
 	title?: string
-	/** Muted context line(s) shown beneath the title. */
+	/** Context block shown beneath the title. Rendered as markdown. */
 	description?: string
 }
 
@@ -55,6 +55,8 @@ export function createQuestionForm(
 	let state: QuestionnaireState = initialState(questions)
 	let cachedLines: string[] | undefined
 	let cachedWidth = 0
+	/** Terminal height the cached lines were rendered for. */
+	let cachedRows: number | undefined
 	const isMulti = questions.length > 1
 	const editorTheme = {
 		borderColor: (s: string) => theme.fg("muted", s),
@@ -62,6 +64,61 @@ export function createQuestionForm(
 	}
 	const editor = new Editor(tui, editorTheme)
 	editor.focused = true
+
+	// ── Scrollable body ──────────────────────────────────────────────────────
+	// The form is an inline (non-overlay) component in the editor dock. The host
+	// gives it its natural height and clips it from the bottom, so a body taller
+	// than the terminal silently loses its top. The component therefore windows
+	// its own body and lets the user scroll it.
+	const markdownTheme = createMarkdownTheme(theme)
+	let bodyScrollOffset = 0
+	/** Total rendered body lines — bounds the scroll offset. */
+	let bodyLineCount = 0
+	/** Body lines that fit in the terminal without scrolling. */
+	let bodyVisibleLines = Number.MAX_SAFE_INTEGER
+
+	function maxBodyScrollOffset(): number {
+		return Math.max(0, bodyLineCount - bodyVisibleLines)
+	}
+
+	function scrollBodyBy(delta: number): void {
+		// The body length and the visible window are known only after a render,
+		// so scroll input clamps against the last measured values. Without a
+		// render yet there is nothing to scroll.
+		const next = Math.max(0, Math.min(bodyScrollOffset + delta, maxBodyScrollOffset()))
+		if (next === bodyScrollOffset) return
+		bodyScrollOffset = next
+		cachedLines = undefined
+		tui.requestRender()
+	}
+
+	interface HeaderBody {
+		/** Non-scrolling heading line, when the title is a single line. */
+		heading?: string
+		/** Scrollable markdown body. */
+		body: string[]
+	}
+
+	/** Split the header into a heading and a markdown body. A single-line title
+	 *  stays a bold heading; a multi-line title becomes a markdown body so a
+	 *  criteria list is a list, not one bold blob. */
+	function renderHeaderBody(width: number): HeaderBody {
+		const body: string[] = []
+		let heading: string | undefined
+		const pushMarkdown = (text: string) => {
+			const md = new Markdown(text, 1, 0, markdownTheme)
+			for (const line of md.render(Math.max(1, width - 1))) body.push(line)
+		}
+		if (header.title) {
+			if (header.title.includes("\n")) {
+				pushMarkdown(header.title)
+			} else {
+				heading = ` ${theme.fg("text", theme.bold(header.title))}`
+			}
+		}
+		if (header.description) pushMarkdown(header.description)
+		return { heading, body }
+	}
 
 	function applyEffects(effects: QuestionnaireEffect[]): void {
 		for (const eff of effects) {
@@ -100,6 +157,27 @@ export function createQuestionForm(
 			editor.handleInput(data)
 			cachedLines = undefined
 			tui.requestRender()
+			return
+		}
+
+		// Body scrolling. Shift+↑/↓ (and pageUp/pageDown) scroll the header
+		// body when it does not fit on screen. These are checked before the
+		// option navigation keys so a long criteria list can be reviewed
+		// without moving the selection.
+		if (matchesKey(data, Key.shift("up"))) {
+			scrollBodyBy(-1)
+			return
+		}
+		if (matchesKey(data, Key.shift("down"))) {
+			scrollBodyBy(1)
+			return
+		}
+		if (matchesKey(data, Key.pageUp)) {
+			scrollBodyBy(-Math.max(1, bodyVisibleLines))
+			return
+		}
+		if (matchesKey(data, Key.pageDown)) {
+			scrollBodyBy(Math.max(1, bodyVisibleLines))
 			return
 		}
 
@@ -149,7 +227,11 @@ export function createQuestionForm(
 	}
 
 	function render(width: number): string[] {
-		if (cachedLines && cachedWidth === width) return cachedLines
+		// The body's share of the terminal depends on the terminal height, so the
+		// cache must be invalidated when the terminal is resized — not just when
+		// the width changes.
+		const terminalRows = tui.terminal.rows
+		if (cachedLines && cachedWidth === width && cachedRows === terminalRows) return cachedLines
 
 		const lines: string[] = []
 		const q = currentQuestion(state)
@@ -161,14 +243,10 @@ export function createQuestionForm(
 		}
 		add(theme.fg("accent", "─".repeat(width)))
 
-		if (header.title || header.description) {
-			if (header.title) add(` ${theme.fg("text", theme.bold(header.title))}`)
-			if (header.description) {
-				for (const line of wrapTextWithAnsi(header.description, Math.max(1, width - 2)))
-					add(` ${theme.fg("muted", line)}`)
-			}
-			lines.push("")
-		}
+		// The body (title/description) is rendered as markdown and windowed to
+		// the height left over after the rest of the form. The rest of the form
+		// is rendered first so the budget reflects the real remainder.
+		const headerBody = renderHeaderBody(width)
 
 		if (isMulti) {
 			const tabs: string[] = ["← "]
@@ -300,6 +378,65 @@ export function createQuestionForm(
 			}
 			add(theme.fg("dim", help))
 		}
+
+		// Render the body last: the lines added so far are the form chrome, so
+		// the body's share of the terminal is what is left over. The host clips
+		// an over-tall inline component from the bottom, so the body must own
+		// its window — otherwise a long criteria list silently loses its top.
+		//
+		// A one-line title still wraps: truncating it would hide prompt context
+		// the user needs in order to answer.
+		const headingLines = headerBody.heading ? wrapTextWithAnsi(headerBody.heading, width) : []
+		const bodyTotal = headerBody.body.length
+		// Only the bottom border is still to come; the spacer and key hint are
+		// already in `lines`, so they must not be charged twice.
+		const chromeLines = lines.length + 1
+		const space = terminalRows > 0 ? terminalRows - chromeLines : Number.MAX_SAFE_INTEGER
+
+		// The heading is context, the body is content, and the controls are
+		// mandatory. Under pressure spend the rows in that order of preference:
+		// a heading that would consume the only free row yields to the body, and
+		// with no free row at all neither is emitted so the controls still fit.
+		let headingOut = headingLines
+		let budget = space - headingLines.length
+		if (space <= 0) {
+			headingOut = []
+			budget = 0
+		} else if (budget <= 0 && headingLines.length > 0) {
+			headingOut = []
+			budget = space
+		}
+
+		const bodyLines: string[] = []
+		if (bodyTotal > 0 && budget > 0) {
+			const overflows = bodyTotal > budget
+			// The scroll hint costs one row, but only when the body overflows — and
+			// content wins when a single row is all that fits.
+			const showHint = overflows && budget >= 2
+			bodyVisibleLines = Math.max(0, overflows ? budget - (showHint ? 1 : 0) : budget)
+			bodyLineCount = bodyTotal
+			bodyScrollOffset = Math.max(0, Math.min(bodyScrollOffset, maxBodyScrollOffset()))
+			const visibleBody = headerBody.body.slice(bodyScrollOffset, bodyScrollOffset + bodyVisibleLines)
+			for (const line of visibleBody) {
+				for (const wrapped of wrapTextWithAnsi(line, width)) bodyLines.push(wrapped)
+			}
+			if (showHint) {
+				const lastVisible = Math.min(bodyTotal, bodyScrollOffset + bodyVisibleLines)
+				bodyLines.push(
+					theme.fg("muted", `  … ${bodyScrollOffset + 1}-${lastVisible} of ${bodyTotal} (shift+↑/↓ to scroll)`),
+				)
+			}
+		} else {
+			// No room for the body: render it without a window rather than spending
+			// rows the decision controls need, so the user can still answer.
+			bodyVisibleLines = 0
+			bodyLineCount = bodyTotal
+			bodyScrollOffset = 0
+		}
+		// Splice the body in above the question/options so the decision controls
+		// always stay on screen.
+		lines.splice(1, 0, ...headingOut, ...bodyLines)
+
 		add(theme.fg("accent", "─".repeat(width)))
 
 		// pi-tui crashes if a component emits a line wider than the terminal;
@@ -307,6 +444,7 @@ export function createQuestionForm(
 		const out = truncateLinesToWidth(lines, width)
 		cachedLines = out
 		cachedWidth = width
+		cachedRows = terminalRows
 		return out
 	}
 

@@ -309,6 +309,11 @@ describe("classifyLLMGatewayError", () => {
 			reason: "bad_request",
 			httpStatusCode: 400,
 		},
+		{
+			name: "platform key unavailable (the pre-configured 503 body)",
+			message: "Kimchi-provided KT models are temporarily unavailable; your own providers still work",
+			reason: "platform_key_unavailable",
+		},
 	] as const)("classifies non-retryable request failure: $name", ({ message, reason, httpStatusCode }) => {
 		const error = classifyLLMGatewayError(message)
 

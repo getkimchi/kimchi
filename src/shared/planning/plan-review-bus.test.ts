@@ -79,10 +79,10 @@ describe("emitPlanReviewRequest", () => {
 		const { pi: pi2 } = createMockPi()
 
 		emitPlanReviewRequest(pi1, { planContent: "plan1", source: "adhoc" }, fakeContext)
-		emitPlanReviewRequest(pi2, { planContent: "plan2", source: "ferment" }, { ...fakeContext, fermentId: "f-1" })
+		const nextContext = { ...fakeContext, planText: "plan2" }
+		emitPlanReviewRequest(pi2, { planContent: "plan2", source: "adhoc" }, nextContext)
 
-		const ctx = consumePlanReviewContext()
-		expect(ctx?.fermentId).toBe("f-1")
+		expect(consumePlanReviewContext()).toBe(nextContext)
 	})
 })
 
@@ -127,16 +127,6 @@ describe("emitPlanReviewDecision", () => {
 		const decisionCalls = emit.mock.calls.filter((c: unknown[]) => c[0] === PLAN_REVIEW_DECISION_CHANNEL)
 		expect(decisionCalls).toHaveLength(0)
 	})
-
-	it("ignores decision with mismatched planReviewSource", () => {
-		const { pi, emit } = createMockPi()
-		emitPlanReviewRequest(pi, { planContent: "plan", source: "adhoc" }, fakeContext)
-
-		emitPlanReviewDecision(pi, { decision: "execute", source: "plannotator", planReviewSource: "ferment" })
-
-		const decisionCalls = emit.mock.calls.filter((c: unknown[]) => c[0] === PLAN_REVIEW_DECISION_CHANNEL)
-		expect(decisionCalls).toHaveLength(0)
-	})
 })
 
 describe("consumePlanReviewContext", () => {
@@ -168,8 +158,8 @@ describe("getActivePlanReviewSource", () => {
 
 	it("returns the source after a request is emitted", () => {
 		const { pi } = createMockPi()
-		emitPlanReviewRequest(pi, { planContent: "plan", source: "ferment" }, fakeContext)
-		expect(getActivePlanReviewSource()).toBe("ferment")
+		emitPlanReviewRequest(pi, { planContent: "plan", source: "adhoc" }, fakeContext)
+		expect(getActivePlanReviewSource()).toBe("adhoc")
 	})
 
 	it("returns undefined after decision is consumed", () => {
