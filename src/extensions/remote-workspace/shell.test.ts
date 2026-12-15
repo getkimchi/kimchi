@@ -26,4 +26,11 @@ describe("openShell", () => {
 			workspaceName: "alpha",
 		})
 	})
+
+	it("passes the connecting callback on", async () => {
+		const ctx: TeleportContext = { credentials: { token: "t" }, cwd: "/w", mode: "tui", ui: createContext().ui }
+		const onConnecting = vi.fn()
+		await openShell(ctx, { id: "w-1", name: "alpha", status: "active" }, onConnecting)
+		expect(runTerminalMock).toHaveBeenLastCalledWith("w-1", ctx, expect.objectContaining({ onConnecting }))
+	})
 })

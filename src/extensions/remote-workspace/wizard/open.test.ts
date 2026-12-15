@@ -712,3 +712,104 @@ describe("openCreateWizard", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 })
+
+describe("openCreateWizard: usage facts", () => {
+	const STARTED = "remote-workspace:create_started"
+	const ENDED = "remote-workspace:create_ended"
+
+	async function facts(ctx: TeleportContext, deps: CreateWizardDeps, firstWorkspace = false) {
+		const publish = vi.fn()
+		await openCreateWizard(
+			ctx,
+			createFakeRemoteWorkspaceService({ orgId: "org-7" }),
+			{ firstWorkspace, publish },
+			{ gitClient: fakeGitClient(), newId: () => "ws-new", newName: () => "proj", ...deps },
+		)
+		return publish.mock.calls
+	}
+
+	const cancelOn =
+		(stepIndex: number) =>
+		(o: ShowWizardOptions): WizardExit => ({ kind: "cancel", state: { ...o.initial, stepIndex } })
+
+	it.each([
+		[0, "name"],
+		[1, "template"],
+		[2, "git"],
+		[3, "credentials"],
+		[4, "create"],
+	])("a cancel on tab %i reports the step %s", async (stepIndex, lastStep) => {
+		const { showWizard } = scriptedWizard(cancelOn(stepIndex))
+		expect(await facts(makeCtx(), { client: fakeClient(), showWizard }, true)).toEqual([
+			[STARTED, { firstWorkspace: true }],
+			[ENDED, { result: "cancelled", lastStep, failedAttempts: 0 }],
+		])
+	})
+
+	it("leaves the step out when the session ended the wizard", async () => {
+		const { showWizard } = scriptedWizard(() => ({ kind: "cancel" }))
+		const calls = await facts(makeCtx(), { client: fakeClient(), showWizard })
+		expect(calls[1]).toEqual([ENDED, { result: "cancelled", lastStep: undefined, failedAttempts: 0 }])
+	})
+
+	it("a cancel after failed creates reports the count and the last reason", async () => {
+		const create = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("boom"))
+			.mockRejectedValueOnce(new RemoteQuotaError("CPU limit", 429))
+		const { showWizard, shown } = scriptedWizard(submitWith(), submitWith(), cancelOn(CREATE_TAB))
+		const calls = await facts(makeCtx(), { client: fakeClient({ create }), showWizard })
+		expect(shown).toHaveLength(3)
+		expect(calls).toEqual([
+			[STARTED, { firstWorkspace: false }],
+			[ENDED, { result: "cancelled", lastStep: "create", failedAttempts: 2, reason: "quota" }],
+		])
+	})
+
+	it("a retry that works reports one created workspace, without a reason", async () => {
+		const create = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce(undefined)
+		const { showWizard } = scriptedWizard(submitWith(), submitWith({ stepIndex: CREATE_TAB }))
+		const calls = await facts(makeCtx(), { client: fakeClient({ create }), showWizard })
+		expect(calls[1]).toEqual([
+			ENDED,
+			{ result: "created", lastStep: "create", ready: true, workspaceId: "ws-new", failedAttempts: 1 },
+		])
+		expect(calls).toHaveLength(2)
+	})
+
+	it("counts a workspace that was created but did not start in time", async () => {
+		const waitUntilReady = vi.fn(async () =>
+			Promise.reject(new RemoteNetworkError("Workspace did not become ready within 600s (last probe: x)")),
+		)
+		const { showWizard } = scriptedWizard(submitWith({ stepIndex: CREATE_TAB }))
+		const calls = await facts(makeCtx(), { client: fakeClient({ waitUntilReady }), showWizard })
+		expect(calls[1]?.[1]).toEqual({
+			result: "created",
+			lastStep: "create",
+			ready: false,
+			reason: "not_ready",
+			workspaceId: "ws-new",
+			failedAttempts: 0,
+		})
+	})
+
+	it("counts a workspace when the wait was stopped", async () => {
+		const abort = new AbortController()
+		const waitUntilReady = vi.fn(async () => {
+			abort.abort()
+			throw new RemoteNetworkError("Aborted while waiting for workspace to become ready")
+		})
+		const { showWizard } = scriptedWizard(submitWith())
+		const calls = await facts(makeCtx(abort.signal), { client: fakeClient({ waitUntilReady }), showWizard })
+		expect(calls[1]?.[1]).toMatchObject({ result: "created", ready: false, reason: "aborted" })
+	})
+
+	it("reports the hand-off to the template console", async () => {
+		const { showWizard } = scriptedWizard((o) => ({
+			kind: "open-templates-console",
+			state: { ...o.initial, stepIndex: 1 },
+		}))
+		const calls = await facts(makeCtx(), { client: fakeClient(), showWizard })
+		expect(calls[1]).toEqual([ENDED, { result: "template_console", lastStep: "template", failedAttempts: 0 }])
+	})
+})

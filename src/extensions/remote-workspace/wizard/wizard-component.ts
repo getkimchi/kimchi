@@ -44,7 +44,8 @@ export function wizardHelp(state: WizardState, steps: readonly WizardStep[]): st
 
 /** How the wizard ended. `state` keeps every answer, so the caller can show it again. */
 export type WizardExit =
-	| { kind: "cancel" }
+	/** Without `state` when the session ended the wizard, not the user. */
+	| { kind: "cancel"; state?: WizardState }
 	| { kind: "submit"; state: WizardState }
 	| { kind: "open-templates-console"; state: WizardState }
 
@@ -166,7 +167,7 @@ export function createWizardComponent(
 			state = result.state
 			refresh()
 			for (const effect of result.effects) {
-				if (effect.kind === "cancel") finish({ kind: "cancel" })
+				if (effect.kind === "cancel") finish({ kind: "cancel", state })
 				else if (effect.kind === "submit") finish({ kind: "submit", state })
 				else if (effect.kind === "open-templates-console") finish({ kind: "open-templates-console", state })
 				else if (effect.kind === "git-sign-in") {

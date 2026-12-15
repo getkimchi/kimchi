@@ -24,7 +24,7 @@ vi.mock("./shell.js", () => ({ openShell: openShellMock }))
 vi.mock("./wizard/open.js", () => ({ openCreateWizard: openCreateWizardMock }))
 
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
-import type { QuotaUsage, WorkspaceStatus } from "../../sandbox/cloud/types.js"
+import { type QuotaUsage, RemoteAuthError, RemoteQuotaError, type WorkspaceStatus } from "../../sandbox/cloud/types.js"
 import { createContext } from "../__mocks__/context.js"
 import { createFakeRemoteWorkspaceService } from "../__mocks__/remote-workspace-service.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
@@ -168,7 +168,10 @@ describe("runRemoteWorkspace: loading", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, service, { firstWorkspace: true })
+		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, service, {
+			firstWorkspace: true,
+			publish: expect.any(Function),
+		})
 		expect(pickMock).not.toHaveBeenCalled()
 	})
 
@@ -280,7 +283,10 @@ describe("runRemoteWorkspace: the kept list", () => {
 		expect(keptNodes()).toEqual([])
 		const { ctx, ui } = makeCtx()
 		await runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees: [[]] }))
-		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, expect.anything(), { firstWorkspace: true })
+		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, expect.anything(), {
+			firstWorkspace: true,
+			publish: expect.any(Function),
+		})
 		expect(ui.setWidget).toHaveBeenCalledWith(LOADING_WIDGET, [LOADING_TEXT])
 	})
 
@@ -421,7 +427,11 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(openShellMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status: "hibernated" })
+		expect(openShellMock).toHaveBeenCalledWith(
+			ctx,
+			{ id: "w-1", name: "alpha", status: "hibernated" },
+			expect.any(Function),
+		)
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -430,7 +440,7 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(openShellMock).toHaveBeenCalledWith(ctx, expect.objectContaining({ name: "proj" }))
+		expect(openShellMock).toHaveBeenCalledWith(ctx, expect.objectContaining({ name: "proj" }), expect.any(Function))
 	})
 
 	it.each([
@@ -444,7 +454,9 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[parent]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status }, node)
+		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status }, node, {
+			onConnecting: expect.any(Function),
+		})
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -454,7 +466,9 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "proj", status: "active" }, node)
+		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "proj", status: "active" }, node, {
+			onConnecting: expect.any(Function),
+		})
 	})
 
 	it("shows the refreshed browser when the session ended before the attach", async () => {
@@ -475,7 +489,7 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(startNewSessionMock).toHaveBeenCalledWith(
 			ctx,
 			{ id: "w-1", name: "alpha", status: "hibernated" },
-			{ resume: true },
+			{ resume: true, onConnecting: expect.any(Function) },
 		)
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
@@ -485,7 +499,11 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(startNewSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "alpha", status: "hibernated" })
+		expect(startNewSessionMock).toHaveBeenCalledWith(
+			ctx,
+			{ id: "w-1", name: "alpha", status: "hibernated" },
+			{ onConnecting: expect.any(Function) },
+		)
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -494,7 +512,10 @@ describe("runRemoteWorkspace: actions", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, service, { firstWorkspace: false })
+		expect(openCreateWizardMock).toHaveBeenCalledWith(ctx, service, {
+			firstWorkspace: false,
+			publish: expect.any(Function),
+		})
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -974,7 +995,9 @@ describe("runRemoteWorkspace: saved chats", () => {
 	it("opens a saved chat and ends the command", async () => {
 		const { service, ctx, ui } = setup()
 		await runRemoteWorkspace(ctx, service)
-		expect(openSavedChatMock.mock.calls).toEqual([[ctx, TARGET, CHAT]])
+		expect(openSavedChatMock.mock.calls).toEqual([
+			[ctx, TARGET, CHAT, { allowUnknown: false, onConnecting: expect.any(Function) }],
+		])
 		expect(ui.select).not.toHaveBeenCalled()
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
@@ -1008,7 +1031,10 @@ describe("runRemoteWorkspace: saved chats", () => {
 		openSavedChatMock.mockResolvedValueOnce("unknown")
 		vi.mocked(ui.select).mockResolvedValueOnce("Open anyway")
 		await runRemoteWorkspace(ctx, service)
-		expect(openSavedChatMock).toHaveBeenLastCalledWith(ctx, TARGET, CHAT, { allowUnknown: true })
+		expect(openSavedChatMock).toHaveBeenLastCalledWith(ctx, TARGET, CHAT, {
+			allowUnknown: true,
+			onConnecting: expect.any(Function),
+		})
 		expect(pickMock).toHaveBeenCalledTimes(1)
 	})
 
@@ -1029,7 +1055,7 @@ describe("runRemoteWorkspace: create outcomes", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(startNewSessionMock).toHaveBeenCalledWith(ctx, created)
+		expect(startNewSessionMock).toHaveBeenCalledWith(ctx, created, { onConnecting: expect.any(Function) })
 		expect(openShellMock).not.toHaveBeenCalled()
 	})
 
@@ -1038,7 +1064,7 @@ describe("runRemoteWorkspace: create outcomes", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
-		expect(openShellMock).toHaveBeenCalledWith(ctx, created)
+		expect(openShellMock).toHaveBeenCalledWith(ctx, created, expect.any(Function))
 		expect(startNewSessionMock).not.toHaveBeenCalled()
 	})
 
@@ -1148,5 +1174,162 @@ describe("runRemoteWorkspace: the wake row", () => {
 		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]] })
 		await runRemoteWorkspace(makeCtx().ctx, service)
 		expect(service.callsTo("wakeWorkspace")).toEqual([])
+	})
+})
+
+describe("runRemoteWorkspace: usage facts", () => {
+	const OPENED = "remote-workspace:opened"
+	const CONNECT = "remote-workspace:connect"
+	const CHAT: SavedChatNode = { workspaceId: "w-1", workspaceName: "alpha", chatId: "c-1", title: "Fix", cwd: "/r" }
+
+	function factsOf(publish: ReturnType<typeof vi.fn>, channel: string): unknown[] {
+		return publish.mock.calls.filter(([c]) => c === channel).map(([, payload]) => payload)
+	}
+
+	async function runWith(pick?: RemoteWorkspaceResult, trees: RemoteWorkspaceNode[][] = [[ALPHA]]) {
+		if (pick) pickMock.mockResolvedValueOnce(pick)
+		const publish = vi.fn()
+		const { ctx, ui } = makeCtx()
+		const run = () => runRemoteWorkspace(ctx, createFakeRemoteWorkspaceService({ trees }), publish)
+		return { publish, ui, run }
+	}
+
+	it("reports the number of workspaces when the list loaded", async () => {
+		const { publish, run } = await runWith(undefined, [[ALPHA, workspace({ id: "w-2" })]])
+		await run()
+		expect(publish.mock.calls).toEqual([[OPENED, { success: true, workspaceCount: 2 }]])
+	})
+
+	it("reports zero workspaces when it goes to the first-workspace wizard", async () => {
+		const { publish, run } = await runWith(undefined, [[]])
+		await run()
+		expect(factsOf(publish, OPENED)).toEqual([{ success: true, workspaceCount: 0 }])
+	})
+
+	it("reports the kept list once per run", async () => {
+		const first = await runWith()
+		await first.run()
+		const second = await runWith()
+		await second.run()
+		expect(factsOf(second.publish, OPENED)).toEqual([{ success: true, workspaceCount: 1 }])
+	})
+
+	it("does not count again when the browser shows again after a rename", async () => {
+		const { publish, ui, run } = await runWith({ action: "rename-workspace", node: ALPHA })
+		vi.mocked(ui.input).mockResolvedValue("renamed")
+		await run()
+		expect(pickMock).toHaveBeenCalledTimes(2)
+		expect(factsOf(publish, OPENED)).toHaveLength(1)
+	})
+
+	it.each(["identity", "listWorkspaces"] as const)("reports one failure when %s fails", async (method) => {
+		const publish = vi.fn()
+		const service = createFakeRemoteWorkspaceService({
+			failures: { [method]: new RemoteAuthError("HTTP 401 for /home/secret", 401) },
+		})
+		await expect(runRemoteWorkspace(makeCtx().ctx, service, publish)).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(publish.mock.calls).toEqual([[OPENED, { success: false, reason: "auth" }]])
+	})
+
+	const picks: Array<[string, RemoteWorkspaceResult, ReturnType<typeof vi.fn>, unknown]> = [
+		["new", { action: "new-session", node: ALPHA }, startNewSessionMock, undefined],
+		["resume", { action: "resume-chat", node: ALPHA }, startNewSessionMock, undefined],
+		["reattach", { action: "open-session", node: session() }, attachSessionMock, "attached"],
+		["saved_chat", { action: "open-chat", node: CHAT }, openSavedChatMock, "opened"],
+		["shell", { action: "open-terminal", node: ALPHA }, openShellMock, undefined],
+	]
+
+	/** The callback is the last argument, alone or in the options. */
+	function connecting(args: unknown[]): void {
+		const last = args.at(-1) as (() => void) | { onConnecting: () => void }
+		if (typeof last === "function") last()
+		else last.onConnecting()
+	}
+
+	it.each(picks)("reports a %s connect before ssh ends", async (kind, pick, mock, outcome) => {
+		const { publish, run } = await runWith(pick)
+		let duringSsh: unknown[] = []
+		mock.mockImplementationOnce(async (...args: unknown[]) => {
+			connecting(args)
+			duringSsh = factsOf(publish, CONNECT)
+			return outcome
+		})
+		await run()
+		expect(duringSsh).toEqual([{ kind, afterCreate: false, success: true, workspaceId: "w-1" }])
+		expect(factsOf(publish, CONNECT)).toHaveLength(1)
+	})
+
+	it.each(picks)("reports a failed %s connect with the cause of the refusal", async (kind, pick, mock) => {
+		const { publish, run } = await runWith(pick)
+		const refusal = new TeleportRefusal("shown", { cause: new RemoteQuotaError("CPU limit", 429) })
+		mock.mockRejectedValueOnce(refusal)
+		await expect(run()).rejects.toBe(refusal)
+		expect(factsOf(publish, CONNECT)).toEqual([
+			{ kind, afterCreate: false, success: false, reason: "quota", workspaceId: "w-1" },
+		])
+	})
+
+	it("reports one success when ssh fails after it took the terminal", async () => {
+		const { publish, run } = await runWith({ action: "new-session", node: ALPHA })
+		startNewSessionMock.mockImplementationOnce(async (...args: unknown[]) => {
+			connecting(args)
+			throw new TeleportRefusal("Failed to launch ssh")
+		})
+		await expect(run()).rejects.toBeInstanceOf(TeleportRefusal)
+		expect(factsOf(publish, CONNECT)).toEqual([expect.objectContaining({ success: true })])
+	})
+
+	it.each([
+		["reattach", { action: "open-session", node: session() } as const, attachSessionMock],
+		["saved_chat", { action: "open-chat", node: CHAT } as const, openSavedChatMock],
+	])("reports a %s that is gone", async (kind, pick, mock) => {
+		const { publish, run } = await runWith(pick)
+		mock.mockResolvedValueOnce("gone")
+		await run()
+		expect(factsOf(publish, CONNECT)).toEqual([
+			{ kind, afterCreate: false, success: false, reason: "gone", workspaceId: "w-1" },
+		])
+	})
+
+	it("reports nothing when the user declines to open an unknown chat", async () => {
+		const { publish, ui, run } = await runWith({ action: "open-chat", node: CHAT })
+		openSavedChatMock.mockResolvedValueOnce("unknown")
+		vi.mocked(ui.select).mockResolvedValueOnce("Cancel")
+		await run()
+		expect(factsOf(publish, CONNECT)).toEqual([])
+	})
+
+	it("reports one connect when the user opens an unknown chat anyway", async () => {
+		const { publish, ui, run } = await runWith({ action: "open-chat", node: CHAT })
+		openSavedChatMock.mockResolvedValueOnce("unknown").mockImplementationOnce(async (...args: unknown[]) => {
+			connecting(args)
+			return "opened"
+		})
+		vi.mocked(ui.select).mockResolvedValueOnce("Open anyway")
+		await run()
+		expect(factsOf(publish, CONNECT)).toEqual([
+			{ kind: "saved_chat", afterCreate: false, success: true, workspaceId: "w-1" },
+		])
+	})
+
+	it.each([
+		["session", "new", startNewSessionMock],
+		["shell", "shell", openShellMock],
+	])("marks a %s opened right after creating the workspace", async (next, kind, mock) => {
+		openCreateWizardMock.mockResolvedValue({
+			kind: "created",
+			workspace: { id: "w-9", name: "fresh", status: "active" },
+			next,
+		})
+		mock.mockImplementationOnce(async (...args: unknown[]) => connecting(args))
+		const { publish, run } = await runWith(undefined, [[]])
+		await run()
+		expect(factsOf(publish, CONNECT)).toEqual([{ kind, afterCreate: true, success: true, workspaceId: "w-9" }])
+	})
+
+	it("passes the publisher to the wizard", async () => {
+		const { publish, run } = await runWith({ action: "create-workspace" })
+		await run()
+		expect(openCreateWizardMock.mock.calls[0]?.[2]).toEqual({ firstWorkspace: false, publish })
 	})
 })

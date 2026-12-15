@@ -36,7 +36,7 @@ export default function remoteWorkspaceExtension(pi: ExtensionAPI): void {
 				},
 			})
 			try {
-				await runRemoteWorkspace(tctx, service)
+				await runRemoteWorkspace(tctx, service, (channel, payload) => pi.events.emit(channel, payload))
 			} catch (err) {
 				// A refusal was already shown to the user.
 				if (err instanceof TeleportRefusal) return

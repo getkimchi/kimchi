@@ -47,8 +47,8 @@ export type ConnectErrorKind = "auth" | "not-ready"
 export class ConnectError extends Error {
 	readonly kind: ConnectErrorKind
 
-	constructor(kind: ConnectErrorKind, message: string) {
-		super(message)
+	constructor(kind: ConnectErrorKind, message: string, options?: { cause?: unknown }) {
+		super(message, options)
 		this.name = "ConnectError"
 		this.kind = kind
 	}
@@ -168,7 +168,7 @@ export async function connectWorkspace(
 			endpoint: input.endpoint,
 		})
 	} catch (err) {
-		throw new ConnectError("auth", authFailureMessage(err))
+		throw new ConnectError("auth", authFailureMessage(err), { cause: err })
 	}
 	cb.onStepDone("Authenticated")
 
@@ -177,7 +177,7 @@ export async function connectWorkspace(
 		await d.waitForWorkspaceReady({ wsUrl: creds.wsUrl, connectToken: creds.connectToken, signal: input.signal })
 	} catch (err) {
 		if (input.signal?.aborted) throw err
-		throw new ConnectError("not-ready", NOT_READY_MESSAGE)
+		throw new ConnectError("not-ready", NOT_READY_MESSAGE, { cause: err })
 	}
 	cb.onStepDone("Sandbox ready")
 	return creds

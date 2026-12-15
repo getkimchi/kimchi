@@ -206,7 +206,7 @@ async function connect(
 	try {
 		creds = await connectWorkspace(input, cb)
 	} catch (err) {
-		if (err instanceof ConnectError) refuse(ctx, err.message)
+		if (err instanceof ConnectError) refuse(ctx, err.message, err)
 		throw err
 	}
 	const remote: RemoteTarget = {
@@ -224,7 +224,7 @@ async function remoteStep<T>(ctx: TeleportContext, prefix: string, run: () => Pr
 		return await run()
 	} catch (err) {
 		if (ctx.signal?.aborted) throw err
-		refuse(ctx, err instanceof RemoteSshError ? `${prefix}: ${err.message}` : errorText(err))
+		refuse(ctx, err instanceof RemoteSshError ? `${prefix}: ${err.message}` : errorText(err), err)
 	}
 }
 
@@ -283,7 +283,12 @@ async function afterLeave(
 	info(ctx, [text, ...notes].join("\n"))
 }
 
-export interface StartSessionOptions {
+/** Called just before ssh takes the terminal, which can then stay busy for hours. */
+interface ConnectingOption {
+	onConnecting?: () => void
+}
+
+export interface StartSessionOptions extends ConnectingOption {
 	/** Start the remote kimchi's own /resume picker. It lists the chats of its folder, so use this repo's clone if there is one. */
 	resume?: boolean
 }
@@ -351,10 +356,10 @@ export async function startNewSession(
 	} else if (plan?.clone && prepared.clone === "existing") {
 		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
 	}
-	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes, inSession })
+	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes, inSession, onConnecting: opts.onConnecting })
 }
 
-export interface OpenChatOptions {
+export interface OpenChatOptions extends ConnectingOption {
 	/** Open it even when a running session may have it open already. */
 	allowUnknown?: boolean
 }
@@ -416,7 +421,7 @@ export async function openSavedChat(
 	} finally {
 		progress.stop()
 	}
-	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession: [] })
+	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession: [], onConnecting: opts.onConnecting })
 	return "opened"
 }
 
@@ -437,7 +442,7 @@ async function createSession(
 	progress.complete("Session started")
 }
 
-interface EnterInput {
+interface EnterInput extends ConnectingOption {
 	tui: HandoffTui
 	ssh: RemoteSsh
 	keeper: SessionKeeper
@@ -458,6 +463,7 @@ async function enterSession(ctx: TeleportContext, input: EnterInput): Promise<vo
 		inSession.push(NO_TMUX_NOTICE)
 	}
 	const attach = keeper.attachCommand(spec, localClientFeatures(), inSession.join(" · ") || undefined)
+	input.onConnecting?.()
 	await handOver(ctx, tui, ssh, remote, attach)
 	await afterLeave(ctx, keeper, remote, spec.name, notes)
 }
@@ -470,6 +476,7 @@ export async function attachSession(
 	ctx: TeleportContext,
 	target: WorkspaceTarget,
 	session: { sessionName: string; cwd?: string },
+	opts: ConnectingOption = {},
 ): Promise<"attached" | "gone"> {
 	const tui = requireHandoffTui(ctx)
 	const ssh = createRemoteSsh()
@@ -501,6 +508,7 @@ export async function attachSession(
 		resume: false,
 		workspaceName: target.name,
 	}
+	opts.onConnecting?.()
 	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
 	await afterLeave(ctx, keeper, remote, session.sessionName, [])
 	return "attached"

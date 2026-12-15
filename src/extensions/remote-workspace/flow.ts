@@ -9,6 +9,7 @@ import {
 	type RemoteWorkspaceResult,
 	workspaceLabel,
 } from "./browser/panel.js"
+import { failureReason } from "./failure-reason.js"
 import {
 	forgetChats,
 	forgetKeptSession,
@@ -30,6 +31,12 @@ import type {
 } from "./service.js"
 import { KeeperError } from "./sessions/keeper.js"
 import { openShell } from "./shell.js"
+import {
+	type ConnectPayload,
+	type OpenedPayload,
+	type PublishRemoteWorkspaceEvent,
+	REMOTE_WORKSPACE_EVENTS,
+} from "./telemetry-events.js"
 import { type CreateWizardOutcome, openCreateWizard } from "./wizard/open.js"
 
 /** A widget, not the status bar: kimchi's status line does not draw extension status keys. */
@@ -122,11 +129,50 @@ function sessionTarget(
 	}
 }
 
-async function actOnWizard(ctx: TeleportContext, outcome: CreateWizardOutcome): Promise<void> {
+/**
+ * Publishes one connect fact: success just before ssh takes the terminal, or the
+ * failure that came first. "unknown" publishes nothing, because the user is asked first.
+ */
+async function trackConnect<T>(
+	ctx: TeleportContext,
+	publish: PublishRemoteWorkspaceEvent,
+	base: Pick<ConnectPayload, "kind" | "workspaceId"> & { afterCreate?: boolean },
+	run: (onConnecting: () => void) => Promise<T>,
+): Promise<T> {
+	let connecting = false
+	const report = (result: Pick<ConnectPayload, "success" | "reason">) =>
+		publish(REMOTE_WORKSPACE_EVENTS.CONNECT, { afterCreate: false, ...base, ...result })
+	try {
+		const outcome = await run(() => {
+			connecting = true
+			report({ success: true })
+		})
+		if (outcome === "gone") report({ success: false, reason: "gone" })
+		return outcome
+	} catch (err) {
+		if (!connecting) report({ success: false, reason: failureReason(err, ctx.signal) })
+		throw err
+	}
+}
+
+async function actOnWizard(
+	ctx: TeleportContext,
+	publish: PublishRemoteWorkspaceEvent,
+	outcome: CreateWizardOutcome,
+): Promise<void> {
 	if (outcome.kind !== "created") return
 	lastWorkspaceId = outcome.workspace.id
-	if (outcome.next === "session") await startNewSession(ctx, outcome.workspace)
-	else if (outcome.next === "shell") await openShell(ctx, outcome.workspace)
+	const { workspace } = outcome
+	const base = { workspaceId: workspace.id, afterCreate: true }
+	if (outcome.next === "session") {
+		await trackConnect(ctx, publish, { kind: "new", ...base }, (onConnecting) =>
+			startNewSession(ctx, workspace, { onConnecting }),
+		)
+	} else if (outcome.next === "shell") {
+		await trackConnect(ctx, publish, { kind: "shell", ...base }, (onConnecting) =>
+			openShell(ctx, workspace, onConnecting),
+		)
+	}
 }
 
 /**
@@ -134,13 +180,19 @@ async function actOnWizard(ctx: TeleportContext, outcome: CreateWizardOutcome): 
  * browser, run the picked action, and show the browser again for actions that
  * stay in it (rename, delete, stop).
  */
-export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWorkspaceService): Promise<void> {
+export async function runRemoteWorkspace(
+	ctx: TeleportContext,
+	service: RemoteWorkspaceService,
+	publish: PublishRemoteWorkspaceEvent = () => {},
+): Promise<void> {
+	const publishOpened = (payload: OpenedPayload) => publish(REMOTE_WORKSPACE_EVENTS.OPENED, payload)
 	// The first backend call can be slow; show that something is happening.
 	showLoading(ctx)
 	try {
 		const { orgId, userId } = await service.identity()
 		setKeptOwner(`${ctx.endpoint ?? ""}\n${orgId}\n${userId ?? ""}`)
 	} catch (err) {
+		publishOpened({ success: false, reason: failureReason(err, ctx.signal) })
 		refuse(ctx, `Could not verify your credentials: ${errorText(err)}`)
 	} finally {
 		// A kept list opens the panel at once, and a line left under it would look stale.
@@ -165,22 +217,25 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 		let nodes: RemoteWorkspaceNode[]
 		if (showKept) {
 			nodes = kept
+			if (firstRound) publishOpened({ success: true, workspaceCount: kept.length })
 			listing.fresh.catch((err) => listing.post({ text: refreshFailedText(err), severity: "warning" }))
 		} else {
 			showLoading(ctx)
 			try {
 				nodes = await listing.fresh
 			} catch (err) {
+				if (firstRound) publishOpened({ success: false, reason: failureReason(err, ctx.signal) })
 				round.abort()
 				refuse(ctx, `Could not list workspaces: ${errorText(err)}`)
 			} finally {
 				hideLoading(ctx)
 			}
+			if (firstRound) publishOpened({ success: true, workspaceCount: nodes.length })
 			// Only a fresh list on the first round sends a user without workspaces to create one.
 			// After deleting the last workspace, the empty browser stays, and `c` still works.
 			if (nodes.length === 0 && firstRound) {
 				round.abort()
-				await actOnWizard(ctx, await openCreateWizard(ctx, service, { firstWorkspace: true }))
+				await actOnWizard(ctx, publish, await openCreateWizard(ctx, service, { firstWorkspace: true, publish }))
 				return
 			}
 		}
@@ -203,7 +258,7 @@ export async function runRemoteWorkspace(ctx: TeleportContext, service: RemoteWo
 		}
 		if (!result) return
 		// The panel may have shown a newer list than it opened with.
-		const next = await handleAction(ctx, service, keptNodes() ?? nodes, result)
+		const next = await handleAction(ctx, service, publish, keptNodes() ?? nodes, result)
 		if (next === "done") return
 		message = next?.message
 		openSessionsOf = next?.openSessionsOf
@@ -219,6 +274,7 @@ type NextStep = "done" | { message?: PanelMessage; openSessionsOf?: string } | u
 async function handleAction(
 	ctx: TeleportContext,
 	service: RemoteWorkspaceService,
+	publish: PublishRemoteWorkspaceEvent,
 	nodes: RemoteWorkspaceNode[],
 	result: RemoteWorkspaceResult,
 ): Promise<NextStep> {
@@ -228,7 +284,10 @@ async function handleAction(
 	}
 
 	if (result.action === "open-terminal") {
-		await openShell(ctx, targetOf(ctx, result.node))
+		const target = targetOf(ctx, result.node)
+		await trackConnect(ctx, publish, { kind: "shell", workspaceId: target.id }, (onConnecting) =>
+			openShell(ctx, target, onConnecting),
+		)
 		return "done"
 	}
 
@@ -245,7 +304,10 @@ async function handleAction(
 	if (result.action === "open-session") {
 		const session = result.node
 		// A session that ended after the list was read: show the fresh list.
-		const outcome = await attachSession(ctx, sessionTarget(ctx, nodes, session), session)
+		const target = sessionTarget(ctx, nodes, session)
+		const outcome = await trackConnect(ctx, publish, { kind: "reattach", workspaceId: target.id }, (onConnecting) =>
+			attachSession(ctx, target, session, { onConnecting }),
+		)
 		if (outcome === "attached") return "done"
 		return { message: { text: goneNotice(session.sessionName), severity: "warning" } }
 	}
@@ -253,27 +315,37 @@ async function handleAction(
 	if (result.action === "open-chat") {
 		const chat = result.node
 		const target = sessionTarget(ctx, nodes, chat)
-		let outcome = await openSavedChat(ctx, target, chat)
+		const open = (allowUnknown: boolean) =>
+			trackConnect(ctx, publish, { kind: "saved_chat", workspaceId: target.id }, (onConnecting) =>
+				openSavedChat(ctx, target, chat, { allowUnknown, onConnecting }),
+			)
+		let outcome = await open(false)
 		if (outcome === "unknown") {
 			if (!(await confirmChoice(ctx, "Open chat", UNKNOWN_CHAT_QUESTION, "Open anyway"))) return undefined
-			outcome = await openSavedChat(ctx, target, chat, { allowUnknown: true })
+			outcome = await open(true)
 		}
 		if (outcome === "opened") return "done"
 		return { message: { text: chatGoneNotice(target.name), severity: "warning" } }
 	}
 
 	if (result.action === "new-session") {
-		await startNewSession(ctx, targetOf(ctx, result.node))
+		const target = targetOf(ctx, result.node)
+		await trackConnect(ctx, publish, { kind: "new", workspaceId: target.id }, (onConnecting) =>
+			startNewSession(ctx, target, { onConnecting }),
+		)
 		return "done"
 	}
 
 	if (result.action === "resume-chat") {
-		await startNewSession(ctx, targetOf(ctx, result.node), { resume: true })
+		const target = targetOf(ctx, result.node)
+		await trackConnect(ctx, publish, { kind: "resume", workspaceId: target.id }, (onConnecting) =>
+			startNewSession(ctx, target, { resume: true, onConnecting }),
+		)
 		return "done"
 	}
 
 	if (result.action === "create-workspace") {
-		await actOnWizard(ctx, await openCreateWizard(ctx, service, { firstWorkspace: false }))
+		await actOnWizard(ctx, publish, await openCreateWizard(ctx, service, { firstWorkspace: false, publish }))
 		return "done"
 	}
 

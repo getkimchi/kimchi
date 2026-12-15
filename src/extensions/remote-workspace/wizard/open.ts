@@ -6,10 +6,17 @@ import { createTeleportProgress } from "../../teleport/ui/progress.js"
 import { withTodoCrowding } from "../../todos/widget.js"
 import { withWorkingHidden } from "../../ui.js"
 import { consoleSecretsUrl, consoleTemplatesNewUrl } from "../console-urls.js"
+import { failureReason } from "../failure-reason.js"
 import { createGitClient, type GitClient } from "../git-connect/client.js"
 import { PROGRESS_TITLE } from "../new-session.js"
 import { openUrlWithFallback } from "../open-url.js"
 import type { RemoteWorkspaceService, WorkspaceTarget } from "../service.js"
+import {
+	type CreateEndedPayload,
+	type FailureReason,
+	type PublishRemoteWorkspaceEvent,
+	REMOTE_WORKSPACE_EVENTS,
+} from "../telemetry-events.js"
 import { type CreateClient, createCreateClient } from "./create-client.js"
 import { createCredentialsReloader, loadCredentials } from "./credentials.js"
 import { defaultWorkspaceName } from "./default-name.js"
@@ -142,9 +149,9 @@ function showWizard(ctx: TeleportContext, options: ShowWizardOptions): Promise<W
 type CreateResult =
 	| { kind: "ready"; workspace: WorkspaceTarget }
 	/** The create call failed: show the wizard again with this error. */
-	| { kind: "retry"; message: string }
+	| { kind: "retry"; message: string; reason: FailureReason }
 	/** The workspace exists but is not usable yet; the user was told. */
-	| { kind: "stopped" }
+	| { kind: "stopped"; reason: FailureReason }
 
 /** Holds the raw input capture: without it, the global Ctrl+C listener sees the key first and can quit kimchi. */
 function createAndWait(
@@ -188,7 +195,7 @@ async function createAndWaitCaptured(
 		progress.complete("Workspace created")
 	} catch (err) {
 		progress.stop()
-		return { kind: "retry", message: createErrorMessage(err) }
+		return { kind: "retry", message: createErrorMessage(err), reason: failureReason(err) }
 	}
 
 	try {
@@ -200,7 +207,7 @@ async function createAndWaitCaptured(
 		progress.stop()
 		if (signal.aborted) ctx.ui.notify(stillStartingMessage(name), "info")
 		else ctx.ui.notify(startErrorMessage(err), "warning")
-		return { kind: "stopped" }
+		return { kind: "stopped", reason: failureReason(err, signal) }
 	}
 	progress.stop()
 	return { kind: "ready", workspace: { id, name, status: "active" } }
@@ -213,7 +220,7 @@ async function createAndWaitCaptured(
 export async function openCreateWizard(
 	ctx: TeleportContext,
 	service: RemoteWorkspaceService,
-	opts: { firstWorkspace: boolean },
+	opts: { firstWorkspace: boolean; publish?: PublishRemoteWorkspaceEvent },
 	deps: CreateWizardDeps = {},
 ): Promise<CreateWizardOutcome> {
 	const { orgId } = await service.identity()
@@ -246,13 +253,17 @@ export async function openCreateWizard(
 
 	// One id for every retry: a failed create may still have made the workspace.
 	const id = (deps.newId ?? randomUUID)()
-	let createFailed = false
+	let failedAttempts = 0
+	let lastFailure: FailureReason | undefined
+	const publishEnd = (payload: Omit<CreateEndedPayload, "failedAttempts">) =>
+		opts.publish?.(REMOTE_WORKSPACE_EVENTS.CREATE_ENDED, { ...payload, failedAttempts })
 	let state = initialWizardState({
 		firstWorkspace: opts.firstWorkspace,
 		name: (deps.newName ?? defaultWorkspaceName)(),
 		// Read once: the Default row and the create must agree on the same values.
 		workspaceFile: readWorkspaceFile(ctx.cwd),
 	})
+	opts.publish?.(REMOTE_WORKSPACE_EVENTS.CREATE_STARTED, { firstWorkspace: opts.firstWorkspace })
 	while (true) {
 		const exit = await show(ctx, {
 			initial: state,
@@ -263,11 +274,14 @@ export async function openCreateWizard(
 			onOpenSecrets,
 			gitClient,
 		})
+		const lastStep = exit.state && WIZARD_STEPS[exit.state.stepIndex]?.id
 		if (exit.kind === "cancel") {
-			ctx.ui.notify(createFailed ? WIZARD_CANCEL_AFTER_FAILURE_MESSAGE : WIZARD_CANCEL_MESSAGE, "info")
+			publishEnd({ result: "cancelled", lastStep, reason: lastFailure })
+			ctx.ui.notify(failedAttempts > 0 ? WIZARD_CANCEL_AFTER_FAILURE_MESSAGE : WIZARD_CANCEL_MESSAGE, "info")
 			return { kind: "cancelled" }
 		}
 		if (exit.kind === "open-templates-console") {
+			publishEnd({ result: "template_console", lastStep, reason: lastFailure })
 			await openUrlWithFallback(ctx.ui, consoleTemplatesNewUrl(orgId), {
 				what: "the Kimchi console",
 				next: TEMPLATE_CONSOLE_NEXT,
@@ -277,12 +291,17 @@ export async function openCreateWizard(
 
 		const result = await createAndWait(ctx, client, id, exit.state)
 		if (result.kind === "retry") {
-			createFailed = true
+			failedAttempts++
+			lastFailure = result.reason
 			// Keep every answer; only the error is new.
 			state = { ...goToStep(exit.state, createIndex, WIZARD_STEPS), createError: result.message }
 			continue
 		}
-		if (result.kind === "stopped") return { kind: "cancelled" }
+		if (result.kind === "stopped") {
+			publishEnd({ result: "created", lastStep, ready: false, reason: result.reason, workspaceId: id })
+			return { kind: "cancelled" }
+		}
+		publishEnd({ result: "created", lastStep, ready: true, workspaceId: id })
 
 		const choice = await ctx.ui.select(`Workspace "${result.workspace.name}" is ready`, [...READY_CHOICES])
 		const next = choice === READY_CHOICES[0] ? "session" : choice === READY_CHOICES[1] ? "shell" : "done"

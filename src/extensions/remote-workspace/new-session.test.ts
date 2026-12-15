@@ -927,3 +927,40 @@ describe("openSavedChat", () => {
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
 	})
 })
+
+describe("onConnecting", () => {
+	type Run = (ctx: TeleportContext, onConnecting: () => void) => Promise<unknown>
+	const flows: Array<[string, Run]> = [
+		["startNewSession", (ctx, onConnecting) => startNewSession(ctx, TARGET, { onConnecting })],
+		["openSavedChat", (ctx, onConnecting) => openSavedChat(ctx, TARGET, CHAT, { onConnecting })],
+		["attachSession", (ctx, onConnecting) => attachSession(ctx, TARGET, { sessionName: "s-1" }, { onConnecting })],
+	]
+
+	it.each(flows)("%s calls it once, just before ssh takes the terminal", async (_name, run) => {
+		const onConnecting = vi.fn(() => expect(m.runChild).not.toHaveBeenCalled())
+		await run(makeCtx().ctx, onConnecting)
+		expect(onConnecting).toHaveBeenCalledTimes(1)
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+	})
+
+	it.each(flows)("%s does not call it when the connect fails, and keeps the cause", async (_name, run) => {
+		const cause = new ConnectError("auth", "Authentication failed: 401")
+		m.connectWorkspace.mockRejectedValue(cause)
+		const onConnecting = vi.fn()
+		await expect(run(makeCtx().ctx, onConnecting)).rejects.toMatchObject({ name: "TeleportRefusal", cause })
+		expect(onConnecting).not.toHaveBeenCalled()
+	})
+
+	it("keeps the ssh error of a failed step as the cause", async () => {
+		const cause = new RemoteSshError("timeout", "ssh timed out")
+		state.prepareResult = async () => Promise.reject(cause)
+		await expect(startNewSession(makeCtx().ctx, TARGET)).rejects.toMatchObject({ cause })
+	})
+
+	it("does not call it when the session is gone", async () => {
+		state.exists = 1
+		const onConnecting = vi.fn()
+		await expect(attachSession(makeCtx().ctx, TARGET, { sessionName: "s-1" }, { onConnecting })).resolves.toBe("gone")
+		expect(onConnecting).not.toHaveBeenCalled()
+	})
+})

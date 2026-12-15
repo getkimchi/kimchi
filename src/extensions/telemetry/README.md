@@ -35,6 +35,7 @@ Every in-session payload includes:
 | `session.parent_id` | Spawning (parent) session's pi session id — present only on events emitted from inside a subagent run |
 | `client` | `"pi"` |
 | `source` | Where the event originated: `"cli"` (interactive TUI) or `"acp"` (JSON-RPC over stdio, driven by an ACP client) |
+| `session_location` | Where this kimchi runs: `"remote"` in a cloud workspace, `"local"` anywhere else (`isInSandboxCluster()`). It does not depend on how the user got there: `/remote-workspaces`, `/terminal`, Studio and remote agent runs are all `remote`; combine it with `source` to split them. Older kimchi versions do not send it, so a missing value means unknown. Also on metrics; not on pre-session or `perf.*` events |
 | `acp_client_name` | ACP client consuming the harness (e.g. `"kimchi-studio"`, `"kimchi-vscode"`, `"zed"`, `"acp-orchestrator"`), from the ACP `initialize` handshake; present once a client has initialized, regardless of `source` |
 | `acp_client_version` | ACP client version from the same handshake; present whenever `acp_client_name` is |
 | `mode` | `"coding"` or `"ferment"` |
@@ -246,6 +247,26 @@ The side-chat extension publishes lifecycle facts on the `side-chat:*` pi.events
 
 > **Privacy / semantics:** side-chat events carry only booleans and counts — prompts, quoted text, side-chat titles, and file paths are never emitted. `message_index` counts only the side chat's own user messages (the first question is 1); the thread counts on `history_reopened` / `wrapped` cover the side thread alone, never the inherited main-session context. `wrapped` fires when the reviewed `/wrap` draft is enqueued to the main agent — the draft text itself is not exported. Join to chat_completions/routing via `(session.id, turn_index)`.
 
+## Remote Workspace Events
+
+`/remote-workspaces` publishes usage facts on the `remote-workspace:*` pi.events channels (`remote-workspace/telemetry-events.ts`). `handlers/remote-workspace.ts` translates them into `remote_workspace.*` records. They are PostHog-only usage analytics, and they always come from the local kimchi.
+
+| Event | When | Attributes |
+|---|---|---|
+| `remote_workspace.opened` | Once per `/remote-workspaces` run, when the list is ready or could not load | `success`, `workspace_count` *(on success; `0` goes straight to the create wizard)*, `reason` |
+| `remote_workspace.create_started` | The create wizard opens | `first_workspace` |
+| `remote_workspace.create_ended` | The create wizard ends | `result` (`created` / `cancelled` / `template_console`), `last_step` (`name` / `template` / `git` / `credentials` / `create`), `failed_attempts`, `ready` *(created only: it came up while the user waited)*, `reason`, `workspace_id` *(created only)* |
+| `remote_workspace.connect` | Just before ssh takes the terminal, or when that fails | `kind` (`new` / `resume` / `saved_chat` / `reattach` / `shell`), `after_create` *(picked right after creating the workspace)*, `success`, `reason`, `workspace_id` |
+
+`reason` is one of `quota`, `auth`, `not_ready`, `ssh`, `gone`, `aborted`, `other`.
+
+- `last_step` is the tab the user was on at the end, not the furthest one: `←` on the first tab goes to Create.
+- A failure of ssh after it took the terminal still counts as a successful connect.
+- A `create_started` without a `create_ended` means that kimchi was closed in the wizard.
+- `/terminal` used directly is not counted.
+
+> **Privacy:** only booleans, counts, fixed values and the workspace UUID. Workspace, session, template and repo names, paths and error text are never sent.
+
 ## Steer / Nudge Events
 
 Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:outcome` / `steer:aborted` pi.events channels (`steer-events.ts`); this handler (`handlers/steers.ts`) forwards them to OTLP on an attribute allowlist. Payload content, tool args, command text, file paths, and free text are never transmitted — payloads are structured fields only.
@@ -435,7 +456,7 @@ Accumulated per process — the accumulator is keyed by the internal process
 telemetryId (see [ID scheme](#id-scheme)), so totals span every session in the
 process — and flushed every 30s to the **metrics endpoint**. Each flush's data
 points carry the flushing session's pi session id as `session.id`, plus the
-same process-level identity as log records (`source`, `acp_client_name`,
+same process-level identity as log records (`source`, `session_location`, `acp_client_name`,
 `acp_client_version`, `user.account_uuid`), so downstream aggregations can
 split metrics by harness path or ACP client the same way they split logs.
 

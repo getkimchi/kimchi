@@ -657,7 +657,16 @@ describe("createWizardComponent", () => {
 		component.handleInput?.("\x1b")
 		component.handleInput?.("\x1b")
 		expect(done).toHaveBeenCalledTimes(1)
-		expect(done).toHaveBeenCalledWith({ kind: "cancel" })
+		expect(done).toHaveBeenCalledWith({
+			kind: "cancel",
+			state: expect.objectContaining({ stepIndex: expect.any(Number) }),
+		})
+	})
+
+	it.each([0, 1, 2, 3, 4])("cancel keeps the tab the user left from (%i)", (stepIndex) => {
+		const { component, done } = mount(state({ stepIndex }))
+		component.handleInput?.("\x1b")
+		expect(done.mock.calls[0]?.[0]).toMatchObject({ kind: "cancel", state: { stepIndex } })
 	})
 
 	it("submit ends with the answers", () => {
@@ -743,7 +752,10 @@ describe("createWizardComponent", () => {
 			component.handleInput?.("\x1b")
 			component.handleInput?.("\x1b")
 			expect(signal?.aborted).toBe(true)
-			expect(done).toHaveBeenCalledWith({ kind: "cancel" })
+			expect(done).toHaveBeenCalledWith({
+				kind: "cancel",
+				state: expect.objectContaining({ stepIndex: expect.any(Number) }),
+			})
 		})
 
 		it("dispose aborts a running sign-in and ignores later updates", () => {
