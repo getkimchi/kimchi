@@ -106,7 +106,7 @@ import {
 import { recallNeedFacets, recallNeedFingerprint, shouldEvaluateRecallNeed } from "./recall-need.js"
 import { createScopedSearcher } from "./scoped-searcher.js"
 import { memoryProcessEnabled } from "./session-eligibility.js"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
+import { getMemoryResetEpoch, getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import {
 	createMemoryTelemetryReporter,
 	type MemoryGateStatus,
@@ -232,6 +232,8 @@ export interface MemoryExtensionDeps {
 	/** The parent session's override key for an in-process worker. Only settings
 	 * are shared: transcript capture stays with this runtime's session and captureId. */
 	overrideSessionKey?: object
+	/** Reset-epoch storage root — defaults to the shared memory store root. */
+	resetEpochRoot?: string
 }
 
 /**
@@ -340,6 +342,8 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		let sessionKey: object | undefined = deps.overrideSessionKey
 		let lastActive: boolean | undefined
 		let recallGeneration = 0
+		const resetEpochRoot = deps.resetEpochRoot
+		let handledResetEpoch = getMemoryResetEpoch(resetEpochRoot)
 		let activeDeadline: RecallDeadline | undefined
 		const beginRecallDeadline = (scheduledStep: string, timeoutMs: number): RecallDeadline => {
 			activeDeadline?.cancel("droppedStale")
@@ -503,6 +507,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 						return
 					}
 					lastRecallNeedEvaluatedAt = now
+					const resetEpochAtStart = getMemoryResetEpoch(resetEpochRoot)
 					const deadline = beginRecallDeadline(trigger, MEMORY_LOOP_RECALL_TIMEOUT_MS)
 					try {
 						const outcome = await runRecall({
@@ -513,7 +518,10 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 							ctx,
 							deadline,
 							mayDeliver: () =>
-								memoryActive() && generation === recallGeneration && stateRevision === loopStateRevision,
+								memoryActive() &&
+								generation === recallGeneration &&
+								stateRevision === loopStateRevision &&
+								getMemoryResetEpoch(resetEpochRoot) === resetEpochAtStart,
 							search: async (q) => {
 								const s = await getSearcher()
 								if (!s) return undefined
@@ -1010,9 +1018,25 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 		}
 
 		pi.on("before_agent_start", async (event, ctx) => {
-			// upstream pi: the event fires for extension-triggered runs too and is a
-			// union — memory digests/recall key off user prompts only.
-			if (event.messageType !== "user") return
+			const resetEpoch = getMemoryResetEpoch(resetEpochRoot)
+			if (handledResetEpoch !== resetEpoch) {
+				handledResetEpoch = resetEpoch
+				digest = undefined
+				deliveredKeys.clear()
+				deliveredFacts.length = 0
+				pendingRecallQuery = undefined
+				resetLoopRecallState()
+				captureWiring.resetIncrement()
+			}
+			// Extension-triggered runs rebuild the base prompt too. Reattach only
+			// the memory bytes already delivered in this session; retrieval, capture,
+			// telemetry, and recall-state changes remain user-turn-only.
+			if (event.messageType !== "user") {
+				if (!memoryActive() || digest === undefined) return
+				return {
+					systemPrompt: `${event.systemPrompt}${digest?.text ?? ""}${memoryEnabledNotice()}`,
+				}
+			}
 			markSession ??= ctx.sessionManager.getSessionId()
 			clearMemoryView(ctx)
 			// Only explicit lifecycle resets (toggle/compaction) invalidate an
@@ -1096,11 +1120,13 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					failed: false,
 				}
 				let outcome: DigestState | null | undefined
+				let resetOccurred = false
 				try {
 					outcome = await withRecallDeadline(deadline, () =>
 						awaitRecallDeadline(computeDigest(event.prompt, deadline, recorder, digestTelemetry), deadline),
 					)
-					if (generation !== recallGeneration || !memoryActive()) outcome = undefined
+					resetOccurred = getMemoryResetEpoch(resetEpochRoot) !== handledResetEpoch
+					if (generation !== recallGeneration || resetOccurred || !memoryActive()) outcome = undefined
 				} catch (err) {
 					outcome = undefined
 					if (deadline.cancellationReason === "timed-out") {
@@ -1119,7 +1145,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 				}
 				mark("memory.digest.end", outcome === undefined ? { conclusion: deadline.conclusion } : undefined)
 				if (outcome === undefined) {
-					const stale = generation !== recallGeneration || !memoryActive()
+					const stale = resetOccurred || generation !== recallGeneration || !memoryActive()
 					const outcomeName: MemoryRecallOutcome = stale
 						? "dropped_stale"
 						: deadline.cancellationReason === "timed-out"
@@ -1194,6 +1220,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 					// stretches the step budget past K for slow recollections.
 					const fireStep = loopStepCount
 					const generation = recallGeneration
+					const resetEpochAtStart = handledResetEpoch
 					// Serialize with the loop scheduler's chain: both paths touch the
 					// same delivery ledger — detached and step recalls must never
 					// interleave delivery mutations.
@@ -1208,7 +1235,10 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 								pi,
 								ctx,
 								deadline,
-								mayDeliver: () => memoryActive() && generation === recallGeneration,
+								mayDeliver: () =>
+									memoryActive() &&
+									generation === recallGeneration &&
+									getMemoryResetEpoch(resetEpochRoot) === resetEpochAtStart,
 								search: async (q) => {
 									const s = await getSearcher()
 									if (!s) return undefined
@@ -1287,6 +1317,8 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			pendingRecallQuery = undefined
 			resetLoopRecallState()
 			captureWiring.resetIncrement()
+			updateMemoryStatus(ctx)
+			clearSavedStatus(ctx)
 			// The ledger reset means nothing is in context — clear the count
 			// until the next agent start recomputes the digest.
 			updateMemoryStatus(ctx)

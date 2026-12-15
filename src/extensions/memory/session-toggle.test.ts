@@ -1,38 +1,46 @@
-import { describe, expect, it } from "vitest"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { bumpMemoryResetEpoch, getMemoryResetEpoch } from "./session-toggle.js"
 
-describe("session-toggle", () => {
-	it("reads undefined (default) for an unseen session key", () => {
-		expect(getSessionMemoryOverride({})).toBeUndefined()
+describe("memory reset epoch", () => {
+	let root: string
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "kimchi-reset-epoch-"))
+	})
+	afterEach(() => {
+		rmSync(root, { recursive: true, force: true })
 	})
 
-	it("sets and reads an override per session key", () => {
-		const a = {}
-		const b = {}
-		setSessionMemoryOverride(a, false)
-		expect(getSessionMemoryOverride(a)).toBe(false)
-		// Per-session isolation: b is untouched by a's override.
-		expect(getSessionMemoryOverride(b)).toBeUndefined()
+	it("persists each reset externally so another process can consume it", () => {
+		const before = getMemoryResetEpoch(root)
+		bumpMemoryResetEpoch(root)
+		expect(JSON.parse(readFileSync(join(root, "reset-epoch.json"), "utf-8"))).toEqual({ epoch: before + 1 })
+		expect(getMemoryResetEpoch(root)).toBe(before + 1)
+
+		writeFileSync(join(root, "reset-epoch.json"), JSON.stringify({ epoch: before + 7 }))
+		expect(getMemoryResetEpoch(root)).toBe(before + 7)
+		bumpMemoryResetEpoch(root)
+		expect(getMemoryResetEpoch(root)).toBe(before + 8)
 	})
 
-	it("overwrites a previous override", () => {
-		const key = {}
-		setSessionMemoryOverride(key, false)
-		setSessionMemoryOverride(key, true)
-		expect(getSessionMemoryOverride(key)).toBe(true)
-	})
+	it("keeps epochs independent by root and increments an externally advanced marker", () => {
+		const other = mkdtempSync(join(tmpdir(), "kimchi-reset-epoch-other-"))
+		try {
+			writeFileSync(join(root, "reset-epoch.json"), JSON.stringify({ epoch: 5 }))
+			writeFileSync(join(other, "reset-epoch.json"), JSON.stringify({ epoch: 9 }))
+			bumpMemoryResetEpoch(root)
+			bumpMemoryResetEpoch(root)
+			expect(getMemoryResetEpoch(root)).toBe(7)
+			expect(getMemoryResetEpoch(other)).toBe(9)
 
-	it("clears the override back to the default with undefined", () => {
-		const key = {}
-		setSessionMemoryOverride(key, false)
-		setSessionMemoryOverride(key, undefined)
-		expect(getSessionMemoryOverride(key)).toBeUndefined()
-	})
-
-	it("treats distinct object identities as distinct sessions", () => {
-		const key1 = { id: 1 }
-		const key2 = { id: 1 }
-		setSessionMemoryOverride(key1, false)
-		expect(getSessionMemoryOverride(key2)).toBeUndefined()
+			writeFileSync(join(root, "reset-epoch.json"), JSON.stringify({ epoch: 11 }))
+			bumpMemoryResetEpoch(root)
+			expect(getMemoryResetEpoch(root)).toBe(12)
+			expect(getMemoryResetEpoch(other)).toBe(9)
+		} finally {
+			rmSync(other, { recursive: true, force: true })
+		}
 	})
 })
