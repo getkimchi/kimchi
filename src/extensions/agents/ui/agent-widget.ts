@@ -3,6 +3,7 @@
  */
 
 import { truncateToWidth } from "@earendil-works/pi-tui"
+import { sanitizeTerminalDisplayText } from "../../../utils/terminal-text.js"
 import { remountTipWidget } from "../../tips/index.js"
 import { claimTodoCrowding, remountTodosWidget } from "../../todos/widget.js"
 import type { AgentManager } from "../manager/agent-manager.js"
@@ -124,11 +125,12 @@ export function getDisplayName(type: SubagentType): string {
 }
 
 function truncateLine(text: string, len = 60): string {
-	const line =
-		text
-			.split("\n")
-			.find((l) => l.trim())
-			?.trim() ?? ""
+	// Runs on every streaming update, so stop at the first readable line.
+	let line = ""
+	for (const rawLine of text.split("\n")) {
+		line = sanitizeTerminalDisplayText(rawLine).trim()
+		if (line) break
+	}
 	if (line.length <= len) return line
 	return `${line.slice(0, len)}…`
 }

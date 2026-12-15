@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { Container, ProcessTerminal, Text, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { liveTheme } from "../components/live-theme.js"
 import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -839,6 +840,48 @@ describe("summarizeMcpToolInvocationArgs", () => {
 
 	it("formats arrays as comma-joined in expanded mode", () => {
 		expect(summarizeMcpToolInvocationArgs({ args: '{"tags":["foo","bar","baz"]}' }, true)).toBe("(tags=foo, bar, baz)")
+	})
+
+	// JSON.parse turns \u001b escapes into real ESC bytes, so these must be removed after parsing.
+	describe("terminal controls in parsed arguments", () => {
+		const ATTACK = "\x1b]0;mcp-title\x07\x1b]52;c;bWNw\x1b\\\x1b[31m\x9b32m"
+		const summarize = (value: Record<string, unknown>, expanded: boolean) =>
+			summarizeMcpToolInvocationArgs({ args: JSON.stringify(value) }, expanded)
+
+		it.each([false, true])("removes them from argument names (expanded: %s)", (expanded) => {
+			expect(summarize({ [`na${ATTACK}me`]: "v" }, expanded)).toBe("(name=v)")
+		})
+
+		it.each([false, true])("removes them from single values (expanded: %s)", (expanded) => {
+			expect(summarize({ q: `be${ATTACK}fore` }, expanded)).toBe("(q=before)")
+		})
+
+		it("removes them from array items", () => {
+			const value = { tags: [`fo${ATTACK}o`, `ba${ATTACK}r`] }
+			expect(summarize(value, false)).toBe("(tags=foo +1)")
+			expect(summarize(value, true)).toBe("(tags=foo, bar)")
+		})
+
+		it("keeps line breaks in expanded values", () => {
+			expect(summarize({ q: `one${ATTACK}\ntwo`, tags: ["a\nb"] }, true)).toBe("(q=one\ntwo, tags=a\nb)")
+		})
+
+		it("does not count removed bytes of a name toward the collapsed cap", () => {
+			expect(summarize({ [`\x1b]52;c;${"A".repeat(500)}\x07name`]: "v" }, false)).toBe("(name=v)")
+		})
+
+		it.each([false, true])("keeps later arguments after an unterminated C1 sequence (expanded: %s)", (expanded) => {
+			expect(summarize({ q: "be\x9dfore", limit: 5 }, expanded)).toBe("(q=be, limit=5)")
+		})
+
+		it("keeps the theme color of the header summary", () => {
+			const theme = {
+				...plainTheme,
+				fg: (_color: string, text: string) => `\x1b[35m${text}\x1b[39m`,
+			} as typeof plainTheme
+			const args = { tool: "srv_x", args: JSON.stringify({ [`k${ATTACK}`]: "v" }) }
+			expect(mcpCallLabelAndSummary(args, theme).summary).toBe("\x1b[35m(k=v)\x1b[39m")
+		})
 	})
 
 	it("caps total suffix at 120 chars in collapsed mode", () => {
@@ -1771,5 +1814,195 @@ describe("isHiddenToolBlockName", () => {
 		expect(isHiddenToolBlockName("write_todos")).toBe(true)
 		expect(isHiddenToolBlockName("WRITE_TODOS")).toBe(true)
 		expect(isHiddenToolBlockName("read")).toBe(false)
+	})
+})
+
+// ---------------------------------------------------------------------------
+// Tool header sanitization
+// ---------------------------------------------------------------------------
+const HDR_SGR = "\x1b[48;2;7;8;9m"
+const HDR_TITLE = "\x1b]0;read-title\x07" // OSC 0 BEL-terminated
+const HDR_CLIPBOARD = "\x1b]52;c;cmVhZC1jbGlw\x1b\\" // OSC 52 ST-terminated
+
+describe("tool header sanitization (untrusted display text)", () => {
+	let mockApi: ReturnType<typeof createExtensionApi>
+
+	beforeAll(() => {
+		initTheme("default")
+		mockApi = createExtensionApi()
+		toolRenderingExtension(mockApi.api)
+	})
+
+	// biome-ignore lint/suspicious/noExplicitAny: tests pass hostile args that do not match the tool schema
+	function registeredRenderCall(name: string): (...args: any[]) => any {
+		const { renderCall } = mockApi.getRegisteredTool(name)
+		if (!renderCall) throw new Error(`Tool ${name} has no renderCall`)
+		return renderCall
+	}
+
+	function renderToolCall(name: string, args: unknown, width: number): readonly string[] {
+		const tui = new TuiMainScreen(new ProcessTerminal())
+		vi.spyOn(tui, "requestRender").mockImplementation(() => {})
+		const component = new ToolExecutionComponent(name, `tc-${name}`, args, {}, undefined, tui, "/tmp")
+		component.setArgsComplete()
+		return component.render(width)
+	}
+
+	it("read renderCall strips SGR, OSC 0, and OSC 52 from path in header", () => {
+		const renderCall = registeredRenderCall("read")
+		const theme = liveTheme() as Theme
+		const component = renderCall(
+			{ path: `before${HDR_SGR}${HDR_TITLE}${HDR_CLIPBOARD}after` },
+			theme,
+			createToolRenderContext({ argsComplete: true }),
+		)
+		const rendered = component.render(120).join("\n")
+
+		expect(rendered).not.toContain(HDR_SGR)
+		expect(rendered).not.toContain(HDR_TITLE)
+		expect(rendered).not.toContain(HDR_CLIPBOARD)
+		expect(stripSgr(rendered)).toContain("beforeafter")
+		// Theme styling (SGR escapes added by toolHeader) must still be present.
+		expect(rendered).toContain("\x1b[")
+	})
+
+	it("read renderCall strips hostile offset and limit values from header", () => {
+		const renderCall = registeredRenderCall("read")
+		const theme = liveTheme() as Theme
+		const OFFSET_ATTACK = "\x1b[48;2;13;14;15m"
+		const LIMIT_ATTACK = "\x1b]0;limit-steal\x07"
+		const component = renderCall(
+			{ path: "a.txt", offset: `1${OFFSET_ATTACK}`, limit: `50${LIMIT_ATTACK}` },
+			theme,
+			createToolRenderContext({ argsComplete: true }),
+		)
+		const rendered = component.render(120).join("\n")
+
+		expect(rendered).not.toContain(OFFSET_ATTACK)
+		expect(rendered).not.toContain(LIMIT_ATTACK)
+		expect(stripSgr(rendered)).toContain("offset=1")
+		expect(stripSgr(rendered)).toContain("limit=50")
+	})
+
+	it.each([false, true])("bash renderCall strips attack sequences from the command (expanded: %s)", (expanded) => {
+		const renderCall = registeredRenderCall("bash")
+		const component = renderCall(
+			{ command: `echo one${HDR_SGR}${HDR_TITLE}${HDR_CLIPBOARD}two` },
+			liveTheme() as Theme,
+			createToolRenderContext({ argsComplete: true, expanded }),
+		)
+		const rendered = component.render(120).join("\n")
+
+		expect(rendered).not.toContain(HDR_SGR)
+		expect(rendered).not.toContain(HDR_TITLE)
+		expect(rendered).not.toContain(HDR_CLIPBOARD)
+		expect(stripSgr(rendered)).toContain("echo onetwo")
+		// Theme styling must still be present.
+		expect(rendered).toContain("\x1b[")
+	})
+
+	it("expanded bash command keeps its line breaks and indentation", () => {
+		const renderCall = registeredRenderCall("bash")
+		// The unterminated sequence must not remove the lines after it.
+		const component = renderCall(
+			{ command: "if true; then\x1b]0;open\r\n\techo yes\n\nfi" },
+			plainTheme,
+			createToolRenderContext({ argsComplete: true, expanded: true }),
+		)
+		const lines = component.render(120).map((line: string) => stripSgr(line).trimEnd())
+
+		const first = lines.findIndex((line: string) => line.endsWith("if true; then"))
+		expect(first).toBeGreaterThan(0)
+		expect(lines[first + 1]).toMatch(/ {3}echo yes$/)
+		expect(lines[first + 3]).toMatch(/fi$/)
+	})
+
+	it("summarizeOpenAiToolCall strips OSC attack sequences from web_search query", () => {
+		// Use an OSC sequence (not plain SGR) so it is clearly not theme output.
+		const QUERY_OSC = "\x1b]0;stolen-title\x07"
+		const result = summarizeOpenAiToolCall(
+			"web_search",
+			{ query: `before${QUERY_OSC}after` },
+			plainTheme,
+			(path) => path,
+		)
+		expect(result).not.toContain(QUERY_OSC)
+		expect(result).toContain("beforeafter")
+	})
+
+	it("summarizeOpenAiToolCall strips OSC attack sequences from fetch_content urls array", () => {
+		const URL_OSC = "\x1b]52;c;c3RvbGVu\x1b\\"
+		const result = summarizeOpenAiToolCall(
+			"fetch_content",
+			{ urls: [`before${URL_OSC}after`] },
+			plainTheme,
+			(path) => path,
+		)
+		expect(result).not.toContain(URL_OSC)
+		expect(result).toContain("beforeafter")
+	})
+
+	it("grep renderCall strips OSC attack sequences from args.path suffix", () => {
+		const renderCall = registeredRenderCall("grep")
+		const PATH_OSC = "\x1b]0;grep-path-steal\x07"
+		const component = renderCall(
+			{ pattern: "foo", path: `start${PATH_OSC}end` },
+			plainTheme,
+			createToolRenderContext({ argsComplete: true }),
+		)
+		const rendered = component.render(120).join("\n")
+		expect(rendered).not.toContain(PATH_OSC)
+		expect(rendered).toContain("startend")
+	})
+
+	it("sanitization happens before truncation so attack bytes do not consume display budget", () => {
+		// The raw text is over the 72-character limit. The clean text is not.
+		const TRUNC_SGR = "\x1b[48;2;1;2;3m".repeat(5)
+		const result = summarizeOpenAiToolCall(
+			"web_search",
+			{ query: `${TRUNC_SGR}short text that fits` },
+			plainTheme,
+			(path) => path,
+		)
+		expect(result).not.toContain("...")
+		expect(result).toContain("short text that fits")
+	})
+
+	const PATCH = [
+		"*** Begin Patch",
+		"*** Update File: src/a.ts",
+		"@@",
+		"-old line",
+		"+new line",
+		"*** Update File: src/b.ts",
+		"@@",
+		"-old line",
+		"+new line",
+		"*** End Patch",
+	].join("\n")
+
+	it.each(["patchText", "patch_text"])("keeps patch line breaks so the summary lists files from %s", (key) => {
+		const result = summarizeOpenAiToolCall("apply_patch", { [key]: PATCH }, plainTheme, (path) => path)
+		expect(result).toBe("src/a.ts (+1 files)")
+	})
+
+	it("apply_patch call still renders its diff preview", () => {
+		const rendered = renderToolCall("apply_patch", { patchText: PATCH }, 120).map(stripSgr).join("\n")
+		expect(rendered).toContain("src/a.ts (+1 files)")
+		expect(rendered).toContain("(rendering…)")
+	})
+
+	it("submit_plan keeps Markdown structure and strips attack sequences", () => {
+		const plan = `# Heading${HDR_TITLE}\n\n- first${HDR_CLIPBOARD}\n- second\n\n\`\`\`\n\tindented\n\`\`\``
+		const rendered = renderToolCall("submit_plan", { plan }, 80).join("\n")
+		expect(rendered).not.toContain(HDR_TITLE)
+		expect(rendered).not.toContain(HDR_CLIPBOARD)
+		const lines = stripSgr(rendered)
+			.split("\n")
+			.map((line) => line.trimEnd())
+		expect(lines.some((line) => line.endsWith("Heading"))).toBe(true)
+		expect(lines.some((line) => line.endsWith("- first"))).toBe(true)
+		expect(lines.some((line) => line.endsWith("- second"))).toBe(true)
+		expect(lines.some((line) => line.endsWith("   indented"))).toBe(true)
 	})
 })
