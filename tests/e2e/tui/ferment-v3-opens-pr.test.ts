@@ -111,7 +111,6 @@ test("a completed Ferment run opens a PR and watches CI and review fixes", async
 				expect(requests[0]).toContain("## /ferment run")
 				expect(requests.join("\n")).not.toContain("The /ferment task is complete")
 				expect(requests.join("\n")).toContain("open-pr")
-				expect(requests.join("\n")).not.toContain("list_ferments")
 				expect(readFileSync(ghLog, "utf8")).toContain("pr create")
 				expect(readFileSync(ghLog, "utf8")).not.toContain("--draft")
 				expect(git(fixture.workDir, "rev-parse", "HEAD")).toBe(git(target.bare, "rev-parse", "feature-42"))

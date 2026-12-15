@@ -14,7 +14,6 @@ import {
 	dropRetiredMultiModelArg,
 	getCliModeArg,
 	getParsedCliArgs,
-	hasFermentOneshotArg,
 	hasPrintFlag,
 	isCliAtFileArg,
 	isExperimentalFeaturesArg,
@@ -29,6 +28,7 @@ import {
 	stripAdditionalSkillsPathsArg,
 	stripExperimentalFeaturesArg,
 } from "./cli-args.js"
+import { FERMENT_V2_EXTENSION_FACTORIES, FERMENT_V3_EXTENSION_FACTORIES } from "./cli-ferment-extensions.js"
 import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit.js"
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
@@ -114,10 +114,6 @@ import { setExperimentalFeaturesEnabled } from "./extensions/experimental.js"
 import explorationGuardExtension from "./extensions/exploration-guard.js"
 import factoriesExtension, { FACTORIES_RESOURCE_ID } from "./extensions/factories/index.js"
 import feedbackExtension from "./extensions/feedback/index.js"
-import fermentV1Extension from "./extensions/ferment/index.js"
-import { FERMENT_V2_RESOURCE_ID } from "./extensions/ferment-v2/constants.js"
-import fermentV2Extension from "./extensions/ferment-v2/index.js"
-import fermentV3Extension from "./extensions/ferment-v3/index.js"
 import helpExtension from "./extensions/help.js"
 import hiddenToolGuidanceExtension from "./extensions/hidden-tool-guidance.js"
 import hideThinkingExtension from "./extensions/hide-thinking.js"
@@ -154,12 +150,9 @@ import { createSessionModeOnboardingForStartup } from "./extensions/onboarding/s
 import orphanToolResultSanitizerExtension from "./extensions/orphan-tool-result-sanitizer.js"
 import packageInstallGuardExtension from "./extensions/package-install-guard.js"
 import pastSessionsExtension from "./extensions/past-sessions/index.js"
-import { loadConfig as loadPermissionsConfig } from "./extensions/permissions/config.js"
-import { PERMISSIONS_ENV_KEY } from "./extensions/permissions/constants.js"
+import { runPermissionModeMigration } from "./extensions/permissions/config.js"
 import permissionsExtension from "./extensions/permissions/index.js"
 import { writeKimchiKeybindingDefaults } from "./extensions/permissions/keybindings.js"
-import { flagModeFromOptions, resolveMode } from "./extensions/permissions/mode.js"
-import { clampMode } from "./extensions/permissions/policy.js"
 import { installPiNativeCompatibilityShim } from "./extensions/pi-package-lookup/native-compat.js"
 import piiRedactionExtension from "./extensions/pii-redaction/index.js"
 import plannotatorExtension from "./extensions/plannotator/index.js"
@@ -205,6 +198,7 @@ import telemetryExtension from "./extensions/telemetry/index.js"
 import { perfExtension } from "./extensions/telemetry/perf/extension.js"
 import { startPerfLane } from "./extensions/telemetry/perf/lane.js"
 import { shouldSkipStartupLoad } from "./extensions/telemetry/perf/startup-skip.js"
+import { perfSubmitConfirmer, perfSubmitObserver } from "./extensions/telemetry/perf/submit-mark.js"
 import { drain as drainPreSessionTelemetry, sendPreSessionEvent } from "./extensions/telemetry/pre-session.js"
 import teleportExtension from "./extensions/teleport/index.js"
 import terminalColorsExtension from "./extensions/terminal-colors.js"
@@ -556,37 +550,23 @@ async function cliMain(): Promise<void> {
 			// args that reach main(), so pi.getFlag can't discover it.
 			setExperimentalFeaturesEnabled(experimentalFeatures)
 			installAutoModelAdapters()
-			// Publish the print-mode gate the
-			// same way so interactive-only (questionnaire) and ferment-mode-only
-			// (list_ferments, ferment suite) tools stay out of headless
-			// --print sessions. The ferment-oneshot argv scan is the load-bearing
-			// composition: a headless one-shot planner still needs the suite.
-			setPrintGate(hasPrintFlag(originalArgs), hasFermentOneshotArg(originalArgs))
+			// Publish the print-mode gate so interactive-only tools stay out of
+			// headless --print sessions.
+			setPrintGate(hasPrintFlag(originalArgs))
 
-			// Org policy: a headless one-shot ferment needs an execution mode
-			// (auto/yolo). Refuse — falling back to a plain print session — unless the
-			// EFFECTIVE (post-clamp) permission mode is an allowed high mode, whatever
-			// its origin: an argv flag, the KIMCHI_PERMISSIONS env default, or the
-			// merged permissions config default (same resolution the session applies,
-			// through the shared flag→mode mapping).
-			if (hasFermentOneshotArg(originalArgs)) {
-				const cliOptions = getParsedCliArgs().options
-				const configPath =
-					typeof cliOptions["permissions-config"] === "string" ? cliOptions["permissions-config"] : undefined
-				const requested = resolveMode({
-					flag: flagModeFromOptions(cliOptions),
-					env: process.env[PERMISSIONS_ENV_KEY],
-					// Trust-aware: project/local config files only count once the
-					// pre-main trust priming above has run.
-					config: loadPermissionsConfig({ cwd: process.cwd(), cliConfigPath: configPath }).loaded.config.defaultMode,
-				}).mode
-				const effective = clampMode(requested)
-				if (effective !== "auto" && effective !== "yolo") {
-					setPrintGate(hasPrintFlag(originalArgs), false)
-					console.error(
-						"ferment-oneshot: refused — your organization's policy does not allow an execution mode for ferment. Pass --auto or --yolo (when allowed) to run a headless one-shot ferment.",
-					)
-				}
+			// Permission-mode migration (TUI and ACP share this startup path):
+			// remove the legacy product-written "default" from the user's
+			// permissions.json once; the done-marker goes in the harness
+			// settings.json. Runs BEFORE every permission-mode consumer — the
+			// launch-time config snapshot and the session's own mode resolution
+			// must both observe the migrated config.
+			// A fresh install's settings.json does not exist yet: the first-run
+			// seeding further down writes it with the marker.
+			try {
+				const migration = await runPermissionModeMigration()
+				if (!migration.ok) console.error(`Warning: ${migration.error}`)
+			} catch {
+				/* migration is best-effort */
 			}
 
 			// Pre-main trust was primed above, before subcommand dispatch; re-prime
@@ -1018,7 +998,11 @@ async function cliMain(): Promise<void> {
 				// settings watcher before any other handler reads settings.
 				settingsTrustSyncExtension,
 				orgPolicyBindingExtension,
-				// Before every other input/tool_call handler; see RunOutcomeTracker.earlyObserver.
+				// First input observer: takes the session's submit mark so perf.run can
+				// report the pre-run phase separately. The session's final factory confirms it.
+				perfSubmitObserver,
+				// Immediately after the clock-only perf observer and before every other
+				// input/tool_call handler; see RunOutcomeTracker.earlyObserver.
 				runOutcomeTracker.earlyObserver,
 				// Registers `codemode` with kimchi's selection rule. The settings
 				// bootstrap disables pi's replaceable built-in so TUI/print do not
@@ -1117,17 +1101,7 @@ async function cliMain(): Promise<void> {
 				...policyManagedExtensionFactories([
 					{ id: "extensions.ide-adapter", factory: ideAdapterExtension },
 				] satisfies ManagedExtensionFactory[]),
-				// V1 remains only for Terminal-Bench's legacy one-shot/bootstrap flags.
-				// Ferment must see raw input before prompt enrichment rewrites print-mode text.
-				...policyManagedExtensionFactories([
-					{
-						id: "extensions.ferment",
-						factory:
-							hasFermentOneshotArg(originalArgs) || originalArgs.includes("--init-git")
-								? fermentV1Extension
-								: fermentV3Extension,
-					},
-				] satisfies ManagedExtensionFactory[]),
+				...FERMENT_V3_EXTENSION_FACTORIES,
 				...policyManagedExtensionFactories([
 					{ id: "extensions.questionnaire", factory: questionnaireExtension },
 				] satisfies ManagedExtensionFactory[]),
@@ -1180,9 +1154,7 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
-				...policyManagedExtensionFactories([
-					{ id: FERMENT_V2_RESOURCE_ID, factory: fermentV2Extension },
-				] satisfies ManagedExtensionFactory[]),
+				...FERMENT_V2_EXTENSION_FACTORIES,
 				helpExtension,
 				themeSelectorExtension,
 				customizeStatusLineExtension,
@@ -1260,8 +1232,8 @@ async function cliMain(): Promise<void> {
 				rateLimitNoticeExtension,
 				// Keep last: the byte budget is measured after every other request transform.
 				imagePayloadBudgetExtension,
-				// Registers no request transform. Keep last: upstream stops at the first handler that
-				// cancels a session switch or fork, so a cancelled switch never sets the perf pending mark.
+				// Registers no request transform. Keep after every extension that can cancel a session
+				// switch or fork, so a cancelled switch never sets the perf pending mark.
 				perfExtension,
 			]
 
@@ -1271,8 +1243,11 @@ async function cliMain(): Promise<void> {
 				{},
 				{ skipStartupLoad: shouldSkipStartupLoad({ wizardRan: interactiveBeforeSession, args: rawArgs }) },
 			)
-			const sessionFactories = (resources?: SessionResourceFlags) =>
-				sessionLaunch.withBashParserGate(extensionFactories(resources))
+			// ACP appends its confirmer after its own MCP and subagent factories instead.
+			const sessionFactories = (resources?: SessionResourceFlags) => [
+				...sessionLaunch.withBashParserGate(extensionFactories(resources)),
+				...(IS_ACP_MODE ? [] : [perfSubmitConfirmer]),
+			]
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				const parsedPiArgs = parsePiArgs(stripAdditionalSkillsPathsArg(piArgs))

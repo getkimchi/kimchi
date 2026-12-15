@@ -506,6 +506,10 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 				join(agentDir, "settings.json"),
 				JSON.stringify(
 					{
+						// A fresh install: first-run seeding writes this marker, so the
+						// permission-mode upgrade (and its one-time notice) never runs.
+						// Upgrade specs pass settings: { permissionModeMigration: undefined }.
+						permissionModeMigration: 1,
 						...(defaultModel === false
 							? {}
 							: {
@@ -547,6 +551,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			stdio: ["pipe", "pipe", "inherit"],
 			env: {
 				...process.env,
+				KIMCHI_BASE_URL: "",
 				HOME: homeDir,
 				PI_PACKAGE_DIR: PACKAGE_DIR,
 				// Hermetic against the launching harness: drop its parent-session

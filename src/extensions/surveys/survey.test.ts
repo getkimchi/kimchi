@@ -115,7 +115,7 @@ describe("initial survey UI", () => {
 			})
 			const shownAgain = await showInitialSurvey(ctx, {
 				configPath,
-				trigger: "ferment_completed",
+				trigger: "third_coding_prompt",
 			})
 
 			const raw = JSON.parse(readFileSync(configPath, "utf-8"))

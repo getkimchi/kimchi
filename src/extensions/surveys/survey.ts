@@ -30,7 +30,7 @@ export const INITIAL_SURVEY = {
 } as const
 
 export type InitialSurveyAnswerId = (typeof INITIAL_SURVEY.options)[number]["id"]
-export type InitialSurveyTrigger = "third_coding_prompt" | "ferment_completed"
+export type InitialSurveyTrigger = "third_coding_prompt"
 export type InitialSurveyDismissReason = "escape" | "ctrl_c"
 
 type InitialSurveyResult =

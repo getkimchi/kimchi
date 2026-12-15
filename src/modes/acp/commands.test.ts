@@ -12,6 +12,7 @@ import {
 	reloadSkillCommandsMap,
 	tryParseCompactCommand,
 } from "./commands.js"
+import type { AcpSkillInfo } from "./skill-commands.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 describe("AVAILABLE_COMMANDS — ACP advertisement", () => {
@@ -94,9 +95,12 @@ describe("tryParseCompactCommand", () => {
 
 describe("composeAvailableCommands", () => {
 	it("puts static commands first, then skill commands in map order", () => {
-		const skills = new Map([
-			["alpha", { name: "alpha", description: "Alpha skill", filePath: "/skills/alpha/SKILL.md" }],
-			["beta", { name: "beta", description: "Beta skill", filePath: "/skills/beta/SKILL.md" }],
+		const skills = new Map<string, AcpSkillInfo>([
+			[
+				"alpha",
+				{ name: "alpha", description: "Alpha skill", filePath: "/skills/alpha/SKILL.md", baseDir: "/skills/alpha" },
+			],
+			["beta", { name: "beta", description: "Beta skill", filePath: "/skills/beta/SKILL.md", baseDir: "/skills/beta" }],
 		])
 
 		const commands = composeAvailableCommands(skills, true, false, true)
@@ -245,7 +249,9 @@ describe("createCommandsRefresher", () => {
 		})
 		const failing = {
 			session: asSession(failingSession),
-			skillCommands: new Map([["old", { name: "old", description: "", filePath: "/s/old/SKILL.md" }]]),
+			skillCommands: new Map([
+				["old", { name: "old", description: "", filePath: "/s/old/SKILL.md", baseDir: "/s/old" }],
+			]),
 		}
 		const healthySession = new BaseFakeAgentSession("s-good")
 		healthySession.resourceLoader = makeResourceLoader({
@@ -253,7 +259,7 @@ describe("createCommandsRefresher", () => {
 		})
 		const healthy = {
 			session: asSession(healthySession),
-			skillCommands: new Map<string, { name: string; description: string; filePath: string }>(),
+			skillCommands: new Map<string, AcpSkillInfo>(),
 		}
 		const broadcasts: string[] = []
 		const origWrite = process.stderr.write.bind(process.stderr)
@@ -326,7 +332,7 @@ describe("createCommandsRefresher", () => {
 	it("a second sweep with the same palette does not re-broadcast (delete-burst regression)", async () => {
 		// chokidar reports one `rm -rf <skillDir>/` as several events spaced
 		// ~100ms apart, each spilling into its own debounce window: without the
-		// palette diff, every trailing sweep re-broadcast the unchanged
+		// palette diff, every trailing sweep re-broadcasts the unchanged
 		// palette, so one deletion produced N identical
 		// available_commands_update notifications per session.
 		const skills = [
@@ -337,7 +343,7 @@ describe("createCommandsRefresher", () => {
 		session.resourceLoader = makeResourceLoader({ skills })
 		const record = {
 			session: asSession(session),
-			skillCommands: new Map<string, { name: string; description: string; filePath: string }>(),
+			skillCommands: new Map<string, AcpSkillInfo>(),
 		}
 		const broadcasts: string[] = []
 		const refresher = createCommandsRefresher({
@@ -367,7 +373,7 @@ describe("createCommandsRefresher", () => {
 		session.resourceLoader = makeResourceLoader({ skills })
 		const record = {
 			session: asSession(session),
-			skillCommands: new Map<string, { name: string; description: string; filePath: string }>(),
+			skillCommands: new Map<string, AcpSkillInfo>(),
 		}
 		const broadcasts: string[] = []
 		const refresher = createCommandsRefresher({
@@ -396,7 +402,7 @@ describe("createCommandsRefresher", () => {
 		session.resourceLoader = makeResourceLoader({ skills })
 		const record = {
 			session: asSession(session),
-			skillCommands: new Map<string, { name: string; description: string; filePath: string }>(),
+			skillCommands: new Map<string, AcpSkillInfo>(),
 		}
 		const broadcasts: string[] = []
 		const refresher = createCommandsRefresher({
@@ -431,7 +437,7 @@ describe("createCommandsRefresher", () => {
 		session.resourceLoader = makeResourceLoader({ skills })
 		const record = {
 			session: asSession(session),
-			skillCommands: new Map<string, { name: string; description: string; filePath: string }>(),
+			skillCommands: new Map<string, AcpSkillInfo>(),
 		}
 		const broadcasts: string[] = []
 		const origWrite = process.stderr.write.bind(process.stderr)

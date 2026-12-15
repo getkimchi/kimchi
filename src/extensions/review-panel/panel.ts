@@ -1809,7 +1809,7 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 						followUps: [],
 						shared: { artifacts: [], paths: [], commands: [] },
 						suiteOutcome: {
-							status: "not_run",
+							status: "unknown",
 							note: "Review was cancelled before initial worktree preparation completed.",
 						},
 						timeLimitReached,
@@ -1863,7 +1863,10 @@ export async function runReviewPanel(options: RunReviewPanelOptions): Promise<Re
 						orchestrator: { id: "orchestrator", status: "running", worktreePath: prepared.orchestrator.path },
 						followUps: [],
 						shared: { artifacts: [], paths: [], commands: [] },
-						suiteOutcome: { status: "not_run", note: "The orchestrator has not reported a relevant-test outcome." },
+						suiteOutcome: {
+							status: "unknown",
+							note: "No relevant-test outcome was reported before the review finished.",
+						},
 						unresolvedQuestions: [],
 						resolvedEnvironmentGaps: [],
 					},
@@ -1916,9 +1919,16 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 					Math.max(0, deadline - headroomMs - Date.now()),
 				)
 	await cancelAndWaitForReviewChildren(outputDir, cancellationBound)
-	let phase: ReviewPanelPhase = "reserve"
-	const store = await ReviewPanelStateStore.load(outputDir, (state) => options.onProgress?.(progressFor(state, phase)))
+	let phase: ReviewPanelPhase = "setup"
+	let restoreEmitted = false
+	const store = await ReviewPanelStateStore.load(outputDir, (state) => {
+		if (restoreEmitted) options.onProgress?.(progressFor(state, phase))
+	})
 	await assertReviewPanelIdentity(store.state, options.expected)
+	const persistedOrchestration = await readReviewOrchestrationState(outputDir)
+	const hadPersistedWork = persistedOrchestration
+		? persistedOrchestration.phase !== "setup"
+		: store.state.lenses.some((lens) => lens.status !== "queued") || store.state.candidates.length > 0
 	// Always regenerate on recovery so a missing or stale context file cannot reach resumed agents.
 	// The diff is optional on this path: durable findings and the fallback must survive checkout loss.
 	const persistedTarget = resumeTarget(store.state.scope)
@@ -1964,6 +1974,33 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 			if (followUp.status === "queued" || followUp.status === "running") followUp.status = "cancelled"
 		}
 	})
+	const finalReusable =
+		(store.state.reconciliation.status === "reconciled" && store.state.reconciliation.semantic !== undefined) ||
+		(store.state.reconciliation.status === "fallback" && store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
+	const reconciling =
+		persistedOrchestration?.phase === "submitting" ||
+		persistedOrchestration?.phase === "complete" ||
+		persistedOrchestration?.phase === "failed"
+	const restoredPhase: ReviewOrchestrationProgress["phase"] = finalReusable
+		? "finalizing"
+		: !hadPersistedWork
+			? "setup"
+			: reconciling
+				? "reconciling"
+				: "reviewing"
+	phase = restoredPhase === "finalizing" ? "reconciling" : restoredPhase
+	const restored = {
+		progress: progressFor(store.state, phase),
+		orchestration: {
+			phase: restoredPhase,
+			fallback: store.state.reconciliation.status === "fallback",
+			followUps: reviewFollowUpProgress(store, orchestration),
+		},
+	}
+	options.onRestore?.(restored)
+	restoreEmitted = true
+	options.onOrchestrationProgress?.(restored.orchestration)
+	options.onProgress?.(restored.progress)
 	await recoverReviewWorktrees({ rootDir: options.rootDir, olderThanMs: 0, signal: options.signal })
 	const usage = new ReviewPanelUsageBuffer(options.onChildUsage, options.parentToolCallId, options.onUsageDropped)
 	const permissionMode = store.state.permissionMode
@@ -1978,10 +2015,6 @@ export async function wrapUpReviewPanel(options: WrapUpReviewPanelOptions): Prom
 		cancellationGraceMs: options.cancellationGraceMs,
 		missingResultMessage: "Review panel wrap-up finished without a result.",
 		operation: async (captureSetupCleanupFailure) => {
-			const finalReusable =
-				(store.state.reconciliation.status === "reconciled" && store.state.reconciliation.semantic !== undefined) ||
-				(store.state.reconciliation.status === "fallback" &&
-					store.state.reconciliation.reason !== AWAITING_RECONCILIATION)
 			let result: ReviewPanelResult
 			let driver: OrchestrationDriver | undefined
 			if (finalReusable) {

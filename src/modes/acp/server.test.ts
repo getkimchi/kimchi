@@ -278,7 +278,6 @@ import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {
@@ -10564,12 +10563,12 @@ describe("loadSession available commands", () => {
 })
 
 describe("newSession skill commands", () => {
-	function makeSkillDir(): { dir: string; skillName: string; skill: Skill } {
+	function makeSkillDir(loose = false): { dir: string; skillName: string; skill: Skill } {
 		const dir = mkdtempSync(join(tmpdir(), "acp-server-skills-"))
 		const skillName = "acp-test-skill"
-		const skillDir = join(dir, ".pi", "agent", "skills", skillName)
+		const skillDir = loose ? join(dir, ".pi", "agent", "skills") : join(dir, ".pi", "agent", "skills", skillName)
 		mkdirSync(skillDir, { recursive: true })
-		const filePath = join(skillDir, "SKILL.md")
+		const filePath = join(skillDir, loose ? `${skillName}.md` : "SKILL.md")
 		writeFileSync(
 			filePath,
 			`---\nname: ${skillName}\ndescription: ACP test skill\n---\nAlways use strict types.`,
@@ -10987,7 +10986,7 @@ describe("newSession skill commands", () => {
 	})
 
 	it("rewrites a skill command prompt to inject skill content", async () => {
-		const { dir, skillName, skill } = makeSkillDir()
+		const { dir, skillName, skill } = makeSkillDir(true)
 		const fake = new FakeAgentSession("session-skill-invoke", dir)
 		fake.resourceLoader = makeSkillLoader([skill])
 		fake.promptImpl = async () => {
@@ -11009,6 +11008,8 @@ describe("newSession skill commands", () => {
 		expect(fake.promptCalls).toHaveLength(1)
 		const sentPrompt = fake.promptCalls[0]?.prompt
 		expect(sentPrompt).toContain("Invoking skill: acp-test-skill")
+		expect(sentPrompt).toContain(`Skill directory: ${skill.baseDir}`)
+		expect(sentPrompt).toContain(`References are relative to ${skill.baseDir}.`)
 		expect(sentPrompt).toContain("Always use strict types.")
 		expect(sentPrompt).toContain("review this file")
 		expect(sentPrompt).not.toContain("description: ACP test skill")
@@ -12892,7 +12893,7 @@ describe("setSessionConfigOption", () => {
 		const controller = getSessionPermissionFlagController(sessionId)
 		expect(controller).toBeDefined()
 		expect(controller?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13474,7 +13475,7 @@ describe("session mode controller lifecycle", () => {
 		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
-	it("defaults to 'default' mode when KIMCHI_PERMISSIONS env is unset", async () => {
+	it("defaults to 'auto' mode when KIMCHI_PERMISSIONS env is unset", async () => {
 		vi.stubEnv(PERMISSIONS_ENV_KEY, "")
 		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
 		const agent = new KimchiAcpAgent(makeConn(), {
@@ -13484,7 +13485,7 @@ describe("session mode controller lifecycle", () => {
 		})
 
 		const res = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
-		expect(res.configOptions?.[0].currentValue).toBe("default")
+		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
 	it("uses defaultMode from permissions config file when env is not set", async () => {
@@ -13554,14 +13555,14 @@ describe("session mode controller lifecycle", () => {
 		const r1 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 		const r2 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 
-		// Both sessions start at "default"
+		// Both sessions start at the built-in "auto"
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13573,14 +13574,14 @@ describe("session mode controller lifecycle", () => {
 			value: "yolo",
 		})
 
-		// Session 1 is yolo, session 2 is still default
+		// Session 1 is yolo, session 2 is still auto
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
 			mode: "yolo",
 			source: "runtime",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -15727,8 +15728,9 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 		})
 
 		expect(res1.configOptions?.[0].currentValue).toBe("plan")
-		expect(session2InitialValue).toBe("default")
-		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("default")
+		// The built-in default; a client-set mode is never saved for new sessions.
+		expect(session2InitialValue).toBe("auto")
+		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("auto")
 	})
 
 	it("close and reload a session restores the last persisted mode", async () => {

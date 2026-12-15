@@ -48,6 +48,18 @@ describe("review submit store", () => {
 		expect(written).toMatchObject(input)
 	})
 
+	it("accepts an unknown relevant-test outcome", async () => {
+		const context = { ...paths(homeDir), writer: "final", now: NOW }
+		const checks = {
+			status: "unknown" as const,
+			reason: "No relevant-test outcome was reported before the review finished.",
+		}
+
+		expect(await submitSummary({ body: "Fixture body.", checks }, context)).toMatchObject({ accepted: true })
+		const written = JSON.parse(readFileSync(join(homeDir, "review-output", "summary", "final.json"), "utf8"))
+		expect(written.checks).toEqual(checks)
+	})
+
 	it("omits each empty triage summary list", async () => {
 		const context = { ...paths(homeDir), writer: "final", now: NOW }
 		expect(

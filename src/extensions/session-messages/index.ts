@@ -30,7 +30,8 @@
  * Every TUI session listens on a Unix socket in a private (0700)
  * folder, `~/.config/kimchi/live-sessions/<ref>.sock`, where ref is the
  * last six hex digits of its session id (Pi ids are UUIDv7, so the first
- * digits are a timestamp shared by sessions started close together).
+ * digits are a timestamp shared by sessions started close together). A
+ * second terminal with the same ref gets a temporary one of its own.
  * `list_agents` asks each socket who it is, so a session is listed only
  * while it answers; a socket nobody listens on is left by a crashed session
  * and is removed. `message_agent` hands the text to the target, which steers
@@ -46,7 +47,8 @@
  */
 
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { once } from "node:events"
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import net from "node:net"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
@@ -471,6 +473,44 @@ function typedTag(before: string): string | undefined {
 /** A session's ref: the last six hex digits of its id (Pi ids are UUIDv7, so the first ones are a timestamp). */
 export const refOf = (sessionId: string) => sessionId.slice(-6)
 
+/** ACP's @ list runs outside the extension and must exclude this instance's actual inbox. */
+const inboxRefs = new WeakMap<ExtensionContext["sessionManager"], string>()
+
+/** Only remove the socket that refused the connection. A slow peer or a new owner keeps its inbox. */
+async function probeInbox(path: string, signal?: AbortSignal): Promise<SessionInfo | undefined> {
+	const socket = lstatSync(path, { throwIfNoEntry: false })
+	if (!socket) return undefined
+	if (!socket.isSocket()) throw new Error("Inbox path is not a socket")
+	try {
+		const reply = await ask(path, { type: "info" }, undefined, signal)
+		return reply.ok ? reply.info : undefined
+	} catch (error) {
+		if (
+			!signal?.aborted &&
+			(error as NodeJS.ErrnoException).code === "ECONNREFUSED" &&
+			lstatSync(path, { throwIfNoEntry: false })?.ino === socket.ino
+		)
+			rmSync(path, { force: true })
+		return undefined
+	}
+}
+
+async function openInbox(server: net.Server, dir: string, sessionRef: string): Promise<string> {
+	const owner = await probeInbox(join(dir, `${sessionRef}.sock`))
+	let ref = owner ? refOf(randomUUID()) : sessionRef
+	for (let attempt = 0; ; attempt++) {
+		try {
+			server.listen(join(dir, `${ref}.sock`))
+			await once(server, "listening")
+			return ref
+		} catch (error) {
+			// Another terminal can bind between the probe and listen.
+			if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt >= 3) throw error
+			ref = refOf(randomUUID())
+		}
+	}
+}
+
 const shortHome = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
 
 const branchOf = (cwd: string) => new Promise<string | undefined>((resolve) => refreshGitBranch(resolve, cwd))
@@ -487,14 +527,8 @@ async function listPeers(dir: string, selfRef: string | undefined, signal?: Abor
 		files
 			.filter((file) => file.endsWith(".sock") && file !== `${selfRef}.sock`)
 			.map(async (file) => {
-				const path = join(dir, file)
-				try {
-					const reply = await ask(path, { type: "info" }, undefined, signal)
-					return reply.ok && reply.info && file === `${reply.info.ref}.sock` ? reply.info : undefined
-				} catch (err) {
-					if (!signal?.aborted && (err as NodeJS.ErrnoException).code === "ECONNREFUSED") rmSync(path, { force: true })
-					return undefined
-				}
+				const info = await probeInbox(join(dir, file), signal).catch(() => undefined)
+				return info && file === `${info.ref}.sock` ? info : undefined
 			}),
 	)
 	return peers.filter((peer) => peer !== undefined).sort((a, b) => b.startedAt - a.startedAt)
@@ -565,7 +599,9 @@ export function createSessionMessagesExtension(
 		pi.registerMessageRenderer(CROSS_SESSION_SENT_TYPE, renderMessage)
 
 		let server: net.Server | undefined
-		let self: { ref: string; ctx: ExtensionContext; repository: string; startedAt: number } | undefined
+		let self:
+			| { ref: string; sessionRef: string; ctx: ExtensionContext; repository: string; startedAt: number }
+			| undefined
 		let toolsRegistered = false
 		/** Whether a user has written in this session (locally, in its persisted history, or via a leading @tag). */
 		let hasUserInput = false
@@ -662,6 +698,7 @@ export function createSessionMessagesExtension(
 				protocol: SESSION_PROTOCOL,
 				name: pi.getSessionName() ?? basename(self.ctx.cwd),
 				ref: self.ref,
+				...(self.ref === self.sessionRef ? {} : { sessionRef: self.sessionRef }),
 				cwd: self.ctx.cwd,
 				repository: self.repository,
 				branch,
@@ -1359,21 +1396,11 @@ export function createSessionMessagesExtension(
 			registerTools()
 			// Pi drops every wrapper when it switches sessions, so each start adds it again. ACP has no @ list.
 			if (ctx.mode === "tui") ctx.ui.addAutocompleteProvider(withSessions)
-			const ref = refOf(ctx.sessionManager.getSessionId())
-			const path = join(dir, `${ref}.sock`)
+			const sessionRef = refOf(ctx.sessionManager.getSessionId())
 			const repository = await workRepository(ctx.cwd).catch(() => ctx.cwd)
 			try {
 				mkdirSync(dir, { recursive: true, mode: 0o700 })
 				chmodSync(dir, 0o700)
-				// A timeout still belongs to the live owner. Only connection refusal proves a stale socket.
-				try {
-					await ask(path, { type: "info" })
-					return
-				} catch (error) {
-					const code = (error as NodeJS.ErrnoException).code
-					if (code === "ECONNREFUSED") rmSync(path, { force: true })
-					else if (code !== "ENOENT") return
-				}
 				const listening = net.createServer((socket) => {
 					incoming.add(socket)
 					const timer = setTimeout(() => socket.destroy(), REQUEST_TIMEOUT_MS).unref()
@@ -1403,14 +1430,12 @@ export function createSessionMessagesExtension(
 					})
 				})
 				listening.maxConnections = 64
-				await new Promise<void>((resolve, reject) => {
-					listening.once("error", reject)
-					listening.listen(path, resolve)
-				})
+				const ref = await openInbox(listening, dir, sessionRef)
 				// Never keep the process alive just to listen: some exits skip session_shutdown.
 				listening.unref()
 				server = listening
-				self = { ref, ctx, repository, startedAt: Date.now() }
+				self = { ref, sessionRef, ctx, repository, startedAt: Date.now() }
+				inboxRefs.set(ctx.sessionManager, ref)
 			} catch {
 				// No inbox (an unwritable home, a path too long for a socket): this
 				// session can still list and message others; list_agents says so.
@@ -1495,6 +1520,7 @@ export function createSessionMessagesExtension(
 			const me = describe()
 			closeApprovalDialogs(ctx, me ? `${address(me)} closed; decide this call here.` : undefined)
 			server?.close()
+			inboxRefs.delete(ctx.sessionManager)
 			self = undefined
 			server = undefined
 			hasUserInput = false
@@ -1811,12 +1837,12 @@ export function createSessionMessagesExtension(
  * Empty while the profile says no to session messages.
  */
 export async function liveSessions(
-	sessionId: string,
+	sessionManager: ExtensionContext["sessionManager"],
 	cwd: string,
 	options: { dir?: string; preferenceFile?: string } = {},
 ) {
 	if (readSessionMessagesPreference(options.preferenceFile) === false) return []
-	const peers = await listPeers(options.dir ?? liveSessionsDir(), refOf(sessionId))
+	const peers = await listPeers(options.dir ?? liveSessionsDir(), inboxRefs.get(sessionManager))
 	const repository = await workRepository(cwd).catch(() => cwd)
 	return peers.map((peer) => ({
 		tag: tagOf(peer, peers),

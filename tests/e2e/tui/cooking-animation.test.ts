@@ -17,8 +17,8 @@ test.use(TUI_TEST_CONFIG)
  * and stops at message_end / turn_end / agent_end. tool_execution_end is a
  * no-op — the indicator keeps running through the tool-result gap because
  * the turn is still active. The only exception is interactive prompts
- * (questionnaire, ask_user, permission prompts) which hide the indicator
- * via setWorkingVisible(false) while the form has keyboard focus.
+ * (questionnaire and permission prompts) which hide the indicator via
+ * setWorkingVisible(false) while the form has keyboard focus.
  *
  * Tests that exercise the reasoning code path opt into a
  * reasoning-capable fake model (see `runSession`) so they exercise the

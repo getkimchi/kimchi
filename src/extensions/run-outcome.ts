@@ -6,9 +6,9 @@ import { FERMENT_V2_CUSTOM_ENTRY_TYPE } from "./ferment-v2/constants.js"
 
 export interface RunOutcomeTracker {
 	/**
-	 * Must be registered before every other extension. pi stops `input` at the
-	 * first handler that returns `handled` and stops `tool_call` at the first
-	 * block, so a later observer would miss both.
+	 * Registered immediately after the clock-only perf submit observer, before
+	 * every handler that can stop `input` as `handled` or `tool_call` as blocked,
+	 * so this observer sees both. The perf observer neither handles nor transforms input.
 	 */
 	earlyObserver(pi: ExtensionAPI): void
 	/** Registered late, so it reads the branch after other `agent_settled` handlers. */

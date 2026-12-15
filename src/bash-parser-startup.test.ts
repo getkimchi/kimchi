@@ -4,21 +4,18 @@ const mocks = vi.hoisted(() => ({
 	initBashParser: vi.fn<() => Promise<void>>(),
 }))
 
-vi.mock("./extensions/permissions/bash-parser.js", async (importOriginal) => {
-	const actual = await importOriginal<Record<string, unknown>>()
-	return { ...actual, initBashParser: mocks.initBashParser }
-})
+// Keep this factory synchronous. Waiting for importOriginal while the queried
+// coordinator imports concurrently can bind the real, already-initialized parser.
+vi.mock("./extensions/permissions/bash-parser.js", () => ({
+	initBashParser: mocks.initBashParser,
+}))
 
 let coordinatorInstance = 0
 
 async function loadCoordinator() {
 	// A fresh instance isolates the module-level startup promise between tests.
 	coordinatorInstance += 1
-	const [coordinator, parser] = await Promise.all([
-		import(/* @vite-ignore */ `./bash-parser-startup.js?test=${coordinatorInstance}`),
-		import("./extensions/permissions/bash-parser.js"),
-	])
-	return { ...coordinator, BashParserInitError: parser.BashParserInitError }
+	return import(/* @vite-ignore */ `./bash-parser-startup.js?test=${coordinatorInstance}`)
 }
 
 describe("bash parser startup", () => {
@@ -59,8 +56,8 @@ describe("bash parser startup", () => {
 	it("wait after rejection rejects with the init error without printing or exiting", async () => {
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
 		const processExit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never)
-		const { waitForBashParser, BashParserInitError, startBashParserInit } = await loadCoordinator()
-		const error = new BashParserInitError("tree-sitter-bash.wasm", "file not found")
+		const { waitForBashParser, startBashParserInit } = await loadCoordinator()
+		const error = new Error("parser failed")
 		mocks.initBashParser.mockRejectedValue(error)
 
 		startBashParserInit()

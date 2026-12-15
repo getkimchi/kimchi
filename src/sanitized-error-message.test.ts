@@ -17,7 +17,6 @@ describe("formatSanitizedErrorMessage", () => {
 	describe("never leaks provider internals (a)", () => {
 		const exhaustedOpts: FormatSanitizedErrorOptions = { exhausted: true, attempt: 3 }
 		it.each([
-			["ferment", exhaustedOpts],
 			["interactive", exhaustedOpts],
 			["oneshot", exhaustedOpts],
 			["subagent", exhaustedOpts],
@@ -52,12 +51,6 @@ describe("formatSanitizedErrorMessage", () => {
 
 	describe("context-specific tails (b)", () => {
 		const opts = { exhausted: true, attempt: 3 }
-
-		it("ferment points the user at /ferment resume", () => {
-			expect(formatSanitizedErrorMessage(HOSTED_VLLM_RAW, "ferment", opts)).toBe(
-				"The model provider is temporarily unavailable (provider unavailable) after 3 retries. Run /ferment resume to continue.",
-			)
-		})
 
 		it("interactive asks the user to retry their request", () => {
 			expect(formatSanitizedErrorMessage(HOSTED_VLLM_RAW, "interactive", opts)).toBe(

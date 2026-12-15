@@ -323,6 +323,13 @@ describe("planFold with quiet work", () => {
 		expect(DEFAULT_FOLD_OPTIONS).toEqual({ quiet: false, turnActive: false })
 	})
 
+	it("quiet off also keeps a stopped run's answer visible and prevents one row across the run end", () => {
+		const units = [user(), t("A"), x("answer"), br("runEnd"), t("B")]
+		const p = planFold(units, "all", closed, { quiet: false, turnActive: false })
+		expect(roles(units, p)).toEqual({ user: "normal", A: "normal", answer: "normal", runEnd: "normal", B: "normal" })
+		expect(p.segments).toEqual([])
+	})
+
 	it("makes a one-tool segment a row", () => {
 		const units = [t("A")]
 		const p = qplan(units)
@@ -484,6 +491,55 @@ describe("planFold with quiet work", () => {
 			C: "hidden",
 		})
 		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B", "C"]])
+	})
+
+	it("keeps a leading answer visible when a run-end breaker precedes the next run's tools", () => {
+		const units = [user(), x("answer"), br("runEnd"), t("A"), x("note"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			answer: "normal",
+			runEnd: "normal",
+			A: "row",
+			note: "normal",
+			B: "hidden",
+		})
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B"]])
+	})
+
+	it("hides that leading answer in the next run's row without the breaker", () => {
+		const units = [user(), x("answer"), t("A"), x("note"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toMatchObject({ answer: "hidden", A: "row", note: "normal", B: "hidden" })
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B"]])
+	})
+
+	it("keeps an answer after earlier work visible and splits the next run's row", () => {
+		const units = [user(), t("A"), x("answer"), br("runEnd"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({ user: "normal", A: "row", answer: "normal", runEnd: "normal", B: "row" })
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A"], ["B"]])
+	})
+
+	it("keeps notes between a run's last tool and its answer visible together with the answer", () => {
+		const units = [user(), t("A"), x("note"), x("answer"), br("runEnd"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			A: "row",
+			note: "normal",
+			answer: "normal",
+			runEnd: "normal",
+			B: "row",
+		})
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A"], ["B"]])
+	})
+
+	it("keeps collapsed thinking normal in idle tools mode at a run end", () => {
+		const units = [user(), qth("th", 2_000), x("answer"), br("runEnd"), t("A")]
+		const p = qplan(units, "tools", quiet)
+		expect(roles(units, p)).toEqual({ user: "normal", th: "normal", answer: "normal", runEnd: "normal", A: "row" })
+		expect(p.segments[0]?.thought).toBeUndefined()
 	})
 
 	it("folds every note when the turn ends with an answer", () => {

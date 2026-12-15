@@ -88,19 +88,6 @@ Compaction follows Kimchi's default. Disable it for a comparison with:
 Keep the model, dataset, task set, and attempt count fixed when comparing
 compaction modes.
 
-### One-shot Ferment
-
-Run each task through Kimchi's one-shot Ferment flow with:
-
-```bash
---agent-kwarg ferment-oneshot=true
-```
-
-Ferment snapshots and event logs are stored under each trial's
-`agent/ferments/` directory. Session token and cost aggregation includes the
-subagents created while executing Ferment steps. The mode also adds an LLM call
-to name the Ferment.
-
 ### Request tags
 
 Kimchi attaches `KIMCHI_TAGS` to LLM requests and telemetry. Forward custom

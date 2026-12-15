@@ -7,11 +7,9 @@ import type {
 	SessionEntry,
 } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { Ferment } from "../ferment/types.js"
 import { getCompactionEnabled } from "../settings-watcher.js"
 import { INLINE_COMPACT_IN_PROGRESS_MESSAGE } from "../upstream-inline-compact-patch.js"
 import { COMPACTION_RESERVE_TOKENS } from "./compaction-thresholds.js"
-import { clearActiveFermentId, setActive as setActiveFerment } from "./ferment/state.js"
 import modelGuardExtension, {
 	__resetImagesDetectedForTest,
 	__setLatestMessagesForTest,
@@ -891,7 +889,6 @@ describe("turn_end compaction guard", () => {
 	beforeEach(() => {
 		vi.mocked(getCompactionEnabled).mockReturnValue(true)
 		__resetImagesDetectedForTest()
-		clearActiveFermentId()
 	})
 
 	it("awaits inlineCompact inside the turn_end handler; manual compact and sendMessage are never used", async () => {
@@ -1445,20 +1442,6 @@ describe("turn_end compaction guard", () => {
 		const ctx = makeMidTurnCtx({ inlineCompact })
 		await trigger("turn_end", makeTurnEndEvent(THRESHOLD + 1, "toolUse"), ctx)
 		expect(inlineCompact).not.toHaveBeenCalled()
-	})
-
-	it("defers to the ferment extension when a ferment is active", async () => {
-		setActiveFerment({ id: "f1", status: "running", phases: [] } as unknown as Ferment)
-		try {
-			const { pi, trigger } = makeMockPI()
-			modelGuardExtension(pi)
-			const inlineCompact = vi.fn(async () => makeCompactionResult(1))
-			const ctx = makeMidTurnCtx({ inlineCompact })
-			await trigger("turn_end", makeTurnEndEvent(THRESHOLD + 1, "toolUse"), ctx)
-			expect(inlineCompact).not.toHaveBeenCalled()
-		} finally {
-			clearActiveFermentId()
-		}
 	})
 })
 

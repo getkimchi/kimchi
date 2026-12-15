@@ -384,7 +384,7 @@ function runScript(
  * ui.select, ui.input, ui.confirm) has keyboard focus, then restore it.
  *
  * Only needed for prompts shown *during a turn* (tool execute(),
- * permission prompts, ferment step recovery). Command handlers run when the
+ * permission prompts, remote-run prompts). Command handlers run when the
  * agent is idle and don't need this.
  *
  * Pauses the cooking animator's timers so `setWorkingIndicator` /
@@ -669,10 +669,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	// upstream turns those into requestRender() — a hidden indicator that keeps
 	// firing still redraws the screen behind a static prompt. Currently:
 	//   - questionnaire       (questionnaire.ts)
-	//   - ask_user / confirm  (ferment/prompt-ui.ts)
-	//   - permission prompts   (permissions/prompts.ts)
-	//   - step recovery        (ferment/tools/steps.ts)
-	//   - phase boundary       (ferment/tools/phases.ts)
+	//   - permission prompts  (permissions/prompts.ts)
 	// Command handlers (/agents, /theme, /mcp, etc.) do NOT need this — they run
 	// when the agent is idle, so the indicator is already off.
 	// Ferment V2 can hold this same indicator across its settled evaluator call;

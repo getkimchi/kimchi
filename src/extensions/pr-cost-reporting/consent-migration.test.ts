@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
-import { readReportingConsentSnapshot, setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
+import { readReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	__resetPrReportingConflictFallbacksForTest,
@@ -13,6 +13,7 @@ import {
 	writePrReportingConflict,
 	writePrReportingConsent,
 } from "../../config.js"
+import { seedLegacyReportingEnabled, writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, decidePrReportingSync, reconcilePrReportingConsent } from "./consent-migration.js"
 
@@ -28,6 +29,9 @@ beforeEach(() => {
 	configPath = join(directory, "config.json")
 	writeFileSync(configPath, "{}\n")
 	__resetPrReportingConflictFallbacksForTest()
+	// Public consent writes need Bun's ledger runtime. Keep reads and the tested
+	// application logic in Node, and preserve per-test failure overrides.
+	vi.spyOn(bridge, "setReportingConsent").mockImplementation(writeLegacyReportingConsent)
 })
 
 afterEach(() => {
@@ -94,7 +98,7 @@ describe("revisioned consent decisions", () => {
 	})
 
 	it("does not fail a duplicate command when the identical choice was already applied", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		const writer = vi.spyOn(bridge, "setReportingConsent").mockRejectedValueOnce(new Error("legacy version changed"))
 		await expect(choosePrReportingConsent(agentDir, "on", configPath)).resolves.toBe("synchronized")
 		expect(writer).toHaveBeenCalledOnce()
@@ -103,9 +107,9 @@ describe("revisioned consent decisions", () => {
 	})
 
 	it("re-reads a stale snapshot and preserves the newer synchronized mirror", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		initializePrReportingConsent("off", configPath, await readReportingConsentSnapshot(agentDir))
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		const reader = vi.spyOn(bridge, "readReportingConsentSnapshot").mockResolvedValueOnce({
 			choice: "off",
 			legacyVersion: 0,
@@ -116,7 +120,7 @@ describe("revisioned consent decisions", () => {
 	})
 
 	it("records a conflict and disables reporting if legacy revision keeps moving backwards", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		initializePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))
 		const reader = vi
 			.spyOn(bridge, "readReportingConsentSnapshot")
@@ -216,13 +220,13 @@ describe("revisioned consent decisions", () => {
 
 describe("real queue and config reconciliation", () => {
 	it("keeps reporting off when a legacy consent round-trip hides behind queue progress", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		writePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))
 		// Simulate an older build changing consent on and back off while the new build's
 		// pending mirror is interrupted. The final legacy choice matches the pending record,
 		// but the advanced revision makes the provenance ambiguous.
-		await setReportingEnabled(agentDir, true)
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, false)
 
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
@@ -256,7 +260,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("blocks live upload consent when persisted choices contradict older synchronization metadata", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		const snapshot = await readReportingConsentSnapshot(agentDir)
 		writeFileSync(
 			configPath,
@@ -279,11 +283,11 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("pauses on a legacy opt-out made after upgrading to K1 without dropping either input", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		const original = await readReportingConsentSnapshot(agentDir)
 		initializePrReportingConsent("on", configPath, original)
 		// An older build's opt-out and this build's own fail-closed queue write leave the same state.json.
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
 		expect(JSON.parse(readFileSync(configPath, "utf8")).prReporting).toBe("on")
@@ -299,10 +303,10 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("adopts a legacy opt-in made after upgrading to K1", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		const original = await readReportingConsentSnapshot(agentDir)
 		initializePrReportingConsent("off", configPath, original)
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("on")
 		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
@@ -317,7 +321,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("does not absorb a concurrent legacy choice into a completed pair", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		const original = bridge.readReportingConsentSnapshot
 		let reads = 0
 		vi.spyOn(bridge, "readReportingConsentSnapshot").mockImplementation(async (root) => {
@@ -336,7 +340,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("retains a pending choice when the queue write failed and repairs it later", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		writePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))
 		expect(readPrReportingPreferences(configPath).sync?.state).toBe("pending")
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
@@ -348,7 +352,7 @@ describe("real queue and config reconciliation", () => {
 	const rawLegacy = () => JSON.parse(readFileSync(join(agentDir, "pr-cost-reporting", "state.json"), "utf8"))
 
 	it("pauses the legacy mirror when it records a conflict, keeping the inputs in the record", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		writeFileSync(configPath, '{"prReporting":"off"}\n')
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
 		expect(rawLegacy()).toMatchObject({ enabled: false })
@@ -373,7 +377,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("leaves the legacy mirror alone when the conflict could not be recorded", async () => {
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		writeFileSync(configPath, '{"prReporting":')
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
@@ -383,7 +387,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("preserves raw on/off inputs during an unversioned conflict and remains blocked on restart", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		writeFileSync(configPath, '{"prReporting":"on"}\n')
 		const legacy = await readReportingConsentSnapshot(agentDir)
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
@@ -402,8 +406,8 @@ describe("real queue and config reconciliation", () => {
 		mkdirSync(otherAgent, { recursive: true })
 		writeFileSync(configPath, '{"prReporting":"on"}\n')
 		writeFileSync(otherConfig, '{"prReporting":"on"}\n')
-		await setReportingEnabled(agentDir, false)
-		await setReportingEnabled(otherAgent, true)
+		await seedLegacyReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(otherAgent, true)
 		const { lock } = await import("proper-lockfile")
 		const release = await lock(join(agentDir, "pr-cost-reporting"))
 		const pending = reconcilePrReportingConsent(agentDir, configPath)
@@ -424,7 +428,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("preserves a visible legacy write failure and applies an explicit choice once config recovers", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		writeFileSync(configPath, '{"prReporting":"on"}\n')
 		chmodSync(directory, 0o500)
@@ -440,7 +444,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("accepts a synchronized choice recorded by another actor after a failed conflict write", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		writeFileSync(configPath, '{"prReporting":"on"}')
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		chmodSync(directory, 0o500)
@@ -465,7 +469,7 @@ describe("real queue and config reconciliation", () => {
 			}),
 		)
 		expect(readPrReportingConsent(configPath)).toBe("off")
-		await setReportingEnabled(agentDir, true)
+		await seedLegacyReportingEnabled(agentDir, true)
 		const current = await readReportingConsentSnapshot(agentDir)
 		writeFileSync(
 			configPath,
@@ -484,7 +488,7 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("does not write the legacy mirror when the pre-command snapshot is unavailable", async () => {
-		await setReportingEnabled(agentDir, false)
+		await seedLegacyReportingEnabled(agentDir, false)
 		const legacyPath = join(agentDir, "pr-cost-reporting", "state.json")
 		const before = readFileSync(legacyPath, "utf8")
 		const writer = vi.spyOn(bridge, "setReportingConsent")

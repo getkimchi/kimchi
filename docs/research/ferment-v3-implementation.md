@@ -1,5 +1,7 @@
 # Ferment V3: replace `/ferment` with the regular Kimchi flow
 
+> **Update:** Ferment V1, including `--ferment-oneshot` and `--init-git`, has since been removed. The rest of this note is preserved as historical research.
+
 **Summary:** `/ferment <objective>` is the regular Kimchi flow with a few changes. The model does the whole job, as in any session:
 1. A quick research gate checks that the scope is clear, and the model asks the user when it isn't.
 2. The model implements.

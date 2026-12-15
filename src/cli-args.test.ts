@@ -11,7 +11,6 @@ import {
 	dropRetiredMultiModelArg,
 	getCliModeArg,
 	getParsedCliArgs,
-	hasFermentOneshotArg,
 	isCliAtFileArg,
 	isExperimentalFeaturesArg,
 	isHelpOrVersionArgs,
@@ -374,40 +373,6 @@ describe("isExperimentalFeaturesArg", () => {
 	})
 })
 
-describe("hasFermentOneshotArg (Chunk 7 gate composition)", () => {
-	it.each([
-		[["--ferment-oneshot"], true],
-		[["--ferment-oneshot=true"], true],
-		[["--ferment-oneshot=false"], false],
-		[["--print"], false],
-	])("agrees with the parsed value for %j", (args, expected) => {
-		expect(() => parseCliArgs(args)).not.toThrow()
-		expect(hasFermentOneshotArg(args)).toBe(expected)
-	})
-
-	it("returns true for the bare flag", () => {
-		expect(hasFermentOneshotArg(["--ferment-oneshot"])).toBe(true)
-	})
-
-	it("returns true for the kwarg form", () => {
-		expect(hasFermentOneshotArg(["ferment-oneshot=true"])).toBe(true)
-		expect(hasFermentOneshotArg(["--print", "ferment-oneshot=true"])).toBe(true)
-	})
-
-	it("returns true when mixed with other args", () => {
-		expect(hasFermentOneshotArg(["--model", "foo", "--print", "--ferment-oneshot"])).toBe(true)
-	})
-
-	it("returns false when absent", () => {
-		expect(hasFermentOneshotArg(["--print"])).toBe(false)
-		expect(hasFermentOneshotArg([])).toBe(false)
-	})
-
-	it("returns false when the suffix appears inside an unrelated flag", () => {
-		expect(hasFermentOneshotArg(["--foo-ferment-oneshot=true"])).toBe(false)
-	})
-})
-
 describe("stripExperimentalFeaturesArg", () => {
 	it("removes the flag from the array", () => {
 		expect(stripExperimentalFeaturesArg(["--enable-experimental-features", "--model", "foo"])).toEqual([
@@ -498,14 +463,10 @@ describe("resolveBashProcessLimitSeconds", () => {
 })
 
 describe("boolean =-form normalization", () => {
-	it.each(["ferment-oneshot", "init-git", "memory", "help"])("rejects an invalid explicit value for --%s", (name) => {
+	it.each(["memory", "help"])("rejects an invalid explicit value for --%s", (name) => {
 		expect(() => parseCliArgs([`--${name}=junk`])).toThrow(
 			`--${name} expects a boolean (=true or =false); got --${name}="junk"`,
 		)
-	})
-
-	it("does not cache non-session booleans after validating them", () => {
-		expect(parseCliArgs(["--init-git=true", "--ferment-oneshot=false"]).options).toEqual({})
 	})
 
 	it('enables --yolo=true (previously the string "true" — silently ignored)', () => {
@@ -862,8 +823,6 @@ describe("normalizeBooleanFlagArgs", () => {
 		"no-auto-update",
 		"memory",
 		"debug-prompts",
-		"ferment-oneshot",
-		"init-git",
 	]
 
 	it.each([

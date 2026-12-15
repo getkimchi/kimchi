@@ -11,11 +11,17 @@ import { reviewSummaryFixture } from "../__mocks__/review-summary.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { withPrintGate } from "../print-mode.js"
-import { type ReviewPanelResult, resolveReviewPanel, type WrapUpReviewPanelOptions } from "../review-panel/index.js"
+import {
+	type ReviewOrchestrationProgress,
+	type ReviewPanelResult,
+	resolveReviewPanel,
+	type WrapUpReviewPanelOptions,
+} from "../review-panel/index.js"
 import { coverageFor, createInitialPanelState, progressFor } from "../review-panel/state.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
 import { type ReviewCommandDependencies, runReviewCommand } from "./command.js"
 import type { ReviewManifest } from "./manifest.js"
+import type { ReviewProgressEvent } from "./progress-events.js"
 
 vi.mock("../../api/org-settings.js", () => ({ fetchOrgPolicy: vi.fn() }))
 
@@ -556,7 +562,13 @@ describe("local review print mode", () => {
 
 describe("manifest review print mode", () => {
 	async function runManifestReview(
-		options: { allowInstall?: boolean; plan?: boolean; wrapUp?: boolean; restoredAllowInstall?: boolean } = {},
+		options: {
+			allowInstall?: boolean
+			plan?: boolean
+			wrapUp?: boolean
+			restoredAllowInstall?: boolean
+			persistedPhase?: "setup" | "verify" | "report"
+		} = {},
 	) {
 		const root = sandbox()
 		const contextDir = join(root, "context")
@@ -595,6 +607,17 @@ describe("manifest review print mode", () => {
 				execute: async () => ({ content: [], details: {} }),
 			})
 		}
+		const output: string[] = []
+		vi.spyOn(process.stdout, "write").mockImplementation(((
+			chunk: string | Uint8Array,
+			encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+			callback?: (error?: Error | null) => void,
+		) => {
+			output.push(String(chunk))
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback
+			done?.()
+			return true
+		}) as typeof process.stdout.write)
 		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		const summaryPath = join(outputDir, "summary", "final.json")
 		const selection = resolveReviewPanel({ lenses: ["spec"] })
@@ -605,7 +628,10 @@ describe("manifest review print mode", () => {
 			outputDir,
 		)
 		state.allowInstall = options.restoredAllowInstall === true
-		for (const lens of state.lenses) lens.status = "submitted"
+		for (const lens of state.lenses) {
+			lens.status = "submitted"
+			if (options.persistedPhase && options.persistedPhase !== "setup") lens.candidateIds = ["spec-1", "spec-2"]
+		}
 		state.coverage = coverageFor(state, [])
 		const result: ReviewPanelResult = {
 			state,
@@ -616,7 +642,34 @@ describe("manifest review print mode", () => {
 			summary: reviewSummaryFixture(),
 		}
 		const runPanel = vi.fn(async () => result)
-		const wrapUp = vi.fn(async (_options: WrapUpReviewPanelOptions) => result)
+		const wrapUp = vi.fn(async (wrapOptions: WrapUpReviewPanelOptions) => {
+			if (options.persistedPhase) {
+				const orchestration: ReviewOrchestrationProgress = {
+					phase:
+						options.persistedPhase === "report"
+							? "finalizing"
+							: options.persistedPhase === "verify"
+								? "reconciling"
+								: "setup",
+					fallback: false,
+					followUps:
+						options.persistedPhase === "setup"
+							? []
+							: [
+									{ id: "follow-up-1", status: "submitted", candidateCount: 2 },
+									{ id: "follow-up-2", status: "cancelled", candidateCount: 0 },
+								],
+				}
+				wrapOptions.onRestore?.({
+					progress: progressFor(state, options.persistedPhase === "setup" ? "setup" : "reconciling"),
+					orchestration,
+				})
+				if (options.persistedPhase === "verify") {
+					wrapOptions.onOrchestrationProgress?.({ ...orchestration, phase: "finalizing" })
+				}
+			}
+			return result
+		})
 		const deps = dependencies(root, summaryPath)
 		deps.runPanel = runPanel
 		deps.wrapUp = wrapUp
@@ -644,8 +697,58 @@ describe("manifest review print mode", () => {
 		)
 
 		const trust = options.wrapUp ? undefined : JSON.parse(readFileSync(join(outputDir, "state", "trust.json"), "utf8"))
-		return { runPanel, wrapUp, result, trust, error }
+		const progress = output
+			.join("")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { type: string })
+			.filter((event): event is ReviewProgressEvent => event.type === "review_progress")
+		return { runPanel, wrapUp, result, trust, error, progress }
 	}
+
+	function expectMonotonicProgress(progress: ReviewProgressEvent[]): void {
+		const phases = ["setup", "review", "verify", "report", "done"]
+		for (const [index, event] of progress.entries()) {
+			const previous = progress[index - 1]
+			if (!previous) continue
+			expect(phases.indexOf(event.phase)).toBeGreaterThanOrEqual(phases.indexOf(previous.phase))
+			expect(event.verify.done).toBeGreaterThanOrEqual(previous.verify.done)
+			for (const [lensIndex, lens] of event.lenses.entries()) {
+				expect(lens.candidates).toBeGreaterThanOrEqual(previous.lenses[lensIndex]?.candidates ?? 0)
+			}
+		}
+	}
+
+	it.each([
+		"verify",
+		"report",
+	] as const)("starts wrap-up on persisted $persistedPhase progress without resetting", async (persistedPhase) => {
+		const { progress } = await runManifestReview({ wrapUp: true, persistedPhase })
+
+		expect(progress[0]).toMatchObject({
+			phase: persistedPhase,
+			lenses: [{ id: "spec", status: "submitted", candidates: 2 }],
+			verify: { queued: 0, running: 0, done: 2 },
+		})
+		expect(progress.some((event) => event.phase === "setup")).toBe(false)
+		expect(progress.at(-1)?.phase).toBe("done")
+		expectMonotonicProgress(progress)
+	})
+
+	it("starts wrap-up at setup when no persisted progress can be restored", async () => {
+		const { progress } = await runManifestReview({ wrapUp: true })
+
+		expect(progress[0]?.phase).toBe("setup")
+		expectMonotonicProgress(progress)
+	})
+
+	it("keeps a fresh manifest review on the ordinary setup-first lifecycle", async () => {
+		const { progress } = await runManifestReview()
+
+		expect(progress[0]?.phase).toBe("setup")
+		expect(progress.at(-1)?.phase).toBe("done")
+		expectMonotonicProgress(progress)
+	})
 
 	it.each([
 		{ allowInstall: true, expected: true },

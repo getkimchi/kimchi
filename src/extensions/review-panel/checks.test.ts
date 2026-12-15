@@ -33,8 +33,16 @@ describe("review checks derivation", () => {
 		["full", { status: "ran" }],
 		["partial", { status: "partial", reason: "Scoped checks reported their outcome." }],
 		["not_run", { status: "not_run", reason: "Scoped checks reported their outcome." }],
+		["unknown", { status: "unknown", reason: "Scoped checks reported their outcome." }],
 	] as const)("maps suite status %s to the summary record", (status, expected) => {
 		expect(reviewChecksForOutcome(suite(status), false)).toEqual(expected)
+	})
+
+	it("maps an absent legacy outcome to unknown without claiming tests did not run", () => {
+		expect(reviewChecksForOutcome(undefined, false)).toEqual({
+			status: "unknown",
+			reason: "No relevant-test outcome was reported before the review finished.",
+		})
 	})
 
 	it("persists a complete normalized multi-sentence reason without an ellipsis", () => {
@@ -80,6 +88,9 @@ describe("review checks derivation", () => {
 		)
 		expect(formatReviewChecks(suite("not_run"), coverage())).toBe(
 			"Relevant tests didn't run: Scoped checks reported their outcome.",
+		)
+		expect(formatReviewChecks(suite("unknown"), coverage())).toBe(
+			"Relevant-test outcome unknown: Scoped checks reported their outcome.",
 		)
 	})
 })

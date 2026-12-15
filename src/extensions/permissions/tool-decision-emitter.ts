@@ -17,7 +17,10 @@ export function ruleSourceDetail(rule: Rule | undefined): PermissionDecisionSour
 	return rule?.source === "session" ? "session_rule" : "rule"
 }
 
-type PermissionDecisionContext = Pick<PermissionToolDecisionPayload, "modeFlap" | "classifierFailureCode">
+type PermissionDecisionContext = Pick<
+	PermissionToolDecisionPayload,
+	"modeFlap" | "classifierFailureCode" | "classifier"
+>
 
 /** Attach optional per-call provenance, never mutable cross-call state. */
 export function emitToolDecision(
@@ -37,6 +40,7 @@ export function emitToolDecision(
 		...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
 		...(context.modeFlap ? { modeFlap: context.modeFlap } : {}),
 		...(context.classifierFailureCode ? { classifierFailureCode: context.classifierFailureCode } : {}),
+		...(context.classifier ? { classifier: context.classifier } : {}),
 	}
 	pi.events.emit(PERMISSION_EVENTS.TOOL_DECISION, payload)
 }

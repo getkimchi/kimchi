@@ -7,9 +7,7 @@ import { testTheme } from "../extensions/__mocks__/theme.js"
 import * as AGENTS from "../extensions/agents/index.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "../extensions/auto-model/state.js"
 import { setBillingStatusForTest } from "../extensions/billing/status.js"
-import * as FERMENT from "../extensions/ferment/index.js"
 import * as TAGS from "../extensions/tags.js"
-import type { Ferment } from "../ferment/types.js"
 import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels } from "../models.js"
 import { setActiveAnchor } from "../shared/active-anchor.js"
 import { MEMORY_SAVED_STATUS_KEY, MEMORY_STATUS_KEY } from "./memory-status.js"
@@ -28,6 +26,12 @@ import {
 	StatusLine,
 	StatusLineScript,
 } from "./status-line.js"
+
+let fermentV2Status: string | undefined
+
+afterEach(() => {
+	fermentV2Status = undefined
+})
 
 // ── Mock status-line-config.ts ───────────────────────────────────────────────
 // Controls which elements appear as pinned/hidden in each test.
@@ -136,6 +140,7 @@ function createMockStatusLineData(opts?: {
 	workBranch?: string
 }): ReadonlyFooterDataProvider {
 	const statuses = new Map<string, string>()
+	if (fermentV2Status) statuses.set("ferment-v2", fermentV2Status)
 	if (opts?.permissionsMode) statuses.set("permissions-mode", opts.permissionsMode)
 	if (opts?.permissionsWarning) statuses.set("permissions-warning", opts.permissionsWarning)
 	if (opts?.subagentWaiting) statuses.set("permission-subagent-wait", opts.subagentWaiting)
@@ -160,6 +165,7 @@ describe("work-tree segment", () => {
 			theme: createMockTheme(),
 			statusLineData: createMockStatusLineData({ workTree: ".worktrees/branch" }),
 		}
+
 		const segments = buildStatusLineSegments(context, new Set())
 		const segment = segments.find((segment) => segment.id === "work-tree")
 		expect(stripAnsi(segment?.text ?? "")).toBe("⎇ .worktrees/branch")
@@ -411,34 +417,15 @@ function stubPlatform(value: NodeJS.Platform): () => void {
 }
 
 /** Build a typed Ferment mock without `as unknown as` casts. */
-function createFermentMock(overrides?: Partial<Ferment>): Ferment {
-	return {
-		id: "f-1",
-		name: "my-ferment",
-		status: "running",
-		worktree: { path: "/test" },
-		scoping: {},
-		phases: [],
-		decisions: [],
-		memories: [],
-		createdAt: new Date().toISOString(),
-		updatedAt: new Date().toISOString(),
-		...overrides,
-	}
-}
-
-/** Mock an active "my-ferment" in the running state with a manual stop policy. */
 function mockActiveFerment(): void {
-	vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(createFermentMock())
-	vi.spyOn(FERMENT, "getFermentContinuationPolicy").mockReturnValue("manual")
+	fermentV2Status = "Ferment: my-ferment"
 }
 
 /** Shared setup for status-line behavioural tests. */
 function setupStatusLineTest(): { theme: Theme; restorePlatform: () => void } {
 	pinnedElements = []
 	vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-	vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-	vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+	fermentV2Status = undefined
 	vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 	const theme = createMockTheme()
 	const restorePlatform = stubPlatform("darwin")
@@ -640,6 +627,7 @@ describe("compact-form builders", () => {
 			const seenSemantic: Array<[string, string]> = []
 			const ctx = {
 				...compactCtx,
+
 				accent: (s: string) => {
 					seenAccent.push(s)
 					return `[accent:${s}]`
@@ -715,8 +703,7 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 		const permissionsMode = "● default \x1b[2m→ shift+tab\x1b[0m"
 		statusLineData = createMockStatusLineData({ permissionsMode })
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		fermentV2Status = undefined
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 		// Curated thinking levels are process-global state shared with the
 		// registry-based selection — start each test from an empty registry.
@@ -800,6 +787,7 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 		withPinned(["thinking"], () => {
 			const { visible } = renderAt(160, { modelId: "minimax-m3", thinkingLevel: "high" })
 			expect(visible).toContain("thinking:on")
+
 			expect(visible).not.toContain("thinking:high")
 		})
 	})
@@ -857,10 +845,10 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 	})
 
 	it("with an active ferment, shows ferment when pinned", () => {
-		const ferment = createFermentMock()
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(ferment)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getFermentContinuationPolicy").mockReturnValue("manual")
+		fermentV2Status = "Ferment: my-ferment"
+		vi.mocked(statusLineData.getExtensionStatuses).mockReturnValue(
+			new Map(statusLineData.getExtensionStatuses()).set("ferment-v2", "Ferment: my-ferment"),
+		)
 
 		withPinned(["ferment"], () => {
 			// Ferment shows on the right (pinned) when active.
@@ -874,10 +862,10 @@ describe("StatusLine behavioural acceptance at representative widths", () => {
 	})
 
 	it("keeps permissions and model first even when persisted settings pin them", () => {
-		const ferment = createFermentMock()
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(ferment)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getFermentContinuationPolicy").mockReturnValue("manual")
+		fermentV2Status = "Ferment: my-ferment"
+		vi.mocked(statusLineData.getExtensionStatuses).mockReturnValue(
+			new Map(statusLineData.getExtensionStatuses()).set("ferment-v2", "Ferment: my-ferment"),
+		)
 
 		withPinned(["permissions", "model"], () => {
 			const { visible } = renderAt(200)
@@ -899,8 +887,7 @@ describe("StatusLine segment coverage", () => {
 	beforeEach(() => {
 		theme = createMockTheme()
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		fermentV2Status = undefined
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 		restorePlatform = stubPlatform("darwin")
 	})
@@ -1120,6 +1107,7 @@ describe("StatusLine segment coverage", () => {
 						scopeId: "owner",
 						budgetLimitUsd: "2000.000000",
 						totalSpendUsd: "274.594050",
+
 						providerBudgets: [],
 					},
 				],
@@ -1186,8 +1174,7 @@ describe("StatusLine info line", () => {
 	beforeEach(() => {
 		theme = createMockTheme()
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		fermentV2Status = undefined
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 	})
 
@@ -1319,8 +1306,7 @@ describe("StatusLine regression tests", () => {
 	beforeEach(() => {
 		theme = createMockTheme()
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		fermentV2Status = undefined
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 		restorePlatform = stubPlatform("darwin")
 	})
@@ -1374,8 +1360,7 @@ describe("status line pinning", () => {
 		theme = createMockTheme()
 		pinnedElements = []
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
+		fermentV2Status = undefined
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 		restorePlatform = stubPlatform("darwin")
 	})
@@ -1484,7 +1469,7 @@ describe("status line pinning", () => {
 	it("pinned-first ordering: permissions pinned, agents not → unpinned agents appear left of pinned permissions", () => {
 		withPinned(["permissions"], () => {
 			vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(2) // agents now visible
-			vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
+			fermentV2Status = undefined
 			const permissionsMode = "● default \x1b[2m→ shift+tab\x1b[0m"
 			const sl = new StatusLine(createMockContext(), theme, createMockStatusLineData({ permissionsMode }))
 			const visible = stripAnsi(sl.render(200)[0])
@@ -1497,7 +1482,7 @@ describe("status line pinning", () => {
 	it("pinned and unpinned segments are separated by ' · '", () => {
 		withPinned(["permissions"], () => {
 			vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(2)
-			vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
+			fermentV2Status = undefined
 			const sl = new StatusLine(createMockContext(), theme, createMockStatusLineData({ permissionsMode: "● default" }))
 			const visible = stripAnsi(sl.render(200)[0])
 			// Should contain exactly one · between pinned (permissions) and unpinned (agents, model, etc.)
@@ -1600,6 +1585,7 @@ describe("status line priority shedding", () => {
 			vi.spyOn(TAGS, "peekActiveTags").mockReturnValue(["env:prod"])
 			vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(2)
 			const visible = renderVisible(66, { percent: 50 })
+
 			expect(visible).not.toContain("env:prod")
 			expect(visible).not.toContain("↑0 ↓0")
 			expect(visible).toContain("2 agents")
@@ -1726,6 +1712,10 @@ describe("script controls line (statusLine.command path)", () => {
 
 	function controlsLine(width: number): { raw: string; visible: string } {
 		const data = createMockStatusLineData({ permissionsMode })
+		if (fermentV2Status)
+			vi.mocked(data.getExtensionStatuses).mockReturnValue(
+				new Map(data.getExtensionStatuses()).set("ferment-v2", fermentV2Status),
+			)
 		const segments = buildControlsLineSegments({ ctx: createMockContext(), theme, statusLineData: data })
 		const raw = renderFittedLine(segments, width, theme)
 		return { raw, visible: stripAnsi(raw) }
@@ -1760,13 +1750,14 @@ describe("script controls line (statusLine.command path)", () => {
 
 	it("narrow width: sheds budget, credits, and ferment before the model", () => {
 		setTestBilling()
-		mockActiveFerment()
+
+		fermentV2Status = "Ferment: my-ferment"
 		const { raw, visible } = controlsLine(60)
 
 		expect(visibleWidth(raw)).toBeLessThanOrEqual(60)
 		expect(visible).toContain("● default")
 		expect(visible).toContain("claude-opus-4-6")
-		expect(visible).not.toContain("my-ferment")
+		expect(visible).toContain("Ferment: my-ferment")
 		expect(visible).not.toContain("Credits")
 		expect(visible).not.toContain("Budget:")
 	})
@@ -1872,8 +1863,6 @@ describe("remote workspace badge", () => {
 
 	beforeEach(() => {
 		vi.spyOn(AGENTS, "getActiveAgentCount").mockReturnValue(0)
-		vi.spyOn(FERMENT, "getActiveFerment").mockReturnValue(undefined)
-		vi.spyOn(FERMENT, "getCurrentPhaseIndex").mockReturnValue(undefined)
 		vi.spyOn(TAGS, "peekActiveTags").mockReturnValue([])
 		__clearModelThinkingLevelsForTest()
 	})
