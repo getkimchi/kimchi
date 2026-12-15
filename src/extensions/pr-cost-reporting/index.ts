@@ -9,7 +9,7 @@ import {
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { prReportingConsentAgentDir } from "../../agent-dir.js"
-import { hasPrReportingConflict, inspectPrReportingConsent, readPrReportingPolicy } from "../../config.js"
+import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import { readReconciliationStatus, reconciliationHealth } from "../work-attribution/reconcile-status.js"
@@ -26,7 +26,7 @@ import {
 	reconcilePrReportingConsent,
 	settlePrReportingConsent,
 } from "./consent-migration.js"
-import { effectivePrReportingConsent, prReportingEnforcement } from "./policy.js"
+import { effectivePrReportingConsent, prReportingConsentHeld, prReportingEnforcement } from "./policy.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const ARGUMENT_COMPLETIONS = [
@@ -59,8 +59,7 @@ async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
  * skipped that would have run.
  */
 function consentHeld(): boolean {
-	if (prReportingEnforcement() && !readPrReportingPolicy(undefined).policy) return true
-	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
+	return prReportingConsentHeld(undefined, consentAgentDir())
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
