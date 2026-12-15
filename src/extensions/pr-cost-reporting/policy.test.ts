@@ -1,11 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
 import { COST_PER_PR_RESOURCE_ID, setDefaultHostPorts } from "@getkimchi/kimchi-bridge/reconcile"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { readPrReportingPolicy, writePrReportingPolicy } from "../../config.js"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
+import { writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { kimchiHostPorts } from "../work-attribution/host-ports.js"
 import { reconcilePrReportingConsent } from "./consent-migration.js"
 import { effectivePrReportingConsent, prReportingEnforcement } from "./policy.js"
@@ -22,9 +24,11 @@ describe("Cost to PR reporting policy", () => {
 			...kimchiHostPorts(),
 			reportingConsent: () => effectivePrReportingConsent(configPath, directory),
 		})
+		vi.spyOn(bridge, "setReportingConsent").mockImplementation(writeLegacyReportingConsent)
 	})
 
 	afterEach(async () => {
+		vi.restoreAllMocks()
 		rmSync(directory, { recursive: true, force: true })
 		resetOrgPolicyForTests()
 	})

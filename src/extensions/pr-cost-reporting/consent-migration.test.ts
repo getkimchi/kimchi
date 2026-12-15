@@ -8,6 +8,7 @@ import {
 	readReportingState,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as reportingConfig from "../../config.js"
 import {
 	__resetPrReportingConflictFallbacksForTest,
 	initializePrReportingConsent,
@@ -17,13 +18,14 @@ import {
 	readPrReportingPreferences,
 	writePrReportingConflict,
 	writePrReportingConsent,
+	writePrReportingPolicy,
 } from "../../config.js"
 import { resetOrgPolicyForTests } from "../../org-policy.js"
 import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { seedLegacyReportingEnabled, writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, decidePrReportingSync, reconcilePrReportingConsent } from "./consent-migration.js"
-import { effectivePrReportingConsent } from "./policy.js"
+import { effectivePrReportingConsent, prReportingConsentHeld } from "./policy.js"
 
 installKimchiHostPorts()
 
@@ -590,16 +592,39 @@ describe("real queue and config reconciliation", () => {
 	})
 
 	it("preserves an existing conflict instead of turning it into synchronized opt-in on release", async () => {
-		await choosePrReportingConsent(agentDir, "on", configPath)
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await bridge.setReportingConsent(agentDir, "on")
 		writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
-		await bridge.setReportingConsent(agentDir, "off")
 		const originalConflict = readPrReportingPreferences(configPath).sync
+		expect(originalConflict).toMatchObject({ state: "conflict", config: "on", legacy: "on" })
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		await bridge.setReportingConsent(agentDir, "on")
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
 		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
 		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingPreferences(configPath)).toMatchObject({ consent: "off", sync: originalConflict })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("blocked")
+	})
+
+	it("retains conflict activation when the lock re-engages during the mirror write", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		writePrReportingConflict("off", await readReportingConsentSnapshot(agentDir), configPath)
+		const originalConflict = readPrReportingPreferences(configPath).sync
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await reconcilePrReportingConsent(agentDir, configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		const writer = vi.mocked(bridge.setReportingConsent).getMockImplementation()
+		if (!writer) throw new Error("missing consent writer to wrap")
+		vi.spyOn(bridge, "setReportingConsent").mockImplementation(async (root, choice, options) => {
+			const snapshot = await writer(root, choice, options)
+			await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+			return snapshot
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
 		expect(readPrReportingPreferences(configPath).sync).toEqual(originalConflict)
 	})
 
@@ -617,6 +642,76 @@ describe("real queue and config reconciliation", () => {
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
 		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
 		expect(effectivePrReportingConsent(configPath)).toBe("on")
+	})
+
+	it("does not activate forced reporting when stored reconciliation fails", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		const original = bridge.readReportingConsentSnapshot
+		let reads = 0
+		vi.spyOn(bridge, "readReportingConsentSnapshot").mockImplementation(async (root) => {
+			reads += 1
+			if (reads === 2) throw new Error("legacy state unavailable")
+			return original(root)
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("error")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(prReportingConsentHeld(configPath, agentDir)).toBe(true)
+	})
+
+	it("does not interpret another activation's forced mirror as a new choice", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		const original = bridge.readReportingConsentSnapshot
+		let reads = 0
+		vi.spyOn(bridge, "readReportingConsentSnapshot").mockImplementation(async (root) => {
+			reads += 1
+			if (reads === 2) {
+				writePrReportingPolicy("on", "off", configPath)
+				await writeLegacyReportingConsent(root, "on")
+			}
+			return original(root)
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPreferences(configPath).consent).toBe("off")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+	})
+
+	it("preserves a consent conflict while cleaning up malformed metadata", async () => {
+		await choosePrReportingConsent(agentDir, "on", configPath)
+		await bridge.setReportingConsent(agentDir, "off")
+		writePrReportingConflict("on", await readReportingConsentSnapshot(agentDir), configPath)
+		const originalConflict = readPrReportingPreferences(configPath).sync
+		expect(originalConflict?.state).toBe("conflict")
+		const config = JSON.parse(readFileSync(configPath, "utf8"))
+		config.prReportingPolicy = { protocol: 1, enforcement: "on" }
+		writeFileSync(configPath, JSON.stringify(config))
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(readPrReportingPreferences(configPath).sync).toEqual(originalConflict)
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
+	})
+
+	it("retains an in-memory conflict when releasing enforced reporting", async () => {
+		await bridge.setReportingConsent(agentDir, "off")
+		writeFileSync(configPath, '{"prReporting":"on"}')
+		const originalWriter = reportingConfig.writePrReportingConflict
+		vi.spyOn(reportingConfig, "writePrReportingConflict").mockImplementationOnce((choice, legacy, root) => {
+			vi.spyOn(console, "error").mockImplementation(() => {})
+			chmodSync(directory, 0o500)
+			try {
+				originalWriter(choice, legacy, root)
+			} finally {
+				chmodSync(directory, 0o700)
+			}
+		})
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(reportingConfig.hasPrReportingConflict(configPath)).toBe(true)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("conflict")
+		expect(reportingConfig.hasPrReportingConflict(configPath)).toBe(true)
+		expect(readPrReportingConsent(configPath, agentDir)).toBe("off")
 	})
 
 	it("repairs stale invalid metadata back to the saved choice after enforcement is gone", async () => {

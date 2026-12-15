@@ -133,7 +133,13 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		const pending = consentMigration
 		const migration = await pending
 		if (migration === "error" && consentMigration === pending) consentMigration = undefined
-		if (migration === "error" && prReportingEnforcement() && event.reason !== "resume" && ctx.hasUI) {
+		if (
+			prReportingEnforcement() &&
+			(migration === "error" || migration === "conflict" || migration === "blocked") &&
+			consentHeld() &&
+			event.reason !== "resume" &&
+			ctx.hasUI
+		) {
 			ctx.ui.notify(ACTIVATION_WARNING, "warning")
 		}
 		if (
@@ -157,7 +163,13 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			// A choice that could not be settled at start or by its command is retried here, before
 			// the pass this turn requests.
 			const migration = await settlePrReportingConsent(consentAgentDir())
-			if (migration === "error" && prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(ACTIVATION_WARNING, "warning")
+			if (
+				prReportingEnforcement() &&
+				(migration === "error" || migration === "conflict" || migration === "blocked") &&
+				consentHeld() &&
+				ctx.hasUI
+			)
+				ctx.ui.notify(ACTIVATION_WARNING, "warning")
 			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(CONFLICT_WARNING, "warning")
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})

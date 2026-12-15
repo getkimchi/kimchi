@@ -7,6 +7,7 @@ import {
 	adoptPrReportingConsent,
 	clearPrReportingPolicy,
 	configErrorMessage,
+	hasPrReportingConflict,
 	initializePrReportingConsent,
 	inspectPrReportingConsent,
 	type PrReportingConsent,
@@ -170,6 +171,7 @@ async function applyPrReportingChoice(
 async function reconcileStoredPrReportingConsent(
 	agentDir: string,
 	configPath?: string,
+	allowLegacyAdoption = true,
 ): Promise<ConsentMigrationOutcome> {
 	try {
 		for (let attempt = 0; attempt < 2; attempt++) {
@@ -191,6 +193,8 @@ async function reconcileStoredPrReportingConsent(
 					initializePrReportingConsent(decision.choice, configPath, legacy)
 					return "synchronized"
 				case "adopt-legacy":
+					// A forced mirror is a policy artifact, never another user's explicit opt-in.
+					if (!allowLegacyAdoption) return "blocked"
 					if (!decision.expectedConfig) throw new Error("missing config revision for legacy adoption")
 					adoptPrReportingConsent(decision.choice, decision.expectedConfig, legacy, configPath)
 					return "synchronized"
@@ -221,6 +225,22 @@ function enforcementAfterRelease(): "on" | "off" | undefined {
 	return prReportingEnforcement()
 }
 
+async function retainConflictForRelease(
+	agentDir: string,
+	configPath: string | undefined,
+): Promise<ConsentMigrationOutcome> {
+	// Preserve the original conflicting inputs verbatim; only the activation record is cleared.
+	if (enforcementAfterRelease()) return "unchanged"
+	try {
+		await setReportingConsent(agentDir, "off")
+	} catch (error) {
+		console.error(`kimchi: could not pause the legacy reporting mirror after a conflict: ${configErrorMessage(error)}`)
+	}
+	if (enforcementAfterRelease()) return "unchanged"
+	clearPrReportingPolicy(configPath)
+	return "conflict"
+}
+
 /** Apply or release organization enforcement without turning its mirror into a new user choice. */
 export async function reconcilePrReportingConsent(
 	agentDir: string,
@@ -234,6 +254,7 @@ export async function reconcilePrReportingConsent(
 		if (current.invalid) {
 			if (enforcement) throw new Error("Invalid PR reporting policy metadata")
 			const preferences = readPrReportingPreferences(configPath)
+			if (hasPrReportingConflict(configPath)) return retainConflictForRelease(agentDir, configPath)
 			if (preferences.invalidSync) return reconcileStoredPrReportingConsent(agentDir, configPath)
 			const legacy = await readReportingConsentSnapshot(agentDir)
 			const choice = preferences.consent ?? "off"
@@ -247,31 +268,32 @@ export async function reconcilePrReportingConsent(
 			if (current.policy) {
 				if (current.policy.enforcement !== enforcement) {
 					writePrReportingPolicy(enforcement, current.policy.previous, configPath)
+					await setReportingConsent(agentDir, enforcement)
 				}
 				return "unchanged"
 			}
-			const outcome = await reconcileStoredPrReportingConsent(agentDir, configPath)
-			const preferences = readPrReportingPreferences(configPath)
-			if (preferences.invalidSync) return "conflict"
+			const outcome = await reconcileStoredPrReportingConsent(agentDir, configPath, false)
+			if (outcome === "error") return outcome
+			const concurrentPolicy = readPrReportingPolicy(configPath)
+			if (concurrentPolicy.invalid) throw new Error("Invalid PR reporting policy metadata")
+			if (concurrentPolicy.policy) {
+				if (concurrentPolicy.policy.enforcement !== enforcement) {
+					writePrReportingPolicy(enforcement, concurrentPolicy.policy.previous, configPath)
+					await setReportingConsent(agentDir, enforcement)
+				}
+				return "unchanged"
+			}
 			// Off is only a restoration fallback when no readable choice survived activation.
 			writePrReportingPolicy(enforcement, preferences.consent ?? "off", configPath)
+			// A live reporting pass caches the mirror rather than this policy metadata. Advance it
+			// to the enforced state after saving restoration metadata, without changing the choice.
+			await setReportingConsent(agentDir, enforcement)
 			return outcome
 		}
 		const choice = preferences.consent ?? current.policy?.previous
 		if (!choice) throw new Error("Missing PR reporting choice before enforcement")
-		if (preferences.sync?.state === "conflict") {
-			if (enforcementAfterRelease()) return "unchanged"
-			// Preserve the original conflicting inputs verbatim; only the activation record is cleared.
-			try {
-				await setReportingConsent(agentDir, "off")
-			} catch (error) {
-				console.error(
-					`kimchi: could not pause the legacy reporting mirror after a conflict: ${configErrorMessage(error)}`,
-				)
-			}
-			clearPrReportingPolicy(configPath)
-			return "conflict"
-		}
+		if (preferences.sync?.state === "conflict" || hasPrReportingConflict(configPath))
+			return retainConflictForRelease(agentDir, configPath)
 		if (preferences.invalidSync) {
 			await recordPrReportingConflict(agentDir, choice, legacy, configPath)
 			if (enforcementAfterRelease()) return "unchanged"

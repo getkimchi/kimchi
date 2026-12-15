@@ -13,6 +13,7 @@ import { statusText } from "./status.js"
 const LIMIT_RETRY_MS = 6 * 3600_000
 
 import {
+	COST_PER_PR_RESOURCE_ID,
 	deliverSnapshots,
 	pendingFrozenSnapshots,
 	queueSnapshots,
@@ -23,7 +24,10 @@ import {
 	setReportingEnabled,
 	type WireSnapshot,
 } from "@getkimchi/kimchi-bridge/reconcile"
+import { resetOrgPolicyForTests } from "../../org-policy.js"
+import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
+import { choosePrReportingConsent, reconcilePrReportingConsent } from "./consent-migration.js"
 
 const config = vi.hoisted(() => ({ key: "test-key", endpoint: "https://api.example" }))
 vi.mock("node:fs", async (original) => ({ ...(await original<typeof fs>()) }))
@@ -62,12 +66,12 @@ vi.mock("node:timers/promises", async (original) => {
 		},
 	}
 })
-vi.mock("../../config.js", () => ({
+vi.mock("../../config.js", async (original) => ({
+	...(await original<typeof import("../../config.js")>()),
 	loadConfig: () => ({ apiKey: config.key }),
 	resolveEndpoints: () => ({ platformApiUrl: config.endpoint }),
 	readTelemetryConfig: () => ({ enabled: true }),
 	readPrReportingConsent: () => undefined,
-	readPrReportingPolicy: () => ({ invalid: false }),
 }))
 const org = "11111111-1111-4111-8111-111111111111"
 const user = "22222222-2222-4222-8222-222222222222"
@@ -112,6 +116,7 @@ afterEach(async () => {
 	vi.unstubAllEnvs()
 	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
+	resetOrgPolicyForTests()
 	await rm(directory, { recursive: true, force: true })
 })
 const deliver = () => deliverSnapshots(directory, "/project", new AbortController().signal, () => {})
@@ -255,5 +260,19 @@ describe("server limits", () => {
 		expect(entry?.limit).toBeUndefined()
 		expect((await readReportingState(directory)).paused).toBeUndefined()
 		expect(entry?.retryAt).toBeLessThanOrEqual(Date.now() + 36_000)
+	})
+})
+
+describe("policy activation", () => {
+	it("delivers retained snapshots after enabling reporting in a quiet disabled session", async () => {
+		await choosePrReportingConsent(directory, "off")
+		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
+		expect(posts()).toEqual([])
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		expect(await reconcilePrReportingConsent(directory)).toBe("unchanged")
+		expect((await readReportingState(directory)).enabled).toBe(true)
+		http.mockClear()
+		await reconcileReporting(directory, "/project", new AbortController().signal, () => {})
+		expect(posts().map((payload) => [payload.repository.id, payload.requests.length])).toEqual([["42", 1]])
 	})
 })
