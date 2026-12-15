@@ -100,6 +100,25 @@ describe("kimchi bridge command", () => {
 		])
 	})
 
+	it("forwards the shared mode and provider flags for Desktop-only setup", async () => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+		const flags = ["--mode", "plan", "--provider", "subscription", "--reauthorize"]
+		expect(await runBridge(["setup", "claude-desktop", ...flags])).toBe(0)
+		expect(spawnSync.mock.calls.map(([, argv]) => (argv[0].endsWith("install.sh") ? argv.slice(1) : argv))).toEqual([
+			["install-code", "both"],
+			["gateway", "setup-claude-desktop", ...flags],
+		])
+	})
+
+	it("forwards the shared mode from full setup and surfaces failure", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({ status: args[0] === "gateway" ? 1 : 0 }))
+		expect(await runBridge(["setup", "--mode", "usage-based"])).toBe(1)
+		expect(spawnSync.mock.calls.at(-1)?.[1]).toEqual(["gateway", "setup", "--mode", "usage-based"])
+	})
+
 	it("returns a failed Desktop setup without running the all-client setup", async () => {
 		Object.defineProperty(process, "platform", { value: "darwin" })
 		existsSync.mockReturnValue(true)
@@ -144,7 +163,7 @@ describe("kimchi bridge command", () => {
 
 		await runBridge(["setup"])
 
-		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"]])
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "setup"]])
 	})
 
 	it("enable undoes disable: resumes recording and re-enables the gateway", async () => {

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { parseArgs } from "node:util"
 import { resolveAuxiliaryFilesDir } from "../auxiliary-files/resolver.js"
 import { stableExecutablePath } from "../update/paths.js"
 
@@ -24,7 +25,8 @@ import { stableExecutablePath } from "../update/paths.js"
  */
 const BRIDGE_USAGE = [
 	"Usage: kimchi bridge setup|remove [claude|codex|both]|enable|disable|status",
-	"       kimchi bridge setup claude-desktop [--reauthorize]",
+	"       kimchi bridge setup [--mode plan|usage-based] [--provider NAME]",
+	"       kimchi bridge setup claude-desktop [--reauthorize] [--mode plan|usage-based] [--provider NAME]",
 ].join("\n")
 const BRIDGE_CLIENTS = new Set(["claude", "codex", "both"])
 
@@ -107,20 +109,35 @@ function runBridgeCli(args: string[]): boolean {
 }
 
 function bridgeSetup(args: string[]): number {
-	const [client, flag] = args
-	if (client === "claude-desktop" && args.length <= 2 && (flag === undefined || flag === "--reauthorize")) {
-		if (process.platform !== "darwin") {
-			console.error("Claude Desktop subscription setup requires macOS.")
+	const client = args[0]?.startsWith("-") ? undefined : args[0]
+	const flags = client ? args.slice(1) : args
+	const desktopOnly = client === "claude-desktop"
+	const selected = selectClient(client)
+	try {
+		const { values } = parseArgs({
+			args: flags,
+			options: { mode: { type: "string" }, provider: { type: "string" }, reauthorize: { type: "boolean" } },
+		})
+		if (
+			(!selected && !desktopOnly) ||
+			(!desktopOnly && values.reauthorize) ||
+			(values.mode !== undefined && values.mode !== "plan" && values.mode !== "usage-based") ||
+			(selected === "codex" && flags.length)
+		)
+			throw new Error()
+		if ((desktopOnly || values.mode === "plan") && process.platform !== "darwin") {
+			console.error("Claude Desktop and Claude plan setup require macOS.")
 			return 1
 		}
-		if (!runInstaller("install-code")) return 1
-		return runBridgeCli(["gateway", "setup-claude-desktop", ...args.slice(1)]) ? 0 : 1
-	}
-	const selected = selectClient(client)
-	if (!selected || args.length > 1) {
+	} catch {
 		console.error(BRIDGE_USAGE)
 		return 1
 	}
+	if (desktopOnly) {
+		if (!runInstaller("install-code")) return 1
+		return runBridgeCli(["gateway", "setup-claude-desktop", ...flags]) ? 0 : 1
+	}
+	if (!selected) return 1
 	// install.sh takes a single client argument (claude|codex|both); the third
 	// argv slot is a version override. "both" is the only way to cover both
 	// clients — separate args would feed "codex" into the version slot and
@@ -132,10 +149,11 @@ function bridgeSetup(args: string[]): number {
 	runBridgeCli(["enable"])
 	console.log("")
 	console.log("Work reporting is installed. Routing inference through the Kimchi gateway is a separate step:")
-	// Best-effort: enable routing only when a sign-in exists; the bridge itself
-	// reports "Gateway not enabled" (no sign-in) when there is none.
-	runBridgeCli(["gateway", "enable"])
-	return 0
+	if (selected === "codex") {
+		runBridgeCli(["gateway", "enable"])
+		return 0
+	}
+	return runBridgeCli(["gateway", "setup", ...flags]) ? 0 : 1
 }
 
 /** Inverse of `disable`: resume recording, then route through the gateway. */
