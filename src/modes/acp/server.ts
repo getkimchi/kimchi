@@ -521,16 +521,13 @@ interface RetireToolCallOpts {
 }
 
 // ─── Schema-compat types removed upstream by SDK 1.9.0 ───
-// Upstream dropped model selectors: the `session/set_model` method and the
-// `models` field on session/new + session/load responses (model switching now
-// happens through `session/set_config_option`). These are local copies of the
-// 0.19.2-era shapes kept for `session/set_model`, which the 1.9 schema
-// deleted outright while in-flight clients (Zed, Kimchi Studio, the VS Code
-// extension) still call it. Served through the extension-method fallback —
-// see the compat tests. The legacy top-level `models` field on new/load
-// responses was dropped for the 1.9 line: spec-strict clients only get the
-// schema surface, and Studio/VS Code both read the model catalogue from the
-// `model` config option already.
+// Upstream dropped the `session/set_model` method and the `models` field on
+// session/new + session/load responses (switching moved to
+// `session/set_config_option`). Local copies of the 0.19.2-era shapes kept
+// for in-flight clients (Zed, Kimchi Studio, the VS Code extension) that still
+// call set_model, served through the extension-method fallback (see the
+// compat tests). The legacy top-level `models` field was dropped for the 1.9
+// line; Studio/VS Code read the catalogue from the `model` config option.
 export type ModelId = string
 export interface SetSessionModelRequest {
 	sessionId: SessionId
@@ -613,9 +610,8 @@ export class KimchiAcpAgent {
 	// misbehaving client that sends 1000 image blocks doesn't flood stderr.
 	private warnedBlockTypes = new Set<string>()
 	// In-flight loadSession calls, keyed by session id. Without this, two
-	// concurrent loads of the same id both pass the `sessions.has()` guard, open
-	// the JSONL twice, and the later registration overwrites (and leaks) the
-	// earlier session record.
+	// concurrent loads both pass the `sessions.has()` guard, open the JSONL
+	// twice, and the later registration overwrites (and leaks) the earlier record.
 	private loadingSessions = new Map<string, Promise<LoadSessionResponse>>()
 	private readonly parentSessionLoads = new Map<string, Promise<void>>()
 	private shutdownPromise: Promise<void> | undefined
@@ -719,10 +715,9 @@ export class KimchiAcpAgent {
 		this.clientCapabilities = request.clientCapabilities
 		this.clientOptedIntoLogoutOutcome = request.clientCapabilities?._meta?.[LOGOUT_OUTCOME_META_KEY] === true
 		// One CLI process = one ACP client: the opt-in steers BOTH the wire
-		// (background_run_start/background_run_end emission below and in the session event
-		// subscriber) and the bash-background session policy (turns yielding
-		// live commands vs. the completion guard) for every session this
-		// server creates.
+		// (background_run_start/background_run_end emission below and in the
+		// session event subscriber) and the bash-background session policy for
+		// every session this server creates.
 		setBackgroundRunsPermitted(getClientOptedIntoBackgroundRuns(request.clientCapabilities))
 		setPRMonitoringPermitted(getClientOptedIntoPRMonitoring(request.clientCapabilities))
 		setSessionMessagesPermitted(getClientOptedIntoSessionMessages(request.clientCapabilities))
@@ -732,14 +727,12 @@ export class KimchiAcpAgent {
 		const supportsImages = modelRegistry.getAvailable().some((m) => modelSupportsImages(m))
 
 		// ACP Registry compliance: advertise at least one auth method.
-		//
-		// Cast AI SSO first: clients that pick the first advertised
-		// method get SSO as the default. `kimchi-sso` follows the configured
-		// region and is only advertised when that region has an Auth0 tenant
-		// (mirrors the TUI selector hiding SSO for self-hosted); the pinned
-		// companions cover every tenant region so clients can pick explicitly.
-		// Agent Auth + Terminal Auth stay as fallbacks, and old Studio versions
-		// ignore the kimchi-sso* ids and keep calling `kimchi-agent` — the
+		// Cast AI SSO first: clients that pick the first advertised method get
+		// SSO as the default. `kimchi-sso` follows the configured region and is
+		// only advertised when that region has an Auth0 tenant (mirrors the TUI
+		// selector hiding SSO for self-hosted); the pinned companions cover
+		// every tenant region. Agent Auth + Terminal Auth stay as fallbacks —
+		// old Studio ignores the kimchi-sso* ids and calls `kimchi-agent`; the
 		// advertised list doubles as the capability signal.
 		const configuredRegionHasSsoTenant = oauthConfigForRegion(REGIONS[resolveEndpoints().region]) !== undefined
 		const authMethods: AuthMethod[] = [
@@ -783,13 +776,11 @@ export class KimchiAcpAgent {
 				// Advertise logout support so clients know they can call
 				// `unstable_logout` to clear stored credentials.
 				auth: { logout: {} },
-				// `list: {}` advertises support for session/list per spec
-				// (SessionListCapabilities is `{ _meta? }` — empty object means
-				// "supported"). loadSession remains the top-level flag because
-				// the spec hasn't unified it under sessionCapabilities yet.
-				// `title: {}` advertises session/set_title (Session Title
-				// Capabilities) — a client that sees it may rename sessions,
-				// including ones that are not active on this connection.
+				// `list: {}` advertises session/list per spec (SessionListCapabilities
+				// is `{ _meta? }` — empty means "supported"); loadSession stays
+				// top-level because the spec hasn't unified it. `title: {}`
+				// advertises session/set_title — the client may rename sessions,
+				// including ones not active on this connection.
 				sessionCapabilities: {
 					list: {},
 					close: {},
@@ -804,16 +795,14 @@ export class KimchiAcpAgent {
 				_meta: kimchiDevMetaOf({
 					...ADVERTISED_CAPABILITIES,
 					...(this.mcpProbe ? {} : { probe_mcp_server: false }),
-					// Advertises that the agent emits generated files at turn end
-					// as `resource_link` chunks carrying
-					// `_meta["kimchi.dev"].type = "artifact"`.
+					// Advertises generated files at turn end as `resource_link` chunks
+					// carrying `_meta["kimchi.dev"].type = "artifact"`.
 					artifacts: true,
-					// Advertises the background-runs GATE: clients that opt in at
-					// initialize with the same key get async background runs plus
-					// background_run_start/background_run_end; everyone else keeps the completion guard
-					// (pre-#1616) so no client sees a ghost run without a stop
-					// button. Note the agent NEEDS this flag advertised only so
-					// clients feature-detect the gate; emission is opt-in gated.
+					// Advertises the background-runs GATE: opt-in clients get async
+					// background runs plus background_run_start/background_run_end;
+					// everyone else keeps the completion guard (pre-#1616) so no client
+					// sees a ghost run without a stop button. The flag is advertised
+					// only for feature detection; emission is opt-in gated.
 					[BACKGROUND_RUNS_CAPABILITY]: true,
 					[MCP_OAUTH_TURN_CAPABILITY]: true,
 					[PR_MONITORING_CAPABILITY]: true,
@@ -833,17 +822,15 @@ export class KimchiAcpAgent {
 		// (@experimental) is honored when non-empty by the default lister.
 		const piSessions = await this.sessionLister(params)
 		// Dedupe by session id: the default lister merges results from multiple
-		// roots (cwd + additionalDirectories), and the same session can surface
-		// twice when a client passes its cwd as one of the additional roots.
-		// Keep first occurrence so cwd-listed entries win.
+		// roots (cwd + additionalDirectories), so the same session can surface
+		// twice. Keep first occurrence so cwd-listed entries win.
 		const seen = new Set<string>()
 		const sessions: ReturnType<typeof toAcpSessionInfo>[] = []
 		for (const s of piSessions) {
 			if (seen.has(s.id)) continue
 			seen.add(s.id)
-			// Preserve the established ACP visibility rule for all clients. A
-			// parent marks both delegated runs and ordinary user forks; exposing
-			// the latter requires a separately negotiated capability.
+			// Established ACP visibility rule: a parent marks both delegated runs and
+			// ordinary user forks; exposing forks needs a negotiated capability.
 			if (s.parentSessionPath) continue
 			sessions.push(toAcpSessionInfo(s))
 		}
@@ -869,10 +856,8 @@ export class KimchiAcpAgent {
 
 	async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
 		// Agent Auth ("kimchi-agent") follows the configured region; the pinned
-		// "kimchi-agent-<regionId>" companions authenticate against that region
-		// regardless of config. Terminal Auth ("kimchi-terminal") is resolved
-		// out-of-band: the client launches `kimchi login` as a separate process,
-		// so this method is never called for it.
+		// "kimchi-agent-<regionId>" companions authenticate against that region.
+		// Terminal Auth is out-of-band (`kimchi login` as a separate process) so never called here.
 		const region = authMethodRegion(params.methodId)
 		if (region === undefined) {
 			throw RequestError.invalidParams(undefined, `unknown auth method: ${params.methodId}`)
@@ -880,24 +865,19 @@ export class KimchiAcpAgent {
 
 		// Cast AI SSO (OAuth code + PKCE) rides the stepwise ext-method manager:
 		// the loopback callback works on localhost, so the plain path opens the
-		// browser harness-side. Studio drives the `_kimchi.dev/sso_*` ext methods
-		// itself; see ext-methods/sso.ts.
+		// browser harness-side. Studio drives `_kimchi.dev/sso_*`; see ext-methods/sso.ts.
 		if (isSsoAuthMethodId(params.methodId)) {
 			return this.authenticateViaSso(region)
 		}
 
 		// Run the browser OAuth flow: starts a local callback server, opens the
-		// user's browser to the Kimchi web app, and awaits the resulting token.
-		// The success page copy names no client: this flow may be launched by any
-		// ACP client, so it stays neutral instead of the terminal CLI wording.
-		//
-		// Self-hosted resolves its web-app URL from the stored endpoints —
-		// ACP clients have no interactive prompt surface, so a missing value
-		// fails fast here with the actionable configuration error instead of
-		// being prompted for. ACP cannot run endpoint discovery itself (no URL
-		// input); logins created by the TUI /login or `kimchi login
-		// <console-url>` persist the discovered endpoints that this path then
-		// resolves.
+		// user's browser to the Kimchi web app, and awaits the token. The success
+		// page copy names no client: any ACP client can launch this flow, so it
+		// stays neutral instead of the terminal CLI wording. Self-hosted resolves
+		// its web-app URL from the stored endpoints — ACP clients have no
+		// interactive prompt surface, so a missing value fails fast with the
+		// actionable error; TUI /login or `kimchi login <console-url>` persist
+		// the discovered endpoints this path resolves (ACP can't discover itself).
 		const selfHostedEndpoints = region === "self-hosted" ? resolveSelfHostedEndpoints() : undefined
 		let token: string
 		try {
@@ -1541,9 +1521,8 @@ export class KimchiAcpAgent {
 		if (!parsed) {
 			throw RequestError.invalidParams(undefined, `invalid model format: "${value}". expected "provider/modelId".`)
 		}
-		// The registry may be stale (the provider list changed since
-		// session start) — retry once against fresh data. OAuth logins carry
-		// no API key, so the refresh needs their credential wiring.
+		// The registry may be stale (the provider list changed since session start)
+		// — retry once against fresh data via the OAuth credential wiring (no API key).
 		let target = findModelByRef(modelRegistry, value)
 		if (
 			!target &&
