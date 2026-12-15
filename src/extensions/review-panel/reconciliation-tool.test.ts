@@ -23,6 +23,14 @@ describe("submit_reconciliation", () => {
 					items: {
 						properties: {
 							correction_reason: { minLength: 1, maxLength: 2048 },
+							verification: {
+								required: ["admission", "contrary_evidence", "test_search", "discrepancy"],
+								properties: {
+									contrary_evidence: { maxLength: 2000 },
+									test_search: { maxLength: 1000 },
+									discrepancy: { maxLength: 500 },
+								},
+							},
 							triage: {
 								required: [
 									"origin",

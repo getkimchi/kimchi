@@ -6,10 +6,11 @@ import {
 	type SemanticReconciliation,
 } from "./types.js"
 
-type PresentationFinding = Pick<ReconciliationFinding, "priority" | "triage"> &
-	Required<Pick<ReconciliationFinding, "type">>
+type AdmissionFinding = Pick<ReconciliationFinding, "priority" | "triage" | "verification">
+type PresentationFinding = AdmissionFinding & Required<Pick<ReconciliationFinding, "type">>
 
-export const TRIAGE_REQUIRED_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2"])
+export const TRIAGE_REQUIRED_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2", "P3"])
+const TRIGGER_CAP_PRIORITIES = new Set<ReviewFindingPriority>(["P0", "P1", "P2"])
 export const PRE_EXISTING_SUMMARY_PRIORITIES = new Set<ReviewFindingPriority>(["P2", "P3", "P4"])
 
 function isHighPrioritySecurity(finding: Pick<PresentationFinding, "priority" | "type">): boolean {
@@ -22,6 +23,39 @@ export function requiresSafetyBoundaryHarm(finding: PresentationFinding): boolea
 	return deliberateSafetyBoundary || isHighPrioritySecurity(finding)
 }
 
+function hasReachableSecurityHarm(finding: PresentationFinding): boolean {
+	return (
+		TRIGGER_CAP_PRIORITIES.has(finding.priority) &&
+		(finding.type === "security" || finding.triage?.safety_boundary === true) &&
+		(finding.triage?.safety_boundary_harm.trim().length ?? 0) > 0
+	)
+}
+
+/** Apply the structured P3/P4 admission gate before the existing origin and trigger caps. */
+export function admissionPresentation(finding: AdmissionFinding): { priority: ReviewFindingPriority } | "drop" {
+	const verification = finding.verification
+	if (!verification) return { priority: finding.priority }
+	if (verification.admission === "low_impact_discrepancy") {
+		if (
+			!verification.discrepancy ||
+			finding.priority === "P0" ||
+			finding.priority === "P1" ||
+			finding.priority === "P2"
+		) {
+			return "drop"
+		}
+		return { priority: "P4" }
+	}
+	if (finding.priority === "P4") return { priority: "P3" }
+	if (
+		verification.admission === "critical_path_test_risk" &&
+		(finding.priority === "P0" || finding.priority === "P1" || finding.priority === "P2")
+	) {
+		return { priority: "P3" }
+	}
+	return { priority: finding.priority }
+}
+
 export function triagePresentation(finding: PresentationFinding) {
 	const triage = finding.triage
 	// Deferred findings are already excluded from the verdict; retain their real triage for follow-up.
@@ -29,16 +63,17 @@ export function triagePresentation(finding: PresentationFinding) {
 		return { priority: finding.priority, type: finding.type }
 	}
 	const cappedForTrigger =
-		(triage?.trigger === "rare" || triage?.trigger === "contrived") && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority)
-	const deliberateDesign = triage?.deliberate === true && !triage.safety_boundary && !isHighPrioritySecurity(finding)
+		(triage?.trigger === "rare" || triage?.trigger === "contrived") && TRIGGER_CAP_PRIORITIES.has(finding.priority)
+	const reachableSecurityHarm = hasReachableSecurityHarm(finding)
+	const deliberateDesign = triage?.deliberate === true && !triage.safety_boundary && !reachableSecurityHarm
 	const cappedForUnknownOrigin =
 		triage?.origin === "unknown" &&
 		(finding.priority === "P0" || finding.priority === "P1") &&
 		!isHighPrioritySecurity(finding)
-	// Reachable high-severity security/data-integrity harm never becomes minor solely from trigger triage.
-	const cappedSecurityPriority = cappedForTrigger && isHighPrioritySecurity(finding) ? ("P2" as const) : undefined
+	// Demonstrated reachable security/data-integrity harm never becomes minor solely from trigger triage.
+	const triggerSafetyPriority = cappedForTrigger && reachableSecurityHarm ? ("P2" as const) : undefined
 	const priority =
-		cappedSecurityPriority ??
+		triggerSafetyPriority ??
 		(cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority))
 			? ("P3" as const)
 			: cappedForUnknownOrigin
@@ -72,6 +107,8 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 	}
 	for (const item of semantic?.pre_existing ?? []) add(item)
 	for (const finding of semantic?.findings ?? []) {
+		const admission = admissionPresentation(finding)
+		if (admission === "drop") continue
 		const scope = finding.triage?.stated_scope
 		const preExisting = finding.triage?.origin === "pre_existing"
 		if ((scope === "non_goal" || scope === "known_limit") && !preExisting) {
@@ -92,9 +129,10 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 		}
 		if (finding.triage?.origin !== "pre_existing" || finding.type === undefined) continue
 		const { priority } = triagePresentation({
-			priority: finding.priority,
+			priority: admission.priority,
 			type: finding.type,
 			triage: finding.triage,
+			verification: finding.verification,
 		})
 		if (!PRE_EXISTING_SUMMARY_PRIORITIES.has(priority)) continue
 		add({

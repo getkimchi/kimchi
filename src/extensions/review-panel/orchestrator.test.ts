@@ -302,7 +302,7 @@ describe("review prompts", () => {
 			"explore a coverage gap visible in lens reports",
 			"Gap exploration normally follows some lens reports",
 			"Do not re-review covered areas or run base checks for unrelated test failures",
-			"Before retaining a P0-P2 finding whose claim depends on another function's behavior",
+			"Before retaining a P0-P3 finding whose claim depends on another function's behavior",
 			"open the cited callee's real definition and confirm it",
 			"A claim about what a call does",
 			"cite the callee's file:line in explanation",
@@ -443,7 +443,7 @@ describe("review prompts", () => {
 			"A crossing needs harm beyond the intended behavior, such as data loss the user did not ask for or bypassing a permission prompt.",
 			"safety_boundary_harm: a one-line statement naming the concrete boundary (which security property, permission control, or data) and the harm that crosses it",
 			"triage {origin, origin_evidence, trigger, trigger_note, deliberate, deliberate_evidence, safety_boundary, safety_boundary_harm}",
-			"safety_boundary_harm is empty unless deliberate=true and safety_boundary=true, or the finding is P0/P1 security",
+			"safety_boundary_harm is required for P0/P1 security and deliberate safety boundaries",
 		]) {
 			expect(prompt).toContain(expected)
 		}
@@ -521,7 +521,9 @@ describe("review prompts", () => {
 			expect(prompt).toContain("if an alternative fully covered the check, do not file a gap")
 			expect(prompt).toContain("Report failing scoped tests as failing; no base rerun is needed")
 			expect(prompt).toContain("cite the callee's file:line in explanation")
-			expect(prompt).toContain("For P0–P2, explanation must cite at least one repository-relative path or path:line")
+			expect(prompt).toContain(
+				"For findings admitted at P0–P3, including a P4 promoted to P3, with common or occasional triggers, explanation must cite at least one repository-relative path or path:line",
+			)
 			expect(prompt).toContain(
 				'In explanation, name at least one concrete earlier instance and the root-cause location using "Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]"',
 			)

@@ -144,6 +144,15 @@ function reconciledFinding(
 	source: ReviewPanelCandidate,
 	overrides: Partial<ReconciliationFinding> = {},
 ): ReconciliationFinding {
+	const priority = overrides.priority ?? source.finding.priority
+	const type = overrides.type ?? source.finding.type
+	const admission =
+		overrides.verification?.admission ??
+		(priority === "P4"
+			? "low_impact_discrepancy"
+			: type === "test-gap"
+				? "critical_path_test_risk"
+				: "demonstrated_current_defect")
 	const finding: ReconciliationFinding = {
 		id: `${source.id}-reconciled`,
 		path: source.finding.path,
@@ -155,9 +164,24 @@ function reconciledFinding(
 		priority: source.finding.priority,
 		type: source.finding.type,
 		candidate_ids: [source.id],
+		verification: {
+			admission,
+			contrary_evidence: "callers.ts:20 is the supported caller; contrary evidence and the base contract were checked.",
+			test_search:
+				type === "test-gap" || admission === "critical_path_test_risk"
+					? "Searched existing producer and caller tests outside the changed files; no covering test exists."
+					: "Not a missing-test claim.",
+			discrepancy:
+				admission === "low_impact_discrepancy" ? "The concrete current low-impact discrepancy is named." : "",
+			...overrides.verification,
+		},
 		...overrides,
 	}
-	if (["P0", "P1", "P2"].includes(finding.priority) && finding.triage === undefined) {
+	if (
+		(["P0", "P1", "P2", "P3"].includes(finding.priority) ||
+			(finding.verification !== undefined && finding.verification.admission !== "low_impact_discrepancy")) &&
+		finding.triage === undefined
+	) {
 		finding.triage = {
 			origin: "introduced",
 			origin_evidence: "The pinned base lacks the changed path.",
@@ -185,8 +209,7 @@ function scopedFinding(
 ): ReconciliationFinding {
 	const finding = reconciledFinding(source, overrides)
 	finding.triage = {
-		...baseTriage(source),
-		...overrides.triage,
+		...(overrides.triage ?? baseTriage(source)),
 		stated_scope: scope,
 		...(scope === "within"
 			? {}
@@ -504,6 +527,378 @@ describe("review panel reconciliation and fallback", () => {
 			...overrides,
 		}
 	}
+
+	function verification(overrides: Partial<NonNullable<ReconciliationFinding["verification"]>> = {}) {
+		return {
+			admission: "demonstrated_current_defect" as const,
+			contrary_evidence: "callers.ts:20 is the supported caller; contrary evidence and the base contract were checked.",
+			test_search: "Not a missing-test claim.",
+			discrepancy: "",
+			...overrides,
+		}
+	}
+
+	it("drops a P4 with no concrete discrepancy", async () => {
+		const source = candidate("spec", 1, { priority: "P4", type: "docs" })
+		const finding = reconciledFinding(source, { verification: verification({ admission: "low_impact_discrepancy" }) })
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings).toEqual([])
+	})
+
+	it.each([
+		"non_goal",
+		"known_limit",
+	] as const)("omits a dropped low-impact %s finding from final findings and outside-scope summaries", async (scope) => {
+		const source = candidate("spec", 1, { priority: "P4", type: "docs" })
+		const finding = scopedFinding(source, scope, {
+			triage: triage(),
+			verification: verification({ admission: "low_impact_discrepancy", discrepancy: "" }),
+		})
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => semantic([finding], [source]),
+		})
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.findings).toEqual([])
+		expect(result.summary.outside_scope).toBeUndefined()
+		expect(result.summary.body).not.toContain("Outside stated scope:")
+		expect(result.summary.body).not.toContain(source.finding.title)
+	})
+
+	it("validates P0-P2 trigger citations before a slower submitted P3", async () => {
+		const lowSource = candidate("spec", 1, { priority: "P3", title: "Low-priority finding" })
+		const highSource = candidate("spec", 2, { priority: "P1", title: "High-priority finding" })
+		const low = reconciledFinding(lowSource, {
+			triage: triage({ trigger: "common", trigger_note: "slow.ts:10 invokes this path." }),
+		})
+		const high = reconciledFinding(highSource, {
+			triage: triage({ trigger: "common", trigger_note: "missing.ts:20 invokes this path." }),
+		})
+		const citedPaths: string[] = []
+		const validated = await validateSemanticReconciliation(
+			semantic([low, high], [lowSource, highSource]),
+			[lowSource, highSource],
+			{ writer: "final", contextDir, outputDir },
+			{
+				evidenceLookupTimeoutMs: 25,
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					if (path === "slow.ts") await new Promise((resolve) => setTimeout(resolve, 100))
+					return false
+				},
+			},
+		)
+
+		// The P1 citation is looked up first, raw token before the suffix-stripped path.
+		expect(citedPaths.slice(0, 2)).toEqual(["missing.ts:20", "missing.ts"])
+		expect(validated.semantic.findings.map((finding) => finding.id)).toEqual([low.id, high.id])
+		expect(validated.semantic.findings.map((finding) => finding.triage?.trigger)).toEqual(["common", "rare"])
+		expect(validated.findings.find((finding) => finding.derived_from?.includes(highSource.id))?.priority).toBe("P3")
+	})
+
+	it("runs the natural-exit fixture with successful semantic reconciliation", { timeout: 30_000 }, () => {
+		const stdout = execFileSync(
+			process.execPath,
+			["--import", "tsx", "tests/fixtures/review-panel/natural-exit-process.ts"],
+			{ encoding: "utf8" },
+		)
+		const result = JSON.parse(stdout) as {
+			findingCount: number
+			reconciliation: { status: string; reason: string }
+		}
+
+		expect(result.findingCount).toBe(1)
+		expect(result.reconciliation.status, result.reconciliation.reason).toBe("reconciled")
+	})
+
+	it("keeps a concrete low-impact P4 discrepancy", async () => {
+		const source = candidate("spec", 1, { priority: "P4", type: "docs" })
+		const finding = reconciledFinding(source, {
+			verification: verification({
+				admission: "low_impact_discrepancy",
+				discrepancy: "The guide names a retired option.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P4")
+	})
+
+	it.each([
+		"demonstrated_current_defect",
+		"supported_path_failure",
+		"critical_path_test_risk",
+	] as const)("raises a P4 with admission %s to P3", async (admission) => {
+		const source = candidate("spec", 1, { priority: "P4" })
+		const finding = reconciledFinding(source, {
+			verification: verification({
+				admission,
+				test_search:
+					admission === "critical_path_test_risk"
+						? "Searched existing critical producer tests outside the changed files; no covering test exists."
+						: "Not a missing-test claim.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P3")
+	})
+
+	it.each([
+		{ name: "an empty trigger_note", triggerNote: "" },
+		{ name: "a nonexistent citation", triggerNote: "Verified caller: missing.ts:12 invokes this path." },
+	])("normalizes unsupported promoted-P4 and native-P3 triggers with $name to rare", async ({ triggerNote }) => {
+		for (const trigger of ["common", "occasional"] as const) {
+			const promotedSource = candidate("spec", 1, { priority: "P4", title: "Promoted finding" })
+			const controlSource = candidate("spec", 2, { priority: "P3", title: "Native P3 control" })
+			const promoted = reconciledFinding(promotedSource, {
+				verification: verification({ admission: "supported_path_failure" }),
+				triage: triage({ trigger, trigger_note: triggerNote }),
+			})
+			const control = reconciledFinding(controlSource, {
+				triage: triage({ trigger, trigger_note: triggerNote }),
+			})
+			const validated = await validateSemanticReconciliation(
+				semantic([promoted, control], [promotedSource, controlSource]),
+				[promotedSource, controlSource],
+				{ writer: "final", contextDir, outputDir },
+				{ headPathExists: async (path) => path === "callers.ts" },
+			)
+
+			expect(validated.semantic.findings.map((finding) => finding.triage?.trigger)).toEqual(["rare", "rare"])
+			expect(validated.findings).toHaveLength(2)
+			for (const source of [promotedSource, controlSource]) {
+				const published = validated.findings.find((finding) => (finding.derived_from ?? []).includes(source.id))
+				expect(published).toMatchObject({ priority: "P3" })
+				expect(published?.explanation).toContain("Trigger: rare")
+			}
+		}
+	})
+
+	it("demotes a P3 that is only low-impact future hardening to P4", async () => {
+		const source = candidate("spec", 1, {
+			priority: "P3",
+			title: "Future callers could miss a guard",
+			type: "reliability",
+		})
+		const finding = reconciledFinding(source, {
+			verification: verification({
+				admission: "low_impact_discrepancy",
+				discrepancy: "The helper lacks only hypothetical future-input validation.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P4")
+	})
+
+	it.each(["P0", "P1", "P2"] as const)("rejects a %s finding with only a low-impact basis", async (priority) => {
+		const source = candidate("spec", 1, { priority })
+		const finding = reconciledFinding(source, {
+			verification: verification({ admission: "low_impact_discrepancy", discrepancy: "A minor discrepancy." }),
+		})
+		await expect(
+			validateSemanticReconciliation(semantic([finding], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow("low_impact_discrepancy is P4-only")
+	})
+
+	it.each(["P0", "P1", "P2", "P3"] as const)("requires contrary evidence for %s", async (priority) => {
+		const source = candidate("spec", 1, { priority })
+		const finding = reconciledFinding(source, { verification: verification({ contrary_evidence: "" }) })
+		await expect(
+			validateSemanticReconciliation(semantic([finding], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow("requires verification.contrary_evidence")
+	})
+
+	it("rejects a fresh finding with no verification", async () => {
+		const source = candidate("spec", 1)
+		const finding = reconciledFinding(source)
+		Reflect.deleteProperty(finding, "verification")
+		await expect(
+			validateSemanticReconciliation(semantic([finding], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow("requires verification with admission")
+	})
+
+	it.each([
+		"P0",
+		"P1",
+		"P2",
+	] as const)("rejects a %s missing-test claim without an outside-diff search", async (priority) => {
+		const source = candidate("spec", 1, { priority, type: "test-gap" })
+		const finding = reconciledFinding(source, {
+			verification: verification({ admission: "critical_path_test_risk", test_search: "Not a missing-test claim." }),
+		})
+		await expect(
+			validateSemanticReconciliation(semantic([finding], [source]), [source], {
+				writer: "final",
+				contextDir,
+				outputDir,
+			}),
+		).rejects.toThrow("outside the changed files")
+	})
+
+	it("accepts a critical-path test risk at most at P3 when the outside-diff search is recorded", async () => {
+		const source = candidate("spec", 1, { priority: "P2", type: "test-gap" })
+		const finding = reconciledFinding(source, {
+			verification: verification({
+				admission: "critical_path_test_risk",
+				test_search:
+					"Searched producer.test.ts and caller-integration.test.ts outside the diff; no producer contract test exists.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P3")
+	})
+
+	it("keeps a rare P2 security finding with reachable evidence at P2", async () => {
+		const source = candidate("spec", 1, { priority: "P2", type: "security" })
+		const finding = reconciledFinding(source, {
+			triage: triage({
+				trigger: "rare",
+				trigger_note: "callers.ts:20 reaches the protected write only during a documented recovery operation.",
+				safety_boundary_harm:
+					"Data integrity: the supported recovery caller can corrupt protected records without authorization.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0]).toMatchObject({ priority: "P2", type: "security" })
+	})
+
+	it.each([
+		{
+			name: "rare",
+			trigger: "rare",
+			triggerNote: "callers.ts:20 reaches the protected write only during a documented recovery operation.",
+		},
+		{
+			name: "uncapped",
+			trigger: "occasional",
+			triggerNote: "callers.ts:20 invokes the protected write for each supported recovery caller.",
+		},
+	] as const)("keeps deliberate P2 security with reachable harm at P2/security for $name triggers", async ({
+		trigger,
+		triggerNote,
+	}) => {
+		const source = candidate("spec", 1, { priority: "P2", type: "security" })
+		const harm = "Authorization: the supported caller can modify protected records without approval."
+		const deliberateEvidence = "The changed authorization behavior is described as intentional."
+		const submittedTriage = triage({
+			trigger,
+			trigger_note: triggerNote,
+			deliberate: true,
+			deliberate_evidence: deliberateEvidence,
+			safety_boundary: false,
+			safety_boundary_harm: harm,
+		})
+		const validated = await validateSemanticReconciliation(
+			semantic([reconciledFinding(source, { triage: submittedTriage })], [source]),
+			[source],
+			{ writer: "final", contextDir, outputDir },
+		)
+
+		expect(validated.findings[0]).toMatchObject({ priority: "P2", type: "security" })
+		expect(validated.findings[0].explanation).toBe(
+			[
+				source.finding.explanation,
+				`Origin: introduced — ${submittedTriage.origin_evidence}`,
+				`Trigger: ${trigger} — ${triggerNote}`,
+				`Deliberate: ${deliberateEvidence}`,
+				`Safety harm: ${harm}`,
+			].join("\n"),
+		)
+	})
+
+	it("validates explanation size after appending reachable safety harm", async () => {
+		const harm = "Authorization: the rare supported caller can overwrite protected records without approval."
+		const submittedTriage = triage({
+			trigger: "rare",
+			trigger_note: "callers.ts:20 documents the rare protected-write path.",
+			safety_boundary_harm: harm,
+		})
+		const safetyFreeSuffix = `\nOrigin: introduced — ${submittedTriage.origin_evidence}\nTrigger: rare — ${submittedTriage.trigger_note}`
+		const source = candidate("spec", 1, {
+			priority: "P2",
+			type: "security",
+			explanation: "e".repeat(FINDING_TEXT_LIMITS.explanation - safetyFreeSuffix.length),
+		})
+		const output = semantic([reconciledFinding(source, { triage: submittedTriage })], [source])
+
+		await expect(
+			validateSemanticReconciliation(output, [source], { writer: "final", contextDir, outputDir }),
+		).rejects.toThrow("triage presentation failed validation")
+	})
+
+	it("keeps rare P2 data-integrity harm at P2 only with a safety boundary and harm evidence", async () => {
+		const source = candidate("spec", 1, { priority: "P2" })
+		const finding = reconciledFinding(source, {
+			triage: triage({
+				trigger: "rare",
+				trigger_note: "callers.ts:20 reaches the cancelled persistence path during a documented shutdown race.",
+				safety_boundary: true,
+				safety_boundary_harm: "Data integrity: a cancelled supported call still overwrites persisted user state.",
+			}),
+		})
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P2")
+		expect(validated.findings[0].explanation).toBe(
+			`${source.finding.explanation}\nOrigin: introduced — The pinned base does not contain this path.\nTrigger: rare — callers.ts:20 reaches the cancelled persistence path during a documented shutdown race.\nSafety harm: Data integrity: a cancelled supported call still overwrites persisted user state.`,
+		)
+
+		const ordinary = reconciledFinding(source, {
+			triage: triage({
+				trigger: "rare",
+				trigger_note: "callers.ts:20 reaches the same path during the documented shutdown race.",
+			}),
+		})
+		const capped = await validateSemanticReconciliation(semantic([ordinary], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(capped.findings[0].priority).toBe("P3")
+	})
 
 	it("caps a contrived P2 trigger at P3 and records why", async () => {
 		const source = candidate("spec", 1)
@@ -2866,20 +3261,54 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.state.reconciliation.status).toBe("reconciled")
 	})
 
-	it("accepts older cached P2 records without triage only through the legacy recovery option", async () => {
+	it("accepts older cached P2 records without triage or verification only through legacy recovery", async () => {
 		const source = candidate("spec", 1)
 		const legacy = reconciledFinding(source)
 		Reflect.deleteProperty(legacy, "triage")
+		Reflect.deleteProperty(legacy, "verification")
 		const validated = await validateSemanticReconciliation(
 			semantic([legacy], [source]),
 			[source],
 			{ writer: "final", contextDir, outputDir },
 			{ allowLegacyMissingTriage: true },
 		)
-		expect(validated.findings[0].priority).toBe("P2")
-		expect(validated.findings[0]).not.toHaveProperty("origin")
-		expect(validated.findings[0]).not.toHaveProperty("deferred")
-		expect(validated.findings[0].explanation).toBe(source.finding.explanation)
+		expect(validated.findings).toEqual([
+			{ ...source.finding, id: "final-1", writer: "final", derived_from: [source.id] },
+		])
+	})
+
+	it("recovers a cached pre-verification record through finalizeReviewPanel unchanged", async () => {
+		const source = candidate("spec", 1)
+		const legacy = reconciledFinding(source)
+		Reflect.deleteProperty(legacy, "triage")
+		Reflect.deleteProperty(legacy, "verification")
+		const cached = semantic([legacy], [source])
+		const store = await makeStore([source])
+		await checkpointReviewPanelFallback(store, reviewPanelPaths(outputDir).findingsPath)
+		await store.update((state) => {
+			state.reconciliation = {
+				status: "reconciled",
+				reason: "Persisted before triage and verification were required.",
+				inputDigest: state.reconciliation.inputDigest,
+				semantic: cached,
+			}
+		})
+		let reconcileCalls = 0
+
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => {
+				reconcileCalls += 1
+				return cached
+			},
+		})
+
+		expect(reconcileCalls).toBe(0)
+		expect(result.state.reconciliation.status).toBe("reconciled")
+		expect(result.findings).toEqual([{ ...source.finding, id: "final-1", writer: "final", derived_from: [source.id] }])
 	})
 
 	it("maps legacy normal_use to occasional only during cached recovery", async () => {
@@ -2901,10 +3330,12 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0].explanation).toContain("Trigger: occasional")
 	})
 
-	it("requires no triage for P3 or P4 findings", async () => {
+	it("requires triage for P3 and only verification for a low-impact P4", async () => {
 		const candidates = [candidate("spec", 1, { priority: "P3" }), candidate("standards", 1, { priority: "P4" })]
 		const findings = candidates.map((source) => reconciledFinding(source))
-		expect(findings.every((finding) => finding.triage === undefined)).toBe(true)
+		expect(findings[0].triage).toBeDefined()
+		expect(findings[1].triage).toBeUndefined()
+		expect(findings.every((finding) => finding.verification !== undefined)).toBe(true)
 		const validated = await validateSemanticReconciliation(semantic(findings, candidates), candidates, {
 			writer: "final",
 			contextDir,

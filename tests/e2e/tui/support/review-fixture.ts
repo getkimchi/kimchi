@@ -263,11 +263,18 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 		safety_boundary: false,
 		safety_boundary_harm: "",
 	}
+	const verification = {
+		admission: "demonstrated_current_defect",
+		contrary_evidence: "consumers.ts:12 is the supported caller; contrary evidence and the base contract were checked.",
+		test_search: "Not a missing-test claim.",
+		discrepancy: "",
+	}
 	const warning = {
 		id: "changed-export",
 		...FIXTURE_FINDING,
 		type: outsideScope ? "security" : FIXTURE_FINDING.type,
 		candidate_ids: ["spec-1"],
+		verification,
 		triage: outsideScope
 			? {
 					...triage,
@@ -288,6 +295,7 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 		id: "critical-export",
 		...CRITICAL_FINDING,
 		candidate_ids: ["spec-2"],
+		verification,
 		triage: {
 			...triage,
 			trigger_note: "Verified: routes.ts:18 exposes the privileged path to every unauthenticated caller.",
