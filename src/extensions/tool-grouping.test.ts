@@ -2108,6 +2108,41 @@ describe("fold render patches", () => {
 			})
 		})
 
+		function tallTool(id: string, opts: { running?: boolean } = {}): any {
+			const tall = tool(id, opts)
+			tall.contentBox.children[1].render = () => longLines(`OUT_${id}`)
+			return tall
+		}
+
+		it("keeps a short open row without a footer while a running tool shows long output", () => {
+			withRows(30, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const output = text(chat(tool("A"), tallTool("B", { running: true })).render(80))
+				expect(output).toContain("result-A")
+				expect(output).toContain("OUT_B_39")
+				expect(output).not.toContain("click to collapse")
+			})
+		})
+
+		it("draws the footer of a long row above a tool that still runs", () => {
+			withRows(30, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const a = tallTool("A")
+				const parent = chat(a, tool("B", { running: true }))
+				const lines = plain(parent.render(80))
+				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
+				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(lineOf("click to collapse")).toBeGreaterThan(lineOf("OUT_A_39"))
+				expect(lineOf("call-B")).toBeGreaterThan(lineOf("click to collapse"))
+				expect(a.handleMouse(mouseAt(footerY(a)))).toEqual({ handled: true })
+				const folded = text(parent.render(80))
+				expect(folded).not.toContain("OUT_A_39")
+				expect(folded).toContain("call-B")
+			})
+		})
+
 		it("draws the footer of a long quiet-work row above the live note", () => {
 			withRows(2, () => {
 				settings.mode = "all"

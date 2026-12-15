@@ -333,10 +333,11 @@ export function planFold(
 		for (const member of rest) roles.set(member.ref, open || isLive(member, options.quiet) ? NORMAL : HIDDEN)
 		for (const member of visible) roles.set(member.ref, NORMAL)
 
-		// Visible parts stay on screen when the row folds, so they do not make the
-		// row longer. The regular TUI gets no mouse clicks, so it has no footer.
-		const footerOwner = open && !options.regularTui ? candidates.at(-1) : undefined
-		for (const member of candidates) {
+		// Visible and live parts stay on screen when the row folds, so they do not
+		// make the row longer. The regular TUI gets no mouse clicks, so it has no footer.
+		const measured = candidates.filter((member) => !isLive(member, options.quiet))
+		const footerOwner = open && !options.regularTui ? measured.at(-1) : undefined
+		for (const member of measured) {
 			memberPlacements.set(member.ref, { segment, ownsFooter: member === footerOwner })
 		}
 	}

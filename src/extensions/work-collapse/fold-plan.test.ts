@@ -317,6 +317,29 @@ describe("planFold member placement", () => {
 		expect(p.memberPlacementOf(units[1]!.ref)).toEqual({ segment: p.segments[0]!, ownsFooter: true })
 	})
 
+	it("gives a running tool no placement, so the last finished member owns the footer", () => {
+		const units = [t("A"), t("B"), t("C", { running: true })]
+		const p = planFold(units, "tools", () => true)
+		const segment = p.segments[0]!
+		expect(p.memberPlacementOf(units[0]!.ref)).toEqual({ segment, ownsFooter: false })
+		expect(p.memberPlacementOf(units[1]!.ref)).toEqual({ segment, ownsFooter: true })
+		expect(p.memberPlacementOf(units[2]!.ref)).toBeUndefined()
+	})
+
+	it("gives a running row owner no placement", () => {
+		const units = [t("A", { running: true }), t("B")]
+		const p = planFold(units, "tools", () => true)
+		expect(roles(units, p).A).toBe("row+self")
+		expect(p.memberPlacementOf(units[0]!.ref)).toBeUndefined()
+		expect(p.memberPlacementOf(units[1]!.ref)).toEqual({ segment: p.segments[0]!, ownsFooter: true })
+	})
+
+	it("keeps the placement of a running tool in quiet work, where folding hides it", () => {
+		const units = [t("A"), t("B", { running: true })]
+		const p = planFold(units, "tools", () => true, { quiet: true, turnActive: true })
+		expect(p.memberPlacementOf(units[1]!.ref)).toEqual({ segment: p.segments[0]!, ownsFooter: true })
+	})
+
 	it.each([true, false])("gives no member footer ownership in the regular TUI (quiet: %s)", (quietWork) => {
 		const units = [t("A"), t("B")]
 		const p = planFold(units, "tools", () => true, { quiet: quietWork, turnActive: false, regularTui: true })
