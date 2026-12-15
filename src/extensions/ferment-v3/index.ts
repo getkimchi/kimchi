@@ -134,12 +134,13 @@ export default function fermentV3Extension(pi: ExtensionAPI): void {
 				pr = await findRunPullRequest(run, directory, controller.signal)
 				if (pr || controller.signal.aborted) break
 			}
-			if (!pr) return
+			if (!pr || controller.signal.aborted) return
 			// The consent read can wait on the reporting queue lock, so it happens before the run is
 			// re-checked: a run that stops, is replaced or ends while it is pending sends no event, and
-			// nothing is awaited between the check and the emission itself.
+			// nothing is awaited between the check and the emission itself. A shutdown aborts this lookup,
+			// so a reload that restores the same run ID still ends this settlement: its context is stale.
 			const includePrUrl = await prUrlTelemetryAllowed()
-			if (currentFermentRun(sessionId)?.id !== run.id) return
+			if (controller.signal.aborted || currentFermentRun(sessionId)?.id !== run.id) return
 
 			data.publishSeen = false
 			const found = { ...run, pullRequestUrl: pr.url }

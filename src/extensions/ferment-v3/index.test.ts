@@ -317,6 +317,38 @@ describe("Ferment V3 lifecycle wiring", () => {
 		})
 	})
 
+	it("ends a settlement whose session reloaded while consent was pending, even when the run is restored", async () => {
+		const ctx = createContext({ cwd: "/work/widgets" })
+		const harness = await setup(ctx)
+		const active = run()
+		harness.api.appendEntry(FERMENT_RUN_ENTRY, active)
+		setCurrentFermentRun("test-session", active)
+		ctx.sessionManager.getBranch = () => [entry(active, "one")]
+		mocks.findPullRequest.mockResolvedValue(foundPR())
+		let releaseConsent: (() => void) | undefined
+		mocks.prUrlAllowed.mockImplementation(
+			() =>
+				new Promise<boolean>((resolve) => {
+					releaseConsent = () => resolve(true)
+				}),
+		)
+		await publish(harness, ctx)
+
+		const settling = harness.emit("agent_settled", { aborted: false }, ctx)
+		await vi.waitFor(() => expect(releaseConsent).toBeDefined())
+		// A reload while the consent read is pending restores the same run ID before consent answers.
+		await harness.emit("session_shutdown", { reason: "reload" }, ctx)
+		await harness.emit("session_start", { reason: "reload" }, ctx)
+		expect(isFermentRunActive("test-session")).toBe(true)
+		releaseConsent?.()
+		await settling
+
+		// The old settlement stops: no event, watch or finalization comes from its stale context.
+		expect(harness.emitEvent).not.toHaveBeenCalled()
+		expect(mocks.watch).not.toHaveBeenCalled()
+		expect(isFermentRunActive("test-session")).toBe(true)
+	})
+
 	it("looks for the run's PR in the checkout the model cd'd into, then in the session directory", async () => {
 		const ctx = createContext({ cwd: "/work" })
 		const harness = await setup(ctx)

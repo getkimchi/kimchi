@@ -155,7 +155,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 > (durations, counts, token totals). Plan text, prompts, results,
 > and file paths are never emitted.
 
-> **Privacy:** `ferment_v3.*` events carry IDs, enums, booleans and durations only. The one exception is `pr_url` on `ferment_v3.pr_opened`, which names the repository owner and name. It follows the user's PR-reporting choice rather than telemetry consent alone: it is sent only when that choice is on, or follows telemetry while telemetry is enabled, and is omitted when the choice cannot be read.
+> **Privacy:** `ferment_v3.*` events carry IDs, enums, booleans and durations only. The one exception is `pr_url` on `ferment_v3.pr_opened`, which names the provider host (for self-hosted GitHub Enterprise or GitLab, the company's server name), the repository owner and the repository name. It follows the user's PR-reporting choice rather than telemetry consent alone: it is sent only when that choice is on, or follows telemetry while telemetry is enabled, and is omitted when the choice cannot be read.
 
 > **Document CLI privacy:** `document_operation.completed` recognizes the canonical `kimchi doc-cli` route and the documented single-command Node fallback. `document_type` identifies the CLI family, not a sniffed file extension. Commands, paths, document contents, result text, and raw errors are never exported on this event. `error_code` is present only for nonzero exits and contains a known `DocumentErrorCode` or `unclassified`. Join `tool_use_id` to `command_executed` for exit codes, configured timeouts, nested attribution, and request traces; blocked or declined calls remain in `tool_outcome`.
 

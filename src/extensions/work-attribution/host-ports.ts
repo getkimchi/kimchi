@@ -37,7 +37,8 @@ const BRIDGE_E2E_SEAMS = new Set(["KIMCHI_E2E_COST_REPORT_REFRESH_MS"])
  *   gateway URLs against exactly these bases).
  * - `orgPolicy().resourceEnabled(id)` is `isResourceEnabled(id)`.
  * - `telemetryConsent()` is `isTelemetryEnabled()`.
- * - `reportingConsent()` is `readPrReportingConsent()` — a live read of the config-owned
+ * - `reportingConsent()` is `readLivePrReportingConsent()` (pr-cost-reporting/consent.ts, shared with
+ *   Ferment's PR-URL telemetry) — a live read of the config-owned
  *   `prReporting` key (undefined while unmigrated; "off" when the config is unreadable),
  *   never a cached value, so an explicit `/pr-reporting off` applies to the next read.
  * - `metric(m)` is `trackPRCostMetric(m)`.
