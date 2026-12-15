@@ -5,16 +5,20 @@ import {
 } from "@getkimchi/kimchi-bridge/reconcile"
 import {
 	adoptPrReportingConsent,
+	clearPrReportingPolicy,
 	configErrorMessage,
 	initializePrReportingConsent,
 	inspectPrReportingConsent,
 	type PrReportingConsent,
 	type PrReportingSync,
+	readPrReportingPolicy,
 	readPrReportingPreferences,
 	writePrReportingConflict,
 	writePrReportingConsent,
+	writePrReportingPolicy,
 	writePrReportingSynchronized,
 } from "../../config.js"
+import { prReportingEnforcement } from "./policy.js"
 
 export interface ConsentDecision {
 	action:
@@ -163,7 +167,7 @@ async function applyPrReportingChoice(
 }
 
 /** Reconcile only through validated public readers and guarded preference writes. */
-export async function reconcilePrReportingConsent(
+async function reconcileStoredPrReportingConsent(
 	agentDir: string,
 	configPath?: string,
 ): Promise<ConsentMigrationOutcome> {
@@ -213,6 +217,52 @@ export async function reconcilePrReportingConsent(
 	}
 }
 
+/** Apply or release organization enforcement without turning its mirror into a new user choice. */
+export async function reconcilePrReportingConsent(
+	agentDir: string,
+	configPath?: string,
+): Promise<ConsentMigrationOutcome> {
+	const enforcement = prReportingEnforcement()
+	const current = readPrReportingPolicy(configPath)
+	if (!current.policy && !current.invalid && !enforcement)
+		return reconcileStoredPrReportingConsent(agentDir, configPath)
+	try {
+		if (current.invalid) {
+			const preferences = readPrReportingPreferences(configPath)
+			if (preferences.invalidSync && !enforcement) return reconcileStoredPrReportingConsent(agentDir, configPath)
+			throw new Error("Invalid PR reporting policy metadata")
+		}
+		const preferences = readPrReportingPreferences(configPath)
+		const legacy = await readReportingConsentSnapshot(agentDir)
+		if (enforcement) {
+			if (current.policy) {
+				if (current.policy.enforcement !== enforcement) {
+					writePrReportingPolicy(enforcement, current.policy.previous, configPath)
+				}
+				return "unchanged"
+			}
+			const outcome = await reconcileStoredPrReportingConsent(agentDir, configPath)
+			const preferences = readPrReportingPreferences(configPath)
+			if (preferences.invalidSync) return "conflict"
+			// Off is only a restoration fallback when no readable choice survived activation.
+			writePrReportingPolicy(enforcement, preferences.consent ?? "off", configPath)
+			return outcome
+		}
+		const choice = preferences.consent ?? current.policy?.previous
+		if (!choice) throw new Error("Missing PR reporting choice before enforcement")
+		if (preferences.invalidSync) {
+			await recordPrReportingConflict(agentDir, choice, legacy, configPath)
+			return "conflict"
+		}
+		await applyPrReportingChoice(agentDir, choice, configPath, legacy.legacyVersion)
+		clearPrReportingPolicy(configPath)
+		return "synchronized"
+	} catch (error) {
+		console.error(`kimchi: could not reconcile PR reporting policy: ${configErrorMessage(error)}`)
+		return "error"
+	}
+}
+
 /**
  * Between starts, retry what a start would settle: a mirror write that did not land, or a choice
  * another build made meanwhile. The other holds need the user or a readable config, and
@@ -223,6 +273,8 @@ export async function settlePrReportingConsent(
 	agentDir: string,
 	configPath?: string,
 ): Promise<ConsentMigrationOutcome | undefined> {
+	if (prReportingEnforcement() || readPrReportingPolicy(configPath).policy)
+		return reconcilePrReportingConsent(agentDir, configPath)
 	const hold = inspectPrReportingConsent(configPath, agentDir).hold
 	if (hold !== "pending" && hold !== "mismatch") return undefined
 	return reconcilePrReportingConsent(agentDir, configPath)
@@ -234,6 +286,7 @@ export async function choosePrReportingConsent(
 	choice: Exclude<PrReportingConsent, "follow-telemetry">,
 	configPath?: string,
 ): Promise<ConsentMigrationOutcome> {
+	if (prReportingEnforcement()) return "unchanged"
 	let before: ReportingConsentSnapshot | undefined
 	try {
 		before = await readReportingConsentSnapshot(agentDir)

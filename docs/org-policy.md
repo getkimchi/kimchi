@@ -16,6 +16,8 @@ The policy follows the same account as model discovery: an environment key takes
 
 Permission restrictions, resource locks, hooks, managed redaction, and telemetry admission use the current policy. The TUI reloads an affected idle runtime when it needs a different set of registered resources or reporting context, preserving the chat. On ACP, new and reopened sessions use the new options and resources; an already-open session that needs rebinding asks the client to close and reopen it. No new ACP messages are required. Local resource overrides and saved telemetry consent aren't overwritten.
 
+`extensions.cost-per-pr` has a channel-specific meaning independent of Agent telemetry. Its `FORCE_ON` mandates detailed PR-cost reporting even when Agent telemetry is `FORCE_OFF`; `FORCE_OFF` disables that channel. The saved `prReporting` choice is not rewritten, and it takes effect again after the lock is relaxed. Agent telemetry `FORCE_OFF` alone is not a guarantee that PR/request metadata will stay local—policies that require that guarantee must disable Cost to PR attribution too.
+
 Telemetry collected under a retired identity or reporting policy is discarded. A request already sent can finish with its original headers, but no queued work or retry is sent under the retired revision.
 
 ## Diagnosing a missing file

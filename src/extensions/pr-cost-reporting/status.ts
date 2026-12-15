@@ -94,6 +94,22 @@ export interface ReportingConsentView {
 	 * legacy state has not landed, `mismatch` when that state was changed outside this session.
 	 */
 	paused?: { stored: PrReportingConsent; hold: "pending" | "mismatch" }
+	/** Mandatory Cost to PR policy state, independent of the saved choice and ordinary telemetry. */
+	enforcement?: "on" | "off"
+}
+
+function consentLabel(state: ReportingState, consent: ReportingConsentView | undefined): string {
+	if (!consent)
+		return `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
+	if (consent.enforcement) return `${consent.enforcement === "on" ? "Enabled" : "Disabled"} (enforced by organization)`
+	if (consent.paused) {
+		return consent.paused.hold === "pending"
+			? `Paused (saved choice "${consent.paused.stored}" not applied yet)`
+			: "Paused (choice changed outside this session)"
+	}
+	if (consent.value === "on") return "Enabled (from config)"
+	if (consent.value === "off") return "Disabled (from config)"
+	return `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`
 }
 
 /**
@@ -183,20 +199,7 @@ export function statusText(
 	const sections = [
 		...(problems.length ? [["Delivery problems", ...problems.flatMap((problem) => wrap(problem, "- "))]] : []),
 		[
-			...row(
-				"PR reporting",
-				!consent
-					? `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
-					: consent.paused
-						? consent.paused.hold === "pending"
-							? `Paused (saved choice "${consent.paused.stored}" not applied yet)`
-							: "Paused (choice changed outside this session)"
-						: consent.value === "on"
-							? "Enabled (from config)"
-							: consent.value === "off"
-								? "Disabled (from config)"
-								: `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`,
-			),
+			...row("PR reporting", consentLabel(state, consent)),
 			...(skipReason ? row("This session", "No uploads; local attribution continues", `Reason: ${skipReason}`) : []),
 			...(reconciliation?.running ? row("Reconciliation", ...reconciliationValues()) : []),
 			...row(

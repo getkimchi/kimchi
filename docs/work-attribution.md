@@ -551,6 +551,8 @@ The worker's health is kept once per Kimchi process, not per agent directory, be
 
 Cost per PR is listed in `/resources` like other built-in extensions and is on by default. Disabling it there, or with `kimchi resources disable extensions.cost-per-pr`, takes effect at the next start: Kimchi records no work, looks up no PRs, shows no `/work` or PR/MR status and uploads no PR cost reports. Other extensions stop recording work at once. Records already saved stay on disk.
 
+An organizational `FORCE_ON` on this resource also mandates detailed PR reporting over an explicit local opt-out, independently of Agent telemetry policy. `FORCE_OFF` suppresses it. Neither lock rewrites the saved `prReporting` preference; that preference applies again after the lock is relaxed. Soft ON/OFF defaults leave the choice with the user.
+
 ## What still needs work
 
 - **Shared costs:** a commit first listed in several PRs at once, and a work across repositories, keep requests without complete exclusive edit evidence shared.

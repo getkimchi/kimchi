@@ -2,20 +2,27 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as bridge from "@getkimchi/kimchi-bridge/reconcile"
-import { readReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
+import {
+	COST_PER_PR_RESOURCE_ID,
+	readReportingConsentSnapshot,
+	readReportingState,
+} from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	__resetPrReportingConflictFallbacksForTest,
 	initializePrReportingConsent,
 	type PrReportingConsent,
 	readPrReportingConsent,
+	readPrReportingPolicy,
 	readPrReportingPreferences,
 	writePrReportingConflict,
 	writePrReportingConsent,
 } from "../../config.js"
+import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { seedLegacyReportingEnabled, writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
-import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
+import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, decidePrReportingSync, reconcilePrReportingConsent } from "./consent-migration.js"
+import { effectivePrReportingConsent } from "./policy.js"
 
 installKimchiHostPorts()
 
@@ -28,6 +35,10 @@ beforeEach(() => {
 	mkdirSync(agentDir, { recursive: true })
 	configPath = join(directory, "config.json")
 	writeFileSync(configPath, "{}\n")
+	bridge.setDefaultHostPorts({
+		...kimchiHostPorts(),
+		reportingConsent: () => effectivePrReportingConsent(configPath, agentDir),
+	})
 	__resetPrReportingConflictFallbacksForTest()
 	// Public consent writes need Bun's ledger runtime. Keep reads and the tested
 	// application logic in Node, and preserve per-test failure overrides.
@@ -537,5 +548,56 @@ describe("real queue and config reconciliation", () => {
 			legacy: "on",
 		})
 		expect(readPrReportingConsent(configPath)).toBe("on")
+	})
+
+	it("forces reporting on during telemetry FORCE_OFF and restores the prior opt-out after version advances", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({
+			usageReporting: "FORCE_OFF",
+			resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" },
+		})
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+		expect(readPrReportingConsent(configPath)).toBe("off")
+		expect((await readReportingState(agentDir)).enabled).toBe(true)
+
+		await seedLegacyReportingEnabled(agentDir, true)
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("off")
+		expect(readPrReportingPreferences(configPath).sync).toMatchObject({
+			state: "synchronized",
+			config: "off",
+			legacy: "off",
+		})
+	})
+
+	it("restores a previous opt-in after a forced-off interval", async () => {
+		await choosePrReportingConsent(agentDir, "on", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_OFF" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "off", previous: "on" })
+		expect((await readReportingState(agentDir)).enabled).toBe(false)
+
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("does not activate forced reporting when its restoration record cannot be saved", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		chmodSync(directory, 0o500)
+		try {
+			await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+			await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("error")
+			expect(effectivePrReportingConsent(configPath)).toBe("off")
+			expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		} finally {
+			chmodSync(directory, 0o700)
+			await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		}
 	})
 })

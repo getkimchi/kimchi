@@ -26,6 +26,7 @@ import {
 	reconcilePrReportingConsent,
 	settlePrReportingConsent,
 } from "./consent-migration.js"
+import { prReportingEnforcement } from "./policy.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const ARGUMENT_COMPLETIONS = [
@@ -58,7 +59,9 @@ async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
  * skipped that would have run.
  */
 function consentHeld(): boolean {
-	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
+	return (
+		prReportingEnforcement() === undefined && inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
+	)
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
@@ -130,7 +133,12 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		const pending = consentMigration
 		const migration = await pending
 		if (migration === "error" && consentMigration === pending) consentMigration = undefined
-		if ((migration === "conflict" || migration === "blocked") && event.reason !== "resume" && ctx.hasUI)
+		if (
+			(migration === "conflict" || migration === "blocked") &&
+			!prReportingEnforcement() &&
+			event.reason !== "resume" &&
+			ctx.hasUI
+		)
 			ctx.ui.notify(CONFLICT_WARNING, "warning")
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
@@ -170,6 +178,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			}
 			try {
 				if (command === "on" || command === "off") {
+					const enforcement = prReportingEnforcement()
+					if (enforcement) {
+						if (command === "on" && enforcement === "on" && started && stop) requestWorkReconciliation()
+						ctx.ui.notify(
+							`PR reporting is ${enforcement === "on" ? "enabled" : "disabled"} by your organization's Cost to PR attribution policy. The saved preference is unchanged.`,
+							"info",
+						)
+						return
+					}
 					const result = await choosePrReportingConsent(consentAgentDir(), command)
 					if (result !== "synchronized") {
 						if (hasPrReportingConflict()) {
@@ -194,7 +211,8 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					await consentMigration
 					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
 					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
-					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
+					const enforcement = prReportingEnforcement()
+					if (!enforcement && hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const now = Date.now()
 					const startedAt = reconciliationStartedAt()
 					const reconciliationStatus = readReconciliationStatus(getAgentDir())
@@ -206,10 +224,11 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 						readOutboxStatus(getAgentDir()),
 						// The config key wins once it exists; before that the legacy state.json
 						// value is the only recorded choice.
-						consent && {
-							value: consent,
+						(consent || enforcement) && {
+							value: consent ?? "off",
 							telemetryEnabled: isTelemetryEnabled(),
 							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
+							enforcement,
 						},
 						{
 							status: reconciliationStatus,
