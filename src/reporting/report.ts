@@ -20,7 +20,7 @@ export interface ReportDestination {
 export interface ReportingOptions {
 	gate: ReportingGate
 	facts: () => ProcessFacts
-	pendingPath: string
+	pendingDir: string
 	/** Loaded on the first send, so a run without problems never pays for it. */
 	loadDestination: (canSend: () => boolean) => Promise<ReportDestination>
 	now?: () => number
@@ -47,11 +47,16 @@ interface SessionState {
 	pairs: Map<string, PairState>
 }
 
+interface HeldReport {
+	account: string | undefined
+	record: ProblemRecord
+}
+
 interface Runtime {
 	options: ReportingOptions
 	chain: Promise<void>
 	queued: number
-	destination?: ReportDestination
+	destination?: { destination: ReportDestination; revision: number }
 }
 
 const HELD_LIMIT = 50
@@ -64,7 +69,7 @@ const COOLDOWN_MS = 5_000
 
 let runtime: Runtime | undefined
 let disabled = false
-let held: ProblemRecord[] = []
+let held: HeldReport[] = []
 let sessions = new Map<string, SessionState>()
 let handledTimes: number[] = []
 let lastHandled = new Map<string, number>()
@@ -88,8 +93,8 @@ function withFacts(record: ProblemRecord, options: ReportingOptions): ProblemRec
 	}
 }
 
-function hold(record: ProblemRecord): void {
-	if (held.length < HELD_LIMIT) held.push(record)
+function hold(record: ProblemRecord, account: string | undefined): void {
+	if (held.length < HELD_LIMIT) held.push({ account, record })
 }
 
 function canRouteHandled(record: ProblemRecord, options?: ReportingOptions): boolean {
@@ -127,15 +132,19 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 			runtimeForRecord.options.gate.revision() !== revision
 		)
 			return
-		if (!runtimeForRecord.destination) {
+		let activeDestination = runtimeForRecord.destination
+		if (!activeDestination || activeDestination.revision !== revision) {
+			let destination: ReportDestination
 			try {
-				runtimeForRecord.destination = await runtimeForRecord.options.loadDestination(
-					() => runtimeForRecord.options.gate.state() === "allowed",
+				destination = await runtimeForRecord.options.loadDestination(
+					() =>
+						runtimeForRecord.options.gate.state() === "allowed" &&
+						runtimeForRecord.options.gate.revision() === revision,
 				)
 			} catch {
-				runtimeForRecord.destination = undefined
 				return
 			}
+			activeDestination = { destination, revision }
 		}
 		if (
 			runtime !== runtimeForRecord ||
@@ -143,11 +152,12 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 			runtimeForRecord.options.gate.revision() !== revision
 		)
 			return
+		runtimeForRecord.destination = activeDestination
 		try {
-			await runtimeForRecord.destination.send(record)
+			await activeDestination.destination.send(record)
 		} catch {
 			// A broken destination is retried from construction on the next record.
-			runtimeForRecord.destination = undefined
+			if (runtimeForRecord.destination === activeDestination) runtimeForRecord.destination = undefined
 		}
 	} catch {
 		// A failed report is intentionally unrecoverable.
@@ -171,7 +181,7 @@ function route(record: ProblemRecord): void {
 	if (disabled || !canRouteHandled(record)) return
 	const active = runtime
 	if (!active) {
-		hold(record)
+		hold(record, undefined)
 		return
 	}
 	switch (active.options.gate.state()) {
@@ -179,7 +189,7 @@ function route(record: ProblemRecord): void {
 			queue(active, record)
 			break
 		case "unknown":
-			hold(record)
+			hold(record, active.options.gate.account())
 			break
 		case "denied":
 			break
@@ -191,16 +201,20 @@ function gateChanged(changedRuntime: Runtime): void {
 	try {
 		switch (changedRuntime.options.gate.state()) {
 			case "allowed": {
+				const account = changedRuntime.options.gate.account()
 				const waiting = held
 				held = []
-				for (const record of waiting) queue(changedRuntime, record)
-				for (const record of takePending(changedRuntime.options.pendingPath, clock(changedRuntime.options)))
-					queue(changedRuntime, record)
+				for (const entry of waiting) {
+					if (entry.account === account) queue(changedRuntime, entry.record)
+				}
+				for (const entry of takePending(changedRuntime.options.pendingDir, clock(changedRuntime.options))) {
+					if (entry.account === account) queue(changedRuntime, entry.record)
+				}
 				break
 			}
 			case "denied":
 				held = []
-				clearPending(changedRuntime.options.pendingPath)
+				clearPending(changedRuntime.options.pendingDir)
 				break
 			case "unknown":
 				break
@@ -218,8 +232,16 @@ export function initReporting(options: ReportingOptions): void {
 		} catch {
 			// The previous gate is already unreachable.
 		}
+		try {
+			runtime?.options.gate.dispose()
+		} catch {
+			// The previous gate is already unreachable.
+		}
 		const next: Runtime = { options, chain: Promise.resolve(), queued: 0 }
 		runtime = next
+		for (const entry of held) {
+			if (entry.account === undefined) entry.account = options.gate.account()
+		}
 		unsubscribeGate = options.gate.onChange(() => gateChanged(next))
 		gateChanged(next)
 	} catch {
@@ -323,6 +345,11 @@ export function disableReporting(): void {
 		// The gate is already unreachable.
 	}
 	unsubscribeGate = undefined
+	try {
+		runtime?.options.gate.dispose()
+	} catch {
+		// The gate is already unreachable.
+	}
 	runtime = undefined
 	sessions = new Map()
 }
@@ -332,8 +359,11 @@ export async function flushReporting(timeoutMs = 2000): Promise<void> {
 		const active = runtime
 		if (!active) return
 		if (active.options.gate.state() === "unknown" && held.length > 0) {
-			const pending = held.map((record) => withFacts(record, active.options))
-			appendPending(active.options.pendingPath, pending, clock(active.options))
+			const pending = held.map((entry) => ({
+				account: entry.account ?? active.options.gate.account(),
+				record: withFacts(entry.record, active.options),
+			}))
+			appendPending(active.options.pendingDir, pending, clock(active.options))
 			held = []
 		}
 		if (active.queued === 0 && active.destination === undefined) return
@@ -342,7 +372,7 @@ export async function flushReporting(timeoutMs = 2000): Promise<void> {
 		const work = (async () => {
 			await active.chain
 			if (runtime !== active || !active.destination) return
-			await active.destination.flush(Math.max(0, timeoutMs - (Date.now() - started)))
+			await active.destination.destination.flush(Math.max(0, timeoutMs - (Date.now() - started)))
 		})().catch(() => {})
 		let timer: NodeJS.Timeout | undefined
 		try {

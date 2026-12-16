@@ -35,7 +35,7 @@ export function startReporting(options: {
 					...(clientName !== undefined ? { clientName } : {}),
 				}
 			},
-			pendingPath: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "pending-reports.json"),
+			pendingDir: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "pending-reports"),
 			loadDestination: async (canSend) => {
 				const { createSentryDestination } = await import("./sentry.js")
 				return createSentryDestination({

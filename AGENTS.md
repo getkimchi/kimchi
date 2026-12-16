@@ -24,7 +24,7 @@ You are editing the kimchi coding harness. This repo extends the pi-mono SDK (`@
 - **Resources** — `isResourceEnabled()` in `src/resources/store.ts`.
 - **Permission modes** — `src/extensions/permissions/policy.ts`.
 - **Managed redaction** — `getManagedRedactionPolicy()` in `src/extensions/pii-redaction/config.ts`.
-- **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
+- **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`; `userAllowsErrorReporting()` parses the error-reporting switch and telemetry setting. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
 
 ## Development patterns
 

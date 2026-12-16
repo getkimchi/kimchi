@@ -69,6 +69,25 @@ describe("reporting gate environment and client switches", () => {
 })
 
 describe("reporting gate policy state", () => {
+	it("exposes the hashed account even while policy is unavailable", async () => {
+		await initOrgPolicy(credential, {
+			endpoint,
+			cachePath: cachePath(),
+			preflightFailure: "oauth-refresh",
+			reportingIdentity: "AccountHash123",
+		})
+		expect(gate().account()).toBe("AccountHash123")
+	})
+
+	it("dispose stops policy notifications", async () => {
+		const subject = gate()
+		const listener = vi.fn()
+		subject.onChange(listener)
+		subject.dispose()
+		await seedPolicy("FORCE_ON")
+		expect(listener).not.toHaveBeenCalled()
+	})
+
 	it("uses the user choice when there is no credential", () => {
 		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
 		expect(gate().state()).toBe("allowed")

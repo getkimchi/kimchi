@@ -207,6 +207,53 @@ describe("Sentry destination", () => {
 		expect(subject.sinkPath && existsSync(subject.sinkPath)).toBe(false)
 	})
 
+	it("binds buffered logs and later sends to their destination revision", async () => {
+		const sinkPath = join(temporaryDirectory(), "revision.ndjson")
+		const accountHash = "privateReportingIdentityHash123"
+		let revision = 1
+		let dispatched = 0
+		initReporting({
+			gate: {
+				state: () => "allowed",
+				revision: () => revision,
+				account: () => accountHash,
+				onChange: () => () => {},
+				dispose: () => {},
+			},
+			facts,
+			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			loadDestination: async (canSend) => {
+				const destination = createSentryDestination({
+					dsn: "http://public@localhost/1",
+					release: "1.2.3",
+					environment: "test",
+					canSend,
+					sinkPath,
+				})
+				return {
+					send(record) {
+						dispatched++
+						destination.send(record)
+					},
+					flush: (timeoutMs) => destination.flush(timeoutMs),
+				}
+			},
+		})
+		reportProblem({ sessionId: SESSION_ID, site: "model_request", reason: "bad_request", class: "handled" })
+		await vi.waitFor(() => expect(dispatched).toBe(1))
+
+		revision = 2
+		await flushReporting()
+		expect(existsSync(sinkPath)).toBe(false)
+
+		reportProblem({ sessionId: SESSION_ID, site: "model_request", reason: "provider_5xx", class: "handled" })
+		await flushReporting()
+		expect(dispatched).toBe(2)
+		expect(logItems(sinkPath)).toHaveLength(1)
+		expect(logItems(sinkPath)[0]).toMatchObject({ body: "model_request: provider_5xx" })
+		expect(readFileSync(sinkPath, "utf8")).not.toContain(accountHash)
+	})
+
 	it("adds no process listeners", async () => {
 		const listenerCounts = () =>
 			Object.fromEntries(
@@ -278,9 +325,15 @@ describe("Sentry content boundaries", () => {
 		const subject = fixture()
 		resetReportingForTests()
 		initReporting({
-			gate: { state: () => "allowed", revision: () => 1, onChange: () => () => {} },
+			gate: {
+				state: () => "allowed",
+				revision: () => 1,
+				account: () => "AccountA",
+				onChange: () => () => {},
+				dispose: () => {},
+			},
 			facts,
-			pendingPath: join(temporaryDirectory(), "pending.json"),
+			pendingDir: join(temporaryDirectory(), "pending-reports"),
 			loadDestination: async () => subject.destination,
 		})
 		for (const [index, { message }] of seeds.entries()) {

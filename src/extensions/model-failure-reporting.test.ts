@@ -52,9 +52,15 @@ function harness(options: { subagent?: boolean } = {}) {
 beforeEach(() => {
 	sent = []
 	initReporting({
-		gate: { state: () => "allowed", revision: () => 1, onChange: () => () => {} },
+		gate: {
+			state: () => "allowed",
+			revision: () => 1,
+			account: () => "AccountA",
+			onChange: () => () => {},
+			dispose: () => {},
+		},
 		facts: () => ({ version: "1.2.3", channel: "release", os: "darwin", arch: "arm64", runMode: "acp" }),
-		pendingPath: "/tmp/kimchi-model-failure-reporting-test-pending.json",
+		pendingDir: "/tmp/kimchi-model-failure-reporting-test-pending",
 		loadDestination: async () => ({
 			send: (record) => sent.push(record),
 			flush: async () => true,

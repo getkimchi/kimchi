@@ -1,16 +1,20 @@
-import { readTelemetryConfig } from "../config.js"
-import { getOrgPolicyStatus, getOrgReportingRevision, onOrgPolicyChange } from "../org-policy.js"
-import { enforceTelemetryEnabled } from "../telemetry-policy.js"
+import {
+	getOrgPolicyStatus,
+	getOrgReportingIdentity,
+	getOrgReportingRevision,
+	onOrgPolicyChange,
+} from "../org-policy.js"
+import { enforceTelemetryEnabled, userAllowsErrorReporting } from "../telemetry-policy.js"
 
 export type GateState = "unknown" | "denied" | "allowed"
 
 export interface ReportingGate {
 	state(): GateState
 	revision(): number
+	account(): string
 	onChange(listener: () => void): () => void
+	dispose(): void
 }
-
-export const ERROR_REPORTING_ENV = "KIMCHI_ERROR_REPORTING"
 
 /** ACP clients that get no automatic reports. Empty: reporting is on for every client. */
 export const REPORTING_DISABLED_ACP_CLIENTS: ReadonlySet<string> = new Set()
@@ -32,7 +36,7 @@ export function createReportingGate(options: {
 
 	// Create only after OrgPolicyLifecycle.startup(): before then no-credential
 	// describes an unperformed lookup rather than a settled policy result.
-	onOrgPolicyChange(() => {
+	const unsubscribePolicy = onOrgPolicyChange(() => {
 		try {
 			rememberedRevision = getOrgReportingRevision()
 		} catch {
@@ -53,14 +57,7 @@ export function createReportingGate(options: {
 				const clientName = options.clientName()
 				if (clientName !== undefined && disabledClients.has(clientName)) return "denied"
 
-				const environment = env[ERROR_REPORTING_ENV]?.trim().toLowerCase()
-				const switchEnabled = !(
-					environment === "0" ||
-					environment === "false" ||
-					environment === "off" ||
-					environment === "no"
-				)
-				const userEnabled = switchEnabled && readTelemetryConfig().enabled
+				const userEnabled = userAllowsErrorReporting(env)
 				const kind = getOrgPolicyStatus().kind
 				const known = kind === "fresh" || kind === "cached" || kind === "no-credential"
 				if (!known || rememberedRevision !== getOrgReportingRevision()) return userEnabled ? "unknown" : "denied"
@@ -77,9 +74,20 @@ export function createReportingGate(options: {
 				return rememberedRevision
 			}
 		},
+		account(): string {
+			try {
+				return getOrgReportingIdentity() ?? ""
+			} catch {
+				return ""
+			}
+		},
 		onChange(listener: () => void): () => void {
 			listeners.add(listener)
 			return () => listeners.delete(listener)
+		},
+		dispose(): void {
+			unsubscribePolicy()
+			listeners.clear()
 		},
 	}
 }

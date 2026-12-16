@@ -21,7 +21,7 @@ The rules apply in this order:
 3. If organization policy is not known, nothing is sent. User-enabled records are held; user-disabled records are dropped.
 4. Once policy is known, the organization decision wins in both directions. `FORCE_OFF` drops reports even when the user opted in. `FORCE_ON` permits them even when the user opted out through the environment, the telemetry setting, or both.
 
-Before policy is known, records only stay in memory. At shutdown they move to `pending-reports.json` in the agent directory. The file keeps at most 20 records for seven days, is capped at 256 KB, and is written with mode `0600`. A later allowed process claims it by rename before sending; a denied process clears it. Records associated with a different account revision are dropped rather than sent.
+Before policy is known, records only stay in memory. At shutdown they move to uniquely named files in the agent directory's `pending-reports` folder. Each file holds at most 20 records for seven days, is capped at 256 KB, and is written with mode `0600`; the folder keeps the newest 20 report files. A later allowed process claims each file by rename before sending, and a denied process clears them. A waiting report is sent only under the account that made it: its account hash stays outside the report, and another account drops it.
 
 ## Adding a reporting source
 

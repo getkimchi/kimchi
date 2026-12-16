@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -130,11 +130,22 @@ describe("ACP integration — error reporting", () => {
 		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
 	})
 
-	it("holds reports in the pending file while organization policy is unknown", async () => {
+	it("holds one entry in a pending-report file while organization policy is unknown", async () => {
 		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-policy-unknown")
-		await runThreeFailures(current)
+		const sessionId = await newSession(current, current.workDir)
+		await prompt(current, sessionId, PROMPT_SEED)
 		await stopThroughStdin(current)
 		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
-		expect(existsSync(join(current.homeDir, ".config", "kimchi", "harness", "pending-reports.json"))).toBe(true)
+		const pendingDir = join(current.homeDir, ".config", "kimchi", "harness", "pending-reports")
+		const files = readdirSync(pendingDir)
+		expect(files).toHaveLength(1)
+		const pending = JSON.parse(readFileSync(join(pendingDir, files[0]), "utf8")) as {
+			v: number
+			reports: Array<{ account: string; report: Record<string, unknown> }>
+		}
+		expect(pending.v).toBe(1)
+		expect(pending.reports).toHaveLength(1)
+		expect(pending.reports[0].account).toMatch(/^[A-Za-z0-9]{0,128}$/)
+		expect(pending.reports[0].report).toMatchObject({ v: 1, site: "model_request", reason: "bad_request" })
 	})
 })

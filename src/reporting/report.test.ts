@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -40,19 +40,24 @@ function problemRecord(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 	}
 }
 
-function fakeGate(initial: GateState = "allowed") {
+function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
 	let state = initial
 	let revision = 1
+	let account = initialAccount
 	const listeners = new Set<() => void>()
 	const gate: ReportingGate = {
 		state: () => state,
 		revision: () => revision,
+		account: () => account,
 		onChange(listener) {
 			listeners.add(listener)
 			return () => {
 				listeners.delete(listener)
 			}
 		},
+		dispose: vi.fn(() => {
+			listeners.clear()
+		}),
 	}
 	return {
 		gate,
@@ -62,6 +67,9 @@ function fakeGate(initial: GateState = "allowed") {
 		},
 		setRevision(next: number) {
 			revision = next
+		},
+		setAccount(next: string) {
+			account = next
 		},
 	}
 }
@@ -84,24 +92,24 @@ function temporaryDirectory(prefix: string): string {
 	return directory
 }
 
-function fixture(initial: GateState = "allowed", existingPendingPath?: string) {
+function fixture(initial: GateState = "allowed", existingPendingDir?: string, initialAccount = "AccountA") {
 	const directory = temporaryDirectory("reporting-report-")
-	const pendingPath = existingPendingPath ?? join(directory, "pending-reports.json")
-	const gate = fakeGate(initial)
+	const pendingDir = existingPendingDir ?? join(directory, "pending-reports")
+	const gate = fakeGate(initial, initialAccount)
 	const destination = destinationFixture()
 	let now = NOW
 	const loadDestination = vi.fn(async (): Promise<ReportDestination> => destination.destination)
 	initReporting({
 		gate: gate.gate,
 		facts: () => facts(),
-		pendingPath,
+		pendingDir,
 		loadDestination,
 		now: () => now,
 	})
 	return {
 		...gate,
 		...destination,
-		pendingPath,
+		pendingDir,
 		loadDestination,
 		advance(milliseconds: number) {
 			now += milliseconds
@@ -160,23 +168,65 @@ describe("report routing", () => {
 		expect(held.sent).toHaveLength(1)
 	})
 
+	it("drops a held report under another account and sends a held report under its own account", async () => {
+		const other = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		other.setAccount("AccountB")
+		other.setRevision(2)
+		other.setState("allowed")
+		await flushReporting()
+		expect(other.sent).toEqual([])
+
+		resetReportingForTests()
+		const own = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		own.setState("allowed")
+		await flushReporting()
+		expect(own.sent).toHaveLength(1)
+	})
+
+	it("drops another account's pending report and sends its own pending report once", async () => {
+		const pendingDir = join(temporaryDirectory("reporting-account-pending-"), "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const other = fixture("allowed", pendingDir, "AccountB")
+		await flushReporting()
+		expect(other.sent).toEqual([])
+		expect(readdirSync(pendingDir)).toEqual([])
+
+		resetReportingForTests()
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const own = fixture("allowed", pendingDir, "AccountA")
+		await flushReporting()
+		own.setState("allowed")
+		await flushReporting()
+		expect(own.sent).toHaveLength(1)
+		expect(readdirSync(pendingDir)).toEqual([])
+	})
+
+	it("sends pre-initialization reports under the first account", async () => {
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		const subject = fixture("allowed", undefined, "FirstAccount")
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+	})
+
 	it("clears held and pending records when denied", async () => {
 		const directory = temporaryDirectory("reporting-denied-")
-		const pendingPath = join(directory, "pending-reports.json")
-		appendPending(pendingPath, [problemRecord()], NOW)
-		const subject = fixture("unknown", pendingPath)
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("unknown", pendingDir)
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
 		subject.setState("denied")
 		await flushReporting()
 		expect(subject.sent).toEqual([])
-		expect(existsSync(pendingPath)).toBe(false)
+		expect(existsSync(pendingDir)).toBe(false)
 	})
 
 	it("writes unknown reports to pending at flush", async () => {
 		const subject = fixture("unknown")
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
 		await flushReporting()
-		expect(existsSync(subject.pendingPath)).toBe(true)
+		expect(existsSync(subject.pendingDir)).toBe(true)
 		expect(subject.sent).toEqual([])
 	})
 
@@ -185,28 +235,28 @@ describe("report routing", () => {
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
 		await flushReporting()
 		resetReportingForTests()
-		const second = fixture("allowed", first.pendingPath)
+		const second = fixture("allowed", first.pendingDir)
 		await flushReporting()
 		expect(second.sent).toHaveLength(1)
-		expect(existsSync(first.pendingPath)).toBe(false)
+		expect(readdirSync(first.pendingDir)).toEqual([])
 	})
 
 	it("drops pending reports under a denied gate", async () => {
 		const directory = temporaryDirectory("reporting-pending-denied-")
-		const pendingPath = join(directory, "pending-reports.json")
-		appendPending(pendingPath, [problemRecord({ facts: facts("old-process") })], NOW)
-		const subject = fixture("denied", pendingPath)
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord({ facts: facts("old-process") }) }], NOW)
+		const subject = fixture("denied", pendingDir)
 		await flushReporting()
 		expect(subject.sent).toEqual([])
 		expect(subject.loadDestination).not.toHaveBeenCalled()
-		expect(existsSync(pendingPath)).toBe(false)
+		expect(existsSync(pendingDir)).toBe(false)
 	})
 
 	it("preserves the facts of the process that wrote the pending report", async () => {
 		const directory = temporaryDirectory("reporting-pending-facts-")
-		const pendingPath = join(directory, "pending-reports.json")
-		appendPending(pendingPath, [problemRecord({ facts: facts("old-process") })], NOW)
-		const subject = fixture("allowed", pendingPath)
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord({ facts: facts("old-process") }) }], NOW)
+		const subject = fixture("allowed", pendingDir)
 		await flushReporting()
 		expect(subject.sent[0]?.facts?.version).toBe("old-process")
 	})
@@ -222,7 +272,7 @@ describe("report routing", () => {
 		initReporting({
 			gate: gate.gate,
 			facts: () => facts(),
-			pendingPath: join(temporaryDirectory("reporting-revision-"), "pending.json"),
+			pendingDir: join(temporaryDirectory("reporting-revision-"), "pending-reports"),
 			loadDestination,
 		})
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
@@ -243,7 +293,7 @@ describe("report routing", () => {
 		initReporting({
 			gate: gate.gate,
 			facts: () => facts(),
-			pendingPath: join(temporaryDirectory("reporting-load-"), "pending.json"),
+			pendingDir: join(temporaryDirectory("reporting-load-"), "pending-reports"),
 			loadDestination,
 		})
 		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
@@ -437,7 +487,7 @@ describe("content safety and failure containment", () => {
 		initReporting({
 			gate: gate.gate,
 			facts: () => facts(),
-			pendingPath: join(temporaryDirectory("reporting-flush-"), "pending.json"),
+			pendingDir: join(temporaryDirectory("reporting-flush-"), "pending-reports"),
 			loadDestination: async () => destination,
 		})
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })

@@ -10,6 +10,7 @@ import {
 	isTelemetryPolicyEnforced,
 	readEffectiveTelemetryConfig,
 	usageReportingPolicy,
+	userAllowsErrorReporting,
 } from "./telemetry-policy.js"
 
 /** Seed the policy holder with a usage-reporting-only directive via the shared test helper. */
@@ -30,6 +31,18 @@ function configWith(enabled: boolean): TelemetryConfig {
 		apiKey: "key",
 	}
 }
+
+describe("userAllowsErrorReporting", () => {
+	it("combines the error-reporting switch with the raw telemetry setting", () => {
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
+		expect(userAllowsErrorReporting({})).toBe(true)
+		for (const value of ["0", "false", " OFF ", "No"]) {
+			expect(userAllowsErrorReporting({ KIMCHI_ERROR_REPORTING: value })).toBe(false)
+		}
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "false")
+		expect(userAllowsErrorReporting({})).toBe(false)
+	})
+})
 
 describe("usageReportingPolicy / isTelemetryPolicyEnforced", () => {
 	it("reports no policy when the holder is empty (fail open)", async () => {

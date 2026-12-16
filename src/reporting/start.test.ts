@@ -25,7 +25,13 @@ function options(version: string) {
 }
 
 beforeEach(() => {
-	createReportingGateMock.mockReturnValue({ state: () => "allowed", revision: () => 1, onChange: () => () => {} })
+	createReportingGateMock.mockReturnValue({
+		state: () => "allowed",
+		revision: () => 1,
+		account: () => "AccountA",
+		onChange: () => () => {},
+		dispose: () => {},
+	})
 	createSentryDestinationMock.mockReturnValue({ send() {}, flush: async () => true })
 })
 
@@ -83,10 +89,10 @@ describe("reporting startup", () => {
 		)
 	})
 
-	it("creates no pending file in a dark build", () => {
+	it("creates no pending directory in a dark build", () => {
 		const agentDirectory = temporaryDirectory()
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDirectory)
 		startReporting(options("0.0.0"))
-		expect(existsSync(join(agentDirectory, "pending-reports.json"))).toBe(false)
+		expect(existsSync(join(agentDirectory, "pending-reports"))).toBe(false)
 	})
 })
