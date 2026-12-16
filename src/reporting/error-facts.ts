@@ -18,6 +18,7 @@ export interface ErrorFacts {
 export const OWN_FIXED_MESSAGE_ERRORS: ReadonlySet<string> = new Set()
 
 const ERROR_TYPE = /^[A-Za-z_$][\w$]{0,63}$/
+const STACK_ERROR_TYPE = /^([A-Za-z_$][\w$]{0,63}): /
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,39}$/
 const FRAME_FUNCTION = /^[\w$.<>[\] #]{1,100}$/
 const MESSAGE_PREFIX = /^[A-Za-z][A-Za-z0-9_]{1,39}: /
@@ -110,21 +111,35 @@ function parseFrames(stack: string): ReportFrame[] {
 	return frames
 }
 
+function describeErrorParts(type: string, message: unknown, stack: unknown, own: boolean, code?: string): ErrorFacts {
+	const facts: ErrorFacts = {
+		type,
+		...(code !== undefined ? { code } : {}),
+	}
+	if (typeof message === "string") facts.message = cleanMessage(message, own)
+	if (typeof stack === "string") {
+		const frames = parseFrames(stack)
+		if (frames.length > 0) facts.frames = frames
+	}
+	return facts
+}
+
+export function describeErrorText(message: unknown, stack: unknown): ErrorFacts {
+	try {
+		const firstLine = typeof stack === "string" ? stack.split(/\r?\n/, 1)[0] : ""
+		const type = STACK_ERROR_TYPE.exec(firstLine)?.[1] ?? "Error"
+		return describeErrorParts(type, message, stack, false)
+	} catch {
+		return { type: "Error" }
+	}
+}
+
 export function describeError(error: unknown, ownErrors: ReadonlySet<string> = OWN_FIXED_MESSAGE_ERRORS): ErrorFacts {
 	try {
 		if (!(error instanceof Error)) return { type: "NonError" }
 		const type = cleanType(error)
 		const code = cleanCode((error as Error & { code?: unknown }).code)
-		const facts: ErrorFacts = {
-			type,
-			...(code !== undefined ? { code } : {}),
-		}
-		if (typeof error.message === "string") facts.message = cleanMessage(error.message, ownErrors.has(type))
-		if (typeof error.stack === "string") {
-			const frames = parseFrames(error.stack)
-			if (frames.length > 0) facts.frames = frames
-		}
-		return facts
+		return describeErrorParts(type, error.message, error.stack, ownErrors.has(type), code)
 	} catch {
 		return { type: "Error" }
 	}

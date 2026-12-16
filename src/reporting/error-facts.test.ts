@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { describeError } from "./error-facts.js"
+import { describeError, describeErrorText } from "./error-facts.js"
 
 class OwnFixedError extends Error {
 	name = "OwnFixedError"
@@ -106,6 +106,30 @@ describe("describeError stack frames", () => {
 
 		error.stack = `${"x".repeat(64_001)}\n    at late (/tmp/late.ts:1:2)`
 		expect(describeError(error).frames).toBeUndefined()
+	})
+})
+
+describe("describeErrorText", () => {
+	it("takes the type from the stack and shares message and frame cleaning", () => {
+		expect(
+			describeErrorText(
+				"Command failed: private 42",
+				"ExtensionError: private heading\n    at run (/Users/alice/private/runner.ts:10:20)",
+			),
+		).toEqual({
+			type: "ExtensionError",
+			message: "Command failed",
+			frames: [{ function: "run", filename: "runner.ts", lineno: 10, colno: 20 }],
+		})
+	})
+
+	it("falls back to Error and omits non-string message and stack fields", () => {
+		expect(describeErrorText("private 42", "not a class heading\nplain text")).toEqual({
+			type: "Error",
+			message: "private <n>",
+		})
+		expect(describeErrorText(undefined, null)).toEqual({ type: "Error" })
+		expect(describeErrorText(42, { stack: "private" })).toEqual({ type: "Error" })
 	})
 })
 

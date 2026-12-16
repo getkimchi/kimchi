@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { GateState, ReportingGate } from "./gate.js"
-import { appendPending } from "./pending.js"
+import { appendPending, takePending } from "./pending.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import {
 	disableReporting,
@@ -210,6 +210,72 @@ describe("report routing", () => {
 		expect(subject.sent).toHaveLength(1)
 	})
 
+	it.each(["allowed", "unknown"] as const)("persists synchronously under the %s gate", (state) => {
+		const subject = fixture(state)
+		reportProblem(
+			{
+				site: "crash",
+				reason: "uncaught_exception",
+				class: "issue",
+				errorText: { message: "timer failed: privateSeed", stack: "Error: timer failed: privateSeed" },
+			},
+			{ persist: true },
+		)
+
+		expect(readdirSync(subject.pendingDir)).toHaveLength(1)
+		expect(subject.sent).toEqual([])
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		expect(takePending(subject.pendingDir, NOW)).toEqual([
+			{
+				account: "AccountA",
+				record: {
+					v: 1,
+					at: NOW_ISO,
+					site: "crash",
+					reason: "uncaught_exception",
+					class: "issue",
+					values: {},
+					error: { type: "Error", message: "timer failed" },
+					facts: facts(),
+				},
+			},
+		])
+	})
+
+	it("persists for the next allowed process instead of sending in the crashing process", async () => {
+		const first = fixture()
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(readdirSync(first.pendingDir)).toHaveLength(1)
+		expect(first.loadDestination).not.toHaveBeenCalled()
+
+		resetReportingForTests()
+		const second = fixture("allowed", first.pendingDir)
+		await flushReporting()
+		expect(second.sent).toHaveLength(1)
+		expect(second.sent[0]).toMatchObject({ site: "startup", reason: "failed" })
+		expect(readdirSync(first.pendingDir)).toEqual([])
+	})
+
+	it("does not persist while denied or disabled", () => {
+		const denied = fixture("denied")
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(existsSync(denied.pendingDir)).toBe(false)
+
+		resetReportingForTests()
+		const disabled = fixture()
+		disableReporting()
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(existsSync(disabled.pendingDir)).toBe(false)
+	})
+
+	it("holds persistent reports made before initialization like other reports", async () => {
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		const subject = fixture()
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(existsSync(subject.pendingDir)).toBe(false)
+	})
+
 	it("clears held and pending records when denied", async () => {
 		const directory = temporaryDirectory("reporting-denied-")
 		const pendingDir = join(directory, "pending-reports")
@@ -393,6 +459,54 @@ describe("session deduplication and rate limits", () => {
 		expect(droppedReportCounts().rateLimited).toBe(1)
 	})
 
+	it("deduplicates extension errors by their declared extension and event values", async () => {
+		const subject = fixture()
+		for (const values of [
+			{ extension: "first", event: "message_end" },
+			{ extension: "first", event: "message_end" },
+			{ extension: "second", event: "message_end" },
+			{ extension: "first", event: "agent_end" },
+		] as const) {
+			reportProblem({
+				sessionId: session(1),
+				site: "extension_error",
+				reason: "handler_failed",
+				class: "issue",
+				values,
+			})
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(subject.sent.map((record) => record.values)).toEqual([
+			{ extension: "first", event: "message_end" },
+			{ extension: "second", event: "message_end" },
+			{ extension: "first", event: "agent_end" },
+		])
+		endReportingSession(session(1))
+		await flushReporting()
+		expect(subject.sent).toHaveLength(4)
+		expect(subject.sent[3]).toMatchObject({
+			values: { extension: "first", event: "message_end" },
+			repeatCount: 1,
+		})
+	})
+
+	it("keeps the cap of 20 distinct report keys per session", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 21; index++) {
+			reportProblem({
+				sessionId: session(1),
+				site: "extension_load",
+				reason: "failed",
+				class: "issue",
+				values: { extension: `extension-${index}` },
+			})
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(20)
+		expect(droppedReportCounts().overCap).toBe(1)
+	})
+
 	it("retains at most 50 records before initialization", async () => {
 		for (let index = 0; index < 60; index++) {
 			reportProblem({ sessionId: session(index + 1), site: "model_request", reason: "bad_request", class: "issue" })
@@ -443,6 +557,26 @@ describe("content safety and failure containment", () => {
 			await flushReporting()
 			const raw = JSON.stringify(subject.sent)
 			expect(raw).not.toContain(seed)
+		}
+	})
+
+	it("does not send seeded content from upstream error text", async () => {
+		for (const [index, { seed, message }] of seeds.entries()) {
+			resetReportingForTests()
+			const subject = fixture()
+			reportProblem({
+				sessionId: session(index + 1),
+				site: "extension_error",
+				reason: "handler_failed",
+				class: "issue",
+				values: { extension: "third_party", event: "message_end" },
+				errorText: {
+					message,
+					stack: `Error: ${message}\n    at fn (/Users/reporting/core/file${index}.ts:1:2)`,
+				},
+			})
+			await flushReporting()
+			expect(JSON.stringify(subject.sent)).not.toContain(seed)
 		}
 	})
 

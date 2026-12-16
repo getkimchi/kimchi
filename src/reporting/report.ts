@@ -1,4 +1,4 @@
-import { describeError } from "./error-facts.js"
+import { describeError, describeErrorText } from "./error-facts.js"
 import type { ReportingGate } from "./gate.js"
 import { appendPending, clearPending, takePending } from "./pending.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
@@ -7,6 +7,7 @@ import {
 	isSite,
 	type ReasonOf,
 	type ReportClass,
+	SITES,
 	type SiteId,
 	sanitizeValues,
 	type ValuesOf,
@@ -26,14 +27,21 @@ export interface ReportingOptions {
 	now?: () => number
 }
 
-export interface Problem<S extends SiteId> {
+interface ProblemBase<S extends SiteId> {
 	sessionId?: string
 	site: S
 	reason: ReasonOf<S>
 	class: ReportClass
 	traceId?: string
-	error?: unknown
 	values?: ValuesOf<S>
+}
+
+export type Problem<S extends SiteId> = ProblemBase<S> &
+	({ error?: unknown; errorText?: never } | { error?: never; errorText: { message: unknown; stack: unknown } })
+
+export interface ReportProblemOptions {
+	/** Write synchronously for a process that will not get another flush. */
+	persist?: boolean
 }
 
 interface PairState {
@@ -41,6 +49,7 @@ interface PairState {
 	reason: string
 	repeats: number
 	lastTraceId?: string
+	values: ProblemRecord["values"]
 }
 
 interface SessionState {
@@ -177,7 +186,15 @@ function queue(runtimeForRecord: Runtime, record: ProblemRecord): void {
 		})
 }
 
-function route(record: ProblemRecord): void {
+function persistRecord(active: Runtime, record: ProblemRecord): void {
+	appendPending(
+		active.options.pendingDir,
+		[{ account: active.options.gate.account(), record: withFacts(record, active.options) }],
+		clock(active.options),
+	)
+}
+
+function route(record: ProblemRecord, persist = false): void {
 	if (disabled || !canRouteHandled(record)) return
 	const active = runtime
 	if (!active) {
@@ -186,10 +203,12 @@ function route(record: ProblemRecord): void {
 	}
 	switch (active.options.gate.state()) {
 		case "allowed":
-			queue(active, record)
+			if (persist) persistRecord(active, record)
+			else queue(active, record)
 			break
 		case "unknown":
-			hold(record, active.options.gate.account())
+			if (persist) persistRecord(active, record)
+			else hold(record, active.options.gate.account())
 			break
 		case "denied":
 			break
@@ -265,16 +284,25 @@ function sessionFor(id: string): SessionState {
 	return created
 }
 
-export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
+export function reportProblem<S extends SiteId>(problem: Problem<S>, options: ReportProblemOptions = {}): void {
 	try {
 		if (disabled) return
 		if (!isSite(problem.site) || !isReason(problem.site, problem.reason)) return
 		if (problem.class !== "issue" && problem.class !== "handled") return
 		const sessionId = cleanSessionId(problem.sessionId)
 		const traceId = cleanTraceId(problem.traceId)
+		const sanitized = sanitizeValues(problem.site, problem.values)
+		dropped.undeclaredValues += sanitized.dropped
+		const distinct = SITES[problem.site].distinctBy.map((key) => sanitized.values[key])
+		const distinctValues = Object.fromEntries(
+			SITES[problem.site].distinctBy.flatMap((key) => {
+				const value = sanitized.values[key]
+				return value === undefined ? [] : [[key, value]]
+			}),
+		)
 		const sessionKey = sessionId ?? SHARED_SESSION
 		const session = sessionFor(sessionKey)
-		const key = `${problem.site}:${problem.reason}:${problem.class}`
+		const key = JSON.stringify([problem.site, problem.reason, problem.class, distinct])
 		const existing = session.pairs.get(key)
 		if (existing) {
 			if (traceId !== undefined) existing.lastTraceId = traceId
@@ -285,21 +313,34 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			dropped.overCap++
 			return
 		}
-		session.pairs.set(key, { site: problem.site, reason: problem.reason, repeats: 0, lastTraceId: traceId })
-
-		const sanitized = sanitizeValues(problem.site, problem.values)
-		dropped.undeclaredValues += sanitized.dropped
-		route({
-			v: 1,
-			at: new Date(clock()).toISOString(),
+		session.pairs.set(key, {
 			site: problem.site,
 			reason: problem.reason,
-			class: problem.class,
-			...(sessionId !== undefined ? { sessionId } : {}),
-			...(traceId !== undefined ? { traceId } : {}),
-			values: sanitized.values,
-			...(problem.error !== undefined ? { error: describeError(problem.error) } : {}),
+			repeats: 0,
+			lastTraceId: traceId,
+			values: distinctValues,
 		})
+
+		const error =
+			problem.errorText !== undefined
+				? describeErrorText(problem.errorText.message, problem.errorText.stack)
+				: problem.error !== undefined
+					? describeError(problem.error)
+					: undefined
+		route(
+			{
+				v: 1,
+				at: new Date(clock()).toISOString(),
+				site: problem.site,
+				reason: problem.reason,
+				class: problem.class,
+				...(sessionId !== undefined ? { sessionId } : {}),
+				...(traceId !== undefined ? { traceId } : {}),
+				values: sanitized.values,
+				...(error !== undefined ? { error } : {}),
+			},
+			options.persist === true,
+		)
 	} catch {
 		// Reporting must never change the run it observes.
 	}
@@ -323,7 +364,7 @@ export function endReportingSession(sessionId: string): void {
 					class: "handled",
 					...(cleaned !== undefined ? { sessionId: cleaned } : {}),
 					...(pair.lastTraceId !== undefined ? { traceId: pair.lastTraceId } : {}),
-					values: {},
+					values: pair.values,
 					repeatCount: pair.repeats,
 				})
 			}

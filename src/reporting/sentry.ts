@@ -12,7 +12,7 @@ import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
 import type { ReportDestination } from "./report.js"
 import { scrubText, toBasename } from "./scrub.js"
-import { isCatalogId, SITES } from "./sites.js"
+import { isCatalogId, isEventName, isOwnExtension, SITES } from "./sites.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
@@ -23,13 +23,19 @@ export interface SentryDestinationOptions {
 	sinkPath?: string
 }
 
-const CATALOG_VALUE_KEYS = new Set(
-	Object.values(SITES).flatMap((site) =>
-		Object.entries(site.values)
-			.filter(([, spec]) => spec.kind === "catalogId")
-			.map(([key]) => key),
-	),
-)
+function valueKeys(kind: "catalogId" | "ownExtension" | "eventName"): ReadonlySet<string> {
+	return new Set(
+		Object.values(SITES).flatMap((site) =>
+			Object.entries(site.values)
+				.filter(([, spec]) => spec.kind === kind)
+				.map(([key]) => key),
+		),
+	)
+}
+
+const CATALOG_VALUE_KEYS = valueKeys("catalogId")
+const OWN_EXTENSION_VALUE_KEYS = valueKeys("ownExtension")
+const EVENT_NAME_VALUE_KEYS = valueKeys("eventName")
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
 
@@ -123,6 +129,8 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
+	if (OWN_EXTENSION_VALUE_KEYS.has(name)) return isOwnExtension(value) ? value : undefined
+	if (EVENT_NAME_VALUE_KEYS.has(name)) return isEventName(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean") return value
 	if (typeof value === "number" && Number.isFinite(value)) return value
@@ -134,6 +142,8 @@ function cleanTag(name: string, value: unknown): string | undefined {
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
+	if (OWN_EXTENSION_VALUE_KEYS.has(name)) return isOwnExtension(value) ? value : undefined
+	if (EVENT_NAME_VALUE_KEYS.has(name)) return isEventName(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
 		return scrubText(String(value))
