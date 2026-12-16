@@ -46,6 +46,16 @@ describe("nameExtensions", () => {
 		expect(reportProblemMock).not.toHaveBeenCalled()
 	})
 
+	it("names object entries with empty or blank names and preserves other given names", () => {
+		const entries = nameExtensions([
+			{ name: "", factory: () => {} },
+			{ name: " \t\n", factory: () => {} },
+			{ name: " fixed ", factory: () => {} },
+		])
+
+		expect(entries).toMatchObject([{ name: "unnamed-1" }, { name: "unnamed-2" }, { name: " fixed " }])
+	})
+
 	it("deduplicates every source of the same name", () => {
 		function duplicate() {}
 		const entries = nameExtensions([

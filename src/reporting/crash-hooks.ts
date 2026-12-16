@@ -103,7 +103,11 @@ function installProcessHooks(crashProcess: CrashProcess, reject: (reason: unknow
 
 	crashProcess.on("uncaughtExceptionMonitor", (error) => {
 		try {
-			if (crashProcess.listenerCount("uncaughtException") === 0) reportCrash("uncaught_exception", error)
+			if (crashProcess.listenerCount("uncaughtException") === 0) {
+				const isRethrownRejection = rethrownRejection !== undefined && Object.is(rethrownRejection.reason, error)
+				if (isRethrownRejection) rethrownRejection = undefined
+				else reportCrash("uncaught_exception", error)
+			}
 		} catch {
 			// The runtime still owns the uncaught exception and its exit.
 		}
@@ -118,6 +122,7 @@ function installProcessHooks(crashProcess: CrashProcess, reject: (reason: unknow
 				throw error
 			}
 			crashProcess.removeListener("unhandledRejection", onUnhandledRejection)
+			rethrownRejection = { reason: error }
 			reject(error)
 		} catch (thrown) {
 			// Only the deliberate rethrow above may reach the runtime.

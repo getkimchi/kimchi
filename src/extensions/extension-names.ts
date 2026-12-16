@@ -65,7 +65,7 @@ export function nameExtensions(list: readonly InlineExtension[]): InlineExtensio
 			if (typeof input !== "function") used.add(input.name)
 			return input
 		}
-		let base = typeof input === "function" ? inferredName(factory) : input.name
+		let base = typeof input === "function" ? inferredName(factory) : input.name.trim() ? input.name : undefined
 		if (!base && typeof input === "function") base = `unnamed-${++unnamed}`
 		const name = unique(base ?? `unnamed-${++unnamed}`)
 		const wrapped = wrapLoadFailure(name, factory)

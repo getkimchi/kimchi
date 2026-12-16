@@ -198,6 +198,29 @@ describe("process crash reporting", () => {
 		expect(reject).toHaveBeenCalledWith(error)
 	})
 
+	it("reports a rejection only once when rejecting again reaches the monitor", () => {
+		const crashProcess = new FakeProcess()
+		const reject = vi.fn((reason: unknown) => crashProcess.emit("uncaughtExceptionMonitor", reason))
+		installCrashHooks({ process: crashProcess, reject })
+		const reason = "rejection"
+
+		crashProcess.emit("unhandledRejection", reason)
+
+		expect(reportProblemMock).toHaveBeenCalledExactlyOnceWith(
+			{ site: "crash", reason: "unhandled_rejection", class: "issue", error: reason },
+			{ persist: true },
+		)
+
+		const laterError = new Error("later failure")
+		crashProcess.emit("uncaughtExceptionMonitor", laterError)
+
+		expect(reportProblemMock).toHaveBeenCalledTimes(2)
+		expect(reportProblemMock).toHaveBeenLastCalledWith(
+			{ site: "crash", reason: "uncaught_exception", class: "issue", error: laterError },
+			{ persist: true },
+		)
+	})
+
 	it("rethrows into an existing uncaughtException listener", () => {
 		const crashProcess = new FakeProcess()
 		crashProcess.on("uncaughtException", () => {})
