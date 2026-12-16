@@ -33,6 +33,16 @@ function blockedWorkReminder(sessionId: string): string {
 	return ` ${blocked.length} tool call${singular ? " was" : "s were"} blocked by this check-in and never executed (${shown}${more}). Re-issue ${singular ? "it (or its updated equivalent)" : "them (or their updated equivalents)"} now — the gate does not replay blocked calls.`
 }
 
+/** Extract just the claim-once reminder from a closing todo result's text. */
+export function extractBlockedWorkReminder(content: ReadonlyArray<{ type: string; text?: string }>): string {
+	for (const block of content) {
+		if (block.type !== "text" || typeof block.text !== "string") continue
+		const start = block.text.search(/ \d+ tool calls? (?:was|were) blocked by this check-in and never executed \(/)
+		if (start !== -1) return block.text.slice(start).trimStart()
+	}
+	return ""
+}
+
 /** Live tools — the single registered todo tool. The retired names
  *  (historical transcript classification) live in session.ts. */
 export const TODO_TOOL_NAMES = [TODOS_TOOL_NAME] as const

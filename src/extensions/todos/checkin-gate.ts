@@ -111,6 +111,11 @@ interface SessionGateState {
 const gateStates = new Map<string, SessionGateState>()
 const gateListeners = new Set<(sessionId: string, change: CheckinGateChange) => void>()
 
+/** Closing reminders emitted by nested todo results, keyed by session and
+ * then parent codemode call. Recorded and consumed synchronously at result
+ * boundaries; disposed only with the owning session. */
+const pendingCodemodeReminders = new Map<string, Map<string, string>>()
+
 /** Reset the one-deferral budget whenever the pending set is empty. */
 function resetDeferralIfIdle(state: SessionGateState): void {
 	if (state.pendingByScope.size === 0) state.deferralUsed = false
@@ -421,6 +426,29 @@ export function claimGateBlockedWork(sessionId: string): string[] {
 	return blocked
 }
 
+/** Preserve a nested closing reminder until its parent codemode call
+ *  produces a model-facing result. Entries never survive session teardown. */
+export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolCallId: string, reminder: string): void {
+	if (reminder.length === 0) return
+	let reminders = pendingCodemodeReminders.get(sessionId)
+	if (!reminders) {
+		reminders = new Map<string, string>()
+		pendingCodemodeReminders.set(sessionId, reminders)
+	}
+	reminders.set(parentToolCallId, reminder)
+}
+
+/** Deliver a nested closing reminder with its outer result exactly once.
+ *  Consuming also prevents a replayed outer result from adding it twice. */
+export function consumeCodemodeBlockedWorkReminder(sessionId: string, toolCallId: string): string | undefined {
+	const reminders = pendingCodemodeReminders.get(sessionId)
+	const reminder = reminders?.get(toolCallId)
+	if (reminder === undefined) return undefined
+	reminders?.delete(toolCallId)
+	if (reminders?.size === 0) pendingCodemodeReminders.delete(sessionId)
+	return reminder
+}
+
 /** True when the gate blocked this tool call in any live session. Tool call
  *  ids are one-shot and unique, so cross-session lookup cannot collide (the
  *  render context carries no session id); entries are disposed with their
@@ -454,9 +482,11 @@ export function handleCheckinReplay(sessionId: string): void {
  *  affecting other sessions on the same host. */
 export function disposeCheckinGateSession(sessionId: string): void {
 	gateStates.delete(sessionId)
+	pendingCodemodeReminders.delete(sessionId)
 }
 
 /** Test-only: reset all gate state. */
 export function __resetCheckinGate(): void {
 	gateStates.clear()
+	pendingCodemodeReminders.clear()
 }

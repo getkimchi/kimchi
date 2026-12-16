@@ -15,6 +15,7 @@ import { extractToolResultText } from "../telemetry/handlers/tools.js"
 import {
 	__resetCheckinGate,
 	claimGateBlockedWork,
+	consumeCodemodeBlockedWorkReminder,
 	disposeCheckinGateSession,
 	getPendingCheckins,
 	hasEffectivePendingCheckin,
@@ -865,6 +866,84 @@ describe("early todo nudge", () => {
 			expect(await harness.fire("tool_call", { ...nestedWork, toolCallId: "codemode-1/3" }, ctx)).toEqual({
 				block: false,
 			})
+		})
+
+		it("forwards a consumed nested-work reminder to its outer codemode result exactly once", async () => {
+			const harness = createTodosHarness(["codemode", ...TODO_TOOL_NAMES])
+			const ctx = createToolContext("session", [])
+			await harness.fire("session_start", { reason: "new" }, ctx)
+			applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, "session", {
+				origin: "tool",
+				inputRevision: 0,
+			})
+			await fireInput(harness, ctx)
+
+			const closeAfterBlockedWork = async (outerId: string, revision: number, commands: string[]) => {
+				for (const [index, command] of commands.entries()) {
+					expect(
+						await harness.fire(
+							"tool_call",
+							{
+								type: "tool_call",
+								toolCallId: `${outerId}/${index + 1}`,
+								parentToolCallId: outerId,
+								toolName: "bash",
+								input: { command },
+							},
+							ctx,
+						),
+					).toMatchObject({ block: true })
+				}
+				const confirmId = `${outerId}/${commands.length + 1}`
+				const closing = await harness
+					.registeredTool("todos")
+					.execute(confirmId, { confirm: revision }, undefined, undefined, ctx)
+				await harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: confirmId,
+						parentToolCallId: outerId,
+						toolName: "todos",
+						input: { confirm: revision },
+						content: closing.content,
+						details: closing.details,
+						isError: false,
+					},
+					ctx,
+				)
+				return closing
+			}
+			const outerResult = (outerId: string, text: unknown) =>
+				harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: outerId,
+						toolName: "codemode",
+						input: { code: "..." },
+						content: text,
+						isError: false,
+					},
+					ctx,
+				)
+
+			await closeAfterBlockedWork("recovery", 1, ["printf one", "printf two"])
+			expect(consumeCodemodeBlockedWorkReminder("other-session", "recovery")).toBeUndefined()
+			const result = (await outerResult("recovery", [{ type: "text", text: "recovery complete" }])) as {
+				content: Array<{ text: string }>
+			}
+			expect(result.content[0]?.text).toContain("2 tool calls were blocked by this check-in")
+			expect(result.content[0]?.text).toContain("bash(printf one); bash(printf two)")
+			expect(result.content[0]?.text).toContain("Re-issue them (or their updated equivalents) now")
+			expect(result.content[1]?.text).toBe("recovery complete")
+			expect(await outerResult("recovery", [{ type: "text", text: "recovery complete" }])).toBeUndefined()
+
+			await fireInput(harness, ctx, "Again")
+			const closing = await closeAfterBlockedWork("already-forwarded", 2, ["printf one"])
+			// A script that forwards the nested closing text gets no duplicate
+			// prepended to its outer result. This also covers the singular form.
+			expect(await outerResult("already-forwarded", closing.content)).toBeUndefined()
 		})
 
 		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {

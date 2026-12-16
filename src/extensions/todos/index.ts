@@ -19,6 +19,7 @@ import {
 	clearCheckinDeferrals,
 	clearGateBlockedWork,
 	consumeCheckinDeferral,
+	consumeCodemodeBlockedWorkReminder,
 	deferCheckinForToolCall,
 	disposeCheckinGateSession,
 	dropIrrelevantPending,
@@ -31,6 +32,7 @@ import {
 	markCheckinPending,
 	markStalenessGateOpened,
 	reconcileCheckinScope,
+	recordCodemodeBlockedWorkReminder,
 	recordGateBlockedToolCall,
 	recordStalenessOpening,
 	resetScopeEpoch,
@@ -78,7 +80,7 @@ import {
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
-import { isTodoConfirmInput, isTodoConfirmResult, registerTodosTool } from "./tool.js"
+import { extractBlockedWorkReminder, isTodoConfirmInput, isTodoConfirmResult, registerTodosTool } from "./tool.js"
 import { TODO_STATUS, type TodoScope } from "./types.js"
 import {
 	clearTodoCrowding,
@@ -726,6 +728,25 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 	pi.on("tool_result", (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
+		// A nested closing result reaches the model only if the script returns
+		// it. Preserve the swallowed-work reminder for the outer codemode result
+		// too, so catch-and-confirm recovery cannot silently drop blocked work.
+		if (event.parentToolCallId && isTodoWriteToolName(event.toolName)) {
+			const reminder = extractBlockedWorkReminder(event.content)
+			if (reminder) recordCodemodeBlockedWorkReminder(sessionId, event.parentToolCallId, reminder)
+		}
+		if (event.toolName === "codemode") {
+			const reminder = consumeCodemodeBlockedWorkReminder(sessionId, event.toolCallId)
+			if (reminder) {
+				const alreadyIncluded = event.content.some((block) => block.type === "text" && block.text.includes(reminder))
+				if (!alreadyIncluded) {
+					return {
+						content: [{ type: "text" as const, text: `${reminder}\n\n` }, ...event.content],
+						structuredContent: event.structuredContent,
+					}
+				}
+			}
+		}
 		if (!consumeCheckinDeferral(sessionId, event.toolCallId)) return
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0 || !isCheckinEnforcementAvailable(pi)) return
