@@ -12,7 +12,7 @@ export function fetchErrorLine(text: string): string | undefined {
 const UNCHECKED_ADDRESS_PREFIX = "Warning: The address"
 const MAX_NAMED_UNCHECKED_HOSTS = 3
 
-/** Upstream-proxy mode fails open when local DNS cannot resolve a name, so the result says so. */
+/** Formats the legacy unchecked-address warning. New fetches fail closed instead of populating it. */
 export function uncheckedAddressNotice(hosts: readonly string[] | undefined): string | undefined {
 	if (hosts === undefined || hosts.length === 0) return undefined
 	if (hosts.length === 1) {

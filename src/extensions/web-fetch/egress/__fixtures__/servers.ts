@@ -7,8 +7,10 @@ import { TEST_TLS_CERT, TEST_TLS_KEY } from "./tls.js"
 export interface CountingServer {
 	port: number
 	requests: string[]
-	/** SNI names the TLS server saw, one per handshake. Always empty for plain HTTP. */
+	/** SNI names after completed TLS handshakes. Always empty for plain HTTP. */
 	servernames: Array<string | false | null>
+	/** SNI names from ClientHello, including handshakes rejected by the client. */
+	clientHelloServernames: string[]
 	connections: number
 	close(): Promise<void>
 }
@@ -19,11 +21,22 @@ export async function startCountingServer(
 ): Promise<CountingServer> {
 	const requests: string[] = []
 	const servernames: Array<string | false | null> = []
+	const clientHelloServernames: string[] = []
 	let connections = 0
 	const sockets = new Set<net.Socket>()
 	const requestHandler: http.RequestListener = handler ?? ((_request, response) => response.end("ok"))
 	const server = options?.tls
-		? https.createServer({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }, requestHandler)
+		? https.createServer(
+				{
+					key: TEST_TLS_KEY,
+					cert: TEST_TLS_CERT,
+					SNICallback(servername, callback) {
+						clientHelloServernames.push(servername)
+						callback(null, tls.createSecureContext({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }))
+					},
+				},
+				requestHandler,
+			)
 		: http.createServer(requestHandler)
 
 	server.on("request", (request) => {
@@ -42,6 +55,7 @@ export async function startCountingServer(
 		port,
 		requests,
 		servernames,
+		clientHelloServernames,
 		get connections() {
 			return connections
 		},
@@ -84,7 +98,7 @@ export interface FakeUpstreamProxy {
 	port: number
 	connects: string[]
 	authHeaders: string[]
-	/** Absolute-form requests. The proxy sends them on to the route in origin form. */
+	/** Absolute-form requests. The proxy rewrites Host from the URL and forwards in origin form. */
 	forwards: ForwardedRequest[]
 	/** Every connection the proxy accepted. */
 	readonly connections: number
@@ -172,10 +186,13 @@ export async function startFakeUpstreamProxy(options: { tls?: tls.TlsOptions } =
 			socket.end(`HTTP/1.1 ${status} ${reasonPhrase(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
 			return
 		}
-		// Like a real proxy, send origin form and keep the proxy credentials to itself.
-		const forwardedHeaders = headerLines.filter((line) => !/^proxy-/i.test(line))
+		// RFC 9112 section 3.2.2 requires a proxy to ignore the received Host for absolute-form and
+		// replace it with the request-target authority. Keep proxy credentials to the proxy too.
+		const forwardedHeaders = headerLines.filter((line) => !/^(?:proxy-|host:)/i.test(line))
 		openTunnel(socket, loopbackPort, (upstream) => {
-			upstream.write(`${method} ${url.pathname}${url.search} HTTP/1.1\r\n${forwardedHeaders.join("\r\n")}\r\n\r\n`)
+			upstream.write(
+				`${method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\n${forwardedHeaders.join("\r\n")}\r\n\r\n`,
+			)
 			if (body.length > 0) upstream.write(body)
 		})
 	}

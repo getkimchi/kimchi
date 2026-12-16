@@ -29,7 +29,7 @@ export interface PooledPage {
 	proxyErrorFor(host: string): string | undefined
 	/** Why this page's last dial to the host failed, when it failed. */
 	dialFailureFor(host: string): DialFailure | undefined
-	/** Hosts this page reached through an upstream proxy without a local address check. */
+	/** @deprecated Legacy compatibility only; always empty because failed local DNS rejects forwarding. */
 	uncheckedHosts(): string[]
 	close(): Promise<void>
 }

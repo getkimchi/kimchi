@@ -55,7 +55,7 @@ export interface FetchResult {
 	isHTML: boolean
 	/** Set when Playwright was unavailable and the egress HTTP client was used instead. */
 	fallbackWarning?: string
-	/** Hosts an upstream proxy resolved without a local address check. Absent when none. */
+	/** @deprecated Legacy compatibility only; new fetches fail closed instead of populating this. */
 	uncheckedHosts?: string[]
 }
 

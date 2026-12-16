@@ -187,23 +187,21 @@ test("web_fetch reaches a loopback address after the global opt-in", async ({ te
 	}
 })
 
-test("web_fetch warns when an upstream proxy reached a name that local DNS cannot resolve", async ({ terminal }) => {
-	// A forward proxy that answers every absolute-form request itself, like a corporate proxy
-	// that can resolve internal names. ".invalid" never resolves locally (RFC 6761).
+test("web_fetch fails closed before an upstream proxy when local DNS cannot resolve a name", async ({ terminal }) => {
+	// ".invalid" never resolves locally (RFC 6761). The upstream must not get a chance to resolve it.
 	const proxy = await startCountingServer()
-	const unchecked = "Warning: The address of corp-only.invalid was not checked."
 	try {
 		await runKimchiSession(
 			terminal,
 			{
-				artifactName: "web-fetch-egress-unchecked-proxy",
+				artifactName: "web-fetch-egress-proxy-dns-failure",
 				env: { HTTP_PROXY: proxy.url, NO_PROXY: "127.0.0.1,localhost" },
 				responses: [
 					{
-						stream: ["Fetching through the proxy."],
+						stream: ["Checking the proxy DNS guard."],
 						toolCalls: [
 							{
-								id: "call_unchecked_proxy",
+								id: "call_proxy_dns_failure",
 								function: {
 									name: "web_fetch",
 									arguments: JSON.stringify({ url: "http://corp-only.invalid/", format: "text" }),
@@ -212,22 +210,21 @@ test("web_fetch warns when an upstream proxy reached a name that local DNS canno
 						],
 					},
 					{
-						match: (request) => {
-							const body = JSON.stringify(request.body)
-							return body.includes(PAGE_TEXT) && body.includes(unchecked)
-						},
-						stream: ["The page and the address warning arrived."],
+						match: (request) => JSON.stringify(request.body).includes("DNS error:"),
+						stream: ["The DNS error arrived without a proxy request."],
 					},
-					{ stream: ["The page or the address warning is missing."] },
+					{ stream: ["The DNS error is missing."] },
 				],
 			},
 			async (_fixture, trace) => {
-				terminal.submit("Fetch through the proxy")
-				await waitForText(terminal, "The page and the address warning arrived.", { timeoutMs: STREAM_TIMEOUT_MS })
+				terminal.submit("Check the proxy DNS guard")
+				await waitForText(terminal, "The DNS error arrived without a proxy request.", {
+					timeoutMs: STREAM_TIMEOUT_MS,
+				})
 
-				expect(proxy.requests).toEqual(["http://corp-only.invalid/"])
-				expect(fullText(terminal)).toContain(unchecked)
-				trace.step("the proxied fetch worked and the unchecked address is visible")
+				expect(proxy.requests).toEqual([])
+				expect(proxy.connections).toBe(0)
+				trace.step("local DNS failure stopped the fetch before the upstream connection")
 			},
 		)
 	} finally {
