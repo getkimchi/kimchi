@@ -471,7 +471,7 @@ function typedTag(before: string): string | undefined {
 }
 
 /** A session's ref: the last six hex digits of its id (Pi ids are UUIDv7, so the first ones are a timestamp). */
-const refOf = (sessionId: string) => sessionId.slice(-6)
+export const refOf = (sessionId: string) => sessionId.slice(-6)
 
 /** ACP's @ list runs outside the extension and must exclude this instance's actual inbox. */
 const inboxRefs = new WeakMap<ExtensionContext["sessionManager"], string>()

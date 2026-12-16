@@ -213,7 +213,7 @@ Run a task in a cloud sandbox with `/remote-run <prompt>`. The remote agent work
 | Command | Description |
 |---------|-------------|
 | `/remote-run <prompt>` | Run a prompt on a remote sandbox worker |
-| `/remote-sessions` | Browse all workspaces and sessions; reattach with Enter |
+| `/remote-workspaces` | Browse your workspaces without waking them: open a shell, reattach, or start a new session |
 | `/sync up\|down --workspace <name> --source <path> --target <path>` | Push or pull files without restarting the session |
 | `/terminal [name-or-id]` | Open a raw SSH shell on the sandbox |
 
@@ -245,7 +245,9 @@ egressPolicy:
 
 Unknown fields inside a section are refused rather than silently ignored, and invalid values stop the command before anything is sent, naming the offending field. When you run kimchi from a subdirectory, the file is looked up walking toward the repository root.
 
-Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-sessions`) and create a new workspace to pick up new values.
+Templates apply **only when a workspace is created** — resources are immutable once provisioned, and dependencies/egress policy are applied at boot of the first pod. Editing the file later won't change an existing workspace: delete it (`/remote-workspaces`) and create a new workspace to pick up new values.
+
+`/remote-run` uses the file when it creates a workspace. The create wizard in `/remote-workspaces` uses it only when you pick **Default**, which it offers when your org has no templates. The row then reads "Default  from kimchi_workspace.yaml". A template replaces the file: a workspace gets either a template or the file's values, never both. If the file has errors, the wizard shows them and does not let you pick Default.
 
 When you attach to a remote session, you're in the **PTY overlay** — a fullscreen tabbed terminal. Use `Ctrl+B c` / `n` / `p` to open and switch tabs. Press `Ctrl+D` to drop back to local kimchi; the sandbox and agent keep running.
 

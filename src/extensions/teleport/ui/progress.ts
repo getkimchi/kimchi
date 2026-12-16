@@ -57,20 +57,33 @@ class TeleportProgressPanel implements Component {
 	private gitTokenPrompt: GitTokenPromptComponent | undefined
 	private gitTokenResolver: ((result: GitTokenPromptResult) => void) | undefined
 
+	private readonly onCancel: (() => void) | undefined
+	private readonly title: string
+	private readonly activityLabel: string
+	private readonly header: string | undefined
+	private readonly hint: string | undefined
+
 	constructor(
 		private readonly tui: PanelTui,
 		private readonly theme: Theme,
-		private readonly onCancel: (() => void) | undefined,
-		private readonly title: string,
-		private readonly activityLabel: string,
-	) {}
+		options: CreateTeleportProgressOptions,
+	) {
+		this.onCancel = options.onCancel
+		this.title = options.title ?? "Teleport"
+		this.activityLabel = options.activityLabel ?? "Teleporting in progress"
+		this.header = options.header
+		this.hint = options.hint
+	}
 
 	start(): void {
-		this.restartPhaseSpin()
+		// A static header has no phase to animate, so its timers would only cost renders.
+		const animateHeader = this.header === undefined
+		if (animateHeader) this.restartPhaseSpin()
 		this.stepSpinId = setInterval(() => {
 			this.stepSpinIdx = (this.stepSpinIdx + 1) % SPIN_FRAMES.length
 			this.tui.requestRender()
 		}, SPIN_MS)
+		if (!animateHeader) return
 		this.phaseCycleId = setInterval(() => {
 			this.phaseIdx = (this.phaseIdx + 1) % TELEPORT_FUN_PHASES.length
 			this.phaseFrameIdx = 0
@@ -223,8 +236,7 @@ class TeleportProgressPanel implements Component {
 			for (const line of promptLines) pushBody(line)
 		} else if (!this.finished) {
 			lines.push(emptyRow())
-			const hint = `${this.activityLabel} — input disabled`
-			pushBody(dim(hint))
+			pushBody(dim(this.hint ?? `${this.activityLabel} — input disabled`))
 		}
 
 		lines.push(emptyRow())
@@ -241,6 +253,8 @@ class TeleportProgressPanel implements Component {
 			lines.push(`${theme.fg("success", "✓")} ${theme.fg("success", "Teleported")}`)
 		} else if (this.cancelling) {
 			lines.push(`${dim("⚠")} ${dim("Cancelling…")}`)
+		} else if (this.header !== undefined) {
+			lines.push(theme.fg("accent", this.header))
 		} else {
 			const p = this.currentPhase()
 			const char = p.frames[this.phaseFrameIdx % p.frames.length]
@@ -286,6 +300,10 @@ export interface CreateTeleportProgressOptions {
 	title?: string
 	/** Persistent explanation shown below the steps while waiting. */
 	activityLabel?: string
+	/** Static header in place of the animated teleport phrases. */
+	header?: string
+	/** Exact text below the steps, in place of the activity label line. */
+	hint?: string
 }
 
 export function createTeleportProgress(
@@ -305,13 +323,7 @@ export function createTeleportProgress(
 	ui.custom<void>(
 		(tui, theme, _kb, done) => {
 			resolveDone = () => done(undefined)
-			panel = new TeleportProgressPanel(
-				tui,
-				theme,
-				options.onCancel,
-				options.title ?? "Teleport",
-				options.activityLabel ?? "Teleporting in progress",
-			)
+			panel = new TeleportProgressPanel(tui, theme, options)
 			panel.start()
 			for (const fn of pending) fn(panel)
 			pending.length = 0

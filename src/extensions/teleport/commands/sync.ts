@@ -21,15 +21,7 @@ export async function runSync(rawArgs: string, ctx: TeleportContext): Promise<vo
 	} catch (err) {
 		refuse(ctx, err instanceof Error ? err.message : String(err))
 	}
-	return runSyncArgs(args as SyncArgs, ctx)
-}
 
-/**
- * `/sync` with pre-parsed arguments. Lets interactive callers (e.g. the
- * remote-sessions `s` hotkey) pass paths containing spaces without going
- * through the whitespace tokenizing parser.
- */
-export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise<void> {
 	if (!ctx.credentials.token) {
 		refuse(ctx, "No credentials configured. Run `kimchi` and sign in (API key or SSO).")
 	}
@@ -44,7 +36,7 @@ export async function runSyncArgs(args: SyncArgs, ctx: TeleportContext): Promise
 		const workspace = await resolveWorkspaceRef(ctx, args.workspace, {
 			onEmpty: {
 				kind: "refuse",
-				message: `No workspace matching "${args.workspace}". Try /remote-sessions to see the available ones.`,
+				message: `No workspace matching "${args.workspace}". Try /remote-workspaces to see the available ones.`,
 			},
 		})
 

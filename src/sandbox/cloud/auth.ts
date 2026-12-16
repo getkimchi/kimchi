@@ -189,6 +189,8 @@ export async function createOrUpdateWorkspace(
 		// at the call site instead of as a cryptic server 400.
 		throw new Error("templateName and spec are mutually exclusive on workspace creation")
 	}
+	// An empty map must be sent too: it means "no credentials", while no map means "all".
+	const spec = options?.secretMappings ? { ...options.spec, secretMappings: options.secretMappings } : options?.spec
 	const endpoint = resolveEndpoint(options)
 	const fetchImpl = options?.fetch ?? globalThis.fetch
 
@@ -213,10 +215,10 @@ export async function createOrUpdateWorkspace(
 				// create API. Never set legacy top-level fields alongside it (the
 				// server rejects the conflict); omitted entirely when unset so
 				// re-auth PUTs stay byte-identical.
-				...(options?.spec ? { spec: options.spec } : {}),
+				...(spec ? { spec } : {}),
 				// Template reference (create-time-only): the server resolves the
 				// name to a snapshot of the template's values at creation. Taken
-				// instead of `spec` — the two are mutually exclusive on create.
+				// instead of `spec` — on create only `spec.secretMappings` may go with it.
 				...(options?.templateName ? { templateName: options.templateName } : {}),
 			}),
 		},
