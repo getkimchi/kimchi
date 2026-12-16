@@ -15,7 +15,7 @@ import type { TeleportContext } from "../teleport/types.js"
 import { createTeleportProgress, type TeleportProgress } from "../teleport/ui/progress.js"
 import { type HandoffTui, runChildWithTTYHandoff } from "../teleport/ui/tty-handoff.js"
 import { getKittyKeyboardSupport } from "../terminal-compat/keyboard-capability.js"
-import type { SavedChatNode, WorkspaceTarget } from "./service.js"
+import { type SavedChatNode, serverName, type WorkspaceTarget } from "./service.js"
 import { locateChat } from "./sessions/chats.js"
 import {
 	type ClonePlanResult,
@@ -187,7 +187,7 @@ function progressCallbacks(ctx: TeleportContext, progress: TeleportProgress): Co
 function connectInput(ctx: TeleportContext, target: WorkspaceTarget): ConnectInput {
 	return {
 		workspaceId: target.id,
-		workspaceName: target.name,
+		workspaceName: serverName(target),
 		cwd: ctx.cwd,
 		credentials: ctx.credentials,
 		endpoint: ctx.endpoint,
@@ -199,6 +199,7 @@ function connectInput(ctx: TeleportContext, target: WorkspaceTarget): ConnectInp
 /** Wake and wait; a connect failure becomes the user's error notice. */
 async function connect(
 	ctx: TeleportContext,
+	target: WorkspaceTarget,
 	input: ConnectInput,
 	cb: ConnectCallbacks,
 ): Promise<{ creds: WorkspaceCredentials; remote: RemoteTarget }> {
@@ -210,7 +211,7 @@ async function connect(
 		throw err
 	}
 	const remote: RemoteTarget = {
-		workspaceName: input.workspaceName,
+		workspaceName: target.name,
 		host: creds.host,
 		credentials: input.credentials,
 	}
@@ -319,7 +320,7 @@ export async function startNewSession(
 	let keeper: SessionKeeper
 	let spec: StartSpec
 	try {
-		const connected = await connect(ctx, input, cb)
+		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
 		await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
@@ -383,7 +384,7 @@ export async function openSavedChat(
 	let keeper: SessionKeeper
 	let spec: StartSpec
 	try {
-		const connected = await connect(ctx, input, cb)
+		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
 		await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
@@ -484,7 +485,7 @@ export async function attachSession(
 	let remote: RemoteTarget
 	let running: boolean | undefined
 	try {
-		remote = (await connect(ctx, connectInput(ctx, target), progressCallbacks(ctx, progress))).remote
+		remote = (await connect(ctx, target, connectInput(ctx, target), progressCallbacks(ctx, progress))).remote
 		try {
 			running = await keeper.exists(remote, session.sessionName, ctx.signal)
 		} catch (err) {

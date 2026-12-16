@@ -18,6 +18,7 @@ import {
 	keptChats,
 	keptNodes,
 	keptTitles,
+	renameKeptWorkspace,
 	setKeptOwner,
 	startListing,
 } from "./listing.js"
@@ -75,7 +76,8 @@ function fallbackName(ctx: TeleportContext): string {
 }
 
 function targetOf(ctx: TeleportContext, node: RemoteWorkspaceNode): WorkspaceTarget {
-	return { id: node.row.id, name: node.row.name || fallbackName(ctx), status: node.row.status }
+	const { id, name, rawName, status } = node.row
+	return { id, name: name || fallbackName(ctx), rawName, status }
 }
 
 /**
@@ -122,11 +124,10 @@ function sessionTarget(
 	nodes: RemoteWorkspaceNode[],
 	session: RemoteSessionNode | SavedChatNode,
 ): WorkspaceTarget {
-	return {
-		id: session.workspaceId,
-		name: session.workspaceName || fallbackName(ctx),
-		status: parentOf(nodes, session)?.row.status ?? "active",
-	}
+	// The workspace row knows the server's own name; the session only has the cleaned one.
+	const parent = parentOf(nodes, session)
+	if (parent) return targetOf(ctx, parent)
+	return { id: session.workspaceId, name: session.workspaceName || fallbackName(ctx), status: "active" }
 }
 
 /**
@@ -352,9 +353,10 @@ async function handleAction(
 	if (result.action === "rename-workspace") {
 		const row = result.node.row
 		const next = (await ctx.ui.input(`Rename ${workspaceLabel(row)}`, row.name))?.trim()
-		if (!next || next === row.name) return undefined
+		if (!next || next === (row.rawName ?? row.name)) return undefined
 		try {
 			await service.renameWorkspace(row.id, next)
+			renameKeptWorkspace(row.id, next)
 			return { message: report(ctx, "info", `Renamed to ${next}`) }
 		} catch (err) {
 			return { message: report(ctx, "warning", `Could not rename workspace: ${errorText(err)}`) }

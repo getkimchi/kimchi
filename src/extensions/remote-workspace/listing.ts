@@ -6,6 +6,7 @@
 
 import type { PanelFeed, PanelMessage, PanelUpdate } from "./browser/panel.js"
 import { isRunning, type RemoteWorkspaceNode, type RemoteWorkspaceService, type WorkspaceChats } from "./service.js"
+import { cleanRemoteText } from "./sessions/remote-text.js"
 
 /** Probes and chat preloads together: each spawns ssh, and a preload also starts a remote kimchi. */
 export const BACKGROUND_LIMIT = 3
@@ -50,6 +51,19 @@ export function forgetWorkspace(workspaceId: string): void {
 	keptList = keptList?.filter((node) => node.row.id !== workspaceId)
 	keptChatsById.delete(workspaceId)
 	keptTitlesById.delete(workspaceId)
+}
+
+/** After a rename: the next open and the next action must not use the old name while the list refreshes. */
+export function renameKeptWorkspace(workspaceId: string, name: string): void {
+	const shown = cleanRemoteText(name)
+	const rename = <T extends { workspaceName: string }>(item: T): T => ({ ...item, workspaceName: shown })
+	keptList = keptList?.map((node) =>
+		node.row.id === workspaceId
+			? { ...node, row: { ...node.row, name: shown, rawName: name }, sessions: node.sessions.map(rename) }
+			: node,
+	)
+	const chats = keptChatsById.get(workspaceId)
+	if (chats) keptChatsById.set(workspaceId, { sessions: chats.sessions.map(rename), saved: chats.saved.map(rename) })
 }
 
 /** A result kimchi learned outside the listing, such as a wake, so the next open shows it. */

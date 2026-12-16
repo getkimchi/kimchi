@@ -10,6 +10,7 @@ import {
 	keptChats,
 	keptNodes,
 	keptTitles,
+	renameKeptWorkspace,
 	resetListingCache,
 	setKeptOwner,
 	startListing,
@@ -488,6 +489,30 @@ describe("kept between opens", () => {
 		keepNode(settled(node("a"), 1))
 		expect(keptNodes()).toBeUndefined()
 		expect(keptChats("a")).toBeUndefined()
+	})
+})
+
+describe("renameKeptWorkspace", () => {
+	it("renames the workspace, its sessions and its chats, and leaves the others alone", async () => {
+		const tmux: RemoteSessionNode = { workspaceId: "a", workspaceName: "a", sessionName: "s-1", clientConnected: false }
+		const saved = { workspaceId: "a", workspaceName: "a", chatId: "c-1", cwd: "/x" }
+		const a = { ...settled(node("a"), 1), sessions: [tmux] }
+		const b = settled(node("b"), 0)
+		const t = controlled([[a, b]])
+		const listing = startListing(t.service, new AbortController().signal)
+		await listing.fresh
+		const load = listing.loadChats(a, new AbortController().signal)
+		t.chats.get("a")?.resolve({ sessions: [tmux], saved: [saved] })
+		await load
+		renameKeptWorkspace("a", "new  name")
+		const shown = { workspaceName: "new name" }
+		expect(keptNodes()).toMatchObject([{ row: { name: "new name", rawName: "new  name" }, sessions: [shown] }, b])
+		expect(keptChats("a")).toMatchObject({ sessions: [shown], saved: [shown] })
+	})
+
+	it("does nothing without a kept list", () => {
+		renameKeptWorkspace("a", "x")
+		expect(keptNodes()).toBeUndefined()
 	})
 })
 

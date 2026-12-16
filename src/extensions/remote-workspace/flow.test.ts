@@ -462,7 +462,7 @@ describe("runRemoteWorkspace: actions", () => {
 	it("attaches with the local folder name when the session's workspace has no name", async () => {
 		const node = session({ workspaceName: "" })
 		pickMock.mockResolvedValueOnce({ action: "open-session", node })
-		const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+		const service = createFakeRemoteWorkspaceService({ trees: [[workspace({ name: "" })]] })
 		const { ctx } = makeCtx()
 		await runRemoteWorkspace(ctx, service)
 		expect(attachSessionMock).toHaveBeenCalledWith(ctx, { id: "w-1", name: "proj", status: "active" }, node, {
@@ -528,6 +528,69 @@ describe("runRemoteWorkspace: actions", () => {
 		expect(service.callsTo("renameWorkspace")).toEqual([["w-1", "renamed"]])
 		expect(ui.notify).toHaveBeenCalledWith("Renamed to renamed", "info")
 		expect(pickMock).toHaveBeenCalledTimes(2)
+	})
+
+	describe("after a rename, while the refresh is still running", () => {
+		const running = session({ workspaceName: "alpha" })
+		const saved: SavedChatNode = { workspaceId: "w-1", workspaceName: "alpha", chatId: "c-1", cwd: "/x" }
+
+		/** Renames ALPHA to "renamed", then picks `next` from the list shown while the refresh hangs. */
+		async function renameThen(next: (node: RemoteWorkspaceNode) => RemoteWorkspaceResult) {
+			const service = createFakeRemoteWorkspaceService({ trees: [[ALPHA]] })
+			const list = service.listWorkspaces
+			let lists = 0
+			service.listWorkspaces = (signal) => (++lists === 1 ? list(signal) : new Promise(() => {}))
+			const { ctx, ui } = makeCtx()
+			vi.mocked(ui.input).mockResolvedValue("renamed")
+			chooseDelete(ui)
+			pickMock.mockResolvedValueOnce({ action: "rename-workspace", node: ALPHA })
+			pickMock.mockImplementationOnce(async (_ctx, nodes: RemoteWorkspaceNode[]) => next(nodes[0] ?? ALPHA))
+			await runRemoteWorkspace(ctx, service)
+			return service
+		}
+
+		it("shows the new name and sends it for a new session", async () => {
+			await renameThen((node) => ({ action: "new-session", node }))
+			expect(pickMock.mock.calls[1]?.[1]).toMatchObject([{ row: { id: "w-1", name: "renamed" } }])
+			expect(startNewSessionMock.mock.calls[0]?.[1]).toMatchObject({ id: "w-1", name: "renamed", rawName: "renamed" })
+		})
+
+		it("sends the new name for a running session and a saved chat that still hold the old one", async () => {
+			await renameThen(() => ({ action: "open-session", node: running }))
+			expect(attachSessionMock.mock.calls[0]?.[1]).toMatchObject({ name: "renamed", rawName: "renamed" })
+			resetListingCache()
+			pickMock.mockReset().mockResolvedValue(undefined)
+			await renameThen(() => ({ action: "open-chat", node: saved }))
+			expect(openSavedChatMock.mock.calls[0]?.[1]).toMatchObject({ name: "renamed", rawName: "renamed" })
+		})
+
+		it("sends the new name when it stops a session", async () => {
+			const service = await renameThen(() => ({ action: "stop-session", node: running }))
+			expect(service.callsTo("stopSession")[0]?.[0]).toMatchObject({ name: "renamed", rawName: "renamed" })
+		})
+	})
+
+	it("keeps the old name when the rename fails", async () => {
+		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node: ALPHA })
+		const service = createFakeRemoteWorkspaceService({
+			trees: [[ALPHA]],
+			failures: { renameWorkspace: new Error("409 taken") },
+		})
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue("renamed")
+		await runRemoteWorkspace(ctx, service)
+		expect(pickMock.mock.calls[1]?.[1]).toMatchObject([{ row: { name: "alpha" } }])
+	})
+
+	it("can remove a double space, which the shown name hides", async () => {
+		const node = workspace({ name: "a b" })
+		node.row.rawName = "a  b"
+		pickMock.mockResolvedValueOnce({ action: "rename-workspace", node })
+		const service = createFakeRemoteWorkspaceService({ trees: [[node]] })
+		const { ctx, ui } = makeCtx()
+		vi.mocked(ui.input).mockResolvedValue("a b")
+		await runRemoteWorkspace(ctx, service)
+		expect(service.callsTo("renameWorkspace")).toEqual([["w-1", "a b"]])
 	})
 
 	it("names a workspace with spaces as typed in the rename title", async () => {
@@ -1106,6 +1169,15 @@ describe("runRemoteWorkspace: the wake row", () => {
 		const wakeOrder = service.calls.findIndex((c) => c.method === "wakeWorkspace")
 		const probeOrder = service.calls.findLastIndex((c) => c.method === "probeWorkspace")
 		expect(wakeOrder).toBeLessThan(probeOrder)
+	})
+
+	it("hands the server's own name to the wake next to the cleaned one", async () => {
+		const spaced = workspace({ id: "w-9", name: "a b", status: "hibernated" })
+		spaced.row.rawName = "a  b"
+		const service = createFakeRemoteWorkspaceService({ trees: [[spaced]] })
+		const wake = await wakeOf(service, makeCtx().ctx)
+		await wake(spaced, new AbortController().signal)
+		expect(service.callsTo("wakeWorkspace")[0]?.[0]).toMatchObject({ name: "a b", rawName: "a  b" })
 	})
 
 	it("wakes an unnamed workspace with the folder name, so the PUT keeps a readable name", async () => {

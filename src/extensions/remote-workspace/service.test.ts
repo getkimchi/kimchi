@@ -358,6 +358,19 @@ describe("probeNode", () => {
 	})
 })
 
+describe("listedNodes names", () => {
+	it.each([
+		["two spaces", "a  b", "a b"],
+		["a joined emoji", "dev \u{1F469}\u200D\u{1F4BB}", "dev \u{1F469}\u{1F4BB}"],
+	])("cleans %s for display and keeps the server's own name", (_label, name, shown) => {
+		expect(listedNodes([ws("w-1", name)])[0]?.row).toMatchObject({ name: shown, rawName: name })
+	})
+
+	it("keeps no raw name when nothing readable is left", () => {
+		expect(listedNodes([ws("w-1", " \u200D ")])[0]?.row).toMatchObject({ name: "", rawName: undefined })
+	})
+})
+
 describe("mergeChats", () => {
 	const ID_A = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
 	const ID_B = "01a26433-cb74-7264-8269-edf3ff5d21b8"
@@ -666,6 +679,13 @@ describe("createRemoteWorkspaceService", () => {
 		expect(authMock.mock.invocationCallOrder[0]).toBeLessThan(ssh.exec.mock.invocationCallOrder[0] ?? 0)
 	})
 
+	it("sends the server's own name back when it stops a session, and keeps the cleaned one for display", async () => {
+		const { service } = makeService()
+		await service.stopSession({ id: "w-1", name: "a b", rawName: "a  b", status: "active" }, "s-1")
+		expect(authMock.mock.calls[0]?.[2]).toBe("a  b")
+		expect(ssh.exec.mock.calls[0]?.[0]).toMatchObject({ workspaceName: "a b" })
+	})
+
 	it("throws when tmux cannot stop the session", async () => {
 		ssh.exec.mockResolvedValue({ stdout: "", stderr: "permission denied\n", code: 1 })
 		const { service } = makeService()
@@ -710,6 +730,12 @@ describe("wakeWorkspace", () => {
 			expect.objectContaining({ onStep: expect.any(Function) }),
 		)
 		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+
+	it("sends the server's own name back on a wake", async () => {
+		const connect = vi.fn<typeof connectWorkspace>().mockResolvedValue(CREDS)
+		await wakeService(connect).wakeWorkspace({ id: "w-1", name: "a b", rawName: "a  b", status: "hibernated" })
+		expect(connect.mock.calls[0]?.[0]).toMatchObject({ workspaceName: "a  b" })
 	})
 
 	it("reports no connect steps", async () => {

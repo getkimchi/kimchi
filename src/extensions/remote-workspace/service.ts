@@ -18,7 +18,10 @@ import { chatRefOf, type RunningSession } from "./sessions/tmux.js"
 
 export interface WorkspaceTarget {
 	id: string
+	/** Safe to print. */
 	name: string
+	/** The server's own name. Waking sends the name back, so a cleaned one would rename the workspace. */
+	rawName?: string
 	status: WorkspaceStatus
 }
 
@@ -83,6 +86,11 @@ export interface RemoteWorkspaceServiceDeps {
 	ssh?: RemoteSsh
 	/** Defaults to the shared wake used before a session opens. */
 	connect?: typeof connectWorkspace
+}
+
+/** The name to send to the server. */
+export function serverName(target: WorkspaceTarget): string {
+	return target.rawName ?? target.name
 }
 
 const SILENT_STEPS = { onStep: () => {}, onStepDone: () => {}, onNotice: () => {} }
@@ -156,7 +164,7 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 		async stopSession(target, sessionName, signal) {
 			// The user picked a live session, so waking its workspace is expected here.
 			const credentials = deps.credentials()
-			const creds = await authenticateWorkspace(target.id, credentials, target.name, { endpoint })
+			const creds = await authenticateWorkspace(target.id, credentials, serverName(target), { endpoint })
 			await new TmuxKeeper(ssh).stop({ workspaceName: target.name, host: creds.host, credentials }, sessionName, signal)
 		},
 		async wakeWorkspace(target, signal) {
@@ -164,7 +172,7 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 			await connect(
 				{
 					workspaceId: target.id,
-					workspaceName: target.name,
+					workspaceName: serverName(target),
 					credentials: deps.credentials(),
 					endpoint,
 					signal,
@@ -202,11 +210,13 @@ export function listedNodes(workspaces: Workspace[]): RemoteWorkspaceNode[] {
 	const aliases = sshHostAliases(workspaces)
 
 	const nodes = workspaces.map((ws): RemoteWorkspaceNode => {
+		const name = cleanRemoteText(ws.name)
 		const node: RemoteWorkspaceNode = {
 			row: {
 				id: ws.id,
 				// User text from the API: it must not control the local terminal. The slug is already safe.
-				name: cleanRemoteText(ws.name),
+				name,
+				rawName: name ? ws.name : undefined,
 				displayName: slugMap.get(ws.id) ?? ws.name,
 				sshAlias: aliases.get(ws.id),
 				status: ws.status,

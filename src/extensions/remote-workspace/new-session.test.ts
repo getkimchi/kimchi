@@ -287,6 +287,14 @@ describe("after-leave copy", () => {
 })
 
 describe("startNewSession: tmux", () => {
+	it("sends the server's own name on the wake and shows the cleaned one everywhere else", async () => {
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, { ...TARGET, name: "a b", rawName: "a  b" })
+		expect(m.connectWorkspace.mock.calls[0]?.[0]).toMatchObject({ workspaceName: "a  b" })
+		expect(ssh.exec.mock.calls[0]?.[0]).toMatchObject({ workspaceName: "a b" })
+		expect(execCommands()[1]).toContain("KIMCHI_WORKSPACE_NAME=a b'")
+	})
+
 	it("plans the clone, wakes, provisions, prepares, creates the tmux session, then attaches", async () => {
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)

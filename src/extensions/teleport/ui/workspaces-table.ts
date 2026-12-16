@@ -2,7 +2,10 @@ import type { WorkspaceStatus } from "../../../sandbox/cloud/types.js"
 
 export interface WorkspaceRow {
 	id: string
+	/** Safe to print. */
 	name: string
+	/** The name exactly as the server has it, for calls that send it back. Undefined when `name` is empty. */
+	rawName?: string
 	status: WorkspaceStatus
 	createdAt?: Date
 	lastActivityAt?: Date

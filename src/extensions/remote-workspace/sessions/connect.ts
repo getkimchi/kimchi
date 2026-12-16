@@ -26,6 +26,7 @@ export interface ConnectCallbacks {
 
 export interface ConnectInput {
 	workspaceId: string
+	/** Waking sends this name back to the server. */
 	workspaceName: string
 	cwd: string
 	credentials: BearerCredentials
