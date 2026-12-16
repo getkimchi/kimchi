@@ -82,7 +82,13 @@ import {
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
-import { extractBlockedWorkReminder, isTodoConfirmInput, isTodoConfirmResult, registerTodosTool } from "./tool.js"
+import {
+	codemodeBlockedWorkReminder,
+	extractBlockedWorkReminder,
+	isTodoConfirmInput,
+	isTodoConfirmResult,
+	registerTodosTool,
+} from "./tool.js"
 import { TODO_STATUS, type TodoScope } from "./types.js"
 import {
 	clearTodoCrowding,
@@ -746,7 +752,12 @@ export default function todosExtension(pi: ExtensionAPI): void {
 				const alreadyIncluded = event.content.some((block) => block.type === "text" && block.text.includes(reminder))
 				if (!alreadyIncluded) {
 					return {
-						content: [{ type: "text" as const, text: `${reminder}\n\n` }, ...event.content],
+						// Trailing, so the script's own output keeps its leading header for
+						// rendering and telemetry classification.
+						content: [
+							...event.content,
+							{ type: "text" as const, text: `\n\n${codemodeBlockedWorkReminder(reminder)}` },
+						],
 						structuredContent: event.structuredContent,
 					}
 				}

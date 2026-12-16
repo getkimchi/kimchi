@@ -43,6 +43,23 @@ export function extractBlockedWorkReminder(content: ReadonlyArray<{ type: string
 	return ""
 }
 
+/** Outer codemode results cannot tell whether the script re-issued the
+ *  blocked calls after confirming, so soften the copy to a conditional
+ *  re-issue request. */
+export function codemodeBlockedWorkReminder(reminder: string): string {
+	return reminder
+		.replace(" and never executed (", " before it closed (")
+		.replace("Re-issue", "If this script did not already do so, re-issue")
+}
+
+const CODEMODE_BLOCKED_WORK_REMINDER = /^\s*\d+ tool calls? (?:was|were) blocked by this check-in before it closed \(/
+
+/** True for the harness-owned reminder block appended to an outer codemode
+ *  result. Telemetry skips it when reading the script's own output. */
+export function isCodemodeBlockedWorkReminder(text: string): boolean {
+	return CODEMODE_BLOCKED_WORK_REMINDER.test(text)
+}
+
 /** Live tools — the single registered todo tool. The retired names
  *  (historical transcript classification) live in session.ts. */
 export const TODO_TOOL_NAMES = [TODOS_TOOL_NAME] as const

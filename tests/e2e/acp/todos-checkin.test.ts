@@ -568,8 +568,14 @@ describe("ACP integration — codemode-only check-in reconciliation", () => {
 				expect(existsSync(join(fixture.workDir, "before-confirmation.txt"))).toBe(false)
 				const serialized = JSON.stringify(output)
 				expect(serialized).toContain("nested work ran")
-				expect(serialized).toContain("1 tool call was blocked by this check-in and never executed")
-				expect(serialized.split("Re-issue it (or its updated equivalent) now").length - 1).toBe(1)
+				expect(serialized).toContain("1 tool call was blocked by this check-in before it closed")
+				expect(serialized).toContain(
+					"If this script did not already do so, re-issue it (or its updated equivalent) now",
+				)
+				expect(
+					serialized.split("If this script did not already do so, re-issue it (or its updated equivalent) now").length -
+						1,
+				).toBe(1)
 
 				const replayStart = fixture.client.sessionUpdates.length
 				await fixture.conn.request("session/load", { sessionId, cwd: fixture.workDir, mcpServers: [] })
@@ -584,8 +590,14 @@ describe("ACP integration — codemode-only check-in reconciliation", () => {
 				if (replayCall?.update.sessionUpdate !== "tool_call") throw new Error("Missing replayed codemode call")
 				const replaySerialized = terminalRawOutput(fixture, sessionId, replayCall.update.toolCallId)
 				expect(replaySerialized).toContain("nested work ran")
-				expect(replaySerialized).toContain("1 tool call was blocked by this check-in and never executed")
-				expect(replaySerialized.split("Re-issue it (or its updated equivalent) now").length - 1).toBe(1)
+				expect(replaySerialized).toContain("1 tool call was blocked by this check-in before it closed")
+				expect(replaySerialized).toContain(
+					"If this script did not already do so, re-issue it (or its updated equivalent) now",
+				)
+				expect(
+					replaySerialized.split("If this script did not already do so, re-issue it (or its updated equivalent) now")
+						.length - 1,
+				).toBe(1)
 			} finally {
 				await fixture.stop()
 			}

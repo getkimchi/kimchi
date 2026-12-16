@@ -943,10 +943,16 @@ describe("early todo nudge", () => {
 			const result = (await outerResult("recovery", [{ type: "text", text: "recovery complete" }])) as {
 				content: Array<{ text: string }>
 			}
-			expect(result.content[0]?.text).toContain("2 tool calls were blocked by this check-in")
-			expect(result.content[0]?.text).toContain("bash(printf one); bash(printf two)")
-			expect(result.content[0]?.text).toContain("Re-issue them (or their updated equivalents) now")
-			expect(result.content[1]?.text).toBe("recovery complete")
+			// The reminder trails the script output, preserving the header first.
+			// Its wording is conditional because the script may have re-issued the
+			// blocked work after confirming.
+			expect(result.content[0]?.text).toBe("recovery complete")
+			expect(result.content[1]?.text).toContain("2 tool calls were blocked by this check-in before it closed")
+			expect(result.content[1]?.text).toContain("bash(printf one); bash(printf two)")
+			expect(result.content[1]?.text).toContain(
+				"If this script did not already do so, re-issue them (or their updated equivalents) now",
+			)
+			expect(result.content[1]?.text).not.toContain("never executed")
 			expect(await outerResult("recovery", [{ type: "text", text: "recovery complete" }])).toBeUndefined()
 
 			await fireInput(harness, ctx, "Again")
@@ -960,8 +966,9 @@ describe("early todo nudge", () => {
 			const errored = (await outerResult("errored-recovery", [{ type: "text", text: "Script error: boom" }], true)) as {
 				content: Array<{ text: string }>
 			}
-			expect(errored.content[0]?.text).toContain("1 tool call was blocked by this check-in")
-			expect(errored.content[1]?.text).toBe("Script error: boom")
+			expect(errored.content[0]?.text).toBe("Script error: boom")
+			expect(errored.content[1]?.text).toContain("1 tool call was blocked by this check-in before it closed")
+			expect(errored.content[1]?.text).toContain("If this script did not already do so, re-issue it")
 
 			await fireInput(harness, ctx, "Nested in an agent")
 			await closeAfterBlockedWork("agent-parent", 4, ["printf agent"], "agent")
