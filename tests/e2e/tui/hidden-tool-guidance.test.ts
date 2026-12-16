@@ -29,8 +29,8 @@ test("hidden Bash rejection guides the next model turn", async ({ terminal }) =>
 		{
 			artifactName: "hidden-tool-guidance",
 			gitInit: true,
+			extraArgs: ["--tools", "read,grep,ls"],
 			models: [NO_COMPACTION_MODEL],
-			extraArgs: ["--ferment-oneshot=true"],
 			responses: [
 				{
 					stream: ["Trying Bash during planning."],
@@ -59,7 +59,13 @@ test("hidden Bash rejection guides the next model turn", async ({ terminal }) =>
 			const toolResult = findToolResult(continuationRequest?.body)
 			expect(toolResult).toBeDefined()
 			expect(toolResult?.content).toBe(EXPECTED_GUIDANCE)
-			trace.step("next model turn received reason-neutral hidden-tool guidance")
+			const offeredToolNames = fixture.fake.requests.flatMap((request) => {
+				const tools = (request.body as { tools?: Array<{ function?: { name?: unknown } }> } | undefined)?.tools
+				return tools?.map((tool) => tool.function?.name) ?? []
+			})
+			expect(offeredToolNames.length).toBeGreaterThan(0)
+			expect(offeredToolNames).not.toContain("bash")
+			trace.step("ordinary tool configuration excludes Bash; hidden-tool guidance reached the next model turn")
 		},
 	)
 })

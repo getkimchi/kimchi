@@ -23,6 +23,7 @@ import { acquireCaptureLock } from "./lock.js"
 import { dedupeMemory, maintainMemory, rollbackMaintenance, type SnapshotStore } from "./maintenance.js"
 import { isMemoryKind, type MemoryKind, type MemoryMetadata, readMemoryMetadata } from "./metadata.js"
 import { resolveProjectScope, sanitizeScopeId } from "./scope.js"
+import { bumpMemoryResetEpoch } from "./session-toggle.js"
 
 /** Pluralized "memory"/"memories" for user-facing strings (the team's
  *  terminology; code identifiers keep "facts"). */
@@ -1043,6 +1044,7 @@ export async function adminDeleteFacts(
 		await hit.backend.delete(id)
 		deleted.push({ id, scope: hit.scopeId })
 	}
+	if (deleted.length > 0) bumpMemoryResetEpoch(resolved.memoryRoot)
 	return { deleted, notFound }
 }
 
@@ -1260,12 +1262,20 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 			// ran, which stays true — deleting it would re-import the old files
 			// on the next memory-enabled session and resurrect wiped memories.
 			for (const entry of readdirSync(deps.memoryRoot)) {
-				if (entry === "capture.lock" || entry === "capture.lock.lock" || entry === ".agent-memory-migrated") continue
+				if (
+					entry === "capture.lock" ||
+					entry === "capture.lock.lock" ||
+					entry === ".agent-memory-migrated" ||
+					entry === "reset-epoch.json" ||
+					entry === ".reset-epoch.lock"
+				)
+					continue
 				rmSync(join(deps.memoryRoot, entry), { recursive: true, force: true })
 			}
 		} finally {
 			await release()
 		}
+		bumpMemoryResetEpoch(deps.memoryRoot)
 		return { ok: true, scope: "all", facts, stores: stores.length, pendingJobs }
 	}
 
@@ -1294,6 +1304,7 @@ export async function adminResetScope(scope: ScopeFilter, options: AdminResetOpt
 	} finally {
 		await release()
 	}
+	bumpMemoryResetEpoch(deps.memoryRoot)
 	return { ok: true, scope: scopeId, facts }
 }
 

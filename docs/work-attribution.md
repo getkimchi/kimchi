@@ -112,7 +112,6 @@ Other cases use these rules:
 | New session with no matching saved work | Creates a new ID. |
 | Reopen a session | Restores its current ID. |
 | Create a local child or branch the conversation | Inherits the parent's ID when the child is created, or the ID at the branch point. |
-| Resume a saved Ferment | Uses the Ferment's saved ID before inference. **Leave paused** keeps the current ID. |
 | Choose explicitly | `/work <plan path>` selects that plan's work unless it belongs to another account or repository; `/work new` creates separate work in the same chat. `/work` shows the current ID, PR links and lookup errors. |
 
 Kimchi does not search other worktrees by filename. One work can span several sessions; one session can contribute to several works.

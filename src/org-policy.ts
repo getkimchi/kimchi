@@ -1,48 +1,106 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, resolve } from "node:path"
+import { lock } from "proper-lockfile"
+import {
+	fetchOrgPolicy,
+	type OrgPolicy,
+	type OrgPolicyFailureReason,
+	type OrgPolicyStage,
+	parseResourcePolicyMap,
+	parseResourcePolicyName,
+} from "./api/org-settings.js"
+import type { GatewayCredentials } from "./auth/gateway-credentials.js"
+import { writeJson } from "./config/json.js"
 
-import { fetchOrgPolicy, type OrgPolicy, parseResourcePolicyMap, parseResourcePolicyName } from "./api/org-settings.js"
-
-/**
- * Org-policy delivery (fetch-first; the cache is only the offline fallback):
- *
- * - Every startup fetches the effective org policy for the API key BEFORE any
- *   cached policy is read, with a bounded wait: a resolved policy — including
- *   "no policy" — is applied for the whole session and written to
- *   ~/.config/kimchi/org-policy.json, overwriting whatever was on disk. A
- *   locally edited or stale cache therefore never survives an online launch.
- * - When the fetch cannot produce a fresh answer (offline, endpoint down,
- *   resolution denied), the session falls back to the last policy cached for
- *   this exact key and the cache file is left untouched.
- * - A key rejected on verify (401) clears the holder and wipes this key's
- *   cache (fail open, scoped to that key).
- */
 const ORG_POLICY_CACHE_PATH = resolve(homedir(), ".config", "kimchi", "org-policy.json")
+const CACHE_VERSION = 1
 
-interface OrgPolicyCacheFile {
+type PreflightFailure = "oauth-refresh" | "oauth-revoked"
+type PolicyFailure = {
+	reason: OrgPolicyFailureReason | PreflightFailure | "key-revoked" | "endpoint"
+	stage?: OrgPolicyStage
+	status?: number
+}
+
+export type OrgPolicyResult =
+	| { kind: "fresh"; orgId: string; fetchedAt: number; cacheWriteFailed?: true }
+	| ({ kind: "cached"; orgId: string; fetchedAt: number } & PolicyFailure)
+	| ({ kind: "unavailable"; orgId?: string; cacheWriteFailed?: true } & PolicyFailure)
+	| { kind: "no-credential" }
+
+interface Scope {
+	credentialKind: "api-key" | "oauth"
 	keyFingerprint: string
+	endpoint: string
+}
+
+interface OrgPolicyCacheFile extends Scope {
+	version: typeof CACHE_VERSION
 	orgId: string
 	fetchedAt: number
 	policy?: OrgPolicy
 }
 
-let currentPolicy: OrgPolicy | undefined
-let currentOrgId: string | undefined
+interface InitOptions {
+	endpoint: string
+	cachePath?: string
+	fetch?: typeof globalThis.fetch
+	preflightFailure?: PreflightFailure
+	/** Stable across an ordinary rotation of the same SSO grant. */
+	reportingIdentity?: string
+	/** Check again after the request and after obtaining the disk lock. */
+	isCurrent?: () => boolean
+}
 
-/** The effective org policy for the current session, if any. */
+let current: OrgPolicyCacheFile | undefined
+let status: OrgPolicyResult = { kind: "no-credential" }
+let generation = 0
+let reportingRevision = 0
+let reportingIdentity: string | undefined
+const policyListeners = new Set<() => void>()
+
+export function getOrgReportingRevision(): number {
+	return reportingRevision
+}
+
+export function onOrgPolicyChange(listener: () => void): () => void {
+	policyListeners.add(listener)
+	return () => {
+		policyListeners.delete(listener)
+	}
+}
+
+function transition(next: OrgPolicyCacheFile | undefined, identity = reportingIdentity): void {
+	if (reportingIdentity !== identity || current?.policy?.usageReporting !== next?.policy?.usageReporting)
+		reportingRevision++
+	reportingIdentity = identity
+	current = next
+}
+
+function publish(result: OrgPolicyResult): OrgPolicyResult {
+	status = result
+	for (const listener of [...policyListeners]) {
+		try {
+			listener()
+		} catch {
+			console.error("[policy] Could not reapply org policy to a running session.")
+		}
+	}
+	return result
+}
+
 export function getOrgPolicy(): OrgPolicy | undefined {
-	return currentPolicy
+	return current?.policy
 }
 
-/** The organization the session policy was resolved for. */
 export function getOrgPolicyOrgId(): string | undefined {
-	return currentOrgId
+	return current?.orgId
 }
 
-function keyFingerprint(apiKey: string): string {
-	return createHash("sha256").update(apiKey).digest("hex")
+export function getOrgPolicyStatus(): OrgPolicyResult {
+	return status
 }
 
 const KNOWN_USAGE_REPORTING = new Set(["USER_CHOICE", "FORCE_ON", "FORCE_OFF"])
@@ -98,106 +156,160 @@ function validateCachedPolicy(raw: unknown): OrgPolicy | undefined {
 
 function readCache(cachePath: string): OrgPolicyCacheFile | undefined {
 	try {
-		const raw = readFileSync(cachePath, "utf-8")
-		const parsed: unknown = JSON.parse(raw)
+		const parsed: unknown = JSON.parse(readFileSync(cachePath, "utf-8"))
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
 		const candidate = parsed as Partial<OrgPolicyCacheFile>
-		if (typeof candidate.keyFingerprint !== "string" || typeof candidate.orgId !== "string") return undefined
+		if (
+			candidate.version !== CACHE_VERSION ||
+			(candidate.credentialKind !== "api-key" && candidate.credentialKind !== "oauth") ||
+			typeof candidate.endpoint !== "string" ||
+			typeof candidate.keyFingerprint !== "string" ||
+			typeof candidate.orgId !== "string" ||
+			!candidate.orgId ||
+			typeof candidate.fetchedAt !== "number" ||
+			!Number.isFinite(candidate.fetchedAt)
+		)
+			return undefined
 		return {
+			...candidate,
+			version: CACHE_VERSION,
+			credentialKind: candidate.credentialKind,
+			endpoint: candidate.endpoint,
 			keyFingerprint: candidate.keyFingerprint,
 			orgId: candidate.orgId,
-			fetchedAt: typeof candidate.fetchedAt === "number" ? candidate.fetchedAt : 0,
+			fetchedAt: candidate.fetchedAt,
 			policy: validateCachedPolicy(candidate.policy),
 		}
 	} catch {
-		return undefined
+		return undefined // Missing, inaccessible, or malformed cache: no trusted fallback.
 	}
 }
 
-function writeCache(cachePath: string, cache: OrgPolicyCacheFile): void {
+function matches(record: OrgPolicyCacheFile | undefined, scope: Scope, orgId?: string): record is OrgPolicyCacheFile {
+	return (
+		record?.keyFingerprint === scope.keyFingerprint &&
+		record.credentialKind === scope.credentialKind &&
+		record.endpoint === scope.endpoint &&
+		(orgId === undefined || record.orgId === orgId)
+	)
+}
+
+async function mutateCache(path: string, stillCurrent: () => boolean, mutate: () => void): Promise<boolean> {
 	try {
-		mkdirSync(dirname(cachePath), { recursive: true })
-		writeFileSync(cachePath, `${JSON.stringify(cache)}\n`)
-	} catch {
-		// The cache is best-effort; a read-only HOME must not break startup.
-	}
-}
-
-function clearCache(cachePath: string): void {
-	try {
-		if (existsSync(cachePath)) rmSync(cachePath)
-	} catch {
-		// Best-effort, same as above.
-	}
-}
-
-/**
- * Initialize the org policy for this session (see the delivery notes at the
- * top of the file). The fetch is always attempted first: a resolution
- * overwrites both the holder and the cache before either can be read, so
- * local edits or a stale cache lose to the platform's answer. Only a failed
- * fetch falls back to this key's cached policy.
- */
-export async function initOrgPolicy(
-	apiKey: string,
-	options?: {
-		cachePath?: string
-		fetch?: typeof globalThis.fetch /** SSO organization routing header for OAuth bearers. */
-		organizationId?: string
-	},
-): Promise<void> {
-	const cachePath = options?.cachePath ?? ORG_POLICY_CACHE_PATH
-
-	if (!apiKey) {
-		currentPolicy = undefined
-		currentOrgId = undefined
-		return
-	}
-
-	const fingerprint = keyFingerprint(apiKey)
-	const outcome = await fetchOrgPolicy(apiKey, { fetch: options?.fetch, organizationId: options?.organizationId })
-	switch (outcome.kind) {
-		case "policy":
-			// Wire truth wins over anything on disk: the fresh policy replaces
-			// the holder and the cache before either can be read.
-			currentPolicy = outcome.policy
-			currentOrgId = outcome.orgId
-			writeCache(cachePath, {
-				keyFingerprint: fingerprint,
-				orgId: outcome.orgId,
-				fetchedAt: Date.now(),
-				policy: outcome.policy,
-			})
-			return
-		case "revoked":
-			// The key no longer verifies, so a cached policy for it can never
-			// revalidate: drop both (fail open). The wipe is scoped to this key's
-			// fingerprint so a cache written for another key — e.g. the user
-			// switched keys — survives.
-			currentPolicy = undefined
-			currentOrgId = undefined
-			if (readCache(cachePath)?.keyFingerprint === fingerprint) clearCache(cachePath)
-			return
-		case "no-access":
-		case "unreachable": {
-			// No fresh answer: fall back to the last policy cached for this
-			// exact key (best-effort enforcement for the session). The cache
-			// file is kept untouched.
-			const cached = readCache(cachePath)
-			if (cached?.keyFingerprint === fingerprint) {
-				currentPolicy = cached.policy
-				currentOrgId = cached.orgId
-			} else {
-				currentPolicy = undefined
-				currentOrgId = undefined
-			}
-			return
+		mkdirSync(dirname(path), { recursive: true })
+		const release = await lock(path, { realpath: false, retries: 0 })
+		try {
+			if (stillCurrent()) mutate()
+		} finally {
+			await release()
 		}
+		return true
+	} catch {
+		return false // Report the cache failure without failing login or printing filesystem details.
 	}
+}
+
+export function normalizePolicyEndpoint(endpoint: string): string {
+	return endpoint.replace(/\/+$/, "")
+}
+
+/** Fetch first; only an exact credential/endpoint/org match can use the offline fallback. */
+export async function initOrgPolicy(
+	credential: GatewayCredentials,
+	options: InitOptions,
+): Promise<OrgPolicyResult | undefined> {
+	if (options.isCurrent?.() === false) return undefined
+	const request = ++generation
+	const stillCurrent = () => request === generation && (options.isCurrent?.() ?? true)
+	const path = options.cachePath ?? ORG_POLICY_CACHE_PATH
+	if (!credential.token || credential.source === "none") {
+		transition(undefined, "")
+		return publish({ kind: "no-credential" })
+	}
+
+	const endpoint = normalizePolicyEndpoint(options.endpoint)
+	const scope: Scope = {
+		credentialKind: credential.source,
+		keyFingerprint: createHash("sha256").update(credential.token).digest("hex"),
+		endpoint,
+	}
+	const org = credential.source === "oauth" ? credential.organizationId : undefined
+	const previous = current
+	// A newly selected account must not see the previous account's directives
+	// while its fetch is in flight. Admission waits for this fetch to settle.
+	const identity = options.reportingIdentity ?? JSON.stringify([scope, org])
+	// Keep same-grant directives during an access token rotation until the
+	// lookup settles. They are not eligible as fallback for a different bearer.
+	if (reportingIdentity !== identity) transition(undefined, identity)
+	if (credential.source === "oauth" && !org?.trim()) {
+		transition(undefined)
+		return publish({ kind: "unavailable", reason: "missing-org" })
+	}
+	const outcome =
+		options.preflightFailure || !endpoint
+			? undefined
+			: await fetchOrgPolicy(credential, { endpoint, fetch: options.fetch })
+	if (!stillCurrent()) return undefined
+	if (outcome?.kind === "policy") {
+		const record: OrgPolicyCacheFile = {
+			...scope,
+			version: CACHE_VERSION,
+			orgId: outcome.orgId,
+			fetchedAt: Date.now(),
+			policy: outcome.policy,
+		}
+		const written = await mutateCache(path, stillCurrent, () => writeJson(path, record))
+		if (!stillCurrent()) return undefined
+		transition(record)
+		return publish({
+			kind: "fresh",
+			orgId: record.orgId,
+			fetchedAt: record.fetchedAt,
+			...(written ? {} : { cacheWriteFailed: true }),
+		})
+	}
+	if (outcome?.kind === "revoked" || options.preflightFailure === "oauth-revoked") {
+		transition(undefined)
+		const removed =
+			outcome?.kind !== "revoked" ||
+			(await mutateCache(path, stillCurrent, () => {
+				if (matches(readCache(path), scope)) rmSync(path, { force: true })
+			}))
+		if (!stillCurrent()) return undefined
+		return publish(
+			outcome?.kind === "revoked"
+				? {
+						kind: "unavailable",
+						reason: "key-revoked",
+						stage: outcome.stage,
+						status: outcome.status,
+						...(removed ? {} : { cacheWriteFailed: true }),
+					}
+				: { kind: "unavailable", reason: "oauth-revoked", orgId: org },
+		)
+	}
+
+	const expectedOrg = outcome?.orgId ?? org
+	const failure: PolicyFailure = outcome
+		? { reason: outcome.reason, stage: outcome.stage, status: outcome.status }
+		: { reason: options.preflightFailure ?? "endpoint" }
+	const cached = readCache(path)
+	const fallback = matches(cached, scope, expectedOrg)
+		? cached
+		: matches(previous, scope, expectedOrg)
+			? previous
+			: undefined
+	transition(fallback)
+	return publish(
+		fallback
+			? { kind: "cached", orgId: fallback.orgId, fetchedAt: fallback.fetchedAt, ...failure }
+			: { kind: "unavailable", orgId: expectedOrg, ...failure },
+	)
 }
 
 /** Reset the in-memory holder. Test-only. */
 export function resetOrgPolicyForTests(): void {
-	currentPolicy = undefined
-	currentOrgId = undefined
+	++generation
+	transition(undefined, "")
+	status = { kind: "no-credential" }
 }

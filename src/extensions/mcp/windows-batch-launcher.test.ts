@@ -1,12 +1,15 @@
 import { execFile, type spawn as nodeSpawn } from "node:child_process"
 import { EventEmitter } from "node:events"
+import { existsSync, realpathSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { createRequire } from "node:module"
 import { platform, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { nextTick } from "node:process"
 import { fileURLToPath } from "node:url"
 import { inspect, promisify } from "node:util"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import type CrossSpawn from "cross-spawn"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { openUrl } from "../../../node_modules/pi-mcp-adapter/utils.ts"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 
@@ -140,4 +143,51 @@ describe("openUrl", () => {
 		},
 		15_000,
 	)
+})
+
+describe.runIf(process.platform === "win32")("cross-spawn with a batch file that forwards its arguments", () => {
+	// Resolve it from the adapter, so the test covers the version that ships.
+	const adapterRequire = createRequire(realpathSync(join(REPO_ROOT, "node_modules/pi-mcp-adapter/utils.ts")))
+	const crossSpawn: typeof CrossSpawn = adapterRequire("cross-spawn")
+	let directory: string
+
+	beforeEach(async () => {
+		directory = await mkdtemp(join(tmpdir(), "kimchi batch arguments "))
+		await writeFile(
+			join(directory, "write-args.cjs"),
+			'require("node:fs").writeFileSync("args.json", JSON.stringify(process.argv.slice(2)))',
+		)
+		// npm.cmd and npx.cmd forward %* in the same way.
+		await writeFile(join(directory, "forward.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0write-args.cjs" %*\r\n`)
+	})
+
+	afterEach(async () => {
+		await rm(directory, { recursive: true, force: true })
+	})
+
+	async function forwardArguments(args: string[]): Promise<unknown> {
+		const result = crossSpawn.sync(join(directory, "forward.cmd"), args, {
+			cwd: directory,
+			encoding: "utf8",
+			timeout: 10_000,
+		})
+		expect(result.error ?? null).toBeNull()
+		return JSON.parse(await readFile(join(directory, "args.json"), "utf8"))
+	}
+
+	// GHSA-ghv9-86vm-4v8m
+	it("does not run a command hidden in an argument", async () => {
+		const argument = '" & echo injected>injected.txt & "'
+
+		const received = await forwardArguments([argument])
+
+		expect(existsSync(join(directory, "injected.txt"))).toBe(false)
+		expect(received).toEqual([argument])
+	}, 15_000)
+
+	it("forwards npx-style arguments unchanged", async () => {
+		const args = ["-y", "@scope/server@1.2.3", "--root", "C:\\Program Files\\data dir\\", "--url", url, ""]
+
+		expect(await forwardArguments(args)).toEqual(args)
+	}, 15_000)
 })

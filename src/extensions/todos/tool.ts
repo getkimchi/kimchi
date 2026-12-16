@@ -4,7 +4,7 @@ import { claimGateBlockedWork, reconcileCheckinScope, reportConfirmMismatch } fr
 import { getInputRevision, recordScopeReconciliation, takeAdmittedInputRevision } from "./reconciliation.js"
 import { validateExplicitTodoScope } from "./scope.js"
 import { renderTodoEntries } from "./state-markdown.js"
-import { applyTodoMutation, applyWriteTodos, getTodosForScope, resolveTodoScope } from "./store.js"
+import { applyTodoMutation, applyWriteTodos, GLOBAL_TODO_SCOPE, getTodosForScope } from "./store.js"
 import {
 	TODO_STATUSES,
 	TODO_TOOL_RESULT_SCHEMA_VERSION,
@@ -38,7 +38,7 @@ const TODO_STATUS_PARAMETER = Type.Union([
 ])
 
 const SCOPE_DESCRIPTION =
-	'Which todo list to target. Omit for auto-routing: while exactly one ferment step is running, writes go to that step\'s list; otherwise they go to the global list. To target a specific list, pass {kind:"global"}, {kind:"ferment-step",phaseId:"...",stepId:"..."}. The ferment phase scope ({kind:"ferment",phaseId}) is managed by the ferment lifecycle and cannot be written directly.'
+	'Which todo list to target. Omit it, pass "global", or pass {kind:"global"} to use the only supported list. New writes accept only global.'
 
 const ACTIVE_FORM_DESCRIPTION =
 	"Present-continuous label shown while the item is in progress, e.g. 'Writing auth tests'. Not a category tag like 'task' or 'step'."
@@ -75,9 +75,6 @@ const MARK_TODO_PARAMETERS = Type.Object({
 const CLEAR_TODOS_PARAMETERS = Type.Object({
 	scope: Type.Optional(Type.Any({ description: SCOPE_DESCRIPTION })),
 })
-
-const FERMENT_SCOPE_ERROR =
-	"Phase todo lists are managed by the ferment lifecycle; write your tasks to the step scope (omit scope while a step runs) or to global."
 
 interface AddTodoParams {
 	scope?: unknown
@@ -129,10 +126,7 @@ function normalizeTodoStatus(value: unknown, fallback: TodoStatus = "pending"): 
 }
 
 /** Human-readable label for a resolved scope, used in tool output. */
-function formatScopeLabel(scope: TodoScope): string {
-	if (scope.kind === "global") return "global"
-	if (scope.kind === "ferment") return `phase ${scope.phaseId}`
-	if (scope.kind === "ferment-step") return `step ${scope.phaseId}/${scope.stepId}`
+function formatScopeLabel(_scope: TodoScope): string {
 	return "global"
 }
 
@@ -151,20 +145,11 @@ function blockedWorkReminder(sessionId: string): string {
 	return ` ${blocked.length} tool call${singular ? " was" : "s were"} blocked by this check-in and never executed (${shown}${more}). Re-issue ${singular ? "it (or its updated equivalent)" : "them (or their updated equivalents)"} now — the gate does not replay blocked calls.`
 }
 
-/** Validate an explicit scope, then auto-route if omitted. Rejects malformed
- *  scopes (instead of silently collapsing to global) and rejects writes to
- *  the ferment phase scope (managed by the bridge). */
-function resolveToolScope(scopeInput: unknown, sessionId: string): { scope: TodoScope } | { error: string } {
+/** Validate an explicit scope; an omitted one means the global list. */
+function resolveToolScope(scopeInput: unknown): { scope: TodoScope } | { error: string } {
 	const validated = validateExplicitTodoScope(scopeInput)
 	if (validated.error) return { error: validated.error }
-	if (validated.scope) {
-		if (validated.scope.kind === "ferment") return { error: FERMENT_SCOPE_ERROR }
-		return { scope: validated.scope }
-	}
-	// Empty/omitted scope — auto-route via this session's providers.
-	const scope = resolveTodoScope(sessionId, scopeInput)
-	if (scope.kind === "ferment") return { error: FERMENT_SCOPE_ERROR }
-	return { scope }
+	return { scope: validated.scope ?? GLOBAL_TODO_SCOPE }
 }
 
 function todoDraftWithOptionalFields(params: AddTodoParams): TodoDraft {
@@ -187,7 +172,7 @@ async function executeWriteTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -223,7 +208,7 @@ async function executeAddTodo(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -274,7 +259,7 @@ async function executeMarkTodo(
 	try {
 		const id = normalizeTodoId(params.id)
 		const status = normalizeTodoStatus(params.status)
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -364,7 +349,7 @@ async function executeClearTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}
@@ -429,7 +414,7 @@ async function executeConfirmTodos(
 ) {
 	const sessionId = ctx.sessionManager.getSessionId()
 	try {
-		const resolved = resolveToolScope(params.scope, sessionId)
+		const resolved = resolveToolScope(params.scope)
 		if ("error" in resolved) {
 			return { content: [{ type: "text" as const, text: resolved.error }], details: null }
 		}

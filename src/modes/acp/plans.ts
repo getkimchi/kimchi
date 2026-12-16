@@ -1,9 +1,8 @@
 /**
  * Mirrors todo-store writes to ACP's stable-v1 `plan` session update.
  *
- * ACP plans are full-list replacements. Kimchi therefore publishes the most
- * specific non-empty Todo scope, independent of permission mode or Ferment
- * state, and falls back when a narrower scope is cleared.
+ * ACP plans are full-list replacements. Kimchi publishes the global Todo
+ * scope and its check-in metadata without changing the wire shape.
  */
 
 import type { Plan, PlanEntry, SessionNotification, SessionUpdate } from "@agentclientprotocol/sdk/unstable"
@@ -21,12 +20,6 @@ type TodoPlanSnapshot = Pick<WriteTodosDetails, "scope" | "todos">
 export interface TodoCheckinMeta {
 	inputRevision: number
 	pendingScopes: TodoScope[]
-}
-
-const TODO_SCOPE_SPECIFICITY: Record<TodoScope["kind"], number> = {
-	"ferment-step": 2,
-	ferment: 1,
-	global: 0,
 }
 
 function todoToPlanEntry(todo: TodoItem): PlanEntry {
@@ -71,10 +64,6 @@ export function buildPlanUpdate(details: TodoPlanSnapshot, todoCheckin?: TodoChe
 function currentPlanSnapshot(sessionId: string): TodoPlanSnapshot | undefined {
 	const candidates = Object.entries(getTodoState(sessionId).byScope).filter(([, state]) => state.todos.length > 0)
 	if (candidates.length === 0) return undefined
-	candidates.sort(
-		([left], [right]) =>
-			TODO_SCOPE_SPECIFICITY[parseTodoScopeKey(right).kind] - TODO_SCOPE_SPECIFICITY[parseTodoScopeKey(left).kind],
-	)
 	const [scopeKey, state] = candidates[0]
 	return { scope: parseTodoScopeKey(scopeKey), todos: state.todos }
 }

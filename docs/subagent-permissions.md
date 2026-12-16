@@ -36,8 +36,7 @@ These run in every mode that allows them, without the classifier:
 
 - read-only tools and read-only bash commands,
 - `skill`, todo reconciliation, web reads and read-only MCP calls,
-- debugger inspection of a stopped session (`debug_locals`, `debug_backtrace`),
-- the Ferment worker-report tool.
+- debugger inspection of a stopped session (`debug_locals`, `debug_backtrace`).
 
 Two details:
 
@@ -54,14 +53,15 @@ interactive ACP route can handle an approval, `default` and `auto` mode handle a
 call that is not read-only and that no rule allows like this:
 
 1. The classifier judges the call. This is ordinarily one classifier request per
-   call. In `auto` mode, a consent-flagged `safe` verdict that deterministic
-   consent does not accept is classified once more without approvals. After each
-   classifier or scope-resolution wait, current allow and deny rules are applied
-   again before the verdict is used.
-2. If the answer is `safe`, the call runs. No prompt is shown.
-3. If the classifier fails, or asks for confirmation, the main session asks the
-   user for the subagent. This works in the TUI and over ACP. The prompt names
-   the subagent and its task.
+   call. In `auto` mode, a consent-flagged answer that would run and that
+   deterministic consent does not accept is classified once more without
+   approvals. After each classifier or scope-resolution wait, current allow and
+   deny rules are applied again before the verdict is used.
+2. If the answer is `safe`, or asks for confirmation with a low risk score, the
+   call runs. No prompt is shown.
+3. If the classifier fails, or asks for confirmation with a medium or high risk
+   score or no score, the main session asks the user for the subagent. This
+   works in the TUI and over ACP. The prompt names the subagent and its task.
 4. The user answers:
    - **Allow once** runs this one call.
    - **Remember for this subagent** stores the rule in the subagent's own

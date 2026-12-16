@@ -1,16 +1,39 @@
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import stripJsonComments from "strip-json-comments"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import { ensureOrgPolicyCurrent } from "../../auth/org-policy-lifecycle.js"
 import { releasePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { loadConfig } from "../../config.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { chatCompletionsApi } from "../../models.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
+import { needsOrgPolicyRebind } from "../../resources/filter.js"
 import { refreshBillingStatusFromConfig } from "../billing/status.js"
 import { createGatewayCodexProvider, registerGatewayCodexApi } from "./codex-gateway.js"
 import { createKimchiProviderOAuth } from "./flow.js"
+
+function readCachedSubProviders(agentDir: string): string[] {
+	const modelsPath = join(agentDir, "models.json")
+	if (!existsSync(modelsPath)) return []
+	try {
+		const content = readFileSync(modelsPath, "utf8").replace(/^\uFEFF/, "")
+		const config = JSON.parse(stripJsonComments(content, { trailingCommas: true })) as {
+			providers?: Record<string, unknown>
+		}
+		return Object.keys(config.providers ?? {}).filter(
+			(providerId) => providerId !== KIMCHI_PROVIDER_ID && isKimchiProvider(providerId),
+		)
+	} catch (error) {
+		console.error(
+			`[login] Could not read cached model providers: ${error instanceof Error ? error.message : String(error)}`,
+		)
+		return []
+	}
+}
 
 export default function loginExtension(pi: ExtensionAPI): void {
 	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
@@ -43,6 +66,10 @@ export default function loginExtension(pi: ExtensionAPI): void {
 		kimchiProvider.baseUrl = chatCompletionsApi(customLlmEndpoint)
 	}
 	pi.registerProvider(KIMCHI_PROVIDER_ID, kimchiProvider)
+	// Initial enabledModels resolution runs before session_start, so cached children need OAuth now.
+	for (const providerId of readCachedSubProviders(agentDir)) {
+		pi.registerProvider(providerId, { oauth: kimchiOAuth })
+	}
 
 	pi.on("input", async (event, ctx) => {
 		// Limit the preflight to original TUI prompts. ACP refreshes at its
@@ -60,7 +87,19 @@ export default function loginExtension(pi: ExtensionAPI): void {
 			ctx.model?.provider,
 			ctx.modelRegistry,
 		)
+		await ensureOrgPolicyCurrent(
+			preparation === "oauth_revoked"
+				? "oauth-revoked"
+				: preparation === "oauth_refresh_failed"
+					? "oauth-refresh"
+					: undefined,
+		)
 		if (preparation !== "ready") releasePreparedOAuthCredential(authPath, ctx.modelRegistry)
+		if (preparation === "ready" && needsOrgPolicyRebind(ctx.sessionManager)) {
+			releasePreparedOAuthCredential(authPath, ctx.modelRegistry)
+			ctx.ui.notify("Organization policy changed. Run /reload before continuing.", "warning")
+			return { action: "handled" as const }
+		}
 		if (preparation === "oauth_revoked") {
 			ctx.ui.notify("OAuth refresh was rejected. Run /login to sign in again.", "error")
 			return { action: "handled" as const }

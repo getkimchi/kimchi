@@ -83,14 +83,6 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		hidden: true,
 		description: "Print enriched prompts in the UI (default: hidden)",
 	},
-	"ferment-oneshot": {
-		type: "boolean",
-		description: "Bootstrap the initial prompt as an automated one-shot ferment.",
-	},
-	"init-git": {
-		type: "boolean",
-		description: "When the ferment cwd is not a git repo, run `git init` instead of skipping.",
-	},
 	provider: {
 		type: "string",
 		description: "Provider (default: kimchi-dev)",
@@ -448,9 +440,8 @@ export function parseCliArgs(args: string[]): SessionCliArgs {
 	})
 	// node:util parseArgs with strict:false returns the raw string for
 	// `--flag=value` even when the flag is declared boolean. Validate every
-	// catalogued boolean, not only cached ones, so a typo such as
-	// --ferment-oneshot=junk fails early instead of reaching a gate that
-	// does not parse it.
+	// catalogued boolean, not only cached ones, so invalid explicit values
+	// fail early instead of reaching their consumers as raw strings.
 	for (const [name, def] of Object.entries(CLI_OPTIONS)) {
 		const value = values[name]
 		if (def.type === "boolean" && typeof value === "string" && value !== "true" && value !== "false") {
@@ -556,13 +547,6 @@ export function isTerminalUiMode(args: string[], io: { stdinIsTTY: boolean; stdo
 
 export function isExperimentalFeaturesArg(args: string[]): boolean {
 	return args.includes("--enable-experimental-features")
-}
-
-/** True when argv requests a ferment one-shot `--ferment-oneshot[=true]` or the
- * bare kwarg form. A headless one-shot planner still needs the ferment suite,
- * so suppression must compose. */
-export function hasFermentOneshotArg(args: readonly string[]): boolean {
-	return args.some((a) => a === "--ferment-oneshot" || a === "--ferment-oneshot=true" || a === "ferment-oneshot=true")
 }
 
 export function stripExperimentalFeaturesArg(args: string[]): string[] {
@@ -675,6 +659,48 @@ export function assertAdditionalSkillPathsWellFormed(args: string[]): void {
  * flag is absent). Raw occurrences are validated by populateCliArgs, so no
  * boolean `true` or `"--"` pseudo-value can reach consumers here.
  */
+/**
+ * Extract the launch-time CLI API key upstream pi applies to a session: the
+ * last separated `--api-key <value>` occurrence before a bare `--`.
+ *
+ * Parity rules mirror upstream's own arg scanner (pi's cli/args.js) through
+ * the same value-position tracking `stripAdditionalSkillsPathsArg` uses:
+ * - only the separated form exists upstream; `--api-key=value` is an unknown
+ *   flag and yields no key;
+ * - the token directly after a value-taking option (long or short form) is
+ *   that option's value, never a standalone `--api-key`, even when
+ *   flag-shaped;
+ * - a trailing `--api-key` with no following token yields no key (upstream
+ *   reports it as an unknown flag instead of applying a value);
+ * - the first bare `--` in flag position ends parsing: everything after it
+ *   is positional;
+ * - the last occurrence wins, and an empty final value yields no key
+ *   (upstream guards its setter call on truthiness, so an empty value never
+ *   reaches a runtime).
+ *
+ * This helper only observes argv; it never rewrites it. Upstream keeps its
+ * exact inline-api-key model resolution, CLI-over-env precedence, and
+ * model-binding/missing-value diagnostics.
+ */
+export function extractCliApiKey(args: string[]): string | undefined {
+	let last: string | undefined
+	let inValuePosition = false
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i]
+		if (inValuePosition) {
+			inValuePosition = false
+			continue
+		}
+		if (arg === "--") break
+		if (arg === "--api-key" && i + 1 < args.length) {
+			last = args[++i]
+			continue
+		}
+		inValuePosition = VALUE_FLAG_TOKENS.has(arg)
+	}
+	return last === undefined || last === "" ? undefined : last
+}
+
 export function resolveAdditionalSkillPaths(parsed: SessionCliArgs = getParsedCliArgs()): string[] {
 	return parsed.options["additional-skill-paths"] ?? []
 }

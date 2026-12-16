@@ -37,6 +37,7 @@ import {
 	type ExtensionUIContext,
 	estimateTokens,
 	type ModelRegistry,
+	ModelRuntime,
 	type SessionInfo as PiSessionInfo,
 	ProjectTrustStore,
 	type ResourceLoader,
@@ -129,6 +130,8 @@ vi.mock(
 			...actual,
 			updateModelsConfig: vi.fn(),
 			applyOrganizationHeader: vi.fn(),
+			clearExperimentalApiKey: vi.fn(),
+			refreshModelConfigForLookup: vi.fn(),
 		})),
 )
 // Hermetic settle tail: keep clearPiAuth/syncPiAuth real (logout tests use
@@ -137,6 +140,14 @@ vi.mock("../../pi-auth.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../pi-auth.js")>()),
 	syncOAuthCredentialToKimchiProviders: vi.fn(),
 }))
+// Hermetic logout: the shared logout coordinator's Auth0 revocation primitive
+// is covered by its own unit tests (src/cli-auth/oauth.test.ts) against a
+// controlled local emulator. Here it is stubbed so no logout test can leave
+// the test sandbox — the mock's calls are what the assertions pin.
+vi.mock("../../cli-auth/oauth.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../cli-auth/oauth.js")>()
+	return { ...actual, revokeKimchiRefreshToken: vi.fn(async () => {}) }
+})
 // Keep the actual preparation by default. Individual prompt tests can replace
 // it once to exercise the adapter's failure-to-typed-error mapping.
 vi.mock("../../auth/active-prompt-refresh.js", async (importOriginal) => {
@@ -200,8 +211,12 @@ import type * as ActivePromptRefresh from "../../auth/active-prompt-refresh.js"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { populateCliArgs } from "../../cli-args.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
+import { revokeKimchiRefreshToken } from "../../cli-auth/oauth.js"
 import {
+	captureApiKeyFromEnvironment,
 	clearApiKey,
+	forgetRuntimeApiKey,
+	getEnvironmentApiKey,
 	loadConfig,
 	readModelThinkingLevelDefaults,
 	resolveEndpoints,
@@ -210,6 +225,7 @@ import {
 	writeStudioOnboardingSeenAt,
 } from "../../config.js"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "../../credential-staleness.js"
+import { discoverEnvironmentModels, withEnvironmentModels } from "../../environment-models.js"
 import { createMiniEventBus } from "../../extensions/__mocks__/mini-event-bus.js"
 import { registerForegroundJoinGate } from "../../extensions/agents/foreground-continuation.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "../../extensions/agents/manager/constants.js"
@@ -237,7 +253,14 @@ import {
 } from "../../extensions/telemetry/perf/lane.js"
 import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
-import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
+import {
+	__clearModelThinkingLevelsForTest,
+	buildModelsConfig,
+	clearExperimentalApiKey,
+	refreshModelConfigForLookup,
+	registerModelThinkingLevels,
+	updateModelsConfig,
+} from "../../models.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../pi-auth.js"
 import { discoveredSelfHostedRegion, regionEndpoints } from "../../regions.js"
 import {
@@ -278,7 +301,6 @@ import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {
@@ -400,6 +422,8 @@ class FakeAgentSession {
 	}
 	// Credential state for the -32000 conversions; false = keyless machine.
 	authConfigured = true
+	// Provider ids the fake runtime exposes to removeKimchiRuntimeApiKeys.
+	providerIds: string[] = ["test"]
 	modelThinkingLevels = new Map<string, AgentSession["thinkingLevel"]>()
 	defaultThinkingLevel: AgentSession["thinkingLevel"] | undefined
 	settingsManager = {
@@ -425,8 +449,19 @@ class FakeAgentSession {
 	// Provider-keyed seam — mirrors modelRegistry.hasConfiguredAuth.
 	// refresh() stands in for pi's credential re-read: calling it flips the fake
 	// to configured, as a real runtime picks up a freshly-persisted auth.json.
+	// getProviders/removeRuntimeApiKey mirror the real runtime's API-key
+	// overlay surface the logout sweep clears (see removeKimchiRuntimeApiKeys);
+	// providerIds defaults to the non-Kimchi "test" provider so nothing is
+	// removed unless a test opts its session into Kimchi provider ids.
+	removedRuntimeApiKeys: string[] = []
+	removeRuntimeApiKeyImpl: (providerId: string) => Promise<void> = async () => {}
 	modelRuntime = {
 		hasConfiguredAuth: (_providerId: string) => this.authConfigured,
+		getProviders: () => this.providerIds.map((id) => ({ id })),
+		removeRuntimeApiKey: async (providerId: string) => {
+			this.removedRuntimeApiKeys.push(providerId)
+			await this.removeRuntimeApiKeyImpl(providerId)
+		},
 		refresh: async (_options?: { allowNetwork?: boolean }) => {
 			this.authConfigured = true
 		},
@@ -1291,17 +1326,17 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} = {},
 	) {
 		const begin = vi.fn(
-			async (): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
+			async (_params: Record<string, unknown>): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
 				outcomes.begin ?? {
 					requestId: "req-1",
 					authorizeUrl: "https://login.kimchi.dev/authorize?x=1",
 					expiresAt: "2026-01-01T00:00:00.000Z",
 				},
 		)
-		// Status-aware, like the real manager: only a terminal authenticated
-		// settle hands a credential to the settle tail — a parked
-		// org_selection_required settle (or an error) must surface undefined so
-		// a bug persisting a phantom credential cannot hide behind the fake.
+		const beginForAuthenticate = vi.fn((region: Parameters<SsoFlowManager["beginForAuthenticate"]>[0]) =>
+			begin({ region }),
+		)
+		// Only an authenticated outcome makes a credential available to consume.
 		let lastSettle: "authenticated" | "parked" | "error" | undefined
 		const awaitResult = vi.fn(async (): Promise<Awaited<ReturnType<SsoFlowManager["awaitResult"]>>> => {
 			if (outcomes.awaitResultError !== undefined) {
@@ -1325,17 +1360,22 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			credential: { access: "castai_v1_sso-token" } as OAuthCredentials,
 			org: { id: "org-1", name: "Acme" },
 		}
-		const takeSettledCredential = vi.fn(() => (lastSettle === "authenticated" ? settledCredential : undefined))
+		const takeSettledCredential = vi.fn((_params: Record<string, unknown>, _orgId: string) => {
+			if (lastSettle !== "authenticated") throw new Error("No authenticated SSO flow to consume")
+			lastSettle = undefined
+			return settledCredential
+		})
 		// Single cast at the injection seam: the object is typed against the
 		// Pick the server actually consumes, so a new consumed method breaks the
 		// type check instead of silently staying behind.
-		const manager = { begin, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
+		const manager = { begin, beginForAuthenticate, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
 			SsoFlowManager,
-			"begin" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
+			"begin" | "beginForAuthenticate" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
 		>
 		return {
 			manager: manager as SsoFlowManager,
 			begin,
+			beginForAuthenticate,
 			awaitResult,
 			selectOrg,
 			cancel,
@@ -1613,10 +1653,9 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 			expect(result).toEqual({})
 			// Region pinned from the method id — never setPendingOAuthRegion.
-			expect(sso.begin).toHaveBeenCalledWith({ region: "us" })
+			expect(sso.beginForAuthenticate).toHaveBeenCalledWith("us")
 			expect(sso.awaitResult).toHaveBeenCalledWith({ requestId: "req-1" })
-			// The settle tail runs server-side on the settled credential.
-			expect(sso.takeSettledCredential).toHaveBeenCalled()
+			expect(sso.takeSettledCredential).toHaveBeenCalledExactlyOnceWith({ requestId: "req-1" }, "org-1")
 			expect(updateModelsConfig).toHaveBeenCalledWith(join(tempAgentDir, "models.json"), "castai_v1_sso-token", {
 				allowCachedFallback: true,
 				organizationId: "org-1",
@@ -1906,18 +1945,1160 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		})
 	})
 
-	describe("unstable_logout", () => {
-		const tempAgentDir = "/tmp/kimchi-acp-test-agent-dir-logout"
+	// Chunk 5 (CASA 2.2.1): the credential-mutation gate and session epoch.
+	// These tests pin the FIFO/lifecycle behavior WITHOUT the Chunk 6 logout
+	// sweep — races use browser login / settled-SSO login as the competing
+	// credential mutation, and every wait is a caller-controlled deferred
+	// promise (never a sleep).
+	describe("credential gate and session epoch", () => {
+		const tempAgentDir = "/tmp/kimchi-acp-test-agent-dir-gate"
+
+		/** Deterministic deferred: resolution is always driven by the test, so
+		 * ordering assertions can never pass on timing luck. */
+		function makeDeferred<T>() {
+			let resolve!: (value: T | PromiseLike<T>) => void
+			let reject!: (reason?: unknown) => void
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res
+				reject = rej
+			})
+			return { promise, resolve, reject }
+		}
+
+		/** Macrotask flush: lets a started prompt/new/load reach its next await
+		 * (turn creation, gate queue) without relying on elapsed time. */
+		const flushTasks = async () => {
+			await new Promise((r) => setTimeout(r, 0))
+			await new Promise((r) => setTimeout(r, 0))
+		}
+
+		/** The error every stale-epoch path must surface: auth-required
+		 * (-32000) through the existing typed channel, never a raw throw. */
+		async function expectAuthRequiredRejection(promise: Promise<unknown>): Promise<unknown> {
+			return await promise.then(
+				() => {
+					throw new Error("expected an auth-required rejection")
+				},
+				(e) => e,
+			)
+		}
 
 		beforeEach(() => {
 			try {
 				rmSync(tempAgentDir, { recursive: true, force: true })
 			} catch {}
 			mkdirSync(tempAgentDir, { recursive: true })
-			vi.mocked(clearApiKey).mockReset()
+			seedModelsJson(tempAgentDir)
+			vi.mocked(authenticateViaBrowser).mockReset()
+			vi.mocked(writeApiKey).mockReset()
+			vi.mocked(updateModelsConfig).mockReset()
+			vi.mocked(syncOAuthCredentialToKimchiProviders).mockReset()
+			// mockClear only: the module mock's default is the REAL preparation,
+			// which non-Kimchi-provider prompts never call anyway.
+			vi.mocked(prepareActivePromptKimchiCredential).mockClear()
+			resetCredentialStalenessForTests()
 		})
 
 		afterEach(() => {
+			resetCredentialStalenessForTests()
+			try {
+				rmSync(tempAgentDir, { recursive: true, force: true })
+			} catch {}
+		})
+
+		/** Browser-login fixture: region pinned, token configurable. */
+		function stubBrowserLogin(token = "castai_v1_gate-token") {
+			vi.stubEnv("KIMCHI_REGION", "us")
+			vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
+			onTestFinished(() => {
+				vi.unstubAllEnvs()
+			})
+			vi.mocked(authenticateViaBrowser).mockResolvedValue({ token })
+			return token
+		}
+
+		// Upstream's policy admission rejects a second sign-in while one is in
+		// flight, so the FIFO pair is login → logout: logout is the supported
+		// competing mutation that queues on the credential gate.
+		it("serializes the browser-login and logout durable tails FIFO", async () => {
+			const browserToken = stubBrowserLogin("castai_v1_browser-token")
+			const order: string[] = []
+			// The browser tail parks inside the gate on its model refresh; the
+			// logout tail parks behind it on the same credential gate.
+			const browserModelsGate = makeDeferred<void>()
+			vi.mocked(updateModelsConfig).mockImplementation(async (_modelsPath: string, token: string) => {
+				order.push(`models:${token}`)
+				if (token === browserToken) await browserModelsGate.promise
+				return { models: [] }
+			})
+			// The config-key clear is the first durable logout step inside the gate.
+			vi.mocked(clearApiKey).mockImplementationOnce(() => {
+				order.push("logout:clear-config")
+			})
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			// First mutation: browser login, blocked mid-tail inside the gate.
+			const browserLogin = testAgent.authenticate({ methodId: "kimchi-agent" })
+			await waitFor(() => order.includes(`models:${browserToken}`))
+
+			// Competing mutation: logout. It must not revoke or clear credentials
+			// while the login tail still holds the gate.
+			const logout = testAgent.unstable_logout({})
+			await flushTasks()
+			expect(order).not.toContain("logout:clear-config")
+
+			// Releasing the first tail lets the logout run — strictly after.
+			browserModelsGate.resolve()
+			await expect(browserLogin).resolves.toEqual({})
+			await expect(logout).resolves.toEqual({})
+			expect(order.indexOf(`models:${browserToken}`)).toBeLessThan(order.indexOf("logout:clear-config"))
+		})
+
+		it("rejects an overlapping browser authentication while a sign-in commit is in flight", async () => {
+			const firstToken = stubBrowserLogin("castai_v1_first-token")
+			const order: string[] = []
+			const browserModelsGate = makeDeferred<void>()
+			vi.mocked(updateModelsConfig).mockImplementation(async (_modelsPath: string, token: string) => {
+				order.push(`models:${token}`)
+				if (token === firstToken) await browserModelsGate.promise
+				return { models: [] }
+			})
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			// First mutation: browser login, blocked mid-tail inside its commit.
+			const browserLogin = testAgent.authenticate({ methodId: "kimchi-agent" })
+			await waitFor(() => order.includes(`models:${firstToken}`))
+
+			// A second browser authentication finishes its browser wait (outside
+			// the wrappers) but is rejected by the busy policy admission instead of
+			// queueing a second durable tail behind the in-flight sign-in.
+			stubBrowserLogin("castai_v1_second-token")
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).rejects.toThrow(/Wait for current work/)
+			expect(vi.mocked(writeApiKey)).not.toHaveBeenCalledWith("castai_v1_second-token")
+
+			// The in-flight login is unaffected and completes.
+			browserModelsGate.resolve()
+			await expect(browserLogin).resolves.toEqual({})
+		})
+
+		// Regression for the nested admission/gate composition: a busy admission
+		// must reject a settled SSO login WITHOUT consuming its request or
+		// credential, and the same pending request/org must settle after release.
+		it("keeps a settled SSO credential unconsumed while admission is busy, then consumes it on retry", async () => {
+			// Park a session load inside policy admission: `opening` rejects any
+			// concurrent sign-in commit, including the SSO settle tail.
+			const sso = makeFakeSsoManager()
+			const loadedFake = new FakeAgentSession("session-sso-busy")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(
+				makeConn(),
+				{
+					extensionFactories: [],
+					agentDir: tempAgentDir,
+					sessionFactory: async () => asSession(new FakeAgentSession("unused")),
+					sessionLoader: async () => {
+						await loaderGate.promise
+						return asSession(loadedFake)
+					},
+				},
+				sso.manager,
+			)
+			// The fake-browser seam keeps the SSO authenticate path from opening a
+			// real browser; its sso_begin/sso_await legs run outside the wrappers.
+			vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
+			onTestFinished(() => {
+				vi.unstubAllEnvs()
+			})
+
+			const loaded = testAgent.loadSession({ sessionId: "session-sso-busy", cwd: "/tmp", mcpServers: [] })
+			await flushTasks()
+
+			// The authenticated SSO settle hits the busy admission and rejects —
+			// the request and its credential must survive unconsumed, with no
+			// durable writes on the rejected path.
+			await expect(testAgent.authenticate({ methodId: "kimchi-sso-us" })).rejects.toThrow(/Wait for current work/)
+			expect(sso.takeSettledCredential).not.toHaveBeenCalled()
+			expect(vi.mocked(syncOAuthCredentialToKimchiProviders)).not.toHaveBeenCalled()
+
+			// After the parked load releases, the same pending request/org settles:
+			// the credential is consumed exactly once and persisted org-scoped.
+			loaderGate.resolve(asSession(loadedFake))
+			await expect(loaded).resolves.toMatchObject({ configOptions: expect.anything() })
+			await expect(testAgent.authenticate({ methodId: "kimchi-sso-us" })).resolves.toEqual({})
+			expect(sso.takeSettledCredential).toHaveBeenCalledTimes(1)
+			expect(sso.takeSettledCredential).toHaveBeenCalledWith({ requestId: "req-1" }, "org-1")
+			expect(vi.mocked(syncOAuthCredentialToKimchiProviders)).toHaveBeenCalledWith(
+				expect.any(String),
+				expect.any(String),
+				expect.objectContaining({ access: "castai_v1_sso-token", orgId: "org-1", orgName: "Acme" }),
+			)
+		})
+
+		it("recovers from a failed gated mutation: the next login is not wedged", async () => {
+			stubBrowserLogin("castai_v1_first-token")
+			// The first login's durable tail dies inside the gate.
+			vi.mocked(updateModelsConfig).mockRejectedValueOnce(new Error("network down"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).rejects.toThrow("network down")
+
+			// The tail absorbed the failure, so a second login runs to completion.
+			stubBrowserLogin("castai_v1_second-token")
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).resolves.toEqual({})
+		})
+
+		it("rejects session/new through auth-required and disposes the orphan when a logout completes during creation", async () => {
+			const createdFake = new FakeAgentSession("session-new-race")
+			// The created runtime still carries its pre-logout Kimchi overlay …
+			createdFake.providerIds = ["kimchi-dev"]
+			// … but the logout already cleared every durable credential: the
+			// no-network refresh re-reads the emptied stores instead of
+			// resurrecting the pre-logout auth (which the default fake refresh
+			// would model as a fresh credential).
+			createdFake.modelRuntime.refresh = async () => {
+				createdFake.authConfigured = false
+			}
+			const refreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const factoryGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => {
+					await factoryGate.promise
+					return asSession(createdFake)
+				},
+			})
+
+			const created = testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			// A credential mutation completes while the factory is parked: the
+			// factory's runtime captured pre-mutation auth. Logout is the mutation
+			// here — upstream's policy admission would reject a concurrent login
+			// while the session open is in flight.
+			await testAgent.unstable_logout({})
+			factoryGate.resolve(asSession(createdFake))
+
+			const err = await expectAuthRequiredRejection(created)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			// The never-registered session was disposed, not leaked.
+			expect(createdFake.disposed).toBe(true)
+			// The pre-logout overlay was detached and the runtime refreshed
+			// exactly once without network BEFORE the rejection: the orphan never
+			// keeps its old credential in place.
+			expect(createdFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			expect(refreshSpy).toHaveBeenCalledTimes(1)
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+		})
+
+		it("keeps session/load presence-only after a logout race with no durable auth: loads, but never submits", async () => {
+			const loadedFake = new FakeAgentSession("session-load-race")
+			loadedFake.providerIds = ["kimchi-dev"]
+			// Post-logout durable state: no configured auth remains, and the
+			// no-network refresh re-reads the emptied stores — a refresh alone
+			// must never authenticate a logged-out session.
+			loadedFake.modelRuntime.refresh = async () => {
+				loadedFake.authConfigured = false
+			}
+			const refreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(new FakeAgentSession("unused")),
+				sessionLoader: async () => {
+					await loaderGate.promise
+					return asSession(loadedFake)
+				},
+			})
+
+			const loaded = testAgent.loadSession({ sessionId: "session-load-race", cwd: "/tmp", mcpServers: [] })
+			// Logout completes while the loader is parked: the loaded runtime's
+			// auth snapshot is pre-mutation. Logout is the mutation here — upstream's
+			// policy admission would reject a concurrent login while the load open
+			// is in flight.
+			await testAgent.unstable_logout({})
+			loaderGate.resolve(asSession(loadedFake))
+
+			// Presence-only: the load itself still succeeds.
+			const res = await loaded
+			expect(res.configOptions).toBeDefined()
+			// …the pre-logout overlay was detached and the stale snapshot refreshed
+			// WITHOUT network before exposure…
+			expect(loadedFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			// …but the refresh found no durable auth, so the session stays stamped
+			// stale and a prompt never submits with the pre-logout credential.
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-load-race", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(loadedFake.promptCalls).toEqual([])
+		})
+
+		it("keeps session/load presence-only when the post-race refresh fails: loads, but never submits", async () => {
+			const loadedFake = new FakeAgentSession("session-load-race-stale")
+			loadedFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const refreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(new FakeAgentSession("unused")),
+				sessionLoader: async () => {
+					await loaderGate.promise
+					return asSession(loadedFake)
+				},
+			})
+
+			const loaded = testAgent.loadSession({ sessionId: "session-load-race-stale", cwd: "/tmp", mcpServers: [] })
+			await testAgent.unstable_logout({})
+			loaderGate.resolve(asSession(loadedFake))
+
+			// The load resolves — presence-only contract — but the session is
+			// stamped stale, so it can never use the pre-mutation credential.
+			const res = await loaded
+			expect(res.configOptions).toBeDefined()
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-load-race-stale", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(loadedFake.promptCalls).toEqual([])
+		})
+
+		/** Mock one durable active-prompt rotation: writes the replacement
+		 * credential and reports the mutation, like the real preparation's
+		 * persisted replacement path. */
+		function stubDurableRotation() {
+			vi.mocked(prepareActivePromptKimchiCredential).mockImplementationOnce(
+				async (_paths, _installOAuth, _activeProviderId, _owner, hooks) => {
+					writeFileSync(
+						join(tempAgentDir, "auth.json"),
+						JSON.stringify({
+							"kimchi-dev": {
+								type: "oauth",
+								access: "replacement-access",
+								refresh: "rotated-refresh",
+								expires: Date.now() + 3_600_000,
+							},
+						}),
+					)
+					hooks?.onDurableCredentialMutation?.()
+					return "ready"
+				},
+			)
+		}
+
+		/** Mock the next active-prompt preparation as a no-op cache hit: resolves
+		 * ready with no durable write, so a follow-up prompt submits without
+		 * another credential mutation. */
+		function stubNoopPreparation() {
+			vi.mocked(prepareActivePromptKimchiCredential).mockImplementationOnce(async () => "ready")
+		}
+
+		it("accepts a new Kimchi session whose factory window straddled a durable rotation and submits its next prompt", async () => {
+			const kimchiModel: FakeModel = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			} as const
+			const rotatingFake = new FakeAgentSession("session-rotate-factory-source")
+			rotatingFake.model = kimchiModel
+			const createdFake = new FakeAgentSession("session-rotate-factory-new")
+			createdFake.model = kimchiModel
+			createdFake.providerIds = ["kimchi-dev"]
+			const refreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const factoryGate = makeDeferred<AgentSession>()
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => {
+					if (next++ === 0) return asSession(rotatingFake)
+					await factoryGate.promise
+					return asSession(createdFake)
+				},
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// The new session's factory is parked across the rotation below.
+			const created = testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await flushTasks()
+
+			// A durable active-prompt rotation completes while the factory is
+			// parked: the epoch advances past the new session's captured stamp.
+			stubDurableRotation()
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-factory-source",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+
+			factoryGate.resolve(asSession(createdFake))
+			// The session is accepted, not rejected as stale …
+			const res = await created
+			expect(res.configOptions).toBeDefined()
+			// …its pre-rotation overlay was detached and the runtime refreshed
+			// exactly once without network inside the registration gate.
+			expect(createdFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			expect(refreshSpy).toHaveBeenCalledTimes(1)
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			// The recovered session submits with the post-rotation snapshot.
+			stubNoopPreparation()
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-factory-new",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+			expect(createdFake.promptCalls).toHaveLength(1)
+		})
+
+		it("accepts a new non-Kimchi session whose bind window straddled a durable rotation and submits its next prompt", async () => {
+			const rotatingFake = new FakeAgentSession("session-rotate-bind-source")
+			rotatingFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			const createdFake = new FakeAgentSession("session-rotate-bind-new") // default non-Kimchi "test" model
+			const refreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const bindGate = makeDeferred<void>()
+			createdFake.bindExtensionsImpl = async () => {
+				await bindGate.promise
+			}
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? rotatingFake : createdFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// The new session's extension bind is parked across the rotation below.
+			const created = testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await flushTasks()
+
+			stubDurableRotation()
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-bind-source",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+
+			bindGate.resolve()
+			const res = await created
+			expect(res.configOptions).toBeDefined()
+			// Non-Kimchi provider: nothing to detach, but the runtime was still
+			// reconciled — refreshed exactly once without network.
+			expect(createdFake.removedRuntimeApiKeys).toEqual([])
+			expect(refreshSpy).toHaveBeenCalledTimes(1)
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			// Non-Kimchi prompts need no gated preparation: the recovered session
+			// submits on its refreshed snapshot.
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-bind-new",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+			expect(createdFake.promptCalls).toHaveLength(1)
+		})
+
+		it("recovers a session load whose loader window straddled a durable rotation and submits its next prompt", async () => {
+			const rotatingFake = new FakeAgentSession("session-rotate-load-source")
+			rotatingFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			const loadedFake = new FakeAgentSession("session-rotate-load-new")
+			loadedFake.model = rotatingFake.model
+			loadedFake.providerIds = ["kimchi-dev"]
+			const refreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(rotatingFake),
+				sessionLoader: async () => {
+					await loaderGate.promise
+					return asSession(loadedFake)
+				},
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// The load's loader is parked across the rotation below.
+			const loaded = testAgent.loadSession({
+				sessionId: "session-rotate-load-new",
+				cwd: "/tmp",
+				mcpServers: [],
+			})
+			await flushTasks()
+
+			stubDurableRotation()
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-load-source",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+
+			loaderGate.resolve(asSession(loadedFake))
+			const res = await loaded
+			expect(res.configOptions).toBeDefined()
+			expect(loadedFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			expect(refreshSpy).toHaveBeenCalledTimes(1)
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			stubNoopPreparation()
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-rotate-load-new",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+			expect(loadedFake.promptCalls).toHaveLength(1)
+		})
+
+		it("disposes the orphan new session when the recovery's overlay removal fails", async () => {
+			const createdFake = new FakeAgentSession("session-new-recovery-fail")
+			createdFake.providerIds = ["kimchi-dev"]
+			createdFake.removeRuntimeApiKeyImpl = async () => {
+				throw new Error("overlay removal failed")
+			}
+			const refreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const factoryGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => {
+					await factoryGate.promise
+					return asSession(createdFake)
+				},
+			})
+
+			const created = testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.unstable_logout({})
+			factoryGate.resolve(asSession(createdFake))
+
+			// The failed removal leaves the runtime unusable: the new session
+			// rejects through the auth-required path and the orphan is disposed.
+			const err = await expectAuthRequiredRejection(created)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(createdFake.disposed).toBe(true)
+			// The refresh never ran — the rejection happened at the removal.
+			expect(refreshSpy).not.toHaveBeenCalled()
+		})
+
+		it("keeps a failed-recovery load presence-only: loads, but never submits", async () => {
+			const loadedFake = new FakeAgentSession("session-load-recovery-fail")
+			loadedFake.providerIds = ["kimchi-dev"]
+			loadedFake.removeRuntimeApiKeyImpl = async () => {
+				throw new Error("overlay removal failed")
+			}
+			const refreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(new FakeAgentSession("unused")),
+				sessionLoader: async () => {
+					await loaderGate.promise
+					return asSession(loadedFake)
+				},
+			})
+
+			const loaded = testAgent.loadSession({ sessionId: "session-load-recovery-fail", cwd: "/tmp", mcpServers: [] })
+			await testAgent.unstable_logout({})
+			loaderGate.resolve(asSession(loadedFake))
+
+			// Presence-only contract: the load resolves …
+			const res = await loaded
+			expect(res.configOptions).toBeDefined()
+			// …but the removal failed, so the record keeps its captured (stale)
+			// stamp and no refresh ever ran.
+			expect(refreshSpy).not.toHaveBeenCalled()
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-load-recovery-fail", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(loadedFake.promptCalls).toEqual([])
+		})
+
+		it("performs no detach or refresh for new/load when no credential mutation intervened", async () => {
+			const createdFake = new FakeAgentSession("session-new-noop")
+			createdFake.providerIds = ["kimchi-dev"]
+			const loadedFake = new FakeAgentSession("session-load-noop")
+			loadedFake.providerIds = ["kimchi-dev"]
+			const createdRefreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const loadedRefreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(createdFake),
+				sessionLoader: async () => asSession(loadedFake),
+			})
+
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.loadSession({ sessionId: "session-load-noop", cwd: "/tmp", mcpServers: [] })
+
+			// No mutation straddled either window: the fast path touched no
+			// runtime — no overlay detach, no refresh.
+			expect(createdFake.removedRuntimeApiKeys).toEqual([])
+			expect(loadedFake.removedRuntimeApiKeys).toEqual([])
+			expect(createdRefreshSpy).not.toHaveBeenCalled()
+			expect(loadedRefreshSpy).not.toHaveBeenCalled()
+			// Both sessions still submit normally.
+			await expect(
+				testAgent.prompt({ sessionId: "session-new-noop", prompt: [{ type: "text", text: "hello" }] }),
+			).resolves.toEqual({ stopReason: "end_turn" })
+			await expect(
+				testAgent.prompt({ sessionId: "session-load-noop", prompt: [{ type: "text", text: "hello" }] }),
+			).resolves.toEqual({ stopReason: "end_turn" })
+		})
+
+		it("rejects a stale session's prompt without provider submission after a login its refresh missed", async () => {
+			stubBrowserLogin()
+			const staleFake = new FakeAgentSession("session-stale-prompt")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(staleFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// The login itself succeeds (returns {}), but this session's refresh
+			// failed, so its epoch stamp stays behind the connection's.
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).resolves.toEqual({})
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-stale-prompt", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			// No provider work was started with the pre-mutation snapshot.
+			expect(staleFake.promptCalls).toEqual([])
+		})
+
+		it("stamps sessions whose refresh succeeded after a browser login (failed refresh stays stale)", async () => {
+			stubBrowserLogin()
+			const okFake = new FakeAgentSession("session-browser-stamped")
+			const staleFake = new FakeAgentSession("session-browser-stale")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? okFake : staleFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			okFake.authConfigured = false
+			const refreshSpy = vi.spyOn(okFake.modelRuntime, "refresh")
+
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).resolves.toEqual({})
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+			expect(okFake.authConfigured).toBe(true)
+
+			// The refreshed session keeps working across the login…
+			const okRes = await testAgent.prompt({
+				sessionId: "session-browser-stamped",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			expect(okRes).toEqual({ stopReason: "end_turn" })
+			expect(okFake.promptCalls).toHaveLength(1)
+
+			// …while the session whose refresh failed is stale, not falsely invalidated-alive.
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-browser-stale", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(staleFake.promptCalls).toEqual([])
+		})
+
+		it("stamps sessions whose refresh succeeded after a settled-SSO login (failed refresh stays stale)", async () => {
+			stubBrowserLogin()
+			const okFake = new FakeAgentSession("session-sso-stamped")
+			const staleFake = new FakeAgentSession("session-sso-stale")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			let next = 0
+			const sso = makeFakeSsoManager()
+			const testAgent = new KimchiAcpAgent(
+				makeConn(),
+				{
+					extensionFactories: [],
+					agentDir: tempAgentDir,
+					sessionFactory: async () => asSession(next++ === 0 ? okFake : staleFake),
+				},
+				sso.manager,
+			)
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			await expect(testAgent.authenticate({ methodId: "kimchi-sso-us" })).resolves.toEqual({})
+			expect(sso.takeSettledCredential).toHaveBeenCalled()
+
+			const okRes = await testAgent.prompt({
+				sessionId: "session-sso-stamped",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			expect(okRes).toEqual({ stopReason: "end_turn" })
+			expect(okFake.promptCalls).toHaveLength(1)
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({ sessionId: "session-sso-stale", prompt: [{ type: "text", text: "hello" }] }),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(staleFake.promptCalls).toEqual([])
+		})
+
+		it("performs no preparation writes for a prompt made stale while queued behind a logout", async () => {
+			const kimchiFake = new FakeAgentSession("session-prep-epoch")
+			kimchiFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			// The competing logout must leave this session STALE: the fake's
+			// default refresh succeeds (it emulates a credential re-read), which
+			// would stamp the session with the post-logout epoch and let the queued
+			// preparation run. Reject the refresh so the stamp stays behind the
+			// connection's epoch (and the logout reports the local/runtime failure).
+			kimchiFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(kimchiFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// A gated credential mutation is already in flight when the prompt
+			// queues its preparation, so the preparation waits on the gate. Logout
+			// is the supported competing mutation — upstream's policy admission
+			// now rejects a concurrent login while a prompt is being accepted.
+			const logoutGate = makeDeferred<void>()
+			vi.mocked(clearApiKey).mockImplementationOnce(async () => {
+				await logoutGate.promise
+			})
+			const logout = testAgent.unstable_logout({})
+
+			const prompted = testAgent.prompt({
+				sessionId: "session-prep-epoch",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			await flushTasks()
+
+			// The parked logout completes (epoch advances, this session's refresh
+			// fails so its stamp stays stale), THEN the queued preparation
+			// revalidates synchronously INSIDE the gate — before any durable work.
+			logoutGate.resolve()
+			await expect(logout).rejects.toThrow(/could not complete local credential cleanup/)
+
+			// The stale queued prompt exits through the existing auth-required
+			// behavior: no model request starts.
+			const err = await expectAuthRequiredRejection(prompted)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			// No preparation ran at all: no refresh/fan-out writes were performed
+			// for a prompt that was already stale when it acquired the gate.
+			expect(prepareActivePromptKimchiCredential).not.toHaveBeenCalled()
+			expect(vi.mocked(syncOAuthCredentialToKimchiProviders)).not.toHaveBeenCalled()
+			expect(kimchiFake.promptCalls).toEqual([])
+		})
+
+		it("performs no preparation writes for a prompt cancelled while queued behind a logout", async () => {
+			const kimchiFake = new FakeAgentSession("session-prep-cancel-queued")
+			kimchiFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(kimchiFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// A gated credential mutation is already in flight when the prompt
+			// queues its preparation, so the preparation waits on the gate. Logout
+			// is the supported competing mutation — upstream's policy admission
+			// now rejects a concurrent login while a prompt is being accepted.
+			const logoutGate = makeDeferred<void>()
+			vi.mocked(clearApiKey).mockImplementationOnce(async () => {
+				await logoutGate.promise
+			})
+			const logout = testAgent.unstable_logout({})
+
+			const prompted = testAgent.prompt({
+				sessionId: "session-prep-cancel-queued",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			await flushTasks()
+
+			// Cancel the prompt while it is still QUEUED on the credential gate,
+			// then let the competing logout settle.
+			await testAgent.cancel({ sessionId: "session-prep-cancel-queued" })
+			logoutGate.resolve()
+			await expect(logout).resolves.toEqual({})
+
+			// The cancelled queued prompt resolves through the existing cancelled
+			// wire behavior, and its preparation never ran: no credential writes,
+			// no model request.
+			await expect(prompted).resolves.toEqual({ stopReason: "cancelled" })
+			expect(prepareActivePromptKimchiCredential).not.toHaveBeenCalled()
+			expect(vi.mocked(syncOAuthCredentialToKimchiProviders)).not.toHaveBeenCalled()
+			expect(kimchiFake.promptCalls).toEqual([])
+		})
+
+		it("advances the credential epoch after a durable active-prompt rotation so a sibling's old snapshot cannot submit", async () => {
+			const kimchiModel: FakeModel = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			} as const
+			const rotatingFake = new FakeAgentSession("session-prep-rotate")
+			rotatingFake.model = kimchiModel
+			const siblingFake = new FakeAgentSession("session-prep-rotate-sibling")
+			siblingFake.model = kimchiModel
+			// The sibling's runtime refresh fails: it keeps the pre-rotation
+			// snapshot and must stay stamped stale after the persisted rotation.
+			siblingFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const siblingRefreshSpy = vi.spyOn(siblingFake.modelRuntime, "refresh")
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? rotatingFake : siblingFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// The prompt's preparation performs a durable credential replacement
+			// and fan-out (the persisted rotation the real preparation writes for
+			// an expiring stored credential) and reports the mutation.
+			vi.mocked(prepareActivePromptKimchiCredential).mockImplementationOnce(
+				async (_paths, _installOAuth, _activeProviderId, _owner, hooks) => {
+					writeFileSync(
+						join(tempAgentDir, "auth.json"),
+						JSON.stringify({
+							"kimchi-dev": {
+								type: "oauth",
+								access: "replacement-access",
+								refresh: "rotated-refresh",
+								expires: Date.now() + 3_600_000,
+							},
+						}),
+					)
+					hooks?.onDurableCredentialMutation?.()
+					return "ready"
+				},
+			)
+
+			const rotatedRes = await testAgent.prompt({
+				sessionId: "session-prep-rotate",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			expect(rotatedRes).toEqual({ stopReason: "end_turn" })
+			expect(rotatingFake.promptCalls).toHaveLength(1)
+			// The durable rotation stamped like a login: every live session was
+			// refreshed without network, with the same per-success semantics.
+			expect(siblingRefreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			// The sibling whose refresh failed stays stale: its pre-rotation
+			// snapshot can never submit a model request after the persisted
+			// rotation — the prompt exits auth-required instead.
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-prep-rotate-sibling",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(siblingFake.promptCalls).toEqual([])
+		})
+
+		it("does not advance the credential epoch for a no-op active-prompt cache hit", async () => {
+			const kimchiModel: FakeModel = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			} as const
+			const promptingFake = new FakeAgentSession("session-prep-noop")
+			promptingFake.model = kimchiModel
+			const siblingFake = new FakeAgentSession("session-prep-noop-sibling")
+			siblingFake.model = kimchiModel
+			const siblingRefreshSpy = vi.spyOn(siblingFake.modelRuntime, "refresh")
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? promptingFake : siblingFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// A no-op cache hit: the preparation resolves ready without any
+			// durable write, so it reports no credential mutation.
+			vi.mocked(prepareActivePromptKimchiCredential).mockImplementationOnce(async () => "ready")
+
+			await expect(
+				testAgent.prompt({ sessionId: "session-prep-noop", prompt: [{ type: "text", text: "hello" }] }),
+			).resolves.toEqual({ stopReason: "end_turn" })
+
+			// No epoch advance: no live session was refreshed or re-stamped …
+			expect(siblingRefreshSpy).not.toHaveBeenCalled()
+			// … and the sibling still submits on its unchanged snapshot.
+			await expect(
+				testAgent.prompt({
+					sessionId: "session-prep-noop-sibling",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			).resolves.toEqual({ stopReason: "end_turn" })
+			expect(siblingFake.promptCalls).toHaveLength(1)
+		})
+
+		it("revalidates pending cancellation after an active prompt's gated preparation", async () => {
+			const kimchiFake = new FakeAgentSession("session-prep-cancel")
+			kimchiFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(kimchiFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const prepGate = makeDeferred<"ready">()
+			vi.mocked(prepareActivePromptKimchiCredential).mockImplementationOnce(async () => prepGate.promise)
+			const prompted = testAgent.prompt({
+				sessionId: "session-prep-cancel",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			await waitFor(() => vi.mocked(prepareActivePromptKimchiCredential).mock.calls.length > 0)
+
+			// Cancel while the preparation is still parked on its deferred.
+			await testAgent.cancel({ sessionId: "session-prep-cancel" })
+			prepGate.resolve("ready")
+
+			// The cancelled preparation resolves cancelled, and no model request
+			// starts even though the preparation itself "succeeded".
+			await expect(prompted).resolves.toEqual({ stopReason: "cancelled" })
+			expect(kimchiFake.promptCalls).toEqual([])
+		})
+
+		it('awaits the credential gate before session teardown on shutdown("signal")', async () => {
+			const browserToken = stubBrowserLogin("castai_v1_shutdown-token")
+			const liveFake = new FakeAgentSession("session-shutdown-gate")
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(liveFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const loginGate = makeDeferred<void>()
+			vi.mocked(updateModelsConfig).mockImplementation(async (_modelsPath: string, token: string) => {
+				if (token === browserToken) await loginGate.promise
+				return { models: [] }
+			})
+			const login = testAgent.authenticate({ methodId: "kimchi-agent" })
+			await waitFor(() => vi.mocked(updateModelsConfig).mock.calls.length > 0)
+
+			const shutdown = testAgent.shutdown("signal")
+			await flushTasks()
+			// Shutdown joined the gate: teardown waits for the in-flight mutation.
+			expect(liveFake.disposed).toBe(false)
+
+			loginGate.resolve()
+			await expect(login).resolves.toEqual({})
+			await expect(shutdown).resolves.toBeUndefined()
+			expect(liveFake.disposed).toBe(true)
+		})
+
+		it('shutdown("disconnect") starts turn failure and disposal without releasing a deferred gate mutation', async () => {
+			const liveFake = new FakeAgentSession("session-shutdown-disconnect")
+			// Non-Kimchi model: the in-flight turn parks in the fake's prompt, not
+			// on the credential gate.
+			liveFake.promptImpl = () => new Promise(() => {})
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(liveFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const inflight = testAgent.prompt({
+				sessionId: "session-shutdown-disconnect",
+				prompt: [{ type: "text", text: "long turn" }],
+			})
+			// Pre-attach the test's handler: the turn failure below must never be
+			// momentarily unhandled while the test asserts on the teardown order.
+			inflight.catch(() => {})
+			await waitFor(() => liveFake.promptCalls.length === 1)
+
+			// A credential mutation parks inside the gate — logout deliberately
+			// stays outside policy admission, so it can queue behind the live
+			// turn — and its first durable step never settles until released.
+			const logoutGate = makeDeferred<void>()
+			vi.mocked(clearApiKey).mockImplementationOnce(async () => {
+				await logoutGate.promise
+				// The deferred tail fails after the shutdown already tore the
+				// sessions down: its own error must surface to its caller only.
+				throw new Error("config clear failed")
+			})
+			const logoutP = testAgent.logout({})
+
+			const shutdown = testAgent.shutdown("disconnect")
+			await flushTasks()
+			// Disposal did NOT wait behind the parked mutation: the launcher's
+			// ~1s exit window cannot be blocked by the gate join.
+			expect(liveFake.disposed).toBe(true)
+			// The in-flight turn is failed immediately, not deferred.
+			await expect(inflight).rejects.toThrow(/acp agent shutting down/)
+
+			// Releasing the deferred mutation afterwards settles it through the
+			// absorbed gate tail — the local-cleanup failure is reported to its
+			// own caller, never as an uncaught failure.
+			logoutGate.resolve()
+			await expect(logoutP).rejects.toThrow(/could not complete local credential cleanup/)
+			await expect(shutdown).resolves.toBeUndefined()
+		})
+
+		it('absorbs a failing gated mutation so shutdown("signal") still completes', async () => {
+			stubBrowserLogin("castai_v1_shutdown-fail-token")
+			const liveFake = new FakeAgentSession("session-shutdown-gate-fail")
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(liveFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			vi.mocked(updateModelsConfig).mockRejectedValueOnce(new Error("network down"))
+			const login = testAgent.authenticate({ methodId: "kimchi-agent" })
+			const shutdown = testAgent.shutdown("signal")
+
+			await expect(login).rejects.toThrow("network down")
+			// The tail absorbed the gate error, so the join resolves and the
+			// sessions still tear down.
+			await expect(shutdown).resolves.toBeUndefined()
+			expect(liveFake.disposed).toBe(true)
+		})
+	})
+
+	describe("unstable_logout", () => {
+		const tempAgentDir = "/tmp/kimchi-acp-test-agent-dir-logout"
+
+		/** Deterministic deferred: resolution is always driven by the test, so
+		 * ordering assertions can never pass on timing luck. */
+		function makeDeferred<T>() {
+			let resolve!: (value: T | PromiseLike<T>) => void
+			let reject!: (reason?: unknown) => void
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res
+				reject = rej
+			})
+			return { promise, resolve, reject }
+		}
+
+		/** Race a pending prompt against a hang timeout, mirroring the teardown
+		 * tests: a parked prompt that logout fails to release would surface as
+		 * "hung" instead of flaking on elapsed time. */
+		const outcomeOf = (pending: Promise<{ stopReason: string }>) =>
+			Promise.race([pending.then((r) => r.stopReason), delay(250).then(() => "hung" as const)])
+
+		/** OAuth credential as stored in auth.json: `refresh` is the field the
+		 * logout collector dedupes on and the revocation primitive consumes. */
+		function kimchiOAuthFixture(refresh: string): Record<string, unknown> {
+			return { type: "oauth", access: `castai_v1_access-${refresh}`, refresh }
+		}
+
+		function writeAuthJson(entries: Record<string, unknown>): void {
+			writeFileSync(join(tempAgentDir, "auth.json"), JSON.stringify(entries))
+		}
+
+		function readAuthJson(): Record<string, unknown> {
+			return JSON.parse(readFileSync(join(tempAgentDir, "auth.json"), "utf-8"))
+		}
+
+		/** The auth-required (-32000) error every stale-epoch path must surface. */
+		async function expectAuthRequiredRejection(promise: Promise<unknown>): Promise<unknown> {
+			return await promise.then(
+				() => {
+					throw new Error("expected an auth-required rejection")
+				},
+				(e) => e,
+			)
+		}
+
+		beforeEach(() => {
+			try {
+				rmSync(tempAgentDir, { recursive: true, force: true })
+			} catch {}
+			mkdirSync(tempAgentDir, { recursive: true })
+			seedModelsJson(tempAgentDir)
+			vi.mocked(clearApiKey).mockReset()
+			vi.mocked(clearExperimentalApiKey).mockReset()
+			// Bare module mocks: reset clears implementations leaked by earlier
+			// describes without disturbing anything these tests rely on.
+			// `prepareActivePromptKimchiCredential` keeps the REAL default
+			// (mockClear only), matching the gate describe's convention.
+			vi.mocked(authenticateViaBrowser).mockReset()
+			vi.mocked(updateModelsConfig).mockReset()
+			vi.mocked(syncOAuthCredentialToKimchiProviders).mockReset()
+			vi.mocked(revokeKimchiRefreshToken).mockReset()
+			vi.mocked(prepareActivePromptKimchiCredential).mockClear()
+			resetCredentialStalenessForTests()
+		})
+
+		afterEach(() => {
+			resetCredentialStalenessForTests()
 			try {
 				rmSync(tempAgentDir, { recursive: true, force: true })
 			} catch {}
@@ -1925,14 +3106,11 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 		// Regression: logout must remove kimchi-dev/* sub-provider entries, not just kimchi-dev.
 		it("clears API key from config and every Kimchi credential from auth storage", async () => {
-			writeFileSync(
-				join(tempAgentDir, "auth.json"),
-				JSON.stringify({
-					"kimchi-dev": { type: "oauth", accessToken: "old-token", refreshToken: "old-refresh" },
-					"kimchi-dev/anthropic": { type: "api_key", key: "old-api-key" },
-					anthropic: { type: "oauth", accessToken: "keep-token", refreshToken: "keep-refresh" },
-				}),
-			)
+			writeAuthJson({
+				"kimchi-dev": { type: "oauth", accessToken: "old-token", refreshToken: "old-refresh" },
+				"kimchi-dev/anthropic": { type: "api_key", key: "old-api-key" },
+				anthropic: { type: "oauth", accessToken: "keep-token", refreshToken: "keep-refresh" },
+			})
 
 			const testAgent = new KimchiAcpAgent(makeConn(), {
 				extensionFactories: [],
@@ -1946,10 +3124,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			// clearApiKey is mocked — verify it was called to clear the config file.
 			expect(clearApiKey).toHaveBeenCalledOnce()
 
-			const authJson = JSON.parse(
-				// eslint-disable-next-line no-restricted-syntax
-				await import("node:fs").then((fs) => fs.readFileSync(join(tempAgentDir, "auth.json"), "utf-8")),
-			)
+			const authJson = readAuthJson()
 			expect(authJson["kimchi-dev"]).toBeUndefined()
 			expect(authJson["kimchi-dev/anthropic"]).toBeUndefined()
 			expect(authJson.anthropic).toEqual({
@@ -1957,6 +3132,893 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 				accessToken: "keep-token",
 				refreshToken: "keep-refresh",
 			})
+		})
+
+		it("scrubs the experimental models key through the independent agent-dir models path", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-refresh-a") })
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			await expect(testAgent.unstable_logout({})).resolves.toEqual({})
+
+			// The agent-dir models.json, never a path derived from the login
+			// auth store (which may resolve to a home fallback).
+			expect(clearExperimentalApiKey).toHaveBeenCalledTimes(1)
+			expect(clearExperimentalApiKey).toHaveBeenCalledWith(join(tempAgentDir, "models.json"))
+		})
+
+		it("surfaces the fixed clear_experimental_models_key failure while still completing every other cleanup step", async () => {
+			writeAuthJson({
+				"kimchi-dev": kimchiOAuthFixture("fake-refresh-failed-clear"),
+				anthropic: { type: "oauth", accessToken: "keep-token", refreshToken: "keep-refresh" },
+			})
+			vi.mocked(clearExperimentalApiKey).mockRejectedValueOnce(new Error("models scrub failed for fake-raw-key"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			const thrown = await testAgent.logout({}).catch((error: unknown) => error)
+
+			expect(thrown).toBeInstanceOf(AggregateError)
+			const aggregate = thrown as AggregateError
+			const messages = aggregate.errors.map((error) => (error as Error).message)
+			expect(messages).toContain("Clearing the Kimchi API key from the models file failed")
+			// Fixed, secret-free label only — the raw underlying error text never leaks.
+			expect(`${aggregate.message}${messages.join()}`).not.toContain("fake-raw-key")
+			// Every other local cleanup still ran and revocation was still attempted.
+			expect(clearApiKey).toHaveBeenCalledOnce()
+			const authJson = readAuthJson()
+			expect(authJson["kimchi-dev"]).toBeUndefined()
+			expect(authJson.anthropic).toEqual({
+				type: "oauth",
+				accessToken: "keep-token",
+				refreshToken: "keep-refresh",
+			})
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(1)
+		})
+
+		it("revokes every distinct saved Kimchi refresh token once (fan-out dedupe, non-Kimchi excluded)", async () => {
+			writeAuthJson({
+				"kimchi-dev": kimchiOAuthFixture("fake-shared-refresh"),
+				"kimchi-dev/anthropic": kimchiOAuthFixture("fake-shared-refresh"),
+				"kimchi-dev/openai": kimchiOAuthFixture("fake-distinct-refresh"),
+				anthropic: kimchiOAuthFixture("keep-refresh"),
+			})
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			await expect(testAgent.logout({})).resolves.toEqual({})
+
+			// Fan-out entries share one refresh token: one revocation per
+			// distinct token, never the non-Kimchi provider's token.
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(2)
+			const revokedRefreshes = vi
+				.mocked(revokeKimchiRefreshToken)
+				.mock.calls.map((call) => call[0].refresh)
+				.sort()
+			expect(revokedRefreshes).toEqual(["fake-distinct-refresh", "fake-shared-refresh"])
+
+			const authJson = readAuthJson()
+			expect(authJson["kimchi-dev"]).toBeUndefined()
+			expect(authJson["kimchi-dev/anthropic"]).toBeUndefined()
+			expect(authJson["kimchi-dev/openai"]).toBeUndefined()
+			expect(authJson.anthropic).toEqual(kimchiOAuthFixture("keep-refresh"))
+		})
+
+		it("keeps the default response exactly {} and never adds fields for clients that opt into nothing", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-default-refresh") })
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+			// Unrelated client _meta: no logout-outcome opt-in was declared.
+			await testAgent.initialize({
+				protocolVersion: 1,
+				clientCapabilities: { _meta: { "kimchi.dev": { sso_credential: true } } },
+			})
+
+			await expect(testAgent.logout({})).resolves.toEqual({})
+			// The unstable_ alias stays a pure delegate with the same shape.
+			await expect(testAgent.unstable_logout({})).resolves.toEqual({})
+		})
+
+		it("returns the structured logout outcome only to opted-in clients", async () => {
+			const logoutOutcomeWith = async (entries: Record<string, unknown> | null, revokeImpl?: () => Promise<void>) => {
+				if (entries) writeAuthJson(entries)
+				if (revokeImpl) vi.mocked(revokeKimchiRefreshToken).mockImplementationOnce(revokeImpl)
+				const testAgent = new KimchiAcpAgent(makeConn(), {
+					extensionFactories: [],
+					agentDir: tempAgentDir,
+					sessionFactory: async () => asSession(fake),
+				})
+				await testAgent.initialize({
+					protocolVersion: 1,
+					clientCapabilities: { _meta: { "_kimchi.dev/logout_outcome": true } },
+				})
+				return await testAgent.logout({})
+			}
+
+			const confirmed = await logoutOutcomeWith({ "kimchi-dev": kimchiOAuthFixture("fake-confirmed-refresh") })
+			expect(confirmed).toEqual({
+				_meta: { "_kimchi.dev/logout_outcome": { revocation: { status: "confirmed" } } },
+			})
+
+			const unconfirmed = await logoutOutcomeWith(
+				{ "kimchi-dev": kimchiOAuthFixture("fake-unconfirmed-refresh") },
+				async () => {
+					throw new Error("revoke failed")
+				},
+			)
+			expect(unconfirmed).toEqual({
+				_meta: { "_kimchi.dev/logout_outcome": { revocation: { status: "unconfirmed" } } },
+			})
+
+			// No saved refresh tokens (API-key-only, or no auth file at all):
+			// no revocation attempt is ever made — but the earlier sub-cases
+			// legitimately revoked, so assert on the call-count delta from here.
+			const revokeCallsBeforeApiKeyOnly = vi.mocked(revokeKimchiRefreshToken).mock.calls.length
+			const apiKeyOnly = await logoutOutcomeWith({
+				"kimchi-dev/anthropic": { type: "api_key", key: "fake-user-api-key" },
+				anthropic: kimchiOAuthFixture("keep-refresh"),
+			})
+			expect(apiKeyOnly).toEqual({
+				_meta: { "_kimchi.dev/logout_outcome": { revocation: { status: "not_required" } } },
+			})
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(revokeCallsBeforeApiKeyOnly)
+			const authJson = readAuthJson()
+			expect(authJson["kimchi-dev/anthropic"]).toBeUndefined()
+			expect(authJson.anthropic).toEqual(kimchiOAuthFixture("keep-refresh"))
+
+			const noAuthFile = await logoutOutcomeWith(null)
+			expect(noAuthFile).toEqual({
+				_meta: { "_kimchi.dev/logout_outcome": { revocation: { status: "not_required" } } },
+			})
+		})
+
+		it("clears local credentials on revocation failure and warns once, secret-free", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-unconfirmed-warning-refresh") })
+			vi.mocked(revokeKimchiRefreshToken).mockRejectedValueOnce(new Error("provider unreachable"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			const writes: string[] = []
+			const origWrite = process.stderr.write.bind(process.stderr)
+			// biome-ignore lint/suspicious/noExplicitAny: test-only stderr capture
+			;(process.stderr.write as any) = (chunk: string | Uint8Array) => {
+				writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+				return true
+			}
+			try {
+				// Revocation failure alone must not fail the logout RPC.
+				await expect(testAgent.logout({})).resolves.toEqual({})
+			} finally {
+				process.stderr.write = origWrite
+			}
+
+			// Local cleanup still ran.
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+			expect(clearApiKey).toHaveBeenCalledOnce()
+			// Exactly one fixed warning, and no token material on any channel.
+			const warnings = writes.filter((w) => w.includes("could not confirm refresh-token revocation"))
+			expect(warnings).toHaveLength(1)
+			expect(writes.join("")).not.toContain("fake-unconfirmed-warning-refresh")
+		})
+
+		it("forgets the startup-captured API key (process-level detach)", async () => {
+			process.env.KIMCHI_API_KEY = "castai_v1_startup-key"
+			onTestFinished(() => {
+				delete process.env.KIMCHI_API_KEY
+			})
+			expect(captureApiKeyFromEnvironment()).toBe("castai_v1_startup-key")
+			expect(getEnvironmentApiKey()).toBe("castai_v1_startup-key")
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			await expect(testAgent.logout({})).resolves.toEqual({})
+
+			// Device/process detach only: the captured startup override no longer
+			// wins over later config resolution in this process.
+			expect(getEnvironmentApiKey()).toBeUndefined()
+		})
+
+		it("removes Kimchi runtime API-key overlays before the refresh; a failing removal fails logout and stays stale", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-overlay-refresh") })
+			const badFake = new FakeAgentSession("session-logout-bad-overlay")
+			badFake.providerIds = ["kimchi-dev", "kimchi-dev/anthropic", "anthropic"]
+			badFake.removeRuntimeApiKeyImpl = async (providerId: string) => {
+				if (providerId === "kimchi-dev/anthropic") throw new Error("overlay removal failed")
+			}
+			const okFake = new FakeAgentSession("session-logout-ok-overlay")
+			okFake.providerIds = ["kimchi-dev", "anthropic"]
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? badFake : okFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const err = await testAgent.logout({}).then(
+				() => {
+					throw new Error("expected a local-failure rejection")
+				},
+				(e) => e,
+			)
+			// The rejected removal fails the sweep exactly like a failing refresh:
+			// one generic, secret-free aggregate local failure.
+			expect(err).toBeInstanceOf(AggregateError)
+			expect((err as Error).message).toMatch(/could not complete local credential cleanup/)
+			expect(String(err)).not.toContain("fake-overlay-refresh")
+
+			// Every Kimchi overlay was attempted sequentially, in both sessions;
+			// the failing one stops its session's sweep at the rejection.
+			expect(badFake.removedRuntimeApiKeys).toEqual(["kimchi-dev", "kimchi-dev/anthropic"])
+			expect(okFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			// Non-Kimchi providers keep their runtime credentials.
+			expect(badFake.removedRuntimeApiKeys).not.toContain("anthropic")
+			expect(okFake.removedRuntimeApiKeys).not.toContain("anthropic")
+			// Local cleanup still ran.
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+
+			// The failing-removal session is stamped stale: its prompt rejects
+			// through the auth-required path instead of submitting with the
+			// pre-logout runtime credential.
+			const promptErr = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-logout-bad-overlay",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(promptErr).toBeInstanceOf(RequestError)
+			expect((promptErr as RequestError).code).toBe(-32000)
+		})
+
+		it("refreshes every live session without network; one failure fails logout and stays stale", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-partial-refresh") })
+			const badFake = new FakeAgentSession("session-logout-bad-refresh")
+			badFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const badRefreshSpy = vi.spyOn(badFake.modelRuntime, "refresh")
+			const okFake = new FakeAgentSession("session-logout-ok-refresh")
+			const okRefreshSpy = vi.spyOn(okFake.modelRuntime, "refresh")
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? badFake : okFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const err = await testAgent.logout({}).then(
+				() => {
+					throw new Error("expected a local-failure rejection")
+				},
+				(e) => e,
+			)
+			// One generic aggregate local failure: no session-level detail, no
+			// token material, in the aggregate or any inner error.
+			expect(err).toBeInstanceOf(AggregateError)
+			expect((err as Error).message).toMatch(/could not complete local credential cleanup/)
+			expect(String(err)).not.toContain("fake-partial-refresh")
+			for (const inner of (err as AggregateError).errors) {
+				expect(String(inner)).not.toContain("fake-partial-refresh")
+			}
+
+			// Later sessions were still attempted (sequential sweep, no skipping).
+			expect(badRefreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+			expect(okRefreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+			// Local cleanup still ran.
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+
+			// The failed-refresh session is stamped stale: never submits.
+			const promptErr = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-logout-bad-refresh",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(promptErr).toMatchObject({ code: -32000 })
+			expect(badFake.promptCalls).toEqual([])
+			// Per-success epoch stamping: the refreshed session carries the
+			// post-logout epoch (its runtime snapshot is post-logout).
+			const okRes = await testAgent.prompt({
+				sessionId: "session-logout-ok-refresh",
+				prompt: [{ type: "text", text: "hello" }],
+			})
+			expect(okRes).toEqual({ stopReason: "end_turn" })
+			expect(okFake.promptCalls).toHaveLength(1)
+		})
+
+		/** Model shape for the real runtime created through the environment-models
+		 * harness: provider "ai-enabler" maps to the Kimchi provider block. */
+		const realRuntimeModel = {
+			slug: "runtime-model",
+			display_name: "Runtime Model",
+			provider: "ai-enabler",
+			reasoning: false,
+			input_modalities: ["text"] as ("text" | "image")[],
+			is_serverless: true,
+			limits: { context_window: 1000, max_output_tokens: 100 },
+		} as const
+
+		/** Creates a real ModelRuntime with the startup-captured environment key
+		 * as its Kimchi overlay, backed by the logout describe's temp agent dir.
+		 * Fake token material and a mocked global fetch only — never network. */
+		async function makeRealRuntimeSession(sessionId: string) {
+			process.env.KIMCHI_API_KEY = "environment-key"
+			onTestFinished(() => {
+				delete process.env.KIMCHI_API_KEY
+				forgetRuntimeApiKey()
+				vi.unstubAllGlobals()
+			})
+			expect(captureApiKeyFromEnvironment()).toBe("environment-key")
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (url: string | URL | Request) =>
+					Response.json(String(url).includes("/metadata") ? { models: [realRuntimeModel] } : { models: [] }),
+				),
+			)
+			const providers = buildModelsConfig([realRuntimeModel], "https://example.invalid").providers
+			const discover = () =>
+				discoverEnvironmentModels(join(tempAgentDir, "models.json"), "environment-key", {
+					experimental: false,
+				})
+			const runtime = await withEnvironmentModels(
+				ModelRuntime.create.bind(ModelRuntime),
+				"environment-key",
+				providers,
+				discover,
+				() => getEnvironmentApiKey(),
+			)({ authPath: join(tempAgentDir, "auth.json"), modelsPath: join(tempAgentDir, "models.json") })
+			const fake = new FakeAgentSession(sessionId)
+			fake.modelRuntime = runtime as unknown as FakeAgentSession["modelRuntime"]
+			return { fake, runtime }
+		}
+
+		it("detaches a real runtime's Kimchi overlays: later online/offline refreshes stay unauthenticated", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-real-runtime-refresh") })
+			const { fake, runtime } = await makeRealRuntimeSession("session-logout-real-runtime")
+			// Precondition: the real runtime authenticates Kimchi through the
+			// environment overlay; an explicit session-scoped overlay wins on top.
+			expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+			await runtime.setRuntimeApiKey("kimchi-dev", "explicit-session-key")
+			expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("explicit-session-key")
+			expect(runtime.getProviderAuthStatus("kimchi-dev").configured).toBe(true)
+
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			await expect(testAgent.logout({})).resolves.toEqual({})
+
+			// The real runtime no longer authenticates: both overlays detached,
+			// the saved credential cleared, the startup key forgotten.
+			expect(runtime.getProviderAuthStatus("kimchi-dev").configured).toBe(false)
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+			// A later ONLINE refresh (rediscovery included) cannot rehydrate it.
+			await runtime.refresh()
+			expect(runtime.getProviderAuthStatus("kimchi-dev").configured).toBe(false)
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+			// Nor a later offline one.
+			await runtime.refresh({ allowNetwork: false })
+			expect(runtime.getProviderAuthStatus("kimchi-dev").configured).toBe(false)
+			await expect(runtime.getAuth("kimchi-dev")).rejects.toThrow(/API key auth failed/)
+		})
+
+		it("keeps a real runtime session stale and auth-required when the post-removal refresh fails", async () => {
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-real-runtime-stale-refresh") })
+			const { fake, runtime } = await makeRealRuntimeSession("session-logout-real-runtime-stale")
+			expect((await runtime.getAuth("kimchi-dev"))?.auth.apiKey).toBe("environment-key")
+
+			// Real-runtime failure seam: the overlay removal succeeds (the sweep
+			// detached Kimchi credentials), but the post-removal refresh rejects,
+			// leaving the session stamped stale.
+			let overlaysDetached = false
+			const removedProviderIds: string[] = []
+			const realRemove = runtime.removeRuntimeApiKey.bind(runtime)
+			runtime.removeRuntimeApiKey = async (providerId: string, options?: { signal?: AbortSignal }) => {
+				removedProviderIds.push(providerId)
+				await realRemove(providerId, options)
+				overlaysDetached = true
+			}
+			const innerRefresh = runtime.refresh.bind(runtime)
+			runtime.refresh = async (refreshOptions?: { allowNetwork?: boolean; signal?: AbortSignal }) => {
+				if (overlaysDetached) throw new Error("post-removal offline refresh failed")
+				return innerRefresh(refreshOptions)
+			}
+
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const err = await testAgent.logout({}).then(
+				() => {
+					throw new Error("expected a local-failure rejection")
+				},
+				(e) => e,
+			)
+			// One generic, secret-free aggregate local failure.
+			expect(err).toBeInstanceOf(AggregateError)
+			expect((err as Error).message).toMatch(/could not complete local credential cleanup/)
+			expect(String(err)).not.toContain("fake-real-runtime-stale-refresh")
+
+			// The real overlay was detached before the failing refresh, and local
+			// cleanup still ran on disk.
+			expect(overlaysDetached).toBe(true)
+			expect(removedProviderIds).toContain("kimchi-dev")
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+
+			// The stale session never submits to the provider: its prompt surfaces
+			// the existing auth-required (-32000) error.
+			const promptErr = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-logout-real-runtime-stale",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(promptErr).toBeInstanceOf(RequestError)
+			expect((promptErr as RequestError).code).toBe(-32000)
+			expect(fake.promptCalls).toEqual([])
+		})
+
+		it("cancels parked prompts but never aborts an in-flight turn", async () => {
+			const parkedFake = new FakeAgentSession("session-logout-parked")
+			parkedFake.waitForIdleImpl = () => new Promise(() => {})
+			const inflightFake = new FakeAgentSession("session-logout-inflight")
+			let releaseInflight!: () => void
+			inflightFake.promptImpl = () =>
+				new Promise<void>((resolve) => {
+					releaseInflight = resolve
+				})
+			let next = 0
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(next++ === 0 ? parkedFake : inflightFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// Parked prompt: accepted but not started (waiting out an
+			// unsolicited run that never settles).
+			parkedFake.emit({ type: "agent_start" })
+			const parked = testAgent.prompt({
+				sessionId: "session-logout-parked",
+				prompt: [{ type: "text", text: "next question" }],
+			})
+			await delay(0)
+
+			// In-flight turn: already submitted to the provider.
+			const inflight = testAgent.prompt({
+				sessionId: "session-logout-inflight",
+				prompt: [{ type: "text", text: "long turn" }],
+			})
+			await waitFor(() => inflightFake.promptCalls.length === 1)
+
+			await expect(testAgent.logout({})).resolves.toEqual({})
+
+			// Parked: resolved cancelled, never started provider work.
+			expect(await outcomeOf(parked)).toBe("cancelled")
+			expect(parkedFake.promptCalls).toHaveLength(0)
+			// In-flight: not aborted — its bearer may already have left the
+			// process, and cancelling stream output adds no revocation guarantee.
+			expect(inflightFake.aborted).toBe(false)
+			releaseInflight()
+			await expect(inflight).resolves.toEqual({ stopReason: "end_turn" })
+		})
+
+		it("runs after a browser login already inside the gate: no credential resurrection", async () => {
+			vi.stubEnv("KIMCHI_REGION", "us")
+			vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
+			onTestFinished(() => {
+				vi.unstubAllEnvs()
+			})
+			vi.mocked(authenticateViaBrowser).mockResolvedValue({ token: "castai_v1_race-login-token" })
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-race-refresh") })
+			const order: string[] = []
+			const loginGate = makeDeferred<void>()
+			vi.mocked(updateModelsConfig).mockImplementationOnce(async () => {
+				order.push("login-models")
+				await loginGate.promise
+				return { models: [] }
+			})
+			vi.mocked(clearApiKey).mockImplementationOnce(() => {
+				order.push("logout-clear")
+			})
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			// The login's durable tail holds the gate; logout queues behind it.
+			const login = testAgent.authenticate({ methodId: "kimchi-agent" })
+			await waitFor(() => order.includes("login-models"))
+			const logoutP = testAgent.logout({})
+
+			loginGate.resolve()
+			await expect(login).resolves.toEqual({})
+			await expect(logoutP).resolves.toEqual({})
+
+			// The login tail's config/auth writes completed BEFORE the logout
+			// cleared them — the queued logout cannot be overtaken, and the
+			// credential the login persisted does not survive it.
+			expect(order.indexOf("login-models")).toBeLessThan(order.indexOf("logout-clear"))
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+		})
+
+		it("runs after a settled-SSO tail already inside the gate (FIFO with revocation)", async () => {
+			vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
+			onTestFinished(() => {
+				vi.unstubAllEnvs()
+			})
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-sso-race-refresh") })
+			const order: string[] = []
+			const fanoutGate = makeDeferred<void>()
+			vi.mocked(syncOAuthCredentialToKimchiProviders).mockImplementationOnce(async () => {
+				order.push("sso-fanout")
+				await fanoutGate.promise
+			})
+			vi.mocked(revokeKimchiRefreshToken).mockImplementationOnce(async () => {
+				order.push("revoke")
+			})
+			const sso = makeFakeSsoManager()
+			const testAgent = new KimchiAcpAgent(
+				makeConn(),
+				{
+					extensionFactories: [],
+					agentDir: tempAgentDir,
+					sessionFactory: async () => asSession(fake),
+				},
+				sso.manager,
+			)
+
+			const login = testAgent.authenticate({ methodId: "kimchi-sso-us" })
+			await waitFor(() => order.includes("sso-fanout"))
+			const logoutP = testAgent.logout({})
+
+			fanoutGate.resolve()
+			await expect(login).resolves.toEqual({})
+			await expect(logoutP).resolves.toEqual({})
+
+			// The SSO settle tail ran strictly before the logout's revocation.
+			expect(order.indexOf("sso-fanout")).toBeLessThan(order.indexOf("revoke"))
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+		})
+
+		it("rejects session/new through auth-required and disposes the orphan when logout completes during creation", async () => {
+			const createdFake = new FakeAgentSession("session-logout-new-race")
+			// The created runtime still carries its pre-logout Kimchi overlay …
+			createdFake.providerIds = ["kimchi-dev"]
+			// … but the logout cleared every durable credential: the no-network
+			// refresh re-reads the emptied stores, never the old credential.
+			createdFake.modelRuntime.refresh = async () => {
+				createdFake.authConfigured = false
+			}
+			const refreshSpy = vi.spyOn(createdFake.modelRuntime, "refresh")
+			const factoryGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => {
+					await factoryGate.promise
+					return asSession(createdFake)
+				},
+			})
+
+			const created = testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			// Logout completes while the factory is parked: the new runtime's
+			// auth snapshot is pre-logout.
+			await testAgent.logout({})
+			factoryGate.resolve(asSession(createdFake))
+
+			const err = await expectAuthRequiredRejection(created)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(createdFake.disposed).toBe(true)
+			// The pre-logout overlay was detached and the runtime refreshed
+			// without network BEFORE the rejection: the orphan never keeps its
+			// old credential in place.
+			expect(createdFake.removedRuntimeApiKeys).toEqual(["kimchi-dev"])
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+		})
+
+		it("keeps session/load presence-only after a logout race: loads, but never reuses pre-logout auth", async () => {
+			const loadedFake = new FakeAgentSession("session-logout-load-race")
+			loadedFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const refreshSpy = vi.spyOn(loadedFake.modelRuntime, "refresh")
+			const loaderGate = makeDeferred<AgentSession>()
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+				sessionLoader: async () => {
+					await loaderGate.promise
+					return asSession(loadedFake)
+				},
+			})
+
+			const loaded = testAgent.loadSession({
+				sessionId: "session-logout-load-race",
+				cwd: "/tmp",
+				mcpServers: [],
+			})
+			await testAgent.logout({})
+			loaderGate.resolve(asSession(loadedFake))
+
+			// Presence-only: the load itself still succeeds.
+			const res = await loaded
+			expect(res.configOptions).toBeDefined()
+			// …and the stale snapshot was refreshed WITHOUT network before exposure.
+			expect(refreshSpy).toHaveBeenCalledWith({ allowNetwork: false })
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-logout-load-race",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(loadedFake.promptCalls).toEqual([])
+		})
+
+		it("never starts provider work for a prompt accepted while logout is mid-tail", async () => {
+			const kimchiFake = new FakeAgentSession("session-logout-prep-race")
+			kimchiFake.model = {
+				provider: "kimchi-dev",
+				id: "kimchi-model",
+				name: "Kimchi Model",
+				input: ["text"],
+				contextWindow: 200_000,
+			}
+			// The session's refresh fails, so the logout sweep leaves it stamped
+			// stale — and the logout itself reports the local/runtime failure.
+			kimchiFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(kimchiFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-midtail-refresh") })
+			const revokeGate = makeDeferred<void>()
+			vi.mocked(revokeKimchiRefreshToken).mockImplementationOnce(() => revokeGate.promise)
+			const logoutP = testAgent.logout({})
+			// The runtime invalidation has run by the time the revocation parks:
+			// the epoch is already advanced and the session already stale.
+			await waitFor(() => vi.mocked(revokeKimchiRefreshToken).mock.calls.length > 0)
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-logout-prep-race",
+					prompt: [{ type: "text", text: "hello" }],
+				}),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			// The gated Kimchi preparation never even entered the gate.
+			expect(prepareActivePromptKimchiCredential).not.toHaveBeenCalled()
+			expect(kimchiFake.promptCalls).toEqual([])
+
+			revokeGate.resolve()
+			await expect(logoutP).rejects.toThrow(/could not complete local credential cleanup/)
+		})
+
+		it("surfaces the combined local/server logout uncertainty to the caller without secrets", async () => {
+			// A local cleanup failure (failed post-logout runtime refresh) plus a
+			// failed revocation: the AggregateError's top-level message must carry
+			// the fixed uncertainty suffix so the existing ACP error propagation
+			// reaches the user with an honest combined outcome — and nothing else.
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-combined-refresh") })
+			vi.mocked(revokeKimchiRefreshToken).mockRejectedValueOnce(
+				new Error('HTTP 500 body={"error":"server"} for token=fake-combined-refresh raw connect ECONNRESET'),
+			)
+			const staleFake = new FakeAgentSession("session-combined-failure")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(staleFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			const err = await testAgent.logout({}).then(
+				() => {
+					throw new Error("expected a local-failure rejection")
+				},
+				(e) => e,
+			)
+			expect(err).toBeInstanceOf(AggregateError)
+			expect((err as Error).message).toBe(
+				"Kimchi logout could not complete local credential cleanup; server-side revocation could not be confirmed",
+			)
+			const inner = (err as AggregateError).errors.map((e) => (e as Error).message)
+			expect(inner).toContain("Invalidating live Kimchi auth runtimes failed")
+			expect(inner).toContain("server-side revocation could not be confirmed")
+			// No token material, provider body, or raw error text on any channel.
+			expect(String(err)).not.toContain("fake-combined-refresh")
+			expect(String(err)).not.toContain("HTTP 500")
+			// Local cleanup still ran.
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+		})
+
+		it("rejects a stale session's /compact prompt through auth-required without model work", async () => {
+			// The logout sweep's refresh fails, so the session stays stamped stale:
+			// the /compact command must reject through the same auth-required path
+			// as a prompt, before session.compact() submits any model work. The raw
+			// command entry is still preserved for replay.
+			const staleFake = new FakeAgentSession("session-compact-stale")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(staleFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.logout({}).catch(() => {})
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-compact-stale",
+					prompt: [{ type: "text", text: "/compact" }],
+				}),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(staleFake.compactCalls).toEqual([])
+			expect(staleFake.promptCalls).toEqual([])
+			const persisted = staleFake.branch.filter(
+				(e) => (e as { type?: string; customType?: string }).customType === COMPACT_COMMAND_ENTRY_TYPE,
+			)
+			expect(persisted).toEqual([
+				{ type: "custom", customType: COMPACT_COMMAND_ENTRY_TYPE, data: { text: "/compact" } },
+			])
+		})
+
+		it("rejects a stale session's _kimchi.dev/compact ext method through auth-required without model work", async () => {
+			const staleFake = new FakeAgentSession("session-compact-ext-stale")
+			staleFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(staleFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await testAgent.logout({}).catch(() => {})
+
+			const err = await testAgent
+				.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId: "session-compact-ext-stale" })
+				.catch((e: unknown) => e)
+			expect(err).toMatchObject({ code: -32000 })
+			expect((err as Error).message).toMatch(/credentials changed/)
+			expect(staleFake.compactCalls).toEqual([])
+		})
+
+		it("rejects a /compact prompt accepted while logout is mid-tail (deterministic race)", async () => {
+			// The runtime invalidation has run by the time the revocation parks, so
+			// a /compact arriving mid-tail must observe the advanced epoch and
+			// reject — the check itself cannot go stale, and no compaction runs.
+			const raceFake = new FakeAgentSession("session-compact-race")
+			raceFake.modelRuntime.refresh = () => Promise.reject(new Error("stale provider cache"))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(raceFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-compact-race-refresh") })
+			const revokeGate = makeDeferred<void>()
+			vi.mocked(revokeKimchiRefreshToken).mockImplementationOnce(() => revokeGate.promise)
+			const logoutP = testAgent.logout({})
+			await waitFor(() => vi.mocked(revokeKimchiRefreshToken).mock.calls.length > 0)
+
+			const err = await expectAuthRequiredRejection(
+				testAgent.prompt({
+					sessionId: "session-compact-race",
+					prompt: [{ type: "text", text: "/compact" }],
+				}),
+			)
+			expect(err).toMatchObject({ code: -32000 })
+			expect(raceFake.compactCalls).toEqual([])
+
+			revokeGate.resolve()
+			await logoutP.catch(() => {})
+		})
+
+		it("compacts a session stamped fresh by a successful logout (fresh control)", async () => {
+			// Control for the stale rejections above: the same /compact command on a
+			// session whose post-logout refresh succeeded (stamped with the
+			// post-logout epoch) compacts normally.
+			const freshFake = new FakeAgentSession("session-compact-fresh")
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(freshFake),
+			})
+			await testAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			await expect(testAgent.logout({})).resolves.toEqual({})
+
+			const res = await testAgent.prompt({
+				sessionId: "session-compact-fresh",
+				prompt: [{ type: "text", text: "/compact" }],
+			})
+			expect(res.stopReason).toBe("end_turn")
+			expect(freshFake.compactCalls).toEqual([{ instructions: undefined, force: false }])
+		})
+
+		it("treats a malformed auth store as a local-cleanup rejection: the file is preserved and no revocation is attempted", async () => {
+			// A store document that is not a JSON object: the credential collector
+			// cannot enumerate it (so the server-side revocation is honestly
+			// unconfirmed) and the clear step fails closed instead of silently
+			// rewriting the malformed file to an empty store — the logout RPC
+			// rejects. Revocation stays mocked — nothing here can reach a provider.
+			const authJsonPath = join(tempAgentDir, "auth.json")
+			const defaultAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			// Valid-file control: an ordinary store still logs out successfully,
+			// unchanged — default {} response, one revocation, cleared file.
+			writeAuthJson({ "kimchi-dev": kimchiOAuthFixture("fake-valid-refresh") })
+			await expect(defaultAgent.logout({})).resolves.toEqual({})
+			expect(readAuthJson()["kimchi-dev"]).toBeUndefined()
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(1)
+
+			// Default client (no logout-outcome opt-in): the same local-cleanup
+			// rejection with the combined local/server uncertainty suffix — no {}
+			// success while the malformed file survives.
+			writeFileSync(authJsonPath, "null")
+			await expect(defaultAgent.logout({})).rejects.toThrow(
+				"Kimchi logout could not complete local credential cleanup; server-side revocation could not be confirmed",
+			)
+			// Local cleanup failed closed: the malformed store is preserved, not
+			// silently replaced by {}.
+			expect(readFileSync(authJsonPath, "utf-8")).toBe("null")
+			expect(clearApiKey).toHaveBeenCalledTimes(2)
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(1)
+
+			// Opted-in client: the structured outcome only covers logouts that
+			// complete — here the local-cleanup rejection reaches the caller too.
+			writeFileSync(authJsonPath, "null")
+			const optedInAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+			await optedInAgent.initialize({
+				protocolVersion: 1,
+				clientCapabilities: { _meta: { "_kimchi.dev/logout_outcome": true } },
+			})
+			await expect(optedInAgent.logout({})).rejects.toThrow(
+				"Kimchi logout could not complete local credential cleanup; server-side revocation could not be confirmed",
+			)
+			expect(readFileSync(authJsonPath, "utf-8")).toBe("null")
+			expect(revokeKimchiRefreshToken).toHaveBeenCalledTimes(1)
 		})
 	})
 
@@ -9563,6 +11625,46 @@ describe("terminal turn errors surface instead of silent end_turn", () => {
 		expect((err as { data?: unknown }).data).toEqual({ kind: "provider_5xx", httpStatusCode: 503 })
 	})
 
+	// The ACP wire contract: a present data.kind is what clients branch on.
+	// These two pin the PR's new reasons explicitly — the platform-key 503
+	// (previously provider_5xx) and the out-of-credits 402 (previously
+	// unclassified, so no data at all).
+	it("surfaces data.kind platform_key_unavailable for the platform-key 503", async () => {
+		const fake = new FakeAgentSession("session-kind-platform-key")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent("Kimchi-provided KT models are temporarily unavailable; your own providers still work"),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-platform-key", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "platform_key_unavailable" })
+	})
+
+	it("surfaces data.kind credits_exhausted for the out-of-credits 402", async () => {
+		const fake = new FakeAgentSession("session-kind-credits")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent(
+					"the provider for model glm-5.3-flash has exhausted its credits and cannot process requests",
+				),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-credits", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "credits_exhausted" })
+	})
+
 	// Each retry attempt carries its own message object, and preservation is
 	// write-once per object — so the terminal error must come from the FINAL
 	// attempt's preserved raw text, never a stale first-attempt error.
@@ -10560,12 +12662,12 @@ describe("loadSession available commands", () => {
 })
 
 describe("newSession skill commands", () => {
-	function makeSkillDir(): { dir: string; skillName: string; skill: Skill } {
+	function makeSkillDir(loose = false): { dir: string; skillName: string; skill: Skill } {
 		const dir = mkdtempSync(join(tmpdir(), "acp-server-skills-"))
 		const skillName = "acp-test-skill"
-		const skillDir = join(dir, ".pi", "agent", "skills", skillName)
+		const skillDir = loose ? join(dir, ".pi", "agent", "skills") : join(dir, ".pi", "agent", "skills", skillName)
 		mkdirSync(skillDir, { recursive: true })
-		const filePath = join(skillDir, "SKILL.md")
+		const filePath = join(skillDir, loose ? `${skillName}.md` : "SKILL.md")
 		writeFileSync(
 			filePath,
 			`---\nname: ${skillName}\ndescription: ACP test skill\n---\nAlways use strict types.`,
@@ -10983,7 +13085,7 @@ describe("newSession skill commands", () => {
 	})
 
 	it("rewrites a skill command prompt to inject skill content", async () => {
-		const { dir, skillName, skill } = makeSkillDir()
+		const { dir, skillName, skill } = makeSkillDir(true)
 		const fake = new FakeAgentSession("session-skill-invoke", dir)
 		fake.resourceLoader = makeSkillLoader([skill])
 		fake.promptImpl = async () => {
@@ -11005,6 +13107,8 @@ describe("newSession skill commands", () => {
 		expect(fake.promptCalls).toHaveLength(1)
 		const sentPrompt = fake.promptCalls[0]?.prompt
 		expect(sentPrompt).toContain("Invoking skill: acp-test-skill")
+		expect(sentPrompt).toContain(`Skill directory: ${skill.baseDir}`)
+		expect(sentPrompt).toContain(`References are relative to ${skill.baseDir}.`)
 		expect(sentPrompt).toContain("Always use strict types.")
 		expect(sentPrompt).toContain("review this file")
 		expect(sentPrompt).not.toContain("description: ACP test skill")
@@ -11054,6 +13158,59 @@ describe("newSession skill commands", () => {
 })
 
 describe("unstable_setSessionModel", () => {
+	it("should refresh the model config and retry when the session's registry misses the model", async () => {
+		// A session that outlived a provider-list change: the refresh reloads
+		// the registry, the retry finds the model, the switch proceeds.
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		const available = [{ provider: "provider-a", id: "model-a", name: "Model A" }]
+		fake.modelRegistry = { ...fake.modelRegistry, getAvailable: () => available }
+		const factory: AcpSessionFactory = async () => asSession(fake)
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: factory,
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockImplementationOnce(async () => {
+			available.push({ provider: "provider-b", id: "model-b", name: "Model B" })
+			return true
+		})
+		const res = await agent.unstable_setSessionModel({
+			sessionId: "stale-session",
+			modelId: "provider-b/model-b",
+		})
+		expect(res).toEqual({})
+		expect(refreshModelConfigForLookup).toHaveBeenCalledWith(
+			"/tmp/fake-agent-dir/models.json",
+			expect.anything(),
+			expect.anything(),
+		)
+		expect(fake.model?.provider).toBe("provider-b")
+		expect(fake.model?.id).toBe("model-b")
+	})
+
+	it("should keep the not-found error when the refresh cannot run", async () => {
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		fake.modelRegistry = {
+			...fake.modelRegistry,
+			getAvailable: () => [{ provider: "provider-a", id: "model-a", name: "Model A" }],
+		}
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockResolvedValueOnce(false)
+		await expect(
+			agent.unstable_setSessionModel({ sessionId: "stale-session", modelId: "provider-b/model-b" }),
+		).rejects.toMatchObject({ message: expect.stringContaining("model not found") })
+	})
+
 	it("switches to a valid model", async () => {
 		const fake = new FakeAgentSession("switch-session")
 		fake.model = { provider: "provider-a", id: "model-a" }
@@ -12394,6 +14551,36 @@ describe("setSessionConfigOption", () => {
 			expect((outcome?.update as { content: { text: string } }).content.text).not.toContain("fake compaction summary")
 		})
 
+		it("holds sign-in admission while direct compaction is still starting", async () => {
+			const fake = new FakeAgentSession("test-session-compact-admission")
+			let finishCompaction!: () => void
+			fake.compactImpl = async () => {
+				await new Promise<void>((resolve) => {
+					finishCompaction = resolve
+				})
+				return { summary: "summary", firstKeptEntryId: "entry-1", tokensBefore: 100 }
+			}
+			const { agent } = makeRecordingAgent(fake)
+			const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const compacting = agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })
+			try {
+				await vi.waitFor(() => expect(fake.compactCalls).toHaveLength(1))
+				expect(fake.isCompacting).toBe(false)
+				// Upstream's admission rejects a sign-in while direct compaction is
+				// still starting. CASA logout deliberately stays outside admission,
+				// so authenticate() is the busy probe here.
+				vi.mocked(authenticateViaBrowser).mockReset()
+				vi.mocked(authenticateViaBrowser).mockResolvedValue({ token: "castai_v1_compaction-probe" })
+				await expect(agent.authenticate({ methodId: "kimchi-agent" })).rejects.toThrow(/Wait for current work/)
+				await expect(agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })).rejects.toThrow(
+					/compaction is already in progress/,
+				)
+			} finally {
+				finishCompaction?.()
+			}
+			await expect(compacting).resolves.toMatchObject({ status: "completed" })
+		})
+
 		it("omits the token count when the compaction result has none", async () => {
 			const fake = new FakeAgentSession("test-session-compact-notokens")
 			fake.compactImpl = async () => ({
@@ -12863,7 +15050,7 @@ describe("setSessionConfigOption", () => {
 		const controller = getSessionPermissionFlagController(sessionId)
 		expect(controller).toBeDefined()
 		expect(controller?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13445,7 +15632,7 @@ describe("session mode controller lifecycle", () => {
 		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
-	it("defaults to 'default' mode when KIMCHI_PERMISSIONS env is unset", async () => {
+	it("defaults to 'auto' mode when KIMCHI_PERMISSIONS env is unset", async () => {
 		vi.stubEnv(PERMISSIONS_ENV_KEY, "")
 		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
 		const agent = new KimchiAcpAgent(makeConn(), {
@@ -13455,7 +15642,7 @@ describe("session mode controller lifecycle", () => {
 		})
 
 		const res = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
-		expect(res.configOptions?.[0].currentValue).toBe("default")
+		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
 	it("uses defaultMode from permissions config file when env is not set", async () => {
@@ -13525,14 +15712,14 @@ describe("session mode controller lifecycle", () => {
 		const r1 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 		const r2 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 
-		// Both sessions start at "default"
+		// Both sessions start at the built-in "auto"
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13544,14 +15731,14 @@ describe("session mode controller lifecycle", () => {
 			value: "yolo",
 		})
 
-		// Session 1 is yolo, session 2 is still default
+		// Session 1 is yolo, session 2 is still auto
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
 			mode: "yolo",
 			source: "runtime",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -15698,8 +17885,9 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 		})
 
 		expect(res1.configOptions?.[0].currentValue).toBe("plan")
-		expect(session2InitialValue).toBe("default")
-		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("default")
+		// The built-in default; a client-set mode is never saved for new sessions.
+		expect(session2InitialValue).toBe("auto")
+		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("auto")
 	})
 
 	it("close and reload a session restores the last persisted mode", async () => {

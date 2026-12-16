@@ -50,3 +50,7 @@ export function workTurnResponses(command: string): FakeResponseScript[] {
 
 /** Finished rows only: the bottom line's "✻ Worked for" does not count. */
 export const finishedRows = (text: string) => text.match(/✓ (Worked for|Done)[^\n]*/g) ?? []
+
+/** Any phrase the working status line can show. */
+export const COOKING_PHRASE =
+	/Stirring|Marinating|Chopping|Mixing the gochugaru|Salting the cabbage|Grinding spices|Packing the jar|Massaging the leaves|Reducing|Prepping aromatics|Simmering|Chilling|Seasoning|Tasting|Letting it rest|Rinsing|Building the brine|Cooking|Braising|Tossing everything together/

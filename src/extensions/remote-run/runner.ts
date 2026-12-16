@@ -68,20 +68,10 @@ export async function runCloudAgent(
 		const transcriptPath = getActiveManager()?.getRecord(id)?.outputFile
 		const transcriptNote = transcriptPath ? `\nFull transcript: ${transcriptPath}` : ""
 		ctx.ui.notify(`Remote agent started in background. You'll be notified when it completes.${transcriptNote}`, "info")
-		if (opts?.fermentId) {
-			ctx.ui.notify(
-				"Ferment paused while the remote agent executes the plan. It will resume or complete when the remote agent finishes.",
-				"info",
-			)
-		}
 		pi.sendMessage(
 			{
 				customType: "cloud_agent_started",
-				content: `A remote agent has been started in the background to execute the plan. It is running on a remote sandbox. You will be notified when it completes —${
-					opts?.fermentId
-						? " do not re-plan, re-execute, create todos, or call activate_ferment_phase. The ferment is paused while the remote agent works."
-						: " do not re-plan or re-execute."
-				} Wait for the completion notification — Do NOT poll this agent with get_subagent_result (with or without wait: true): polling consumes the completion result and suppresses the user's post-completion menu (sync/review/push options), leaving the remote changes stranded. End your turn; the notification arrives on its own. The agent ID is ${id}.`,
+				content: `A remote agent has been started in the background to execute the plan. It is running on a remote sandbox. You will be notified when it completes — do not re-plan or re-execute. Wait for the completion notification — Do NOT poll this agent with get_subagent_result (with or without wait: true): polling consumes the completion result and suppresses the user's post-completion menu (sync/review/push options), leaving the remote changes stranded. End your turn; the notification arrives on its own. The agent ID is ${id}.`,
 				display: false,
 			},
 			{ triggerTurn: true },
@@ -114,7 +104,6 @@ export interface ContinueCloudAgentOpts {
 	/** The original git intent (the continuation record carries it too). */
 	gitWorkflow?: PersistedGitWorkflow
 	origin?: string
-	fermentId?: string
 }
 
 /**
@@ -136,7 +125,6 @@ export async function continueCloudAgent(
 	const { id } = await spawnRemoteAgent(pi, ctx, prompt, `steer: ${target}`, {
 		background: true,
 		origin: opts.origin ?? "plan",
-		fermentId: opts.fermentId,
 		gitWorkflow: opts.gitWorkflow,
 		continuation: { remoteSession: opts.remoteSession, acpSessionId: opts.acpSessionId },
 	})

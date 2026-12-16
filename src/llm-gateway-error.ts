@@ -10,6 +10,8 @@ export type LLMGatewayErrorReason =
 	| "context_window_exceeded"
 	| "invalid_request_payload"
 	| "model_retired"
+	| "platform_key_unavailable"
+	| "credits_exhausted"
 
 export const LLM_GATEWAY_INFRASTRUCTURE_EXIT_CODE = 74
 const LLM_GATEWAY_REQUEST_EXIT_CODE = 1
@@ -29,6 +31,8 @@ const LLM_GATEWAY_REASON_POLICIES: Record<
 	context_window_exceeded: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 	invalid_request_payload: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 	model_retired: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
+	platform_key_unavailable: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
+	credits_exhausted: { retryable: false, isInfrastructure: false, exitCode: LLM_GATEWAY_REQUEST_EXIT_CODE },
 }
 
 /** A suggested_alternatives entry from a model_gone verdict: the gateway's
@@ -106,9 +110,39 @@ const CONTENT_FILTER_RE = /\bfinish_reason:\s*content_filter\b|\bcontent[- ]?fil
 const CONTEXT_WINDOW_RE =
 	/ContextWindowExceeded|context(?:\s|-)?(?:window|length|overflow)|maximum context|prompt too long|longer than the model'?s context length|request[_ ]entity[_ ]too[_ ]large|request_too_large/i
 const NON_GATEWAY_PROVIDER_VERDICT_RE =
-	/unauthorized|authentication[_\s]?(?:error|failed)|invalid api key|\b401\b|\b403\b|permission denied|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b|quota|billing|insufficient_quota|out of budget|usage limit/i
+	/unauthorized|authentication[_\s]?(?:error|failed)|invalid api key|\b401\b|\b403\b|permission denied|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b|quota|billing|insufficient_quota|out of budget|exhausted (?:its |your )?credits|out of credits|usage limit/i
 
 const BUDGET_EXHAUSTED_RE = /budget\s+exhausted/i
+
+/** The proxy's own 503 when the platform-managed (pre-configured) surface
+ * cannot serve: no configured key, a tripped breaker, or a rejected key. The
+ * body is Kimchi-authored and user-facing by construction (it tells the user
+ * their own providers still work), so it is classified as its own reason and
+ * rendered from this fixed copy rather than sanitized into a generic
+ * provider-5xx message. */
+const PLATFORM_KEY_UNAVAILABLE_RE = /Kimchi-provided \S+ models are temporarily unavailable/i
+
+/** The gateway's own 402 when the serving account is out of credits (the
+ * managed/pre-configured surface and serverless). Must precede the
+ * non-gateway provider-verdict match below: without its own reason the body
+ * falls into that class, which renders raw and retries — one wasted request
+ * and no billing presentation. */
+const CREDITS_EXHAUSTED_RE = /exhausted (?:its |your )?credits|out of credits/i
+
+/** The canonical platform-key-unavailable message the sanitizer renders,
+ * never the raw error — the classification matches content only. Keep in sync
+ * with the proxy's `platformKeyUnavailableBody`
+ * (pkg/proxy/services/client/httpclient.go). */
+export const PLATFORM_KEY_UNAVAILABLE_MESSAGE =
+	"Kimchi-provided KT models are temporarily unavailable; your own providers still work"
+
+/** The canonical out-of-credits message the sanitizer renders, never the raw
+ * error. Keep in sync with the proxy's `simulateOutOfCreditsResponse` body
+ * (pkg/proxy/services/chat/chat.go) — same rule as the platform-key message:
+ * the classification matches content only, so nothing the sender wrote is
+ * echoed back. */
+export const CREDITS_EXHAUSTED_MESSAGE =
+	"The provider for this model has exhausted its credits and cannot process requests. Top up your balance to continue."
 const RATE_LIMIT_TEXT_RE = /rate.?limit|too many requests/i
 const STREAM_INTERRUPTED_RE =
 	/stream ended without finish_reason|stream ended before message_stop|ended without finish/i
@@ -314,6 +348,10 @@ export function classifyLLMGatewayError(rawMessage: string): LLMGatewayError | u
 	// Budget exhaustion is a terminal Kimchi verdict even when the gateway
 	// describes it using provider-verdict words such as "billing".
 	if (BUDGET_EXHAUSTED_RE.test(rawMessage)) return createError("budget_exhausted", rawMessage, status)
+	if (CREDITS_EXHAUSTED_RE.test(rawMessage)) return createError("credits_exhausted", rawMessage, status)
+	// Must precede the generic 5xx matching: the platform-key body says
+	// "temporarily unavailable", which would otherwise classify as provider_5xx.
+	if (PLATFORM_KEY_UNAVAILABLE_RE.test(rawMessage)) return createError("platform_key_unavailable", rawMessage, status)
 	if (NON_GATEWAY_PROVIDER_VERDICT_RE.test(rawMessage)) return undefined
 	if (BAD_REQUEST_TEXT_RE.test(rawMessage) || status === 400) return createError("bad_request", rawMessage, status)
 

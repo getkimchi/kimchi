@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto"
 import { statSync } from "node:fs"
 import type { TelemetryConfig } from "../../../config.js"
 import { isAcpSessionHost } from "../../../modes/acp/state.js"
+import { onOrgPolicyChange } from "../../../org-policy.js"
 import { ensureDeviceId } from "../../../posthog-device.js"
+import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../../telemetry-policy.js"
 import { getOsMetadata } from "../../../utils/os-metadata.js"
 import { getDetectedVersion } from "../../../utils.js"
 import { getAgentWorkerParentSessionId, isInProcessAgentWorker } from "../../agent-worker-context.js"
 import { getCachedUserAccountUuid, hasTelemetryAuth } from "../pre-session.js"
 import { buildLogRecord, type LogRecord, sendLogBatch } from "../transport.js"
 import { formatInt } from "./format.js"
-import type { RunMark, StartMark } from "./marks.js"
+import type { RunMark, StartMark, SubmitMark } from "./marks.js"
 import { hasMessages, readProcSelfStat, sessionBytes } from "./marks.js"
 import { ActivityRegistry, PENDING_KEY, STARTUP_KEY } from "./registry.js"
 import { defaultMeterDeps, type EldMonitor, type MeterDeps, WindowMeter } from "./window-meter.js"
@@ -55,6 +57,12 @@ export interface PerfLane {
 	closeRun(mark: RunMark | undefined, end: RunEnd): void
 	/** Removes the run key and sends nothing. */
 	dropRun(mark: RunMark | undefined): void
+	/** Takes the session's submit mark: an input entered pi's input hooks, before every other handler. Replaces any previous mark; nothing is taken when a run of the session is open (the input joins it). */
+	noteSubmit(sessionId: string): void
+	/** Confirms the session's newest submit mark and records end-of-input readings: nothing earlier handled the input. */
+	confirmSubmit(sessionId: string): void
+	/** Discards the session's submit mark: at session_shutdown, and before a wake or extension-sourced input can inherit it. */
+	discardSubmitMark(sessionId: string): void
 	/** Counts one live owner of the session's run_index state. Call once per extension instance. */
 	retainRunIndex(sessionId: string): void
 	/** Forgets the session's run_index state when its last owner releases it. A reload keeps the state, because a reload is not a load. */
@@ -136,12 +144,16 @@ const INACTIVE_LANE: PerfLane = {
 	openRun: () => undefined,
 	closeRun() {},
 	dropRun() {},
+	noteSubmit() {},
+	confirmSubmit() {},
+	discardSubmitMark() {},
 	retainRunIndex() {},
 	releaseRunIndex() {},
 }
 
 let lane: PerfLane = INACTIVE_LANE
 let startCalled = false
+let stopPolicyWatcher: (() => void) | undefined
 
 function attempt<T>(fn: () => T): T | undefined {
 	try {
@@ -193,6 +205,10 @@ class ActiveLane implements PerfLane {
 	private seq = 0
 	private windowIndex = 0
 	private readonly runCounts = new Map<string, RunCount>()
+	/** Newest submit mark per session, taken by the early input observer and consumed at agent_start. */
+	private readonly submitMarks = new Map<string, SubmitMark>()
+	/** Live runs per session id: an input arriving while a run is open joins it and takes no mark. */
+	private readonly openRuns = new Map<string, number>()
 	private startupDone = false
 	// Period from process start: performance.now() counts from timeOrigin and cpuUsage() is the total.
 	private readonly startupMark: StartMark = { key: STARTUP_KEY, t: 0, cpu: { user: 0, system: 0 } }
@@ -309,6 +325,18 @@ class ActiveLane implements PerfLane {
 		try {
 			const t = this.deps.nowMs()
 			const cpu = this.deps.cpuUsage()
+			const submit = this.submitMarks.get(sessionId)
+			const confirmed = submit?.confirmed
+			if (confirmed) this.submitMarks.delete(sessionId)
+			const preRun =
+				submit && confirmed
+					? {
+							inputMs: confirmed.t - submit.t,
+							inputCpuUs: confirmed.cpu.user + confirmed.cpu.system - submit.cpu.user - submit.cpu.system,
+							setupMs: t - confirmed.t,
+							setupCpuUs: cpu.user + cpu.system - confirmed.cpu.user - confirmed.cpu.system,
+						}
+					: undefined
 			const io = attempt(() => this.deps.readProcIo())
 			const stat = attempt(() => this.deps.readProcStat())
 			const count = this.runCountOf(sessionId)
@@ -317,6 +345,7 @@ class ActiveLane implements PerfLane {
 			count.runs = runIndex
 			count.openedAt = t
 			this.reg.add(key)
+			this.openRuns.set(sessionId, (this.openRuns.get(sessionId) ?? 0) + 1)
 			return {
 				key,
 				t,
@@ -326,6 +355,7 @@ class ActiveLane implements PerfLane {
 				runIndex,
 				io,
 				childTicks: stat ? stat.cutime + stat.cstime : undefined,
+				preRun,
 			}
 		} catch {
 			return undefined
@@ -334,6 +364,7 @@ class ActiveLane implements PerfLane {
 
 	closeRun(mark: RunMark | undefined, end: RunEnd): void {
 		if (!mark) return
+		this.endOpenRun(mark.sessionId)
 		try {
 			if (this.stopped) return
 			const record = this.buildRun(mark, end)
@@ -347,7 +378,32 @@ class ActiveLane implements PerfLane {
 
 	dropRun(mark: RunMark | undefined): void {
 		if (!mark) return
+		this.endOpenRun(mark.sessionId)
 		attempt(() => this.reg.remove(mark.key))
+	}
+
+	noteSubmit(sessionId: string): void {
+		if (this.stopped) return
+		if ((this.openRuns.get(sessionId) ?? 0) > 0) {
+			// The input joins the open run; it must not start another one.
+			this.submitMarks.delete(sessionId)
+			return
+		}
+		this.submitMarks.set(sessionId, { t: this.deps.nowMs(), cpu: this.deps.cpuUsage(), confirmed: undefined })
+	}
+
+	confirmSubmit(sessionId: string): void {
+		const mark = this.submitMarks.get(sessionId)
+		if (mark === undefined) return
+		try {
+			mark.confirmed = { t: this.deps.nowMs(), cpu: this.deps.cpuUsage() }
+		} catch {
+			// A failed reading leaves the mark unconfirmed without interrupting the input pipeline.
+		}
+	}
+
+	discardSubmitMark(sessionId: string): void {
+		this.submitMarks.delete(sessionId)
 	}
 
 	retainRunIndex(sessionId: string): void {
@@ -432,6 +488,13 @@ class ActiveLane implements PerfLane {
 		return count
 	}
 
+	private endOpenRun(sessionId: string): void {
+		const open = this.openRuns.get(sessionId)
+		if (open === undefined) return
+		if (open <= 1) this.openRuns.delete(sessionId)
+		else this.openRuns.set(sessionId, open - 1)
+	}
+
 	private buildLoad(mark: StartMark, reason: LoadReason, end: LoadEnd): LogRecord | undefined {
 		const bytes = sessionBytes(end.sessionFile, this.deps.statSize)
 		if (bytes === undefined) return undefined
@@ -456,6 +519,12 @@ class ActiveLane implements PerfLane {
 		const stat = attempt(() => this.deps.readProcStat())
 		const overlapped = this.reg.isOverlapped(mark.key)
 		const optional: Record<string, string | undefined> = { "session.parent_id": mark.parentId }
+		if (mark.preRun) {
+			optional["perf.pre_run_input_ms"] = formatInt(mark.preRun.inputMs)
+			optional["perf.pre_run_input_cpu_ms"] = formatInt(mark.preRun.inputCpuUs / 1000)
+			optional["perf.pre_run_setup_ms"] = formatInt(mark.preRun.setupMs)
+			optional["perf.pre_run_setup_cpu_ms"] = formatInt(mark.preRun.setupCpuUs / 1000)
+		}
 		if (mark.io && io) {
 			optional["perf.read_bytes"] = formatInt(io.rchar - mark.io.rchar)
 			optional["perf.write_bytes"] = formatInt(io.wchar - mark.io.wchar)
@@ -533,14 +602,14 @@ class ActiveLane implements PerfLane {
 	}
 }
 
-function cheapDefaults(config: TelemetryConfig): Omit<LaneDeps, MeterDepKey> {
+function cheapDefaults(config: TelemetryConfig, canSend: () => boolean): Omit<LaneDeps, MeterDepKey> {
 	return {
-		send: (records) => sendLogBatch(config, records),
+		send: (records) => sendLogBatch(config, records, undefined, canSend),
 		setInterval: (fn, ms) => setInterval(fn, ms),
 		clearInterval: (timer) => clearInterval(timer),
 		isAcpSessionHost,
 		getDeviceId: ensureDeviceId,
-		getCachedUserAccountUuid,
+		getCachedUserAccountUuid: () => getCachedUserAccountUuid(config),
 		readProcStat: readProcSelfStat,
 		statSize: (path) => statSync(path).size,
 	}
@@ -564,8 +633,18 @@ export function startPerfLane(
 ): void {
 	if (startCalled) return
 	startCalled = true
+	const canSend = captureTelemetryPolicyGate()
+	stopPolicyWatcher?.()
+	stopPolicyWatcher = onOrgPolicyChange(() => {
+		const next = readEffectiveTelemetryConfig()
+		if (canSend() && config.enabled === next.enabled) return
+		lane.beginExit()
+		lane = INACTIVE_LANE
+		startCalled = false
+		startPerfLane(next, deps, { skipStartupLoad: true })
+	})
 	try {
-		const base = { ...cheapDefaults(config), ...deps }
+		const base = { ...cheapDefaults(config, canSend), ...deps }
 		let deviceId = ""
 		const getDeviceId = () => {
 			deviceId = base.getDeviceId()
@@ -610,6 +689,8 @@ export function getPerfLane(): PerfLane {
 }
 
 export function _resetPerfLaneForTests(): void {
+	stopPolicyWatcher?.()
+	stopPolicyWatcher = undefined
 	lane.beginExit()
 	lane = INACTIVE_LANE
 	startCalled = false

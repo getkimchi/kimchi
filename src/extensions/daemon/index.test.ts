@@ -93,13 +93,5 @@ describe("daemonExtension", () => {
 				const result = await callBeforeAgentStart(createExtensionApi(), { hasUI: true })
 				expect(result).toBeUndefined()
 			}))
-
-		it("stays silent in ferment-oneshot sessions", () =>
-			withExperimentalFeatures(true, async () => {
-				const fresh = createExtensionApi()
-				;(fresh.api as { getFlag?: (f: string) => unknown }).getFlag = () => true
-				const result = await callBeforeAgentStart(fresh, { hasUI: false })
-				expect(result).toBeUndefined()
-			}))
 	})
 })

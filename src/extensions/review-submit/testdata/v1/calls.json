@@ -250,6 +250,16 @@
           "tool": "submit_summary",
           "writer": "final",
           "arguments": {
+            "body": "No relevant-test outcome was reported.",
+            "checks": {"status": "unknown", "reason": "No relevant-test outcome was reported before the review finished."},
+            "environment_gaps": []
+          },
+          "expect": {"accepted": true}
+        },
+        {
+          "tool": "submit_summary",
+          "writer": "final",
+          "arguments": {
             "body": "One P1 finding was kept; P4 duplicate fixture findings fill the remaining storage slots.",
             "score": 82,
             "estimated_effort_to_review": 3,
@@ -301,7 +311,7 @@
         {
           "tool": "submit_summary",
           "writer": "final",
-          "arguments": {"body": "Valid body.", "checks": {"status": "unknown"}, "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
+          "arguments": {"body": "Valid body.", "checks": {"status": "complete"}, "score": 82, "estimated_effort_to_review": 3, "environment_gaps": []},
           "expect": {"accepted": false, "reason": "invalid_field", "field": "checks.status", "message_contains": ["checks.status"]}
         },
         {

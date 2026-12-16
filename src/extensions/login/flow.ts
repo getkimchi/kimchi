@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { type Component, Container, type TUI } from "@earendil-works/pi-tui"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import { refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { shouldReusePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
 import { kimchiSsoExtensionOAuth, loginWithKimchiOauth } from "../../cli-auth/oauth.js"
@@ -137,6 +138,15 @@ export function createKimchiProviderOAuth(authPath: string, owner?: object): Ext
  * models on a bare runtime. Idempotent; wraps `refresh` so sub-providers
  * created by a catalog refresh (updateModelsConfig) get registered too.
  */
+/**
+ * The installOAuth callback for mid-session model-config refreshes — the
+ * startup's own wiring, reusable after boot (see refreshModelConfigForLookup).
+ */
+export function sessionInstallOAuth(agentDir: string): (runtime: ModelRuntime) => void {
+	const authPath = loginAuthPath(agentDir)
+	return (runtime) => installKimchiOAuth(runtime, authPath)
+}
+
 export function installKimchiOAuth(runtime: ModelRuntime, authPath: string, owner: object = runtime): void {
 	const kimchiOAuth = createKimchiProviderOAuth(authPath, owner)
 	const registered = new Set<string>()
@@ -430,13 +440,19 @@ export function getKimchiProviderIds(modelRegistry: ModelRegistryLike): Set<stri
  * current registry. Pi's AuthStorage notices the auth.json revision change, so the
  * same running session resolves the new key without reaching into private runtime
  * fields or requiring a restart. */
-export async function syncKimchiAuth(modelRegistry: ModelRegistryLike, token: string): Promise<void> {
+export async function syncKimchiAuth(
+	modelRegistry: ModelRegistryLike,
+	token: string,
+	/** Explicit login auth store, e.g. the one a logout coordinator already
+	 *  resolved. Defaults to the current `loginAuthPath` resolution. */
+	authPath?: string,
+): Promise<void> {
 	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
 	if (!agentDir) {
 		throw new Error("KIMCHI_CODING_AGENT_DIR is missing; Kimchi credentials cannot be synchronized")
 	}
 
-	await syncPiAuth(loginAuthPath(agentDir), resolve(agentDir, "models.json"), token)
+	await syncPiAuth(authPath ?? loginAuthPath(agentDir), resolve(agentDir, "models.json"), token)
 	await modelRegistry.refresh()
 
 	if (!modelRegistry.getApiKeyForProvider) return
@@ -581,6 +597,7 @@ async function configureKimchiToken(
 	// If the process stops between these writes, startup sync repairs auth.json from
 	// config.json on the next launch.
 	options.persistConfig?.()
+	await refreshOrgPolicyAfterLogin()
 	let authSynchronized = false
 	try {
 		await syncKimchiAuth(host.modelRegistry, token)
@@ -656,6 +673,7 @@ export async function completeKimchiSsoLogin(host: KimchiBrowserLoginHost): Prom
 	const organizationId = (credential as { orgId?: string }).orgId
 	try {
 		if (isRegionId(region)) writeRegion(region)
+		await refreshOrgPolicyAfterLogin()
 		host.showStatus?.("Refreshing Kimchi models…")
 		await refreshKimchiModels(credential.access, undefined, {
 			allowCachedFallback: true,

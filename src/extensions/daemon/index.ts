@@ -34,7 +34,6 @@ export default function daemonExtension(pi: ExtensionAPI): void {
 	// gate means the clause only appears when the tools actually do.
 	pi.on("before_agent_start", (event, ctx: ExtensionContext) => {
 		if (ctx.hasUI) return
-		if (pi.getFlag?.("ferment-oneshot") === true) return
 		if (!isExperimentalFeaturesEnabled()) return
 		return { systemPrompt: `${event.systemPrompt}\n\n${LONG_LIVED_SERVICES_CLAUSE}` }
 	})

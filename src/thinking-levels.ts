@@ -107,14 +107,23 @@ export function deriveThinkingLevelMap(curatedLevels: readonly string[], base: T
  *   (including the bare `off` of a curated no-thinking model);
  * - the curated empty array ("thinking exists but offers no distinct
  *   levels") renders `on` when the model reasons — the provider default
- *   applies at runtime — and `off` otherwise;
+ *   applies at runtime — and `off` otherwise. A reasoning model whose
+ *   thinking cannot be engaged at all (no level map on the persisted
+ *   config; reasoning-inherent models like KT) renders `off` instead: the
+ *   model still reasons, but the /thinking control is inert for it —
+ *   the REASONING column carries the inherent-reasoning fact;
  * - an absent field means NOT curated and levels must not be inferred: a
  *   reasoning model renders "not curated" (levels unknown), a non-reasoning
  *   model `off` (a hard fact from the metadata, not a curation inference).
  */
-export function thinkingColumnValue(levels: readonly string[] | undefined, reasoning: boolean): string {
+export function thinkingColumnValue(
+	levels: readonly string[] | undefined,
+	reasoning: boolean,
+	thinkingEngageable = true,
+): string {
 	if (levels === undefined) return reasoning ? "not curated" : "off"
 	const normalized = normalizeThinkingLevels(levels)
 	if (normalized.length > 0) return normalized.join(", ")
-	return reasoning ? "on" : "off"
+	if (!reasoning) return "off"
+	return thinkingEngageable ? "on" : "off"
 }

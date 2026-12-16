@@ -19,10 +19,11 @@ You are editing the kimchi coding harness. This repo extends the pi-mono SDK (`@
 
 ## Org policy (resources, modes, usage reporting)
 
-Org policy is fetched at startup and held for the session; each field has one enforcement module — route all consumption through it:
+[Org policy](docs/org-policy.md) is resolved at startup and refreshed on effective Kimchi sign-in changes. Each field has one enforcement module — route all consumption through it:
 
 - **Resources** — `isResourceEnabled()` in `src/resources/store.ts`.
 - **Permission modes** — `src/extensions/permissions/policy.ts`.
+- **Managed redaction** — `getManagedRedactionPolicy()` in `src/extensions/pii-redaction/config.ts`.
 - **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
 
 ## Development patterns
@@ -39,7 +40,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/acp-compaction.md](docs/acp-compaction.md) — compaction wire contract: `_kimchi.dev/compact` ext methods, `agent_activity` lifecycle, post-compaction `usage_update` refresh
 - [docs/acp-model-attribution.md](docs/acp-model-attribution.md) — per-message model/provider attribution on ACP blocks
 - [docs/acp-replay-timestamps.md](docs/acp-replay-timestamps.md) — `sourceTimestamp` / `resultCreatedAt` source times on live and replayed ACP updates
-- [docs/agents.md](docs/agents.md) — agent infrastructure (workers, subagents, ferment planning pipeline)
+- [docs/agents.md](docs/agents.md) — agent infrastructure (subagents, personas, recovery, remote runs)
 - [docs/artifacts.md](docs/artifacts.md) — generated-file artifacts: declaring them from tools (`details.artifacts`), detection, emission and replay
 - [docs/auto-update.md](docs/auto-update.md) — background auto-update: ticks, gates, updater lock, update result, manual path
 - [docs/bash-commands.md](docs/bash-commands.md) — inspecting running background bash commands
@@ -54,6 +55,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/mcp-e2e-testing.md](docs/mcp-e2e-testing.md) — MCP end-to-end testing approach (live creds, real preconditions)
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget
 - [docs/model-routing.md](docs/model-routing.md) — auto model routing
+- [docs/permission-modes.md](docs/permission-modes.md) — built-in auto default, saving the chosen mode as the default for new sessions, startup precedence, the one-time upgrade from "default"
 - [docs/permission-classifier.md](docs/permission-classifier.md) — what happens when the permission classifier fails: fail-closed policy, outage copy, circuit breaker
 - [docs/read-only-bash-programs.md](docs/read-only-bash-programs.md) — which bash programs run without a prompt, their per-tool flag rules, and how to add one
 - [docs/pii-redaction-tokens.md](docs/pii-redaction-tokens.md) — reversible redaction tokens (`redaction.renderMode: "tokens"`), vault lifetime, surface guarantee matrix

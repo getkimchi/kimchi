@@ -20,6 +20,9 @@ overrides:
   shell-quote: ^1.11.0
   tinypool: ^2.1.2
   body-parser: ^2.4.0
+  # GHSA-ghv9-86vm-4v8m (critical, Windows command injection). Pi 1.6.0 pins
+  # 7.0.6. Remove when pi is upgraded to a version that pins >=7.1.0.
+  cross-spawn: ^7.1.2
   fast-uri: ^3.1.7
   # GHSA-mrwp-f3q8-3g9p (high, prod via mem0ai>axios)
   follow-redirects: ^1.16.2

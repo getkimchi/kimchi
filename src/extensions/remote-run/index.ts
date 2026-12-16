@@ -1,7 +1,7 @@
 /**
  * Remote-run extension — everything is gated on `isRemoteRunEnabled()`
  * (KIMCHI_REMOTE_RUN opt-out). The dispatch tool is additionally
- * suppressed in every `--print` run (ferment-oneshot included — no lift).
+ * suppressed in every `--print` run.
  * Two reasons: headless sessions have no human to answer the consent
  * dialog, making the tool dead — and adversarially inviting — prompt
  * surface; and remote dispatch is a quality-of-life feature for

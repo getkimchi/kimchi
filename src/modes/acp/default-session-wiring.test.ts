@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { perfSubmitConfirmer } from "../../extensions/telemetry/perf/submit-mark.js"
 
 type ResourceLoaderOptions = Record<string, unknown>
 
@@ -178,7 +179,7 @@ describe("default session factory/loader _meta wiring", () => {
 	})
 
 	for (const existingFile of [true, false]) {
-		it(`defaultSessionLoader adds the child observer when existingFile=${existingFile}`, async () => {
+		it(`defaultSessionLoader adds the child observer, then the perf submit confirmer, when existingFile=${existingFile}`, async () => {
 			const sessionId = `wiring-child-${existingFile}`
 			const sessionDir = join(agentDir, "sessions", encodeCwdDir(cwd))
 			if (existingFile) {
@@ -190,7 +191,9 @@ describe("default session factory/loader _meta wiring", () => {
 			}
 			await defaultSessionLoader(makeOptions(), vi.fn(), vi.fn())({ sessionId, cwd, mcpServers: [] })
 			const factories = capturedLoaderOptions.at(-1)?.extensionFactories as Array<(pi: unknown) => void> | undefined
-			expect(factories).toHaveLength(1)
+			expect(factories).toHaveLength(2)
+			// The confirmer closes the pre-run input phase, so it stays after every other input handler.
+			expect(factories?.[1]).toBe(perfSubmitConfirmer)
 			const on = vi.fn()
 			factories?.[0]?.({ events: { on } })
 			expect(on).toHaveBeenCalledWith("subagents:session_created", expect.any(Function))

@@ -22,7 +22,6 @@ import {
 	recordGateBlockedToolCall,
 	recordStalenessOpening,
 	reportConfirmMismatch,
-	resetScopeEpoch,
 	setCheckinEnforcementActive,
 	subscribeCheckinGate,
 } from "./checkin-gate.js"
@@ -30,7 +29,7 @@ import { __resetReconciliationBookkeeping } from "./reconciliation.js"
 import { __resetTodoStore, GLOBAL_TODO_SCOPE } from "./store.js"
 import type { TodoScope } from "./types.js"
 
-const STEP_SCOPE: TodoScope = { kind: "ferment-step", phaseId: "p1", stepId: "s1" }
+const STEP_SCOPE: TodoScope = GLOBAL_TODO_SCOPE
 
 describe("check-in gate bookkeeping", () => {
 	beforeEach(() => {
@@ -45,7 +44,7 @@ describe("check-in gate bookkeeping", () => {
 		markCheckinPending([STEP_SCOPE], "s", 2)
 
 		const pending = getPendingCheckins("s")
-		expect(pending).toHaveLength(2)
+		expect(pending).toHaveLength(1)
 		const global = pending.find((check) => check.scope.kind === "global")
 		expect(global?.inputRevision).toBe(2)
 		expect([...(global?.reasons ?? [])]).toEqual(["user_input"])
@@ -134,15 +133,6 @@ describe("check-in gate bookkeeping", () => {
 		disposeCheckinGateSession("a")
 		expect(getPendingCheckins("a")).toHaveLength(0)
 		expect(getPendingCheckins("b")).toHaveLength(1)
-	})
-
-	it("staleness epoch flags are per scope and reset on writes to that scope", () => {
-		markStalenessGateOpened(GLOBAL_TODO_SCOPE, "s")
-		expect(hasStalenessGateOpened(GLOBAL_TODO_SCOPE, "s")).toBe(true)
-		expect(hasStalenessGateOpened(STEP_SCOPE, "s")).toBe(false)
-
-		resetScopeEpoch(GLOBAL_TODO_SCOPE, "s")
-		expect(hasStalenessGateOpened(GLOBAL_TODO_SCOPE, "s")).toBe(false)
 	})
 
 	it("the opening budget caps at two per request and resets on a new request", () => {
@@ -315,19 +305,6 @@ describe("gate-blocked tool call registry", () => {
 		expect(claimGateBlockedWork("s")).toEqual(["bash(git status -sb)", "write(README.md)"])
 		// Drained: the re-issue reminder names each swallowed call exactly once.
 		expect(claimGateBlockedWork("s")).toEqual([])
-	})
-
-	it("keeps the blocked-work ledger while another scope is still pending", () => {
-		markCheckinPending([GLOBAL_TODO_SCOPE, STEP_SCOPE], "s", 1)
-		recordGateBlockedToolCall("s", "call-1", "bash(git status -sb)")
-
-		reconcileCheckinScope(GLOBAL_TODO_SCOPE, "s", 1, "confirm")
-		// The step check still gates work — the reminder belongs to the close
-		// that admits work again.
-		expect(claimGateBlockedWork("s")).toEqual([])
-
-		reconcileCheckinScope(STEP_SCOPE, "s", 1, "confirm")
-		expect(claimGateBlockedWork("s")).toEqual(["bash(git status -sb)"])
 	})
 
 	it("records blocked calls without descriptions for transcript rendering only", () => {

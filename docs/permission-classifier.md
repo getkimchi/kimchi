@@ -8,9 +8,14 @@ read-only detection) run first — and it only runs when needed:
 | Context | Classifier used? |
 | --- | --- |
 | Interactive session in `default` mode | No — the user is prompted directly. |
-| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` runs; anything else prompts. |
-| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` runs; a failure or `requires-confirmation` asks in the main session when possible, otherwise blocks. |
+| Interactive session (TUI or IDE) in `auto` mode | Yes. `safe` and low-risk answers run; anything else prompts. |
+| Subagent in `default` or `auto` mode | Yes — the classifier runs first. `safe` and low-risk answers run; a failure or a `requires-confirmation` that still asks goes to the main session when possible, otherwise blocks. |
 | `yolo` or `plan` mode | No. |
+
+A `requires-confirmation` answer carries a risk score: `low`, `medium` or
+`high`. A low score runs like `safe`, without a prompt. A medium or high score,
+or an answer with no score, still asks. Wherever this page says
+`requires-confirmation` asks, escalates or blocks, it means such an answer.
 
 It tries three models in order (8 s per attempt, 25 s for the whole ladder by
 default). It has no "deny" verdict: it can only let a call run or hand it to a
@@ -20,6 +25,31 @@ When the first model does not answer and a later one does, or when one of the
 three models is missing from the catalog, the call is classified as usual and
 nothing is shown to the user. The `permissions:classifier_degraded` event is
 still emitted for such a call.
+
+## Observation
+
+With usage reporting enabled, `permission_classifier_call.completed` records one
+completed classifier invocation. It carries `success` for a valid verdict
+(both `safe` and `requires-confirmation`), bounded `outcome`/`failure_code`,
+selected `classifier_model`, `duration_ms`, `permission_mode`, `tool_use_id`,
+and `invocation_kind` (`primary` / `second_check`). `from_breaker=true` marks
+the stored-failure outcome. Ordinary interactive default-mode prompts are not
+classifier calls. Count records for invocation rates: two real checks can use
+one tool id. The OTEL buffer is best-effort; reporting cannot change a
+permission decision or wait on network I/O.
+
+An actual user decision downstream of a failed classification also has
+`classifier_failure_code`. It distinguishes a failure fallback prompt from a
+normal prompt after successful classification. Valid safe/confirmation verdicts
+and no-UI blocks do not claim that this code describes a user prompt. The
+bounded code only records why the classifier was unavailable (including any
+full-ladder or breaker outcome). No prompt text, command, file path, tool
+input, model reason, missing catalog refs, or provider error text is exported.
+
+A decision the classifier made without a prompt (`source_detail` `classifier`,
+`user_approval` or `classifier_no_ui`) carries `classifier_verdict` and
+`classifier_risk_score` on `claude_code.tool_decision`. An `accept` whose
+`classifier_verdict` is `requires-confirmation` ran because its score was low.
 
 ## What happens on a failure
 

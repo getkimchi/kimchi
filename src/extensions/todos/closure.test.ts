@@ -3,21 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { runAsAgentWorker } from "../agent-worker-context.js"
-import { FERMENT_V2_CUSTOM_ENTRY_TYPE } from "../ferment-v2/constants.js"
-import { createFermentV2, putFermentV2Entry } from "../ferment-v2/reducer.js"
-import { FERMENT_V2_STATUS, FERMENT_V2_STATUSES } from "../ferment-v2/types.js"
 import { TODO_CLOSURE_CUSTOM_TYPE, TODO_CUSTOM_ENTRY_TYPE } from "./constants.js"
 import todosExtension from "./index.js"
 import { getInputRevision } from "./reconciliation.js"
 import { TODO_WRITE_TOOL_NAMES } from "./session.js"
 import { TODO_STALENESS_CUSTOM_TYPE } from "./staleness-steers.js"
-import {
-	__resetTodoStore,
-	applyWriteTodos,
-	GLOBAL_TODO_SCOPE,
-	getTodosForScope,
-	registerActiveTodoScopeProvider,
-} from "./store.js"
+import { __resetTodoStore, applyWriteTodos, GLOBAL_TODO_SCOPE, getTodosForScope } from "./store.js"
 import { TODO_STATUS, type TodoDraft } from "./types.js"
 
 async function harness() {
@@ -217,22 +208,6 @@ describe("bounded todo cleanup", () => {
 			expect(h.closure()).toHaveLength(1)
 		})
 
-		it("an unrelated-scope write does not reconcile the global list", async () => {
-			const h = await harness()
-			h.write([{ content: "Global task", status: TODO_STATUS.PENDING }])
-			const sessionId = h.manager.getSessionId()
-			applyWriteTodos(
-				{
-					scope: { kind: "ferment-step", phaseId: "p", stepId: "s" },
-					todos: [{ content: "Step task", status: "pending" }],
-				},
-				sessionId,
-				{ origin: "tool", inputRevision: getInputRevision(sessionId) },
-			)
-			await h.end()
-			expect(h.closure()).toHaveLength(1)
-		})
-
 		it("a command write reconciles the global list", async () => {
 			const h = await harness()
 			h.write([{ content: "Publish after approval", status: TODO_STATUS.PENDING }])
@@ -427,41 +402,6 @@ describe("bounded todo cleanup", () => {
 		])
 	})
 
-	it("keeps queued reminders and their delivery independent per scope", async () => {
-		const h = await harness()
-		const stepScope = { kind: "ferment-step", phaseId: "p1", stepId: "s1" } as const
-		h.write([{ content: "Global work", status: TODO_STATUS.IN_PROGRESS }])
-		applyWriteTodos(
-			{ scope: stepScope, todos: [{ content: "Step work", status: TODO_STATUS.IN_PROGRESS }] },
-			h.manager.getSessionId(),
-		)
-		const unregister = registerActiveTodoScopeProvider(h.manager.getSessionId(), () => stepScope)
-		try {
-			const queued = h.queueStaleness()
-			for (let i = 0; i < 700; i++) await h.work("read")
-			expect(queued.map((message) => message.details)).toEqual([
-				{ reason: "staleness", threshold: 10, scope: { kind: "global" } },
-				{ reason: "staleness", threshold: 10, scope: stepScope },
-			])
-
-			await h.deliverStaleness()
-			await h.work("read")
-			expect(queued.map((message) => message.details)).toEqual([
-				{ reason: "staleness", threshold: 10, scope: stepScope },
-				{ reason: "staleness", threshold: 700, scope: { kind: "global" } },
-			])
-
-			await h.deliverStaleness()
-			await h.work("read")
-			expect(queued.map((message) => message.details)).toEqual([
-				{ reason: "staleness", threshold: 700, scope: { kind: "global" } },
-				{ reason: "staleness", threshold: 700, scope: stepScope },
-			])
-		} finally {
-			unregister()
-		}
-	})
-
 	it("isolates queued reminders and delivery between simultaneous sessions", async () => {
 		const h = await harness()
 		const otherManager = SessionManager.inMemory("/tmp")
@@ -531,24 +471,14 @@ describe("bounded todo cleanup", () => {
 		"no tools",
 		"blocked",
 		"empty",
-		"worker scope",
 	])("skips cleanup for %s", async (reason) => {
 		const h = await harness()
 		h.write([{ content: "Work", status: reason === "blocked" ? TODO_STATUS.BLOCKED : TODO_STATUS.IN_PROGRESS }])
 		if (reason === "empty") h.write([])
 		if (reason === "queued input") h.ctx.hasPendingMessages = () => true
 		if (reason === "no tools") h.api.setActiveTools([])
-		const unregister =
-			reason === "worker scope"
-				? registerActiveTodoScopeProvider(h.manager.getSessionId(), () => ({
-						kind: "ferment-step",
-						phaseId: "p",
-						stepId: "s",
-					}))
-				: () => {}
 		await h.work()
 		await h.end(["error", "aborted", "length", "toolUse"].includes(reason) ? reason : "stop")
-		unregister()
 		expect(h.closure()).toHaveLength(0)
 	})
 
@@ -604,42 +534,5 @@ describe("bounded todo cleanup", () => {
 			"completed",
 			"blocked",
 		])
-	})
-
-	it("demotes ferment-step tasks but leaves the bridge-owned phase list untouched on abort", async () => {
-		const h = await harness()
-		const sessionId = h.manager.getSessionId()
-		applyWriteTodos(
-			{
-				scope: { kind: "ferment", phaseId: "p1" },
-				todos: [{ content: "[Phase 1] Implement", status: TODO_STATUS.IN_PROGRESS }],
-			},
-			sessionId,
-		)
-		applyWriteTodos(
-			{
-				scope: { kind: "ferment-step", phaseId: "p1", stepId: "s1" },
-				todos: [{ content: "Write the code", status: TODO_STATUS.IN_PROGRESS }],
-			},
-			sessionId,
-		)
-		await h.end("aborted")
-		expect(getTodosForScope({ kind: "ferment", phaseId: "p1" }, sessionId).map((todo) => todo.status)).toEqual([
-			"in_progress",
-		])
-		expect(
-			getTodosForScope({ kind: "ferment-step", phaseId: "p1", stepId: "s1" }, sessionId).map((todo) => todo.status),
-		).toEqual(["pending"])
-	})
-
-	it.each(FERMENT_V2_STATUSES)("respects %s Ferment ownership", async (status) => {
-		const h = await harness()
-		const run = createFermentV2(undefined, "Earlier objective", "run", new Date().toISOString())
-		h.manager.appendCustomEntry(FERMENT_V2_CUSTOM_ENTRY_TYPE, putFermentV2Entry({ ...run, status }))
-		h.request()
-		h.write([{ content: "Verify follow-up", status: TODO_STATUS.IN_PROGRESS }])
-		await h.work()
-		await h.end()
-		expect(h.closure()).toHaveLength(status === FERMENT_V2_STATUS.COMPLETE ? 1 : 0)
 	})
 })

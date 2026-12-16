@@ -23,13 +23,15 @@ export interface BrowserPoolOptions {
 
 export interface PooledPage {
 	page: Page
+	/** Credentials for this page's proxy registration; used only for CDP Proxy auth challenges. */
+	proxyCredentials: { username: string; password: string }
 	/** A block this page's own requests hit for the host. Other pages never show up here. */
 	blockFor(host: string): EgressBlock | undefined
 	/** A sanitized upstream proxy config error this page hit for the host. */
 	proxyErrorFor(host: string): string | undefined
 	/** Why this page's last dial to the host failed, when it failed. */
 	dialFailureFor(host: string): DialFailure | undefined
-	/** Hosts this page reached through an upstream proxy without a local address check. */
+	/** @deprecated Legacy compatibility only; always empty because failed local DNS rejects forwarding. */
 	uncheckedHosts(): string[]
 	close(): Promise<void>
 }
@@ -291,6 +293,7 @@ function createPooledBrowser(browser: Browser, proxy: EgressProxy, pages: PageTr
 				let closePromise: Promise<void> | null = null
 				return {
 					page,
+					proxyCredentials: { username: registration.username, password: registration.password },
 					blockFor: (host) => registration.blockFor(host),
 					proxyErrorFor: (host) => registration.proxyErrorFor(host),
 					dialFailureFor: (host) => registration.dialFailureFor(host),

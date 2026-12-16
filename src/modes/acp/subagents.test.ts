@@ -976,7 +976,9 @@ describe("subagent cancellation", () => {
 			await new Promise<void>((_, reject) => (rejectReplay = reject))
 		})
 		const pending = agent.loadSession({ sessionId: "parent", cwd: "/workspace/root", mcpServers: [] })
-		expect(states().at(-1)?.update).toMatchObject({ state: { state: "unknown" }, capabilities: {} })
+		await vi.waitFor(() =>
+			expect(states().at(-1)?.update).toMatchObject({ state: { state: "unknown" }, capabilities: {} }),
+		)
 		await agent.cancel({ sessionId: child.sessionId })
 		expect(abort).not.toHaveBeenCalled()
 

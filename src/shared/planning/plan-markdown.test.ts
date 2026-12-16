@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as diagnostics from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { derivePlanTitle, fermentPlanFileName, savePlanMarkdown, slugifyPlanName } from "./plan-markdown.js"
+import { derivePlanTitle, savePlanMarkdown, slugifyPlanName } from "./plan-markdown.js"
 
 describe("slugifyPlanName", () => {
 	it("converts a title to kebab-case", () => {
@@ -39,14 +39,6 @@ describe("derivePlanTitle", () => {
 
 	it("returns untitled-plan when neither is present", () => {
 		expect(derivePlanTitle("Some prose without structure.")).toBe("untitled-plan")
-	})
-})
-
-describe("fermentPlanFileName", () => {
-	it("combines slug and first 8 chars of the ferment id", () => {
-		expect(fermentPlanFileName("Auth Refactor", "019e3a34-ac30-751e-931b-9ddb0c229da3")).toBe(
-			"ferment-auth-refactor-019e3a34-ac3",
-		)
 	})
 })
 
@@ -154,11 +146,11 @@ describe("savePlanMarkdown", () => {
 		expect(filePath).not.toMatch(/plan-\d+\.md$/)
 	})
 
-	it("writes distinct files for distinct ferment plan names", () => {
-		savePlanMarkdown({ cwd: tmpDir, name: fermentPlanFileName("A", "11111111-aaaa-2222"), planText: "a\n" })
-		savePlanMarkdown({ cwd: tmpDir, name: fermentPlanFileName("A", "22222222-bbbb-3333"), planText: "b\n" })
+	it("writes distinct files for distinct plan names", () => {
+		savePlanMarkdown({ cwd: tmpDir, name: "Authentication", planText: "a\n" })
+		savePlanMarkdown({ cwd: tmpDir, name: "Billing", planText: "b\n" })
 		const files = readdirSync(join(tmpDir, ".kimchi", "plans")).sort()
-		expect(files).toEqual(["ferment-a-11111111-aaa.md", "ferment-a-22222222-bbb.md"])
+		expect(files).toEqual(["authentication.md", "billing.md"])
 	})
 
 	it("propagates filesystem errors instead of swallowing them", () => {

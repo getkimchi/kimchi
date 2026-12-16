@@ -123,6 +123,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `session.end` | Session ends | `model`, `duration_ms`, `ended_by`, `source`, `mode` |
 | `user_message` | User sends a message | `model`, `message_length`, `turn_index` *(the 1-based session turn this prompt's run starts in)* |
 | `api_request` | Assistant response completes | `model`, `provider`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `cost_usd`, `duration_ms`, `request.trace_id`, `request.span_id` *(trace of the request that produced it — present when a provider request has been issued)* |
+| `permission_classifier_call.completed` | One standalone classifier invocation finishes (including a cached-breaker failure) | `tool_use_id`, `tool_name`, `permission_mode`, `invocation_kind` (`primary` / `second_check`), `duration_ms`, `success`, `outcome` (`success` / `failed` / `aborted` / `breaker_cached_failure` / `exception`), `from_breaker`, `schema_version`; `verdict` and `classifier_model` only for success; optional bounded `failure_code`. Count records for LLM rate, not distinct tool ids |
 | `tool_result` | Any tool finishes | `tool_name`, `model`, `success`, `duration_ms`, `nested`¹ |
 | `file_read` | `read` tool succeeds | `model`, `language`, `file_hash`, `duration_ms`, `nested`¹ |
 | `file_written` | `write` tool succeeds | `model`, `language`, `file_hash`, `lines_added`, `duration_ms`, `nested`¹ |
@@ -133,7 +134,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `error` | Agent, tool, or transport error | `model`, `error_type` (`agent_error` / `tool_failure` / `transport_error`), `error_message` *(recognized families carry a canonical message; unrecognized are truncated to 300 chars)*, `request.trace_id` / `request.span_id` *(when a provider request context exists)*, `nested`¹. **Not** emitted for subagent bash timeouts killed by the budget clamp — that is expected containment, reported as `subagent.bash_clamped` |
 | `codemode.completed` | A `codemode` script finishes (success and failure alike) — one aggregate record per call. Calls rejected before the script runs (blocked / declined / model mistake) or aborted before execution emit no record; rejections appear as `tool_outcome` | `model`, `success`, `duration_ms`, `nested_call_count`, `nested_error_count`, `nested_cancelled_count`, `nested_tools` *(sorted unique normalized names, comma-joined: built-in tools and known `models.*` methods keep their ids, everything else — e.g. MCP tools — maps to `other`)*, `nested_models_cost_usd` *(sum of finite positive costs of nested `models.classify` / `models.generateImages` calls, 6 dp)*, `output_truncated` *(Pi's truncation warning in the first output text block; saved-spill warnings are cross-checked against `details.fullOutputPath`)* |
 | `agent.interrupted` | User aborts the agent mid-turn (Esc) | `phase` (`llm` for a cancelled provider stream, `tool` for a cancelled tool execution), `tool_name` *(present only when `phase` is `tool` — the errored, i.e. killed, tool's result)*, `is_subagent` (`true` when the aborted run belonged to an Agents subagent — deduplicate an Esc that cascades to parent and subagent runs via this flag and `session.parent_id`), `turn_index`, `ms_into_turn` *(wall-clock ms from the user prompt's `before_agent_start` until the abort)*, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id; `routed_model` *(present only under Auto routing)* — the router's concrete pick |
-| `claude_code.tool_decision` | Every gated permission decision, prompted or automatic | `tool_name`, `tool_use_id`, `decision` (`accept` / `reject`), `decision_source` (`config` / `hook` / `user_permanent` / `user_temporary` / `user_abort` / `user_reject`), `source_detail`, `permission_mode` (`default` / `plan` / `auto` / `yolo`), `nested`¹, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id |
+| `claude_code.tool_decision` | Every gated permission decision, prompted or automatic | `tool_name`, `tool_use_id`, `decision` (`accept` / `reject`), `decision_source` (`config` / `hook` / `user_permanent` / `user_temporary` / `user_abort` / `user_reject`), `source_detail`, `permission_mode` (`default` / `plan` / `auto` / `yolo`), `classifier_verdict` (`safe` / `requires-confirmation`) and `classifier_risk_score` (`low` / `medium` / `high`) on classifier-driven decisions, `nested`¹, optional `classifier_failure_code` *(the prompt decision followed a failed classifier; omitted on successful verdicts and unrelated prompts)*, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id |
 | `subagent.spawned` | Sub-agent created | `model`, `agent_type`, `reason` |
 | `subagent.bash_clamped` | Subagent bash call had its timeout reduced by the wall-clock budget clamp | `model`, `agent_type`, `reason` (`budget_exhausted` / `budget_tail`), `requested_timeout_s`, `clamped_to_s`, `remaining_ms` |
 | `remote_execution.started` | Remote agent successfully spawned | `origin` |
@@ -150,7 +151,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `ferment_v3.ended` | A V3 run verifies its PR, stops, is replaced, or ends with its session | `run_id`, `outcome` (`pr_opened` / `stopped` / `replaced` / `session_ended`), `duration_ms` |
 
 > **Privacy:** `remote_execution.*` events carry only the `origin` enum
-> (`"plan"` / `"plan-mode"` / `"ferment plan"`) plus numeric aggregates
+> (`"plan"` / `"plan-mode"`) plus numeric aggregates
 > (durations, counts, token totals). Plan text, prompts, results,
 > and file paths are never emitted.
 
@@ -257,7 +258,7 @@ Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:
 
 `steer_id` is a random per-fire UUID generated at the emit site; outcome and aborted records carry the same id so a downstream join attributes them to the exact fire (replaces time-window joins). `turn_index` (1-based, session-scoped, strictly increasing — see the Turn indexing note below), `ms_into_turn`, and the 1-based `steer_ordinal` are stamped by the telemetry handler from `TelemetryContext` on the fire record, so emit sites stay state-free. `outcome` accepts `complied` (stopped / adopted), `repeated` (continued / ignored), or `expired` (the outcome window closed with no decision, e.g. session ended); not every emitting kind tracks all three yet. `steer.aborted` attribution is intentionally strict — a real (non-extension) user message clears the pending steer, so it only fires for the immediate post-steer turn; a separate, looser turn-based read lives on `agent.interrupted` via `last_steer_kind` / `last_steer_id` / `turns_since_last_steer` *(a true session-turn count even across prompts, since both indices are session-scoped)*.
 
-> **Tool decisions:** `decision_source` is the official Claude Code `source` attribute, renamed because `source` already holds the session origin (`cli` / `acp`). `source_detail` is a kimchi-specific refinement (see `PermissionDecisionSourceDetail` in `permissions/permissions-events.ts`). Acceptance rate = `accept / (accept + reject)`.
+> **Tool decisions:** `decision_source` is the official Claude Code `source` attribute, renamed because `source` already holds the session origin (`cli` / `acp`). `source_detail` is a kimchi-specific refinement (see `PermissionDecisionSourceDetail` in `permissions/permissions-events.ts`). Acceptance rate = `accept / (accept + reject)`. On decisions with `source_detail` `classifier`, `user_approval` or `classifier_no_ui`, `classifier_verdict` and `classifier_risk_score` hold what the classifier answered. An `accept` whose `classifier_verdict` is `requires-confirmation` ran because its risk score was low.
 >
 > **Interruptions:** `session.end{ended_by}` never observes mid-turn aborts — pi's `ended_by` vocabulary (`fork|manual|new|overflow|quit|reload|resume|startup`) is session-scoped. `agent.interrupted` is emitted once per aborted agent run instead, detected from the final assistant message's `stopReason === "aborted"`: an aborted message with streamed content means the cancel landed mid-LLM-stream (`phase: "llm"`); an empty aborted message preceded by an errored tool result means the cancel landed during that tool's execution (`phase: "tool"`). Follow-up prompts (steering) are intentionally NOT interruptions: they already produce a `user_message` record, so they are detectable by turn ordering downstream. Join interruptions to the turn's `user_message` / `tool_result` records via (`session.id`, `turn_index`).
 >
@@ -323,6 +324,10 @@ Normalize by `perf.duration_ms` (for example CPU per second). Data is approximat
 
 One record per agent run, sent at `agent_settled`. A run starts at its first `agent_start`: a user prompt, an extension-triggered turn (for example an agent wake), an extension `sendUserMessage`, or a prompt deferred while the previous run settled. A prompt sent while a run streams joins that run and is not a new run. The period runs from the first `agent_start` to `agent_settled`, so retries and continues are inside it. Work before the first `agent_start` (pre-prompt compaction, `before_agent_start` handlers) is not included. `perf.duration_ms` is mostly model wait. `perf.cpu_ms` is the part kimchi spends itself.
 
+For a run started by a submitted prompt, four optional attributes report the pre-run work. An observer registered before every other `input` handler takes a **submit mark** when the prompt enters pi's `input` hooks. Only inputs not sourced from an extension take a mark (TUI `interactive`, ACP `rpc`, print mode). The mark is confirmed only when the input reaches the dedicated perf confirmer's `input` handler, registered last in TUI, print and ACP — an input an earlier handler returns as `handled` never reaches it, so it leaves no mark. At `agent_start` a confirmed mark is consumed to calculate the input and setup phases. A new input replaces the session's previous mark, and a mark is discarded at `session_shutdown`. A message queued into a run that is already active, including one still in setup before `agent_start`, takes no mark and leaves the first prompt's mark unchanged. Extension-sourced input that isn't queued and extension-triggered wake runs discard any stale or abandoned mark.
+
+Total user wait for a submit-marked run is `pre_run_input_ms + pre_run_setup_ms + duration_ms`. The equivalent process CPU total is `pre_run_input_cpu_ms + pre_run_setup_cpu_ms + cpu_ms`.
+
 The perf extension observes runs in main sessions, ACP sessions and in-process subagent sessions. A run still open at `session_shutdown` is dropped without a record. Side-chat sessions load no kimchi extensions, so their runs are not observed.
 
 `session.parent_id` is sent only when the run happens inside an in-process worker (subagent). Other attributes beyond the common set:
@@ -334,12 +339,16 @@ The perf extension observes runs in main sessions, ACP sessions and in-process s
 | `perf.aborted` | bool | yes | `agent_settled.aborted` |
 | `perf.overlapped` | bool | yes | See [run_index](#run_index-and-overlapped) |
 | `perf.rss_end_bytes` | integer | yes | RSS at `agent_settled` |
+| `perf.pre_run_input_ms` | integer | submit-marked runs only | Wall time from the submit mark to the last `input` handler (the end of pi's `input` hooks) |
+| `perf.pre_run_input_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_input_ms` |
+| `perf.pre_run_setup_ms` | integer | submit-marked runs only | Wall time from the end of pi's `input` hooks to `agent_start` (pre-prompt compaction and `before_agent_start` handlers) |
+| `perf.pre_run_setup_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_setup_ms` |
 | `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes. Assumes `CLK_TCK == 100` |
 | `perf.read_bytes`, `perf.write_bytes` | integer | Linux only | `rchar` / `wchar` delta over the run |
 
 ### `perf.load`
 
-One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, so it includes the `session_start` work of every other extension (the perf extension is registered last).
+One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, after every other extension with a `session_start` handler.
 
 | Path | `perf.reason` | Period start | Period end |
 |------|---------------|--------------|------------|
@@ -403,6 +412,10 @@ Records go to the logs endpoint through `sendLogBatch()` (its own retries). A ba
 
 ### Known limits
 
+- **Disk-loaded extension input hooks.** Input hooks of extensions loaded from disk (user-installed packages) run before the submit mark and are not included in `perf.pre_run_input_ms` or `perf.pre_run_input_cpu_ms`. Kimchi's own extensions, MCP included, are inline and are included.
+- **Concurrent pre-run prompts.** If two prompts go through pi's `input` hooks at the same time, before either starts a run, only the later submit mark survives.
+- **Duplicate ACP teardown.** A duplicate teardown can discard a live session's submit mark.
+- **Pre-run contention.** Pre-run work does not contribute to `perf.overlapped`.
 - **Prompts before the first `session_start`.** The startup skip detects only the setup wizard and the bare `--resume` picker. The `startup` period can still include the project trust prompt, pi's missing-cwd prompt, the "fork this session into the current directory?" confirm, and first-time setup. Use percentiles, not means.
 - **Compare loads within one group.** Load durations are comparable only within one `source`, one `reason`, and (for ACP) the same start boundary. TUI `/resume` ends at `session_start`, before the history renders. ACP `load` includes building and queuing the transcript replay, and `load`, `resume` and `fork` include recovered-subagent projection. An ACP `fork` starts at `forkSession()` entry (includes validation and the file copy), while ACP `load` and `resume` start at `loadSessionFresh()` entry.
 - **Switch during a run.** A non-ACP switch started during a run includes the abort of that run, and any turn pi runs while it waits for idle, in the load period.

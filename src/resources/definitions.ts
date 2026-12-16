@@ -332,7 +332,7 @@ export const STATIC_RESOURCE_DEFINITIONS: readonly ResourceDefinition[] = [
 		kind: "extensions",
 		label: "Quiet work view",
 		description:
-			"With collapse work on, hide thinking text, fold thinking and single tools into rows, and show what the agent is doing in the status line. No effect when collapse work is off.",
+			"With collapse work on, hide thinking text and fold thinking and single tools into rows. No effect when collapse work is off.",
 		defaultEnabled: true,
 		restartRequired: false,
 	},

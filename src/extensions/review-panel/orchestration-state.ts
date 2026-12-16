@@ -47,7 +47,7 @@ export interface ReviewSetupState {
 	worktrees: ReviewSetupNote[]
 }
 
-const REVIEW_SUITE_OUTCOME_STATUSES = ["full", "partial", "not_run"] as const
+const REVIEW_SUITE_OUTCOME_STATUSES = ["full", "partial", "not_run", "unknown"] as const
 type ReviewSuiteOutcomeStatus = (typeof REVIEW_SUITE_OUTCOME_STATUSES)[number]
 
 export interface ReviewSuiteOutcome {
@@ -344,7 +344,7 @@ export class ReviewOrchestrationStore {
 			lensesStarted: options.lensesStarted,
 			orchestrator: { id: "orchestrator", status: "cancelled", worktreePath: "" },
 			followUps: [],
-			suiteOutcome: { status: "not_run", note: "No orchestrator test outcome was recovered after a crash." },
+			suiteOutcome: { status: "unknown", note: "No relevant-test outcome was recovered after a crash." },
 			unresolvedQuestions: [],
 			resolvedEnvironmentGaps: [],
 		}

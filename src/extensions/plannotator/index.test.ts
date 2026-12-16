@@ -28,7 +28,7 @@ function setup() {
 		ctx,
 		responses,
 		start: () => harness.getHandler("session_start")({}, ctx),
-		request(source: "adhoc" | "ferment" = "adhoc") {
+		request(source: "adhoc" = "adhoc") {
 			emitPlanReviewRequest(
 				harness.api,
 				{ planContent: "# Plan", planFilePath: "/tmp/plan.md", source },
@@ -86,10 +86,10 @@ describe("Plannotator review adapter", () => {
 		const h = setup()
 		await h.start()
 		await h.start()
-		h.request("ferment")
+		h.request()
 		expect(h.responses).toHaveLength(1)
 		h.events.emit("plannotator:review-result", { reviewId: "review-1", approved: true })
-		expect(h.decisions()[0]?.[1]).toMatchObject({ planReviewSource: "ferment" })
+		expect(h.decisions()[0]?.[1]).toMatchObject({ planReviewSource: "adhoc" })
 		await h.getHandler("session_shutdown")({}, h.ctx)
 		h.request()
 		expect(h.responses).toHaveLength(1)
@@ -104,15 +104,10 @@ describe("Plannotator review adapter", () => {
 		expect(h.decisions()).toHaveLength(1)
 	})
 
-	it.each([
-		"headless",
-		"oneshot",
-		"worker",
-	])("skips %s sessions, including after an interactive session", async (mode) => {
+	it.each(["headless", "worker"])("skips %s sessions, including after an interactive session", async (mode) => {
 		const h = setup()
 		await h.start()
 		if (mode === "headless") h.ctx.hasUI = false
-		if (mode === "oneshot") h.api.getFlag = vi.fn(() => true)
 		if (mode === "worker") vi.stubEnv("KIMCHI_PARENT_SESSION_ID", "parent")
 		await h.start()
 		h.request()

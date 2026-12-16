@@ -22,6 +22,11 @@ vi.mock("./strip-images.js", () => ({
 	notifyStripSessionImagesResult: vi.fn(),
 }))
 
+const refreshModelConfigForLookup = vi.fn(async (_path: string, _registry: unknown) => true)
+vi.mock("../models.js", () => ({
+	refreshModelConfigForLookup: (...args: [string, unknown]) => refreshModelConfigForLookup(...args),
+}))
+
 type RegisteredTool = {
 	name: string
 	label?: string
@@ -271,6 +276,30 @@ describe("modelSwitchExtension", () => {
 			expect(textOf(result)).toContain("kimchi-dev/kimi-k2.6")
 			expect(h.setModel).not.toHaveBeenCalled()
 			expect(result.details).toBeNull()
+		})
+
+		it("should refresh the model config once and retry when the registry misses a newly entitled model", async () => {
+			// A session that outlived a provider-list change: the first lookup
+			// misses, the refresh reloads the config, the retry finds the model.
+			refreshModelConfigForLookup.mockClear()
+			const h = createHarness()
+			h.getAvailable.mockImplementationOnce(() => [])
+			const result = await h.exec("kimchi-dev/kimi-k2.6")
+
+			expect(refreshModelConfigForLookup).toHaveBeenCalledTimes(1)
+			expect(h.setModel).toHaveBeenCalledTimes(1)
+			expect(textOf(result)).toBe("Switched to model kimchi-dev/kimi-k2.6 (Kimi K2.6)")
+		})
+
+		it("should keep the not-found error when the refresh cannot run", async () => {
+			refreshModelConfigForLookup.mockClear()
+			refreshModelConfigForLookup.mockResolvedValueOnce(false)
+			const h = createHarness()
+			h.getAvailable.mockImplementationOnce(() => [])
+			const result = await h.exec("kimchi-dev/kimi-k2.6")
+
+			expect(textOf(result)).toContain("Model not found: kimchi-dev/kimi-k2.6")
+			expect(h.setModel).not.toHaveBeenCalled()
 		})
 	})
 

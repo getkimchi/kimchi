@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { populateCliArgs } from "../../cli-args.js"
 import * as config from "../../config.js"
 import type { ModelMetadata } from "../../models.js"
+import * as acpState from "../../modes/acp/state.js"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 import { resetResourceOverride, setResourceOverride } from "../../resources/store.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
@@ -2085,23 +2086,31 @@ describe("nudge response pending cleanup", () => {
 		expect(sentMessages()).toHaveLength(1)
 	})
 
-	it("sentinel recognition alone ends recovery even when evaluation would otherwise re-nudge", async () => {
+	it.each([
+		{ form: "<done>", deltas: ["<do", "ne>"] },
+		{ form: "<done></done>", deltas: ["<done>", "</done>"] },
+	])("sentinel recognition alone of $form ends recovery even when evaluation would otherwise re-nudge", async ({
+		deltas,
+	}) => {
+		// In an ACP session a "length" stop stays nudge-eligible, so only the
+		// accumulated done signal can end the recovery below.
+		vi.spyOn(acpState, "isAcpSessionHost").mockReturnValue(true)
 		const { fire, sentMessages } = buildCleanupHandlers()
 		await armPendingNudge(fire)
 		expect(sentMessages()).toHaveLength(1)
 
 		// The done token streams split across two delta events; both are
 		// blanked and accumulated.
-		const first = makeAssistant([{ type: "text", text: "<do" }])
-		await fire("message_update", textDeltaEvent(first, "<do"))
-		const second = makeAssistant([{ type: "text", text: "ne>" }])
-		await fire("message_update", textDeltaEvent(second, "ne>"))
+		for (const delta of deltas) {
+			const partial = makeAssistant([{ type: "text", text: delta }])
+			await fire("message_update", textDeltaEvent(partial, delta))
+		}
 
 		// The turn ends with visible drift-shaped text and a non-stop reason,
 		// so neither the stopReason "stop" escape nor blanked text can
 		// explain recovery ending here (e.g. an extension restored the
-		// response text at message_end): only the accumulated exact <done>
-		// token skips the continuation evaluation. If sentinel recognition
+		// response text at message_end): only the accumulated done signal
+		// skips the continuation evaluation. If sentinel recognition
 		// regressed, evaluation would find eligible drift text and fire a
 		// second nudge.
 		const final = withStop([{ type: "text", text: "I will delegate this to a builder agent next." }], "length")
@@ -2568,7 +2577,10 @@ describe("nudge response pending cleanup", () => {
 		expect((retry.content[0] as { text: string }).text).toBe("")
 	})
 
-	it("consumes a non-pending bare done token at message_end without any nudge", async () => {
+	it.each([
+		"<done>",
+		"<done></done>",
+	])("consumes a non-pending bare %s at message_end without any nudge", async (text) => {
 		const { fire, sentMessages } = buildCleanupHandlers()
 
 		// Lost bookkeeping: no nudge is armed, yet the model emits a bare
@@ -2577,7 +2589,7 @@ describe("nudge response pending cleanup", () => {
 		await fire("input", { source: "user" })
 		await fire("agent_start", {})
 
-		const bare = makeAssistant([{ type: "text", text: "<done>" }])
+		const bare = makeAssistant([{ type: "text", text }])
 		const result = (await fire("message_end", { message: bare })) as { message: AssistantMessage }
 		expect(result?.message).toBeDefined()
 		expect((bare as unknown as Record<symbol, unknown>)[ASSISTANT_OUTPUT_WITHHELD]).toBe(true)
