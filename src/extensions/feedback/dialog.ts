@@ -1,8 +1,8 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { Container, Key, matchesKey } from "@earendil-works/pi-tui"
+import { InlineEditor } from "../../components/inline-editor.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
-import { FeedbackEditor } from "./editor.js"
 
 export type FeedbackSentiment = "positive" | "negative"
 
@@ -87,7 +87,7 @@ function buildReasons(sentiment: FeedbackSentiment, autoModelUsed: boolean): str
 
 export class FeedbackDetailsComponent extends Container {
 	private readonly theme: Theme
-	private readonly editor: FeedbackEditor
+	private readonly editor: InlineEditor
 	private readonly sentiment: FeedbackSentiment
 	private readonly autoModelUsed: boolean
 	private readonly done: (result: FeedbackDetailsResult | undefined) => void
@@ -123,7 +123,7 @@ export class FeedbackDetailsComponent extends Container {
 				noMatch: (s: string) => theme.fg("muted", s),
 			},
 		}
-		this.editor = new FeedbackEditor(tui, editorTheme, keybindings, theme)
+		this.editor = new InlineEditor(tui, editorTheme, keybindings, theme)
 
 		this.reasons = buildReasons(this.sentiment, this.autoModelUsed)
 	}

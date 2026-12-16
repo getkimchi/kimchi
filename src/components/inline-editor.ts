@@ -2,7 +2,7 @@ import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import { CustomEditor } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
-import { RST_FG } from "../../ansi.js"
+import { RST_FG } from "../ansi.js"
 
 const CHEVRON_WIDTH = 2
 const PLACEHOLDER_TEXT = "start typing to enter details"
@@ -75,20 +75,27 @@ export function contentLineRange(lines: string[]): { start: number; end: number 
 }
 
 /**
- * Minimal inline editor used by the feedback dialog. Differs from the main
- * `PromptEditor` in that it draws no top/bottom borders and shows a quiet
- * placeholder when empty.
+ * Minimal inline editor used by overlays. Differs from the main `PromptEditor`
+ * in that it draws no top/bottom borders and shows a quiet placeholder when empty.
  *
  * Multi-line input is supported out of the box: upstream `Editor` already
  * treats Shift+Enter (and the alt-enter escape sequences) as a newline and
  * Enter alone as submit.
  */
-export class FeedbackEditor extends CustomEditor {
+export class InlineEditor extends CustomEditor {
 	private readonly appTheme: Theme
+	private readonly placeholderText: string
 
-	constructor(tui: TUI, editorTheme: EditorTheme, keybindings: KeybindingsManager, appTheme: Theme) {
+	constructor(
+		tui: TUI,
+		editorTheme: EditorTheme,
+		keybindings: KeybindingsManager,
+		appTheme: Theme,
+		placeholder = PLACEHOLDER_TEXT,
+	) {
 		super(tui, editorTheme, keybindings)
 		this.appTheme = appTheme
+		this.placeholderText = placeholder
 	}
 
 	override render(width: number): string[] {
@@ -104,7 +111,7 @@ export class FeedbackEditor extends CustomEditor {
 			// unfocused editor doesn't show a caret that cannot be typed into.
 			const cursor = this.focused ? "▏" : ""
 			const budget = contentWidth - visibleWidth(cursor)
-			const placeholder = budget >= visibleWidth(PLACEHOLDER_TEXT) ? PLACEHOLDER_TEXT : ""
+			const placeholder = budget >= visibleWidth(this.placeholderText) ? this.placeholderText : ""
 			const used = visibleWidth(cursor) + visibleWidth(placeholder)
 			const pad = " ".repeat(Math.max(0, width - CHEVRON_WIDTH - used))
 			return [
