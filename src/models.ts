@@ -1,5 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { randomUUID } from "node:crypto"
+import {
+	closeSync,
+	existsSync,
+	fchmodSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs"
+import { basename, dirname, join } from "node:path"
 import type {
 	AnthropicMessagesCompat,
 	CredentialStore,
@@ -11,6 +24,7 @@ import type {
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import { lock } from "proper-lockfile"
 import { loginAuthPath } from "./auth/gateway-credentials.js"
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
@@ -929,7 +943,11 @@ export function applyOrganizationHeader(modelsJsonPath: string, organizationId: 
 	if (changed) writeFileSync(modelsJsonPath, JSON.stringify(config, null, "\t"), "utf-8")
 }
 
-export function injectExperimentalProvider(modelsJsonPath: string, apiKey: string): void {
+/** Indirection placeholder persisted as the experimental provider's API key:
+ *  resolved from $KIMCHI_API_KEY at request time, never a raw secret. */
+export const EXPERIMENTAL_API_KEY_PLACEHOLDER = "$KIMCHI_API_KEY"
+
+export function injectExperimentalProvider(modelsJsonPath: string, _apiKey: string): void {
 	if (!existsSync(modelsJsonPath)) return
 	let config: { providers?: Record<string, unknown> }
 	try {
@@ -942,10 +960,95 @@ export function injectExperimentalProvider(modelsJsonPath: string, apiKey: strin
 	const experimental = {
 		...(kimchiDev as Record<string, unknown>),
 		baseUrl: resolveEndpoints().experimentalOpenAiBaseUrl,
-		apiKey,
+		// Indirection only: the raw config/auth key never lands in models.json.
+		// Authentication flows through the credential store fan-out and runtime
+		// overlays, exactly like every other kimchi-dev block.
+		apiKey: EXPERIMENTAL_API_KEY_PLACEHOLDER,
 	}
 	config.providers = { ...config.providers, "kimchi-experimental": experimental }
 	writeFileSync(modelsJsonPath, JSON.stringify(config, null, "\t"), "utf-8")
+}
+
+/**
+ * Fixed, secret-free error for a models.json that is not a JSON object: a
+ * parse failure or a null/array/string/number/boolean top-level value.
+ * Malformed stores must fail closed — spreading a primitive would silently
+ * produce an empty store and mask the corruption behind a rewrite.
+ */
+export const MODELS_STORE_MALFORMED_MESSAGE = "Kimchi models store is malformed"
+
+function readModelsStoreOrThrow(modelsJsonPath: string): Record<string, unknown> {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(readFileSync(modelsJsonPath, "utf-8"))
+	} catch {
+		throw new Error(MODELS_STORE_MALFORMED_MESSAGE)
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(MODELS_STORE_MALFORMED_MESSAGE)
+	}
+	return parsed as Record<string, unknown>
+}
+
+/** Atomically write `content` to `path` (same-dir tmp, fsync, rename) so a
+ *  lock-free reader never observes a partial document. `mode` (when given)
+ *  is transferred to the replacement file via fchmod so a restricted store
+ *  (e.g. 0600) does not loosen to the umask-derived default on rename. */
+function writeModelsAtomicSync(path: string, content: string, mode?: number): void {
+	const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
+	try {
+		const fd = openSync(tmp, "w")
+		try {
+			// fchmod (not openSync's mode option) so umask cannot mask the
+			// caller-preserved permission bits.
+			if (mode !== undefined) fchmodSync(fd, mode)
+			writeFileSync(fd, content, { encoding: "utf-8" })
+			fsyncSync(fd)
+		} finally {
+			closeSync(fd)
+		}
+		renameSync(tmp, path)
+	} catch (error) {
+		rmSync(tmp, { force: true })
+		throw error
+	}
+}
+
+/**
+ * Scrub a legacy raw API key from the `kimchi-experimental` provider in
+ * models.json, replacing it with the `$KIMCHI_API_KEY` indirection
+ * placeholder. Only that one field changes: every other provider, key, and
+ * config field is preserved byte-for-value. A missing file, an empty file, an
+ * absent (or non-object) experimental block, or a block already carrying the
+ * placeholder is a no-op. A malformed store fails closed with the fixed
+ * secret-free error and is never rewritten. Runs inside one proper-lockfile
+ * transaction with an atomic rename, mirroring the shared-store write
+ * conventions used for auth.json.
+ */
+export async function clearExperimentalApiKey(modelsJsonPath: string): Promise<void> {
+	if (!existsSync(modelsJsonPath)) return
+	const release = await lock(modelsJsonPath, { realpath: false, retries: 10 })
+	try {
+		if (!existsSync(modelsJsonPath)) return
+		const raw = readFileSync(modelsJsonPath, "utf-8")
+		// An empty document has nothing to scrub and is not corruption.
+		if (raw.trim() === "") return
+		const config = readModelsStoreOrThrow(modelsJsonPath)
+		const providers = config.providers
+		if (typeof providers !== "object" || providers === null) return
+		const experimental = (providers as Record<string, unknown>)["kimchi-experimental"]
+		if (typeof experimental !== "object" || experimental === null) return
+		const entry = experimental as Record<string, unknown>
+		if (entry.apiKey === undefined || entry.apiKey === EXPERIMENTAL_API_KEY_PLACEHOLDER) return
+		entry.apiKey = EXPERIMENTAL_API_KEY_PLACEHOLDER
+		// Preserve the store's existing permission bits: the atomic replace must
+		// not loosen a caller-tightened models.json (e.g. 0600) to the umask
+		// default, which would expose every other stored provider key.
+		const preservedMode = statSync(modelsJsonPath).mode & 0o777
+		writeModelsAtomicSync(modelsJsonPath, JSON.stringify(config, null, "\t"), preservedMode)
+	} finally {
+		await release()
+	}
 }
 
 export function readExperimentalModels(modelsJsonPath: string): ModelMetadata[] {

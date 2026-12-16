@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai"
@@ -16,7 +16,9 @@ import {
 	__clearModelThinkingLevelsForTest,
 	__resetModelConfigRefreshForTest,
 	buildModelsConfig,
+	clearExperimentalApiKey,
 	discoverModelsConfig,
+	EXPERIMENTAL_API_KEY_PLACEHOLDER,
 	getModelDescription,
 	getModelLabel,
 	getModelThinkingEngageable,
@@ -24,6 +26,7 @@ import {
 	getModelVirtualIdentity,
 	injectExperimentalProvider,
 	isTransientModelsError,
+	MODELS_STORE_MALFORMED_MESSAGE,
 	ModelsFetchError,
 	readExperimentalModels,
 	refreshModelConfigForLookup,
@@ -1316,10 +1319,12 @@ describe("injectExperimentalProvider", () => {
 
 		expect(exp).toBeDefined()
 		expect(exp.baseUrl).toBe("https://llm.kimchi.dev/experimental/openai/v1")
-		expect(exp.apiKey).toBe("test-api-key")
+		expect(exp.apiKey).toBe(EXPERIMENTAL_API_KEY_PLACEHOLDER)
 		expect(exp.api).toBe(dev.api)
 		expect(exp.authHeader).toBe(dev.authHeader)
 		expect(exp.models).toEqual(dev.models)
+		// Indirection only: the raw passed key never lands in the file.
+		expect(readFileSync(modelsJsonPath, "utf-8")).not.toContain("test-api-key")
 	})
 
 	it("preserves other providers when injecting", async () => {
@@ -1350,6 +1355,157 @@ describe("injectExperimentalProvider", () => {
 	it("is a no-op when models.json does not exist", () => {
 		injectExperimentalProvider(modelsJsonPath, "test-api-key")
 		expect(existsSync(modelsJsonPath)).toBe(false)
+	})
+})
+
+describe("clearExperimentalApiKey", () => {
+	let tempDir: string
+	let modelsJsonPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-clear-exp-test-"))
+		modelsJsonPath = join(tempDir, "models.json")
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("scrubs a legacy raw key to the placeholder and preserves every unrelated provider and field", async () => {
+		const legacy = {
+			providers: {
+				"kimchi-dev": {
+					baseUrl: "https://llm.kimchi.dev/openai/v1",
+					apiKey: "$KIMCHI_API_KEY",
+					api: "openai-completions",
+					headers: { "User-Agent": "kimchi/test" },
+					models: [{ id: "kimi-k2.5", name: "Kimi K2.5" }],
+				},
+				"kimchi-experimental": {
+					baseUrl: "https://llm.kimchi.dev/experimental/openai/v1",
+					apiKey: "fake-legacy-raw-key",
+					api: "openai-completions",
+					models: [{ id: "kimi-k2.5-exp", name: "Kimi K2.5 Exp" }],
+				},
+				"my-custom": {
+					baseUrl: "https://custom.example.com",
+					apiKey: "fake-unrelated-key",
+					models: [{ id: "custom-model", name: "Custom" }],
+				},
+			},
+		}
+		writeFileSync(modelsJsonPath, JSON.stringify(legacy, null, 2))
+
+		await clearExperimentalApiKey(modelsJsonPath)
+
+		const after = JSON.parse(readFileSync(modelsJsonPath, "utf-8"))
+		expect(after.providers["kimchi-experimental"].apiKey).toBe(EXPERIMENTAL_API_KEY_PLACEHOLDER)
+		expect(after.providers["kimchi-experimental"].baseUrl).toBe("https://llm.kimchi.dev/experimental/openai/v1")
+		expect(after.providers["kimchi-experimental"].models).toEqual(legacy.providers["kimchi-experimental"].models)
+		expect(after.providers["kimchi-dev"]).toEqual(legacy.providers["kimchi-dev"])
+		expect(after.providers["my-custom"]).toEqual(legacy.providers["my-custom"])
+		// No residue anywhere in the file — a restart with no explicit login
+		// has no offline path back to the removed raw key.
+		expect(readFileSync(modelsJsonPath, "utf-8")).not.toContain("fake-legacy-raw-key")
+	})
+
+	it("preserves a restricted 0600 file mode while scrubbing the raw experimental key", async () => {
+		const legacy = {
+			providers: {
+				"kimchi-dev": {
+					baseUrl: "https://llm.kimchi.dev/openai/v1",
+					apiKey: "$KIMCHI_API_KEY",
+					api: "openai-completions",
+					models: [{ id: "kimi-k2.5", name: "Kimi K2.5" }],
+				},
+				"kimchi-experimental": {
+					baseUrl: "https://llm.kimchi.dev/experimental/openai/v1",
+					apiKey: "fake-legacy-raw-key",
+					api: "openai-completions",
+					models: [{ id: "kimi-k2.5-exp", name: "Kimi K2.5 Exp" }],
+				},
+				"my-custom": {
+					baseUrl: "https://custom.example.com",
+					apiKey: "fake-unrelated-key",
+					models: [{ id: "custom-model", name: "Custom" }],
+				},
+			},
+		}
+		writeFileSync(modelsJsonPath, JSON.stringify(legacy, null, 2))
+		chmodSync(modelsJsonPath, 0o600)
+
+		await clearExperimentalApiKey(modelsJsonPath)
+
+		const after = JSON.parse(readFileSync(modelsJsonPath, "utf-8"))
+		expect(after.providers["kimchi-experimental"].apiKey).toBe(EXPERIMENTAL_API_KEY_PLACEHOLDER)
+		expect(after.providers["kimchi-experimental"].baseUrl).toBe("https://llm.kimchi.dev/experimental/openai/v1")
+		expect(after.providers["kimchi-experimental"].models).toEqual(legacy.providers["kimchi-experimental"].models)
+		expect(after.providers["kimchi-dev"]).toEqual(legacy.providers["kimchi-dev"])
+		expect(after.providers["my-custom"]).toEqual(legacy.providers["my-custom"])
+		expect(readFileSync(modelsJsonPath, "utf-8")).not.toContain("fake-legacy-raw-key")
+		// The atomic replace must not loosen the caller-tightened mode to the
+		// umask-derived default (commonly 0644), which would expose the
+		// unrelated provider keys left behind in the same file.
+		expect(statSync(modelsJsonPath).mode & 0o777).toBe(0o600)
+	})
+
+	it("fails closed on a corrupted 0600 store with the fixed secret-free error, no rewrite, and no mode change", async () => {
+		const content = '{ "providers": { "kimchi-experimental": { "apiKey": "fake-legacy-raw-key", "baseUrl": "h'
+		writeFileSync(modelsJsonPath, content)
+		chmodSync(modelsJsonPath, 0o600)
+
+		const error = await clearExperimentalApiKey(modelsJsonPath).then(
+			() => undefined,
+			(err: unknown) => err,
+		)
+		expect(error).toBeInstanceOf(Error)
+		expect((error as Error).message).toBe(MODELS_STORE_MALFORMED_MESSAGE)
+		expect((error as Error).message).not.toContain("fake-legacy-raw-key")
+
+		// No rewrite and no mode change on failure.
+		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
+		expect(statSync(modelsJsonPath).mode & 0o777).toBe(0o600)
+	})
+
+	it.each([
+		["missing file", undefined],
+		["empty file", ""],
+		["whitespace-only file", "   \n\t"],
+		["absent experimental block", JSON.stringify({ providers: { "kimchi-dev": { apiKey: "fake-dev-key" } } })],
+		["non-object experimental block", JSON.stringify({ providers: { "kimchi-experimental": "legacy" } })],
+		[
+			"experimental block without an apiKey field",
+			JSON.stringify({ providers: { "kimchi-experimental": { baseUrl: "https://x" } } }),
+		],
+	])("is a no-op for %s", async (_description, content) => {
+		if (content !== undefined) writeFileSync(modelsJsonPath, content)
+		await clearExperimentalApiKey(modelsJsonPath)
+		expect(existsSync(modelsJsonPath)).toBe(content !== undefined)
+		if (content !== undefined) expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
+	})
+
+	it("is a no-op (no rewrite) when the key is already the placeholder", async () => {
+		const content = JSON.stringify(
+			{ providers: { "kimchi-experimental": { apiKey: EXPERIMENTAL_API_KEY_PLACEHOLDER, models: [] } } },
+			null,
+			2,
+		)
+		writeFileSync(modelsJsonPath, content)
+		await clearExperimentalApiKey(modelsJsonPath)
+		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
+	})
+
+	it.each([
+		["truncated JSON", '{ "providers": { "kimchi-experimental": { "apiKey": "fake-raw'],
+		["null document", "null"],
+		["array document", "[]"],
+		["string document", '"not a models store"'],
+		["number document", "42"],
+		["boolean document", "false"],
+	])("fails closed on a malformed store (%s) with the fixed secret-free error and no rewrite", async (_description, content) => {
+		writeFileSync(modelsJsonPath, content)
+		await expect(clearExperimentalApiKey(modelsJsonPath)).rejects.toThrow(MODELS_STORE_MALFORMED_MESSAGE)
+		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
 	})
 })
 
