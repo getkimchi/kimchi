@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import {
+	existsSync,
 	lstatSync,
 	mkdtempSync,
 	readdirSync,
@@ -370,7 +371,7 @@ process.stdout.write(JSON.stringify({ reads, bad }));`,
 })
 
 describe("clearPiAuth", () => {
-	it("removes every Kimchi credential, keeps other providers, and needs no models.json", async () => {
+	it("removes every Kimchi credential, keeps other providers, needs no models.json, and reports no OAuth removals for an API-key-only store", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-"))
 		tempDirs.push(dir)
 		const authPath = join(dir, "auth.json")
@@ -384,19 +385,77 @@ describe("clearPiAuth", () => {
 			}),
 		)
 
-		await clearPiAuth(authPath)
+		const removed = await clearPiAuth(authPath)
 
+		// API-key entries carry no refresh token, so nothing revocable is removed.
+		expect(removed).toEqual([])
 		expect(JSON.parse(readFileSync(authPath, "utf-8"))).toEqual({
 			anthropic: { type: "api_key", key: "keep" },
 		})
 	})
 
-	it("is a no-op when auth.json does not exist", async () => {
+	it("returns the distinct OAuth credentials it actually removed, deduplicating fan-out refresh tokens", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-clear-"))
+		tempDirs.push(dir)
+		const authPath = join(dir, "auth.json")
+		const first = {
+			type: "oauth",
+			access: "fake-access-first",
+			refresh: "fake-refresh-shared",
+			expires: 1893456000000,
+			region: "eu",
+			tokenUrl: "https://fake-eu.example.auth0.com/oauth/token",
+			clientId: "fake-client-id",
+		}
+		const distinct = {
+			type: "oauth",
+			access: "fake-access-distinct",
+			refresh: "fake-refresh-distinct",
+			expires: 1893456000000,
+		}
+		writeFileSync(
+			authPath,
+			JSON.stringify({
+				"kimchi-dev": first,
+				"kimchi-dev/anthropic": { ...first, access: "fake-access-second" },
+				"kimchi-experimental": distinct,
+				"kimchi-dev/api-only": { type: "api_key", key: "fake-key" },
+				anthropic: { type: "api_key", key: "keep" },
+			}),
+		)
+
+		const removed = await clearPiAuth(authPath)
+
+		// Fan-out entries share one refresh string: only the first full
+		// credential is retained; the API-key entry contributes nothing.
+		expect(removed).toEqual([first, distinct])
+		expect(JSON.parse(readFileSync(authPath, "utf-8"))).toEqual({
+			anthropic: { type: "api_key", key: "keep" },
+		})
+	})
+
+	it("returns [] without rewriting when only non-Kimchi credentials exist", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-clear-"))
+		tempDirs.push(dir)
+		const authPath = join(dir, "auth.json")
+		const original = JSON.stringify({ openai: { type: "api_key", key: "keep" } })
+		writeFileSync(authPath, original, { mode: 0o600 })
+		const before = statSync(authPath).mtimeMs
+
+		const removed = await clearPiAuth(authPath)
+
+		expect(removed).toEqual([])
+		expect(readFileSync(authPath, "utf-8")).toBe(original)
+		expect(statSync(authPath).mtimeMs).toBe(before)
+	})
+
+	it("is a no-op returning [] when auth.json does not exist", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "kimchi-pi-auth-"))
 		tempDirs.push(dir)
 		const authPath = join(dir, "auth.json")
 
-		await expect(clearPiAuth(authPath)).resolves.toBeUndefined()
+		await expect(clearPiAuth(authPath)).resolves.toEqual([])
+		expect(existsSync(authPath)).toBe(false)
 	})
 })
 

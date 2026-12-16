@@ -12,6 +12,7 @@ import { startBashParserInit } from "./bash-parser-startup.js"
 import {
 	applyDebugPromptsOptOut,
 	dropRetiredMultiModelArg,
+	extractCliApiKey,
 	getCliModeArg,
 	getParsedCliArgs,
 	hasPrintFlag,
@@ -72,7 +73,7 @@ import {
 	writeSkillPaths,
 } from "./config.js"
 import { isBunBinary } from "./env.js"
-import { discoverEnvironmentModels, installEnvironmentModels } from "./environment-models.js"
+import { discoverEnvironmentModels, installEnvironmentModels, installRuntimeApiKeyGuard } from "./environment-models.js"
 import activityExtension from "./extensions/activity.js"
 import idleGcExtension from "./extensions/adaptive-gc.js"
 import { createAdditionalSkillRootsExtension } from "./extensions/additional-skill-roots.js"
@@ -671,12 +672,15 @@ async function cliMain(): Promise<void> {
 			let models: Awaited<ReturnType<typeof updateModelsConfig>>["models"]
 			try {
 				if (envKey) {
-					const discover = () =>
-						discoverEnvironmentModels(modelsJsonPath, envKey, {
+					// Discovery resolves its credential from the live key at call time,
+					// so pending recovery after a transient startup failure never
+					// authenticates with the startup key once it is forgotten at logout.
+					const discover = (apiKey: string) =>
+						discoverEnvironmentModels(modelsJsonPath, apiKey, {
 							endpoint: config.customLlmEndpoint,
 							experimental: experimentalFeatures,
 						})
-					const discovered = await discover()
+					const discovered = await discover(envKey)
 					models = discovered.models
 					installEnvironmentModels(envKey, discovered.providers, discovered.refreshed ? undefined : discover)
 				} else {
@@ -1248,6 +1252,19 @@ async function cliMain(): Promise<void> {
 				...sessionLaunch.withBashParserGate(extensionFactories(resources)),
 				...(IS_ACP_MODE ? [] : [perfSubmitConfirmer]),
 			]
+			// Provider-scoped guard against post-logout replay of the launch CLI
+			// --api-key. Upstream's session factory re-applies parsed.apiKey on every
+			// runtime it creates — the initial one and each /new, /resume, /fork
+			// recreation — so after a Kimchi logout that replay would re-attach the
+			// detached key to a fresh runtime. The guard wraps the outer
+			// ModelRuntime.create, after installEnvironmentModels has composed the
+			// environment wrapper, and before the ACP server or upstream TUI main()
+			// starts creating runtimes. argv itself is never rewritten: upstream keeps
+			// its exact model selection, CLI-over-env precedence, and diagnostics;
+			// the extracted launch key is observed from the same args upstream main()
+			// receives. A logout marks the key retired (config.ts); a fresh explicit
+			// capture resets that, so deliberate re-authentication still works.
+			installRuntimeApiKeyGuard(extractCliApiKey(stripAdditionalSkillsPathsArg(piArgs)))
 			if (IS_ACP_MODE) {
 				const { runAcpMode } = await import("./modes/acp/server.js")
 				const parsedPiArgs = parsePiArgs(stripAdditionalSkillsPathsArg(piArgs))

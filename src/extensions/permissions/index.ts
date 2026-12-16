@@ -67,7 +67,7 @@ import { safeSendMessage } from "../safe-send.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
-import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
+import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { saveToolPlan } from "../work-attribution.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
@@ -256,7 +256,6 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	BASH_CONTROL_TOOL_NAME,
 	...FERMENT_V2_TOOL_NAMES,
 	...TODO_TOOL_NAMES,
-	CONFIRM_TODOS_TOOL_NAME,
 ]
 
 /** Open or queued permission prompts per event bus (a session's own and its

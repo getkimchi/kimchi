@@ -10,6 +10,7 @@ import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold
 import { messagePartKind, thinkingPartInfo } from "./message-parts.js"
 
 interface ToolState {
+	args?: unknown
 	isPartial?: unknown
 	result?: { isError?: unknown; content?: unknown }
 }
@@ -58,7 +59,7 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 		if (child instanceof Spacer) continue
 		if (isToolExecutionLike<ToolState>(child)) {
 			// Hidden blocks render nothing, so they must not count or split.
-			if (isHiddenToolBlockName(child.toolName)) continue
+			if (isHiddenToolBlockName(child.toolName, child.args)) continue
 			if (isUserDecisionTool(child.toolName)) {
 				units.push({ kind: "breaker", ref: child, decision: true })
 				continue

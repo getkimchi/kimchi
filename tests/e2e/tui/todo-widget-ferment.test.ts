@@ -21,7 +21,7 @@ test("todo widget renders global scope with status symbols", async ({ terminal }
 					toolCalls: [
 						{
 							function: {
-								name: "update_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									todos: [
 										{ content: "implement widget rendering", status: "in_progress" },
@@ -74,7 +74,7 @@ test("todo widget summary reflects mixed-status counts", async ({ terminal }) =>
 					toolCalls: [
 						{
 							function: {
-								name: "update_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									todos: [
 										{ content: "pending item", status: "pending" },
@@ -125,7 +125,7 @@ test("todo widget shows long lists as a scrollable viewport and collapses on tog
 					toolCalls: [
 						{
 							function: {
-								name: "update_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									todos: Array.from({ length: 19 }, (_, index) => ({
 										content: `task ${index + 1}`,
@@ -186,7 +186,7 @@ test("todo widget anchors completed overflow at the end", async ({ terminal }) =
 					toolCalls: [
 						{
 							function: {
-								name: "update_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									todos: Array.from({ length: 19 }, (_, index) => ({
 										content: `task ${index + 1}`,

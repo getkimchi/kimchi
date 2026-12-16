@@ -101,4 +101,9 @@ runs:
       # stalls, causing merge-queue ejections when the step exceeds the
       # job's timeout-minutes.  Dropping it saves ~20s on cache hits and
       # eliminates the hang risk.
-      run: npx playwright install chromium
+      run: |
+        npx playwright install chromium
+        # Tests run under a per-file temp HOME (tests/setup/isolated-home.ts), so
+        # Playwright would look for the browser there. Pin the real install path
+        # for every later step in the job.
+        echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"

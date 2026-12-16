@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
 	clearPendingOAuthRegion,
+	isTrustedKimchiTokenUrl,
 	oauthConfigForRegion,
 	resolveOAuthLoginConfig,
 	setPendingOAuthRegion,
@@ -83,6 +84,75 @@ describe("oauthConfigForRegion", () => {
 	it("ignores blank env values", () => {
 		process.env.KIMCHI_OAUTH_CLIENT_ID = "   "
 		expect(oauthConfigForRegion(REGIONS.us)?.clientId).toBe("rG3I0gwpiMzjzv1qC2W5s21UMQlNzSlS")
+	})
+})
+
+describe("isTrustedKimchiTokenUrl", () => {
+	it("trusts the exact regional HTTPS token-endpoint origins by default", () => {
+		expect(isTrustedKimchiTokenUrl("https://login.kimchi.dev/oauth/token")).toBe(true)
+		expect(isTrustedKimchiTokenUrl("https://login.eu.kimchi.dev/oauth/token")).toBe(true)
+		// Any path on the trusted origin: revocation derives /oauth/revoke itself.
+		expect(isTrustedKimchiTokenUrl("https://login.kimchi.dev/other/path")).toBe(true)
+		// The default port normalizes to the same origin.
+		expect(isTrustedKimchiTokenUrl("https://login.kimchi.dev:443/oauth/token")).toBe(true)
+	})
+
+	it("trusts an explicitly configured HTTPS self-hosted endpoint (exact origin)", () => {
+		process.env.KIMCHI_OAUTH_TOKEN_URL = "https://sso.selfhosted.example/oauth/token"
+		expect(isTrustedKimchiTokenUrl("https://sso.selfhosted.example/oauth/token")).toBe(true)
+		expect(isTrustedKimchiTokenUrl("https://sso.selfhosted.example:443/oauth/token")).toBe(true)
+		// A different origin on the same host is not the configured endpoint.
+		expect(isTrustedKimchiTokenUrl("https://sso.selfhosted.example:8443/oauth/token")).toBe(false)
+	})
+
+	it.each([
+		"127.0.0.1",
+		"localhost",
+		"[::1]",
+	])("trusts an explicitly configured HTTP loopback endpoint on %s (exact origin and port)", (host) => {
+		process.env.KIMCHI_OAUTH_TOKEN_URL = `http://${host}:9876/oauth/token`
+		expect(isTrustedKimchiTokenUrl(`http://${host}:9876/oauth/token`)).toBe(true)
+		expect(isTrustedKimchiTokenUrl(`http://${host}:9876/other`)).toBe(true)
+		// Exact port check: any other port is a different origin.
+		expect(isTrustedKimchiTokenUrl(`http://${host}:9877/oauth/token`)).toBe(false)
+	})
+
+	it("rejects a development endpoint when the override is absent", () => {
+		expect(isTrustedKimchiTokenUrl("http://127.0.0.1:9876/oauth/token")).toBe(false)
+		expect(isTrustedKimchiTokenUrl("http://localhost:9876/oauth/token")).toBe(false)
+		expect(isTrustedKimchiTokenUrl("http://[::1]:9876/oauth/token")).toBe(false)
+		expect(isTrustedKimchiTokenUrl("https://127.0.0.1:9876/oauth/token")).toBe(false)
+	})
+
+	it("rejects insecure remote HTTP even when explicitly configured", () => {
+		process.env.KIMCHI_OAUTH_TOKEN_URL = "http://dev.example.com:9876/oauth/token"
+		expect(isTrustedKimchiTokenUrl("http://dev.example.com:9876/oauth/token")).toBe(false)
+	})
+
+	it("rejects loopback aliases that differ from the configured exact origin", () => {
+		process.env.KIMCHI_OAUTH_TOKEN_URL = "http://127.0.0.1:9876/oauth/token"
+		expect(isTrustedKimchiTokenUrl("http://localhost:9876/oauth/token")).toBe(false)
+		expect(isTrustedKimchiTokenUrl("http://[::1]:9876/oauth/token")).toBe(false)
+	})
+
+	it("rejects lookalike origins, userinfo, unexpected ports/schemes, and malformed URLs", () => {
+		const rejected = [
+			"https://login.kimchi.dev.evil.com/oauth/token",
+			"https://evil-login.kimchi.dev/oauth/token",
+			"https://login.kimchi.dev:8443/oauth/token",
+			"https://login.eu.kimchi.dev:8443/oauth/token",
+			"https://user@login.kimchi.dev/oauth/token",
+			"https://user:pass@login.kimchi.dev/oauth/token",
+			"http://login.kimchi.dev/oauth/token",
+			"ftp://login.kimchi.dev/oauth/token",
+			"https://login.kimchi.dev/oauth/token?audience=x",
+			"https://login.kimchi.dev/oauth/token#fragment",
+			"not a url",
+			"",
+		]
+		for (const url of rejected) {
+			expect(isTrustedKimchiTokenUrl(url), url).toBe(false)
+		}
 	})
 })
 

@@ -23,6 +23,7 @@
  */
 
 import { type KimchiRegion, REGIONS, type RegionId } from "./regions.js"
+import { normalizeHost, plainURL } from "./utils/url.js"
 
 export interface KimchiOAuthConfig {
 	region: RegionId
@@ -75,6 +76,47 @@ function boolEnv(name: string): boolean | undefined {
 function nonEmptyEnv(name: string): string | undefined {
 	const value = process.env[name]?.trim()
 	return value ? value : undefined
+}
+
+// ---------------------------------------------------------------------------
+// Trusted token-endpoint origins (revocation egress control)
+// ---------------------------------------------------------------------------
+
+/** Exact loopback hostnames: the only hosts a plain-HTTP token endpoint may
+ * use, and only when that exact origin is explicitly configured through
+ * KIMCHI_OAUTH_TOKEN_URL (development/self-hosted override). */
+function isLoopbackHost(hostname: string): boolean {
+	const host = normalizeHost(hostname)
+	return host === "localhost" || host === "127.0.0.1" || host === "::1"
+}
+
+/**
+ * Whether `tokenUrl` is a trusted origin for Kimchi token material at
+ * revocation time: the exact HTTPS origins of the regional Auth0 tenants
+ * (REGION_OAUTH_DEFAULTS), plus the exact origin of the current explicit
+ * KIMCHI_OAUTH_TOKEN_URL development/self-hosted override. A saved tokenUrl
+ * alone is never a trust anchor.
+ *
+ * - Exact-origin comparison (scheme + host + port): lookalike hosts,
+ *   userinfo, unexpected ports, queries, fragments, and non-HTTP(S) or
+ *   malformed URLs are rejected.
+ * - Plain HTTP is trusted only when its exact origin is explicitly
+ *   configured AND the host is loopback (localhost/127.0.0.1/[::1]);
+ *   insecure remote HTTP is rejected even when configured.
+ * - A development endpoint is untrusted when the override is absent.
+ */
+export function isTrustedKimchiTokenUrl(tokenUrl: string): boolean {
+	const url = plainURL(tokenUrl, ["https:", "http:"])
+	if (!url) return false
+	const origin = url.origin
+	for (const defaults of Object.values(REGION_OAUTH_DEFAULTS)) {
+		if (defaults && new URL(defaults.tokenUrl).origin === origin) return true
+	}
+	const override = nonEmptyEnv("KIMCHI_OAUTH_TOKEN_URL")
+	const overrideUrl = override ? plainURL(override, ["https:", "http:"]) : undefined
+	if (!overrideUrl || overrideUrl.origin !== origin) return false
+	if (overrideUrl.protocol === "https:") return true
+	return overrideUrl.protocol === "http:" && isLoopbackHost(overrideUrl.hostname)
 }
 
 /**

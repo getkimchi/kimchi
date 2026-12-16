@@ -96,7 +96,9 @@ export function sendHiddenSteer(
 		// todo_early_nudge bespoke window (5). The classifier reuses
 		// isTodoWriteToolName from session.js — the same predicate the
 		// staleness gate applies to these events (importing from index.ts
-		// would cycle; session.js does not import this module).
+		// would cycle; session.js does not import this module). Confirm
+		// calls share the tool name but made no store change, so their
+		// result marker is not compliance.
 		watchSteerOutcome({
 			kind: opts.steerKind,
 			steerId,
@@ -104,7 +106,10 @@ export function sendHiddenSteer(
 			interactive: opts.interactive === true,
 			windowToolCalls: 5,
 			classify: (event) =>
-				event.type === "tool_execution_end" && event.toolName !== undefined && isTodoWriteToolName(event.toolName)
+				event.type === "tool_execution_end" &&
+				event.toolName !== undefined &&
+				isTodoWriteToolName(event.toolName) &&
+				event.toolResultConfirm !== true
 					? "complied"
 					: undefined,
 		})

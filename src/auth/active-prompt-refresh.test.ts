@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent"
@@ -683,6 +683,182 @@ describe("active prompt Kimchi credential preparation", () => {
 		}
 	})
 
+	it("reports one durable mutation after a canonical refresh and fan-out", async () => {
+		writeOAuthCredential(Date.now() + 60_000)
+		const oauth = rotatingOAuthDeps()
+		const mutations: number[] = []
+
+		await expect(
+			prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai", undefined, {
+				onDurableCredentialMutation: () => {
+					mutations.push(1)
+				},
+			}),
+		).resolves.toBe("ready")
+
+		expect(oauth.refreshCalls).toHaveLength(1)
+		expect(mutations).toHaveLength(1)
+		expect(syncOAuthCredentialToKimchiProviders).toHaveBeenCalledTimes(1)
+	})
+
+	it("reports no durable mutation for a no-op cache hit", async () => {
+		writeOAuthCredential(Date.now() + 3_600_000)
+		const oauth = fakeOAuthDeps()
+		const mutations: number[] = []
+
+		await expect(
+			prepareActivePromptKimchiCredential(paths, oauth.installOAuth, undefined, undefined, {
+				onDurableCredentialMutation: () => {
+					mutations.push(1)
+				},
+			}),
+		).resolves.toBe("ready")
+
+		expect(oauth.refreshCalls).toHaveLength(0)
+		expect(mutations).toHaveLength(0)
+		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
+	})
+
+	it("aborts before any durable write when shouldContinue refuses", async () => {
+		writeOAuthCredential(Date.now() + 60_000)
+		const oauth = rotatingOAuthDeps()
+		const mutations: number[] = []
+
+		await expect(
+			prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai", undefined, {
+				shouldContinue: () => false,
+				onDurableCredentialMutation: () => {
+					mutations.push(1)
+				},
+			}),
+		).resolves.toBe("preparation_aborted")
+
+		expect(oauth.refreshCalls).toHaveLength(0)
+		expect(mutations).toHaveLength(0)
+		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
+		expect(readStore()["kimchi-dev"]).toMatchObject({ access: "expiring-access", refresh: "original-refresh" })
+	})
+
+	it("aborts the fan-out after a persisted canonical rotation and still reports the mutation", async () => {
+		writeOAuthCredential(Date.now() + 60_000)
+		const oauth = rotatingOAuthDeps()
+		const mutations: number[] = []
+		let allowWrites = true
+
+		await expect(
+			prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai", undefined, {
+				shouldContinue: () => allowWrites,
+				onDurableCredentialMutation: () => {
+					mutations.push(1)
+					// The canonical rotation persisted before the fan-out boundary.
+					allowWrites = false
+				},
+			}),
+		).resolves.toBe("preparation_aborted")
+
+		expect(oauth.refreshCalls).toHaveLength(1)
+		// The persisted replacement is reported exactly once, so the caller
+		// still advances its epoch and re-stamps live runtimes.
+		expect(mutations).toHaveLength(1)
+		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
+		expect(readStore()["kimchi-dev"]).toMatchObject({ access: "replacement-access", refresh: "rotated-refresh" })
+	})
+
+	it("discards a settled grant at the canonical commit guard when cancellation lands mid-refresh", async () => {
+		writeOAuthCredential(Date.now() + 60_000)
+		const before = readFileSync(paths.authPath, "utf-8")
+		const grantGate = makeDeferred<void>()
+		const refreshStarted = makeDeferred<void>()
+		const oauth = fakeOAuthDeps((credential) => {
+			refreshStarted.resolve()
+			return grantGate.promise.then(() => ({
+				...credential,
+				access: "replacement-access",
+				refresh: "rotated-refresh",
+				expires: Date.now() + 3_600_000,
+			}))
+		})
+		const mutations: number[] = []
+		const commitChecks: boolean[] = []
+		let allowWrites = true
+
+		const preparation = prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai", undefined, {
+			shouldContinue: () => {
+				commitChecks.push(allowWrites)
+				return allowWrites
+			},
+			onDurableCredentialMutation: () => {
+				mutations.push(1)
+			},
+		})
+
+		// The token exchange is in flight, parked on the test's deferred — no
+		// sleeps, no real credentials, no network.
+		await refreshStarted.promise
+		// Cancellation/logout lands while the grant is still pending.
+		allowWrites = false
+		// Release the pending grant: the exchange settles, then the canonical
+		// commit guard (RefreshAwareCredentialHooks.shouldCommit) refuses
+		// synchronously at the credential store's write boundary.
+		grantGate.resolve()
+
+		await expect(preparation).resolves.toBe("preparation_aborted")
+		// The exchange ran once and was discarded at the commit boundary: the
+		// guard was consulted before the refresh started and again after the
+		// grant settled, refusing only then.
+		expect(oauth.refreshCalls).toHaveLength(1)
+		expect(commitChecks).toEqual([true, false])
+		expect(mutations).toHaveLength(0)
+		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
+		// The canonical auth.json is byte-for-byte unchanged.
+		expect(readFileSync(paths.authPath, "utf-8")).toBe(before)
+	})
+
+	it("a mid-refresh commit refusal is not masked into ready by an independently fresh active provider", async () => {
+		writeOAuthCredential(Date.now() + 60_000)
+		const canonical = readStore()["kimchi-dev"]
+		const activeCredential = {
+			type: "oauth",
+			access: "independent-active-access",
+			refresh: "independent-active-refresh",
+			expires: Date.now() + 10 * 60_000,
+		}
+		writeFileSync(paths.authPath, JSON.stringify({ "kimchi-dev": canonical, "kimchi-dev/openai": activeCredential }))
+		const before = readFileSync(paths.authPath, "utf-8")
+		const grantGate = makeDeferred<void>()
+		const refreshStarted = makeDeferred<void>()
+		const oauth = fakeOAuthDeps((credential) => {
+			refreshStarted.resolve()
+			return grantGate.promise.then(() => ({
+				...credential,
+				access: "replacement-access",
+				refresh: "rotated-refresh",
+				expires: Date.now() + 3_600_000,
+			}))
+		})
+		const mutations: number[] = []
+		let allowWrites = true
+
+		const preparation = prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai", undefined, {
+			shouldContinue: () => allowWrites,
+			onDurableCredentialMutation: () => {
+				mutations.push(1)
+			},
+		})
+
+		await refreshStarted.promise
+		allowWrites = false
+		grantGate.resolve()
+
+		// The coordinated abort wins over the fresh independent active provider:
+		// it is never masked into "ready", and no durable write happened.
+		await expect(preparation).resolves.toBe("preparation_aborted")
+		expect(oauth.refreshCalls).toHaveLength(1)
+		expect(mutations).toHaveLength(0)
+		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
+		expect(readFileSync(paths.authPath, "utf-8")).toBe(before)
+	})
+
 	it("leaves API-key credentials untouched", async () => {
 		writeFileSync(paths.authPath, JSON.stringify({ "kimchi-dev": { type: "api_key", key: "configured-key" } }))
 		const oauth = fakeOAuthDeps()
@@ -1079,6 +1255,16 @@ describe("active prompt Kimchi credential preparation", () => {
 			refresh: "rotated-refresh",
 			expires: credential.expires + 3_600_000,
 		}))
+	}
+
+	/** Deterministic deferred: resolution is always driven by the test, so
+	 * ordering assertions can never pass on timing luck. */
+	function makeDeferred<T>() {
+		let resolve!: (value: T | PromiseLike<T>) => void
+		const promise = new Promise<T>((res) => {
+			resolve = res
+		})
+		return { promise, resolve }
 	}
 
 	function writeOAuthCredential(expires: number): void {
