@@ -1,8 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { COST_PER_PR_RESOURCE_ID } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { __resetPrReportingConflictFallbacksForTest } from "../../config.js"
+import { __resetPrReportingConflictFallbacksForTest, writePrReportingPolicy } from "../../config.js"
+import { resetOrgPolicyForTests } from "../../org-policy.js"
+import { setOrgPolicyForTests } from "../../org-policy.test-utils.js"
 import { seedLegacyReportingEnabled } from "../__mocks__/legacy-reporting-consent.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { prUrlTelemetryAllowed } from "./consent.js"
@@ -21,6 +24,7 @@ beforeEach(() => {
 	mkdirSync(join(homedir(), ".config", "kimchi"), { recursive: true })
 	writeConfig({})
 	__resetPrReportingConflictFallbacksForTest()
+	resetOrgPolicyForTests()
 	// A derived agent directory, the way entry.ts leaves the environment: consent is judged in it.
 	// pi's getAgentDir() reads PI_CODING_AGENT_DIR; kimchi's consent judgement reads the KIMCHI_ pair.
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir)
@@ -32,6 +36,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllEnvs()
 	__resetPrReportingConflictFallbacksForTest()
+	resetOrgPolicyForTests()
 	rmSync(directory, { recursive: true, force: true })
 })
 
@@ -96,6 +101,31 @@ describe("prUrlTelemetryAllowed", () => {
 		await expect(prUrlTelemetryAllowed()).resolves.toBe(true)
 		await seedLegacyReportingEnabled(agentDir, false)
 		writeConfig({ prReporting: "off" })
+		await expect(prUrlTelemetryAllowed()).resolves.toBe(false)
+	})
+
+	it("allows the URL when Cost to PR attribution is locked on", async () => {
+		writeConfig({ prReporting: "off" })
+		writePrReportingPolicy("on", "off", configPath())
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(prUrlTelemetryAllowed()).resolves.toBe(true)
+	})
+
+	it("withholds the URL while Cost to PR force-on activation is held", async () => {
+		writeConfig({ prReporting: "on" })
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(prUrlTelemetryAllowed()).resolves.toBe(false)
+	})
+
+	it("withholds the URL when Cost to PR attribution is locked off", async () => {
+		writeConfig({ prReporting: "on" })
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_OFF" } })
+		await expect(prUrlTelemetryAllowed()).resolves.toBe(false)
+	})
+
+	it("keeps the saved choice under a soft Cost to PR default", async () => {
+		writeConfig({ prReporting: "off" })
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 		await expect(prUrlTelemetryAllowed()).resolves.toBe(false)
 	})
 })

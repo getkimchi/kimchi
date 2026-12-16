@@ -101,4 +101,4 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 
 ## Telemetry
 
-V3 emits `ferment_v3.started`, `ferment_v3.pr_opened`, `ferment_v3.pr_watch_started`, and `ferment_v3.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active. `ferment_v3.pr_opened` carries the provider's own PR URL as `pr_url`, read live, only when the user's PR-reporting choice allows it; without consent the attribute is absent and the event is unchanged.
+V3 emits `ferment_v3.started`, `ferment_v3.pr_opened`, `ferment_v3.pr_watch_started`, and `ferment_v3.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active. `ferment_v3.pr_opened` carries the provider's own PR URL as `pr_url`, read live, only when the effective PR-reporting choice allows it — the saved choice, overridden while the organization locks Cost to PR attribution on or off — so a Force on/Force off lock applies here as it does to PR-cost uploads. Without consent the attribute is absent and the event is unchanged.
