@@ -43,6 +43,7 @@ vi.mock("../../terminal-bg-probe.js", () => ({ detectColorMode: m.detectColorMod
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { createContext } from "../__mocks__/context.js"
 import { createSideChatHost } from "../__mocks__/side-chat-host.js"
+import type { PermissionMode } from "../permissions/types.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
@@ -932,6 +933,78 @@ describe("openSavedChat", () => {
 		const { ctx } = makeCtx({ mode: "print" })
 		await expect(openSavedChat(ctx, TARGET, CHAT)).rejects.toBeInstanceOf(TeleportRefusal)
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
+	})
+})
+
+describe("permission mode of the remote session", () => {
+	const ENV = "KIMCHI_PERMISSIONS"
+	const createdCommand = () => execCommands().find((c) => c.includes(" new-session ")) ?? ""
+
+	it.each([
+		"default",
+		"plan",
+		"auto",
+		"yolo",
+	] as const)("a new session with tmux starts in the local mode %s", async (mode) => {
+		const { ctx } = makeCtx({ getPermissionMode: () => mode })
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain(` -e 'KIMCHI_PERMISSIONS=${mode}' -- bash -lc '`)
+		expect(attachedCommand()).not.toContain(ENV)
+	})
+
+	it.each([
+		"default",
+		"plan",
+		"auto",
+		"yolo",
+	] as const)("a new session without tmux starts in the local mode %s", async (mode) => {
+		state.prepare = prepareOutput({ tmux: "none" })
+		const { ctx } = makeCtx({ getPermissionMode: () => mode })
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(
+			`cd '/home/sandbox/widgets' && export KIMCHI_PERMISSIONS='${mode}' && exec bash -lc '`,
+		)
+	})
+
+	it("reads the mode when the session starts, not when the context is built", async () => {
+		let mode: PermissionMode = "yolo"
+		const { ctx } = makeCtx({ getPermissionMode: () => mode })
+		mode = "plan"
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain("'KIMCHI_PERMISSIONS=plan'")
+	})
+
+	it.each([
+		["the local mode is unknown", { getPermissionMode: () => undefined }],
+		["the context cannot tell the mode", {}],
+	])("passes nothing when %s", async (_label, over) => {
+		const { ctx } = makeCtx(over)
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).not.toBe("")
+		expect(createdCommand()).not.toContain(ENV)
+	})
+
+	describe.each([
+		["with tmux", "tmux 3.4"],
+		["without tmux", "none"],
+	])("%s", (_label, tmux) => {
+		it.each([
+			["the resume row", (ctx: TeleportContext) => startNewSession(ctx, TARGET, { resume: true })],
+			["a saved chat", (ctx: TeleportContext) => openSavedChat(ctx, TARGET, CHAT)],
+		])("%s passes nothing", async (_action, run) => {
+			state.prepare = prepareOutput({ tmux, clone: "none", cwd: "/home/sandbox" })
+			const { ctx } = makeCtx({ getPermissionMode: () => "yolo" })
+			await run(ctx)
+			expect(m.runChild).toHaveBeenCalledTimes(1)
+			expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
+		})
+	})
+
+	it("reattaching passes nothing", async () => {
+		const { ctx } = makeCtx({ getPermissionMode: () => "yolo" })
+		await attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" })
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
 	})
 })
 
