@@ -1,7 +1,7 @@
 import { type BearerCredentials, gatewayAuthHeaders } from "../../auth/gateway-credentials.js"
 import { checkResponse, fetchWithTimeout, resolveEndpoint } from "./http.js"
 import { verifyApiKey } from "./keys.js"
-import type { AuthenticateOptions, WorkspaceCredentials } from "./types.js"
+import type { AuthenticateOptions, AuthenticateWorkspaceProbeOptions, WorkspaceCredentials } from "./types.js"
 import { RemoteAuthError, RemoteNetworkError } from "./types.js"
 import { normalizeWsUri } from "./uri.js"
 
@@ -15,17 +15,30 @@ async function authenticateVia(
 	workspaceId: string,
 	credentials: BearerCredentials,
 	options: AuthenticateOptions | undefined,
-	resolveWorkspace: (orgId: string, fetchImpl: typeof globalThis.fetch) => Promise<{ uri: string }>,
+	resolveWorkspace: (
+		orgId: string,
+		fetchImpl: typeof globalThis.fetch,
+		signal?: AbortSignal,
+	) => Promise<{ uri: string }>,
+	probeSignal?: AbortSignal,
 ): Promise<WorkspaceCredentials> {
 	const fetchImpl = options?.fetch ?? globalThis.fetch
 
 	try {
-		const orgId = (await verifyApiKey(credentials, { ...options, fetch: fetchImpl })).organizationId
-		const workspace = await resolveWorkspace(orgId, fetchImpl)
-		const { token, expireTime } = await exchangeWorkspaceToken(credentials, workspaceId, {
-			...options,
-			fetch: fetchImpl,
-		})
+		probeSignal?.throwIfAborted()
+		const orgId = (await verifyApiKey(credentials, { ...options, fetch: fetchImpl }, probeSignal)).organizationId
+		probeSignal?.throwIfAborted()
+		const workspace = await resolveWorkspace(orgId, fetchImpl, probeSignal)
+		probeSignal?.throwIfAborted()
+		const { token, expireTime } = await exchangeWorkspaceToken(
+			credentials,
+			workspaceId,
+			{
+				...options,
+				fetch: fetchImpl,
+			},
+			probeSignal,
+		)
 
 		const { wsUrl, host } = normalizeWsUri(workspace.uri)
 
@@ -134,10 +147,15 @@ async function resumeWorkspace(
 export async function authenticateWorkspaceProbe(
 	workspaceId: string,
 	credentials: BearerCredentials,
-	options?: AuthenticateOptions,
+	options?: AuthenticateWorkspaceProbeOptions,
 ): Promise<WorkspaceCredentials> {
-	return authenticateVia(workspaceId, credentials, options, (orgId, fetchImpl) =>
-		getWorkspace(orgId, workspaceId, credentials, { ...options, fetch: fetchImpl }),
+	return authenticateVia(
+		workspaceId,
+		credentials,
+		options,
+		(orgId, fetchImpl, signal) =>
+			getWorkspace(orgId, workspaceId, credentials, { ...options, fetch: fetchImpl }, signal),
+		options?.signal,
 	)
 }
 
@@ -146,6 +164,7 @@ export async function getWorkspace(
 	workspaceId: string,
 	credentials: BearerCredentials,
 	options?: AuthenticateOptions,
+	probeSignal?: AbortSignal,
 ): Promise<{ uri: string }> {
 	const endpoint = resolveEndpoint(options)
 	const fetchImpl = options?.fetch ?? globalThis.fetch
@@ -160,6 +179,8 @@ export async function getWorkspace(
 			},
 		},
 		fetchImpl,
+		30_000,
+		probeSignal,
 	)
 
 	await checkResponse(resp, url)
@@ -243,6 +264,7 @@ export async function exchangeWorkspaceToken(
 	credentials: BearerCredentials,
 	workspaceId: string,
 	options?: AuthenticateOptions,
+	probeSignal?: AbortSignal,
 ): Promise<{ token: string; expireTime: string }> {
 	const endpoint = resolveEndpoint(options)
 	const fetchImpl = options?.fetch ?? globalThis.fetch
@@ -259,6 +281,8 @@ export async function exchangeWorkspaceToken(
 			body: JSON.stringify({ workspaceId: workspaceId }),
 		},
 		fetchImpl,
+		30_000,
+		probeSignal,
 	)
 
 	await checkResponse(resp, url)

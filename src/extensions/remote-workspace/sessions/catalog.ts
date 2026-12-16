@@ -32,7 +32,7 @@ export interface CatalogDeps {
 
 async function probeTarget(input: ListRunningInput, deps: Partial<CatalogDeps>): Promise<RemoteTarget> {
 	const probe = deps.authenticateWorkspaceProbe ?? authenticateWorkspaceProbe
-	const creds = await probe(input.workspace.id, input.credentials, { endpoint: input.endpoint })
+	const creds = await probe(input.workspace.id, input.credentials, { endpoint: input.endpoint, signal: input.signal })
 	return {
 		workspaceName: input.workspace.name,
 		host: creds.host,
@@ -57,7 +57,10 @@ export async function listRunning(
 	input: ListRunningInput,
 	deps: Partial<CatalogDeps> = {},
 ): Promise<ListRunningResult> {
-	return readRunning(input, await probeTarget(input, deps))
+	const timeoutSignal = AbortSignal.timeout(LIST_TIMEOUT_MS)
+	const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal
+	const probeInput = { ...input, signal }
+	return readRunning(probeInput, await probeTarget(probeInput, deps))
 }
 
 export interface ChatListing {

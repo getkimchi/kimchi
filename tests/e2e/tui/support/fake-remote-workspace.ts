@@ -20,7 +20,18 @@ export interface FakeSession {
 	lastActivityAt?: string
 }
 
+export type ProbeAuthenticationStep = "verify" | "get" | "exchange"
+
 export interface FakeRemoteWorkspaceOptions {
+	/** Control one probe authentication round after the initial workspace list. */
+	probeAuth?: {
+		/** Leave this step unanswered until the client aborts it. */
+		holdAt?: ProbeAuthenticationStep
+		/** Delays for steps in the selected round, in milliseconds. */
+		delays?: Partial<Record<ProbeAuthenticationStep, number>>
+		/** Probe rounds start at 1; round 2 is normally the saved-chat preload. */
+		round?: number
+	}
 	/** Default "org-fake". */
 	organizationId?: string
 	/** Default "user-fake". */
@@ -86,6 +97,13 @@ export interface FakeRemoteWorkspace {
 	baseUrl: string
 	/** Every request, including unknown routes (they answer 404). */
 	calls: Array<{ method: string; path: string; body: unknown }>
+	/** Probe authentication starts, responses and client disconnects, with wall-clock times. */
+	probeEvents: Array<{
+		step: ProbeAuthenticationStep
+		round: number
+		event: "start" | "response" | "aborted"
+		at: number
+	}>
 	/** Lets startupcompletedz answer 200 again. */
 	releaseStartup(): void
 	close(): Promise<void>
@@ -109,7 +127,11 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	// GETs of an app since its last login:start; the second one reports the sign-in as done.
 	const pollsSinceStart = new Map<string, number>()
 	const calls: FakeRemoteWorkspace["calls"] = []
+	const probeEvents: FakeRemoteWorkspace["probeEvents"] = []
 	let baseUrl = ""
+	let workspaceListServed = false
+	let probeRound = 0
+	let currentProbeRound = 0
 
 	const item = (w: FakeWorkspace) => ({
 		id: w.id,
@@ -148,18 +170,52 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			}
 			const find = (id: string | undefined) => workspaces.find((w) => w.id === id)
 			const path = url.pathname
+			const probeReply = (step: ProbeAuthenticationStep, respond: () => void) => {
+				if (!workspaceListServed) return respond()
+				const round = currentProbeRound
+				probeEvents.push({ step, round, event: "start", at: Date.now() })
+				const control = options.probeAuth
+				const controlled = round === (control?.round ?? 1)
+				const held = controlled && control?.holdAt === step
+				const delay = controlled ? (control?.delays?.[step] ?? 0) : 0
+				let settled = false
+				let timer: NodeJS.Timeout | undefined
+				const finish = () => {
+					if (settled || res.destroyed) return
+					settled = true
+					if (timer) clearTimeout(timer)
+					probeEvents.push({ step, round, event: "response", at: Date.now() })
+					respond()
+				}
+				res.on("close", () => {
+					if (settled) return
+					settled = true
+					if (timer) clearTimeout(timer)
+					probeEvents.push({ step, round, event: "aborted", at: Date.now() })
+				})
+				if (held) return
+				if (delay > 0) timer = setTimeout(finish, delay)
+				else finish()
+			}
 
 			if (method === "POST" && path === `${API}/workspace-tokens:verifyKey`) {
-				return reply(200, { organizationId, userId })
+				if (workspaceListServed) {
+					probeRound++
+					currentProbeRound = probeRound
+				}
+				return probeReply("verify", () => reply(200, { organizationId, userId }))
 			}
 			if (method === "POST" && path === `${API}/workspace-tokens:exchange`) {
 				const id = (body as { workspaceId?: string } | undefined)?.workspaceId
-				return reply(200, { token: `tok-${id}`, expireTime: new Date(Date.now() + 2 * 3_600_000).toISOString() })
+				return probeReply("exchange", () =>
+					reply(200, { token: `tok-${id}`, expireTime: new Date(Date.now() + 2 * 3_600_000).toISOString() }),
+				)
 			}
 			if (method === "GET" && path === `${orgPath}/workspaces`) {
 				// Same as the real API: `statuses` filters, no `statuses` lists every status.
 				const statuses = url.searchParams.getAll("statuses")
 				const listed = statuses.length > 0 ? workspaces.filter((w) => statuses.includes(w.status)) : workspaces
+				workspaceListServed = true
 				return reply(200, { items: listed.map(item) })
 			}
 			if (method === "GET" && path === `${orgPath}/quotas:usage`) {
@@ -222,7 +278,7 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 					return reply(200, item(created))
 				}
 				if (!ws) return reply(404, { message: "workspace not found" })
-				if (method === "GET") return reply(200, item(ws))
+				if (method === "GET") return probeReply("get", () => reply(200, item(ws)))
 				if (method === "PUT") {
 					ws.status = "ACTIVE"
 					const description = (body as { description?: string } | undefined)?.description
@@ -281,6 +337,7 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	return {
 		baseUrl,
 		calls,
+		probeEvents,
 		releaseStartup: () => {
 			startupHeld = false
 		},
