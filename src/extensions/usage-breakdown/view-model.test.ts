@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest"
+import {
+	CONTEXT_ASSEMBLY_ENTRY_TYPE,
+	CONTEXT_ASSEMBLY_SCHEMA_VERSION,
+	type ContextAssemblyEntry,
+	type ContextAssemblyToolSurface,
+} from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownOutputRow, UsageBreakdownRow, UsageCategory } from "./attribution.js"
-import { type BuildUsageViewInput, buildUsageView, type UsageGroup, type UsageViewRow } from "./view-model.js"
+import {
+	type BuildUsageViewInput,
+	buildUsageView,
+	type UsageGroup,
+	type UsageViewNode,
+	type UsageViewRow,
+} from "./view-model.js"
 
 function row(category: UsageCategory, input: number, name?: string): UsageBreakdownRow {
 	return { category, chars: input * 4, input, ...(name === undefined ? {} : { name }) }
@@ -28,6 +40,61 @@ function makeEntry(overrides?: Partial<UsageBreakdownEntry>): UsageBreakdownEntr
 
 function wrapped(data: unknown): unknown {
 	return { type: "custom", customType: "usage_breakdown", data }
+}
+
+function wrappedContextAssembly(data: ContextAssemblyEntry): unknown {
+	return { type: "custom", customType: CONTEXT_ASSEMBLY_ENTRY_TYPE, data }
+}
+
+function compositionEntry(overrides: Partial<ContextAssemblyEntry> = {}): ContextAssemblyEntry {
+	return {
+		schemaVersion: CONTEXT_ASSEMBLY_SCHEMA_VERSION,
+		reason: "composition",
+		promptHash: "prompt",
+		systemPrompt: { chars: 300, tokensEstimated: 75 },
+		sections: [
+			{ name: "(intro)", chars: 40, tokensEstimated: 10 },
+			{ name: "## Guidelines", chars: 60, tokensEstimated: 15 },
+			{ name: "## Project Guidelines", chars: 100, tokensEstimated: 25 },
+			{ name: "## Skills", chars: 100, tokensEstimated: 25 },
+		],
+		components: [
+			{ kind: "contextFile", name: "/workspace/repo/AGENTS.md", chars: 20, tokensEstimated: 5 },
+			{ kind: "skill", name: "alpha", chars: 30, tokensEstimated: 8 },
+			{ kind: "skill", name: "beta", chars: 70, tokensEstimated: 18 },
+		],
+		...overrides,
+	}
+}
+
+function toolSurface(name: string, descriptionChars = 0, schemaChars = 0): ContextAssemblyToolSurface {
+	return {
+		name,
+		descriptionChars,
+		schemaChars,
+		tokensEstimated: Math.ceil((name.length + descriptionChars + schemaChars) / 4),
+	}
+}
+
+function toolChars(tool: ContextAssemblyToolSurface): number {
+	return tool.name.length + tool.descriptionChars + tool.schemaChars
+}
+
+function prefixChangeEntry(tools: ContextAssemblyToolSurface[]): ContextAssemblyEntry {
+	return {
+		schemaVersion: CONTEXT_ASSEMBLY_SCHEMA_VERSION,
+		reason: "prefix-change",
+		promptHash: "prompt",
+		prefixHash: "prefix",
+		systemPrompt: { chars: 300, tokensEstimated: 75 },
+		tools,
+	}
+}
+
+function child(node: UsageViewNode, label: string): UsageViewNode {
+	const result = node.children.find((candidate) => candidate.label === label)
+	if (!result) throw new Error(`Missing ${label} child of ${node.label}`)
+	return result
 }
 
 function build(entries: unknown[], input?: Partial<BuildUsageViewInput>, branch = entries) {
@@ -304,6 +371,18 @@ describe("buildUsageView", () => {
 		expect(view.free).toBeLessThanOrEqual(100)
 	})
 
+	it("treats token counts above the maximum safe integer as zero", () => {
+		const view = build([wrapped(makeEntry({ input: [row("systemPrompt", 1e308)] }))])
+		const pending: unknown[] = [view]
+
+		expect(group(view.rows, "systemPrompt")).toMatchObject({ now: 0, session: 0, cached: 0 })
+		while (pending.length > 0) {
+			const value = pending.pop()
+			if (typeof value === "number") expect(Number.isFinite(value)).toBe(true)
+			else if (typeof value === "object" && value !== null) pending.push(...Object.values(value))
+		}
+	})
+
 	it("counts only assistant messages that would have an attribution entry", () => {
 		const assistant = (usage: unknown, stopReason = "stop") => ({
 			type: "message",
@@ -349,6 +428,243 @@ describe("buildUsageView", () => {
 
 		expect(group(view.rows, "unattributed")).toMatchObject({ now: 9, session: 9 })
 		expect(empty.rows.some((row) => row.group === "unattributed")).toBe(false)
+	})
+
+	it("splits five input rows into named rows without changing group totals", () => {
+		const read = toolSurface("read", 36)
+		const bash = toolSurface("bash", 36)
+		const createIssue = toolSurface("mcp__github__create_issue", 10)
+		const listIssues = toolSurface("mcp__github__list_issues", 10)
+		const input = [
+			{ ...row("systemPrompt", 20), chars: 100, cacheRead: 4 },
+			{ ...row("toolDefinitions", 20), chars: toolChars(read) + toolChars(bash), cacheRead: 4 },
+			{ ...row("mcpTools", 20), chars: toolChars(createIssue) + toolChars(listIssues), cacheRead: 4 },
+			{ ...row("rules", 20, "projectGuidelines"), chars: 100, cacheRead: 4 },
+			{ ...row("skills", 20, "catalogue"), chars: 100, cacheRead: 4 },
+		]
+		const usage = wrapped(makeEntry({ input }))
+		const contextEntries = [
+			wrappedContextAssembly(compositionEntry()),
+			wrappedContextAssembly(prefixChangeEntry([read, bash, createIssue, listIssues])),
+		]
+
+		const namedView = build([...contextEntries, usage])
+		const plainView = build([usage])
+
+		const systemPrompt = group(namedView.rows, "systemPrompt")
+		expect(systemPrompt.children.map((node) => node.label)).toEqual(["Guidelines", "Intro"])
+		const systemTools = group(namedView.rows, "systemTools")
+		expect(systemTools.children.map((node) => node.label)).toEqual(["bash", "read"])
+		const mcpTools = group(namedView.rows, "mcpTools")
+		expect(mcpTools.children.map((node) => node.label)).toEqual(["github"])
+		expect(mcpTools.children[0].children.map((node) => node.label)).toEqual(["create_issue", "list_issues"])
+		const projectGuidelines = child(group(namedView.rows, "rules"), "Project guidelines")
+		expect(projectGuidelines.children.map((node) => node.label)).toEqual(["Other", "repo/AGENTS.md"])
+		const skillList = child(group(namedView.rows, "skills"), "Skill list")
+		expect(skillList.children.map((node) => node.label)).toEqual(["beta", "alpha"])
+
+		for (const name of ["systemPrompt", "systemTools", "mcpTools", "rules", "skills"] as const) {
+			const named = group(namedView.rows, name)
+			const plain = group(plainView.rows, name)
+			expect({ now: named.now, session: named.session, cached: named.cached }).toEqual({
+				now: plain.now,
+				session: plain.session,
+				cached: plain.cached,
+			})
+			for (const field of ["now", "session", "cached"] as const) {
+				expect(named.children.reduce((sum, node) => sum + node[field], 0)).toBe(named[field])
+			}
+		}
+	})
+
+	it("combines tools whose cleaned labels are equal", () => {
+		const plain = toolSurface("read")
+		const coloured = toolSurface("\x1b[31mread\x1b[0m")
+		const usage = wrapped(
+			makeEntry({ input: [{ ...row("toolDefinitions", 30), chars: toolChars(plain) + toolChars(coloured) }] }),
+		)
+		const view = build([wrappedContextAssembly(prefixChangeEntry([plain, coloured])), usage])
+		const tools = group(view.rows, "systemTools")
+
+		expect(tools.children).toHaveLength(1)
+		expect(child(tools, "read")).toMatchObject({ now: 30, session: 30 })
+	})
+
+	it("keeps a real MCP server named Other separate from unnamed figures", () => {
+		const one = toolSurface("mcp__Other__one")
+		const two = toolSurface("mcp__Other__two")
+		const first = wrapped(makeEntry({ input: [{ ...row("mcpTools", 10), chars: toolChars(one) }] }))
+		const second = wrapped(makeEntry({ input: [{ ...row("mcpTools", 30), chars: toolChars(one) + toolChars(two) }] }))
+		const namedView = build([first, wrappedContextAssembly(prefixChangeEntry([one, two])), second])
+		const plainView = build([first, second])
+		const mcpTools = group(namedView.rows, "mcpTools")
+		const server = child(mcpTools, '"Other"')
+
+		expect(server).toMatchObject({ now: 30, session: 30 })
+		expect(server.children.map((node) => node.label)).toEqual(["one", "two"])
+		expect(child(mcpTools, "Other")).toMatchObject({ now: 0, session: 10 })
+		expect(mcpTools.children).toHaveLength(2)
+		for (const named of namedView.rows) {
+			const plain = group(plainView.rows, named.group)
+			expect({ now: named.now, session: named.session, cached: named.cached }).toEqual({
+				now: plain.now,
+				session: plain.session,
+				cached: plain.cached,
+			})
+		}
+	})
+
+	it("puts figures from calls before any known names under Other", () => {
+		const read = toolSurface("read")
+		const createIssue = toolSurface("mcp__github__create_issue")
+		const inputRows = (input: number, cached: number): UsageBreakdownRow[] => [
+			{ ...row("systemPrompt", input - cached), chars: 100, cacheRead: cached },
+			{ ...row("toolDefinitions", input - cached), chars: toolChars(read), cacheRead: cached },
+			{ ...row("mcpTools", input - cached), chars: toolChars(createIssue), cacheRead: cached },
+			{
+				...row("rules", input - cached, "projectGuidelines"),
+				chars: 100,
+				cacheRead: cached,
+			},
+			{ ...row("skills", input - cached, "catalogue"), chars: 100, cacheRead: cached },
+		]
+		const fullCoverage = compositionEntry({
+			components: [
+				{ kind: "contextFile", name: "/workspace/repo/AGENTS.md", chars: 100, tokensEstimated: 25 },
+				{ kind: "skill", name: "alpha", chars: 100, tokensEstimated: 25 },
+			],
+		})
+		const first = wrapped(makeEntry({ input: inputRows(10, 2) }))
+		const second = wrapped(makeEntry({ input: inputRows(20, 4) }))
+
+		const view = build([
+			first,
+			wrappedContextAssembly(fullCoverage),
+			wrappedContextAssembly(prefixChangeEntry([read, createIssue])),
+			second,
+		])
+
+		const splitNodes = [
+			group(view.rows, "systemPrompt"),
+			group(view.rows, "systemTools"),
+			group(view.rows, "mcpTools"),
+			child(group(view.rows, "rules"), "Project guidelines"),
+			child(group(view.rows, "skills"), "Skill list"),
+		]
+		for (const node of splitNodes) expect(child(node, "Other")).toMatchObject({ now: 0, session: 10, cached: 2 })
+		for (const name of ["systemPrompt", "systemTools", "mcpTools", "rules", "skills"] as const) {
+			expect(group(view.rows, name)).toMatchObject({ now: 20, session: 30, cached: 6 })
+		}
+	})
+
+	it("puts figures under Other when names are cleared between calls", () => {
+		const read = toolSurface("read")
+		const first = wrapped(makeEntry({ input: [{ ...row("toolDefinitions", 10), chars: toolChars(read) }] }))
+		const second = wrapped(makeEntry({ input: [{ ...row("toolDefinitions", 20), chars: toolChars(read) }] }))
+		const view = build([
+			wrappedContextAssembly(prefixChangeEntry([read])),
+			first,
+			wrappedContextAssembly(prefixChangeEntry([])),
+			second,
+		])
+		const tools = group(view.rows, "systemTools")
+
+		expect(child(tools, "read")).toMatchObject({ now: 0, session: 10 })
+		expect(child(tools, "Other")).toMatchObject({ now: 20, session: 20 })
+		expect(tools).toMatchObject({ now: 20, session: 30 })
+	})
+
+	it("uses the tool list in force at each call when a tool is added", () => {
+		const read = toolSurface("read")
+		const bash = toolSurface("bash")
+		const first = wrapped(makeEntry({ input: [{ ...row("toolDefinitions", 10), chars: toolChars(read) }] }))
+		const second = wrapped(
+			makeEntry({ input: [{ ...row("toolDefinitions", 20), chars: toolChars(read) + toolChars(bash) }] }),
+		)
+		const view = build([
+			wrappedContextAssembly(prefixChangeEntry([read])),
+			first,
+			wrappedContextAssembly(prefixChangeEntry([read, bash])),
+			second,
+		])
+		const tools = group(view.rows, "systemTools")
+
+		expect(child(tools, "read")).toMatchObject({ now: 10, session: 20 })
+		expect(child(tools, "bash")).toMatchObject({ now: 10, session: 10 })
+	})
+
+	it("keeps session tokens for a tool removed between calls", () => {
+		const read = toolSurface("read")
+		const bash = toolSurface("bash")
+		const first = wrapped(
+			makeEntry({ input: [{ ...row("toolDefinitions", 20), chars: toolChars(read) + toolChars(bash) }] }),
+		)
+		const second = wrapped(makeEntry({ input: [{ ...row("toolDefinitions", 10), chars: toolChars(read) }] }))
+		const view = build([
+			wrappedContextAssembly(prefixChangeEntry([read, bash])),
+			first,
+			wrappedContextAssembly(prefixChangeEntry([read])),
+			second,
+		])
+		const tools = group(view.rows, "systemTools")
+
+		expect(child(tools, "read")).toMatchObject({ now: 10, session: 20 })
+		expect(child(tools, "bash")).toMatchObject({ now: 0, session: 10 })
+	})
+
+	it("uses names from the last branch entry for current figures", () => {
+		const read = toolSurface("read")
+		const bash = toolSurface("bash")
+		const firstContext = wrappedContextAssembly(prefixChangeEntry([read]))
+		const first = wrapped(makeEntry({ input: [{ ...row("toolDefinitions", 10), chars: toolChars(read) }] }))
+		const second = wrapped(
+			makeEntry({ input: [{ ...row("toolDefinitions", 20), chars: toolChars(read) + toolChars(bash) }] }),
+		)
+		const branch = [firstContext, first]
+		const view = build(
+			[firstContext, first, wrappedContextAssembly(prefixChangeEntry([read, bash])), second],
+			{},
+			branch,
+		)
+		const tools = group(view.rows, "systemTools")
+
+		expect(child(tools, "bash")).toMatchObject({ now: 0, session: 10 })
+		expect(tools).toMatchObject({ now: 10, session: 30 })
+	})
+
+	it("has no data or named rows for context assembly entries without usage entries", () => {
+		const entries = [
+			wrappedContextAssembly(compositionEntry()),
+			wrappedContextAssembly(prefixChangeEntry([toolSurface("read")])),
+		]
+		let view: ReturnType<typeof build> | undefined
+
+		expect(() => {
+			view = build(entries)
+		}).not.toThrow()
+		expect(view?.hasData).toBe(false)
+		expect(view?.rows.every((row) => row.children.length === 0)).toBe(true)
+	})
+
+	it("keeps the previous tree for logs without context assembly entries", () => {
+		const entry = wrapped(
+			makeEntry({
+				input: [
+					row("systemPrompt", 1),
+					row("toolDefinitions", 2),
+					row("mcpTools", 3),
+					row("rules", 4, "projectGuidelines"),
+					row("skills", 5, "catalogue"),
+				],
+			}),
+		)
+		const view = build([entry])
+
+		for (const name of ["systemPrompt", "systemTools", "mcpTools"] as const) {
+			expect(group(view.rows, name).children).toEqual([])
+		}
+		expect(child(group(view.rows, "rules"), "Project guidelines").children).toEqual([])
+		expect(child(group(view.rows, "skills"), "Skill list").children).toEqual([])
 	})
 
 	it("does not throw on malformed entries and rows", () => {
