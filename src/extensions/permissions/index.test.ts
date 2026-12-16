@@ -9197,18 +9197,7 @@ describe("inline worker permissions", () => {
 			parents.push({ harness: parent, ctx: parentCtx })
 		}
 		const worker = createPermissionsHarness(
-			[
-				"read",
-				"write",
-				"edit",
-				"bash",
-				"Skill",
-				"questionnaire",
-				"confirm_todos",
-				"create_todos",
-				"web_search",
-				"debug_locals",
-			],
+			["read", "write", "edit", "bash", "Skill", "questionnaire", "todos", "web_search", "debug_locals"],
 			{},
 			undefined,
 			createWorkerPermissionsExtension({
@@ -10925,14 +10914,7 @@ describe("inline worker permissions", () => {
 
 	it.each(["plan", "default"] as const)("keeps control-plane and inspection tools free in %s mode", async (mode) => {
 		const { worker, workerCtx } = await setup(mode === "plan" ? { plan: true } : {})
-		for (const toolName of [
-			"workflow_submit_result",
-			"confirm_todos",
-			"create_todos",
-			"Skill",
-			"web_search",
-			"debug_locals",
-		]) {
+		for (const toolName of ["workflow_submit_result", "todos", "Skill", "web_search", "debug_locals"]) {
 			expect(await call(worker, workerCtx, toolName, {})).toBeUndefined()
 		}
 		expect(classifyToolCall).not.toHaveBeenCalled()

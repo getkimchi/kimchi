@@ -1767,9 +1767,13 @@ describe("tool block render cache", () => {
 })
 
 describe("isHiddenToolBlockName", () => {
-	it("matches todo tools in any case and nothing else", () => {
+	it("hides todo writes but shows confirmations like legacy confirm_todos", () => {
 		expect(isHiddenToolBlockName("write_todos")).toBe(true)
 		expect(isHiddenToolBlockName("WRITE_TODOS")).toBe(true)
+		expect(isHiddenToolBlockName("todos", { todos: [] })).toBe(true)
+		expect(isHiddenToolBlockName("todos", { update: [{ id: 1, status: "completed" }] })).toBe(true)
+		expect(isHiddenToolBlockName("todos", { confirm: 1 })).toBe(false)
+		expect(isHiddenToolBlockName("TODOS", { confirm: 1 })).toBe(false)
 		expect(isHiddenToolBlockName("read")).toBe(false)
 	})
 })

@@ -55,7 +55,6 @@ const STATIC_CATEGORIES: Record<string, ToolCategory> = {
 	questionnaire: "readOnly",
 	workflow_submit_result: "readOnly",
 	workflow_submit_questions: "readOnly",
-	confirm_todos: "readOnly",
 	list_past_sessions: "readOnly",
 	read_session: "readOnly",
 }

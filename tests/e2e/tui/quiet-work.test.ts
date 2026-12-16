@@ -285,9 +285,9 @@ test("quiet work all: the answer before an agent-started completion run stays vi
 				{
 					toolCalls: [
 						{
-							id: "create-todo",
+							id: "call_todos_create",
 							function: {
-								name: "create_todos",
+								name: "todos",
 								arguments: JSON.stringify({
 									scope: { kind: "global" },
 									todos: [{ content: "Keep this item open", status: "pending" }],
@@ -504,10 +504,10 @@ test("quiet work: a single operation expands to its result before and after comp
 				{
 					toolCalls: [
 						{
-							id: "call_confirm_todos",
+							id: "call_todos_confirm",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
 							},
 						},
 					],
@@ -524,10 +524,10 @@ test("quiet work: a single operation expands to its result before and after comp
 				{
 					toolCalls: [
 						{
-							id: "call_confirm_todos_after_compaction",
+							id: "call_todos_confirm_after_compaction",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 2, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 2 }),
 							},
 						},
 					],
@@ -560,7 +560,7 @@ test("quiet work: a single operation expands to its result before and after comp
 				(text) => (text.match(/(?:Worked for|Done)[^\n]*ran 1 operation/g) ?? []).length === 2,
 				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
 			)
-			await settleAfterDoneMarker(fixture, "call_confirm_todos_after_compaction")
+			await settleAfterDoneMarker(fixture, "call_todos_confirm_after_compaction")
 			terminal.keyPress("o", { ctrl: true })
 			await waitForText(terminal, "for full output", { full: false })
 			terminal.keyPress("o", { ctrl: true })
@@ -589,8 +589,8 @@ test("quiet work all: a suppressed done marker preserves the final explanation",
 						{
 							id: "confirm-after-explanation",
 							function: {
-								name: "confirm_todos",
-								arguments: JSON.stringify({ inputRevision: 1, expected: [] }),
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
 							},
 						},
 					],
