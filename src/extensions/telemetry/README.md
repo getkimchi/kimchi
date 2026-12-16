@@ -147,7 +147,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `remote_execution.viewed` | User chose "Review the remote agent's results in the local session" in the post-completion dropdown | `origin` |
 | `remote_execution.custom_action` | User chose "Describe what to do next" and confirmed a non-empty action | `origin` |
 | `ferment_v3.started` | `/ferment`, Plan review, or onboarding starts a V3 run | `run_id`, `trigger` (`command` / `plan_review` / `onboarding`), `switched_to_auto`, `replaced_previous` |
-| `ferment_v3.pr_opened` | The open PR at the checkout head is verified as this run's PR | `run_id`, `provider` (`github` / `gitlab`), `reused_existing` |
+| `ferment_v3.pr_opened` | The open PR at the checkout head is verified as this run's PR | `run_id`, `provider` (`github` / `gitlab`), `reused_existing`, `pr_url` (the provider's own PR URL; present only when the user's PR-reporting choice allows it) |
 | `ferment_v3.pr_watch_started` | V3 applies its exact-URL PR Watch grant | `run_id`, `ok` |
 | `ferment_v3.ended` | A V3 run verifies its PR, stops, is replaced, or ends with its session | `run_id`, `outcome` (`pr_opened` / `stopped` / `replaced` / `session_ended`), `duration_ms` |
 
@@ -155,6 +155,8 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 > (`"plan"` / `"plan-mode"`) plus numeric aggregates
 > (durations, counts, token totals). Plan text, prompts, results,
 > and file paths are never emitted.
+
+> **Privacy:** `ferment_v3.*` events carry IDs, enums, booleans and durations only. The one exception is `pr_url` on `ferment_v3.pr_opened`, which names the provider host (for self-hosted GitHub Enterprise or GitLab, the company's server name), the repository owner and the repository name. It follows the user's PR-reporting choice rather than telemetry consent alone: it is sent only when that choice is on, or follows telemetry while telemetry is enabled, and is omitted when the choice cannot be read.
 
 > **Document CLI privacy:** `document_operation.completed` recognizes the canonical `kimchi doc-cli` route and the documented single-command Node fallback. `document_type` identifies the CLI family, not a sniffed file extension. Commands, paths, document contents, result text, and raw errors are never exported on this event. `error_code` is present only for nonzero exits and contains a known `DocumentErrorCode` or `unclassified`. Join `tool_use_id` to `command_executed` for exit codes, configured timeouts, nested attribution, and request traces; blocked or declined calls remain in `tool_outcome`.
 
@@ -502,6 +504,7 @@ The fourth segment is the decision origin and is emitted as the
 
 - **File paths are hashed** (SHA-256, first 12 chars) before being sent as `file_hash`.
 - **No prompt content or file contents** are transmitted.
+- **PR URLs** (`pr_url` on `ferment_v3.pr_opened`) are sent only when the user's PR-reporting choice allows it; `/pr-reporting off` removes them.
 - Telemetry is on by default and controlled by `telemetry.enabled` in `~/.config/kimchi/config.json` (overridable via `$KIMCHI_TELEMETRY_ENABLED`).
 
 ## Upstream pi Telemetry
