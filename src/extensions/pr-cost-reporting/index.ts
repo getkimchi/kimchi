@@ -1,4 +1,3 @@
-import { mkdir } from "node:fs/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
 import { readOutboxStatus } from "@getkimchi/kimchi-bridge/ledger"
@@ -8,7 +7,6 @@ import {
 	takeLimitNotices,
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
-import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
@@ -23,10 +21,10 @@ import { uploadSkipReason } from "./automation.js"
 import {
 	type ConsentMigrationOutcome,
 	choosePrReportingConsent,
-	reconcilePrReportingConsent,
 	settlePrReportingConsent,
 } from "./consent-migration.js"
 import { effectivePrReportingConsent, prReportingConsentHeld, prReportingEnforcement } from "./policy.js"
+import { consentAgentDir, migrateReportingConsent } from "./startup.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const ARGUMENT_COMPLETIONS = [
@@ -39,19 +37,6 @@ const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
 const ACTIVATION_WARNING =
 	"PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
-
-/** Where consent is reconciled: the default agent directory, whichever one the session runs in. */
-function consentAgentDir(): string {
-	return prReportingConsentAgentDir(getAgentDir())
-}
-
-async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
-	const agentDir = consentAgentDir()
-	// A session given another agent directory can be the first to need the default one, and the
-	// legacy state cannot be read or written in a directory that does not exist.
-	if (agentDir !== getAgentDir()) await mkdir(agentDir, { recursive: true, mode: 0o700 }).catch(() => {})
-	return reconcilePrReportingConsent(agentDir)
-}
 
 /**
  * True while the live consent read answers "off" only because it cannot vouch for the stored
