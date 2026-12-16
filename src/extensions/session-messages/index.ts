@@ -68,6 +68,7 @@ import {
 } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { readJsonCached } from "../../config/json.js"
+import { mergeSessions } from "../../shared/at-list-order.js"
 import { refreshGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
@@ -1326,7 +1327,7 @@ export function createSessionMessagesExtension(
 			)
 		}
 
-		/** Live sessions head the @ list, each with its branch, state and folder. */
+		/** Live sessions head the @ list unless the active token contains a slash. */
 		const withSessions = (current: AutocompleteProvider): AutocompleteProvider => ({
 			triggerCharacters: current.triggerCharacters,
 			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
@@ -1376,7 +1377,7 @@ export function createSessionMessagesExtension(
 						},
 					]
 				})
-				return sessions.length > 0 ? { prefix, items: [...sessions, ...(files?.items ?? [])] } : files
+				return sessions.length > 0 ? { prefix, items: mergeSessions(prefix, sessions, files?.items ?? []) } : files
 			},
 		})
 

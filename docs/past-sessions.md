@@ -17,10 +17,12 @@ Unlike live cross-session messaging ([`docs/session-messages.md`](./session-mess
 
 ## Tag closed sessions with `@` (TUI)
 
-Type `@` in the TUI prompt to insert a closed session from the current repository as `@kebab-slug` (up to 5 recent closed sessions, sorted by most recent update). Autocomplete order is:
+Type `@` in the TUI prompt to insert a closed session from the current repository as `@kebab-slug` (up to 5 recent closed sessions, sorted by most recent update). Without a `/` in the active `@` text, autocomplete order is:
 
-1. Live sessions (when session messages are not disabled)
+1. Live sessions
 2. Closed sessions from this repository (`closed · <ago> · <folder>`, plus `"Actual name"` when it differs from the slug)
 3. Files
+
+When the active `@` text contains a `/`, files come first, followed by live sessions and closed sessions. Disabling session messages removes live sessions from either order.
 
 Tagging a closed session never triggers cross-session messaging prompts or sends anything over a socket; the tag stays in your prompt so the agent can call `read_session` on it. Slugs that collide with another closed session, a live peer alias, or an unexhausted scan pool are disambiguated with `-<ref>`.
