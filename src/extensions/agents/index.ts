@@ -36,13 +36,11 @@ import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
-import { createDeferredReveal } from "../deferred-reveal.js"
 import { getRawErrorMessage } from "../error-preservation.js"
 import { filterThinkingForDisplay } from "../hide-thinking.js"
 import { sessionHasImages } from "../model-guard.js"
 import { KIMCHI_DEV_PROVIDER, MODEL_CAPABILITIES } from "../orchestration/model-registry/index.js"
 import { backgroundNotificationsReachUser, isTuiSession } from "../prompt-construction/session-user-loop.js"
-import { createToolVisibility } from "../prompt-construction/tool-visibility.js"
 import type { RemoteGitWorkflow } from "../remote-run/git-workflow.js"
 import { handleRemoteCompletion, handleRemoteFailure } from "../remote-run/post-completion.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
@@ -3084,25 +3082,8 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 		}
 	}
 
-	// ---- continuation-tool deferral ----
-	// resume_subagent / steer_subagent / get_subagent_result (~700 est tokens of
-	// schema text) stay registered but hidden until the session actually has a
-	// subagent — `Agent` is the always-visible anchor and its description already
-	// names the continuation tools for discovery. Reveal is one-way on the
-	// first Agent tool_result, mirroring the bash_control pattern. Agent workers
-	// keep full visibility (their profiles list these tools as shared and the
-	// profile manager filters against visibility votes).
-	const visibility = createToolVisibility(pi)
-	// Defer the three continuation tools until the first successful Agent result
-	// (Agent's description names them for discovery). Agent workers keep full
-	// visibility (their profiles list these tools as shared and the profile
-	// manager filters against visibility votes).
-	const reveal = createDeferredReveal(pi, visibility, AGENT_CONTINUATION_TOOL_NAMES, { anchorToolName: "Agent" })
-	pi.on("session_start", () => {
-		// Reset per session (mirrors the DAP deferral lifecycle): a reveal from a
-		// previous session in the same process must not leak forward.
-		reveal.resetForSession()
-	})
+	// Agent continuation tools share Agent's visibility from the start. A late
+	// reveal would change the provider tool list and invalidate the cached prefix.
 
 	// ---- /agents interactive menu ----
 

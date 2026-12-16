@@ -6,6 +6,7 @@ import { getParsedCliArgs } from "../../cli-args.js"
 import { asSession, BaseFakeAgentSession } from "../../modes/acp/__mocks__/fake-agent-session.js"
 import { getForegroundJoinGate } from "./foreground-continuation.js"
 import {
+	AGENT_CONTINUATION_TOOL_NAMES,
 	AGENT_MODEL_PARAMETER_DESCRIPTION,
 	buildAgentToolGuidelines,
 	buildRunInBackgroundParameterDescription,
@@ -304,6 +305,18 @@ function makeMockPi(): ExtensionAPI & {
 		fireShutdown: () => Promise<void>
 	}
 }
+
+describe("Agent continuation tool exposure", () => {
+	it("declares follow-up tools before the first Agent result and never reveals them later", async () => {
+		const pi = makeMockPi()
+		agentsExtension(pi)
+		const initial = pi.getActiveTools()
+		expect(initial).toEqual(expect.arrayContaining([...AGENT_CONTINUATION_TOOL_NAMES]))
+
+		expect(pi._handlers.get("tool_result") ?? []).toEqual([])
+		expect(pi.getActiveTools()).toEqual(initial)
+	})
+})
 
 describe("session_shutdown nudge race (integration)", () => {
 	beforeEach(() => {

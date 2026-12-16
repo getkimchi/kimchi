@@ -24,7 +24,6 @@ import {
 	type ExtensionAPI,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent"
-import { AGENT_CONTINUATION_TOOL_NAMES } from "./agents/index.js"
 import bashControlExtension from "./bash-background/bash-control-extension.js"
 import { createLayer1Tools, createLayer2Tools, type DapToolDeps } from "./dap/tools.js"
 import { LSP_TOOL_NAMES } from "./lsp.js"
@@ -259,12 +258,6 @@ export async function measureCanonicalToolSurface(): Promise<ToolSurfaceResult> 
 	// surface.
 	for (const tool of [...createLayer1Tools(dapDeps()), ...createLayer2Tools(dapDeps())]) {
 		tools.delete(tool.name)
-	}
-	// Agent continuation tools are registered but hidden at session_start
-	// (anchor deferral — reveal on the first Agent result), so they are not
-	// part of the canonical session-start surface.
-	for (const name of AGENT_CONTINUATION_TOOL_NAMES) {
-		tools.delete(name)
 	}
 	// The five lsp_* tools are registered but hidden at session_start when no
 	// language server matches the session cwd. The canonical surface assumes the

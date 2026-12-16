@@ -14,6 +14,8 @@ import type { ToolVisibilityAPI } from "./prompt-construction/tool-visibility.js
  * tools before casting the disable votes).
  * - with `anchorToolName`, a `tool_result` handler reveals on the first
  *   successful (non-error) result from the anchor tool.
+ * - Agent continuation tools deliberately do not use this pattern: their
+ *   late reveal changed the provider tool list and invalidated the prompt cache.
  * - callers with custom anchors (e.g. DAP's skill-read `tool_call`) call
  *   `revealOnce()` directly from their own handler and pass the triggering
  *   tool call's id so its result carries the in-band load marker.

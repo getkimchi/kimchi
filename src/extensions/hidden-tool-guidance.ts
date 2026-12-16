@@ -8,8 +8,10 @@ import { revealDeferredTool } from "./deferred-reveal.js"
  *    otherwise diagnoses a tool outage and retries the same call for dozens
  *    of turns).
  * 2. If the missing tool belongs to a visibility-deferred suite (DAP
- *    entry/session tools, Agent continuations), reveal that suite so the
- *    model's retry works. Deferred tools have visible anchors that reveal
+ *    entry/session tools), reveal that suite so the model's retry works.
+ *    Agent continuations are not deferred: delaying them changed the tool
+ *    list after the first Agent result and invalidated the cached prefix.
+ *    Deferred tools have visible anchors that reveal
  *    them in the normal flow, but paths like a resumed session can reach
  *    them first. The reveal goes through the suite's own deferral
  *    (deferred-reveal) so its visibility vote is released — a bare
