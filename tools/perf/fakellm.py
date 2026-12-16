@@ -50,6 +50,7 @@ class State:
         self.lock = threading.Lock()
         self.routes = {}
         self.chat_count = 0
+        self.chat_bodies = []  # request JSON, for fixture-engagement assertions
         self.tool_results = []  # bash tool outputs seen in follow-up requests
         self.accept_uploads = False
         # "forbidden": key verifies, uploads refused with 403 (default)
@@ -78,6 +79,14 @@ class State:
     def snapshot(self):
         with self.lock:
             return dict(self.routes), None
+
+    def chat_body_containing(self, text):
+        """Return the retained request whose JSON contains the given marker."""
+        with self.lock:
+            for body in self.chat_bodies:
+                if text in json.dumps(body):
+                    return body
+        return None
 
 
 MODELS = [{
@@ -207,6 +216,7 @@ def make_handler(state: State):
         def _chat(self, body):
             with state.lock:
                 state.chat_count += 1
+                state.chat_bodies.append(body)
                 n = state.chat_count
             msgs = body.get("messages") or []
             first = msgs[0] if msgs else {}

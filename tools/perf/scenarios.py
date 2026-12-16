@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Scenario runner for the kimchi perf gate.
 
-Three scenarios, one per shipped regression class:
+Ordinary scenarios, one per shipped regression class:
   - session:  clean HOME, a short TUI session with tool turns.
              Gates disk bytes written + instructions (v1.22 wrote 3-4x more).
+  - skills:  clean HOME with 160 user skills, one fake-LLM prompt, then quit.
+             Gates whole-session work; submit echo is advisory.
   - resume:  a large multi-compaction session, resumed with --continue.
              Gates load/turn instructions + peak footprint (v1.11 was 3-9x).
   - idle:    an aged HOME (synthetic ledger/queue); pure idle timeline.
@@ -60,6 +62,7 @@ COLD_FILLER_PER_REPO = 4200
 COLD_EXPECTED_RECORDS = REPOS * (fixtures.AGED_TRANSITIONS_PER_REPO + fixtures.AGED_COMMITS_PER_REPO + COLD_FILLER_PER_REPO)
 COLD_WINDOW_S = 20.0
 COLD_ECHO_TIMEOUT_MS = 5000.0
+SKILL_COUNT = 160
 
 
 def host_info():
@@ -164,17 +167,77 @@ def check_version(binary, env, cwd):
 
 
 # ---------------------------------------------------------------- scenarios
-def run_session(binary, env, cwd, srv_state, idle_s=10):
-    """Clean TUI session with two turns (one with tools). Gate: disk_w, instr."""
+def run_thinking_turn(tp, sampler, res):
+    """Run session's streaming-thinking detector and record its measurements."""
+    # Thinking-stall turn (the #1645 class): while a ~360KB thinking block
+    # streams at a realistic cadence, the TUI must keep repainting between
+    # chunks. A renderer that re-derives the full accumulated thinking text
+    # per delta blocks the event loop for seconds; with output flowing at
+    # 25msgaps max ~40ms when healthy, the stall shows up directly as an
+    # inter-output gap. Keystroke-echo probes are NOT usable here: during
+    # continuous output they time background chunks, not the echo.
+    think_tok = f"{random.randrange(10**8):08d}"
+    start = len(tp.plain())
+    think_t0 = time.time()
+    sampler.sample()
+    think_instr0 = flatten_total(sampler.totals())["instr"] or 0
+    tp.send(f"THINK hard TOK{think_tok}")
+    time.sleep(0.3)
+    tp.send("\r")
+    gaps = []
+    last_n = tp.bytes_out()
+    last_t = time.perf_counter()
+    deadline = time.time() + 120
+    while True:
+        if f"BENCH_DONE_{think_tok}" in tp.plain()[start:]:
+            break
+        if time.time() > deadline:
+            res["error"] = "thinking turn marker not seen"
+            res["screen_tail"] = tp.plain()[-1200:]
+            return False
+        n = tp.bytes_out()
+        now = time.perf_counter()
+        if n != last_n:
+            gaps.append((now - last_t) * 1000)
+            last_n, last_t = n, now
+        time.sleep(0.008)  # ~2x finer than the healthiest chunk cadence
+    res["thinking_turn_s"] = time.time() - think_t0
+    # Work units spent only on the thinking turn: kernel counter delta
+    # sampled around the turn (same flatten_total shape as the session
+    # total, so cgroup tiers stay exact). The #1645 class costs ~11x a
+    # healthy turn on the same fixture (measured 183G vs 16G sampling
+    # tier, 386ms vs 68ms max inter-output gap).
+    sampler.sample()
+    res["think_instr"] = (flatten_total(sampler.totals())["instr"] or 0) - think_instr0
+    res["thinking_gaps"] = len(gaps)
+    if gaps:
+        lat = sorted(gaps)
+        res["thinking_gap_p95_ms"] = lat[max(0, int(len(lat) * 0.95) - 1)]
+        res["thinking_gap_max_ms"] = lat[-1]
+        print(f"session thinking output-gaps n={len(lat)} turn={res['thinking_turn_s']:.1f}s "
+              f"instr={res['think_instr']/1e9:.2f}G "
+              f"p95={res['thinking_gap_p95_ms']:.1f}ms max={lat[-1]:.1f}ms "
+              # engagement evidence: if derivation runs per update, cost grows with
+              # accumulated text — the last-decile window must beat the first one.
+              f"first={sum(gaps[:50])/max(1,min(50,len(gaps))):.1f}ms "
+              f"last={sum(gaps[-50:])/max(1,min(50,len(gaps))):.1f}ms", flush=True)
+    else:
+        res["thinking_gap_p95_ms"] = None
+        res["thinking_gap_max_ms"] = None
+        print("session thinking output-gaps n=0 (turn produced no output)", flush=True)
+    return True
+
+
+def run_session(binary, env, cwd, srv_state, idle_s=10, scenario="session"):
+    """Run the ordinary two-turn session or the one-prompt skills session."""
     # Submit-latency marks (KIMCHI_SUBMIT_TIMING, when the binary carries the
-    # instrument): Enter to the user's message entering the session. The gate
-    # budgets the max across turns; reintroduced blocking between submit and
-    # the request lands here at its full duration. The env var points inside
-    # the per-run HOME; a binary without the instrument never writes the file.
+    # instrument): Enter to the user's message entering the session. Session
+    # gates the max across turns; skills reports it as advisory only. The env
+    # var points inside the per-run HOME; old binaries never write the file.
     marks_path = os.path.join(env["HOME"], "submit-timing.jsonl")
     env["KIMCHI_SUBMIT_TIMING"] = marks_path
     argv = [binary, "--provider", "fake", "--model", "basic"]
-    tp, sampler, cg = launch(env, cwd, argv, "session")
+    tp, sampler, cg = launch(env, cwd, argv, scenario)
     pid = tp.proc.pid
     res = {"ok": False}
     try:
@@ -195,7 +258,9 @@ def run_session(binary, env, cwd, srv_state, idle_s=10):
         res["startup"] = {"instr": su_c["instr"], "cycles": su_c["cycles"], "cpu_ms": su_c["cpu_ms"],
                           "rss": rss_now(su), "mem_current": (su.get("cg") or {}).get("mem_current")}
         time.sleep(3)
-        for kind, prompt in (("text", "hello there TOK{tok}"), ("tools", "TOOLS run them TOK{tok}")):
+        prompts = (("text", "hello there TOK{tok}"),) if scenario == "skills" else (
+            ("text", "hello there TOK{tok}"), ("tools", "TOOLS run them TOK{tok}"))
+        for kind, prompt in prompts:
             tok = f"{random.randrange(10**8):08d}"
             start = len(tp.plain())
             tp.send(prompt.format(tok=tok))
@@ -206,62 +271,11 @@ def run_session(binary, env, cwd, srv_state, idle_s=10):
                 res["screen_tail"] = tp.plain()[-1200:]
                 return res
             time.sleep(1)
-        # Thinking-stall turn (the #1645 class): while a ~360KB thinking block
-        # streams at a realistic cadence, the TUI must keep repainting between
-        # chunks. A renderer that re-derives the full accumulated thinking text
-        # per delta blocks the event loop for seconds; with output flowing at
-        # 25msgaps max ~40ms when healthy, the stall shows up directly as an
-        # inter-output gap. Keystroke-echo probes are NOT usable here: during
-        # continuous output they time background chunks, not the echo.
-        think_tok = f"{random.randrange(10**8):08d}"
-        start = len(tp.plain())
-        think_t0 = time.time()
-        sampler.sample()
-        think_instr0 = flatten_total(sampler.totals())["instr"] or 0
-        tp.send(f"THINK hard TOK{think_tok}")
-        time.sleep(0.3)
-        tp.send("\r")
-        gaps = []
-        last_n = tp.bytes_out()
-        last_t = time.perf_counter()
-        deadline = time.time() + 120
-        while True:
-            if f"BENCH_DONE_{think_tok}" in tp.plain()[start:]:
-                break
-            if time.time() > deadline:
-                res["error"] = "thinking turn marker not seen"
-                res["screen_tail"] = tp.plain()[-1200:]
-                return res
-            n = tp.bytes_out()
-            now = time.perf_counter()
-            if n != last_n:
-                gaps.append((now - last_t) * 1000)
-                last_n, last_t = n, now
-            time.sleep(0.008)  # ~2x finer than the healthiest chunk cadence
-        res["thinking_turn_s"] = time.time() - think_t0
-        # Work units spent only on the thinking turn: kernel counter delta
-        # sampled around the turn (same flatten_total shape as the session
-        # total, so cgroup tiers stay exact). The #1645 class costs ~11x a
-        # healthy turn on the same fixture (measured 183G vs 16G sampling
-        # tier, 386ms vs 68ms max inter-output gap).
-        sampler.sample()
-        res["think_instr"] = (flatten_total(sampler.totals())["instr"] or 0) - think_instr0
-        res["thinking_gaps"] = len(gaps)
-        if gaps:
-            lat = sorted(gaps)
-            res["thinking_gap_p95_ms"] = lat[max(0, int(len(lat) * 0.95) - 1)]
-            res["thinking_gap_max_ms"] = lat[-1]
-            print(f"session thinking output-gaps n={len(lat)} turn={res['thinking_turn_s']:.1f}s "
-                  f"instr={res['think_instr']/1e9:.2f}G "
-                  f"p95={res['thinking_gap_p95_ms']:.1f}ms max={lat[-1]:.1f}ms "
-                  # engagement evidence: if derivation runs per update, cost grows with
-                  # accumulated text — the last-decile window must beat the first one.
-                  f"first={sum(gaps[:50])/max(1,min(50,len(gaps))):.1f}ms "
-                  f"last={sum(gaps[-50:])/max(1,min(50,len(gaps))):.1f}ms", flush=True)
-        else:
-            res["thinking_gap_p95_ms"] = None
-            res["thinking_gap_max_ms"] = None
-            print("session thinking output-gaps n=0 (turn produced no output)", flush=True)
+        if scenario == "skills" and not check_skill_engagement(res, srv_state, tok):
+            res["screen_tail"] = tp.plain()[-1200:]
+            return res
+        if scenario == "session" and not run_thinking_turn(tp, sampler, res):
+            return res
         time.sleep(idle_s)
         sampler.sample()  # last live sample: io bytes and counters, pre-quit
         # sampling stops here — a sample landing while kimchi is dying would
@@ -872,7 +886,7 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
         fixtures.aged_home(home, base_url, repos, **extra)
         wd = make_workdir(os.path.join(root, "wdroot"))
     else:
-        fixtures.seed_clean_home(home, base_url)
+        fixtures.seed_clean_home(home, base_url, skill_count=SKILL_COUNT if scenario == "skills" else 0)
         wd = make_workdir(os.path.join(root, "wdroot"))
         if scenario == "resume":
             sdir = session_dir(home, wd)
@@ -1034,9 +1048,84 @@ def cold_result_failures():
     return failures
 
 
+def check_skill_engagement(res, srv_state, token):
+    """Require the measured prompt to advertise every fixture skill by name."""
+    body = srv_state.chat_body_containing(f"hello there TOK{token}")
+    if body is None:
+        res["skill_count"] = 0
+        res["error"] = f"skills request body not found for TOK{token}"
+        return False
+    request_text = json.dumps(body)
+    loaded = {f"perf-skill-{i:03d}" for i in range(SKILL_COUNT) if f"perf-skill-{i:03d}" in request_text}
+    res["skill_count"] = len(loaded)
+    if len(loaded) != SKILL_COUNT:
+        res["error"] = f"skills runtime inventory {len(loaded)}/{SKILL_COUNT}; product did not load the full fixture"
+        return False
+    return True
+
+
+def skills_fixture_failures(root):
+    """Contract checks for the many-user-skills HOME, runnable without a binary."""
+    failures = []
+    generations = []
+    expected_names = [f"perf-skill-{i:03d}" for i in range(SKILL_COUNT)]
+    for run in range(2):
+        home = os.path.join(root, f"skills-fixture-{run}")
+        fixtures.seed_clean_home(home, "http://127.0.0.1:1", skill_count=SKILL_COUNT)
+        config = json.load(open(os.path.join(home, ".config", "kimchi", "config.json")))
+        if config.get("skillPaths") != [".config/kimchi/user-skills"]:
+            failures.append(f"skills: unexpected skillPaths {config.get('skillPaths')}")
+        skills_root = os.path.join(home, ".config", "kimchi", "user-skills")
+        actual_names = sorted(os.listdir(skills_root)) if os.path.isdir(skills_root) else []
+        if actual_names != expected_names:
+            failures.append(f"skills: expected {SKILL_COUNT} skills, found {len(actual_names)}")
+        generation = []
+        for i, name in enumerate(expected_names):
+            path = os.path.join(skills_root, name, "SKILL.md")
+            try:
+                content = open(path, encoding="utf-8").read()
+            except OSError as error:
+                failures.append(f"skills: {name}: {error}")
+                continue
+            expected = (f"---\nname: {name}\n"
+                        f"description: Deterministic perf fixture skill {i:03d} for first-prompt discovery.\n"
+                        f"---\n\n# Perf fixture skill {i:03d}\n\n"
+                        "Synthetic user skill for the first-prompt performance gate.\n")
+            if content != expected:
+                failures.append(f"skills: {name}: invalid or drifted SKILL.md")
+            generation.append((name, content))
+        generations.append(generation)
+    if generations[0] != generations[1]:
+        failures.append("skills: fixture not deterministic")
+    return failures
+
+
+def skills_engagement_failures():
+    """Exercise the fail-closed request-body engagement check without a binary."""
+    failures = []
+    state = fakellm.State()
+    token = "12345678"
+    names = [f"perf-skill-{i:03d}" for i in range(SKILL_COUNT)]
+    state.chat_bodies = [{"messages": [
+        {"role": "system", "content": " ".join(names)},
+        {"role": "user", "content": f"hello there TOK{token}"},
+    ]}]
+    result = {}
+    if not check_skill_engagement(result, state, token) or result.get("skill_count") != SKILL_COUNT:
+        failures.append(f"skills: full request-body inventory rejected: {result}")
+    state.chat_bodies[0]["messages"][0]["content"] = " ".join(names[1:])
+    result = {}
+    if check_skill_engagement(result, state, token) or "159/160" not in result.get("error", ""):
+        failures.append(f"skills: 159/160 inventory did not fail closed: {result}")
+    result = {}
+    if check_skill_engagement(result, state, "missing") or "request body not found" not in result.get("error", ""):
+        failures.append(f"skills: missing measured request body did not fail closed: {result}")
+    return failures
+
+
 def selfcheck(binary, session_mb=2, idle_s=20):
     """Assert the harness itself works: fixtures are deterministic, product
-    validators pass, and all four gated scenarios run green against the binary.
+    validators pass, and all five gated scenarios run green against the binary.
 
     This is the test suite for a tool with no other tests (no Python test
     infra in the repo); it also catches fixture drift against the product's
@@ -1066,6 +1155,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
             hashes.append(hashlib.sha256(open(p, "rb").read()).hexdigest())
         if hashes[0] != hashes[1]:
             failures.append("session fixture not deterministic")
+        failures.extend(skills_fixture_failures(root))
+        failures.extend(skills_engagement_failures())
         # 2. aged fixture + git repos: byte-identical regeneration into the same root
         # (repo dirs are wiped first: make_repo appends to worktree files)
         repo_heads, ledger_shas, state_shas = [], [], []
@@ -1102,7 +1193,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
         #    its queue must drain within the window, proving the accept regime)
         srv, state, base = fakellm.start()
         try:
-            for sc in ("cold", "session", "resume", "idle", "idle_healthy"):
+            for sc in ("cold", "session", "skills", "resume", "idle", "idle_healthy"):
                 rep_root = os.path.join(root, f"smoke-{sc}")
                 os.makedirs(rep_root)
                 state_before = None
@@ -1152,8 +1243,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                     continue
                 if sc == "cold":
                     r = run_cold(binary, env, cwd, state)
-                elif sc == "session":
-                    r = run_session(binary, env, cwd, state)
+                elif sc in ("session", "skills"):
+                    r = run_session(binary, env, cwd, state, idle_s=1 if sc == "skills" else 10, scenario=sc)
                 elif sc == "resume":
                     r = run_resume(binary, env, cwd, state)
                 else:
@@ -1172,8 +1263,15 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                 if r.get("ok", False):
                     if "home_bytes" not in r:
                         failures.append(f"{sc}: record lacks home_bytes")
-                    if sc == "session" and "startup" not in r:
-                        failures.append("session: record lacks startup")
+                    if sc in ("session", "skills") and "startup" not in r:
+                        failures.append(f"{sc}: record lacks startup")
+                    if sc == "skills":
+                        if r.get("skill_count") != SKILL_COUNT:
+                            failures.append(f"skills: runtime inventory was {r.get('skill_count')}, expected {SKILL_COUNT}")
+                        if "think_instr" in r:
+                            failures.append("skills: unexpected thinking turn")
+                        if r.get("submit_timing") and len(r.get("submit_echo_ms", [])) != 1:
+                            failures.append(f"skills: expected one prompt, got {r.get('submit_echo_ms')}")
                     if sc in ("idle", "idle_healthy") and "window_s" not in r:
                         failures.append(f"{sc}: record lacks window_s")
                 if sc == "cold":
@@ -1220,7 +1318,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True, help="kimchi binary (dist/bin/kimchi or a release tree's bin/kimchi)")
-    ap.add_argument("--scenario", choices=["cold", "session", "resume", "idle", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
+    ap.add_argument("--scenario", choices=["cold", "session", "skills", "resume", "idle", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
     ap.add_argument("--selfcheck", action="store_true",
                     help="verify the harness: fixture determinism, product validators, one smoke rep per scenario")
     ap.add_argument("--out", default=None)
@@ -1279,8 +1377,9 @@ def main():
                 versions.add(version)
                 if args.scenario == "cold":
                     r = run_cold(args.binary, env, cwd, state)
-                elif args.scenario == "session":
-                    r = run_session(args.binary, env, cwd, state)
+                elif args.scenario in ("session", "skills"):
+                    r = run_session(args.binary, env, cwd, state,
+                                    idle_s=1 if args.scenario == "skills" else 10, scenario=args.scenario)
                 elif args.scenario == "resume":
                     r = run_resume(args.binary, env, cwd, state)
                 elif args.scenario in BIGTOOLS_VARIANTS:
