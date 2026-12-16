@@ -319,6 +319,15 @@ describe.skipIf(process.platform === "win32")("refreshBridge", () => {
 		)
 	})
 
+	it("refreshes an added OMP client too", async () => {
+		// Regression: the client list named only claude and codex, so an OMP
+		// install kept the plugin code it had at install time.
+		writeFileSync(join(prefix, "installed", "omp"), "kimchi-work-0123456789ab\n")
+		writeFileSync(join(prefix, "installed", "code"), "v0.1.0\n")
+		expect(refreshBridge(share, "/opt/kimchi", prefix)).toEqual(["omp"])
+		await vi.waitFor(() => expect(readFileSync(join(root, "calls"), "utf8")).toBe("update omp /opt/kimchi\n"))
+	})
+
 	it("leaves current, never-added and Windows installs alone", () => {
 		expect(refreshBridge(share, "/opt/kimchi", prefix)).toEqual([])
 		writeFileSync(join(prefix, "installed", "codex"), "kimchi-work-0123456789ab\n")
