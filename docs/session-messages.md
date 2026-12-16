@@ -58,9 +58,11 @@ The agent uses three tools:
 
 ### Tag sessions with @
 
-Type `@` in the prompt. Live sessions come first, each with its branch, state and folder,
-then files; typing narrows the list by name, folder or branch (separators like `-`, `_`, `/`
-and spaces match interchangeably, so `@checkout-rounding` matches `Checkout rounding`).
+Type `@` in the prompt. Without a `/` in the active `@` text, live sessions come first, each
+with its branch, state and folder, followed by closed sessions and files. When the active text
+contains a `/`, files come first, followed by live sessions and closed sessions. Typing narrows
+live sessions by name, folder or branch (separators like `-`, `_`, `/` and spaces match
+interchangeably, so `@checkout-rounding` matches `Checkout rounding`).
 
 ```text
 @api                    feat/v2-endpoint · busy · ~/code/shop-api

@@ -1226,7 +1226,8 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
-				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files,
+				// or files -> live -> closed when the `@` text has a slash.
 				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
