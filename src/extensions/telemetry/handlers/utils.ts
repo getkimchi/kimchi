@@ -3,6 +3,10 @@ import { getAcpClientInfo } from "../../../modes/acp/state.js"
 import { getPermissionMode } from "../../permissions/mode-controller.js"
 import type { TelemetryAttributes } from "../session-context.js"
 
+export function asRecord(raw: unknown): Record<string, unknown> | undefined {
+	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
+}
+
 export function getAcpAttributes(): { acp_client_name: string; acp_client_version: string } | undefined {
 	const acpClientInfo = getAcpClientInfo()
 	if (acpClientInfo) {

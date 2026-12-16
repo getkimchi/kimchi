@@ -633,6 +633,19 @@ function formatSkillsSection(
 	return formatSkills(skills, tools.some((t) => t.name === "skill_view") ? "skill_view" : "read", contextWindow)
 }
 
+const SKILLS_SECTION_HEADING = "## Skills"
+const SKILLS_SECTION_INTRO = "The following skills provide specialized instructions for specific tasks."
+
+/** Characters of the skill catalog section in a rendered system prompt, 0
+ *  when it has none. The section runs from its heading to the next `## `
+ *  section: catalog lines are single-line bullets and notes, never headings. */
+export function measureSkillsCatalog(systemPrompt: string): number {
+	const start = systemPrompt.lastIndexOf(`${SKILLS_SECTION_HEADING}\n\n${SKILLS_SECTION_INTRO}`)
+	if (start < 0 || (start > 0 && systemPrompt[start - 1] !== "\n")) return 0
+	const end = systemPrompt.indexOf("\n\n## ", start)
+	return (end < 0 ? systemPrompt.length : end) - start
+}
+
 /** Render the skill catalog as markdown (no XML — same formatting language as
  *  the rest of the prompt). skill_view routing keeps the model off
  *  read-a-path affordances and out of file locations; the read-tool fallback
@@ -650,12 +663,7 @@ function formatSkills(
 		loadTool === "skill_view"
 			? "Before acting on a task that names or clearly matches a skill, load it with the skill_view tool (name: <skill name>), then follow its instructions. If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes."
 			: "When a task matches a skill's description, read its SKILL.md with the read tool and follow it. Resolve paths referenced inside a skill file against that file's directory."
-	const lines = [
-		"## Skills",
-		"",
-		`The following skills provide specialized instructions for specific tasks. ${loadInstruction}`,
-		"",
-	]
+	const lines = [SKILLS_SECTION_HEADING, "", `${SKILLS_SECTION_INTRO} ${loadInstruction}`, ""]
 	let used = lines.join("\n").length
 	const budget = skillsBlockBudget(contextWindow)
 	// Degraded name-only bullets draw from a separate, twice-larger allowance:

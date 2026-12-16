@@ -58,6 +58,7 @@ import {
 	type TriggerOrigin,
 	type TriggerRegistry,
 } from "./skill-triggers.js"
+import type { SkillLoadReporter } from "./skills-telemetry.js"
 import { formatSkillViewResult } from "./tool.js"
 import type { UsageTracker } from "./usage.js"
 
@@ -111,6 +112,8 @@ export interface SkillAutoLoadOptions {
 	/** Discovered-tier skills (project / npm / skillPaths), as resolved by
 	 *  pi. Defaults to none — index.ts wires the real source. */
 	listDiscovered?: () => readonly Skill[]
+	/** Publishes each auto-load (not compaction re-sends) to telemetry. */
+	reportLoad?: SkillLoadReporter
 }
 
 interface SteerDetails {
@@ -267,7 +270,14 @@ export function createSkillAutoLoader(
 		try {
 			const result = await manager.view(name)
 			if (!state.active) return false
+			// Only the first delivery is a load; a compaction re-send is not.
+			const report = (success: boolean) => {
+				if (meta.reason) return
+				const entryPath = result.entry_path
+				options.reportLoad?.({ trigger: "autoload", name, success, ...(entryPath ? { entryPath } : {}) })
+			}
 			if (!result.success || !result.content) {
+				report(false)
 				if (added) state.suppressed.delete(name)
 				return false
 			}
@@ -308,6 +318,7 @@ export function createSkillAutoLoader(
 					turnIndex: state.turnsCompleted,
 					origin: meta.origin,
 				})
+				report(true)
 				try {
 					await options.tracker?.bumpUse(name)
 				} catch {

@@ -246,6 +246,44 @@ The side-chat extension publishes lifecycle facts on the `side-chat:*` pi.events
 
 > **Privacy / semantics:** side-chat events carry only booleans and counts — prompts, quoted text, side-chat titles, and file paths are never emitted. `message_index` counts only the side chat's own user messages (the first question is 1); the thread counts on `history_reopened` / `wrapped` cover the side thread alone, never the inherited main-session context. `wrapped` fires when the reviewed `/wrap` draft is enqueued to the main agent — the draft text itself is not exported. Join to chat_completions/routing via `(session.id, turn_index)`.
 
+## Skills Events
+
+The skills manager publishes skill facts on the `skills:telemetry` pi.events channel (`skills-manager/telemetry-events.ts`); this handler (`handlers/skills.ts`) translates them into the records below. PostHog-only usage analytics (how many skills sessions have, where from, and how they get loaded): no ClickHouse sink.
+
+| Event | Meaning | Attributes |
+|---|---|---|
+| `skills.session_state` | Once per session start, at its first agent run (main TUI, resumed and ACP sessions; not in-process subagents, which run without the skills manager) | `skills.discovered_count` *(skills pi loaded for the session, all sources)*, `skills.count_bundled`, `skills.count_harness`, `skills.count_external` *(per source, summing to the total)*, `skills.catalog_chars` *(characters of the `## Skills` catalog section in the system prompt; 0 when it has none)*, `skills.issue_total` *(skill load issues pi reported for the session, all kinds; absent when the first run did not start from a prompt)*, `turn_index` |
+| `skill.issue` | With the session state, once per issue kind the session has (none for a session without issues) | `skill.issue_kind` *(see below)*, `skill.issue_count` *(issues of that kind, at least 1)*, `turn_index` |
+| `skill.loaded` | A skill's instructions enter the context, or fail to | `skill.trigger` (`model`: a `skill_view` or Claude Code `Skill` tool call; `autoload`: a prompt trigger; `user`: `/skill:<name>` or the ACP equivalent), `skill.source` *(absent on every failed load)*, `skill.name` *(only for allowlisted bundled skills, see below)*, `skill.success`, `turn_index` |
+
+Sources: `bundled` (the file is under the bundled skills directory shipped with kimchi), `harness` (the file is under kimchi's own skills directory, `~/.config/kimchi/harness/skills`), `external` (anything else). The source is decided from the skill file's path with string checks only, so a large catalog costs no file access at session start.
+
+Issue kinds come from the list pi's skill loader keeps (the one behind the "[N skill issues]" notice), read from the session's resource loader when it is prompted (`skills-manager/skill-issues.ts`). The kind is a value, not part of a property name, so issues can be broken down by kind and a new kind needs no backend change. Counts are of issues, not skills: a skill breaking two name rules counts twice.
+
+| Kind | Skill loaded? |
+|---|---|
+| `duplicate_name` | Two skills share a name: the first found loads, the other does not. Every same-name pair counts, including deliberate overrides |
+| `invalid_name` | Yes: the name breaks pi's rules (length, characters, hyphens) |
+| `description_too_long` | Yes: over 1024 characters |
+| `missing_description` | No |
+| `unreadable` | No: the file could not be read |
+| `bad_frontmatter` | No: the YAML frontmatter does not parse |
+| `path_missing` | A skill path pi was given does not exist (rare: kimchi skips missing skill folders before pi sees them) |
+| `path_not_markdown` | A configured skill path is a file that is not markdown |
+| `other` | A message the classifier does not know (a test runs pi's loader so a pi upgrade that changes a message is caught) |
+
+Each path reports its own loads, so one delivery counts once: `skill_view` reports entry-file loads (linked-file reads are not loads), the Claude Code `Skill` tool reports its own loads, the auto-loader reports its first delivery (not the re-send after compaction), and a `/skill:<name>` prompt reports a user load. A failed load is `skill.success: false` and has no source.
+
+> **Privacy:** skill names are written by users and can name companies, customers or internal systems, so `skill.name` is sent only when the skill came from the `bundled` source **and** its name is on `BUNDLED_SKILL_NAMES` (the skills in `resources/skills/`; a test keeps the two equal). A user skill that reuses a bundled name sends no name. Paths, descriptions, skill contents, trigger keywords and prompt text are never sent. Neither are pi's issue messages: they hold full paths and, for YAML errors, lines of the skill file; only the kind is sent.
+
+**Not covered yet** (known limitations):
+- **Subagents.** In-process subagents send no `skills.session_state`, and their skill loads (brief-matched pre-loads and their `Skill` tool) send no `skill.loaded`. Covering them needs a decision on whether a child's loads count toward the parent session or the child's.
+- **Plan mode.** Plan mode does not offer `skill_view`, so the model reads a SKILL.md with `read` there, and that load is not recorded.
+- **`catalog_chars` in ACP** measures the `## Skills` section only; ACP sessions also carry an "Available Skills" list that it does not count.
+- **Permission denials.** A `skill_view` call denied by a permission rule sends no `skill.loaded`; the denial is in `claude_code.tool_decision`.
+- **Disabled resource.** With the skills manager resource off, no skills records are sent by it.
+- **Rare misreport:** a skill file removed after discovery is reported as a successful `/skill:` load.
+
 ## Steer / Nudge Events
 
 Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:outcome` / `steer:aborted` pi.events channels (`steer-events.ts`); this handler (`handlers/steers.ts`) forwards them to OTLP on an attribute allowlist. Payload content, tool args, command text, file paths, and free text are never transmitted — payloads are structured fields only.
@@ -481,6 +519,7 @@ The fourth segment is the decision origin and is emitted as the
 
 - **File paths are hashed** (SHA-256, first 12 chars) before being sent as `file_hash`.
 - **No prompt content or file contents** are transmitted.
+- **Skill names** are sent only for kimchi's own bundled skills (see Skills Events).
 - Telemetry is on by default and controlled by `telemetry.enabled` in `~/.config/kimchi/config.json` (overridable via `$KIMCHI_TELEMETRY_ENABLED`).
 
 ## Upstream pi Telemetry

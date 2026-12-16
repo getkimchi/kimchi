@@ -10,6 +10,7 @@ import {
 	type EnvironmentInfo,
 	formatEnvironmentSection,
 	LANGUAGE_HINT_CUSTOM_TYPE,
+	measureSkillsCatalog,
 	pinnedLanguageSection,
 	pinnedLanguageTurnHint,
 } from "./system-prompt.js"
@@ -590,6 +591,31 @@ describe("buildSystemPrompt", () => {
 			})
 			expect(result).not.toContain("name-only")
 			expect(result).not.toContain("oversized")
+		})
+
+		it("measures the skill catalog section, from its heading to the next section", () => {
+			const skills = [
+				createSkill({ name: "deploy", description: "Deploy the app to production" }),
+				createSkill({ name: "lint", description: "Lint the code" }),
+			]
+			const result = buildSystemPrompt({ tools, env: testEnv, skills, mode: "single" })
+			const section = result.slice(result.indexOf("## Skills"), result.indexOf("\n\n## Environment"))
+			expect(section).toMatch(/- \*\*lint\*\* — Lint the code$/)
+			expect(measureSkillsCatalog(result)).toBe(section.length)
+		})
+
+		it("measures a degraded catalog including its budget notes", () => {
+			const skills = Array.from({ length: 200 }, (_, i) =>
+				createSkill({ name: `skill-${i}`, description: "x ".repeat(90).trim() }),
+			)
+			const result = buildSystemPrompt({ tools, env: testEnv, skills, mode: "single" })
+			const section = result.slice(result.indexOf("## Skills"), result.indexOf("\n\n## Environment"))
+			expect(section).toContain("name-only")
+			expect(measureSkillsCatalog(result)).toBe(section.length)
+		})
+
+		it("measures 0 when the prompt has no skill catalog", () => {
+			expect(measureSkillsCatalog(buildSystemPrompt({ tools, env: testEnv, mode: "single" }))).toBe(0)
 		})
 
 		it("injects environment info", () => {

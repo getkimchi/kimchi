@@ -27,6 +27,7 @@ describe("observeAgentSessionPrompts", () => {
 		let receivedText: string | undefined
 		let receivedOptions: PromptOptions | undefined
 		let receivedThis: PromptPrototype | undefined
+		let observedSession: AgentSession | undefined
 		const originalResult = undefined
 		const proto: PromptPrototype = {
 			async prompt(text, promptOptions) {
@@ -37,13 +38,16 @@ describe("observeAgentSessionPrompts", () => {
 			},
 		}
 		const instance = Object.create(proto) as PromptPrototype
-		observeAgentSessionPrompts(proto, () => {})
+		observeAgentSessionPrompts(proto, (session) => {
+			observedSession = session
+		})
 
 		const result = await instance.prompt("hi", options)
 
 		expect(receivedText).toBe("hi")
 		expect(receivedOptions).toBe(options)
 		expect(receivedThis).toBe(instance)
+		expect(observedSession).toBe(instance)
 		expect(result).toBe(originalResult)
 	})
 

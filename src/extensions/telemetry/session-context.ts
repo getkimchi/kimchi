@@ -105,6 +105,8 @@ export class TelemetryContext {
 	turnIndex = 0
 	/** Turn slot allocated to the last user_message (see stampUserMessageTurn). */
 	private lastUserMessageTurn = 0
+	/** Whether an LLM turn is running: between turn_start and turn_end (or agent_end). */
+	private turnRunning = false
 	/**
 	 * Wall-clock ms when the current user prompt began (set by
 	 * handleBeforeAgentStart). Anchor for agent.interrupted's ms_into_turn —
@@ -245,7 +247,24 @@ export class TelemetryContext {
 	 */
 	advanceTurn(): number {
 		this.turnIndex = Math.max(this.turnIndex + 1, this.lastUserMessageTurn)
+		this.turnRunning = true
 		return this.turnIndex
+	}
+
+	/** Mark the running turn as finished (turn_end, agent_end). */
+	endTurn(): void {
+		this.turnRunning = false
+	}
+
+	/**
+	 * Turn for a record whose producer may run around a turn boundary: the
+	 * running turn while one runs, otherwise the turn the next turn_start
+	 * will open. Input-time facts (a prompt's user or auto-load skill loads)
+	 * and facts published from another extension's turn_start handler then
+	 * get the same turn whatever order the extensions were registered in.
+	 */
+	currentOrNextTurn(): number {
+		return this.turnRunning ? this.turnIndex : Math.max(this.turnIndex + 1, this.lastUserMessageTurn)
 	}
 
 	/**

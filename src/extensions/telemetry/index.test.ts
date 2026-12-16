@@ -1452,6 +1452,43 @@ describe("session isolation (concurrent instances)", () => {
 		expect(records.find((record) => record.attrs["session.id"] === "child-session")?.attrs.active).toBe("false")
 	})
 
+	it("translates skills facts into records of the session that published them", async () => {
+		const { SKILLS_TELEMETRY_CHANNEL } = await import("../skills-manager/telemetry-events.js")
+		const session = await setupBound("skills-session")
+
+		session.events.emit(SKILLS_TELEMETRY_CHANNEL, {
+			event: "session_state",
+			counts: { bundled: 9, harness: 0, external: 5 },
+			catalogChars: 3000,
+		})
+		session.events.emit(SKILLS_TELEMETRY_CHANNEL, {
+			event: "loaded",
+			trigger: "model",
+			name: "xlsx",
+			success: true,
+			source: "bundled",
+		})
+		await getHandler(session.handlers, "session_shutdown")({ reason: "test" })
+
+		const state = allRecords().find((record) => record.eventName === "skills.session_state")
+		expect(state?.attrs["session.id"]).toBe("skills-session")
+		expect(state?.attrs["skills.discovered_count"]).toBe("14")
+		const loaded = allRecords().find((record) => record.eventName === "skill.loaded")
+		expect(loaded?.attrs["session.id"]).toBe("skills-session")
+		expect(loaded?.attrs["skill.name"]).toBe("xlsx")
+	})
+
+	it("sends no skills records when telemetry is disabled", async () => {
+		const { SKILLS_TELEMETRY_CHANNEL } = await import("../skills-manager/telemetry-events.js")
+		const { api, events } = createMockApi()
+		const { default: ext } = await import("./index.js")
+		ext(makeConfig({ enabled: false }))(api)
+
+		events.emit(SKILLS_TELEMETRY_CHANNEL, { event: "loaded", trigger: "user", name: "pdf", success: true })
+
+		expect(fetchMock).not.toHaveBeenCalled()
+	})
+
 	it("scopes ferment v2 context enrichment to the session that changed it", async () => {
 		const { FERMENT_V2_EVENTS } = await import("../ferment-v2/domain-events.js")
 		const { BASH_TOOL_GUARD_EVENTS } = await import("../bash-tool-guard-events.js")

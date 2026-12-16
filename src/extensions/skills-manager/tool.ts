@@ -1,6 +1,7 @@
 import type { Static } from "typebox"
 import { Type } from "typebox"
 import type { SkillManageResult, SkillManager } from "./skill-manager.js"
+import type { SkillLoadReporter } from "./skills-telemetry.js"
 import type { UsageEntry, UsageTracker } from "./usage.js"
 
 export const SkillManageSchema = Type.Object({
@@ -79,7 +80,7 @@ export function formatSkillViewResult(result: {
 	].join("")
 }
 
-export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker) {
+export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker, reportLoad: SkillLoadReporter) {
 	return {
 		name: "skill_view",
 		label: "Skill View",
@@ -102,6 +103,16 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 			if (result.success) {
 				void tracker.bumpUse(params.name)
 			}
+			// A linked-file read is not a skill load: only the entry file brings
+			// the skill's instructions into context.
+			if (!params.file_path) {
+				reportLoad({
+					trigger: "model",
+					name: params.name,
+					success: result.success,
+					...(result.entry_path ? { entryPath: result.entry_path } : {}),
+				})
+			}
 			// Linked-file reads return the bare file content; entry-file loads
 			// get the full result shape (skill dir + linked map).
 			const text = result.success
@@ -109,7 +120,7 @@ export function createSkillViewTool(manager: SkillManager, tracker: UsageTracker
 					? (result.content ?? "")
 					: formatSkillViewResult(result)
 				: (result.error ?? "Error")
-			const { skill_file: _skillFile, ...details } = result
+			const { skill_file: _skillFile, entry_path: _entryPath, ...details } = result
 			return {
 				content: [{ type: "text" as const, text }],
 				details,
