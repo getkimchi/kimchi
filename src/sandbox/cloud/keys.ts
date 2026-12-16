@@ -6,6 +6,7 @@ import { RemoteAuthError, RemoteNetworkError } from "./types.js"
 export async function verifyApiKey(
 	credentials: BearerCredentials,
 	options?: AuthenticateOptions,
+	probeSignal?: AbortSignal,
 ): Promise<VerifiedKey> {
 	const endpoint = resolveEndpoint(options)
 	const fetchImpl = options?.fetch ?? globalThis.fetch
@@ -21,6 +22,8 @@ export async function verifyApiKey(
 			},
 		},
 		fetchImpl,
+		30_000,
+		probeSignal,
 	)
 
 	await checkResponse(resp, url)

@@ -140,6 +140,11 @@ export interface AuthenticateOptions {
 	secretMappings?: Record<string, string>
 }
 
+export interface AuthenticateWorkspaceProbeOptions extends AuthenticateOptions {
+	/** Cancels the read-only verify, workspace lookup, and token exchange. */
+	signal?: AbortSignal
+}
+
 /** Identity resolved by verifying an API key (`workspace-tokens:verifyKey`). */
 export interface VerifiedKey {
 	/** Organization the key is scoped to. */

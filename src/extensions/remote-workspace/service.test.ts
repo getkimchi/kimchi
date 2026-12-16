@@ -291,10 +291,13 @@ describe("probeNode", () => {
 	it("uses read-only authentication and one ssh list", async () => {
 		await probed(ws("w-1", "alpha"))
 		expect(probeAuthMock).toHaveBeenCalledTimes(1)
-		expect(probeAuthMock).toHaveBeenCalledWith("w-1", probeCtx.credentials, { endpoint: probeCtx.endpoint })
+		const signal = probeAuthMock.mock.calls[0]?.[2]?.signal
+		expect(signal).toBeInstanceOf(AbortSignal)
+		expect(probeAuthMock).toHaveBeenCalledWith("w-1", probeCtx.credentials, { endpoint: probeCtx.endpoint, signal })
 		expect(authMock).not.toHaveBeenCalled()
 		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
 		expect(ssh.exec).toHaveBeenCalledTimes(1)
+		expect(ssh.exec.mock.calls[0]?.[2]).toEqual({ timeoutMs: 8_000, signal })
 	})
 
 	it("marks a workspace unreachable when its authentication fails", async () => {
@@ -571,11 +574,18 @@ describe("createRemoteWorkspaceService", () => {
 
 		expect(settled.row.sessionCount).toBe(1)
 		expect(settled.pending).toBeUndefined()
-		expect(probeAuthMock).toHaveBeenCalledWith("w-1", { token: "tok-1" }, { endpoint: "https://api.example.com" })
+		const probeSignal = probeAuthMock.mock.calls[0]?.[2]?.signal
+		expect(probeSignal).toBeInstanceOf(AbortSignal)
+		expect(probeSignal).not.toBe(signal)
+		expect(probeAuthMock).toHaveBeenCalledWith(
+			"w-1",
+			{ token: "tok-1" },
+			{ endpoint: "https://api.example.com", signal: probeSignal },
+		)
 		expect(authMock).not.toHaveBeenCalled()
 		expect(createOrUpdateWorkspaceMock).not.toHaveBeenCalled()
 		expect(ssh.exec).toHaveBeenCalledTimes(1)
-		expect(ssh.exec.mock.calls[0]?.[2]).toEqual({ timeoutMs: 8_000, signal })
+		expect(ssh.exec.mock.calls[0]?.[2]).toEqual({ timeoutMs: 8_000, signal: probeSignal })
 	})
 
 	it("hands the raw list to onListed", async () => {

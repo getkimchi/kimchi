@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import type { Workspace } from "../../../sandbox/cloud/types.js"
+import type { authenticateWorkspaceProbe } from "../../../sandbox/cloud/auth.js"
+import type { Workspace, WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { listChats, listRunning } from "./catalog.js"
 import { type ExecResult, type RemoteSsh, RemoteSshError } from "./remote-ssh.js"
 import { listCommand } from "./tmux.js"
@@ -13,7 +14,7 @@ const WORKSPACE: Workspace = {
 }
 const CREDS = { connectToken: "ctok", expiresAt: "2030-01-01T00:00:00Z", wsUrl: "wss://w", host: "ws-1.example" }
 
-function fakeSsh(exec: () => Promise<ExecResult>): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
+function fakeSsh(exec: RemoteSsh["exec"]): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
 	return { exec: vi.fn(exec), converse: vi.fn(), interactiveArgv: vi.fn() }
 }
 
@@ -21,7 +22,11 @@ function ok(stdout: string): () => Promise<ExecResult> {
 	return async () => ({ stdout, stderr: "", code: 0 })
 }
 
-function run(ssh: RemoteSsh, probe = vi.fn(async () => CREDS), signal?: AbortSignal) {
+function run(
+	ssh: RemoteSsh,
+	probe: typeof authenticateWorkspaceProbe = vi.fn(async () => CREDS),
+	signal?: AbortSignal,
+) {
 	return {
 		probe,
 		result: listRunning(
@@ -47,11 +52,14 @@ describe("listRunning", () => {
 				},
 			],
 		})
-		expect(probe).toHaveBeenCalledWith("ws-1", { token: "tok" }, { endpoint: "http://api" })
+		const probeSignal = vi.mocked(probe).mock.calls[0]?.[2]?.signal
+		expect(probe).toHaveBeenCalledWith("ws-1", { token: "tok" }, { endpoint: "http://api", signal: probeSignal })
+		expect(probeSignal).toBeInstanceOf(AbortSignal)
+		expect(probeSignal).not.toBe(signal)
 		expect(ssh.exec).toHaveBeenCalledWith(
 			{ workspaceName: "QA Fix 1", host: "ws-1.example", credentials: { token: "tok" } },
 			listCommand(),
-			{ timeoutMs: 8_000, signal },
+			{ timeoutMs: 8_000, signal: probeSignal },
 		)
 	})
 
@@ -97,12 +105,140 @@ describe("listRunning", () => {
 		await expect(run(ssh, probe).result).rejects.toThrow("401")
 		expect(ssh.exec).not.toHaveBeenCalled()
 	})
+
+	it("uses one 8-second budget for authentication and ssh", async () => {
+		vi.useFakeTimers()
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+			const controller = new AbortController()
+			setTimeout(() => controller.abort(new DOMException("Probe timed out", "TimeoutError")), ms)
+			return controller.signal
+		})
+		try {
+			let finishAuthentication: () => void = () => {}
+			const probe: typeof authenticateWorkspaceProbe = vi.fn(async (_id, _credentials, options) => {
+				return new Promise<WorkspaceCredentials>((resolve, reject) => {
+					finishAuthentication = () => resolve(CREDS)
+					options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true })
+				})
+			})
+			let sshSignal: AbortSignal | undefined
+			let rejectSsh: (reason: unknown) => void = () => {}
+			const ssh = fakeSsh((_target, _command, options) => {
+				const signal = options.signal
+				sshSignal = signal
+				return new Promise<ExecResult>((_resolve, reject) => {
+					rejectSsh = reject
+					signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+				})
+			})
+			const outcome = run(ssh, probe).result.then(
+				(value) => ({ value }),
+				(error: unknown) => ({ error }),
+			)
+			let settled = false
+			void outcome.then(() => {
+				settled = true
+			})
+
+			await vi.advanceTimersByTimeAsync(4_000)
+			finishAuthentication()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(ssh.exec).toHaveBeenCalledTimes(1)
+			await vi.advanceTimersByTimeAsync(3_999)
+			expect(settled).toBe(false)
+			await vi.advanceTimersByTimeAsync(1)
+			if (!sshSignal?.aborted) rejectSsh(new Error("test cleanup"))
+
+			const result = await outcome
+			expect(timeout).toHaveBeenCalledWith(8_000)
+			expect(sshSignal?.aborted).toBe(true)
+			expect(result).toHaveProperty("error")
+			expect((result as { error: DOMException }).error.name).toBe("TimeoutError")
+		} finally {
+			timeout.mockRestore()
+			vi.useRealTimers()
+		}
+	})
+
+	it("returns sessions when authentication and ssh finish within the shared budget", async () => {
+		vi.useFakeTimers()
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+			const controller = new AbortController()
+			setTimeout(() => controller.abort(new DOMException("Probe timed out", "TimeoutError")), ms)
+			return controller.signal
+		})
+		try {
+			const probe: typeof authenticateWorkspaceProbe = vi.fn(
+				async () => new Promise<WorkspaceCredentials>((resolve) => setTimeout(() => resolve(CREDS), 4_000)),
+			)
+			const ssh = fakeSsh(
+				async () =>
+					new Promise((resolve) =>
+						setTimeout(() => resolve({ stdout: "tmux=tmux 3.4\n", stderr: "", code: 0 }), 3_000),
+					),
+			)
+			const result = run(ssh, probe).result
+
+			await vi.advanceTimersByTimeAsync(7_000)
+
+			await expect(result).resolves.toEqual({ keeper: "tmux", sessions: [] })
+			expect(timeout).toHaveBeenCalledWith(8_000)
+		} finally {
+			timeout.mockRestore()
+			vi.useRealTimers()
+		}
+	})
+
+	it("cancels authentication on panel closure without starting ssh", async () => {
+		const controller = new AbortController()
+		let probeSignal: AbortSignal | undefined
+		let finishAuthentication: () => void = () => {}
+		const probe: typeof authenticateWorkspaceProbe = vi.fn(async (_id, _credentials, options) => {
+			const signal = options?.signal
+			probeSignal = signal
+			return new Promise<WorkspaceCredentials>((resolve, reject) => {
+				finishAuthentication = () => resolve(CREDS)
+				signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+			})
+		})
+		const ssh = fakeSsh(ok(""))
+		const outcome = run(ssh, probe, controller.signal).result.catch((error: unknown) => error)
+		await Promise.resolve()
+
+		controller.abort()
+		const authenticationAborted = probeSignal?.aborted ?? false
+		if (!authenticationAborted) finishAuthentication()
+		await outcome
+
+		expect(authenticationAborted).toBe(true)
+		expect(ssh.exec).not.toHaveBeenCalled()
+	})
+
+	it("forwards a pre-aborted panel signal without starting ssh", async () => {
+		const controller = new AbortController()
+		controller.abort()
+		const probe: typeof authenticateWorkspaceProbe = vi.fn(async (_id, _credentials, options) => {
+			options?.signal?.throwIfAborted()
+			return CREDS
+		})
+		const ssh = fakeSsh(ok(""))
+
+		await run(ssh, probe, controller.signal).result.catch(() => {})
+
+		expect(probe).toHaveBeenCalledTimes(1)
+		expect(vi.mocked(probe).mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+		expect(ssh.exec).not.toHaveBeenCalled()
+	})
 })
 
 describe("listChats", () => {
 	const CHAT = { id: "01a263ff-b912-72d9-a558-a5bdb1047e9a", cwd: "/home/sandbox/repo", title: "Fix" }
 
-	function runChats(ssh: RemoteSsh, probe = vi.fn(async () => CREDS), signal?: AbortSignal) {
+	function runChats(
+		ssh: RemoteSsh,
+		probe: typeof authenticateWorkspaceProbe = vi.fn(async () => CREDS),
+		signal?: AbortSignal,
+	) {
 		return {
 			probe,
 			result: listChats(
@@ -121,7 +257,7 @@ describe("listChats", () => {
 			saved: [CHAT],
 			running: { keeper: "tmux", sessions: [{ name: "a", chatRef: "047e9a" }] },
 		})
-		expect(probe).toHaveBeenCalledTimes(1)
+		expect(probe).toHaveBeenCalledWith("ws-1", { token: "tok" }, { endpoint: undefined, signal })
 		expect(ssh.exec.mock.calls[0]?.[2]).toMatchObject({ signal })
 		expect(vi.mocked(ssh.converse).mock.calls[0]?.[2]).toMatchObject({ signal })
 	})
@@ -146,5 +282,52 @@ describe("listChats", () => {
 		await expect(runChats(ssh, probe).result).rejects.toThrow("401")
 		expect(ssh.exec).not.toHaveBeenCalled()
 		expect(ssh.converse).not.toHaveBeenCalled()
+	})
+
+	it("cancels authentication on panel closure without starting exec or converse", async () => {
+		const controller = new AbortController()
+		let probeSignal: AbortSignal | undefined
+		let finishAuthentication: () => void = () => {}
+		const probe: typeof authenticateWorkspaceProbe = vi.fn(async (_id, _credentials, options) => {
+			const signal = options?.signal
+			probeSignal = signal
+			return new Promise<WorkspaceCredentials>((resolve, reject) => {
+				finishAuthentication = () => resolve(CREDS)
+				signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+			})
+		})
+		const ssh = fakeSsh(ok(""))
+		const outcome = runChats(ssh, probe, controller.signal).result.catch((error: unknown) => error)
+		await Promise.resolve()
+
+		controller.abort()
+		const authenticationAborted = probeSignal?.aborted ?? false
+		if (!authenticationAborted) finishAuthentication()
+		await outcome
+
+		expect(authenticationAborted).toBe(true)
+		expect(ssh.exec).not.toHaveBeenCalled()
+		expect(ssh.converse).not.toHaveBeenCalled()
+	})
+
+	it("does not add an 8-second whole-operation deadline", async () => {
+		vi.useFakeTimers()
+		const timeout = vi.spyOn(AbortSignal, "timeout")
+		try {
+			const probe: typeof authenticateWorkspaceProbe = vi.fn(
+				async () => new Promise<WorkspaceCredentials>((resolve) => setTimeout(() => resolve(CREDS), 9_000)),
+			)
+			const ssh = fakeSsh(ok("tmux=tmux 3.4\n"))
+			vi.mocked(ssh.converse).mockResolvedValue([])
+			const result = runChats(ssh, probe).result
+
+			await vi.advanceTimersByTimeAsync(9_000)
+
+			await expect(result).resolves.toEqual({ saved: [], running: { keeper: "tmux", sessions: [] } })
+			expect(timeout).not.toHaveBeenCalled()
+		} finally {
+			timeout.mockRestore()
+			vi.useRealTimers()
+		}
 	})
 })
