@@ -63,11 +63,11 @@ describe("printMergedHelp", () => {
 		expect(output).toContain("setup-tools first")
 	})
 
-	it("omits hidden catalog flags and keeps visible extension booleans", async () => {
+	it("omits hidden catalog flags and removed Ferment V1 entry points", async () => {
 		await printMergedHelp()
 		const output = logSpy.mock.calls.map((call) => String(call[0])).join("\n")
-		expect(output).toContain("--ferment-oneshot")
-		expect(output).toContain("--init-git")
+		expect(output).not.toContain("--ferment-oneshot")
+		expect(output).not.toContain("--init-git")
 		expect(output).not.toContain("--debug-prompts")
 		expect(output).not.toMatch(/--memory\b/)
 	})

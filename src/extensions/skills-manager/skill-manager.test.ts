@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Skill } from "@earendil-works/pi-coding-agent"
@@ -543,11 +543,38 @@ describe("SkillManager", () => {
 				const result = await mgr.view("loose-skill")
 				expect(result.success).toBe(true)
 				expect(result.content).toContain("Loose body.")
-				// Loose single-file skills have no own directory: skillDir may be a
-				// shared skills root, so it must not be exposed as the skill's dir.
+				// Return an actionable entry path without exposing the shared skills
+				// root as the skill directory or admitting linked-file reads.
+				expect(result.skill_file).toBe(loosePath)
 				expect(result.skill_dir).toBeUndefined()
 			} finally {
 				rmSync(discoveredDir, { recursive: true, force: true })
+			}
+		})
+
+		it("preserves the exact loose entry file after relocation", async () => {
+			const sourceDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-before-"))
+			const sourcePath = join(sourceDir, "loose-skill.md")
+			writeFileSync(sourcePath, "---\nname: loose-skill\ndescription: single file\n---\nLoose body.")
+			mgr.setDiscoveredSkillsProvider(() => [
+				discoveredSkill({ name: "loose-skill", description: "single file", filePath: sourcePath }),
+			])
+
+			const parentDir = mkdtempSync(join(tmpdir(), "kimchi-skill-move-after-"))
+			const movedDir = join(parentDir, "moved")
+			const movedPath = join(movedDir, "loose-skill.md")
+			try {
+				renameSync(sourceDir, movedDir)
+				mgr.setDiscoveredSkillsProvider(() => [
+					discoveredSkill({ name: "loose-skill", description: "single file", filePath: movedPath }),
+				])
+				const result = await mgr.view("loose-skill")
+				expect(result.success).toBe(true)
+				expect(result.content).toContain("Loose body.")
+				expect(result.skill_file).toBe(movedPath)
+			} finally {
+				rmSync(sourceDir, { recursive: true, force: true })
+				rmSync(parentDir, { recursive: true, force: true })
 			}
 		})
 

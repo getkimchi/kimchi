@@ -24,6 +24,7 @@ import { GitCommandError } from "../review-targets/git.js"
 import { parseReviewTargetArgs } from "../review-targets/parser.js"
 import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
+import { resolveReviewPanel } from "./lenses.js"
 import {
 	ReviewOrchestrationStore,
 	type ReviewSetupState,
@@ -32,8 +33,13 @@ import {
 } from "./orchestration-state.js"
 import { readReviewAgentMetrics, reviewPanelPaths } from "./output.js"
 import { runReviewPanel, wrapUpReviewPanel } from "./panel.js"
-import { ReviewPanelStateStore } from "./state.js"
-import type { ReviewOrchestrationProgress, ReviewPanelProgress, RunReviewPanelOptions } from "./types.js"
+import { createInitialPanelState, ReviewPanelStateStore } from "./state.js"
+import type {
+	ReviewOrchestrationProgress,
+	ReviewPanelProgress,
+	ReviewPanelRestoredProgress,
+	RunReviewPanelOptions,
+} from "./types.js"
 
 vi.mock("../env.js", () => ({ detectEnv: vi.fn().mockResolvedValue({ os: "linux", shell: "bash" }) }))
 vi.mock("../agents/prompt/prompts.js", () => ({
@@ -938,6 +944,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			}),
 		)
 		expect(result.summary).toMatchObject({
+			checks: {
+				status: "unknown",
+				reason: "Review was cancelled before initial worktree preparation completed.",
+			},
 			relevant_tests_failed: false,
 			completion: {
 				reviewers_total: 2,
@@ -1257,9 +1267,9 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(spec?.status, spec?.reason).toBe("prepared")
 	})
 
-	it("marks a twice-failed replay failed and launches that lens read-only", async () => {
+	it("marks a twice-failed replay failed and launches that lens read-only without blocking the next setup", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
-		const command = `node -e "process.exit(process.cwd().includes('orchestrator-head-') ? 0 : 1)"`
+		const command = `node -e "process.exit(!process.cwd().includes('orchestrator-head-') && process.cwd().includes('spec') ? 1 : 0)"`
 		const profiles = new Map<string, { toolNames?: readonly string[]; prompt: string }>()
 		const script: PanelScript = (call) => {
 			if (call.agent !== "orchestrator") return defaultScript(call)
@@ -1278,7 +1288,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), {
-				lenses: ["spec"],
+				lenses: ["spec", "standards"],
+				concurrency: 2,
 				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 					profiles.set(options.description?.replace("Review writer ", "") ?? "unknown", {
 						toolNames: options.toolNames,
@@ -1292,9 +1303,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const setup = await readReviewSetupState(outputDir)
 		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.status).toBe("failed")
 		expect(setup?.worktrees.find((entry) => entry.worktree === "spec")?.reason).toContain("Retry also failed")
+		expect(setup?.worktrees.find((entry) => entry.worktree === "standards")?.status).toBe("prepared")
+		expect(result.state.lenses.find((lens) => lens.id === "standards")?.status).toBe("submitted")
 		expect(profiles.get("spec")?.toolNames).toEqual(["read", "grep", "find"])
 		expect(profiles.get("spec")?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
 		expect(profiles.get("spec")?.prompt).toContain("Do not refile the already-recorded setup environment gap")
+		expect(profiles.get("standards")?.prompt).toContain("Execute best effort using the prepared environment.")
+		expect(profiles.get("standards")?.prompt).not.toContain("This lens is read-only")
 	})
 
 	it("uses the read-only profile for unavailable lens and follow-up worktrees", async () => {
@@ -1341,11 +1356,21 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		).toBe("unavailable")
 	})
 
-	it("pipelines later worktree recipes while the first lenses run", async () => {
+	it("replays setup serially in registry order and starts a lens while later setups remain queued", async () => {
 		vi.stubEnv("KIMCHI_E2E_BASH_HANDOFF_SECONDS", "5")
-		const eventsPath = join(sandbox, "pipelined-setup-events")
-		const command = `node -e "require('fs').appendFileSync(${javascriptString(eventsPath)}, process.cwd() + '\\n')"`
-		let operationalPreparedBeforeSpecFinished = false
+		const eventsPath = join(sandbox, "serial-setup-events")
+		const releaseStandardsPath = join(sandbox, "release-standards-setup")
+		const command = `node -e "const fs=require('fs');const cwd=process.cwd();if(cwd.includes('orchestrator-head-'))process.exit(0);const events=${javascriptString(eventsPath)};const record=(event)=>fs.appendFileSync(events,JSON.stringify({event,cwd})+'\\n');record('start');const finish=()=>record('end');if(!cwd.includes('standards')){finish();}else{const deadline=Date.now()+10000;const poll=()=>{if(fs.existsSync(${javascriptString(releaseStandardsPath)})){finish();return;}if(Date.now()>deadline)throw new Error('Timed out waiting for the first lens.');setTimeout(poll,10);};poll();}"`
+		type SetupEvent = { event: "start" | "end"; cwd: string }
+		const readEvents = (): SetupEvent[] =>
+			!existsSync(eventsPath)
+				? []
+				: readFileSync(eventsPath, "utf8")
+						.trim()
+						.split("\n")
+						.filter(Boolean)
+						.map((line) => JSON.parse(line) as SetupEvent)
+		let eventsAtSpecStart: SetupEvent[] = []
 		const script: PanelScript = (call) => {
 			if (call.agent === "orchestrator") {
 				if (call.turn === 1) return { toolCalls: [{ name: "bash", arguments: { command } }] }
@@ -1360,21 +1385,35 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 					}
 				return nextOrchestratorStep(call)
 			}
-			const next = defaultScript(call)
-			if (call.agent === "spec" && call.turn === 1) return { ...next, delayMs: 150 }
-			if (call.agent === "spec" && call.turn === 2) {
-				operationalPreparedBeforeSpecFinished = readFileSync(eventsPath, "utf8")
-					.split("\n")
-					.some((line) => line.includes("operational"))
+			if (call.agent === "spec" && call.turn === 1) {
+				eventsAtSpecStart = readEvents()
+				writeFileSync(releaseStandardsPath, "continue")
 			}
-			return next
+			return defaultScript(call)
 		}
 		const { ctx } = await scriptedContext(script)
 		const result = await runReviewPanel(
 			runOptions(ctx, await target(), { lenses: ["spec", "standards", "operational"], concurrency: 2 }),
 		)
 		expect(result.state.reconciliation.status).toBe("reconciled")
-		expect(operationalPreparedBeforeSpecFinished).toBe(true)
+		expect(eventsAtSpecStart.some((event) => event.event === "end" && event.cwd.includes("spec"))).toBe(true)
+		expect(eventsAtSpecStart.some((event) => event.event === "end" && event.cwd.includes("standards"))).toBe(false)
+		expect(eventsAtSpecStart.some((event) => event.cwd.includes("operational"))).toBe(false)
+
+		const events = readEvents()
+		const starts = events
+			.filter((event) => event.event === "start")
+			.map((event) => ["spec", "standards", "operational"].find((id) => event.cwd.includes(id)) ?? "unknown")
+		expect(starts).toEqual(["spec", "standards", "operational"])
+		let active = 0
+		let maxActive = 0
+		for (const event of events) {
+			active += event.event === "start" ? 1 : -1
+			expect(active).toBeGreaterThanOrEqual(0)
+			maxActive = Math.max(maxActive, active)
+		}
+		expect(maxActive).toBe(1)
+		expect(active).toBe(0)
 		const setup = await readReviewSetupState(outputDir)
 		for (const writer of ["spec", "standards", "operational"]) {
 			expect(setup?.worktrees.find((entry) => entry.worktree === writer)?.status).toBe("prepared")
@@ -1404,7 +1443,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const running = runReviewPanel(
 			runOptions(ctx, await target(), {
 				lenses: ["spec", "standards"],
-				concurrency: 1,
+				concurrency: 2,
 				signal: controller.signal,
 			}),
 		)
@@ -2409,6 +2448,10 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toContain("Fallback orchestration")
 		expect(result.findings).toHaveLength(1)
 		expect(result.state.reconciliation.status).toBe("fallback")
+		expect(result.summary.checks).toEqual({
+			status: "unknown",
+			reason: "No relevant-test outcome was reported before the review finished.",
+		})
 		expect((await readReviewSetupState(outputDir))?.worktrees.find((entry) => entry.worktree === "spec")).toMatchObject(
 			{
 				status: "unavailable",
@@ -2719,6 +2762,33 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.state.candidates[0]?.id).toBe("spec-1")
 	})
 
+	it("restores setup when no orchestration progress was persisted", async () => {
+		const { ctx } = await scriptedContext(defaultScript)
+		const reviewTarget = await target()
+		const selection = resolveReviewPanel({ lenses: ["spec"], concurrency: 1 })
+		await ReviewPanelStateStore.create(
+			createInitialPanelState(reviewTarget, selection, { lenses: ["spec"], all: false, concurrency: 1 }, outputDir),
+			outputDir,
+		)
+		let restored: ReviewPanelRestoredProgress | undefined
+
+		await wrapUpReviewPanel({
+			ctx,
+			pi: createExtensionApi().api,
+			outputDir,
+			rootDir: join(sandbox, "resume-setup-worktrees"),
+			execute: true,
+			onRestore: (update) => {
+				restored = update
+			},
+		})
+
+		expect(restored).toMatchObject({
+			progress: { phase: "setup" },
+			orchestration: { phase: "setup", followUps: [] },
+		})
+	})
+
 	it("resumes the persisted orchestrator session with durable candidates after a crash", async () => {
 		const { ctx, requests } = await scriptedContext(defaultScript)
 		await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
@@ -2746,12 +2816,16 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		let resumePrompt = ""
 		let resumePermissionMode: unknown
 		let resumeUserApprovals: unknown
+		let restored: ReviewPanelRestoredProgress | undefined
 		const resumed = await wrapUpReviewPanel({
 			ctx,
 			pi: createExtensionApi().api,
 			outputDir,
 			rootDir: join(sandbox, "resume-worktrees"),
 			execute: true,
+			onRestore: (update) => {
+				restored = update
+			},
 			spawnAgent: ({ ctx: parent, type, prompt, options }) => {
 				resumeDurations.push(options.maxDuration)
 				resumePrompt = prompt
@@ -2759,6 +2833,14 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 				resumeUserApprovals = options.userApprovals
 				return runAgent(parent, type, prompt, options)
 			},
+		})
+		expect(restored).toMatchObject({
+			progress: {
+				phase: "reconciling",
+				lenses: [{ id: "spec", status: "submitted", candidateCount: 1 }],
+				counts: { candidates: 1 },
+			},
+			orchestration: { phase: "reconciling", followUps: [] },
 		})
 		expect(resumed.findings).toHaveLength(1)
 		expect(resumed.state.scope.diff).toMatchObject({
@@ -2882,7 +2964,8 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			expect.objectContaining({ id: "follow-up-1", status: "submitted" }),
 		])
 		const progressOrder: string[] = []
-		let restored: ReviewOrchestrationProgress | undefined
+		let restored: ReviewPanelRestoredProgress | undefined
+		let completed: ReviewOrchestrationProgress | undefined
 		const spawnAgent = vi.fn(() => {
 			throw new Error("A reusable wrap-up must not start an orchestrator")
 		})
@@ -2894,9 +2977,13 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 			rootDir: join(sandbox, "resume-reusable-worktrees"),
 			execute: true,
 			spawnAgent,
+			onRestore: (update) => {
+				restored = update
+				progressOrder.push("restore")
+			},
 			onOrchestrationProgress: (update) => {
 				if (update.phase !== "complete") return
-				restored = update
+				completed = update
 				progressOrder.push("orchestration:complete")
 			},
 			onProgress: (update) => {
@@ -2905,12 +2992,22 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		})
 
 		expect(spawnAgent).not.toHaveBeenCalled()
-		expect(restored).toEqual({
+		expect(restored).toMatchObject({
+			progress: {
+				phase: "reconciling",
+				lenses: [{ id: "spec", status: "submitted", candidateCount: 1 }],
+			},
+			orchestration: {
+				phase: "finalizing",
+				followUps: [{ id: "follow-up-1", status: "submitted", candidateCount: 1 }],
+			},
+		})
+		expect(completed).toEqual({
 			phase: "complete",
 			fallback: false,
 			followUps: [{ id: "follow-up-1", status: "submitted", candidateCount: 1 }],
 		})
-		expect(progressOrder).toEqual(["orchestration:complete", "panel:complete"])
+		expect(progressOrder).toEqual(["restore", "orchestration:complete", "panel:complete"])
 	})
 
 	it.each([

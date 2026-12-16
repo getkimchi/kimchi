@@ -227,16 +227,16 @@ describe("survey telemetry", () => {
 	it("emits triggered survey events with the survey response fields", async () => {
 		const ctx = new TelemetryContext(makeConfig())
 
-		emitSurveyShown(ctx, { survey: TEST_SURVEY, trigger: "ferment_completed" })
+		emitSurveyShown(ctx, { survey: TEST_SURVEY, trigger: "third_coding_prompt" })
 		emitSurveyAnswered(ctx, {
 			survey: TEST_SURVEY,
 			submissionId: "submission-1",
 			answerId: "worked_great",
-			trigger: "ferment_completed",
+			trigger: "third_coding_prompt",
 		})
 		emitSurveyDismissed(ctx, {
 			survey: TEST_SURVEY,
-			trigger: "ferment_completed",
+			trigger: "third_coding_prompt",
 			reason: "ctrl_c",
 		})
 

@@ -11,24 +11,41 @@ import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import type { GitApp } from "../git-connect/client.js"
 import type { WizardUpdate } from "./git-sign-in.js"
 import { gitCursorRow } from "./git-step.js"
-import { reduceWizard, type WizardKey, type WizardState, type WizardStep } from "./state.js"
+import { credentialCursorRow, reduceWizard, type WizardKey, type WizardState, type WizardStep } from "./state.js"
 
 export const WIZARD_HELP = "←→ steps · ↑↓ select · enter next · esc cancel"
 /** While a sign-in runs, every key but Esc is ignored. */
 export const SIGN_IN_HELP = "esc: cancel sign-in"
 /** On an app row Enter starts a sign-in, not the next tab. */
 export const CONNECTIONS_HELP = "←→ steps · ↑↓ select · enter connect · esc cancel"
+/** Enter does nothing on a connected app, so the help leaves it out. */
+export const CONNECTED_HELP = "←→ steps · ↑↓ select · esc cancel"
+
+export const CREDENTIALS_HELP = "←→ steps · ↑↓ select · space toggle · enter next · r refresh · esc cancel"
+/** Without credentials there is nothing to toggle. */
+export const CREDENTIALS_CONTINUE_HELP = "←→ steps · ↑↓ select · enter next · r refresh · esc cancel"
+export const CREDENTIALS_ADD_HELP = "←→ steps · ↑↓ select · enter open console · r refresh · esc cancel"
 
 /** The help line names only the keys that work in the current state. */
 export function wizardHelp(state: WizardState, steps: readonly WizardStep[]): string {
 	if (state.gitSignIn) return SIGN_IN_HELP
-	if (steps[state.stepIndex]?.id === "git" && gitCursorRow(state)?.kind === "app") return CONNECTIONS_HELP
+	const step = steps[state.stepIndex]?.id
+	if (step === "credentials") {
+		const kind = credentialCursorRow(state)?.kind
+		if (kind === "credential") return CREDENTIALS_HELP
+		return kind === "add" ? CREDENTIALS_ADD_HELP : CREDENTIALS_CONTINUE_HELP
+	}
+	if (step === "git") {
+		const gitRow = gitCursorRow(state)
+		if (gitRow?.kind === "app") return gitRow.status === "connected" ? CONNECTED_HELP : CONNECTIONS_HELP
+	}
 	return WIZARD_HELP
 }
 
 /** How the wizard ended. `state` keeps every answer, so the caller can show it again. */
 export type WizardExit =
-	| { kind: "cancel" }
+	/** Without `state` when the session ended the wizard, not the user. */
+	| { kind: "cancel"; state?: WizardState }
 	| { kind: "submit"; state: WizardState }
 	| { kind: "open-templates-console"; state: WizardState }
 
@@ -86,6 +103,8 @@ export interface WizardComponentOptions {
 	steps: readonly WizardStep[]
 	/** Opening the secrets page keeps the wizard open. */
 	onOpenSecrets: () => void
+	/** Loads the credentials list again. */
+	reloadCredentials: (update: WizardUpdate) => void
 	/** Runs an OAuth app browser sign-in. The signal aborts on Esc, on a newer sign-in, and when the wizard closes. */
 	signInGit: (app: GitApp, signal: AbortSignal, update: WizardUpdate) => Promise<void>
 	/** Lets the caller update the state from outside, for example when templates load. */
@@ -148,7 +167,7 @@ export function createWizardComponent(
 			state = result.state
 			refresh()
 			for (const effect of result.effects) {
-				if (effect.kind === "cancel") finish({ kind: "cancel" })
+				if (effect.kind === "cancel") finish({ kind: "cancel", state })
 				else if (effect.kind === "submit") finish({ kind: "submit", state })
 				else if (effect.kind === "open-templates-console") finish({ kind: "open-templates-console", state })
 				else if (effect.kind === "git-sign-in") {
@@ -161,6 +180,7 @@ export function createWizardComponent(
 						update((s) => ({ ...s, gitSignIn: undefined, gitMessage: { text, severity: "error" } }))
 					})
 				} else if (effect.kind === "git-cancel-sign-in") stopSignIn()
+				else if (effect.kind === "reload-credentials") options.reloadCredentials(update)
 				else options.onOpenSecrets()
 			}
 		},

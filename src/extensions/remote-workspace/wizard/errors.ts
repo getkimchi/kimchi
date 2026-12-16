@@ -1,5 +1,8 @@
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
-import { NOT_READY_MESSAGE } from "../new-session.js"
+import { NOT_READY_MESSAGE } from "../sessions/connect.js"
+
+export const CREDENTIAL_GONE_MESSAGE =
+	"A selected credential is no longer available. Refresh the list on the Credentials step."
 
 const QUOTA_PREFIX = "Unable to provision workspace: "
 
@@ -25,6 +28,9 @@ export function createErrorMessage(err: unknown): string {
 		const detail = err.message.startsWith(QUOTA_PREFIX) ? err.message.slice(QUOTA_PREFIX.length) : err.message
 		return `You've reached your workspace limit: ${detail.replace(/\.$/, "")}.`
 	}
+	if (err instanceof RemoteAuthError && err.statusCode === 403 && /secret mapping/i.test(err.serverMessage ?? "")) {
+		return CREDENTIAL_GONE_MESSAGE
+	}
 	if (err instanceof RemoteAuthError && (err.statusCode === 403 || err.statusCode === 409)) {
 		return `${asSentence(err.serverMessage ?? err.message)} Ask an admin, or pick another template.`
 	}
@@ -38,5 +44,5 @@ export function createErrorMessage(err: unknown): string {
  */
 export function startErrorMessage(err: unknown): string {
 	if (isReadinessTimeout(err)) return NOT_READY_MESSAGE
-	return `The workspace was created, but kimchi could not reach it: ${errorText(err)}. Try again from /remote-workspace.`
+	return `The workspace was created, but kimchi could not reach it: ${errorText(err)}. Try again from /remote-workspaces.`
 }

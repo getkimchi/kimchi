@@ -516,13 +516,11 @@ async function writeChatCompletion(res: ServerResponse, script: FakeResponseScri
 	}
 
 	// Substitute dynamic ids from previous tool results into scripted tool args.
-	const fermentId = extractFermentId(body)
 	const agentId = extractAgentId(body)
 	const bashHandles = extractBashHandles(body)
 	const firstMcpTool = extractFirstMcpTool(body)
 	for (const toolCall of script.toolCalls ?? []) {
 		const fn = { ...toolCall.function }
-		if (fermentId) fn.arguments = fn.arguments.replaceAll("__FERMENT_ID__", fermentId)
 		if (agentId) fn.arguments = fn.arguments.replaceAll("__AGENT_ID__", agentId)
 		// Most recent handle first, the one before it second (cohort tests).
 		if (bashHandles[0]) fn.arguments = fn.arguments.replaceAll("__BASH_HANDLE__", bashHandles[0])
@@ -610,12 +608,6 @@ function extractBashHandles(body: unknown): string[] {
 		}
 	}
 	return handles
-}
-
-/** Pull the ferment id the host put in the scoping nudge (`ferment_id: "<uuid>"`). */
-function extractFermentId(body: unknown): string | undefined {
-	const match = JSON.stringify(body ?? "").match(/ferment_id[\\"\s:]+([0-9a-fA-F-]{8,})/)
-	return match?.[1]
 }
 
 /** Pull the Agent id from prior Agent tool output (`Agent ID: <id>` or `agent_id`). */

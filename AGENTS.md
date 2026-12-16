@@ -19,10 +19,11 @@ You are editing the kimchi coding harness. This repo extends the pi-mono SDK (`@
 
 ## Org policy (resources, modes, usage reporting)
 
-Org policy is fetched at startup and held for the session; each field has one enforcement module — route all consumption through it:
+[Org policy](docs/org-policy.md) is resolved at startup and refreshed on effective Kimchi sign-in changes. Each field has one enforcement module — route all consumption through it:
 
 - **Resources** — `isResourceEnabled()` in `src/resources/store.ts`.
 - **Permission modes** — `src/extensions/permissions/policy.ts`.
+- **Managed redaction** — `getManagedRedactionPolicy()` in `src/extensions/pii-redaction/config.ts`.
 - **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
 
 ## Development patterns
@@ -38,7 +39,8 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/acp-compat.md](docs/acp-compat.md) — ACP wire-compat rules for agent-side changes (default-invisible, schema-first, replay = fresh wire history); read before touching anything visible on the ACP wire: emissions, wakes, replay, artifacts, context, ext-methods
 - [docs/acp-compaction.md](docs/acp-compaction.md) — compaction wire contract: `_kimchi.dev/compact` ext methods, `agent_activity` lifecycle, post-compaction `usage_update` refresh
 - [docs/acp-model-attribution.md](docs/acp-model-attribution.md) — per-message model/provider attribution on ACP blocks
-- [docs/agents.md](docs/agents.md) — agent infrastructure (workers, subagents, ferment planning pipeline)
+- [docs/acp-replay-timestamps.md](docs/acp-replay-timestamps.md) — `sourceTimestamp` / `resultCreatedAt` source times on live and replayed ACP updates
+- [docs/agents.md](docs/agents.md) — agent infrastructure (subagents, personas, recovery, remote runs)
 - [docs/artifacts.md](docs/artifacts.md) — generated-file artifacts: declaring them from tools (`details.artifacts`), detection, emission and replay
 - [docs/auto-update.md](docs/auto-update.md) — background auto-update: ticks, gates, updater lock, update result, manual path
 - [docs/bash-commands.md](docs/bash-commands.md) — inspecting running background bash commands
@@ -53,6 +55,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/mcp-e2e-testing.md](docs/mcp-e2e-testing.md) — MCP end-to-end testing approach (live creds, real preconditions)
 - [docs/memory-extension.md](docs/memory-extension.md) · [docs/memory-residency.md](docs/memory-residency.md) — memory: LLM-extraction pipeline, disk-backed residency and display budget
 - [docs/model-routing.md](docs/model-routing.md) — auto model routing
+- [docs/permission-modes.md](docs/permission-modes.md) — built-in auto default, saving the chosen mode as the default for new sessions, startup precedence, the one-time upgrade from "default"
 - [docs/permission-classifier.md](docs/permission-classifier.md) — what happens when the permission classifier fails: fail-closed policy, outage copy, circuit breaker
 - [docs/read-only-bash-programs.md](docs/read-only-bash-programs.md) — which bash programs run without a prompt, their per-tool flag rules, and how to add one
 - [docs/pii-redaction-tokens.md](docs/pii-redaction-tokens.md) — reversible redaction tokens (`redaction.renderMode: "tokens"`), vault lifetime, surface guarantee matrix
@@ -67,7 +70,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/session-build-entry.md](docs/session-build-entry.md) — `kimchi_build` session entry: which harness build (version/commit/dirty) produced a session
 - [docs/session-messages.md](docs/session-messages.md) — `list_agents` / `message_agent` to subagents and other local TUI sessions: routing, socket folder, delivery, permission-mode approval
 - [docs/skills-autoload.md](docs/skills-autoload.md) — deterministic auto-load of advertised skills on declared `triggers.prompt` (extensions/keywords)
-- [docs/remote-workspace.md](docs/remote-workspace.md) — `/remote-workspace` (TUI only): no-wake listing, keys, states, console hand-off for create, new-session clone rules, header promo and yolo text
+- [docs/remote-workspace.md](docs/remote-workspace.md) — `/remote-workspaces` (TUI only): no-wake listing, keys, states, create wizard, new-session clone rules, header promo and yolo text
 - [docs/research/](docs/research/) — research notes (e.g. bash visibility)
 - [docs/subagent-permissions.md](docs/subagent-permissions.md) — how a subagent's tool calls are permission-checked: main-session policy, classifier, approval in the main session, host pre-approvals
 - [docs/subagents/](docs/subagents/) — built-in subagent personae (code-reviewer, research-assistant, test-writer)

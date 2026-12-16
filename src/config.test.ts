@@ -1,11 +1,12 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir, prReportingConsentAgentDir } from "./agent-dir.js"
+import { seedLegacyReportingEnabled } from "./extensions/__mocks__/legacy-reporting-consent.js"
 import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
+import { migrateCollapseWorkDefault } from "./extensions/work-collapse-settings.js"
 
 installKimchiHostPorts()
 
@@ -1955,24 +1956,25 @@ describe("ensureHideThinkingBlockDefault", () => {
 })
 
 describe("firstRunSettingsDefaults", () => {
-	it("seeds the explicit new-user default set, including collapseWork", () => {
+	it("seeds the explicit new-user default set with the migration markers and no collapseWork", () => {
 		expect(firstRunSettingsDefaults()).toEqual({
 			quietStartup: true,
 			theme: "kimchi-minimal",
 			retry: RETRY_DEFAULTS,
 			hideThinkingBlock: true,
-			collapseWork: "off",
+			collapseWorkMigration: 1,
+			permissionModeMigration: 1,
 		})
 	})
 
-	it("keeps collapseWork at the read-time fallback so /settings shows it", () => {
-		expect(firstRunSettingsDefaults().collapseWork).toBe("off")
+	it("does not seed collapseWork so the reader default applies", () => {
+		expect("collapseWork" in firstRunSettingsDefaults()).toBe(false)
 	})
 
 	it("returns a fresh object each call so callers cannot corrode the defaults", () => {
 		const first = firstRunSettingsDefaults()
-		first.collapseWork = "all"
-		expect(firstRunSettingsDefaults().collapseWork).toBe("off")
+		first.theme = "other"
+		expect(firstRunSettingsDefaults().theme).toBe("kimchi-minimal")
 	})
 
 	it("deep-copies the retry defaults so nested mutations cannot corrode them", () => {
@@ -1987,6 +1989,12 @@ describe("firstRunSettingsDefaults", () => {
 		const second = firstRunSettingsDefaults()
 		expect(second.retry).toEqual(RETRY_DEFAULTS)
 		expect((second.retry as typeof RETRY_DEFAULTS).provider.timeoutMs).toBe(600_000)
+	})
+})
+
+describe("migrateCollapseWorkDefault on a first-run seed", () => {
+	it("does not migrate a first-run seed", () => {
+		expect(migrateCollapseWorkDefault(firstRunSettingsDefaults())).toBe(false)
 	})
 })
 
@@ -2181,7 +2189,7 @@ describe("PR reporting consent", () => {
 	})
 
 	it("fails closed for an inherited preference that conflicts with legacy state", async () => {
-		await setReportingEnabled(tempDir, true)
+		await seedLegacyReportingEnabled(tempDir, true)
 		writeFileSync(
 			configPath,
 			JSON.stringify({

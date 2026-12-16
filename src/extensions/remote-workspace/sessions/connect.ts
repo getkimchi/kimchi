@@ -15,7 +15,8 @@ import { repoBasename } from "../../teleport/provisioning/paths.js"
 import { isBranchOnOrigin } from "../origin-branch.js"
 import type { ClonePlanInput } from "./prepare.js"
 
-const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
+export const NOT_READY_REASON = "The workspace did not start in time"
+export const NOT_READY_MESSAGE = `${NOT_READY_REASON}. Try again from /remote-workspaces.`
 
 export interface ConnectCallbacks {
 	onStep(label: "Authenticating" | "Preparing sandbox" | "Provisioning workspace"): void
@@ -25,6 +26,7 @@ export interface ConnectCallbacks {
 
 export interface ConnectInput {
 	workspaceId: string
+	/** Waking sends this name back to the server. */
 	workspaceName: string
 	cwd: string
 	credentials: BearerCredentials
@@ -46,8 +48,8 @@ export type ConnectErrorKind = "auth" | "not-ready"
 export class ConnectError extends Error {
 	readonly kind: ConnectErrorKind
 
-	constructor(kind: ConnectErrorKind, message: string) {
-		super(message)
+	constructor(kind: ConnectErrorKind, message: string, options?: { cause?: unknown }) {
+		super(message, options)
 		this.name = "ConnectError"
 		this.kind = kind
 	}
@@ -137,9 +139,24 @@ export async function planClone(
 	}
 }
 
+/** Local and offline: the folder a clone of the current repo has in a workspace, if this is a repo. */
+export async function planResumeDir(
+	input: Pick<ConnectInput, "cwd" | "signal">,
+	deps: Partial<PlanDeps> = {},
+): Promise<string | undefined> {
+	const d = { ...DEFAULT_PLAN_DEPS, ...deps }
+	try {
+		const plan = await d.resolveClonePlan(input.cwd, undefined, { signal: input.signal })
+		return repoBasename(plan.httpsUrl)
+	} catch (err) {
+		if (err instanceof ClonePlanError) return undefined
+		throw err
+	}
+}
+
 /** Wakes the workspace (a hibernated one resumes) and waits until it takes traffic. */
 export async function connectWorkspace(
-	input: ConnectInput,
+	input: Omit<ConnectInput, "cwd">,
 	cb: ConnectCallbacks,
 	deps: Partial<ConnectDeps> = {},
 ): Promise<WorkspaceCredentials> {
@@ -152,7 +169,7 @@ export async function connectWorkspace(
 			endpoint: input.endpoint,
 		})
 	} catch (err) {
-		throw new ConnectError("auth", authFailureMessage(err))
+		throw new ConnectError("auth", authFailureMessage(err), { cause: err })
 	}
 	cb.onStepDone("Authenticated")
 
@@ -161,7 +178,7 @@ export async function connectWorkspace(
 		await d.waitForWorkspaceReady({ wsUrl: creds.wsUrl, connectToken: creds.connectToken, signal: input.signal })
 	} catch (err) {
 		if (input.signal?.aborted) throw err
-		throw new ConnectError("not-ready", NOT_READY_MESSAGE)
+		throw new ConnectError("not-ready", NOT_READY_MESSAGE, { cause: err })
 	}
 	cb.onStepDone("Sandbox ready")
 	return creds

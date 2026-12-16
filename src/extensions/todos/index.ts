@@ -41,7 +41,6 @@ import {
 import { registerTodosCommand } from "./command.js"
 import { TODO_CLOSURE_CUSTOM_TYPE, TODO_CUSTOM_ENTRY_TYPE } from "./constants.js"
 import { registerTodoStatePersistence } from "./context-state.js"
-import { registerFermentTodoPromptBlock } from "./ferment-prompt-block.js"
 import { registerTodoPromptBlock } from "./prompt-block.js"
 import {
 	advanceInputRevision,
@@ -76,7 +75,6 @@ import {
 	hasTodoNudgeFired,
 	markTodoNudgeFired,
 	resetToolCallsSinceTodoWrite,
-	resolveTodoScope,
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
@@ -95,7 +93,6 @@ import {
 export * from "./checkin-gate.js"
 export * from "./command.js"
 export * from "./constants.js"
-export * from "./ferment-prompt-block.js"
 export * from "./prompt-block.js"
 export * from "./reconciliation.js"
 export * from "./reducer.js"
@@ -109,11 +106,8 @@ export * from "./widget.js"
 /** An aborted or errored turn has no follow-up model turn to correct todo
  *  bookkeeping, so any item left in_progress would keep rendering "N running"
  *  (and the spinner) even though nothing is executing anymore. Demote model-
- *  writable scopes (global, ferment-step) back to pending and persist the
- *  correction as a hidden entry (same mechanism the ferment bridge uses), so
- *  session restore replays the demoted state too. The ferment phase list is
- *  bridge-owned — its statuses derive from the ferment lifecycle — and is
- *  deliberately left untouched. */
+ *  model-writable global todos back to pending and persist the correction as
+ *  a hidden entry, so session restore replays the demoted state too. */
 function demoteStaleInProgress(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
 	const sessionId = ctx.sessionManager.getSessionId()
 	let changed = false
@@ -126,7 +120,6 @@ function demoteStaleInProgress(pi: ExtensionAPI, ctx: ExtensionContext): boolean
 		} catch {
 			continue
 		}
-		if (scope.kind === "ferment") continue
 		const demoted = todos.map((todo) =>
 			todo.status === TODO_STATUS.IN_PROGRESS ? { ...todo, status: TODO_STATUS.PENDING } : todo,
 		)
@@ -324,10 +317,6 @@ function planSubmissionCheckinText(sessionId: string, revision: number): string 
  *  left alone. */
 function armPlanSubmissionCheckin(pi: ExtensionAPI, sessionId: string, interactive: boolean): void {
 	if (!isCheckinEnforcementAvailable(pi)) return
-	// The gate targets the global list of THIS session: the active-scope
-	// lookup is session-aware, so a ferment step running in another session
-	// of the same process cannot suppress it.
-	if (resolveTodoScope(sessionId).kind !== "global") return
 	const todos = getTodosForScope(GLOBAL_TODO_SCOPE, sessionId).filter(
 		(todo) => todo.status === TODO_STATUS.PENDING || todo.status === TODO_STATUS.IN_PROGRESS,
 	)
@@ -362,7 +351,6 @@ function hiddenTodoMessage(text: string) {
 export default function todosExtension(pi: ExtensionAPI): void {
 	registerTodosTool(pi)
 	registerTodoPromptBlock(pi)
-	registerFermentTodoPromptBlock(pi)
 
 	registerTodoStatePersistence(pi)
 
@@ -560,9 +548,8 @@ export default function todosExtension(pi: ExtensionAPI): void {
 	//    normal case every pending immediate delivers before every queued
 	//    follow-up (steers inject into the current run; follow-ups deliver
 	//    only after it ends).
-	// A message with no recorded input at all (extension-sourced, e.g. the
-	// ferment plan-confirmation reply, ferment/events.ts) is not advanced or
-	// armed: its direction is not the user's. Harness custom messages
+	// A message with no recorded input at all (extension-sourced) is not
+	// advanced or armed: its direction is not the user's. Harness custom messages
 	// (steers, reminders, the todo state block) have role "custom" and are
 	// consumed by the custom-message branch below.
 	pi.on("message_start", (event, ctx) => {
@@ -765,7 +752,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			const sessionCtx = getSessionContext(emitterSessionId)
 			// A real assistant or command write reconciles its scope against the
 			// input revision captured when the write was admitted. Unattributed
-			// writes (no context, e.g. the ferment bridge) do not reconcile —
+			// writes (no context) do not reconcile —
 			// they only invalidate prior reconciliation by bumping the list
 			// version.
 			let closedByWrite = false
@@ -922,12 +909,9 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			}
 		}
 
-		// Per-scope staleness pressure, computed from the same relevance set as
-		// the check-in gate (global + active step, unfinished items only) so
-		// the two policies cannot drift: updating one list must not silence
-		// pressure on another, inactive historical step lists and
-		// lifecycle-managed phase lists do not age, and a step resumes its
-		// counter when active.
+		// Global-list staleness pressure, computed from the same check-in
+		// relevance set so the two policies cannot drift. A write to the global
+		// list clears its own accumulated pressure.
 		for (const scope of getRelevantCheckinScopes(sessionId)) {
 			const count = bumpToolCallsSinceTodoWrite(scope, sessionId)
 			const scopeKey = getTodoScopeKey(scope)
@@ -1004,9 +988,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 		if ((event.toolResults as readonly unknown[]).length > 0 || ctx.hasPendingMessages?.()) return
 		syncTodoWidget(ctx)
 		if (message.stopReason !== "stop" || isAwaitingUserAnswer(message)) return
-		const scope = resolveTodoScope(ctx.sessionManager.getSessionId())
-		if (scope.kind !== "global") return
-		const todos = getTodosForScope(scope, ctx.sessionManager.getSessionId()).filter(
+		const todos = getTodosForScope(GLOBAL_TODO_SCOPE, ctx.sessionManager.getSessionId()).filter(
 			(todo) => todo.status === TODO_STATUS.PENDING || todo.status === TODO_STATUS.IN_PROGRESS,
 		)
 		if (todos.length === 0 || !pi.getActiveTools().some(isTodoWriteToolName)) return

@@ -302,6 +302,9 @@ it("dispatches a zero-finding manifest panel with ordered events and ingestible 
 		const resumed = await runPrint(f.homeDir, "/review wrap-up", f.directories, { sessionId }).done
 		expectPanelStartup(resumed)
 		expectReviewProgress(resumed)
+		const restored = resumed.events.filter((event) => event.type === "review_progress")
+		expect(restored[0]?.phase).toBe("report")
+		expect(restored.some((event) => event.phase === "setup")).toBe(false)
 		expect(readFileSync(join(f.directories.outputDir, "findings", "final.jsonl"), "utf8")).toBe(finalFindings)
 	} finally {
 		await cleanup(f.tempRoot, f.fake)
@@ -802,6 +805,10 @@ it.skipIf(process.platform === "win32")(
 				worktreeTempDir: f.homeDir,
 			}).done
 			expectPanelStartup(wrapped)
+			expectReviewProgress(wrapped)
+			const restored = wrapped.events.filter((event) => event.type === "review_progress")
+			expect(restored[0]?.phase).toBe("verify")
+			expect(restored.some((event) => event.phase === "setup")).toBe(false)
 			expect(existsSync(runDir)).toBe(false)
 			const registrationsAfter = execFileSync("git", ["-C", f.checkout, "worktree", "list", "--porcelain"], {
 				encoding: "utf8",

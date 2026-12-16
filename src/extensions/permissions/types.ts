@@ -40,7 +40,11 @@ export type ToolCategory = "readOnly" | "write" | "execute" | "network" | "unkno
 
 export type ClassifierVerdict = "safe" | "requires-confirmation"
 
-/** Risk score returned by the LLM classifier for display in the permission prompt. */
+/**
+ * Risk score returned by the LLM classifier. It is shown in the permission
+ * prompt, and a low score lets a "requires-confirmation" answer run where a
+ * "safe" verdict would.
+ */
 export type RiskScore = "low" | "medium" | "high"
 
 export type ClassifierFailureCode =
@@ -104,6 +108,7 @@ export type ModeChangeReason =
 	| "cloud_spawn_failed" // revert to plan mode when a cloud-agent spawn fails
 	| "command"
 	| "session_start"
+	| "org_policy"
 	| "controller" // ACP/IDE SessionPermissionFlagController setMode callback
 
 export interface PermissionModeState {

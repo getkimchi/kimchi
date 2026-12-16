@@ -13,7 +13,7 @@ import { adminDeleteFacts, adminSearchFacts, runAdminCommand } from "./admin.js"
 import { MEMORY_PRE_REQUEST_TIMEOUT_MS, TURN_RECALL_QUERY_MAX_CHARS } from "./config.js"
 import { createMemoryExtension, type MemorySearcher, memoryEnabledNotice } from "./index.js"
 import { MemoryPanel } from "./memory-panel.js"
-import { getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
+import { bumpMemoryResetEpoch, getSessionMemoryOverride, setSessionMemoryOverride } from "./session-toggle.js"
 import { createMemorySaveTool } from "./tools.js"
 import { createRecallRecorder } from "./trace.js"
 
@@ -86,10 +86,6 @@ function lastCallFor(calls: ReadonlyArray<readonly [string, ...unknown[]]>, key:
 }
 
 function startEvent(prompt: string): BeforeAgentStartEvent {
-	// upstream pi: before_agent_start is a discriminated union — the runtime
-	// handler guards on messageType === "user", so the fixture must emit the
-	// BeforeAgentStartUserEvent shape (systemPromptOptions is unused by the
-	// handler; the double cast keeps the partial literal honest).
 	return {
 		type: "before_agent_start",
 		messageType: "user",
@@ -97,6 +93,16 @@ function startEvent(prompt: string): BeforeAgentStartEvent {
 		systemPromptOptions: undefined,
 		prompt,
 		images: [],
+	} as unknown as BeforeAgentStartEvent
+}
+
+function customStartEvent(): BeforeAgentStartEvent {
+	return {
+		type: "before_agent_start",
+		messageType: "custom",
+		systemPrompt: BASE_PROMPT,
+		systemPromptOptions: undefined,
+		message: { customType: "background-wake", content: "Command finished", display: false },
 	} as unknown as BeforeAgentStartEvent
 }
 
@@ -285,6 +291,99 @@ describe("memory extension", () => {
 		const turn3 = await start(startEvent("third"), fakeCtx)
 		expect(turn2?.systemPrompt).toBe(turn1?.systemPrompt)
 		expect(turn3?.systemPrompt).toBe(turn1?.systemPrompt)
+	})
+
+	it("reattaches an existing digest on custom-message runs without recall or telemetry", async () => {
+		const search = vi.fn(async () => [{ memory: "stable fact", score: 0.9 }])
+		const { api, start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const first = await start(startEvent("first user turn"), fakeCtx)
+		const searchCalls = search.mock.calls.length
+		const telemetryCalls = vi.mocked(api.events.emit).mock.calls.length
+
+		const wake = await start(customStartEvent(), fakeCtx)
+		expect(wake?.systemPrompt).toBe(first?.systemPrompt)
+		expect(search).toHaveBeenCalledTimes(searchCalls)
+		expect(vi.mocked(api.events.emit)).toHaveBeenCalledTimes(telemetryCalls)
+
+		const next = await start(startEvent("next user turn"), fakeCtx)
+		expect(next?.systemPrompt).toBe(first?.systemPrompt)
+	})
+
+	it("reattaches the memory notice without a digest on custom-message runs", async () => {
+		const search = vi.fn(async () => [{ memory: "weak", score: 0.1 }])
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const first = await start(startEvent("first user turn"), fakeCtx)
+		expect(first?.systemPrompt).toBe(`${BASE_PROMPT}${memoryEnabledNotice()}`)
+
+		const wake = await start(customStartEvent(), fakeCtx)
+		expect(wake?.systemPrompt).toBe(first?.systemPrompt)
+		expect(search).toHaveBeenCalledTimes(1)
+	})
+
+	it("adds no memory sections to custom-message runs before the first user run or after a reset", async () => {
+		const search = vi.fn(async () => [{ memory: "stable fact", score: 0.9 }])
+		const { getHandler, start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		expect(await start(customStartEvent(), fakeCtx)).toBeUndefined()
+		expect(search).not.toHaveBeenCalled()
+
+		await start(startEvent("first user turn"), fakeCtx)
+		getHandler("session_compact")({ type: "session_compact" }, fakeCtx)
+		expect(await start(customStartEvent(), fakeCtx)).toBeUndefined()
+		expect(search).toHaveBeenCalledTimes(1)
+	})
+
+	it("invalidates a delivered digest when a store reset happens before a wake", async () => {
+		let calls = 0
+		const search = vi.fn(async () => {
+			calls++
+			return calls === 1 ? [{ memory: "deleted fact", score: 0.9 }] : []
+		})
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const first = await start(startEvent("first user turn"), fakeCtx)
+		expect(first?.systemPrompt).toContain("deleted fact")
+
+		bumpMemoryResetEpoch()
+		expect(await start(customStartEvent(), fakeCtx)).toBeUndefined()
+		expect(calls).toBe(1)
+
+		const next = await start(startEvent("after the store reset"), fakeCtx)
+		expect(next?.systemPrompt).toBe(`${BASE_PROMPT}${memoryEnabledNotice()}`)
+		expect(next?.systemPrompt).not.toContain("deleted fact")
+		expect(calls).toBe(2)
+	})
+
+	it("drops an in-flight digest result if its store is reset before completion", async () => {
+		let resolveSearch: ((value: Array<{ memory: string; score: number }>) => void) | undefined
+		const search = vi.fn(
+			() =>
+				new Promise<Array<{ memory: string; score: number }>>((resolve) => {
+					resolveSearch = resolve
+				}),
+		)
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const pending = start(startEvent("first user turn"), fakeCtx)
+		await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(1))
+		bumpMemoryResetEpoch()
+		resolveSearch?.([{ memory: "deleted during search", score: 0.9 }])
+
+		const result = await pending
+		expect(result?.systemPrompt).not.toContain("deleted during search")
+		expect(search).toHaveBeenCalledTimes(1)
+	})
+
+	it("omits memory on custom-message runs after the session is toggled off", async () => {
+		const search = vi.fn(async () => [{ memory: "stable fact", score: 0.9 }])
+		const { start } = await setup(createMemoryExtension({ createSearcher: async () => ({ search }) }))
+		const ctx = createContext()
+		await start(startEvent("first user turn"), ctx)
+		setSessionMemoryOverride(ctx.sessionManager, false)
+		try {
+			expect(await start(customStartEvent(), ctx)).toBeUndefined()
+			expect(await start(startEvent("disabled user turn"), ctx)).toBeUndefined()
+			expect(search).toHaveBeenCalledTimes(1)
+		} finally {
+			setSessionMemoryOverride(ctx.sessionManager, undefined)
+		}
 	})
 
 	it("emits initial digest delivery once despite cached reattachments", async () => {

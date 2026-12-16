@@ -70,9 +70,15 @@ export async function updateSettings(
 }
 
 /** Serialize first-use questions across processes without holding the settings write lock during a dialog. */
-export async function choosePreference(path: string, confirm: () => Promise<boolean>) {
+export async function choosePreference(
+	path: string,
+	confirm: () => Promise<boolean>,
+	signal?: AbortSignal,
+): Promise<{ enabled: boolean; asked: boolean; aborted?: boolean }> {
+	if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
 	mkdirSync(dirname(path), { recursive: true })
 	for (;;) {
+		if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
 		const { enabled } = readJson(path)
 		if (typeof enabled === "boolean") return { enabled, asked: false }
 		let release: () => Promise<void>
@@ -80,13 +86,27 @@ export async function choosePreference(path: string, confirm: () => Promise<bool
 			release = await lock(`${path}.question`, { realpath: false, retries: 0 })
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error
-			await delay(100)
+			try {
+				await delay(100, undefined, { signal })
+			} catch (waitError) {
+				if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
+				throw waitError
+			}
 			continue
 		}
 		try {
 			const current = readJson(path).enabled
 			if (typeof current === "boolean") return { enabled: current, asked: false }
-			const choice = await updateSettings(path, { enabled: await confirm() }, true)
+			if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
+			let answer: boolean
+			try {
+				answer = await confirm()
+			} catch (error) {
+				if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
+				throw error
+			}
+			if (signal?.aborted) return { enabled: false, asked: false, aborted: true }
+			const choice = await updateSettings(path, { enabled: answer }, true)
 			return { enabled: choice === true, asked: true }
 		} finally {
 			await release()

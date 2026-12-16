@@ -23,6 +23,8 @@ const th = (id = "th", live = false): FoldUnit => ({ kind: "thinking", ref: { id
 const br = (id = "br"): FoldUnit => ({ kind: "breaker", ref: { id } })
 const user = (id = "user"): FoldUnit => ({ kind: "breaker", ref: { id }, turnStart: true })
 
+const decision = (id = "dec"): FoldUnit => ({ kind: "breaker", ref: { id }, decision: true })
+
 const closed = () => false
 
 /** Role summary by unit id: "row", "row+self", "hidden" or "normal". */
@@ -321,6 +323,13 @@ describe("planFold with quiet work", () => {
 		expect(DEFAULT_FOLD_OPTIONS).toEqual({ quiet: false, turnActive: false })
 	})
 
+	it("quiet off also keeps a stopped run's answer visible and prevents one row across the run end", () => {
+		const units = [user(), t("A"), x("answer"), br("runEnd"), t("B")]
+		const p = planFold(units, "all", closed, { quiet: false, turnActive: false })
+		expect(roles(units, p)).toEqual({ user: "normal", A: "normal", answer: "normal", runEnd: "normal", B: "normal" })
+		expect(p.segments).toEqual([])
+	})
+
 	it("makes a one-tool segment a row", () => {
 		const units = [t("A")]
 		const p = qplan(units)
@@ -482,6 +491,55 @@ describe("planFold with quiet work", () => {
 			C: "hidden",
 		})
 		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B", "C"]])
+	})
+
+	it("keeps a leading answer visible when a run-end breaker precedes the next run's tools", () => {
+		const units = [user(), x("answer"), br("runEnd"), t("A"), x("note"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			answer: "normal",
+			runEnd: "normal",
+			A: "row",
+			note: "normal",
+			B: "hidden",
+		})
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B"]])
+	})
+
+	it("hides that leading answer in the next run's row without the breaker", () => {
+		const units = [user(), x("answer"), t("A"), x("note"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toMatchObject({ answer: "hidden", A: "row", note: "normal", B: "hidden" })
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A", "B"]])
+	})
+
+	it("keeps an answer after earlier work visible and splits the next run's row", () => {
+		const units = [user(), t("A"), x("answer"), br("runEnd"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({ user: "normal", A: "row", answer: "normal", runEnd: "normal", B: "row" })
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A"], ["B"]])
+	})
+
+	it("keeps notes between a run's last tool and its answer visible together with the answer", () => {
+		const units = [user(), t("A"), x("note"), x("answer"), br("runEnd"), t("B")]
+		const p = qplan(units, "all")
+		expect(roles(units, p)).toEqual({
+			user: "normal",
+			A: "row",
+			note: "normal",
+			answer: "normal",
+			runEnd: "normal",
+			B: "row",
+		})
+		expect(p.segments.map((s) => ids(s.tools))).toEqual([["A"], ["B"]])
+	})
+
+	it("keeps collapsed thinking normal in idle tools mode at a run end", () => {
+		const units = [user(), qth("th", 2_000), x("answer"), br("runEnd"), t("A")]
+		const p = qplan(units, "tools", quiet)
+		expect(roles(units, p)).toEqual({ user: "normal", th: "normal", answer: "normal", runEnd: "normal", A: "row" })
+		expect(p.segments[0]?.thought).toBeUndefined()
 	})
 
 	it("folds every note when the turn ends with an answer", () => {
@@ -846,5 +904,76 @@ describe("planFold with quiet work: one row per turn under the kept note", () =>
 		const p = qplan(units, "all")
 		expect(segmentIds(p)).toEqual([["A", "between"], ["B"]])
 		expect(roles(units, p)).toEqual({ A: "row", between: "normal", ask: "normal", B: "row" })
+	})
+})
+
+describe("planFold: which rows are still working", () => {
+	const live: FoldOptions = { quiet: true, turnActive: true }
+	const regular: FoldOptions = { ...live, regularTui: true }
+	const collapsedThinking: FoldUnit = { kind: "thinking", ref: { id: "cth" }, live: true, collapsed: true }
+	const u = () => user()
+	const cases: Array<[string, FoldUnit[], FoldMode, FoldOptions, boolean[]]> = [
+		["between tools", [u(), t("A"), t("B")], "all", live, [true]],
+		["while the answer streams", [u(), t("A"), t("B"), x("ans", true)], "all", live, [true]],
+		["run ended", [u(), t("A"), t("B"), x()], "all", { ...live, turnActive: false }, [false]],
+		["older row in tools mode", [u(), t("A"), x(), t("B")], "tools", live, [false, true]],
+		["text after the newest row in tools mode", [u(), t("A"), x()], "tools", live, [true]],
+		["status line after the row", [u(), t("A"), br()], "all", live, [true]],
+		["user decision after the row", [u(), t("A"), decision()], "all", live, [false]],
+		["new work after a decision", [u(), t("A"), decision(), t("B")], "all", live, [false, true]],
+		["row of an earlier turn", [user("u1"), t("A"), user("u2")], "all", live, [false]],
+		["no user message at all", [t("A"), t("B")], "all", live, [true]],
+		["quiet work off", [u(), t("A"), t("B")], "all", { quiet: false, turnActive: true }, [true]],
+		["settled row stays finished", [u(), t("A"), br()], "all", { ...live, settledTool: "A" }, [false]],
+		["new tool in a settled row", [u(), t("A"), t("B")], "all", { ...live, settledTool: "A" }, [true]],
+		["running tool in a settled row", [u(), t("A", { running: true })], "all", { ...live, settledTool: "A" }, [true]],
+		// A one-tool or all-running segment gets no row without quiet work.
+		[
+			"row with a newer tool outside it, tools mode, quiet work off",
+			[u(), t("A"), t("B"), x(), t("C", { running: true })],
+			"tools",
+			{ quiet: false, turnActive: true },
+			[false],
+		],
+		[
+			"row with a newer tool that joins it later, all mode, quiet work off",
+			[u(), t("A"), t("B"), x(), t("C", { running: true })],
+			"all",
+			{ quiet: false, turnActive: true },
+			[true],
+		],
+		[
+			"tool after a status line runs, quiet work off",
+			[u(), t("A"), t("B"), br(), t("C", { running: true })],
+			"all",
+			{ quiet: false, turnActive: true },
+			[false],
+		],
+		[
+			"tool after a status line is done, quiet work off",
+			[u(), t("A"), t("B"), br(), t("C")],
+			"all",
+			{ quiet: false, turnActive: true },
+			[false],
+		],
+		["regular TUI, status line after the row", [u(), t("A"), br()], "all", regular, [false]],
+		["regular TUI, status line before the row", [u(), br(), t("A")], "all", regular, [true]],
+		["regular TUI, answer streams", [u(), t("A"), x("ans", true)], "all", regular, [false]],
+		["regular TUI, note below the row", [u(), t("A"), x()], "all", regular, [false]],
+		["regular TUI, shown thinking below the row", [u(), t("A"), th("th", true)], "all", regular, [false]],
+		["regular TUI, collapsed thinking", [u(), t("A"), collapsedThinking], "all", regular, [true]],
+		["regular TUI, between tools", [u(), x("note"), t("A")], "all", regular, [true]],
+		["regular TUI, a tool runs", [u(), t("A"), x(), t("B", { running: true })], "all", regular, [true]],
+	]
+	it.each(cases)("%s", (_name, units, mode, options, expected) => {
+		expect(planFold(units, mode, closed, options).segments.map((s) => s.inProgress)).toEqual(expected)
+	})
+
+	it.each([
+		["regular", true, false],
+		["fullscreen", false, true],
+	])("an open row in the %s TUI", (_name, regularTui, working) => {
+		const p = planFold([user(), t("A"), t("B")], "all", () => true, { ...live, regularTui })
+		expect(p.segments[0]?.inProgress).toBe(working)
 	})
 })

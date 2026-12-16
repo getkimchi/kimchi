@@ -35,10 +35,13 @@ import { TeleportRefusal } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import remoteWorkspaceExtension from "./index.js"
 import type { RemoteWorkspaceServiceDeps } from "./service.js"
+import type { PublishRemoteWorkspaceEvent } from "./telemetry-events.js"
+
+const emitMock = vi.fn()
 
 function register(): ReturnType<typeof vi.fn> {
 	const registerCommand = vi.fn()
-	remoteWorkspaceExtension({ registerCommand } as unknown as ExtensionAPI)
+	remoteWorkspaceExtension({ registerCommand, events: { emit: emitMock } } as unknown as ExtensionAPI)
 	return registerCommand
 }
 
@@ -67,11 +70,11 @@ afterEach(() => {
 })
 
 describe("remoteWorkspaceExtension", () => {
-	it.each(["Linux", "Darwin"])("registers /remote-workspace on %s", (os) => {
+	it.each(["Linux", "Darwin"])("registers /remote-workspaces on %s", (os) => {
 		m.osType.mockReturnValue(os)
 		const registerCommand = register()
 		expect(registerCommand).toHaveBeenCalledTimes(1)
-		expect(registerCommand.mock.calls[0]?.[0]).toBe("remote-workspace")
+		expect(registerCommand.mock.calls[0]?.[0]).toBe("remote-workspaces")
 		expect(handlerOf(registerCommand).description).toBe("Access remote workspaces and their kimchi sessions")
 	})
 
@@ -88,7 +91,7 @@ describe("remoteWorkspaceExtension", () => {
 	it.each(["rpc", "json", "print"] as const)("explains that %s mode cannot run it", async (mode) => {
 		const ctx = { ...createCommandContext(), mode, hasUI: true }
 		await handlerOf(register()).handler("", ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith("/remote-workspace needs the interactive terminal.", "error")
+		expect(ctx.ui.notify).toHaveBeenCalledWith("/remote-workspaces needs the interactive terminal.", "error")
 		expect(m.runRemoteWorkspace).not.toHaveBeenCalled()
 	})
 
@@ -113,6 +116,13 @@ describe("remoteWorkspaceExtension", () => {
 		const deps = m.createRemoteWorkspaceService.mock.calls[0]?.[0] as RemoteWorkspaceServiceDeps
 		expect(deps.endpoint).toBe("http://fake-api")
 		expect(deps.credentials()).toEqual({ token: "refreshed" })
+	})
+
+	it("publishes usage facts on the event bus", async () => {
+		await handlerOf(register()).handler("", createCommandContext())
+		const publish = m.runRemoteWorkspace.mock.calls[0]?.[2] as PublishRemoteWorkspaceEvent
+		publish("remote-workspace:opened", { success: true, workspaceCount: 2 })
+		expect(emitMock).toHaveBeenCalledWith("remote-workspace:opened", { success: true, workspaceCount: 2 })
 	})
 
 	it("syncs the ssh aliases from each listing", async () => {

@@ -49,6 +49,11 @@ export function harnessSettingsPath(homeDir: string): string {
 	return join(homeDir, ".config", "kimchi", "harness", "settings.json")
 }
 
+/** The fixture's isolated harness settings.json, parsed. */
+export function readHarnessSettings(homeDir: string): Record<string, unknown> {
+	return JSON.parse(readFileSync(harnessSettingsPath(homeDir), "utf-8")) as Record<string, unknown>
+}
+
 /** Merge `patch` into the fixture's isolated harness settings.json. Call from
  *  `seedHome`, after the fixture has seeded its settings file. */
 function patchHarnessSettings(
@@ -69,9 +74,25 @@ function patchHarnessSettings(
 	writeFileSync(settingsPath, JSON.stringify(patch(settings), null, "\t"))
 }
 
+/** Make the fixture an install upgrading from a Kimchi before the auto
+ *  default: drop the permission-mode migration marker the fixture seeds. Call
+ *  after the fixture exists (or from seedHome). */
+export function markAsUpgradedInstall(homeDir: string): void {
+	const { permissionModeMigration: _marker, ...rest } = readHarnessSettings(homeDir)
+	writeFileSync(harnessSettingsPath(homeDir), JSON.stringify(rest, null, "\t"), "utf-8")
+}
+
 /** Set how completed work folds in the fixture's isolated harness settings.json. */
 export function setCollapseWorkMode(homeDir: string, mode: "all" | "tools" | "off"): void {
 	patchHarnessSettings(homeDir, "setCollapseWorkMode", (settings) => ({ ...settings, collapseWork: mode }))
+}
+
+/** Replace the `compaction` settings in the fixture's isolated harness settings.json. */
+export function setCompaction(
+	homeDir: string,
+	compaction: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number },
+): void {
+	patchHarnessSettings(homeDir, "setCompaction", (settings) => ({ ...settings, compaction }))
 }
 
 /** Turn the quiet-work view (resource `extensions.quiet-work`) on or off. */
@@ -192,20 +213,18 @@ export interface CreateKimchiFixtureOptions {
 	 */
 	extraArgs?: string[]
 	/**
-	 * Extra environment variables merged into the launched process env (alongside
-	 * HOME, PI_PACKAGE_DIR, KIMCHI_PERMISSIONS, TERM). Used to seed e.g.
-	 * `KIMCHI_ACTIVE_FERMENT` so session_start auto-resumes a pre-seeded draft
-	 * without the model having to create one.
+	 * Extra environment variables merged into the launched process env alongside
+	 * HOME, PI_PACKAGE_DIR, KIMCHI_PERMISSIONS, and TERM.
 	 */
 	env?: Record<string, string>
 	/**
 	 * Runs AFTER homeDir/workDir are created (and git init, if requested) but
-	 * BEFORE kimchi is launched. Use to seed on-disk state (ferment event
-	 * store, sidecar files) that the session must see at startup. Receives the
+	 * BEFORE kimchi is launched. Use to seed on-disk state that the session
+	 * must see at startup, such as configuration or fixture files. Receives the
 	 * resolved homeDir and workDir, plus the fake server's base URL for records
 	 * that name it. May return `{ env, data }` where `env` is
-	 * merged into the launched process env (e.g. `KIMCHI_ACTIVE_FERMENT`) and
-	 * `data` is exposed on the fixture as `seedResult`. Returning a plain
+	 * merged into the launched process env, and `data` is exposed on the
+	 * fixture as `seedResult`. Returning a plain
 	 * object without this shape is treated as `data` for back-compat.
 	 */
 	seedHome?: (homeDir: string, workDir: string, fakeBaseUrl: string) => SeedHomeResult | unknown
@@ -236,6 +255,13 @@ export interface CreateKimchiFixtureOptions {
 	 * scrollback the hermetic assertions read.
 	 */
 	sessionTuiMode?: "regular" | "fullscreen"
+	/**
+	 * Seeded Collapse work mode (default: "off"). "unset" writes neither the
+	 * key nor the migration marker, so a test sees the real default and the
+	 * real startup migration. A test that needs the marker without the key
+	 * writes it in `seedHome`.
+	 */
+	collapseWork?: "all" | "tools" | "off" | "unset"
 }
 
 export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
@@ -246,11 +272,15 @@ export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
 	startupText?: string
 	/**
 	 * Optional hook that runs AFTER launch but BEFORE the PROMPT_READY wait.
-	 * Use to dismiss startup dialogs (e.g. a ferment resume dialog triggered
-	 * by KIMCHI_ACTIVE_FERMENT) that would otherwise block PROMPT_READY.
+	 * Use to dismiss startup dialogs that would otherwise block PROMPT_READY.
 	 * The hook receives the terminal so it can interact with the UI.
 	 */
 	beforeReady?: (terminal: Terminal) => Promise<void>
+}
+
+function collapseWorkSeed(mode: NonNullable<CreateKimchiFixtureOptions["collapseWork"]>): Record<string, unknown> {
+	if (mode === "unset") return {}
+	return { collapseWork: mode, collapseWorkMigration: 1 }
 }
 
 export async function createKimchiFixture(options: CreateKimchiFixtureOptions): Promise<KimchiFixture> {
@@ -313,6 +343,14 @@ export async function createKimchiFixture(options: CreateKimchiFixtureOptions): 
 					// registration, /mcp routing taken by the built-in). Seed the flag
 					// up front so every E2E launch has the adapter as sole MCP owner.
 					extensions: ["-builtin:mcp"],
+					// Most specs test other features and assert on classic tool
+					// blocks, so pin "off". The marker stops the startup migration
+					// from turning this pinned "off" into "all".
+					...collapseWorkSeed(options.collapseWork ?? "off"),
+					// A fresh install: first-run seeding writes this marker, so the
+					// permission-mode upgrade (and its one-time notice) never runs.
+					// Upgrade specs remove it with markAsUpgradedInstall().
+					permissionModeMigration: 1,
 				},
 				null,
 				"\t",
@@ -441,7 +479,8 @@ export function launchKimchi(
 		// linkage so the child's mode resolution can't inherit the harness's
 		// runtime permission mode via KIMCHI_PERMISSIONS_<parent-session>.
 		"KIMCHI_PARENT_SESSION_ID=",
-		// Drop the harness's agent dir so the child derives its own from HOME.
+		// Drop harness endpoint/cwd overrides so the fixture owns its HTTP traffic.
+		"KIMCHI_BASE_URL=",
 		"KIMCHI_CODING_AGENT_DIR=",
 		"KIMCHI_PERMISSIONS=yolo",
 		// Disable startup network hooks (self-update probe) so the

@@ -211,10 +211,14 @@ the only exceptions to the relative-path requirement.
 
 Static orchestrator, lenses, and follow-ups get only `read`, `grep`, `find`, and
 coordinator panel/submission tools—no Bash, write/edit, or other command tools.
-Executing lenses use focused tests/reproductions rather than a full build or
-full test suite and record exact commands and results. One orchestrator sets up
-worktrees, reviews findings, and may run relevant tests as ordinary background
-Bash. Its asynchronous follow-ups share the lens slot budget and return through
+Executing lenses and follow-ups use focused tests/reproductions and record
+exact commands and results; the orchestrator owns whole-project builds,
+type-checks, and full test suites. A setup recipe may include a build step
+reviewers need, but must not include whole-project type-checks, tests, or lint.
+Setup recipes and shared commands follow the exclusions in
+[review-orchestrator.md](review-orchestrator.md). One orchestrator
+sets up worktrees, reviews findings, and runs relevant tests as ordinary
+background Bash. Its asynchronous follow-ups share the lens slot budget and return through
 `wait_for_results`; see [review-orchestrator.md](review-orchestrator.md).
 
 Static prompts state that execution is unavailable by design rather than being
@@ -342,7 +346,10 @@ still determines Verdict. Notes marked pre-existing or not shown to be related
 do not prove a change failure. `full` means every scoped relevant command chosen completed, whether
 passed or failed; `partial` means some chosen checks could not complete due to
 timeout, missing tool, or environment. Deliberately not running the full
-repository suite is not partial by itself. The same shared helper writes optional
+repository suite is not partial by itself. If no relevant-test outcome was
+accepted before finalization, the panel uses `unknown`; this does not claim that
+tests did or did not run. Coordinator submissions still use only `full`,
+`partial`, or `not_run`. The same shared helper writes optional
 `reviewed`, `checks`, `relevant_tests_failed`, and `completion` fields to
 `summary/final.json`; it does not infer failure from note text, and the
 verdict requires both `suite_outcome.relevant_failures` and non-empty
@@ -355,9 +362,10 @@ with deadline/cutoff time-limit state rather than ordinary cancellation.
 The collapsed block aligns optional reader-facing Reviewed text and Checks with
 Verdict; older/fallback sessions omit Reviewed. Checks says `Relevant tests
 ran` in success green, uses error red for change-related relevant-test failure,
-and uses warning yellow for `Some relevant tests didn't run: <reason>` or
-`Relevant tests didn't run: <reason>` without such a failure. `Code not run
-(static review)` is muted because static mode is a choice, not a failure. A
+and uses warning yellow for `Some relevant tests didn't run: <reason>`,
+`Relevant tests didn't run: <reason>`, or `Relevant-test outcome unknown:
+<reason>` without such a failure. `Code not run (static review)` is muted
+because static mode is a choice, not a failure. A
 warning describes the time limit, failed reviewers, or partial reviewer
 coverage; complete coverage adds no reviewer-finished text. These colours use
 only the TUI theme; NO_COLOR and Markdown preserve the same text without ANSI
@@ -527,9 +535,13 @@ runs emit additive events shaped as:
 to final artifact writing; a successful review ends with `done`. Lens status is
 `queued`, `running`, `submitted`, `failed`, or `cancelled`; `candidates` is that
 lens's submitted candidate count, not the final finding count. Lenses retain
-selection order, and wrap-up uses the persisted lens order. `verify.queued` and
-`verify.running` count follow-ups in those states; `verify.done` counts every
-terminal follow-up, including failed and cancelled work.
+selection order, and wrap-up uses the persisted lens order. Wrap-up's first
+snapshot comes from restored durable panel and orchestration state: a reusable
+final reconciliation starts at Report, unfinished work starts at its derived
+Review or Verify state, and only a session without prior orchestration progress
+starts at Setup. Restoration does not reset candidate or terminal follow-up
+counts. `verify.queued` and `verify.running` count follow-ups in those states;
+`verify.done` counts every terminal follow-up, including failed and cancelled work.
 
 The optional `activity` is one of the widget's fixed coarse labels: `reading
 files`, `running commands`, `starting follow-up`, `follow-up running`, `waiting

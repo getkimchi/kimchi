@@ -97,12 +97,8 @@ ACP clients receive the watch only when they opted into both `prMonitoring` and 
 - Review fixes do not reply on threads, and bot nitpicks count toward the three-repair limit.
 - Normal session shutdown finalizes the active run with best-effort `session_ended` telemetry. Ordinary resume has no active run, so start again with `/ferment`. `/reload` stays silent and restores the active run for continuity. PR Watch resumes monitoring, but automatic repairs need a new grant unless automatic PR watching is enabled globally.
 - Auto mode remains active after the run.
-- Existing `.kimchi/ferments/` V1 runs remain on disk but cannot be resumed with the new `/ferment`.
-
-## Legacy one-shot
-
-Terminal-Bench can still load V1 with `--ferment-oneshot` or `--init-git`. These flags select V1 instead of V3; both extensions are never loaded together. Their behavior and telemetry are unchanged. V1 is otherwise not loaded, and there is no `/ferment-legacy` command.
+- Legacy V1 runs cannot be resumed or migrated. Existing V1 state is retained as historical data and is not read by the current runtime.
 
 ## Telemetry
 
-V3 emits `ferment_v3.started`, `ferment_v3.pr_opened`, `ferment_v3.pr_watch_started`, and `ferment_v3.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active. Legacy `ferment.*` events retain their V1 meaning under the one-shot flags.
+V3 emits `ferment_v3.started`, `ferment_v3.pr_opened`, `ferment_v3.pr_watch_started`, and `ferment_v3.ended` through the existing telemetry extension. Session events carry `session_type: "ferment"` while a V3 run is active.

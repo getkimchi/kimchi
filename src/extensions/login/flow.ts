@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { type Component, Container, type TUI } from "@earendil-works/pi-tui"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
+import { refreshOrgPolicyAfterLogin } from "../../auth/org-policy-lifecycle.js"
 import { shouldReusePreparedOAuthCredential } from "../../auth/short-lived-credential-handoff.js"
 import { authenticateViaBrowser } from "../../cli-auth/index.js"
 import { kimchiSsoExtensionOAuth, loginWithKimchiOauth } from "../../cli-auth/oauth.js"
@@ -137,6 +138,15 @@ export function createKimchiProviderOAuth(authPath: string, owner?: object): Ext
  * models on a bare runtime. Idempotent; wraps `refresh` so sub-providers
  * created by a catalog refresh (updateModelsConfig) get registered too.
  */
+/**
+ * The installOAuth callback for mid-session model-config refreshes — the
+ * startup's own wiring, reusable after boot (see refreshModelConfigForLookup).
+ */
+export function sessionInstallOAuth(agentDir: string): (runtime: ModelRuntime) => void {
+	const authPath = loginAuthPath(agentDir)
+	return (runtime) => installKimchiOAuth(runtime, authPath)
+}
+
 export function installKimchiOAuth(runtime: ModelRuntime, authPath: string, owner: object = runtime): void {
 	const kimchiOAuth = createKimchiProviderOAuth(authPath, owner)
 	const registered = new Set<string>()
@@ -581,6 +591,7 @@ async function configureKimchiToken(
 	// If the process stops between these writes, startup sync repairs auth.json from
 	// config.json on the next launch.
 	options.persistConfig?.()
+	await refreshOrgPolicyAfterLogin()
 	let authSynchronized = false
 	try {
 		await syncKimchiAuth(host.modelRegistry, token)
@@ -656,6 +667,7 @@ export async function completeKimchiSsoLogin(host: KimchiBrowserLoginHost): Prom
 	const organizationId = (credential as { orgId?: string }).orgId
 	try {
 		if (isRegionId(region)) writeRegion(region)
+		await refreshOrgPolicyAfterLogin()
 		host.showStatus?.("Refreshing Kimchi models…")
 		await refreshKimchiModels(credential.access, undefined, {
 			allowCachedFallback: true,

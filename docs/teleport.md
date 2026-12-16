@@ -1,6 +1,6 @@
 # Remote workspace commands
 
-Kimchi can connect to cloud sandboxes (workspaces). This page covers three commands: `/terminal` opens a shell in a workspace, `/sync` copies files between your machine and a workspace, and `/ssh-config` writes ssh aliases for your workspaces. To browse workspaces and run kimchi sessions in them, use `/remote-workspace` (see [remote-workspace.md](remote-workspace.md)).
+Kimchi can connect to cloud sandboxes (workspaces). This page covers three commands: `/terminal` opens a shell in a workspace, `/sync` copies files between your machine and a workspace, and `/ssh-config` writes ssh aliases for your workspaces. To browse workspaces and run kimchi sessions in them, use `/remote-workspaces` (see [remote-workspace.md](remote-workspace.md)).
 
 ## Availability
 
@@ -34,7 +34,7 @@ You reference a workspace by:
 
 ### Session
 
-A **session** is kimchi running in tmux inside a workspace. It keeps running after you leave. `/remote-workspace` lists, starts, attaches and stops sessions. See [remote-workspace.md](remote-workspace.md).
+A **session** is kimchi running in tmux inside a workspace. It keeps running after you leave. Without tmux 3.2 or newer in the workspace, the session stops when you disconnect. `/remote-workspaces` lists, starts, attaches and stops sessions. See [remote-workspace.md](remote-workspace.md).
 
 ---
 
@@ -148,13 +148,13 @@ Write an ssh alias for each of your workspaces, so plain `ssh` and other tools c
 /ssh-config
 ```
 
-It writes one `Host kimchi-<alias>` entry per workspace that has a host to `~/.config/kimchi/ssh_config`. It also adds an `Include` line for that file to `~/.ssh/config`, between marker comments, once. Each alias connects through `kimchi --ssh-proxy`. `/remote-workspace` refreshes the same file each time it lists your workspaces, so you need `/ssh-config` only when you do not use `/remote-workspace`.
+It writes one `Host kimchi-<alias>` entry per workspace that has a host (deleted workspaces are left out) to `~/.config/kimchi/ssh_config`. It also adds an `Include` line for that file to `~/.ssh/config`, between marker comments, once. Each alias connects through `kimchi --ssh-proxy`. `/remote-workspaces` refreshes the same file each time it lists your workspaces, so you need `/ssh-config` only when you do not use `/remote-workspaces`.
 
 ---
 
-### `/remote-workspace`
+### `/remote-workspaces`
 
-`/remote-workspace` lists your workspaces and their sessions without waking any of them. It lets you open a shell, attach to a running session, start a new session, stop a session, rename and delete. See [remote-workspace.md](remote-workspace.md).
+`/remote-workspaces` replaces `/remote-sessions`. It lists your workspaces and their sessions without waking any of them. It lets you open a shell, attach to a running session, start a new session, stop a session, rename and delete. See [remote-workspace.md](remote-workspace.md).
 
 ---
 
@@ -199,7 +199,7 @@ If `rsync` is not on your `PATH`, `/sync` will fail with an install hint. On mac
 
 ### Workspace not found
 
-If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-workspace` to list your available workspaces.
+If you reference a workspace that doesn't exist (or that you don't have access to), authentication will fail. Use `/remote-workspaces` to list your available workspaces.
 
 With SSO, kimchi looks for workspaces and remote runs in the organization you picked at sign-in. Remote runs and workspaces created by older versions were created in your default organization. If one of them is not found, sign in again, pick your default organization, and resume it there.
 

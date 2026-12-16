@@ -285,6 +285,11 @@ export interface ReviewPanelIdentity {
 	outputDir: string
 }
 
+export interface ReviewPanelRestoredProgress {
+	progress: ReviewPanelProgress
+	orchestration: ReviewOrchestrationProgress
+}
+
 export interface WrapUpReviewPanelOptions {
 	ctx: ExtensionContext
 	pi: ExtensionAPI
@@ -297,6 +302,8 @@ export interface WrapUpReviewPanelOptions {
 	signal?: AbortSignal
 	onProgress?: (progress: ReviewPanelProgress) => void
 	onOrchestrationProgress?: (progress: ReviewOrchestrationProgress) => void
+	/** Atomically restored durable state, before any live wrap-up progress. */
+	onRestore?: (progress: ReviewPanelRestoredProgress) => void
 	onChildUsage?: (usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>
 	onUsageDropped?: (dropped: ReviewPanelDroppedUsage) => void
 	parentToolCallId?: string

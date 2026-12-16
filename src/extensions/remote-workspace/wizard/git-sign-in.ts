@@ -2,13 +2,15 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import type { GitApp, GitClient } from "../git-connect/client.js"
 import { openUrlWithFallback } from "../open-url.js"
 import { gitTimeoutText } from "./git-step.js"
-import { type WizardState, withGitApps } from "./state.js"
+import { nextSignInCursor, type WizardState } from "./state.js"
 
 export type WizardUpdate = (fn: (state: WizardState) => WizardState) => void
 
 export interface GitSignInDeps {
 	client: Pick<GitClient, "startLogin" | "waitForConnected">
 	ui: Pick<ExtensionUIContext, "notify">
+	/** Runs after the app connected, also when the user pressed Esc in the same moment. */
+	onConnected?: () => void
 	/** Test seam for the browser opener. */
 	open?: (url: string) => Promise<unknown>
 }
@@ -23,7 +25,7 @@ function markConnected(state: WizardState, app: GitApp): WizardState {
 	const git = { status: "loaded" as const, apps }
 	// A late result of a cancelled run must not end a newer sign-in or move its cursor.
 	if (state.gitSignIn && state.gitSignIn.app.id !== app.id) return { ...state, git }
-	return withGitApps({ ...state, gitSignIn: undefined }, git)
+	return { ...state, gitSignIn: undefined, git, gitCursor: nextSignInCursor(git) }
 }
 
 /**
@@ -60,6 +62,7 @@ export async function runGitSignIn(
 		// The backend has the connection even if Esc came in the same moment, so show it.
 		update((s) => markConnected(s, app))
 		deps.ui.notify(`${provider} connected.`, "info")
+		deps.onConnected?.()
 	} else if (result === "timeout") {
 		fail(gitTimeoutText(provider), "warning")
 	}

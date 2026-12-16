@@ -1,6 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { notifyUser } from "../../utils/notify-user.js"
 import { appendToConfig, type LoadedConfig, projectConfigPath, userConfigPath } from "./config.js"
 import { parseModeString } from "./mode.js"
+import { createPermissionModePicker } from "./mode-picker.js"
 import { getAllowedModes, isModeAllowed } from "./policy.js"
 import { parseRule, stringifyRule } from "./rules.js"
 import { numberedChoices, stripChoiceNumber } from "./select-utils.js"
@@ -11,6 +13,8 @@ export interface CommandDeps {
 	getSession: () => SessionMemory
 	getLoaded: () => LoadedConfig
 	getPermissionMode: (ctx: ExtensionContext) => PermissionMode
+	/** The mode new sessions in this workspace start in per the config files (org-policy clamped). */
+	getSavedDefaultMode: (ctx: ExtensionContext) => PermissionMode
 	setPermissionMode: (ctx: ExtensionContext, mode: PermissionMode) => void
 	rebuildConfigRules: () => void
 	reloadConfig: (ctx: ExtensionContext) => void
@@ -120,21 +124,27 @@ async function openModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise
 		ctx.ui.notify(`current mode: ${deps.getPermissionMode(ctx)}`, "info")
 		return
 	}
+	// Only modes the org policy allows are offered.
+	const modeOptions = MODE_OPTIONS.filter((o) => isModeAllowed(o.mode))
+
+	if (ctx.mode === "tui") {
+		const picked = await ctx.ui.custom<PermissionMode | undefined>((tui, theme, keybindings, done) =>
+			createPermissionModePicker(tui, theme, keybindings, {
+				modes: modeOptions,
+				getCurrentMode: () => deps.getPermissionMode(ctx),
+				getSavedDefaultMode: () => deps.getSavedDefaultMode(ctx),
+				onSelect: (mode) => done(mode),
+				onCancel: () => done(undefined),
+			}),
+		)
+		if (picked) handleMode(ctx, deps, picked)
+		return
+	}
+
+	// ACP/RPC: the generic select dialog every client can render.
 	const current = deps.getPermissionMode(ctx)
 	const marker = (m: PermissionMode) => (m === current ? "●" : "○")
-
 	const CANCEL = "Cancel"
-	// Only modes the org policy allows are offered.
-	const modeOptions = [
-		{ mode: "default" as const, label: "default — ask before each tool call" },
-		{ mode: "plan" as const, label: "plan — read-only exploration" },
-		{ mode: "auto" as const, label: "auto — run freely, classifier guards the rest" },
-		{
-			mode: "yolo" as const,
-			label: "yolo — run freely, no classifier; deny rules enforced unless --dangerously-skip-permissions (DANGER)",
-		},
-	].filter((o) => isModeAllowed(o.mode))
-
 	const choice = await ctx.ui.select(
 		"Select permission mode",
 		numberedChoices([...modeOptions.map((o) => `${marker(o.mode)}  ${o.label}`), CANCEL]),
@@ -147,6 +157,16 @@ async function openModePicker(ctx: ExtensionContext, deps: CommandDeps): Promise
 	if (picked) handleMode(ctx, deps, picked)
 }
 
+const MODE_OPTIONS: ReadonlyArray<{ mode: PermissionMode; label: string }> = [
+	{ mode: "default", label: "default — ask before each tool call" },
+	{ mode: "plan", label: "plan — read-only exploration" },
+	{ mode: "auto", label: "auto — run freely, classifier guards the rest" },
+	{
+		mode: "yolo",
+		label: "yolo — run freely, no classifier; deny rules enforced unless --dangerously-skip-permissions (DANGER)",
+	},
+]
+
 async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior: "allow" | "deny"): Promise<void> {
 	const input = await ctx.ui.input(`Add ${behavior} rule`, "e.g. bash(git:*) or write(src/**)")
 	const text = input?.trim()
@@ -155,7 +175,7 @@ async function promptForRule(ctx: ExtensionContext, deps: CommandDeps, behavior:
 }
 
 const HELP_TEXT = `/permissions — show current mode and rules
-/permissions mode <default|plan|auto|yolo> — switch mode
+/permissions mode <default|plan|auto|yolo> — switch mode (kept as the default for new sessions)
 /permissions allow <rule> — add a session allow rule
 /permissions deny <rule> — add a session deny rule
 /permissions save user|project — persist session rules to config
@@ -226,7 +246,7 @@ function addSessionRule(
 	if (ctx.hasUI) ctx.ui.notify(`permissions: added ${behavior} ${formatRule(rule)}`, "info")
 }
 
-function saveSessionRules(ctx: ExtensionContext, deps: CommandDeps, target: "user" | "project"): void {
+async function saveSessionRules(ctx: ExtensionContext, deps: CommandDeps, target: "user" | "project"): Promise<void> {
 	const rules = deps.getSession().all()
 	if (rules.length === 0) {
 		ctx.ui.notify("no session rules to save", "info")
@@ -235,7 +255,13 @@ function saveSessionRules(ctx: ExtensionContext, deps: CommandDeps, target: "use
 	const path = target === "user" ? userConfigPath() : projectConfigPath(ctx.cwd)
 	const allow = rules.filter((r) => r.behavior === "allow").map((r) => stringifyRule(r))
 	const deny = rules.filter((r) => r.behavior === "deny").map((r) => stringifyRule(r))
-	appendToConfig(path, { allow, deny })
+	try {
+		await appendToConfig(path, { allow, deny })
+	} catch (error) {
+		// An invalid or unreadable file is refused, never replaced by just these rules.
+		notifyUser(ctx, `permissions: couldn't save rules to ${path}: ${(error as Error).message}`, "error")
+		return
+	}
 	deps.reloadConfig(ctx)
 	if (ctx.hasUI) ctx.ui.notify(`permissions: saved ${rules.length} rule(s) to ${path}`, "info")
 }

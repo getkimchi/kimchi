@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { SCOPING_DISCOVERY_GUIDANCE } from "../../extensions/ferment/constants.js"
 import { SHARED_PLANNING_PROCESS } from "./shared-planning-process.js"
 
 describe("SHARED_PLANNING_PROCESS", () => {
@@ -26,15 +25,6 @@ describe("SHARED_PLANNING_PROCESS", () => {
 		const positions = steps.map((step) => SHARED_PLANNING_PROCESS.indexOf(step))
 		for (let i = 1; i < positions.length; i++) {
 			expect(positions[i]).toBeGreaterThan(positions[i - 1])
-		}
-	})
-
-	it("is mode-agnostic and contains no ferment-specific tool references", () => {
-		// Should NOT reference ferment-specific tools
-		const fermentTools = ["propose_ferment_scoping", "confirm_ferment_completion_criteria", "ask_user"]
-
-		for (const tool of fermentTools) {
-			expect(SHARED_PLANNING_PROCESS).not.toContain(tool)
 		}
 	})
 
@@ -197,14 +187,6 @@ describe("SHARED_PLANNING_PROCESS", () => {
 		)
 		expect(SHARED_PLANNING_PROCESS).toContain(
 			"If you cannot see how to fit a step within that budget, split it into smaller steps",
-		)
-	})
-
-	it("flows the step-sizing guidance into the ferment scoping prompt", () => {
-		// SCOPING_DISCOVERY_GUIDANCE embeds SHARED_PLANNING_PROCESS, so the same
-		// step-sizing sentence reaches the ferment planner.
-		expect(SCOPING_DISCOVERY_GUIDANCE).toContain(
-			"every step should fit within ~25% of the active model's context window when implemented",
 		)
 	})
 

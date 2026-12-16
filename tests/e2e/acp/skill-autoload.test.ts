@@ -9,7 +9,7 @@
 // first chat request already carries the skill body wrapped in
 // <system-reminder>, without any skill_view tool call. The session JSONL
 // carries the persisted skill_autoload_loaded entry.
-import { readdirSync, readFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -47,6 +47,7 @@ describe("ACP integration — skill auto-load on prompt keywords", () => {
 	beforeEach(async () => {
 		fixture = await startAcpFixture({
 			artifactName: "acp-skill-autoload",
+			pretrustWorkDir: true,
 			models: [
 				{
 					slug: "basic",
@@ -141,5 +142,33 @@ describe("ACP integration — skill auto-load on prompt keywords", () => {
 		const loaded = entries.filter((e) => e.type === "custom" && e.customType === "skill_autoload_loaded")
 		expect(loaded).toHaveLength(1)
 		expect(loaded[0].data?.matched).toBe("kw:pdf")
+	})
+
+	it("injects the exact entry file for a loose trigger-matched skill", async () => {
+		const skillsDir = join(fixture.workDir, ".kimchi", "skills")
+		const skillFile = join(skillsDir, "loose.md")
+		mkdirSync(skillsDir, { recursive: true })
+		writeFileSync(
+			skillFile,
+			"---\nname: loose\ndescription: Loose skill\ntriggers:\n  prompt:\n    keywords: [loose]\n---\nRead ./notes.md next to this file.",
+		)
+
+		const sessionId = await newSession(fixture, fixture.workDir)
+		const result = (await withTimeout(
+			fixture.conn.request("session/prompt", {
+				sessionId,
+				prompt: [{ type: "text", text: "use loose" }],
+			}),
+			"loose prompt",
+		)) as { stopReason: string }
+		expect(result.stopReason).toBe("end_turn")
+
+		const chatBodies = fixture.fake.requests
+			.filter((r) => r.method === "POST" && r.url?.includes("/chat/completions"))
+			.map((r) => JSON.stringify(r.body))
+		expect(chatBodies.length).toBeGreaterThan(0)
+		expect(chatBodies[0]).toContain("auto-loaded because the prompt matched its declared trigger (kw:loose)")
+		expect(chatBodies[0]).toContain(`Skill file: ${skillFile}`)
+		expect(chatBodies[0]).not.toContain("Skill directory:")
 	})
 })

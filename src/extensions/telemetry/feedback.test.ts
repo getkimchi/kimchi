@@ -6,10 +6,6 @@ import { _getTelemetryCtx, _isTelemetryEnabled } from "./index.js"
 import { _resetSharedAccumulators, TelemetryContext } from "./session-context.js"
 import type { LogRecord } from "./transport.js"
 
-vi.mock("../ferment/index.js", () => ({
-	getActiveFerment: vi.fn(() => undefined),
-}))
-
 const RATING_SURVEY_ID = "01a0c519-1b63-0000-0806-99c16c6d6c18"
 const RATING_Q1_ID = "79c36d2a-4367-4340-b16f-8e9fb5386dca"
 const RATING_Q2_ID = "be146fb0-9838-45f8-998b-8be74067234f"

@@ -148,8 +148,18 @@ describe("thinkingColumnValue", () => {
 		expect(thinkingColumnValue([], true)).toBe("on")
 	})
 
+	it("should render off for a curated-none reasoning model whose thinking cannot be engaged", () => {
+		// KT models: reasoning is inherent, no thinking parameter on the wire,
+		// no level map on the config — the /thinking control is inert.
+		expect(thinkingColumnValue([], true, false)).toBe("off")
+	})
+
+	it("keeps the engageable default at true so unregistered models render unchanged", () => {
+		expect(thinkingColumnValue([], true, undefined)).toBe("on")
+	})
+
 	it("renders the curated empty array as off when the model does not reason", () => {
-		expect(thinkingColumnValue([], false)).toBe("off")
+		expect(thinkingColumnValue([], false, false)).toBe("off")
 	})
 
 	it("renders an absent field (uncurated) as not curated for a reasoning model — levels must not be inferred", () => {

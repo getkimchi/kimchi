@@ -25,6 +25,7 @@ export type {
 	ReviewPanelModelOptions,
 	ReviewPanelPhase,
 	ReviewPanelProgress,
+	ReviewPanelRestoredProgress,
 	ReviewPanelResult,
 	RunReviewPanelOptions,
 	WrapUpReviewPanelOptions,

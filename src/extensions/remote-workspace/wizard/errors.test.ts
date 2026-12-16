@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest"
 import { RemoteAuthError, RemoteNetworkError, RemoteQuotaError } from "../../../sandbox/cloud/types.js"
-import { createErrorMessage, isReadinessTimeout, startErrorMessage } from "./errors.js"
+import { CREDENTIAL_GONE_MESSAGE, createErrorMessage, isReadinessTimeout, startErrorMessage } from "./errors.js"
 
 const TIMEOUT = new RemoteNetworkError("Workspace did not become ready within 600s (last probe: HTTP 503)")
-const NOT_READY = "The workspace did not start in time. Try again from /remote-workspace."
+const NOT_READY = "The workspace did not start in time. Try again from /remote-workspaces."
 
 describe("createErrorMessage", () => {
 	it("maps a quota error to the workspace limit message", () => {
@@ -39,6 +39,19 @@ describe("createErrorMessage", () => {
 		expect(createErrorMessage(err)).toBe("Creation is disabled! Ask an admin, or pick another template.")
 	})
 
+	it("says a selected credential is gone for a rejected secret mapping", () => {
+		const err = new RemoteAuthError("Forbidden", 403, "secret mapping is not effective for caller")
+		expect(createErrorMessage(err)).toBe(
+			"A selected credential is no longer available. Refresh the list on the Credentials step.",
+		)
+		expect(CREDENTIAL_GONE_MESSAGE).toBe(createErrorMessage(err))
+	})
+
+	it("keeps the generic message when a 409 mentions a secret mapping", () => {
+		const err = new RemoteAuthError("Conflict", 409, "secret mapping conflict")
+		expect(createErrorMessage(err)).toBe("Secret mapping conflict. Ask an admin, or pick another template.")
+	})
+
 	it("maps a readiness timeout", () => {
 		expect(createErrorMessage(TIMEOUT)).toBe(NOT_READY)
 	})
@@ -63,7 +76,7 @@ describe("startErrorMessage", () => {
 
 	it("says the workspace exists for any other error", () => {
 		expect(startErrorMessage(new RemoteNetworkError("Missing uri"))).toBe(
-			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspace.",
+			"The workspace was created, but kimchi could not reach it: Missing uri. Try again from /remote-workspaces.",
 		)
 	})
 })

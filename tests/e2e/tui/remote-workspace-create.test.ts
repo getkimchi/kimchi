@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import {
@@ -34,7 +36,7 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				await waitForText(terminal, "Workspace name", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("no workspaces opens the wizard on the Name tab")
@@ -63,9 +65,8 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				expect(viewText(terminal)).toContain("□ Connections")
 				// The Connections step is optional: Continue goes on.
 				terminal.submit("")
-				await waitForText(terminal, "Open credentials in the console…", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "You have no credentials yet.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 
-				terminal.keyDown()
 				terminal.submit("")
 				await waitForText(terminal, "Press Enter to create workspace", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				expect(viewText(terminal)).toContain("Template: node")
@@ -82,7 +83,12 @@ test("a user with no workspace creates one and stops", async ({ terminal }) => {
 				})
 				const created = puts(fake)
 				expect(created).toHaveLength(1)
-				expect(created[0]?.body).toEqual({ description: "shop", options: {}, templateName: "node" })
+				expect(created[0]?.body).toEqual({
+					description: "shop",
+					options: {},
+					spec: { secretMappings: {} },
+					templateName: "node",
+				})
 				expect(fake.calls.some((c) => c.path.endsWith(":resume"))).toBe(false)
 				trace.step("Done stops after one PUT with the name and template")
 			},
@@ -103,15 +109,22 @@ test("the Connections step lists every manually added OAuth app", async ({ termi
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
-				await waitForText(terminal, "Sentry · sentry.io  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "Sentry  not connected", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				await waitForText(terminal, "sentry.io", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				const view = viewText(terminal)
 				expect(view).toContain("Connect your accounts before you create the workspace.")
-				const rows = ["Github · github.com", "Gitlab · gitlab.com", "Sentry · sentry.io"].map((r) => view.indexOf(r))
+				expect(view).toContain("A workspace only gets the tokens that exist when it is created.")
+				expect(view).toMatch(/Github {2}not connected\n {6,}github\.com/)
+				expect(view).toMatch(/Gitlab {2}not connected\n {6,}gitlab\.com/)
+				expect(view).toMatch(/Sentry {2}not connected\n {6,}sentry\.io/)
+				const rows = ["Github  not connected", "Gitlab  not connected", "Sentry  not connected"].map((r) =>
+					view.indexOf(r),
+				)
 				expect(rows.every((i) => i >= 0)).toBe(true)
 				expect(rows).toEqual([...rows].sort((a, b) => a - b))
 				expect(view).not.toContain("Sentry MCP server")
@@ -120,6 +133,109 @@ test("the Connections step lists every manually added OAuth app", async ({ termi
 				terminal.keyEscape()
 				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
 				expect(puts(fake)).toEqual([])
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+const SECRETS = [
+	{ id: "s-npm", env: "NPM_TOKEN", name: "npm publish", hostPattern: "registry.npmjs.org" },
+	{ id: "s-gh", env: "GH_TOKEN", name: "Github token", hostPattern: "github.com" },
+	{ id: "s-aws", env: "AWS_KEY", name: "aws", hostPattern: "amazonaws.com" },
+]
+
+test("unchecking a credential creates the workspace without it", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES, secrets: SECRETS })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-credentials",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspaces")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Your organization has no OAuth apps yet", {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				terminal.submit("")
+				await waitForText(terminal, "> [x] aws", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				const view = viewText(terminal)
+				expect(view).toContain("[x] Github token")
+				expect(view).toContain("[x] npm publish")
+				expect(view).toContain("AWS_KEY · amazonaws.com")
+				expect(view).toContain("GH_TOKEN · github.com")
+				expect(view).toContain("NPM_TOKEN · registry.npmjs.org")
+				const order = ["[x] aws", "[x] Github token", "[x] npm publish"].map((r) => view.indexOf(r))
+				expect(order).toEqual([...order].sort((a, b) => a - b))
+				expect(view).toContain("Add more…")
+				trace.step("every credential starts checked, sorted by name")
+
+				terminal.keyDown()
+				terminal.keyDown()
+				await waitForText(terminal, "> [x] npm publish", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.write(" ")
+				await waitForText(terminal, "> [ ] npm publish", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("Space unchecks the row")
+
+				terminal.submit("")
+				await waitForText(terminal, "Credentials: 2 of 3", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, 'Workspace "', { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				expect(puts(fake).map((c) => c.body)).toEqual([
+					{
+						description: expect.any(String),
+						options: {},
+						spec: { secretMappings: { AWS_KEY: "s-aws", GH_TOKEN: "s-gh" } },
+						templateName: "python",
+					},
+				])
+				trace.step("the create request names only the checked credentials")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("Enter on the credentials step keeps every credential", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: TEMPLATES, secrets: SECRETS })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-all-credentials",
+				responses: [],
+				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspaces")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Python 3.12", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Your organization has no OAuth apps yet", {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				terminal.submit("")
+				await waitForText(terminal, "> [x] aws", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Credentials: all (3)", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, 'Workspace "', { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				expect(puts(fake).map((c) => c.body)).toEqual([
+					{ description: expect.any(String), options: {}, templateName: "python" },
+				])
+				trace.step("the create request leaves the choice to the server, which adds every credential")
 			},
 		)
 	} finally {
@@ -138,7 +254,7 @@ test("cancelling the wizard creates nothing", async ({ terminal }) => {
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.keyEscape()
 				await waitForText(terminal, "No workspace was created", { timeoutMs: INPUT_TIMEOUT_MS })
@@ -166,16 +282,17 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				seedHome: () => ({ env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }),
 			},
 			async (_fixture, trace) => {
-				terminal.submit("/remote-workspace")
+				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "server defaults", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				trace.step("an org without templates offers Default")
 
 				terminal.submit("")
-				// Continue on the Connections step, then Skip on Credentials.
+				// Continue on the Connections step, then on Credentials.
 				terminal.submit("")
-				terminal.keyDown()
+				// The request depends on the list, so it must be loaded.
+				await waitForText(terminal, "You have no credentials yet.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
 				await waitForText(terminal, "Template: Default", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
 				terminal.submit("")
@@ -186,8 +303,64 @@ test("a failed create keeps the answers and shows the server's reason", async ({
 				)
 				expect(viewText(terminal)).toContain("Template: Default")
 				expect(puts(fake)).toHaveLength(1)
-				expect(puts(fake)[0]?.body).toEqual({ description: expect.any(String), options: {} })
+				expect(puts(fake)[0]?.body).toEqual({
+					description: expect.any(String),
+					options: {},
+					spec: { secretMappings: {} },
+				})
 				trace.step("the 403 reason shows on the Create tab with the answers kept")
+			},
+		)
+	} finally {
+		await fake.close()
+	}
+})
+
+test("Default creates the workspace from the repo's kimchi_workspace.yaml", async ({ terminal }) => {
+	const fake = await startFakeRemoteWorkspace({ workspaces: [], templates: [] })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "remote-workspace-create-workspace-file",
+				responses: [],
+				seedHome: (_home, workDir) => {
+					writeFileSync(
+						join(workDir, "kimchi_workspace.yaml"),
+						'resources:\n  cpu: "500m"\negressPolicy:\n  denyByDefault: true\n  allowed:\n    - github.com:443\n',
+					)
+					return { env: { KIMCHI_REMOTE_ENDPOINT: fake.baseUrl } }
+				},
+			},
+			async (_fixture, trace) => {
+				terminal.submit("/remote-workspaces")
+				await waitForText(terminal, "Create your first workspace", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "from kimchi_workspace.yaml", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				expect(viewText(terminal)).not.toContain("server defaults")
+				trace.step("the Default row says it uses the file")
+
+				terminal.submit("")
+				terminal.submit("")
+				await waitForText(terminal, "You have no credentials yet.", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				terminal.submit("")
+				await waitForText(terminal, "Template: Default (from kimchi_workspace.yaml)", {
+					timeoutMs: INPUT_TIMEOUT_MS,
+					full: false,
+				})
+				terminal.submit("")
+				await waitForText(terminal, "is ready", { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
+				expect(puts(fake)).toHaveLength(1)
+				expect(puts(fake)[0]?.body).toEqual({
+					description: expect.any(String),
+					options: {},
+					spec: {
+						resources: { cpu: "500m" },
+						egressPolicy: { denyByDefault: true, allowed: ["github.com:443"] },
+						secretMappings: {},
+					},
+				})
+				trace.step("the create sends the file's values under spec")
 			},
 		)
 	} finally {

@@ -2,7 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai"
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { humanizeContextWindow } from "./extensions/vision-support.js"
-import { getModelLabel, getModelThinkingLevels } from "./models.js"
+import { getModelLabel, getModelThinkingEngageable, getModelThinkingLevels } from "./models.js"
 import { thinkingColumnValue } from "./thinking-levels.js"
 import { truncateLineToWidth } from "./truncate-lines.js"
 
@@ -29,6 +29,7 @@ export function renderModelTable(
 	vision = false,
 	getLevels: (ref: string) => string[] | undefined = getModelThinkingLevels,
 	getLabel: (ref: string) => string | undefined = getModelLabel,
+	getEngageable: (ref: string) => boolean | undefined = getModelThinkingEngageable,
 ): string[] {
 	if (rows.length === 0) return []
 	// A model offered by several providers shows one labelled entry per provider.
@@ -46,9 +47,15 @@ export function renderModelTable(
 	const context = (row: ModelTableRow) => humanizeContextWindow(row.model.contextWindow)
 	const contextW = Math.max(7, ...rows.map((row) => visibleWidth(context(row))))
 	// Capabilities always come from the underlying model: `row.id` is a display
-	// label.
+	// label. A curated-none reasoning model whose thinking cannot be engaged
+	// (no level map on the config) renders "off", not "on" — the /thinking
+	// control is inert for it.
 	const thinking = (row: ModelTableRow) =>
-		thinkingColumnValue(getLevels(`${row.model.provider}/${row.model.id}`), row.model.reasoning)
+		thinkingColumnValue(
+			getLevels(`${row.model.provider}/${row.model.id}`),
+			row.model.reasoning,
+			getEngageable(`${row.model.provider}/${row.model.id}`) ?? true,
+		)
 	const thinkingW = Math.max(8, ...rows.map((row) => visibleWidth(thinking(row))))
 	const fixed = gutter + contextW + thinkingW + 2 + (vision ? 6 : 0) + (vision ? 6 : 4)
 	// Compaction must stay visible even when the description column disappears.

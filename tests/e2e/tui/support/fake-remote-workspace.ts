@@ -24,6 +24,18 @@ export interface FakeRemoteWorkspaceOptions {
 	createFailure?: { status: number; body: unknown }
 	/** The org's OAuth apps, as the oauth-apps API returns them. */
 	oauthApps?: FakeOAuthApp[]
+	/** The user's credentials. */
+	secrets?: FakeSecret[]
+	/** startupcompletedz answers 503 until releaseStartup(), so a test can see a wake in progress. */
+	startupHeld?: boolean
+}
+
+export interface FakeSecret {
+	id: string
+	/** The env name a workspace gets it under. */
+	env: string
+	name: string
+	hostPattern: string
 }
 
 export interface FakeOAuthApp {
@@ -64,6 +76,8 @@ export interface FakeRemoteWorkspace {
 	baseUrl: string
 	/** Every request, including unknown routes (they answer 404). */
 	calls: Array<{ method: string; path: string; body: unknown }>
+	/** Lets startupcompletedz answer 200 again. */
+	releaseStartup(): void
 	close(): Promise<void>
 }
 
@@ -74,7 +88,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	const userId = options.userId ?? "user-fake"
 	const workspaces = (options.workspaces ?? []).map((w) => ({ ...w }))
 	const templates = options.templates ?? []
+	const secrets = options.secrets ?? []
 	let createFailure = options.createFailure
+	let startupHeld = options.startupHeld ?? false
 	const oauthApps = (options.oauthApps ?? []).map((a) => ({
 		...a,
 		callerState: a.callerState ?? "CONNECTION_STATE_UNSPECIFIED",
@@ -141,6 +157,13 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			if (method === "GET" && path === `${orgPath}/workspace-templates`) {
 				return reply(200, { items: templates, nextPageCursor: "" })
 			}
+			if (method === "GET" && path === `${orgPath}/workspaces:getSecretMappings`) {
+				return reply(200, { mappings: Object.fromEntries(secrets.map((s) => [s.env, s.id])) })
+			}
+			if (method === "GET" && path === `${orgPath}/secrets`) {
+				const items = secrets.map(({ id, name, hostPattern }) => ({ id, name, hostPattern }))
+				return reply(200, { items, nextPageCursor: "" })
+			}
 			if (method === "GET" && path === `${orgPath}/oauth-apps`) {
 				return reply(200, { items: oauthApps, nextPageCursor: "" })
 			}
@@ -199,7 +222,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			const worker = workerPath.exec(path)
 			if (worker && find(worker[1])) {
 				const route = worker[2]
-				if (method === "GET" && route === "/api/startupcompletedz") return reply(200, {})
+				if (method === "GET" && route === "/api/startupcompletedz") {
+					return startupHeld ? reply(503, { message: "starting" }) : reply(200, {})
+				}
 			}
 			reply(404, { message: `unexpected route ${method} ${path}` })
 		})
@@ -214,6 +239,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 	return {
 		baseUrl,
 		calls,
+		releaseStartup: () => {
+			startupHeld = false
+		},
 		close: () =>
 			new Promise<void>((resolve, reject) => {
 				server.closeAllConnections()

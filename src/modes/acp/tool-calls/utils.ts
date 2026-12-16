@@ -244,7 +244,10 @@ type ToolCallUpdateFields = {
 	rawOutput?: Record<string, unknown>
 	_meta?: Record<string, unknown>
 }
-export function buildToolCallUpdate({ piToolCallId, ...params }: ToolCallUpdateFields): SessionUpdate {
+export function buildToolCallUpdate({
+	piToolCallId,
+	...params
+}: ToolCallUpdateFields): Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }> {
 	return {
 		sessionUpdate: "tool_call_update",
 		...params,

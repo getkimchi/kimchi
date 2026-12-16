@@ -27,15 +27,12 @@ describe("openUrlWithFallback", () => {
 		expect(open).not.toHaveBeenCalled()
 	})
 
-	it("puts the lead and next lines in the same notice as the link", async () => {
+	it("puts the next line in the same notice as the link", async () => {
 		vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
 		const { ui } = createContext()
-		await openUrlWithFallback(ui, URL, { what: "the Kimchi console", lead: "First.", next: "Then this." })
+		await openUrlWithFallback(ui, URL, { what: "the Kimchi console", next: "Then this." })
 		expect(ui.notify).toHaveBeenCalledTimes(1)
-		expect(ui.notify).toHaveBeenCalledWith(
-			`First.\nOpening the Kimchi console in your browser: ${URL}\nThen this.`,
-			"info",
-		)
+		expect(ui.notify).toHaveBeenCalledWith(`Opening the Kimchi console in your browser: ${URL}\nThen this.`, "info")
 	})
 
 	it("keeps the next step in the warning when the browser cannot be opened", async () => {

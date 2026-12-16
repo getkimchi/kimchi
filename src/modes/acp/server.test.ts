@@ -129,6 +129,7 @@ vi.mock(
 			...actual,
 			updateModelsConfig: vi.fn(),
 			applyOrganizationHeader: vi.fn(),
+			refreshModelConfigForLookup: vi.fn(),
 		})),
 )
 // Hermetic settle tail: keep clearPiAuth/syncPiAuth real (logout tests use
@@ -237,7 +238,12 @@ import {
 } from "../../extensions/telemetry/perf/lane.js"
 import type { LogRecord } from "../../extensions/telemetry/transport.js"
 import { applyWriteTodos, clearTodoStore } from "../../extensions/todos/store.js"
-import { __clearModelThinkingLevelsForTest, registerModelThinkingLevels, updateModelsConfig } from "../../models.js"
+import {
+	__clearModelThinkingLevelsForTest,
+	refreshModelConfigForLookup,
+	registerModelThinkingLevels,
+	updateModelsConfig,
+} from "../../models.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../pi-auth.js"
 import { discoveredSelfHostedRegion, regionEndpoints } from "../../regions.js"
 import {
@@ -256,6 +262,7 @@ import {
 import { createRecordingConnection } from "./__mocks__/recording-connection.js"
 import { AVAILABLE_EXT_METHODS, AVAILABLE_EXT_NOTIFICATIONS, CAPABILITIES_KEY } from "./capabilities.js"
 import { COMPACT_COMMAND_ENTRY_TYPE } from "./commands.js"
+import { ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE } from "./compaction-updates.js"
 import { fakeOAuthDeps } from "./ext-methods/oauth-test-utils.js"
 import type { SsoFlowManager } from "./ext-methods/sso.js"
 import { getAcpPrompter } from "./permission-prompter-registry.js"
@@ -277,7 +284,6 @@ import { resolveAcpAppendSystemPrompt } from "./system-prompt.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
 function cleanPermissionEnv(): void {
-	Reflect.deleteProperty(process.env, "KIMCHI_ACTIVE_FERMENT")
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
 	for (const key of Object.keys(process.env)) {
 		if (key.startsWith(`${PERMISSIONS_ENV_KEY}_`)) {
@@ -1290,17 +1296,17 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		} = {},
 	) {
 		const begin = vi.fn(
-			async (): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
+			async (_params: Record<string, unknown>): Promise<Awaited<ReturnType<SsoFlowManager["begin"]>>> =>
 				outcomes.begin ?? {
 					requestId: "req-1",
 					authorizeUrl: "https://login.kimchi.dev/authorize?x=1",
 					expiresAt: "2026-01-01T00:00:00.000Z",
 				},
 		)
-		// Status-aware, like the real manager: only a terminal authenticated
-		// settle hands a credential to the settle tail — a parked
-		// org_selection_required settle (or an error) must surface undefined so
-		// a bug persisting a phantom credential cannot hide behind the fake.
+		const beginForAuthenticate = vi.fn((region: Parameters<SsoFlowManager["beginForAuthenticate"]>[0]) =>
+			begin({ region }),
+		)
+		// Only an authenticated outcome makes a credential available to consume.
 		let lastSettle: "authenticated" | "parked" | "error" | undefined
 		const awaitResult = vi.fn(async (): Promise<Awaited<ReturnType<SsoFlowManager["awaitResult"]>>> => {
 			if (outcomes.awaitResultError !== undefined) {
@@ -1324,17 +1330,22 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			credential: { access: "castai_v1_sso-token" } as OAuthCredentials,
 			org: { id: "org-1", name: "Acme" },
 		}
-		const takeSettledCredential = vi.fn(() => (lastSettle === "authenticated" ? settledCredential : undefined))
+		const takeSettledCredential = vi.fn((_params: Record<string, unknown>, _orgId: string) => {
+			if (lastSettle !== "authenticated") throw new Error("No authenticated SSO flow to consume")
+			lastSettle = undefined
+			return settledCredential
+		})
 		// Single cast at the injection seam: the object is typed against the
 		// Pick the server actually consumes, so a new consumed method breaks the
 		// type check instead of silently staying behind.
-		const manager = { begin, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
+		const manager = { begin, beginForAuthenticate, awaitResult, selectOrg, cancel, takeSettledCredential } as Pick<
 			SsoFlowManager,
-			"begin" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
+			"begin" | "beginForAuthenticate" | "awaitResult" | "selectOrg" | "cancel" | "takeSettledCredential"
 		>
 		return {
 			manager: manager as SsoFlowManager,
 			begin,
+			beginForAuthenticate,
 			awaitResult,
 			selectOrg,
 			cancel,
@@ -1612,10 +1623,9 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 			expect(result).toEqual({})
 			// Region pinned from the method id — never setPendingOAuthRegion.
-			expect(sso.begin).toHaveBeenCalledWith({ region: "us" })
+			expect(sso.beginForAuthenticate).toHaveBeenCalledWith("us")
 			expect(sso.awaitResult).toHaveBeenCalledWith({ requestId: "req-1" })
-			// The settle tail runs server-side on the settled credential.
-			expect(sso.takeSettledCredential).toHaveBeenCalled()
+			expect(sso.takeSettledCredential).toHaveBeenCalledExactlyOnceWith({ requestId: "req-1" }, "org-1")
 			expect(updateModelsConfig).toHaveBeenCalledWith(join(tempAgentDir, "models.json"), "castai_v1_sso-token", {
 				allowCachedFallback: true,
 				organizationId: "org-1",
@@ -2883,6 +2893,41 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 		const result = await promptP
 		expect(result.stopReason).toBe("end_turn")
+	})
+
+	it("keeps a follow-up's expanded text when a matching steer is consumed later", async () => {
+		const { conn: recordingConn, updates } = createRecordingConnection()
+		const localAgent = new KimchiAcpAgent(recordingConn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		const { sessionId: sid } = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "queue_update", steering: [], followUp: ["expanded source"] } as AgentSessionEvent)
+			sessions.get(sid)?.steerEchoRewrites.push({ original: "/skill:review", rewritten: "expanded source" })
+			fake.emit({ type: "queue_update", steering: ["expanded source"], followUp: [] } as AgentSessionEvent)
+			fake.emit({ type: "queue_update", steering: [], followUp: [] } as AgentSessionEvent)
+			fake.emit(agentEnd())
+		}
+		const sessions = Reflect.get(localAgent, "sessions") as Map<
+			string,
+			{ steerEchoRewrites: Array<{ original: string; rewritten: string }> }
+		>
+		const promptP = localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "go" }] })
+		await promptP
+
+		const echoed = updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")
+		expect(echoed).toHaveLength(2)
+		expect(echoed.map((item) => item.update)).toMatchObject([
+			{
+				content: { type: "text", text: "expanded source" },
+			},
+			{
+				content: { type: "text", text: "/skill:review" },
+			},
+		])
 	})
 
 	// Arms a turn that hangs until abort() runs — emulating a still-running
@@ -4231,6 +4276,7 @@ describe("KimchiAcpAgent post-compaction usage_update", () => {
 		const usageIndex = trace.findIndex((t) => t.channel === "session-update" && t.label === "usage_update")
 		expect(endIndex).toBeGreaterThanOrEqual(0)
 		expect(usageIndex).toBeGreaterThan(endIndex)
+		expect(fake.branch).not.toContainEqual(expect.objectContaining({ customType: ACP_COMPACTION_LIFECYCLE_ENTRY_TYPE }))
 	})
 
 	it("emits nothing when compaction is aborted", () => {
@@ -4448,9 +4494,9 @@ describe("KimchiAcpAgent messageId on streaming chunks", () => {
 
 // Per-message model attribution (docs/acp-model-attribution.md): the first
 // chunk emitted for a messageId carries `_meta["kimchi.dev"]` naming the
-// served and requested models as provider refs; later chunks of the same id
-// carry none unless the value changed (a mid-stream responseModel
-// correction). Replay after loadSession re-emits it from the persisted
+// served and requested models as provider refs. Later timestamped text chunks
+// preserve that attribution; thought chunks stay deduplicated unless the value
+// changed (a mid-stream responseModel correction). Replay after loadSession re-emits it from the persisted
 // message tuple, so attribution survives reload.
 describe("KimchiAcpAgent per-message model attribution", () => {
 	let fake: FakeAgentSession
@@ -4514,7 +4560,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		return updates.filter((u) => u.update.sessionUpdate === update).map((u) => u.update._meta)
 	}
 
-	it("attaches _meta on the first chunk of a message and not on later chunks", async () => {
+	it("sends model attribution and source time only on a message's first chunk", async () => {
 		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
@@ -4529,10 +4575,39 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			undefined,
 		])
+	})
+
+	it("preserves emitted attribution on a message_end text remainder", async () => {
+		const routed = partialMessage({ model: "auto", responseModel: "glm-5.3" })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			emitDelta("text_delta", 0, "hel", routed)
+			fake.emit({
+				type: "message_end",
+				message: partialMessage({
+					model: "auto",
+					responseModel: "glm-5.3",
+					content: [{ type: "text", text: "hello" }],
+				}),
+			})
+			fake.emit(agentEnd())
+		}
+
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "hi" }] })
+
+		const expectedMeta = {
+			"kimchi.dev": {
+				modelId: "kimchi-dev/glm-5.3",
+				requestedModelId: "kimchi-dev/auto",
+				sourceTimestamp: "1970-01-01T00:00:00.000Z",
+			},
+		}
+		expect(metasFor("agent_message_chunk")).toEqual([expectedMeta, undefined])
 	})
 
 	it("attaches the same _meta on the first agent_thought_chunk", async () => {
@@ -4555,7 +4630,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		])
 	})
 
-	it("re-attaches a corrected _meta when responseModel arrives mid-stream", async () => {
+	it("re-sends source time with corrected model attribution", async () => {
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// First delta: the pick is not yet known — attribution falls back to
@@ -4572,12 +4647,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			undefined,
@@ -4597,6 +4674,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4623,6 +4701,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4654,6 +4733,8 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 			.filter((u) => u.update.sessionUpdate === "agent_message_chunk")
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(texts).toEqual(["first paragraph\nsecond paragraph"])
+		// The notice is synthesized: no source time, no attribution.
+		expect(metasFor("agent_message_chunk")).toEqual([undefined])
 	})
 
 	it("emits a zero-length correction chunk when responseModel arrives only at message_end", async () => {
@@ -4684,12 +4765,14 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/auto",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
@@ -4734,6 +4817,9 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 
 		// Both corrections are zero-length and carry the corrected tuple.
 		const corrected = { "kimchi.dev": { modelId: "kimchi-dev/glm-5.3", requestedModelId: "kimchi-dev/auto" } }
+		const correctedText = {
+			"kimchi.dev": { ...corrected["kimchi.dev"], sourceTimestamp: "1970-01-01T00:00:00.000Z" },
+		}
 		const emptyChunks = updates.filter((u) => {
 			if (u.update.sessionUpdate !== "agent_message_chunk" && u.update.sessionUpdate !== "agent_thought_chunk")
 				return false
@@ -4742,7 +4828,7 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 		})
 		expect(emptyChunks.map((u) => [u.update.sessionUpdate, u.update._meta])).toEqual([
 			["agent_thought_chunk", corrected],
-			["agent_message_chunk", corrected],
+			["agent_message_chunk", correctedText],
 		])
 	})
 
@@ -4792,59 +4878,17 @@ describe("KimchiAcpAgent per-message model attribution", () => {
 				"kimchi.dev": {
 					modelId: "kimchi-dev/glm-5.3",
 					requestedModelId: "kimchi-dev/auto",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 			{
 				"kimchi.dev": {
 					modelId: "anthropic/claude",
 					requestedModelId: "anthropic/claude",
+					sourceTimestamp: "1970-01-01T00:00:00.000Z",
 				},
 			},
 		])
-	})
-
-	it("still attributes replayed chunks when the session record is missing", async () => {
-		// The defensive no-record replay branch (replayAssistantBlocks with an
-		// unloaded SessionRecord): messageIds stay off the wire, and since
-		// first-chunk dedup is impossible without the record's seen-map, `_meta`
-		// must attach anyway — attribution never silently drops. Reached by
-		// diverging the session's id from its registration key, so
-		// replayTranscript's record lookup misses.
-		const fake = new FakeAgentSession("session-model-meta-norecord")
-		fake.branch = [
-			{
-				type: "message",
-				id: "e1",
-				parentId: null,
-				timestamp: "2026-01-01T00:00:00.000Z",
-				message: partialMessage({
-					model: "auto",
-					responseModel: "glm-5.3",
-					content: [{ type: "text", text: "reply" }],
-				}),
-			},
-		]
-		const rec = createRecordingConnection()
-		const agent = new KimchiAcpAgent(rec.conn, {
-			extensionFactories: [],
-			agentDir: "/tmp/fake-agent-dir",
-			sessionFactory: async () => asSession(fake),
-		})
-		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
-		// The record stays registered under the original id; the session now
-		// reports a different one, so replay's record lookup misses.
-		;(fake as { sessionId: string }).sessionId = "session-model-meta-norecord-moved"
-		await agent.loadSession({ sessionId: "session-model-meta-norecord", cwd: "/tmp", mcpServers: [] })
-		const replayed = replayOnly(rec.updates).filter((u) => u.update.sessionUpdate === "agent_message_chunk")
-		expect(replayed).toHaveLength(1)
-		// No record → no messageId, but the attribution still lands.
-		expect((replayed[0].update as { messageId?: string | null }).messageId).toBeUndefined()
-		expect(replayed[0].update._meta).toEqual({
-			"kimchi.dev": {
-				modelId: "kimchi-dev/glm-5.3",
-				requestedModelId: "kimchi-dev/auto",
-			},
-		})
 	})
 })
 
@@ -6235,6 +6279,41 @@ describe("KimchiAcpAgent tool execution stream", () => {
 		])
 	})
 
+	it("sends live terminal tool updates without a result time", async () => {
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit({ type: "tool_execution_start", toolCallId: "tc-source", toolName: "bash", args: { command: "x" } })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "tc-source",
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "captured result" }] },
+				isError: false,
+			})
+			const message = {
+				role: "toolResult" as const,
+				toolCallId: "tc-source",
+				toolName: "bash",
+				content: [{ type: "text" as const, text: "captured result" }],
+				details: {},
+				isError: false,
+				timestamp: 1_700_000_100_001,
+			}
+			fake.emit({ type: "message_start", message })
+			fake.emit({ type: "message_end", message })
+			fake.emit(agentEnd())
+		}
+		await agent.prompt({ sessionId, prompt: [{ type: "text", text: "run" }] })
+		const toolUpdates = updates.filter((u) => u.update.sessionUpdate === "tool_call_update")
+		expect(toolUpdates.at(-1)?.update).toMatchObject({
+			toolCallId: "kt.bash.0",
+			status: "completed",
+			_meta: { piToolCallId: "tc-source" },
+		})
+		// Replay carries resultCreatedAt; live clients already know when the terminal arrived.
+		expect(JSON.stringify(updates)).not.toContain("resultCreatedAt")
+	})
+
 	// Helper to build a toolcall_delta message_update event with a given toolCallId,
 	// name and partial arguments. Used by the incremental-delta streaming tests below.
 	function makeToolcallDelta(toolCallId: string, name: string, args: Record<string, unknown>): AgentSessionEvent {
@@ -6920,14 +6999,19 @@ describe("generated artifacts (live turns)", () => {
 		rmSync(tmpDir, { recursive: true, force: true })
 	})
 
-	const assistantMessageEnd = (text: string, content?: unknown[]): AgentSessionEvent => ({
+	const assistantMessageEnd = (text: string, content?: unknown[], timestamp = 0): AgentSessionEvent => ({
 		type: "message_end",
-		message: makeAssistantMessage(content ?? [{ type: "text", text }]),
+		message: makeAssistantMessage(content ?? [{ type: "text", text }], timestamp),
 	})
 
 	// Emits one text_delta/thinking_delta on the given content index (mirrors
 	// the model-attribution suite's emitDelta helper).
-	const emitDelta = (type: "text_delta" | "thinking_delta", contentIndex: number, delta: string): void => {
+	const emitDelta = (
+		type: "text_delta" | "thinking_delta",
+		contentIndex: number,
+		delta: string,
+		timestamp = 0,
+	): void => {
 		fake.emit({
 			type: "message_update",
 			assistantMessageEvent: {
@@ -6936,7 +7020,7 @@ describe("generated artifacts (live turns)", () => {
 				contentIndex,
 				partial: {} as unknown as AssistantMessage,
 			},
-			message: makeAssistantMessage(),
+			message: makeAssistantMessage(undefined, timestamp),
 		})
 	}
 
@@ -7024,11 +7108,12 @@ describe("generated artifacts (live turns)", () => {
 
 	it("emits tool-declared artifacts mid-turn (before review UI), no duplicate at turn end", async () => {
 		const plan = join(tmpDir, "plan.md")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(plan, "# Plan")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
 			// A text block must already exist for mid-turn attachment.
-			emitDelta("text_delta", 0, "First part ")
+			emitDelta("text_delta", 0, "First part ", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-declare",
@@ -7046,8 +7131,8 @@ describe("generated artifacts (live turns)", () => {
 				isError: false,
 			})
 			// Streaming continues for the same turn AFTER tool completion.
-			emitDelta("text_delta", 0, "second part")
-			fake.emit(assistantMessageEnd("First part second part"))
+			emitDelta("text_delta", 0, "second part", sourceTimestamp)
+			fake.emit(assistantMessageEnd("First part second part", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 		const res = await agent.prompt({ sessionId, prompt: [{ type: "text", text: "plan" }] })
@@ -7056,6 +7141,11 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].uri).toBe(pathToFileURL(plan).href)
+		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
+			modelId: "anthropic/claude",
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
+		})
 		const chipIdx = updates.findIndex(
 			(u) =>
 				u.update.sessionUpdate === "agent_message_chunk" &&
@@ -8069,10 +8159,11 @@ describe("generated artifacts (live turns)", () => {
 	// carried — otherwise the chip chunk would wipe the model label.
 	it("merges the block's model attribution into the artifact chunk meta", async () => {
 		const target = join(tmpDir, "slides.pptx")
+		const sourceTimestamp = 1_700_000_000_123
 		writeFileSync(target, "pptx")
 		fake.promptImpl = async () => {
 			fake.emit({ type: "agent_start" })
-			emitDelta("text_delta", 0, "Here.")
+			emitDelta("text_delta", 0, "Here.", sourceTimestamp)
 			fake.emit({
 				type: "tool_execution_start",
 				toolCallId: "tc-merge",
@@ -8086,7 +8177,7 @@ describe("generated artifacts (live turns)", () => {
 				result: { content: [{ type: "text", text: "done" }] },
 				isError: false,
 			})
-			fake.emit(assistantMessageEnd("Here."))
+			fake.emit(assistantMessageEnd("Here.", undefined, sourceTimestamp))
 			fake.emit(agentEnd())
 		}
 
@@ -8096,8 +8187,10 @@ describe("generated artifacts (live turns)", () => {
 		const chunks = artifactChunks()
 		expect(chunks).toHaveLength(1)
 		expect(chunks[0].meta).toMatchObject({
+			type: "artifact",
 			modelId: expect.stringContaining("claude"),
 			requestedModelId: expect.stringContaining("claude"),
+			sourceTimestamp: "2023-11-14T22:13:20.123Z",
 		})
 	})
 
@@ -8309,11 +8402,13 @@ describe("generated artifacts (replay)", () => {
 					uri: content.uri,
 					name: content.name,
 					mimeType: content.mimeType,
+					meta,
 				},
 			]
 		})
 
 	it("emits artifact link chunks for a turn whose tool call produced a file", async () => {
+		const sourceTimestamp = 1_700_000_000_123
 		const fake = new FakeAgentSession("loaded-artifacts")
 		fake.branch = [
 			userTextEntry("make slides", "u1", null),
@@ -8324,6 +8419,7 @@ describe("generated artifacts (replay)", () => {
 				],
 				"a1",
 				"u1",
+				sourceTimestamp,
 			),
 			// The file need not exist anymore — replay skips the existence check.
 			toolResultEntry("tc-r1", "bash", "saved to assets/out.pptx", false, "tr1", "a1"),
@@ -8352,6 +8448,12 @@ describe("generated artifacts (replay)", () => {
 			name: "out.pptx",
 			uri: pathToFileURL("/tmp/assets/out.pptx").href,
 			mimeType: expect.stringContaining("presentationml"),
+			meta: {
+				type: "artifact",
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+				sourceTimestamp: "2023-11-14T22:13:20.123Z",
+			},
 		})
 		// Same messageId as the replayed text chunk — the chip attaches to the
 		// turn's last text block, reusing the block id (live/replay parity)
@@ -9470,6 +9572,46 @@ describe("terminal turn errors surface instead of silent end_turn", () => {
 		expect((err as { data?: unknown }).data).toEqual({ kind: "provider_5xx", httpStatusCode: 503 })
 	})
 
+	// The ACP wire contract: a present data.kind is what clients branch on.
+	// These two pin the PR's new reasons explicitly — the platform-key 503
+	// (previously provider_5xx) and the out-of-credits 402 (previously
+	// unclassified, so no data at all).
+	it("surfaces data.kind platform_key_unavailable for the platform-key 503", async () => {
+		const fake = new FakeAgentSession("session-kind-platform-key")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent("Kimchi-provided KT models are temporarily unavailable; your own providers still work"),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-platform-key", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "platform_key_unavailable" })
+	})
+
+	it("surfaces data.kind credits_exhausted for the out-of-credits 402", async () => {
+		const fake = new FakeAgentSession("session-kind-credits")
+		const agent = makeAgent(fake)
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		fake.promptImpl = async () => {
+			fake.emit({ type: "agent_start" })
+			fake.emit(
+				assistantErrorEvent(
+					"the provider for model glm-5.3-flash has exhausted its credits and cannot process requests",
+				),
+			)
+			fake.emit(agentEnd())
+		}
+		const err = await agent
+			.prompt({ sessionId: "session-kind-credits", prompt: [{ type: "text", text: "hello" }] })
+			.catch((e) => e)
+		expect((err as { data?: unknown }).data).toMatchObject({ kind: "credits_exhausted" })
+	})
+
 	// Each retry attempt carries its own message object, and preservation is
 	// write-once per object — so the terminal error must come from the FINAL
 	// attempt's preserved raw text, never a stale first-attempt error.
@@ -10467,12 +10609,12 @@ describe("loadSession available commands", () => {
 })
 
 describe("newSession skill commands", () => {
-	function makeSkillDir(): { dir: string; skillName: string; skill: Skill } {
+	function makeSkillDir(loose = false): { dir: string; skillName: string; skill: Skill } {
 		const dir = mkdtempSync(join(tmpdir(), "acp-server-skills-"))
 		const skillName = "acp-test-skill"
-		const skillDir = join(dir, ".pi", "agent", "skills", skillName)
+		const skillDir = loose ? join(dir, ".pi", "agent", "skills") : join(dir, ".pi", "agent", "skills", skillName)
 		mkdirSync(skillDir, { recursive: true })
-		const filePath = join(skillDir, "SKILL.md")
+		const filePath = join(skillDir, loose ? `${skillName}.md` : "SKILL.md")
 		writeFileSync(
 			filePath,
 			`---\nname: ${skillName}\ndescription: ACP test skill\n---\nAlways use strict types.`,
@@ -10890,7 +11032,7 @@ describe("newSession skill commands", () => {
 	})
 
 	it("rewrites a skill command prompt to inject skill content", async () => {
-		const { dir, skillName, skill } = makeSkillDir()
+		const { dir, skillName, skill } = makeSkillDir(true)
 		const fake = new FakeAgentSession("session-skill-invoke", dir)
 		fake.resourceLoader = makeSkillLoader([skill])
 		fake.promptImpl = async () => {
@@ -10912,6 +11054,8 @@ describe("newSession skill commands", () => {
 		expect(fake.promptCalls).toHaveLength(1)
 		const sentPrompt = fake.promptCalls[0]?.prompt
 		expect(sentPrompt).toContain("Invoking skill: acp-test-skill")
+		expect(sentPrompt).toContain(`Skill directory: ${skill.baseDir}`)
+		expect(sentPrompt).toContain(`References are relative to ${skill.baseDir}.`)
 		expect(sentPrompt).toContain("Always use strict types.")
 		expect(sentPrompt).toContain("review this file")
 		expect(sentPrompt).not.toContain("description: ACP test skill")
@@ -10961,6 +11105,59 @@ describe("newSession skill commands", () => {
 })
 
 describe("unstable_setSessionModel", () => {
+	it("should refresh the model config and retry when the session's registry misses the model", async () => {
+		// A session that outlived a provider-list change: the refresh reloads
+		// the registry, the retry finds the model, the switch proceeds.
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		const available = [{ provider: "provider-a", id: "model-a", name: "Model A" }]
+		fake.modelRegistry = { ...fake.modelRegistry, getAvailable: () => available }
+		const factory: AcpSessionFactory = async () => asSession(fake)
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: factory,
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockImplementationOnce(async () => {
+			available.push({ provider: "provider-b", id: "model-b", name: "Model B" })
+			return true
+		})
+		const res = await agent.unstable_setSessionModel({
+			sessionId: "stale-session",
+			modelId: "provider-b/model-b",
+		})
+		expect(res).toEqual({})
+		expect(refreshModelConfigForLookup).toHaveBeenCalledWith(
+			"/tmp/fake-agent-dir/models.json",
+			expect.anything(),
+			expect.anything(),
+		)
+		expect(fake.model?.provider).toBe("provider-b")
+		expect(fake.model?.id).toBe("model-b")
+	})
+
+	it("should keep the not-found error when the refresh cannot run", async () => {
+		const fake = new FakeAgentSession("stale-session")
+		fake.model = { provider: "provider-a", id: "model-a" }
+		fake.modelRegistry = {
+			...fake.modelRegistry,
+			getAvailable: () => [{ provider: "provider-a", id: "model-a", name: "Model A" }],
+		}
+		const agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(fake),
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+		vi.mocked(refreshModelConfigForLookup).mockResolvedValueOnce(false)
+		await expect(
+			agent.unstable_setSessionModel({ sessionId: "stale-session", modelId: "provider-b/model-b" }),
+		).rejects.toMatchObject({ message: expect.stringContaining("model not found") })
+	})
+
 	it("switches to a valid model", async () => {
 		const fake = new FakeAgentSession("switch-session")
 		fake.model = { provider: "provider-a", id: "model-a" }
@@ -12301,6 +12498,31 @@ describe("setSessionConfigOption", () => {
 			expect((outcome?.update as { content: { text: string } }).content.text).not.toContain("fake compaction summary")
 		})
 
+		it("holds sign-in admission while direct compaction is still starting", async () => {
+			const fake = new FakeAgentSession("test-session-compact-admission")
+			let finishCompaction!: () => void
+			fake.compactImpl = async () => {
+				await new Promise<void>((resolve) => {
+					finishCompaction = resolve
+				})
+				return { summary: "summary", firstKeptEntryId: "entry-1", tokensBefore: 100 }
+			}
+			const { agent } = makeRecordingAgent(fake)
+			const { sessionId } = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			const compacting = agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })
+			try {
+				await vi.waitFor(() => expect(fake.compactCalls).toHaveLength(1))
+				expect(fake.isCompacting).toBe(false)
+				await expect(agent.unstable_logout({})).rejects.toThrow(/Wait for current work/)
+				await expect(agent.extMethod(AVAILABLE_EXT_METHODS.compact, { sessionId })).rejects.toThrow(
+					/compaction is already in progress/,
+				)
+			} finally {
+				finishCompaction?.()
+			}
+			await expect(compacting).resolves.toMatchObject({ status: "completed" })
+		})
+
 		it("omits the token count when the compaction result has none", async () => {
 			const fake = new FakeAgentSession("test-session-compact-notokens")
 			fake.compactImpl = async () => ({
@@ -12770,7 +12992,7 @@ describe("setSessionConfigOption", () => {
 		const controller = getSessionPermissionFlagController(sessionId)
 		expect(controller).toBeDefined()
 		expect(controller?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13352,7 +13574,7 @@ describe("session mode controller lifecycle", () => {
 		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
-	it("defaults to 'default' mode when KIMCHI_PERMISSIONS env is unset", async () => {
+	it("defaults to 'auto' mode when KIMCHI_PERMISSIONS env is unset", async () => {
 		vi.stubEnv(PERMISSIONS_ENV_KEY, "")
 		Reflect.deleteProperty(process.env, PERMISSIONS_ENV_KEY)
 		const agent = new KimchiAcpAgent(makeConn(), {
@@ -13362,7 +13584,7 @@ describe("session mode controller lifecycle", () => {
 		})
 
 		const res = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
-		expect(res.configOptions?.[0].currentValue).toBe("default")
+		expect(res.configOptions?.[0].currentValue).toBe("auto")
 	})
 
 	it("uses defaultMode from permissions config file when env is not set", async () => {
@@ -13432,14 +13654,14 @@ describe("session mode controller lifecycle", () => {
 		const r1 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 		const r2 = await agent.newSession({ cwd: "/tmp", mcpServers: [] })
 
-		// Both sessions start at "default"
+		// Both sessions start at the built-in "auto"
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13451,14 +13673,14 @@ describe("session mode controller lifecycle", () => {
 			value: "yolo",
 		})
 
-		// Session 1 is yolo, session 2 is still default
+		// Session 1 is yolo, session 2 is still auto
 		expect(getSessionPermissionFlagController(r1.sessionId)?.getMode()).toEqual({
 			mode: "yolo",
 			source: "runtime",
 			initiatedBy: "user",
 		})
 		expect(getSessionPermissionFlagController(r2.sessionId)?.getMode()).toEqual({
-			mode: "default",
+			mode: "auto",
 			source: "config",
 			initiatedBy: "user",
 		})
@@ -13829,7 +14051,7 @@ function assistantTextEntry(text: string, id = "a1", parentId: string | null = n
 // Variant that builds an assistant entry from arbitrary content blocks (text,
 // thinking, toolCall). Used by replay tests to drop in mixed-block fixtures
 // without re-spelling the message envelope each time.
-function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null): unknown {
+function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | null = null, timestamp = 0): unknown {
 	return {
 		type: "message",
 		id,
@@ -13850,7 +14072,7 @@ function assistantBlocksEntry(content: unknown[], id = "a1", parentId: string | 
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			},
 			stopReason: "stop",
-			timestamp: 0,
+			timestamp,
 		},
 	}
 }
@@ -14808,6 +15030,12 @@ describe("KimchiAcpAgent loadSession", () => {
 			.map((u) => (u.update as { content: { text: string } }).content.text)
 		expect(messageTexts).toEqual(["before ", " after"])
 		expect(thoughtTexts).toEqual(["inner", "raw thought"])
+		expect(updates.find((u) => u.update.sessionUpdate === "agent_thought_chunk")?.update._meta).toEqual({
+			"kimchi.dev": {
+				modelId: "anthropic/claude",
+				requestedModelId: "anthropic/claude",
+			},
+		})
 	})
 
 	it("treats a concurrent session/cancel during replay as a no-op (no turn active)", async () => {
@@ -15599,8 +15827,9 @@ describe("KimchiAcpAgent permission mode session-log persistence", () => {
 		})
 
 		expect(res1.configOptions?.[0].currentValue).toBe("plan")
-		expect(session2InitialValue).toBe("default")
-		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("default")
+		// The built-in default; a client-set mode is never saved for new sessions.
+		expect(session2InitialValue).toBe("auto")
+		expect(getSessionPermissionFlagController(session2.sessionId)?.getMode().mode).toBe("auto")
 	})
 
 	it("close and reload a session restores the last persisted mode", async () => {
@@ -16139,14 +16368,14 @@ describe("KimchiAcpAgent set_project_trust pin sweep", () => {
 
 describe("plan-review held prompt", () => {
 	function makeHeldAgent() {
-		const { conn, updates } = createRecordingConnection()
+		const { conn, updates, extNotifications } = createRecordingConnection()
 		const heldFake = new FakeAgentSession("session-plan-review")
 		const localAgent = new KimchiAcpAgent(conn, {
 			extensionFactories: [],
 			agentDir: "/tmp/fake-agent-dir",
 			sessionFactory: async () => asSession(heldFake),
 		})
-		return { localAgent, heldFake, updates }
+		return { localAgent, heldFake, updates, extNotifications }
 	}
 
 	/** pi's message_end for a failed assistant response (retries exhausted). */
@@ -16323,6 +16552,158 @@ describe("plan-review held prompt", () => {
 		heldFake.emit({ type: "agent_settled", aborted: false })
 		await promptPromise
 		expect(isSettled()?.ok).toBe(false)
+	})
+
+	// A late plan follow-up after the held prompt finalized must still get a
+	// lifecycle owner — Studio adopts its output and waits for
+	// background_run_end, otherwise it stays on Working until a manual abort.
+	describe("late plan follow-up", () => {
+		// Use the production registry names, not fresh wire literals: the
+		// check-acp-wire tripwire treats new quoted ext-method strings as
+		// unadvertised wire surface.
+		const RUN_START = AVAILABLE_EXT_NOTIFICATIONS.background_run_start
+		const RUN_END = AVAILABLE_EXT_NOTIFICATIONS.background_run_end
+
+		beforeEach(() => {
+			setBackgroundRunsPermitted(true)
+		})
+		afterEach(() => {
+			resetBackgroundRunsPermittedForTest()
+		})
+
+		function emitFollowUpContent(heldFake: FakeAgentSession): void {
+			heldFake.emit({
+				type: "message_update",
+				assistantMessageEvent: {
+					type: "text_delta",
+					delta: "late plan follow-up output",
+					contentIndex: 0,
+					partial: {} as unknown as AssistantMessage,
+				},
+				message: {} as unknown as AssistantMessage,
+			})
+		}
+
+		it("review closed THEN late follow-up: run boundaries bracket the follow-up", async () => {
+			const { localAgent, heldFake, updates, extNotifications } = makeHeldAgent()
+			const { promptPromise } = await startHeldPrompt(localAgent, heldFake)
+
+			// Review cancelled/dismissed → held prompt finalizes with end_turn.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await promptPromise
+			const updatesBefore = updates.length
+
+			// A late follow-up starts anyway (raced execute decision).
+			heldFake.emit({ type: "agent_start" })
+			emitFollowUpContent(heldFake)
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await delay(10)
+
+			expect(extNotifications.filter((n) => n.method === RUN_START)).toHaveLength(1)
+			expect(extNotifications.filter((n) => n.method === RUN_END)).toEqual([
+				{ method: RUN_END, params: { sessionId: "session-plan-review", state: "idle", stopReason: "end_turn" } },
+			])
+			expect(updates.slice(updatesBefore).some((u) => u.update.sessionUpdate === "agent_message_chunk")).toBe(true)
+		})
+
+		it("follow-up agent_start racing prompt resolution must not orphan the run", async () => {
+			const { localAgent, heldFake, updates, extNotifications } = makeHeldAgent()
+			const res = await localAgent.newSession({ cwd: "/tmp", mcpServers: [] })
+			heldFake.promptImpl = async () => {
+				heldFake.emit({ type: "agent_start" })
+				emitSubmitPlan(heldFake)
+				heldFake.emit(agentEnd())
+				heldFake.emit({ type: "agent_settled", aborted: false })
+				// The follow-up is an INDEPENDENT run (pi.sendMessage triggerTurn
+				// dispatched on the review decision), not a chained continue of the
+				// original prompt — its agent_start lands before the original
+				// session.prompt() resolution callback runs.
+				heldFake.emit({ type: "agent_start" })
+			}
+			let settled: { ok: boolean; value?: unknown; error?: unknown } | undefined
+			const promptPromise = localAgent
+				.prompt({ sessionId: res.sessionId, prompt: [{ type: "text", text: "plan it" }] })
+				.then(
+					(value) => {
+						settled = { ok: true, value }
+					},
+					(error) => {
+						settled = { ok: false, error }
+					},
+				)
+			await vi.waitFor(() => {
+				expect(heldFake.promptCalls).toHaveLength(1)
+			})
+			await delay(30)
+			const settledWhileFollowUpRunning = settled
+			const updatesBefore = updates.length
+
+			// The follow-up is still streaming: end_turn must NOT have been sent
+			// yet (keep-held fix), or the run must be re-classified unsolicited
+			// with paired boundaries (adopt fix). An orphaned run is the bug.
+			emitFollowUpContent(heldFake)
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await promptPromise
+			await delay(10)
+
+			expect(settledWhileFollowUpRunning).toBeUndefined()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("end_turn")
+			expect(updates.slice(updatesBefore).some((u) => u.update.sessionUpdate === "agent_message_chunk")).toBe(true)
+			expect(extNotifications.filter((n) => n.method === RUN_START)).toHaveLength(0)
+			expect(extNotifications.filter((n) => n.method === RUN_END)).toHaveLength(0)
+		})
+
+		it("cancel while the follow-up executes finalizes cancelled on agent_settled, exactly once", async () => {
+			const { localAgent, heldFake } = makeHeldAgent()
+			const { sessionId, promptPromise, isSettled } = await startHeldPrompt(localAgent, heldFake)
+
+			heldFake.emit({ type: "agent_start" }) // review decided: follow-up executing
+			await localAgent.cancel({ sessionId })
+			await delay(10)
+			// No immediate finalization: held-executing turns finalize via
+			// agent_settled after the abort, never at the cancel call itself.
+			expect(isSettled()).toBeUndefined()
+
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: true })
+			await promptPromise
+			const settled = isSettled()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("cancelled")
+
+			// A duplicate settle after cleanup is a no-op: entry.turn is gone,
+			// so no second finalization and no new prompt dispatch.
+			heldFake.emit({ type: "agent_settled", aborted: true })
+			await delay(10)
+			expect(heldFake.promptCalls).toHaveLength(1)
+		})
+
+		it("review close while the follow-up executes is ignored until agent_settled drains", async () => {
+			const { localAgent, heldFake } = makeHeldAgent()
+			const { promptPromise, isSettled } = await startHeldPrompt(localAgent, heldFake)
+
+			heldFake.emit({ type: "agent_start" }) // review decided: follow-up executing
+			// A close notification means "no follow-up turn"; with execution
+			// already in flight it must NOT finalize the held prompt early.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await delay(20)
+			expect(isSettled()).toBeUndefined()
+
+			heldFake.emit(agentEnd())
+			heldFake.emit({ type: "agent_settled", aborted: false })
+			await promptPromise
+			const settled = isSettled()
+			expect(settled?.ok).toBe(true)
+			expect((settled?.value as { stopReason: string })?.stopReason).toBe("end_turn")
+
+			// A second close after cleanup must not re-finalize either.
+			notifyPlanReviewClosed(heldFake.sessionId)
+			await delay(10)
+			expect(heldFake.promptCalls).toHaveLength(1)
+		})
 	})
 })
 
@@ -17075,6 +17456,7 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		title?: string
 		rawInput?: unknown
 		rawOutput?: { content?: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }
+		_meta?: Record<string, unknown>
 	}
 	const toolCalls = (): ToolCallWireUpdate[] =>
 		updates.filter((u) => u.update.sessionUpdate === "tool_call").map((u) => u.update as unknown as ToolCallWireUpdate)
@@ -17400,6 +17782,9 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayCalls[0]?.status).toBe("in_progress")
 		const replayUpdates = updatesFor(heldAcpId)
 		expect(replayUpdates[0]?.status).toBe("in_progress")
+		expect(replayUpdates[0]?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(replayUpdates[0]?.rawOutput).toBeDefined()
+		expect(replayUpdates[0]?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 		expect(replayUpdates.some(isTerminal)).toBe(false)
 
 		// The exit watcher still owns finality after the reload.
@@ -17464,11 +17849,15 @@ describe("KimchiAcpAgent background bash handoff", () => {
 		expect(replayed.some((u) => u.status === "in_progress")).toBe(false)
 		// The replayed outcome is the persisted settle: terminal details matching
 		// the terminal status, no in-flight handoff markers.
-		const details = replayed[replayed.length - 1]?.rawOutput?.details
+		const finalUpdate = replayed[replayed.length - 1]
+		const details = finalUpdate?.rawOutput?.details
 		expect(details?.handoff).toBeUndefined()
 		expect(details?.exited).toBe(true)
-
 		expect(details?.exitCode).toBe(0)
+		// The selected settle has no source ToolResultMessage time. It must not
+		// inherit the handoff's valid timestamp: 0, nor leak replay-local time.
+		expect(finalUpdate?._meta).toEqual({ piToolCallId: "tc-1" })
+		expect(finalUpdate?.rawOutput).not.toHaveProperty("resultCreatedAtMs")
 	})
 
 	// Regression for the wake-replay zombie row (settle→wake transcript):

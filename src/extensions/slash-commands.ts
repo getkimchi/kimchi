@@ -33,7 +33,7 @@ export const SLASH_COMMANDS = {
 	update: { hint: "Manage kimchi auto-update" },
 	sync: { hint: "Sync files between local and sandbox workspace" },
 	terminal: { hint: "Open a raw SSH shell into a sandbox workspace" },
-	"remote-workspace": { hint: "Access remote workspaces and their kimchi sessions" },
+	"remote-workspaces": { hint: "Access remote workspaces and their kimchi sessions" },
 	"pr-reporting": { hint: "PR cost reporting: on, off, or status" },
 	"pr-watch": { hint: "Watch this PR locally, inspect its monitor, and fix CI or review feedback" },
 	"session-messages": {

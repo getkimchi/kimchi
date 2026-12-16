@@ -9,16 +9,23 @@ function app(id: string, provider: GitApp["provider"], state: GitApp["state"], h
 }
 
 function statuses(apps: GitApp[]) {
-	return gitRows(apps).map((r) => (r.kind === "app" ? `${r.label} ${GIT_STATUS_TEXT[r.status]}` : "Continue"))
+	return gitRows(apps).map((r) =>
+		r.kind === "app" ? `${r.title} · ${r.description} ${GIT_STATUS_TEXT[r.status]}` : "Continue",
+	)
 }
 
 describe("gitRows", () => {
-	it("labels each app with its name and host and ends with Continue", () => {
+	it("titles each app with its name, describes it with its host and ends with Continue", () => {
 		expect(statuses([app("Github", "github", "never"), app("Gitlab", "gitlab", "never")])).toEqual([
 			"Github · github.com not connected",
 			"Gitlab · gitlab.com not connected",
 			"Continue",
 		])
+	})
+
+	it("keeps the name as the title and the host as the description", () => {
+		const [first] = gitRows([app("Github-kimchi", "github", "never")])
+		expect(first).toMatchObject({ kind: "app", title: "Github-kimchi", description: "github.com" })
 	})
 
 	it("is only Continue without apps", () => {
@@ -29,7 +36,7 @@ describe("gitRows", () => {
 		expect(statuses([app("Github", "github", "connected")])[0]).toBe("Github · github.com ✓ connected")
 	})
 
-	it("shows the other apps of a done host as not needed, whatever their state", () => {
+	it("shows each app of a host with its own state, also when another app for the host is connected", () => {
 		expect(
 			statuses([
 				app("Github", "github", "never"),
@@ -38,9 +45,9 @@ describe("gitRows", () => {
 				app("Gitlab", "gitlab", "never"),
 			]),
 		).toEqual([
-			"Github · github.com not needed",
+			"Github · github.com not connected",
 			"Github-kimchi · github.com ✓ connected",
-			"Github-old · github.com not needed",
+			"Github-old · github.com reconnect",
 			"Gitlab · gitlab.com not connected",
 			"Continue",
 		])
@@ -61,7 +68,7 @@ describe("gitRows", () => {
 		])
 	})
 
-	it("shows a second other app for a done host as not needed", () => {
+	it("shows a second other app of a connected host with its own state", () => {
 		expect(
 			statuses([
 				app("Sentry", "other", "connected"),
@@ -70,7 +77,7 @@ describe("gitRows", () => {
 			]),
 		).toEqual([
 			"Sentry · sentry.io ✓ connected",
-			"Sentry-old · sentry.io not needed",
+			"Sentry-old · sentry.io not connected",
 			"Linear · linear.app not connected",
 			"Continue",
 		])
@@ -93,7 +100,7 @@ describe("canSignIn", () => {
 			app("c", "gitlab", "connected"),
 			app("d", "gitlab", "never"),
 		])
-		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, false, false])
+		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, true, false])
 		expect(canSignIn(undefined)).toBe(false)
 	})
 
@@ -104,7 +111,16 @@ describe("canSignIn", () => {
 			app("c", "other", "connected", "jira.example.com"),
 			app("d", "other", "never", "jira.example.com"),
 		])
-		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, false, false])
+		expect(rows.map((r) => canSignIn(r))).toEqual([true, true, false, true, false])
+	})
+
+	it("is true for a second app of a host that already has a connected app", () => {
+		const rows = gitRows([
+			app("Github-kimchi", "github", "connected"),
+			app("Github", "github", "never"),
+			app("Github-old", "github", "disconnected"),
+		])
+		expect(rows.map((r) => canSignIn(r))).toEqual([false, true, true, false])
 	})
 })
 
@@ -112,6 +128,10 @@ describe("doneHosts", () => {
 	it("holds the hosts with any connected app", () => {
 		expect([...doneHosts([app("a", "github", "connected"), app("b", "gitlab", "error")])]).toEqual(["github.com"])
 		expect(doneHosts([]).size).toBe(0)
+	})
+
+	it("holds a host once when two of its apps are connected", () => {
+		expect([...doneHosts([app("a", "github", "connected"), app("b", "github", "connected")])]).toEqual(["github.com"])
 	})
 })
 

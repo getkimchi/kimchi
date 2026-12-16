@@ -241,7 +241,7 @@ describe("resolveWorkspaceRef", () => {
 			TeleportRefusal,
 		)
 		expect(ui.notify).toHaveBeenCalledWith(
-			'No workspace matching "bogus". Try /remote-workspace to see the available ones.',
+			'No workspace matching "bogus". Try /remote-workspaces to see the available ones.',
 			"error",
 		)
 	})

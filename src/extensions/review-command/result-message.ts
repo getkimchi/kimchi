@@ -327,7 +327,7 @@ function resolvedGapsText(count: number): string {
 const ENVIRONMENT_GAP_LIMIT = 5
 
 function summarySuiteOutcome(summary: ReviewSummaryPresentation): ReviewSuiteOutcome | undefined {
-	const match = /^Relevant tests:\s*(full|partial|not_run)\.\s*(.*)$/.exec(summary.relevantTests ?? "")
+	const match = /^Relevant tests:\s*(full|partial|not_run|unknown)\.\s*(.*)$/.exec(summary.relevantTests ?? "")
 	if (!match) return undefined
 	const [, status, note] = match
 	return status && note !== undefined ? { status: status as ReviewSuiteOutcome["status"], note } : undefined

@@ -7,8 +7,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 vi.mock("./agent-runner.js", () => ({
 	runAgent: vi.fn(),
 	resumeAgent: vi.fn(),
-	MIN_TOKEN_BUDGET: 1024,
-	MIN_FINALIZE_TOKEN_BUDGET: 256,
 }))
 vi.mock("./remote-agent-runner.js", () => ({
 	runRemoteAgent: vi.fn(),

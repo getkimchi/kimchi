@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -8,7 +18,6 @@ import type { ExecResult, RemoteSsh, RemoteTarget } from "./remote-ssh.js"
 import { CSI_U_CONFIG_LINE, PASSTHROUGH_CONFIG_LINE, tmuxConfigText } from "./tmux.js"
 
 const TARGET: RemoteTarget = {
-	workspaceId: "ws-1",
 	workspaceName: "QA Fix 1",
 	host: "ws-1.example",
 	credentials: { token: "test-key" },
@@ -55,14 +64,14 @@ describe("buildPrepareScript", () => {
 		})
 		expect(script).toContain(`dir="$HOME"/'repo'`)
 		expect(script).toContain(
-			`git clone --depth 1 --branch 'feat/it'\\''s' -- 'https://example.com/it'\\''s.git' "$dir"`,
+			`git clone --depth 1 --branch 'feat/it'\\''s' -- 'https://example.com/it'\\''s.git' "$tmp"/'repo'`,
 		)
-		expect(script).toContain("GIT_TERMINAL_PROMPT=0 git clone")
+		expect(script).toContain("GIT_TERMINAL_PROMPT=0 $limit git clone")
 	})
 
 	it("omits --branch when the plan has no branch", () => {
 		const script = buildPrepareScript({ httpsUrl: PLAN.httpsUrl, dir: "repo" })
-		expect(script).toContain(`git clone --depth 1 -- '${PLAN.httpsUrl}' "$dir"`)
+		expect(script).toContain(`git clone --depth 1 -- '${PLAN.httpsUrl}' "$tmp"/'repo'`)
 		expect(script).not.toContain("--branch")
 	})
 
@@ -99,7 +108,7 @@ describe("parsePrepareOutput", () => {
 			"\n",
 		)
 		expect(parsePrepareOutput(out)).toEqual({
-			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			tmux: { major: 3, minor: 4 },
 			kimchiPath: "/usr/local/bin/kimchi",
 			clone: "cloned",
 			cwd: "/home/sandbox/repo",
@@ -156,7 +165,7 @@ describe("parsePrepareOutput", () => {
 
 	it("ignores unknown lines, login noise and CRLF", () => {
 		const out = "Welcome to the box\r\nfoo=bar\r\ntmux=tmux 3.4\r\nclone=weird\r\ncwd=/h\r\n"
-		expect(parsePrepareOutput(out)).toEqual({ tmux: { major: 3, minor: 4, raw: "tmux 3.4" }, clone: "none", cwd: "/h" })
+		expect(parsePrepareOutput(out)).toEqual({ tmux: { major: 3, minor: 4 }, clone: "none", cwd: "/h" })
 	})
 
 	it("keeps the first value of a repeated key", () => {
@@ -180,6 +189,7 @@ describe("runPrepare", () => {
 	function fakeSsh(result: Partial<ExecResult>): RemoteSsh & { exec: ReturnType<typeof vi.fn> } {
 		return {
 			exec: vi.fn(async () => ({ stdout: "", stderr: "", code: 0, ...result })),
+			converse: vi.fn(),
 			interactiveArgv: vi.fn(),
 		}
 	}
@@ -246,7 +256,7 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 		bin = join(root, "bin")
 		mkdirSync(home)
 		mkdirSync(bin)
-		for (const tool of ["bash", "awk", "cat", "mkdir", "tail", "sed"]) {
+		for (const tool of ["bash", "awk", "cat", "mkdir", "tail", "sed", "mktemp", "mv", "rm", "rmdir"]) {
 			const found = spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf-8" }).stdout.trim()
 			symlinkSync(found, join(bin, tool))
 		}
@@ -258,12 +268,15 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 
 	function fakeTool(name: string, body: string): void {
 		const path = join(bin, name)
+		// Writing through a symlink would overwrite the real tool.
+		rmSync(path, { force: true })
 		writeFileSync(path, `#!${bashPath}\n${body}\n`)
 		chmodSync(path, 0o755)
 	}
 
 	function run(script: string): { stdout: string; status: number | null } {
-		const result = spawnSync(join(bin, "bash"), ["-s"], {
+		// The real bash runs the script, so a test can fake the inner login shell.
+		const result = spawnSync(bashPath ?? "bash", ["-s"], {
 			input: script,
 			encoding: "utf-8",
 			env: { HOME: home, PATH: bin },
@@ -272,6 +285,11 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 	}
 
 	const configPath = () => join(home, ".config", "kimchi", "tmux.conf")
+
+	/** Temporary clone folders the script did not remove. */
+	const leftovers = () => readdirSync(home).filter((f) => f.startsWith(".kimchi-clone"))
+	const gitRan = () => existsSync(join(home, "git-ran"))
+	const CLONES = 'for last; do :; done; mkdir -p "$last/.git"'
 
 	it("reports no tmux, no clone and HOME as cwd on a bare machine", () => {
 		const { stdout, status } = run(buildPrepareScript())
@@ -330,7 +348,7 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 			"feat/it's",
 			"--",
 			"https://example.com/it's.git",
-			join(home, "repo"),
+			expect.stringMatching(/\/\.kimchi-clone\.[^/]+\/repo$/),
 			"",
 		])
 	})
@@ -364,6 +382,87 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 		expect(result.cloneError).toMatch(/git/)
 	})
 
+	it("leaves no temporary folder after a clone", () => {
+		fakeTool("git", CLONES)
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toMatchObject({ clone: "cloned", cwd: join(home, "repo") })
+		expect(existsSync(join(home, "repo", ".git"))).toBe(true)
+		expect(leftovers()).toEqual([])
+	})
+
+	it("leaves no half clone after a failure", () => {
+		fakeTool("git", `${CLONES}; echo "fatal: no" >&2; exit 128`)
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toEqual({ clone: "failed", cloneError: "fatal: no", cwd: home })
+		expect(existsSync(join(home, "repo"))).toBe(false)
+		expect(leftovers()).toEqual([])
+	})
+
+	it.each([
+		["GNU", 124],
+		["GNU after SIGKILL", 137],
+		["busybox", 143],
+	])("stops a slow clone with the %s timeout", (_label, code) => {
+		fakeTool("timeout", `printf "%s\\n" "$@" > "$HOME/timeout-args"; echo "Cloning into..." >&2; exit ${code}`)
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toEqual({
+			clone: "failed",
+			cloneError: "The clone took longer than 100 seconds",
+			cwd: home,
+		})
+		const args = readFileSync(join(home, "timeout-args"), "utf-8").split("\n")
+		expect(args.slice(0, 5)).toEqual(["-k", "5", "100", "git", "clone"])
+		expect(leftovers()).toEqual([])
+	})
+
+	it("does not blame the time limit when there is none", () => {
+		fakeTool("git", 'echo "fatal: killed" >&2; exit 143')
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout).cloneError).toBe("fatal: killed")
+	})
+
+	it("keeps a non-empty folder that is no clone", () => {
+		mkdirSync(join(home, "repo"))
+		writeFileSync(join(home, "repo", "notes.txt"), "mine")
+		fakeTool("git", 'touch "$HOME/git-ran"')
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toEqual({
+			clone: "failed",
+			cloneError: "~/repo already exists and is not a git clone",
+			cwd: home,
+		})
+		expect(readFileSync(join(home, "repo", "notes.txt"), "utf-8")).toBe("mine")
+		expect(gitRan()).toBe(false)
+	})
+
+	it("clones into an empty folder", () => {
+		mkdirSync(join(home, "repo"))
+		fakeTool("git", CLONES)
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toMatchObject({ clone: "cloned", cwd: join(home, "repo") })
+		expect(existsSync(join(home, "repo", ".git"))).toBe(true)
+	})
+
+	it("uses a clone that appeared meanwhile", () => {
+		fakeTool("git", `${CLONES}; mkdir -p "$HOME/repo/.git"`)
+		const { stdout } = run(buildPrepareScript(PLAN))
+		expect(parsePrepareOutput(stdout)).toMatchObject({ clone: "existing", cwd: join(home, "repo") })
+		expect(existsSync(join(home, "repo", "repo"))).toBe(false)
+		expect(leftovers()).toEqual([])
+	})
+
+	it("fails without running git when home cannot be written", () => {
+		fakeTool("git", 'touch "$HOME/git-ran"')
+		// Replace the link, or the write would go to the real tool behind it.
+		rmSync(join(bin, "mktemp"))
+		fakeTool("mktemp", 'echo "mktemp: No space left on device" >&2; exit 1')
+		const { stdout } = run(buildPrepareScript(PLAN))
+		const result = parsePrepareOutput(stdout)
+		expect(result).toMatchObject({ clone: "failed", cwd: home })
+		expect(result.cloneError).toContain("No space left on device")
+		expect(gitRan()).toBe(false)
+	})
+
 	it("refuses an unsafe folder without running git", () => {
 		fakeTool("git", 'touch "$HOME/git-ran"')
 		const { stdout } = run(buildPrepareScript({ ...PLAN, dir: ".." }))
@@ -373,6 +472,46 @@ describe.skipIf(!bashPath)("prepare script under bash", () => {
 			cwd: home,
 		})
 		expect(spawnSync("test", ["-e", join(home, "git-ran")]).status).not.toBe(0)
+	})
+
+	it.each([
+		["exists", true, "existing", "repo"],
+		["is missing", false, "none", ""],
+	])("starts in the reused folder when it %s, and never clones", (_label, exists, clone, dir) => {
+		if (exists) mkdirSync(join(home, "repo", ".git"), { recursive: true })
+		fakeTool("git", 'touch "$HOME/git-ran"')
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: "repo" })).stdout)
+		expect(result).toMatchObject({ clone, cwd: dir ? join(home, dir) : home })
+		expect(gitRan()).toBe(false)
+	})
+
+	it("starts in HOME when the reused folder is no clone", () => {
+		mkdirSync(join(home, "repo"))
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: "repo" })).stdout)
+		expect(result).toEqual({ clone: "none", cwd: home })
+	})
+
+	it("starts in HOME for an unsafe reused folder", () => {
+		const result = parsePrepareOutput(run(buildPrepareScript({ existingDir: ".." })).stdout)
+		expect(result).toEqual({ clone: "none", cwd: home })
+	})
+
+	// A fake login shell: a real `bash -l` reads /etc/profile, which can change
+	// PATH and find a kimchi installed on this machine.
+	it.each([
+		["found, no profile output", "echo /opt/kimchi/bin/kimchi", "/opt/kimchi/bin/kimchi"],
+		[
+			"found, profile output first",
+			'echo "Welcome to the sandbox"; echo /opt/kimchi/bin/kimchi',
+			"/opt/kimchi/bin/kimchi",
+		],
+		["missing, profile output", 'echo "Welcome to the sandbox"; exit 1', undefined],
+		["missing, no output", "exit 1", undefined],
+	])("reports kimchi when %s", (_label, loginShell, kimchiPath) => {
+		fakeTool("bash", loginShell)
+		const { stdout } = run(buildPrepareScript())
+		expect(stdout).toContain(`kimchi=${kimchiPath ?? "none"}\n`)
+		expect(parsePrepareOutput(stdout).kimchiPath).toBe(kimchiPath)
 	})
 
 	it("is not swallowed by a child that reads stdin", () => {

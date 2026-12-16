@@ -1,6 +1,6 @@
 # Ferment V2 runtime guide
 
-Ferment V2 is an experimental, session-branch-scoped objective controller. It keeps one objective active across turns and uses the ordinary Todo tools for tactical work. It does not create Ferment V1 phases, workers, or worktrees.
+Ferment V2 is an experimental, session-branch-scoped objective controller. It keeps one objective active across turns and uses the ordinary Todo tools for tactical work. It uses ordinary session tasks rather than a worker/worktree controller.
 
 Enable `extensions.ferment-v2` under `/resources` → **Experimental**, then restart Kimchi. It is disabled by default. The extension does not activate in an agent-worker process, and a run requires every Ferment V2 and Todo tool to be available.
 
@@ -247,9 +247,10 @@ The extension emits the full V2 observability contract as structured domain even
 
 V2 runtime accounting describes the working assistant turns and excludes accepted final-answer delivery from its work budget. Verifier usage — tokens and cost, including submission resumes — is folded into the ferment's `tokensUsed` and `tokenBudget` after each run (an in-flight verifier run always finishes before a `budget_limited` outcome is applied) and tracked separately as a per-run breakdown shown by `/ferment-v2`. Both delivery and verifier usage remain in their normal session records. The Terminal-Bench adapter recursively scans every discovered `sessions/**/*.jsonl`, sums valid assistant entries, and includes cache read/write in the input total, so working, verifier, and other child sessions are counted once through the same path.
 
-## Ferment V1 boundary
 
-Ferment V1 persists JSON files under `.kimchi/ferments/`, tracks phases and steps, and owns workers, worktree metadata, and its own lifecycle runtime. It loads only behind `--ferment-oneshot` or `--init-git`; V3 owns the ordinary `/ferment` command. Ferment V2 is a separate `extensions.ferment-v2` resource and does not migrate or replace V1 state. See [docs/ferment.md](ferment.md) for the V3 flow and legacy flags.
+## Storage boundary
+
+V2 owns the session journal's `kimchi_ferment_v2_state` entries. Historical `.kimchi/ferments` stores and legacy V1 journals are never read, resumed, mutated, or migrated by the V2 runtime. V3's ordinary `/ferment` and its separate `kimchi_ferment_run` journal are unchanged.
 
 ## Implementation references
 

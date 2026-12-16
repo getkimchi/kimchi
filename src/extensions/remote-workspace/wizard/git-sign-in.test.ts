@@ -168,6 +168,37 @@ describe("runGitSignIn", () => {
 		expect(h.state().git).toMatchObject({ apps: [{ state: "connected" }, GITLAB] })
 	})
 
+	it("tells the caller about a connection, also when Esc came in the same moment", async () => {
+		const h = harness()
+		const onConnected = vi.fn()
+		await runGitSignIn({ ...h.deps, onConnected }, GITHUB, new AbortController().signal, h.update)
+		expect(onConnected).toHaveBeenCalledTimes(1)
+
+		const controller = new AbortController()
+		const late = harness({
+			waitForConnected: vi.fn(async (): Promise<GitWaitResult> => {
+				controller.abort()
+				return "connected"
+			}),
+		})
+		await runGitSignIn({ ...late.deps, onConnected }, GITHUB, controller.signal, late.update)
+		expect(onConnected).toHaveBeenCalledTimes(2)
+	})
+
+	it.each(["timeout", "cancelled"] as const)("does not report a connection after %s", async (result) => {
+		const h = harness({ waitForConnected: vi.fn(async (): Promise<GitWaitResult> => result) })
+		const onConnected = vi.fn()
+		await runGitSignIn({ ...h.deps, onConnected }, GITHUB, new AbortController().signal, h.update)
+		expect(onConnected).not.toHaveBeenCalled()
+	})
+
+	it("does not report a connection when the sign-in cannot start", async () => {
+		const h = harness({ startLogin: vi.fn(async () => Promise.reject(new Error("no"))) })
+		const onConnected = vi.fn()
+		await runGitSignIn({ ...h.deps, onConnected }, GITHUB, new AbortController().signal, h.update)
+		expect(onConnected).not.toHaveBeenCalled()
+	})
+
 	it("a late connection of a cancelled run keeps a newer sign-in going", async () => {
 		const controller = new AbortController()
 		const h = harness({

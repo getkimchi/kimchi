@@ -437,6 +437,9 @@ describe("buildSystemPrompt", () => {
 			// instruction and no file locations for the model to copy paths from.
 			expect(result).not.toContain("read its SKILL.md with the read tool")
 			expect(result).toContain("load it with the skill_view tool (name: <skill name>)")
+			expect(result).toContain(
+				"If that same skill's full instructions are already in context, use them directly instead of loading the same skill again; still load any other skills it explicitly composes.",
+			)
 			expect(skillsCatalogBullets(result)).toEqual(["- **deploy** — Deploy the app to production"])
 		})
 
@@ -834,7 +837,7 @@ describe("buildSystemPrompt", () => {
 		})
 
 		it("drops Working Practices in plain --print single-model sessions", () => {
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({
@@ -845,7 +848,7 @@ describe("buildSystemPrompt", () => {
 					mode: "single",
 				})
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).not.toContain("## Working Practices")
 			expect(result).not.toContain("When implementing")
@@ -861,7 +864,7 @@ describe("buildSystemPrompt", () => {
 		})
 
 		it("keeps role guidelines in subagent mode even in --print sessions", () => {
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({
@@ -872,7 +875,7 @@ describe("buildSystemPrompt", () => {
 					mode: "subagent",
 				})
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).toContain("## Working Practices")
 			expect(result).toContain("When implementing")
@@ -988,12 +991,12 @@ describe("buildSystemPrompt", () => {
 
 		it("replaces user-presence-only sections in userless sessions", () => {
 			// Userless sessions are typically --print runs, which also skip Working Practices.
-			setPrintGate(true, false)
+			setPrintGate(true)
 			let result: string
 			try {
 				result = buildSystemPrompt({ tools, env: testEnv, mode: "single", hasUserLoop: false })
 			} finally {
-				setPrintGate(false, false)
+				setPrintGate(false)
 			}
 			expect(result).not.toContain("## Consent & Irreversible Actions")
 			expect(result).not.toContain("## Harness Notes and Approval")

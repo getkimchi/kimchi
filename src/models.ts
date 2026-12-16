@@ -11,9 +11,11 @@ import type {
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
-import { resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
+import { loginAuthPath } from "./auth/gateway-credentials.js"
+import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
+import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
-import { resolveEndpoints } from "./config.js"
+import { getEnvironmentApiKey, loadConfig, resolveEndpoints } from "./config.js"
 import {
 	clearCredentialStale,
 	clearRefreshedCredentialStale,
@@ -167,6 +169,7 @@ export interface DiscoverModelsOptions extends FetchModelsOptions {
 	refreshOAuth?: {
 		authPath: string
 		installOAuth: (runtime: ModelRuntime) => void
+		preflight?: StartupOAuthPolicyPreflight
 		/** Override canonical credential storage for deterministic persistence-failure tests. */
 		credentials?: CredentialStore
 		/** Override provider credential fan-out for deterministic store-failure tests. */
@@ -624,6 +627,24 @@ export function getModelThinkingLevels(key: string): ModelThinkingLevel[] | unde
 	return modelThinkingLevelsRegistry().get(key)
 }
 
+type ThinkingEngageableRegistry = Map<string, boolean>
+
+function modelThinkingEngageableRegistry(): ThinkingEngageableRegistry {
+	const globals = process as typeof process & { __kimchiThinkingEngageable?: ThinkingEngageableRegistry }
+	if (!(globals.__kimchiThinkingEngageable instanceof Map)) {
+		globals.__kimchiThinkingEngageable = new Map()
+	}
+	return globals.__kimchiThinkingEngageable
+}
+
+/** Whether the /thinking control can do anything for a model: the persisted
+ * config carries a thinking level map, so a level selection maps onto the
+ * wire. Reasoning-inherent models without one (KT) reason but take no
+ * thinking parameter — the control is inert for them. */
+export function getModelThinkingEngageable(key: string): boolean | undefined {
+	return modelThinkingEngageableRegistry().get(key)
+}
+
 /** @internal — test hook clearing the process-global registry. */
 export function __clearModelThinkingLevelsForTest(): void {
 	modelThinkingLevelsRegistry().clear()
@@ -643,10 +664,20 @@ export function getModelLabel(key: string): string | undefined {
 	return modelLabelRegistry().get(key)
 }
 
+/** Managed (platform-key) provider types: these blocks serve on Kimchi's own
+ * key — the label states the vendor and the operator, so whose key serves
+ * (and what it bills) is visible on every managed row. */
+const MANAGED_PROVIDER_LABELS: Record<string, string> = {
+	kt_cloud: "KT — Kimchi-managed",
+}
+
 /** A model offered by several provider blocks gets one entry per block labelled
- *  with the provider instance name (block id when the feed names none); the
- *  ChatGPT-subscription block adds "subscription". Rebuilt from the full
- *  provider set on every registration. */
+ *  with the provider instance name (block id when the feed names none) — those
+ *  names exist to tell own registrations apart, so they apply only when a
+ *  sibling row needs telling apart. Managed (platform-key) blocks carry their
+ *  fixed label on EVERY row (single-block ones too — provenance is not
+ *  conditional on a sibling existing); the ChatGPT-subscription block adds
+ *  "subscription". Rebuilt from the full provider set on every registration. */
 function registerModelLabels(
 	providers: Record<string, { models?: Array<{ id: string; providerName?: string }> } | undefined>,
 ): void {
@@ -660,10 +691,12 @@ function registerModelLabels(
 		}
 	}
 	for (const [id, blocks] of blocksById) {
-		if (blocks.length < 2) continue
 		for (const block of blocks) {
 			const model = providers[block]?.models?.find((candidate) => candidate.id === id)
-			const instance = model?.providerName ?? block
+			const subProvider = block.startsWith("kimchi-dev/") ? block.slice("kimchi-dev/".length) : block
+			const managed = MANAGED_PROVIDER_LABELS[subProvider]
+			if (!managed && blocks.length < 2) continue
+			const instance = managed ?? model?.providerName ?? block
 			const subscription = block === CODEX_PROVIDER_ID ? ", subscription" : ""
 			labels.set(`${block}/${id}`, `${id} (${instance}${subscription})`)
 		}
@@ -683,6 +716,7 @@ export function registerModelInfoFromProviders(
 				id: string
 				description?: string
 				thinkingLevels?: ModelThinkingLevel[]
+				thinkingLevelMap?: unknown
 				providerName?: string
 				virtual?: "other"
 			}>
@@ -700,6 +734,7 @@ export function registerModelInfoFromProviders(
 			// is absent (uncurated).
 			if (Array.isArray(model.thinkingLevels)) registerModelThinkingLevels(key, model.thinkingLevels)
 			else modelThinkingLevelsRegistry().delete(key)
+			modelThinkingEngageableRegistry().set(key, model.thinkingLevelMap !== undefined)
 			if (model.virtual !== undefined) modelVirtualRegistry.set(key, model.virtual)
 			else modelVirtualRegistry.delete(key)
 		}
@@ -956,6 +991,87 @@ export async function updateModelsConfig(
 	}
 }
 
+/** Refresh the model config for a lookup the running session's registry
+ * cannot serve — the provider list may have changed since the session
+ * started (a newly entitled surface, a new registration). Re-runs the
+ * discovery against the API and reloads models.json into the caller's
+ * registry, so the caller can retry its lookup against fresh data.
+ * Covers every login class: API-key sessions discover with the stored
+ * key, OAuth sessions with the caller's installOAuth callback (the
+ * startup's own wiring). Returns false when no refresh is possible (an
+ * env-key session, no credential at all) or when it failed: callers keep
+ * their not-found error in that case.
+ *
+ * Login sessions only: env-key sessions install their providers as a
+ * startup overlay that survives registry refreshes, so a refresh here
+ * would update the file and the label registries but never the session's
+ * own model list — a half-refreshed state. Returning false keeps their
+ * not-found error clean.
+ *
+ * The DISCOVERY is shared — one network round-trip serves every
+ * concurrent miss — but each caller reloads its own registry from the
+ * written file afterwards. A caller inside the cooldown window still
+ * reloads (the file is local); the window only stops repeat
+ * discoveries: a second miss soon after is a typo or a retry loop, not
+ * new information. */
+const MODEL_CONFIG_REFRESH_COOLDOWN_MS = 30_000
+let modelConfigRefreshInFlight: Promise<boolean> | undefined
+let modelConfigRefreshLastAttemptAt = 0
+
+async function reloadCallerRegistry(registry: {
+	refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>
+}): Promise<boolean> {
+	try {
+		await registry.refresh({ allowNetwork: false })
+		return true
+	} catch {
+		return false
+	}
+}
+
+export async function refreshModelConfigForLookup(
+	modelsJsonPath: string,
+	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
+	installOAuth?: (runtime: ModelRuntime) => void,
+): Promise<boolean> {
+	if (getEnvironmentApiKey()) return false
+	if (!modelConfigRefreshInFlight && Date.now() - modelConfigRefreshLastAttemptAt >= MODEL_CONFIG_REFRESH_COOLDOWN_MS) {
+		modelConfigRefreshInFlight = (async () => {
+			try {
+				// Inside the try on purpose: a config that cannot be read (corrupted
+				// mid-session) must degrade to the not-found error, not throw.
+				const config = loadConfig()
+				const authPath = loginAuthPath(dirname(modelsJsonPath))
+				const oauthInstall = !config.apiKey ? installOAuth : undefined
+				const oauthCredential = oauthInstall ? readStoredCredential(KIMCHI_PROVIDER_ID, authPath) : undefined
+				const options: DiscoverModelsOptions =
+					oauthCredential?.type === "oauth" && oauthInstall
+						? { endpoint: config.customLlmEndpoint, refreshOAuth: { authPath, installOAuth: oauthInstall } }
+						: {}
+				if (!config.apiKey && !options.refreshOAuth) return false
+				await updateModelsConfig(modelsJsonPath, config.apiKey, options)
+				return true
+			} catch {
+				return false
+			} finally {
+				modelConfigRefreshLastAttemptAt = Date.now()
+				modelConfigRefreshInFlight = undefined
+			}
+		})()
+	}
+	const discovered = await modelConfigRefreshInFlight
+	if (discovered === false) return false
+	// The discovery wrote the file (or a recent attempt already did) — this
+	// caller's registry still needs its own reload before the retry.
+	return reloadCallerRegistry(registry)
+}
+
+/** @internal — test hook resetting the refresh coalescing state. */
+export function __resetModelConfigRefreshForTest(): void {
+	modelConfigRefreshInFlight = undefined
+	modelConfigRefreshLastAttemptAt = 0
+}
+
 export async function discoverModelsConfig(
 	modelsJsonPath: string,
 	apiKey: string,
@@ -979,29 +1095,36 @@ export async function discoverModelsConfig(
 	let fetched: ModelMetadata[]
 	try {
 		if (!apiKey && options.refreshOAuth) {
-			const storedCredential = readStoredCredential(KIMCHI_PROVIDER_ID, options.refreshOAuth.authPath)
+			const { authPath, preflight, credentials, installOAuth } = options.refreshOAuth
+			const storedCredential = readStoredCredential(KIMCHI_PROVIDER_ID, authPath)
 			if (storedCredential?.type === "oauth") discoveryApiKey = storedCredential.access
+			const matchingPreflight =
+				preflight?.authPath === authPath &&
+				storedCredential?.type === "oauth" &&
+				preflight.fingerprint === oauthCredentialFingerprint(storedCredential)
+					? preflight
+					: undefined
 			let resolution: Awaited<ReturnType<typeof resolveRefreshAwareKimchiAuth>>
 			try {
-				resolution = await resolveRefreshAwareKimchiAuth(
-					{
-						authPath: options.refreshOAuth.authPath,
-						modelsPath: modelsJsonPath,
-						credentials: options.refreshOAuth.credentials,
-					},
-					options.refreshOAuth.installOAuth,
-				)
+				if (matchingPreflight && "error" in matchingPreflight) throw matchingPreflight.error
+				resolution =
+					matchingPreflight?.resolution ??
+					(await resolveRefreshAwareKimchiAuth({ authPath, modelsPath: modelsJsonPath, credentials }, installOAuth))
 			} catch (error) {
 				throw normalizeOAuthDiscoveryError(error)
 			}
-			const credential = resolution.credential
+			const credential = matchingPreflight ? storedCredential : resolution.credential
 			if (credential?.type !== "oauth") return cachedResult()
 			discoveryApiKey = credential.access
 			discoveryOptions = {
 				...options,
-				organizationId: credential.orgId || options.organizationId,
+				organizationId: typeof credential.orgId === "string" ? credential.orgId : options.organizationId,
 			}
-			if (resolution.refreshed) {
+			if (
+				resolution.refreshed &&
+				resolution.credential?.type === "oauth" &&
+				credential.access === resolution.credential.access
+			) {
 				clearRefreshedCredentialStale(resolution.previousAccessToken, credential.access, KIMCHI_PROVIDER_ID)
 				const synchronizeCredential = options.refreshOAuth.syncOAuthCredential ?? syncOAuthCredentialToKimchiProviders
 				await synchronizeCredential(options.refreshOAuth.authPath, modelsJsonPath, { ...credential })

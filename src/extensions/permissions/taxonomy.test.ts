@@ -56,12 +56,18 @@ describe("classifyTool", () => {
 	it("classifies workflow output tools as read-only without widening the submit namespace", () => {
 		expect(classifyTool("workflow_submit_result")).toBe("readOnly")
 		expect(classifyTool("workflow_submit_questions")).toBe("readOnly")
-		expect(classifyTool("submit_agent_report")).toBe("readOnly")
 		expect(classifyTool("workflow_submit_deployment")).toBe("unknown")
 	})
 
 	it("classifies todo reconciliation as read-only control plane", () => {
 		expect(classifyTool("confirm_todos")).toBe("readOnly")
+	})
+
+	it("classifies past-session recall tools as read-only", () => {
+		expect(classifyTool("list_past_sessions")).toBe("readOnly")
+		expect(classifyTool("read_session")).toBe("readOnly")
+		expect(isReadOnlyTool("list_past_sessions")).toBe(true)
+		expect(isReadOnlyTool("read_session")).toBe(true)
 	})
 
 	it("heuristic classifies read-named custom tools as read-only", () => {

@@ -144,6 +144,30 @@ beforeEach(() => {
 describe("runTerminal", () => {
 	afterEach(() => vi.unstubAllEnvs())
 
+	const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111"
+
+	it("calls onConnecting once, just before ssh takes the terminal", async () => {
+		const runChild = vi.fn().mockResolvedValue(0)
+		const onConnecting = vi.fn(() => expect(runChild).not.toHaveBeenCalled())
+		await runTerminal(WORKSPACE_ID, makeCtx().ctx, { _runChildWithTTYHandoff: runChild, onConnecting })
+		expect(onConnecting).toHaveBeenCalledTimes(1)
+		expect(runChild).toHaveBeenCalledTimes(1)
+	})
+
+	it.each([
+		["an auth error", authMock, new RemoteAuthError("HTTP 401", 401)],
+		["another sign-in error", authMock, new Error("HTTP 500")],
+		["a workspace that never starts", waitReadyMock, new Error("not ready")],
+	])("keeps %s as the cause of the refusal, and does not call onConnecting", async (_label, mock, cause) => {
+		mock.mockRejectedValue(cause)
+		const onConnecting = vi.fn()
+		await expect(runTerminal(WORKSPACE_ID, makeCtx().ctx, { onConnecting })).rejects.toMatchObject({
+			name: "TeleportRefusal",
+			cause,
+		})
+		expect(onConnecting).not.toHaveBeenCalled()
+	})
+
 	it("passes the session API key to SSH when startup has stripped the parent environment", async () => {
 		vi.stubEnv("KIMCHI_API_KEY", undefined)
 		const { ctx } = makeCtx({ credentials: { token: "captured-environment-key" } })

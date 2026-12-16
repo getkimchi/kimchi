@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const spawnSync = vi.hoisted(() => vi.fn())
 const existsSync = vi.hoisted(() => vi.fn())
 const resolveAuxiliaryFilesDir = vi.hoisted(() => vi.fn(() => "/fake-share"))
+const platform = process.platform
 
 vi.mock("node:child_process", () => ({ spawnSync }))
 vi.mock("node:fs", async (importOriginal) => ({
@@ -22,6 +23,7 @@ describe("kimchi bridge command", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		Object.defineProperty(process, "platform", { value: platform })
 	})
 
 	it("setup invokes the bundled installer with the single 'both' client argument", async () => {
@@ -41,6 +43,78 @@ describe("kimchi bridge command", () => {
 			[expect.stringMatching(/install\.sh$/), "install", "both"],
 			expect.objectContaining({ stdio: "inherit" }),
 		)
+	})
+
+	it("setup forwards a single supported client to the installer", async () => {
+		// Single-client machines (containers, CI) have only one supported CLI;
+		// install.sh's preflight rejects the default "both" without the other.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "codex"])
+
+		expect(code).toBe(0)
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "install", "codex"],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
+	it("setup accepts an explicit 'both' selector", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		await runBridge(["setup", "both"])
+
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "install", "both"],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
+	it("setup rejects an unsupported client without spawning the installer", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		const code = await runBridge(["setup", "wat"])
+
+		expect(code).toBe(1)
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|both]"))
+	})
+
+	it.each([{ flags: [] }, { flags: ["--reauthorize"] }])("sets up Claude Desktop separately ($flags)", async ({
+		flags,
+	}) => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		expect(await runBridge(["setup", "claude-desktop", ...flags])).toBe(0)
+		expect(spawnSync.mock.calls.map(([, argv]) => (argv[0].endsWith("install.sh") ? argv.slice(1) : argv))).toEqual([
+			["install-code", "both"],
+			["gateway", "setup-claude-desktop", ...flags],
+		])
+	})
+
+	it("returns a failed Desktop setup without running the all-client setup", async () => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 1 })
+
+		expect(await runBridge(["setup", "claude-desktop", "--reauthorize"])).toBe(1)
+		expect(spawnSync).toHaveBeenCalledTimes(2)
+	})
+
+	it("rejects extra arguments before running setup", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(await runBridge(["setup", "claude-desktop", "--unknown"])).toBe(1)
+		expect(await runBridge(["setup", "codex", "--reauthorize"])).toBe(1)
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("setup claude-desktop [--reauthorize]"))
 	})
 
 	it("setup links the plugins to a binary path that a Homebrew upgrade keeps", async () => {
@@ -155,7 +229,7 @@ describe("kimchi bridge command", () => {
 		expect(cliCall?.[1]).toEqual(["status"])
 	})
 
-	it("remove invokes the bundled installer with the 'both' client argument", async () => {
+	it("remove invokes the bundled installer with the 'both' client argument by default", async () => {
 		existsSync.mockReturnValue(true)
 		spawnSync.mockReturnValue({ status: 0 })
 
@@ -166,5 +240,33 @@ describe("kimchi bridge command", () => {
 			[expect.stringMatching(/install\.sh$/), "uninstall", "both"],
 			expect.objectContaining({ stdio: "inherit" }),
 		)
+	})
+
+	it("remove forwards a single supported client to the installer", async () => {
+		// The installer skips clients without a receipt, so a codex-only
+		// machine can remove just that registration.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["remove", "codex"])
+
+		expect(code).toBe(0)
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "uninstall", "codex"],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
+	it("remove rejects an unsupported client without spawning the installer", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		const code = await runBridge(["remove", "wat"])
+
+		expect(code).toBe(1)
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|both]"))
 	})
 })

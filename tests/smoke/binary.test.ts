@@ -36,6 +36,49 @@ describe("binary smoke tests", () => {
 		expect(result.stdout).toContain("Usage")
 	})
 
+	it("prints help and version without renewing an expired SSO credential", () => {
+		const stageDir = mkdtempSync(join(getAgentDir(), "help-version-"))
+		const endpoint = getModelServerUrl()
+		try {
+			writeFileSync(
+				join(stageDir, "auth.json"),
+				JSON.stringify({
+					"kimchi-dev": {
+						type: "oauth",
+						access: "expired-smoke-bearer",
+						refresh: "smoke-refresh",
+						expires: 1,
+						tokenUrl: `${endpoint}/oauth/token`,
+						clientId: "smoke-client",
+						orgId: "smoke-org",
+						region: "us",
+						useIdToken: false,
+					},
+				}),
+				{ mode: 0o600 },
+			)
+			for (const [flag, output] of [
+				["--help", /Usage/],
+				["--version", /^\d+\.\d+\.\d+/],
+				["version", /^kimchi (?:dev|\d+\.\d+\.\d+)/],
+			] as const) {
+				const result = runBinary({
+					args: [flag],
+					extraEnv: {
+						KIMCHI_CODING_AGENT_DIR: stageDir,
+						KIMCHI_REMOTE_ENDPOINT: endpoint,
+						KIMCHI_DEBUG_AUTH: "1",
+						KIMCHI_TELEMETRY_ENABLED: "false",
+					},
+				})
+				expect(result.stdout.trim()).toMatch(output)
+				expect(result.stdout + result.stderr).not.toContain("kimchi.oauth.refresh")
+			}
+		} finally {
+			rmSync(stageDir, { recursive: true, force: true })
+		}
+	})
+
 	it("--help shows kimchi subcommands and harness flags (no pi internals)", () => {
 		const result = runBinary({
 			args: ["--help"],
@@ -104,6 +147,18 @@ describe("binary smoke tests", () => {
 		})
 		expect(result.stdout).toMatch(/^kimchi (?:dev|\d+\.\d+\.\d+)/)
 		expect(result.stdout).toContain("platform:")
+	})
+
+	it.each(["--ferment-oneshot", "--init-git"])("rejects retired flag %s with Unknown option", (flag) => {
+		const result = runBinary({
+			args: [flag],
+			extraEnv: { KIMCHI_API_KEY: "smoke-test-dummy" },
+			throwOnError: false,
+		})
+		const output = result.stdout + result.stderr
+
+		expect(result.status).toBe(1)
+		expect(output).toContain(`Unknown option: ${flag}`)
 	})
 
 	it("unknown arg falls through to the harness (pi prints the unrecognised-flag warning)", () => {

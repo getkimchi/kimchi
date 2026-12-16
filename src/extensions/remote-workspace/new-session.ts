@@ -8,13 +8,15 @@ import { randomInt } from "node:crypto"
 import { basename } from "node:path"
 import type { WorkspaceCredentials, WorkspaceStatus } from "../../sandbox/cloud/types.js"
 import { detectColorMode } from "../../terminal-bg-probe.js"
+import { claimRawInputCapture } from "../shared-input.js"
 import { getSideChatHost, missingHarnessMembers } from "../side-chat/harness.js"
 import { info, refuse, warn } from "../teleport/commands/errors.js"
 import type { TeleportContext } from "../teleport/types.js"
 import { createTeleportProgress, type TeleportProgress } from "../teleport/ui/progress.js"
 import { type HandoffTui, runChildWithTTYHandoff } from "../teleport/ui/tty-handoff.js"
 import { getKittyKeyboardSupport } from "../terminal-compat/keyboard-capability.js"
-import type { WorkspaceTarget } from "./service.js"
+import { type SavedChatNode, serverName, type WorkspaceTarget } from "./service.js"
+import { locateChat } from "./sessions/chats.js"
 import {
 	type ClonePlanResult,
 	type ConnectCallbacks,
@@ -22,32 +24,71 @@ import {
 	type ConnectInput,
 	connectWorkspace,
 	planClone,
+	planResumeDir,
 	provisionWorkspace,
 } from "./sessions/connect.js"
 import { type SessionKeeper, selectKeeper, TmuxKeeper } from "./sessions/keeper.js"
 import { type PrepareResult, runPrepare } from "./sessions/prepare.js"
 import { createRemoteSsh, type RemoteSsh, RemoteSshError, type RemoteTarget } from "./sessions/remote-ssh.js"
-import type { ClientFeatures, StartSpec } from "./sessions/tmux.js"
+import { type ClientFeatures, chatRefOf, type StartSpec } from "./sessions/tmux.js"
 
 const SESSION_NAME_MAX = 40
 const SUFFIX_LENGTH = 6
 const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 export const PROGRESS_TITLE = "Remote workspace"
-export const NOT_READY_MESSAGE = "The workspace did not start in time. Try again from /remote-workspace."
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
 	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
-export const LOCAL_TMUX_HINT = "You are inside tmux. If Shift+Enter fails, enable extended-keys in your local tmux."
 
-const INTERACTIVE_ONLY = "/remote-workspace needs the interactive terminal."
+const INTERACTIVE_ONLY = "/remote-workspaces needs the interactive terminal."
 const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
 
-/** Wait copy for the progress overlay: only a hibernated workspace is resumed. */
-export function wakeActivityLabel(status: WorkspaceStatus): string {
-	if (status === "hibernated") return "Resuming remote workspace"
-	if (status === "starting") return "Waiting for the workspace to start"
-	return "Starting session"
+export type SessionAction = "start" | "open" | "connect"
+
+/** These flows have no cancel, so the hint must not offer Esc. */
+export const SESSION_PROGRESS_HINT = "Keys are paused until this finishes."
+
+/**
+ * Header of the progress overlay. Only a hibernated workspace is resumed. A
+ * starting workspace is not resumed, so the header says that kimchi waits.
+ */
+export function sessionProgressHeader(action: SessionAction, name: string, status: WorkspaceStatus): string {
+	if (status === "starting") return `Waiting for ${name} to start`
+	if (status === "hibernated") {
+		if (action === "start") return `Resuming ${name} to start a session`
+		if (action === "open") return `Resuming ${name} to open the chat`
+		return `Resuming ${name} to connect`
+	}
+	if (action === "start") return `Starting a session in ${name}`
+	if (action === "open") return `Opening a chat in ${name}`
+	return `Connecting to ${name}`
+}
+
+/** Shown on the empty ssh screen until the remote side draws. */
+export function connectingBanner(name: string): string {
+	return `Connecting to ${name}…`
+}
+
+/**
+ * Holds the raw input capture until `stop()`: without it, the global Ctrl+C
+ * listener sees the key first, and a second press quits kimchi. Every caller
+ * stops the progress before ssh takes the terminal.
+ */
+function sessionProgress(ctx: TeleportContext, action: SessionAction, target: WorkspaceTarget): TeleportProgress {
+	const release = claimRawInputCapture()
+	const progress = createTeleportProgress(ctx.ui, {
+		title: PROGRESS_TITLE,
+		header: sessionProgressHeader(action, target.name, target.status),
+		hint: SESSION_PROGRESS_HINT,
+	})
+	return {
+		...progress,
+		stop() {
+			progress.stop()
+			release()
+		},
+	}
 }
 
 function randomSuffix(): string {
@@ -68,12 +109,20 @@ export function newSessionName(cwd: string, suffix: string = randomSuffix()): st
 }
 
 export function leftRunningNotice(session: string, workspace: string): string {
-	return `Left ${session} in ${workspace}. It keeps running. Open /remote-workspace to return.`
+	return `Left ${session} in ${workspace}. It keeps running. Open /remote-workspaces to return.`
 }
 
 export function endedNotice(session: string, workspace: string): string {
 	// A session may end before any chat was made, so the text does not claim one exists.
-	return `Session ${session} in ${workspace} ended. To continue a saved chat, use + Resume a saved chat in /remote-workspace.`
+	return `Session ${session} in ${workspace} ended. To continue a saved chat, open /remote-workspaces.`
+}
+
+export function goneNotice(session: string): string {
+	return `Session ${session} is no longer running.`
+}
+
+export function chatGoneNotice(workspace: string): string {
+	return `This chat no longer exists in ${workspace}.`
 }
 
 export function leftNotice(session: string, workspace: string): string {
@@ -93,23 +142,9 @@ function lastLine(text: string): string {
 	return lines[lines.length - 1] ?? ""
 }
 
-/** The remote screen shows one message line, so the notices share it. */
-function sessionNotice(lines: string[]): string | undefined {
-	return lines.length > 0 ? lines.join(" · ") : undefined
-}
-
-// Once per kimchi process: the hint does not change between sessions.
-let localTmuxHintShown = false
-
-/** For tests: show the local tmux hint again. */
-export function resetLocalTmuxHint(): void {
-	localTmuxHintShown = false
-}
-
-function takeLocalTmuxHint(): string[] {
-	if (localTmuxHintShown || !process.env.TMUX) return []
-	localTmuxHintShown = true
-	return [LOCAL_TMUX_HINT]
+/** Short: tmux shows one line. The full reason shows after leaving. */
+export function cloneFailedInSession(repo: string): string {
+	return `Could not clone ${repo}. Started in home. Leave to see why.`
 }
 
 /** What the local terminal can do, so remote tmux passes it through. */
@@ -132,7 +167,7 @@ function requireHandoffTui(ctx: TeleportContext): HandoffTui {
 		if (missing.length > 0) {
 			refuse(
 				ctx,
-				`/remote-workspace cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
+				`/remote-workspaces cannot reach the Kimchi screen in this build (missing ${missing.join(", ")}). Update kimchi.`,
 			)
 		}
 		refuse(ctx, INTERACTIVE_ONLY)
@@ -152,7 +187,7 @@ function progressCallbacks(ctx: TeleportContext, progress: TeleportProgress): Co
 function connectInput(ctx: TeleportContext, target: WorkspaceTarget): ConnectInput {
 	return {
 		workspaceId: target.id,
-		workspaceName: target.name,
+		workspaceName: serverName(target),
 		cwd: ctx.cwd,
 		credentials: ctx.credentials,
 		endpoint: ctx.endpoint,
@@ -164,6 +199,7 @@ function connectInput(ctx: TeleportContext, target: WorkspaceTarget): ConnectInp
 /** Wake and wait; a connect failure becomes the user's error notice. */
 async function connect(
 	ctx: TeleportContext,
+	target: WorkspaceTarget,
 	input: ConnectInput,
 	cb: ConnectCallbacks,
 ): Promise<{ creds: WorkspaceCredentials; remote: RemoteTarget }> {
@@ -171,12 +207,11 @@ async function connect(
 	try {
 		creds = await connectWorkspace(input, cb)
 	} catch (err) {
-		if (err instanceof ConnectError) refuse(ctx, err.message)
+		if (err instanceof ConnectError) refuse(ctx, err.message, err)
 		throw err
 	}
 	const remote: RemoteTarget = {
-		workspaceId: input.workspaceId,
-		workspaceName: input.workspaceName,
+		workspaceName: target.name,
 		host: creds.host,
 		credentials: input.credentials,
 	}
@@ -189,7 +224,7 @@ async function remoteStep<T>(ctx: TeleportContext, prefix: string, run: () => Pr
 		return await run()
 	} catch (err) {
 		if (ctx.signal?.aborted) throw err
-		refuse(ctx, err instanceof RemoteSshError ? `${prefix}: ${err.message}` : errorText(err))
+		refuse(ctx, err instanceof RemoteSshError ? `${prefix}: ${err.message}` : errorText(err), err)
 	}
 }
 
@@ -203,7 +238,14 @@ async function handOver(
 	const argv = ssh.interactiveArgv(target, remoteCommand)
 	let code: number
 	try {
-		code = await runChildWithTTYHandoff({ cmd: argv.cmd, args: argv.args, env: argv.env, signal: ctx.signal, tui })
+		code = await runChildWithTTYHandoff({
+			cmd: argv.cmd,
+			args: argv.args,
+			env: argv.env,
+			signal: ctx.signal,
+			tui,
+			banner: connectingBanner(target.workspaceName),
+		})
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${errorText(err)}`)
 	}
@@ -241,8 +283,13 @@ async function afterLeave(
 	info(ctx, [text, ...notes].join("\n"))
 }
 
-export interface StartSessionOptions {
-	/** Start the remote kimchi's own /resume picker in the home folder, without a clone. */
+/** Called just before ssh takes the terminal, which can then stay busy for hours. */
+interface ConnectingOption {
+	onConnecting?: () => void
+}
+
+export interface StartSessionOptions extends ConnectingOption {
+	/** Start the remote kimchi's own /resume picker. It lists the chats of its folder, so use this repo's clone if there is one. */
 	resume?: boolean
 }
 
@@ -255,7 +302,10 @@ export async function startNewSession(
 	const tui = requireHandoffTui(ctx)
 	const resume = opts.resume === true
 	let plan: ClonePlanResult | undefined
-	if (!resume) {
+	let resumeDir: string | undefined
+	if (resume) {
+		resumeDir = await planResumeDir({ cwd: ctx.cwd, signal: ctx.signal })
+	} else {
 		plan = await planClone({ cwd: ctx.cwd, workspaceName: target.name, signal: ctx.signal })
 		// One notice: the TUI shows only the latest, so separate ones would hide each other.
 		info(ctx, plan.notices.join("\n"))
@@ -263,25 +313,22 @@ export async function startNewSession(
 
 	const ssh = createRemoteSsh()
 	const input = connectInput(ctx, target)
-	const progress = createTeleportProgress(ctx.ui, {
-		title: PROGRESS_TITLE,
-		activityLabel: wakeActivityLabel(target.status),
-	})
+	const progress = sessionProgress(ctx, "start", target)
 	const cb = progressCallbacks(ctx, progress)
 	let remote: RemoteTarget
 	let prepared: PrepareResult
 	let keeper: SessionKeeper
 	let spec: StartSpec
 	try {
-		const connected = await connect(ctx, input, cb)
+		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
 		await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
-			runPrepare(ssh, remote, plan?.clone, ctx.signal),
+			runPrepare(ssh, remote, resumeDir ? { existingDir: resumeDir } : plan?.clone, ctx.signal),
 		)
 		progress.complete("Workspace ready")
-		if (!prepared.kimchiPath) refuse(ctx, `kimchi is not installed in ${target.name}. Open a shell (Enter) to check.`)
+		requireKimchi(ctx, prepared, target)
 
 		keeper = selectKeeper(prepared.tmux, ssh)
 		spec = {
@@ -290,12 +337,10 @@ export async function startNewSession(
 			cwd: prepared.cwd,
 			resume,
 			workspaceName: target.name,
+			// A resumed chat keeps the mode saved in it.
+			permissionMode: resume ? undefined : ctx.getPermissionMode?.(),
 		}
-		if (keeper.kind === "tmux") {
-			progress.step("Starting session")
-			await remoteStep(ctx, `Could not start session ${spec.name}`, () => keeper.create(remote, spec, ctx.signal))
-			progress.complete("Session started")
-		}
+		await createSession(ctx, progress, keeper, remote, spec)
 	} finally {
 		// Close the overlay before handing the terminal to ssh, and on every refusal.
 		progress.stop()
@@ -309,20 +354,118 @@ export async function startNewSession(
 		const reason = lastLine(prepared.cloneError ?? "") || "unknown error"
 		const cloneFailed = `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`
 		warn(ctx, cloneFailed)
-		inSession.push(cloneFailed)
+		inSession.push(keeper.kind === "plain" ? cloneFailed : cloneFailedInSession(plan.repo ?? plan.clone.dir))
 	} else if (plan?.clone && prepared.clone === "existing") {
 		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
 	}
+	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes, inSession, onConnecting: opts.onConnecting })
+}
+
+export interface OpenChatOptions extends ConnectingOption {
+	/** Open it even when a running session may have it open already. */
+	allowUnknown?: boolean
+}
+
+/**
+ * Open a saved chat. Two kimchis on one chat split it, so a chat that runs in
+ * tmux is attached, and "unknown" means that a running session may have it.
+ */
+export async function openSavedChat(
+	ctx: TeleportContext,
+	target: WorkspaceTarget,
+	chat: SavedChatNode,
+	opts: OpenChatOptions = {},
+): Promise<"opened" | "gone" | "unknown"> {
+	const tui = requireHandoffTui(ctx)
+	const ssh = createRemoteSsh()
+	const input = connectInput(ctx, target)
+	const progress = sessionProgress(ctx, "open", target)
+	const cb = progressCallbacks(ctx, progress)
+	const failed = `Could not open the chat in ${target.name}`
+	let remote: RemoteTarget
+	let keeper: SessionKeeper
+	let spec: StartSpec
+	try {
+		const connected = await connect(ctx, target, input, cb)
+		remote = connected.remote
+		await provisionWorkspace(input, connected.creds, cb)
+		progress.step(PREPARE_STEP)
+		const prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
+			runPrepare(ssh, remote, undefined, ctx.signal),
+		)
+		requireKimchi(ctx, prepared, target)
+		keeper = selectKeeper(prepared.tmux, ssh)
+		// Read again: the panel's list may be old.
+		const running = await remoteStep(ctx, failed, () => keeper.list(remote, ctx.signal))
+		const open = running.find((session) => session.chatRef === chatRefOf(chat.chatId))
+		if (!open && !opts.allowUnknown && running.some((session) => session.chatRef === undefined)) return "unknown"
+		if (open) {
+			spec = { name: open.name, cwd: open.cwd, resume: false, workspaceName: target.name }
+			progress.complete("Workspace ready")
+		} else {
+			const found = await remoteStep(ctx, failed, () =>
+				locateChat(ssh, remote, { id: chat.chatId, cwd: chat.cwd }, ctx.signal),
+			)
+			if (!found) {
+				warn(ctx, chatGoneNotice(target.name))
+				return "gone"
+			}
+			progress.complete("Workspace ready")
+			spec = {
+				name: newSessionName(found.cwd),
+				cwd: found.cwd,
+				resume: false,
+				chatPath: found.path,
+				workspaceName: target.name,
+			}
+			await createSession(ctx, progress, keeper, remote, spec)
+		}
+	} finally {
+		progress.stop()
+	}
+	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession: [], onConnecting: opts.onConnecting })
+	return "opened"
+}
+
+function requireKimchi(ctx: TeleportContext, prepared: PrepareResult, target: WorkspaceTarget): void {
+	if (!prepared.kimchiPath) refuse(ctx, `kimchi is not installed in ${target.name}. Open a shell (Enter) to check.`)
+}
+
+async function createSession(
+	ctx: TeleportContext,
+	progress: TeleportProgress,
+	keeper: SessionKeeper,
+	remote: RemoteTarget,
+	spec: StartSpec,
+): Promise<void> {
+	if (keeper.kind !== "tmux") return
+	progress.step("Starting session")
+	await remoteStep(ctx, `Could not start session ${spec.name}`, () => keeper.create(remote, spec, ctx.signal))
+	progress.complete("Session started")
+}
+
+interface EnterInput extends ConnectingOption {
+	tui: HandoffTui
+	ssh: RemoteSsh
+	keeper: SessionKeeper
+	remote: RemoteTarget
+	spec: StartSpec
+	/** Added to the notice after leaving. */
+	notes: string[]
+	/** Shown on the remote screen. */
+	inSession: string[]
+}
+
+async function enterSession(ctx: TeleportContext, input: EnterInput): Promise<void> {
+	const { tui, ssh, keeper, remote, spec, notes } = input
+	const inSession = [...input.inSession]
 	// A warning, not info: it stays visible after the session ends and explains why it ended.
 	if (keeper.kind === "plain") {
 		warn(ctx, NO_TMUX_NOTICE)
 		inSession.push(NO_TMUX_NOTICE)
 	}
-	const hint = takeLocalTmuxHint()
-	notes.push(...hint)
-	inSession.push(...hint)
-
-	const attach = keeper.attachCommand(spec, localClientFeatures(), sessionNotice(inSession))
+	const attach = keeper.attachCommand(spec, localClientFeatures(), inSession.join(" · ") || undefined)
+	input.onConnecting?.()
 	await handOver(ctx, tui, ssh, remote, attach)
 	await afterLeave(ctx, keeper, remote, spec.name, notes)
 }
@@ -335,18 +478,16 @@ export async function attachSession(
 	ctx: TeleportContext,
 	target: WorkspaceTarget,
 	session: { sessionName: string; cwd?: string },
+	opts: ConnectingOption = {},
 ): Promise<"attached" | "gone"> {
 	const tui = requireHandoffTui(ctx)
 	const ssh = createRemoteSsh()
 	const keeper = new TmuxKeeper(ssh)
-	const progress = createTeleportProgress(ctx.ui, {
-		title: PROGRESS_TITLE,
-		activityLabel: wakeActivityLabel(target.status),
-	})
+	const progress = sessionProgress(ctx, "connect", target)
 	let remote: RemoteTarget
 	let running: boolean | undefined
 	try {
-		remote = (await connect(ctx, connectInput(ctx, target), progressCallbacks(ctx, progress))).remote
+		remote = (await connect(ctx, target, connectInput(ctx, target), progressCallbacks(ctx, progress))).remote
 		try {
 			running = await keeper.exists(remote, session.sessionName, ctx.signal)
 		} catch (err) {
@@ -359,7 +500,7 @@ export async function attachSession(
 	}
 
 	if (running === false) {
-		warn(ctx, `Session ${session.sessionName} is no longer running.`)
+		warn(ctx, goneNotice(session.sessionName))
 		return "gone"
 	}
 
@@ -369,8 +510,8 @@ export async function attachSession(
 		resume: false,
 		workspaceName: target.name,
 	}
-	const notes = takeLocalTmuxHint()
-	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures(), sessionNotice(notes)))
-	await afterLeave(ctx, keeper, remote, session.sessionName, notes)
+	opts.onConnecting?.()
+	await handOver(ctx, tui, ssh, remote, keeper.attachCommand(spec, localClientFeatures()))
+	await afterLeave(ctx, keeper, remote, session.sessionName, [])
 	return "attached"
 }

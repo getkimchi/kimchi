@@ -5,8 +5,6 @@ import { readE2eSeam } from "../e2e-seam.js"
 export interface OpenUrlOptions {
 	/** What the link opens, for the notice: "Opening ${what} in your browser". */
 	what: string
-	/** A line shown above the link. */
-	lead?: string
 	/** A line shown under the link: what to do next. */
 	next?: string
 	/** Test seam for the browser opener. */
@@ -24,7 +22,7 @@ export async function openUrlWithFallback(
 	url: string,
 	options: OpenUrlOptions,
 ): Promise<void> {
-	const message = (main: string) => [options.lead, main, options.next].filter(Boolean).join("\n")
+	const message = (main: string) => [main, options.next].filter(Boolean).join("\n")
 	ui.notify(message(`Opening ${options.what} in your browser: ${url}`), "info")
 	if (readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") === "1") return
 	const opener = options._open ?? open

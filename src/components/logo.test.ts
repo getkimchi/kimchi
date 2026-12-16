@@ -334,7 +334,7 @@ describe("LogoHeader with a promo", () => {
 	const LOCAL_PROMO = (theme: Theme): HeaderPromo => ({
 		label: "Remote workspaces:",
 		lines: [
-			`Use ${theme.fg("accent", "/remote-workspace")} and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop.`,
+			`Use ${theme.fg("accent", "/remote-workspaces")} and run Kimchi in an isolated and secure virtual machine. The agent keeps working even if you close your laptop.`,
 		],
 	})
 	const SANDBOX_PROMO: HeaderPromo = {
@@ -358,12 +358,12 @@ describe("LogoHeader with a promo", () => {
 		const text = cells.join(" ")
 
 		expect(cells[0]).toBe("Remote workspaces:")
-		expect(text).toContain("/remote-workspace")
+		expect(text).toContain("/remote-workspaces")
 		expect(text).toContain("close your laptop.")
 		expect(text).not.toContain("ferment")
 		expect(text).not.toContain("Kimchi's special")
 		expect(cells.some((c) => /^─+$/.test(c))).toBe(false)
-		expect(lines.slice(1, -1).join("\n")).toContain("\x1b[36m/remote-workspace\x1b[0m")
+		expect(lines.slice(1, -1).join("\n")).toContain("\x1b[36m/remote-workspaces\x1b[0m")
 	})
 
 	it("shows the sandbox promo without a label and its secondary line under the rule", () => {

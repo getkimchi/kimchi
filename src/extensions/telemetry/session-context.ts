@@ -3,21 +3,25 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { getMe } from "../../api/me.js"
 import type { TelemetryConfig } from "../../config.js"
 import { isAcpSessionHost } from "../../modes/acp/state.js"
-import { readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
+import { getOrgReportingRevision } from "../../org-policy.js"
+import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
 import { getOsMetadata } from "../../utils/os-metadata.js"
+import { isInSandboxCluster } from "../../utils/sandbox.js"
 import { getDetectedVersion } from "../../utils.js"
 import { getAgentWorkerParentSessionId, isAgentWorker } from "../agent-worker-context.js"
-import { getActiveFerment } from "../ferment/index.js"
 import { type CumulativeState, collectMetrics, createCumulativeState } from "./accumulator.js"
 import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
 import { getAcpAttributes, getPiSessionAttributes } from "./handlers/utils.js"
 import { toAttrs } from "./helpers.js"
 import { getSessionType } from "./session-type.js"
-import type { BashGuardCounts, FermentTrackingState } from "./tracking-state.js"
-import { createFermentTrackingState, resetFermentTrackingState } from "./tracking-state.js"
 import { buildLogRecord, type LogRecord, sendLogBatch, sendMetrics } from "./transport.js"
 
 export type TelemetryAttributes = Record<string, string | number | boolean>
+export interface BashGuardCounts {
+	warn: number
+	block: number
+	allowedByUserRequest: number
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -50,6 +54,7 @@ const V2_AMBIENT_ERROR_MESSAGE_ATTRIBUTES = new Set(["error_message", "error.mes
 // ---------------------------------------------------------------------------
 
 let telemetryId: string | undefined
+let accumulatorRevision: number | undefined
 const sharedAccumulators = new Map<string, CumulativeState>()
 
 function getOrCreateAccumulator(telemetryId: string): CumulativeState {
@@ -65,6 +70,7 @@ function getOrCreateAccumulator(telemetryId: string): CumulativeState {
 export function _resetSharedAccumulators(): void {
 	if (telemetryId) sharedAccumulators.delete(telemetryId)
 	telemetryId = undefined
+	accumulatorRevision = undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +82,7 @@ export type TuiStartupMode = "fullscreen" | "regular"
 
 export class TelemetryContext {
 	config: TelemetryConfig
+	readonly canReport = captureTelemetryPolicyGate()
 	telemetryId: string
 	/**
 	 * The pi session id of the session this context is bound to, captured at
@@ -126,10 +133,6 @@ export class TelemetryContext {
 	messageStartTimes = new Map<string, number>()
 	toolStartTimes = new Map<string, number>()
 	cumulative: CumulativeState
-	/** Ferment v1 lifecycle tracking maps (start times, token snapshots, steering
-	 *  counts) — scoped to this instance so concurrent sessions never share them.
-	 *  Cleared on reset() (session_start). */
-	readonly fermentTracking: FermentTrackingState = createFermentTrackingState()
 	/** Bash-tool-guard counters for this session — scoped to this instance. */
 	readonly bashGuardCounts: BashGuardCounts = { warn: 0, block: 0, allowedByUserRequest: 0 }
 	/**
@@ -171,6 +174,8 @@ export class TelemetryContext {
 	lastSteer: { kind: string; steerId: string; turnIndex: number } | undefined
 	/** Cached OS metadata — computed once per SessionContext instance. */
 	private osMetadata: ReturnType<typeof getOsMetadata>
+	/** Where this kimchi runs: on the user's machine or in a cloud workspace. */
+	private readonly sessionLocation: "local" | "remote"
 
 	/** Cached user email from /v1/me — populated once in the background. */
 	userEmail: string | undefined
@@ -183,7 +188,13 @@ export class TelemetryContext {
 	constructor(config: TelemetryConfig) {
 		this.config = config
 		this.osMetadata = getOsMetadata()
-		if (!telemetryId) telemetryId = crypto.randomUUID()
+		this.sessionLocation = isInSandboxCluster() ? "remote" : "local"
+		const revision = getOrgReportingRevision()
+		if (accumulatorRevision !== revision) {
+			_resetSharedAccumulators()
+			accumulatorRevision = revision
+		}
+		telemetryId ??= crypto.randomUUID()
 		this.telemetryId = telemetryId
 		this.telemetryStartMs = Date.now()
 		this.cumulative = getOrCreateAccumulator(this.telemetryId)
@@ -198,8 +209,7 @@ export class TelemetryContext {
 	}
 
 	reset(): void {
-		if (!telemetryId) telemetryId = crypto.randomUUID()
-		this.telemetryId = telemetryId
+		if (!this.canReport()) return
 		this.telemetryStartMs = Date.now()
 		this.currentModel = "unknown"
 		this.turnIndex = 0
@@ -219,9 +229,8 @@ export class TelemetryContext {
 		this.tuiStartupMode = undefined
 		this.toolOutcomeCallIds.clear()
 		// Session-scoped tracking state and enrichment context: a session_start
-		// on this instance means a fresh session — ferment maps, guard counters,
-		// and the ferment v2 identity must not carry over.
-		resetFermentTrackingState(this.fermentTracking)
+		// on this instance means a fresh session — guard counters and the V2
+		// identity must not carry over.
 		this.bashGuardCounts.warn = 0
 		this.bashGuardCounts.block = 0
 		this.bashGuardCounts.allowedByUserRequest = 0
@@ -319,7 +328,7 @@ export class TelemetryContext {
 		ctx?: ExtensionContext,
 		commonOverrides?: TelemetryAttributes,
 	): void {
-		const ferment = getActiveFerment()
+		if (!this.canReport()) return
 		const fermentV2 = this.fermentV2Context
 		const eventAttrs: TelemetryAttributes =
 			fermentV2 && attrs
@@ -339,7 +348,8 @@ export class TelemetryContext {
 				session_type,
 				previous_session_type: this.lastSessionType,
 				source,
-				...fermentTelemetryAttributes(ferment?.id, fermentV2),
+				session_location: this.sessionLocation,
+				...fermentTelemetryAttributes(fermentV2),
 				"telemetry.cli_version": getDetectedVersion(),
 				...(parentAttr ?? {}),
 			})
@@ -352,7 +362,7 @@ export class TelemetryContext {
 			...this.osMetadata,
 			source,
 			session_type,
-			...fermentTelemetryAttributes(ferment?.id, fermentV2),
+			...fermentTelemetryAttributes(fermentV2),
 			"user.account_uuid": this.userId ?? "",
 			...commonAttrs,
 			// Caller-supplied overrides for common attributes (e.g. the
@@ -390,6 +400,7 @@ export class TelemetryContext {
 		return {
 			source: isAcpSessionHost() ? "acp" : "cli",
 			session_type: getSessionType(this.fermentV2Context, this.piSessionId),
+			session_location: this.sessionLocation,
 			model: this.currentModel,
 			"telemetry.cli_version": getDetectedVersion(),
 			...getAcpAttributes(),
@@ -399,6 +410,7 @@ export class TelemetryContext {
 
 	/** Append a pre-built log record to the buffer and schedule/trigger a flush. */
 	private enqueueLogRecord(record: LogRecord): void {
+		if (!this.canReport()) return
 		this.logBuffer.push(record)
 		if (this.logBuffer.length >= LOG_BATCH_MAX_SIZE) {
 			this.flushLogBuffer()
@@ -407,11 +419,21 @@ export class TelemetryContext {
 		}
 	}
 
+	retire(): void {
+		this.logBuffer = []
+		this.stopLogFlushTimer()
+		this.stopFlushTimer()
+	}
+
 	flushLogBuffer(): void {
 		this.stopLogFlushTimer()
+		if (!this.canReport()) {
+			this.logBuffer = []
+			return
+		}
 		if (this.logBuffer.length === 0) return
 		const records = this.logBuffer.splice(0)
-		this.track(this.userEmailReady.then(() => sendLogBatch(this.config, records, this.userEmail)))
+		this.track(this.userEmailReady.then(() => sendLogBatch(this.config, records, this.userEmail, this.canReport)))
 	}
 
 	private stopLogFlushTimer(): void {
@@ -422,6 +444,7 @@ export class TelemetryContext {
 	}
 
 	flushMetrics(): void {
+		if (!this.canReport()) return
 		const consent = readEffectiveTelemetryConfig()
 		if (!this.config.enabled || !consent.enabled || this.cumulative.prCost?.consentVersion !== consent.consentVersion)
 			this.cumulative.prCost = undefined
@@ -430,6 +453,7 @@ export class TelemetryContext {
 		if (metrics.length > 0) {
 			this.track(
 				this.userEmailReady.then(() => {
+					if (!this.canReport()) return
 					const currentConsent = readEffectiveTelemetryConfig()
 					const allowPRCostMetrics =
 						this.config.enabled && currentConsent.enabled && prCost?.consentVersion === currentConsent.consentVersion
@@ -447,6 +471,7 @@ export class TelemetryContext {
 									// common attributes so metric aggregations can split by
 									// harness path (cli) or ACP client (acp_client_name).
 									source: isAcpSessionHost() ? "acp" : "cli",
+									session_location: this.sessionLocation,
 									...getAcpAttributes(),
 									...(m.scope === "aggregate" ? {} : { "user.account_uuid": this.userId ?? "" }),
 								},
@@ -457,6 +482,7 @@ export class TelemetryContext {
 							this.config.enabled &&
 							prCost === this.cumulative.prCost &&
 							prCost?.consentVersion === current.consentVersion,
+						this.canReport,
 					)
 				}),
 			)
@@ -510,10 +536,7 @@ export class TelemetryContext {
 	}
 }
 
-function fermentTelemetryAttributes(
-	fermentId: string | undefined,
-	fermentV2: TelemetryFermentV2Context | undefined,
-): TelemetryAttributes {
+function fermentTelemetryAttributes(fermentV2: TelemetryFermentV2Context | undefined): TelemetryAttributes {
 	if (fermentV2) {
 		return {
 			ferment_id: fermentV2.id,
@@ -523,5 +546,5 @@ function fermentTelemetryAttributes(
 			status: fermentV2.status,
 		}
 	}
-	return { ferment_id: fermentId ?? "" }
+	return {}
 }

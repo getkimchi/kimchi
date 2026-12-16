@@ -2,6 +2,11 @@ import type { ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { type Terminal, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const m = vi.hoisted(() => ({ getSideChatHost: vi.fn() }))
+vi.mock("../../side-chat/harness.js", () => ({ getSideChatHost: m.getSideChatHost }))
+
+import { createSideChatHost } from "../../__mocks__/side-chat-host.js"
 import { type HandoffTui, runChildWithTTYHandoff, type SpawnLike } from "./tty-handoff.js"
 
 const CHILD_ENTRY = "\x1b[?1049h\x1b[?25h\x1b[0m\x1b[H"
@@ -24,6 +29,7 @@ const stderrWrites: string[] = []
 let failNextStdoutWrite = false
 
 beforeEach(() => {
+	m.getSideChatHost.mockReset()
 	log.length = 0
 	stderrWrites.length = 0
 	failNextStdoutWrite = false
@@ -103,6 +109,41 @@ function expectWritersRestored() {
 	expect(log.at(-1)).toBe("write:stdout-after")
 	expect(stderrWrites).toEqual(["stderr-after"])
 }
+
+describe("runChildWithTTYHandoff: terminal title", () => {
+	function titleHost(setTitle: () => void) {
+		const { host } = createSideChatHost()
+		vi.mocked(host.restoreTerminalTitle).mockImplementation(setTitle)
+		m.getSideChatHost.mockReturnValue(host)
+	}
+	const failingTitle = () => {
+		throw new Error("no terminal")
+	}
+
+	it.each(CHILD_ENDINGS)("sets kimchi's own title again after the repaint when %s", async (_label, end) => {
+		titleHost(() => {
+			log.push("title")
+		})
+		const { child, result } = startHandoff()
+		end(child as EventEmitter)
+		await result.catch(() => {})
+		expect(log.slice(-2)).toEqual(["render", "title"])
+	})
+
+	it("keeps the exit code when the title cannot be set", async () => {
+		titleHost(failingTitle)
+		const { child, result } = startHandoff()
+		child.emit("exit", 3, null)
+		await expect(result).resolves.toBe(3)
+	})
+
+	it("keeps the spawn error when the title cannot be set", async () => {
+		titleHost(failingTitle)
+		const { child, result } = startHandoff()
+		child.emit("error", new Error("spawn failed"))
+		await expect(result).rejects.toThrow("spawn failed")
+	})
+})
 
 describe("runChildWithTTYHandoff", () => {
 	it("stops the TUI and gives the child a clean screen, then restarts and repaints the TUI", async () => {
@@ -266,6 +307,71 @@ describe("runChildWithTTYHandoff", () => {
 		await result.catch(() => undefined)
 
 		expectWritersRestored()
+	})
+})
+
+describe("runChildWithTTYHandoff: banner", () => {
+	function startWithBanner(banner: string | undefined) {
+		const { child, spawnChild } = makeSpawn()
+		const result = runChildWithTTYHandoff({ cmd: "ssh", args: [], tui: makeTui(), banner, _spawn: spawnChild })
+		return { child, result }
+	}
+
+	it("writes the banner on the child screen after entering it and before the spawn", async () => {
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		child.emit("exit", 0, null)
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual([
+			'stop:{"preserveScreen":true}',
+			`write:${CHILD_ENTRY}`,
+			"write:Connecting to QA Fix 1…\r\n",
+			"spawn",
+			`write:${CHILD_EXIT}`,
+			"start",
+			"render",
+		])
+	})
+
+	it.each([
+		["unset", undefined],
+		["empty", ""],
+	])("writes no banner when it is %s", async (_label, banner) => {
+		const { child, result } = startWithBanner(banner)
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("uses the real writer for the banner while later parent writes are swallowed", async () => {
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		process.stdout.write("stdout-during")
+		child.emit("exit", 0, null)
+		await result
+		const writes = log.filter((entry) => entry.startsWith("write:"))
+		expect(writes).toContain("write:Connecting to QA Fix 1…\r\n")
+		expect(writes).not.toContain("write:stdout-during")
+	})
+
+	it("removes control characters, so a remote name cannot drive the terminal", async () => {
+		const { child, result } = startWithBanner("Connecting to \x1b[2Jevil\x07\n\u009bname…")
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toContain("write:Connecting to evilname…\r\n")
+	})
+
+	it("writes nothing when the banner holds only control characters", async () => {
+		const { child, result } = startWithBanner("\x1b\x07")
+		child.emit("exit", 0, null)
+		await result
+		expect(log).toEqual(FULL_LIFECYCLE)
+	})
+
+	it("skips the banner and still runs the child when entering the child screen fails", async () => {
+		failNextStdoutWrite = true
+		const { child, result } = startWithBanner("Connecting to QA Fix 1…")
+		child.emit("exit", 0, null)
+		await expect(result).resolves.toBe(0)
+		expect(log).toEqual(['stop:{"preserveScreen":true}', "spawn", `write:${CHILD_EXIT}`, "start", "render"])
 	})
 })
 

@@ -2,10 +2,56 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { loginInSeparateProcess } from "../tui/support/cli-login.js"
 import { MCP_FIXTURE_OAUTH_ACCESS_TOKEN, mcpToolResult } from "../tui/support/mcp-fixture.js"
 import { gatewayMcpCall, modelReply, toolResultText } from "../tui/support/mcp-model-script.js"
 import { type AcpMcpFixture, STARTUP_TIMEOUT_MS, startAcpFixture, startAcpMcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
+
+it("checks the current organization before probing MCP on an existing connection", async () => {
+	const enabledKey = "fixture-mcp-enabled"
+	const fixture = await startAcpMcpFixture({
+		artifactName: "acp-mcp-probe-org-policy",
+		responses: [],
+		mcp: {},
+		env: { KIMCHI_API_KEY: "" },
+		httpHandler(req, res) {
+			const enabled = req.headers.authorization === `Bearer ${enabledKey}`
+			let body: object
+			if (req.url?.endsWith("/api-keys:verify")) body = { organizationId: "probe-org" }
+			else if (req.url?.endsWith("/settings:resolve")) {
+				body = {
+					settings: {
+						kimchiResources: {
+							"plugins.mcp-apps": enabled ? "KIMCHI_RESOURCE_POLICY_FORCE_ON" : "KIMCHI_RESOURCE_POLICY_FORCE_OFF",
+						},
+					},
+				}
+			} else return false
+			res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
+			return true
+		},
+	})
+	try {
+		const probe = () =>
+			fixture.conn.request("_kimchi.dev/probe_mcp_server", {
+				server: fixture.mcp.serverDefinition,
+				serverName: "acp-policy-probe",
+				skipAuth: true,
+			})
+		const meta = fixture.initializeResponse.agentCapabilities?._meta?.["kimchi.dev"]
+		expect(meta).toMatchObject({ probe_mcp_server: true })
+		await expect(probe()).rejects.toThrow(/MCP probe is not available/)
+		await loginInSeparateProcess(fixture, enabledKey)
+		const available = await probe()
+		expect(available).toMatchObject({ needsAuth: false, error: null })
+		expect(available.tools.length).toBeGreaterThan(0)
+		await loginInSeparateProcess(fixture, "fixture-mcp-disabled")
+		await expect(probe()).rejects.toThrow(/MCP probe is not available/)
+	} finally {
+		await fixture.stop()
+	}
+})
 
 describe("ACP integration — MCP", () => {
 	let fixture: AcpMcpFixture

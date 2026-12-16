@@ -21,6 +21,11 @@ export interface ClonePlanInput {
 	dir: string
 }
 
+/** Start in `$HOME/<existingDir>` when that clone exists, else in home. Never clones. */
+export interface ReusePlan {
+	existingDir: string
+}
+
 export interface PrepareResult {
 	tmux?: TmuxVersion
 	kimchiPath?: string
@@ -30,6 +35,8 @@ export interface PrepareResult {
 }
 
 const PREPARE_TIMEOUT_MS = 120_000
+/** Below the ssh timeout, so a slow clone still opens a session, in the home folder. */
+const CLONE_TIMEOUT_SECONDS = 100
 const MAX_CLONE_ERROR_LINES = 20
 const SAFE_DIR_RE = /^[A-Za-z0-9._-]+$/
 
@@ -59,39 +66,81 @@ function tmuxSection(): string {
 
 function kimchiSection(): string {
 	// A login shell finds kimchi where the session will start it. Profile
-	// output can come first, so keep only the last line.
+	// output can come first, so keep only the last line. On failure that output
+	// is still captured, so drop it.
 	return [
-		"kpath=$(bash -lc 'command -v kimchi' 2>/dev/null </dev/null) && kpath=$(printf '%s\\n' \"$kpath\" | tail -n 1)",
+		"if kpath=$(bash -lc 'command -v kimchi' 2>/dev/null </dev/null); then kpath=$(printf '%s\\n' \"$kpath\" | tail -n 1); else kpath=; fi",
 		'[ -n "$kpath" ] || kpath=none',
 		"printf 'kimchi=%s\\n' \"$kpath\"",
 	].join("\n")
 }
 
-function cloneSection(clone: ClonePlanInput | undefined): string {
-	if (!clone) return ["echo clone=none", 'cwd="$HOME"'].join("\n")
-	if (!isSafeCloneDir(clone.dir)) {
-		return ["echo clone=failed", "echo 'clone_error=Unsafe folder name'", 'cwd="$HOME"'].join("\n")
-	}
-	const branch = clone.branch === undefined ? "" : ` --branch ${shellQuote(clone.branch)}`
+function reuseSection(dir: string): string {
 	return [
-		`dir="$HOME"/${shellQuote(clone.dir)}`,
-		'cwd="$HOME"',
+		`dir="$HOME"/${shellQuote(dir)}`,
 		'if [ -d "$dir/.git" ]; then',
 		"  echo clone=existing",
 		'  cwd="$dir"',
-		// GIT_TERMINAL_PROMPT=0: fail instead of waiting for a password nobody can type.
-		`elif err=$(GIT_TERMINAL_PROMPT=0 git clone --depth 1${branch} -- ${shellQuote(clone.httpsUrl)} "$dir" 2>&1 >/dev/null </dev/null); then`,
-		"  echo clone=cloned",
-		'  cwd="$dir"',
 		"else",
-		"  echo clone=failed",
-		`  printf '%s\\n' "$err" | tail -n ${MAX_CLONE_ERROR_LINES} | sed 's/^/clone_error=/'`,
+		"  echo clone=none",
+		'  cwd="$HOME"',
 		"fi",
 	].join("\n")
 }
 
-export function buildPrepareScript(clone?: ClonePlanInput): string {
-	return [tmuxSection(), kimchiSection(), cloneSection(clone), "printf 'cwd=%s\\n' \"$cwd\"", ""].join("\n")
+function cloneSection(plan: ClonePlanInput | ReusePlan | undefined): string {
+	const home = ["echo clone=none", 'cwd="$HOME"'].join("\n")
+	if (!plan) return home
+	if ("existingDir" in plan) return isSafeCloneDir(plan.existingDir) ? reuseSection(plan.existingDir) : home
+	const clone = plan
+	if (!isSafeCloneDir(clone.dir)) {
+		return ["echo clone=failed", "echo 'clone_error=Unsafe folder name'", 'cwd="$HOME"'].join("\n")
+	}
+	const dir = shellQuote(clone.dir)
+	const branch = clone.branch === undefined ? "" : ` --branch ${shellQuote(clone.branch)}`
+	// Clone next to the target and rename at the end: a lost connection or a timeout
+	// must not leave a half clone that the next session would open as ready.
+	return [
+		`dir="$HOME"/${dir}`,
+		'cwd="$HOME"',
+		'if [ -d "$dir/.git" ]; then',
+		"  echo clone=existing",
+		'  cwd="$dir"',
+		// rmdir removes only an empty folder, which git would also clone into.
+		'elif [ -e "$dir" ] && ! rmdir "$dir" 2>/dev/null; then',
+		"  echo clone=failed",
+		`  echo 'clone_error=~/${clone.dir} already exists and is not a git clone'`,
+		'elif ! tmp=$(mktemp -d "$HOME/.kimchi-clone.XXXXXX" 2>&1 </dev/null); then',
+		"  echo clone=failed",
+		"  printf 'clone_error=%s\\n' \"$tmp\"",
+		"else",
+		"  limit=",
+		`  if command -v timeout >/dev/null 2>&1; then limit='timeout -k 5 ${CLONE_TIMEOUT_SECONDS}'; fi`,
+		// GIT_TERMINAL_PROMPT=0: fail instead of waiting for a password nobody can type.
+		`  err=$(GIT_TERMINAL_PROMPT=0 $limit git clone --depth 1${branch} -- ${shellQuote(clone.httpsUrl)} "$tmp"/${dir} 2>&1 >/dev/null </dev/null)`,
+		"  rc=$?",
+		// GNU timeout exits 124, or 137 after SIGKILL. busybox exits 143.
+		`  case "$limit:$rc" in ?*:124|?*:137|?*:143) err='The clone took longer than ${CLONE_TIMEOUT_SECONDS} seconds';; esac`,
+		"  state=failed",
+		'  if [ "$rc" -eq 0 ]; then',
+		`    if [ ! -e "$dir" ] && mv "$tmp"/${dir} "$dir"; then state=cloned`,
+		'    elif [ -d "$dir/.git" ]; then state=existing',
+		`    else err='~/${clone.dir} could not be created'; fi`,
+		"  fi",
+		// Before any output: a lost connection ends the script at its next write.
+		'  rm -rf "$tmp"',
+		"  echo clone=$state",
+		'  if [ "$state" = failed ]; then',
+		`    printf '%s\\n' "$err" | tail -n ${MAX_CLONE_ERROR_LINES} | sed 's/^/clone_error=/'`,
+		"  else",
+		'    cwd="$dir"',
+		"  fi",
+		"fi",
+	].join("\n")
+}
+
+export function buildPrepareScript(plan?: ClonePlanInput | ReusePlan): string {
+	return [tmuxSection(), kimchiSection(), cloneSection(plan), "printf 'cwd=%s\\n' \"$cwd\"", ""].join("\n")
 }
 
 const CLONE_STATES = new Set<PrepareResult["clone"]>(["cloned", "existing", "failed", "none"])
@@ -148,11 +197,11 @@ function firstLine(text: string): string {
 export async function runPrepare(
 	ssh: RemoteSsh,
 	target: RemoteTarget,
-	clone?: ClonePlanInput,
+	plan?: ClonePlanInput | ReusePlan,
 	signal?: AbortSignal,
 ): Promise<PrepareResult> {
 	const result = await ssh.exec(target, "bash -s", {
-		stdin: buildPrepareScript(clone),
+		stdin: buildPrepareScript(plan),
 		timeoutMs: PREPARE_TIMEOUT_MS,
 		signal,
 	})

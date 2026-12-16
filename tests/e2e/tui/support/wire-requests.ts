@@ -24,6 +24,18 @@ export function systemPromptOf(request: { body: unknown }): string {
 	return ""
 }
 
+/** Ordered OpenAI function declarations, including descriptions and schemas. */
+export function toolDeclarationsOf(request: { body: unknown }): unknown[] {
+	const body = request.body as { tools?: unknown[] }
+	return body.tools ?? []
+}
+
+/** Ordered OpenAI function names declared on a request. */
+export function toolNamesOf(request: { body: unknown }): string[] {
+	const body = request.body as { tools?: Array<{ function?: { name?: string } }> }
+	return (body.tools ?? []).map((tool) => tool.function?.name ?? "")
+}
+
 /** Description sent with a named OpenAI function declaration, if active. */
 export function toolDescriptionOf(request: { body: unknown }, name: string): string | undefined {
 	const body = request.body as { tools?: Array<{ function?: { name?: string; description?: string } }> }
