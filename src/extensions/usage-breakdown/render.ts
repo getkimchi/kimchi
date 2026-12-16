@@ -206,29 +206,35 @@ function detailLine(node: UsageViewNode, theme: Theme, depth: number, group?: Us
 	return `${prefix}${label}  ${now}${session}${cached}`
 }
 
+const DETAIL_CHILD_LIMIT = 10
+
+function combinedNode(nodes: readonly UsageViewNode[]): UsageViewNode {
+	const result: UsageViewNode = { label: `${nodes.length} more`, now: 0, session: 0, cached: 0, children: [] }
+	for (const node of nodes) {
+		result.now += node.now
+		result.session += node.session
+		result.cached += node.cached
+	}
+	return result
+}
+
 function detailsTable(view: UsageView, theme: Theme): string[] {
 	const heading = theme.bold("Estimated tokens by category")
 	const heads = `${theme.fg("text", "now".padStart(9))}${theme.fg("text", "session".padStart(9))}${theme.fg("text", "cached".padStart(9))}`
 	const lines = [`${heading}${" ".repeat(Math.max(2, 38 - visibleWidth(heading)))}${heads}`]
 	for (const row of view.rows) {
 		lines.push(detailLine(row, theme, 0, row.group))
-		for (const child of row.children) {
+		const children = row.group === "messages" ? row.children : row.children.slice(0, DETAIL_CHILD_LIMIT)
+		for (const child of children) {
 			lines.push(detailLine(child, theme, 1))
-			for (const grandchild of child.children.slice(0, 8)) lines.push(detailLine(grandchild, theme, 2))
-			const remaining = child.children.slice(8)
-			if (remaining.length > 0) {
-				const more = remaining.reduce<UsageViewNode>(
-					(sum, node) => ({
-						label: `${remaining.length} more`,
-						now: sum.now + node.now,
-						session: sum.session + node.session,
-						cached: sum.cached + node.cached,
-						children: [],
-					}),
-					{ label: `${remaining.length} more`, now: 0, session: 0, cached: 0, children: [] },
-				)
-				lines.push(detailLine(more, theme, 2))
+			for (const grandchild of child.children.slice(0, DETAIL_CHILD_LIMIT)) {
+				lines.push(detailLine(grandchild, theme, 2))
 			}
+			const remaining = child.children.slice(DETAIL_CHILD_LIMIT)
+			if (remaining.length > 0) lines.push(detailLine(combinedNode(remaining), theme, 2))
+		}
+		if (row.group !== "messages" && row.children.length > DETAIL_CHILD_LIMIT) {
+			lines.push(detailLine(combinedNode(row.children.slice(DETAIL_CHILD_LIMIT)), theme, 1))
 		}
 	}
 	if (view.free !== undefined) {

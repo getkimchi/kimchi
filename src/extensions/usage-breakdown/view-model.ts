@@ -1,7 +1,15 @@
 import type { ContextUsage } from "@earendil-works/pi-coding-agent"
-import { stripTerminalSequences } from "@earendil-works/pi-tui"
 import type { UsageBreakdownEntry } from "./attribution.js"
-import { readUsageBreakdownEntries, recordedUsage } from "./attribution.js"
+import { directMcpToolsOf, readUsageBreakdownEntries, recordedUsage } from "./attribution.js"
+import {
+	applyContextAssembly,
+	applyDirectMcpTools,
+	cleanName,
+	emptyPrefixNames,
+	type NamedShare,
+	type PrefixNames,
+	splitTokens,
+} from "./names.js"
 
 export type UsageGroup = "systemPrompt" | "systemTools" | "mcpTools" | "rules" | "skills" | "messages" | "unattributed"
 
@@ -43,6 +51,8 @@ export interface UsageView {
 		cacheWrite: number
 		output: number
 	}
+	/** Names of tools that entries of this session counted as MCP tools although their name does not say so: cleaned, without duplicates, in order of first appearance. */
+	directMcpTools: string[]
 	/** Output tokens over the session, by kind. */
 	output: Array<{ label: string; tokens: number }>
 }
@@ -115,7 +125,9 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function numberValue(value: unknown): number {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
+		? value
+		: 0
 }
 
 function rowsValue(entry: UsageBreakdownEntry, field: "input" | "output"): readonly unknown[] {
@@ -138,17 +150,6 @@ function ensureChild(parent: UsageViewNode, label: string): UsageViewNode {
 
 function inputSide(row: Record<string, unknown>): number {
 	return numberValue(row.input) + numberValue(row.cacheRead) + numberValue(row.cacheWrite)
-}
-
-/** Names come from the session log; never print control sequences or line breaks from it. */
-export function cleanName(value: string): string {
-	return (
-		stripTerminalSequences(value)
-			// biome-ignore lint/suspicious/noControlCharactersInRegex: remove controls from untrusted session names
-			.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-			.replace(/\s+/g, " ")
-			.trim()
-	)
 }
 
 function namedLabel(name: unknown): string {
@@ -183,33 +184,80 @@ function addFigures(node: UsageViewNode, figures: NodeFigures): void {
 	node.cached += figures.cached ?? 0
 }
 
+type FigureField = keyof Required<NodeFigures>
+type UnsplitFigures = Map<UsageViewNode, Required<NodeFigures>>
+
+function addUnsplitFigure(unsplit: UnsplitFigures, node: UsageViewNode, field: FigureField, tokens: number): void {
+	let figures = unsplit.get(node)
+	if (!figures) {
+		figures = { now: 0, session: 0, cached: 0 }
+		unsplit.set(node, figures)
+	}
+	figures[field] += tokens
+}
+
+function addNamedFigures(
+	node: UsageViewNode,
+	parentChars: number,
+	shares: readonly NamedShare[],
+	figures: NodeFigures,
+	unsplit: UnsplitFigures,
+): void {
+	for (const field of ["now", "session", "cached"] as const) {
+		const total = figures[field] ?? 0
+		if (total === 0) continue
+		const split = splitTokens(total, parentChars, shares)
+		if (split.length === 0) {
+			addUnsplitFigure(unsplit, node, field, total)
+			continue
+		}
+		for (const share of split) {
+			const child = ensureChild(node, share.label)
+			if (share.children === undefined || share.children.length === 0) {
+				child[field] += share.tokens
+				continue
+			}
+			for (const grandchild of share.children) ensureChild(child, grandchild.label)[field] += grandchild.tokens
+		}
+	}
+}
+
 function addInputFigures(
 	groups: Map<UsageGroup, UsageViewNode>,
 	category: unknown,
 	name: unknown,
+	parentChars: number,
 	figures: NodeFigures,
+	names: PrefixNames,
+	unsplit: UnsplitFigures,
 ): void {
 	let group: UsageGroup
 	let childLabel: string | undefined
 	let hasNamedGrandchild = false
+	let shares: readonly NamedShare[] | undefined
 
 	switch (category) {
 		case "systemPrompt":
 			group = "systemPrompt"
+			shares = names.systemSections
 			break
 		case "toolDefinitions":
 			group = "systemTools"
+			shares = names.systemTools
 			break
 		case "mcpTools":
 			group = "mcpTools"
+			shares = names.mcpTools
 			break
 		case "rules":
 			group = "rules"
 			childLabel = rulesLabel(name)
+			if (name === "projectGuidelines") shares = names.ruleFiles
 			break
 		case "skills":
 			group = "skills"
 			childLabel = skillsLabel(name)
+			if (name === "catalogue") shares = names.skills
 			break
 		case "userPrompt":
 		case "assistantText":
@@ -230,34 +278,49 @@ function addInputFigures(
 	}
 
 	const parent = groups.get(group) as UsageViewNode
-	if (childLabel === undefined) {
-		addFigures(parent, figures)
+	const node = childLabel === undefined ? parent : ensureChild(parent, childLabel)
+	if (shares !== undefined) {
+		addNamedFigures(node, parentChars, shares, figures, unsplit)
 		return
 	}
-	const child = ensureChild(parent, childLabel)
 	if (hasNamedGrandchild) {
-		addFigures(ensureChild(child, namedLabel(name)), figures)
+		addFigures(ensureChild(node, namedLabel(name)), figures)
 	} else {
-		addFigures(child, figures)
+		addFigures(node, figures)
 	}
 }
 
-function addSessionEntry(groups: Map<UsageGroup, UsageViewNode>, entry: UsageBreakdownEntry): void {
+function addSessionEntry(
+	groups: Map<UsageGroup, UsageViewNode>,
+	entry: UsageBreakdownEntry,
+	names: PrefixNames,
+	unsplit: UnsplitFigures,
+): void {
 	for (const rawRow of rowsValue(entry, "input")) {
 		const row = asRecord(rawRow)
 		if (!row) continue
-		addInputFigures(groups, row.category, row.name, {
-			session: inputSide(row),
-			cached: numberValue(row.cacheRead),
-		})
+		addInputFigures(
+			groups,
+			row.category,
+			row.name,
+			numberValue(row.chars),
+			{ session: inputSide(row), cached: numberValue(row.cacheRead) },
+			names,
+			unsplit,
+		)
 	}
 }
 
-function addNowEntry(groups: Map<UsageGroup, UsageViewNode>, entry: UsageBreakdownEntry): void {
+function addNowEntry(
+	groups: Map<UsageGroup, UsageViewNode>,
+	entry: UsageBreakdownEntry,
+	names: PrefixNames,
+	unsplit: UnsplitFigures,
+): void {
 	for (const rawRow of rowsValue(entry, "input")) {
 		const row = asRecord(rawRow)
 		if (!row) continue
-		addInputFigures(groups, row.category, row.name, { now: inputSide(row) })
+		addInputFigures(groups, row.category, row.name, numberValue(row.chars), { now: inputSide(row) }, names, unsplit)
 	}
 
 	for (const rawRow of rowsValue(entry, "output")) {
@@ -310,14 +373,36 @@ function positiveNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
+function walkUsage(
+	entries: readonly unknown[],
+	visit: (entry: UsageBreakdownEntry, names: PrefixNames) => void,
+): number {
+	let names = emptyPrefixNames()
+	let visits = 0
+	for (const element of entries) {
+		names = applyContextAssembly(names, element)
+		for (const entry of readUsageBreakdownEntries([element])) {
+			visit(entry, applyDirectMcpTools(names, directMcpToolsOf(entry)))
+			visits++
+		}
+	}
+	return visits
+}
+
+function applyUnsplitFigures(unsplit: UnsplitFigures): void {
+	for (const [node, figures] of unsplit) {
+		if (node.children.length === 0) addFigures(node, figures)
+		else addFigures(ensureChild(node, "Other"), figures)
+	}
+}
+
 export function buildUsageView(input: BuildUsageViewInput): UsageView {
-	const all = readUsageBreakdownEntries(input.sessionEntries)
-	const branch = readUsageBreakdownEntries(input.branchEntries)
 	const groups = new Map<UsageGroup, UsageViewNode>(
 		USAGE_GROUP_ORDER.map((group) => [group, emptyNode(USAGE_GROUP_LABELS[group])]),
 	)
+	const unsplit: UnsplitFigures = new Map()
 	const session = {
-		calls: all.length,
+		calls: 0,
 		assistantMessages: countAssistantMessages(input.sessionEntries),
 		input: 0,
 		cacheRead: 0,
@@ -325,9 +410,20 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 		output: 0,
 	}
 	const outputTotals = { text: 0, thinking: 0, toolCall: 0 }
+	const directMcpTools: string[] = []
+	const seenDirectMcpTools = new Set<string>()
+	const recordDirectMcpTools = (entry: UsageBreakdownEntry): void => {
+		for (const tool of directMcpToolsOf(entry)) {
+			const name = cleanName(tool.name)
+			if (seenDirectMcpTools.has(name)) continue
+			seenDirectMcpTools.add(name)
+			directMcpTools.push(name)
+		}
+	}
 
-	for (const entry of all) {
-		addSessionEntry(groups, entry)
+	session.calls = walkUsage(input.sessionEntries, (entry, names) => {
+		recordDirectMcpTools(entry)
+		addSessionEntry(groups, entry, names, unsplit)
 		const usage = asRecord(entry.usage)
 		session.input += numberValue(usage?.input)
 		session.cacheRead += numberValue(usage?.cacheRead)
@@ -339,10 +435,15 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 				outputTotals[row.kind] += numberValue(row.tokens)
 			}
 		}
-	}
+	})
 
-	const last = branch.at(-1)
-	if (last) addNowEntry(groups, last)
+	let last: { entry: UsageBreakdownEntry; names: PrefixNames } | undefined
+	walkUsage(input.branchEntries, (entry, names) => {
+		recordDirectMcpTools(entry)
+		last = { entry, names }
+	})
+	if (last) addNowEntry(groups, last.entry, last.names, unsplit)
+	applyUnsplitFigures(unsplit)
 	for (const group of USAGE_GROUP_ORDER) sumChildren(groups.get(group) as UsageViewNode)
 
 	const estimate = positiveNumber(input.contextUsage?.tokens)
@@ -359,10 +460,10 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 	const measured =
 		last === undefined
 			? 0
-			: numberValue(last.usage.input) +
-				numberValue(last.usage.cacheRead) +
-				numberValue(last.usage.cacheWrite) +
-				numberValue(last.usage.output)
+			: numberValue(last.entry.usage.input) +
+				numberValue(last.entry.usage.cacheRead) +
+				numberValue(last.entry.usage.cacheWrite) +
+				numberValue(last.entry.usage.output)
 	const stale =
 		last !== undefined &&
 		(reportedTokens === null ||
@@ -393,7 +494,7 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 	const model = typeof input.model === "string" && input.model.length > 0 ? cleanName(input.model) : ""
 
 	return {
-		hasData: all.length > 0,
+		hasData: session.calls > 0,
 		model: model || undefined,
 		contextWindow,
 		used,
@@ -402,6 +503,7 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 		contextUnknown,
 		rows,
 		session,
+		directMcpTools,
 		output,
 	}
 }
