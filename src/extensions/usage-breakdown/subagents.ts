@@ -2,6 +2,7 @@ import { open, realpath, stat } from "node:fs/promises"
 import { dirname, isAbsolute, resolve } from "node:path"
 import { readUsageBreakdownEntries } from "./attribution.js"
 import { cleanName } from "./names.js"
+import { type PriceList, pricedModelId, priceForEntry } from "./prices.js"
 
 export interface SubagentRun {
 	id: string
@@ -26,6 +27,13 @@ export interface SubagentUsage {
 	input: number
 	cacheRead: number
 	output: number
+	/** Estimated cost in dollars at list prices. */
+	cost: number
+	unpricedCalls: number
+	/** Their model ids, cleaned, without duplicates, in order of first appearance. */
+	unpricedModels: string[]
+	/** True when a priced call has cache-write tokens, nested runs included. */
+	cacheWritesAsInput: boolean
 }
 
 export interface SubagentTotals {
@@ -34,6 +42,10 @@ export interface SubagentTotals {
 	input: number
 	cacheRead: number
 	output: number
+	cost: number
+	unpricedCalls: number
+	unpricedModels: string[]
+	cacheWritesAsInput: boolean
 	/** Runs with `readable: false`, plus their unreadable nested runs. */
 	unreadable: number
 }
@@ -43,7 +55,12 @@ export const MAX_SUBAGENT_LOG_BYTES = 256 * 1024 * 1024
 export const MAX_SUBAGENT_TOTAL_BYTES = 512 * 1024 * 1024
 export const MAX_SUBAGENT_DEPTH = 3
 
-type LogTotals = Pick<SubagentUsage, "calls" | "input" | "cacheRead" | "output"> & { unreadable: number }
+type LogTotals = Pick<
+	SubagentUsage,
+	"calls" | "input" | "cacheRead" | "output" | "cost" | "unpricedCalls" | "unpricedModels" | "cacheWritesAsInput"
+> & {
+	unreadable: number
+}
 
 type LogOutcome = "read" | "failed"
 
@@ -56,6 +73,7 @@ interface ReadLogState {
 	maxStreamBytes: number
 	maxTotalBytes: number
 	maxStreamTotalBytes: number
+	prices: PriceList | undefined
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -73,7 +91,23 @@ function numberValue(value: unknown): number {
 }
 
 function emptyTotals(): LogTotals {
-	return { calls: 0, input: 0, cacheRead: 0, output: 0, unreadable: 0 }
+	return {
+		calls: 0,
+		input: 0,
+		cacheRead: 0,
+		output: 0,
+		cost: 0,
+		unpricedCalls: 0,
+		unpricedModels: [],
+		cacheWritesAsInput: false,
+		unreadable: 0,
+	}
+}
+
+function addUnpricedModels(target: { unpricedModels: string[] }, added: readonly string[]): void {
+	for (const model of added) {
+		if (!target.unpricedModels.includes(model)) target.unpricedModels.push(model)
+	}
 }
 
 function addTotals(target: LogTotals, added: LogTotals): void {
@@ -81,6 +115,10 @@ function addTotals(target: LogTotals, added: LogTotals): void {
 	target.input += added.input
 	target.cacheRead += added.cacheRead
 	target.output += added.output
+	target.cost += added.cost
+	target.unpricedCalls += added.unpricedCalls
+	addUnpricedModels(target, added.unpricedModels)
+	target.cacheWritesAsInput ||= added.cacheWritesAsInput
 	target.unreadable += added.unreadable
 }
 
@@ -126,6 +164,7 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 	if (previous === "failed") return undefined
 	if (depth > MAX_SUBAGENT_DEPTH || !path.endsWith(".jsonl")) return undefined
 	if (state.filesOpened >= state.maxFiles) return undefined
+	const prices = state.prices
 
 	const totals = emptyTotals()
 	try {
@@ -153,10 +192,24 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 					const parsed = parseLine(line)
 					for (const entry of readUsageBreakdownEntries([parsed])) {
 						const usage = asRecord(entry.usage)
+						const input = numberValue(usage?.input)
+						const cacheRead = numberValue(usage?.cacheRead)
+						const cacheWrite = numberValue(usage?.cacheWrite)
+						const output = numberValue(usage?.output)
+						const modelId = pricedModelId(entry)
+						const price = priceForEntry(prices, entry)
 						totals.calls++
-						totals.input += numberValue(usage?.input) + numberValue(usage?.cacheRead) + numberValue(usage?.cacheWrite)
-						totals.cacheRead += numberValue(usage?.cacheRead)
-						totals.output += numberValue(usage?.output)
+						totals.input += input + cacheRead + cacheWrite
+						totals.cacheRead += cacheRead
+						totals.output += output
+						if (price === undefined) {
+							totals.unpricedCalls++
+							addUnpricedModels(totals, [modelId === undefined ? "unknown" : cleanName(modelId) || "unknown"])
+						} else {
+							totals.cost +=
+								input * price.input + cacheRead * price.cachedInput + cacheWrite * price.input + output * price.output
+							if (cacheWrite > 0) totals.cacheWritesAsInput = true
+						}
 					}
 				}
 				if (line.includes('"subagents:record"')) records.push(parseLine(line))
@@ -195,8 +248,20 @@ export async function collectSubagentUsage(
 		maxTotalBytes?: number
 		maxStreamTotalBytes?: number
 	},
+	prices: PriceList | undefined = undefined,
 ): Promise<SubagentTotals> {
-	const totals: SubagentTotals = { runs: [], calls: 0, input: 0, cacheRead: 0, output: 0, unreadable: 0 }
+	const totals: SubagentTotals = {
+		runs: [],
+		calls: 0,
+		input: 0,
+		cacheRead: 0,
+		output: 0,
+		cost: 0,
+		unpricedCalls: 0,
+		unpricedModels: [],
+		cacheWritesAsInput: false,
+		unreadable: 0,
+	}
 	const maxLogBytes = options.maxLogBytes ?? MAX_SUBAGENT_LOG_BYTES
 	const maxTotalBytes = options.maxTotalBytes ?? MAX_SUBAGENT_TOTAL_BYTES
 	const state: ReadLogState = {
@@ -208,6 +273,7 @@ export async function collectSubagentUsage(
 		maxStreamBytes: options.maxStreamBytes ?? maxLogBytes,
 		maxTotalBytes,
 		maxStreamTotalBytes: options.maxStreamTotalBytes ?? maxTotalBytes,
+		prices,
 	}
 	for (const run of listSubagentRuns(sessionEntries)) {
 		const path =
@@ -230,17 +296,17 @@ export async function collectSubagentUsage(
 			input: figures?.input ?? 0,
 			cacheRead: figures?.cacheRead ?? 0,
 			output: figures?.output ?? 0,
+			cost: figures?.cost ?? 0,
+			unpricedCalls: figures?.unpricedCalls ?? 0,
+			unpricedModels: figures?.unpricedModels ?? [],
+			cacheWritesAsInput: figures?.cacheWritesAsInput ?? false,
 		}
 		totals.runs.push(usage)
 		if (figures === undefined) {
 			totals.unreadable++
 			continue
 		}
-		totals.unreadable += figures.unreadable
-		totals.calls += figures.calls
-		totals.input += figures.input
-		totals.cacheRead += figures.cacheRead
-		totals.output += figures.output
+		addTotals(totals, figures)
 	}
 	return totals
 }

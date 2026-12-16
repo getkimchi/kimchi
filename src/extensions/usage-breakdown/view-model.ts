@@ -10,6 +10,7 @@ import {
 	type PrefixNames,
 	splitTokens,
 } from "./names.js"
+import { type ModelPrice, type PriceList, pricedModelId, priceForEntry } from "./prices.js"
 import type { SubagentTotals } from "./subagents.js"
 
 export type UsageGroup = "systemPrompt" | "systemTools" | "mcpTools" | "rules" | "skills" | "messages" | "unattributed"
@@ -22,6 +23,8 @@ export interface UsageViewNode {
 	session: number
 	/** The part of `session` that was read from the provider cache. */
 	cached: number
+	/** Estimated input-side cost in dollars at list prices. */
+	cost: number
 	children: UsageViewNode[]
 }
 
@@ -55,7 +58,24 @@ export interface UsageView {
 	/** Names of tools that entries of this session counted as MCP tools although their name does not say so: cleaned, without duplicates, in order of first appearance. */
 	directMcpTools: string[]
 	/** Output tokens over the session, by kind. */
-	output: Array<{ label: string; tokens: number }>
+	output: Array<{ label: string; tokens: number; cost: number }>
+	/** Estimated session cost at list prices; undefined when no price list is available. */
+	cost:
+		| {
+				/** Input-side cost of the session: the sum of the groups' cost. */
+				input: number
+				output: number
+				total: number
+				/** Calls whose model has no list price. Their tokens are not in the estimate. */
+				unpricedCalls: number
+				/** Their model ids, cleaned, without duplicates, in order of first appearance. */
+				unpricedModels: string[]
+				/** True when the session has cache-write tokens on a priced call. */
+				cacheWritesAsInput: boolean
+		  }
+		| undefined
+	/** Whether the command attempted to fetch a gateway price list. */
+	priceListRequested: boolean
 	/** Subagent tokens, shown separately because each run has its own context window. */
 	subagents: SubagentTotals | undefined
 }
@@ -71,6 +91,8 @@ export interface BuildUsageViewInput {
 	model: string | undefined
 	/** `ctx.model?.contextWindow` */
 	modelContextWindow: number | undefined
+	prices?: PriceList
+	priceListRequested?: boolean
 	subagents?: SubagentTotals
 }
 
@@ -140,7 +162,7 @@ function rowsValue(entry: UsageBreakdownEntry, field: "input" | "output"): reado
 }
 
 function emptyNode(label: string): UsageViewNode {
-	return { label, now: 0, session: 0, cached: 0, children: [] }
+	return { label, now: 0, session: 0, cached: 0, cost: 0, children: [] }
 }
 
 function ensureChild(parent: UsageViewNode, label: string): UsageViewNode {
@@ -180,24 +202,37 @@ interface NodeFigures {
 	now?: number
 	session?: number
 	cached?: number
+	price?: ModelPrice
+}
+
+interface StoredNodeFigures {
+	now: number
+	session: number
+	cached: number
+	cost: number
+}
+
+function inputSideCost(session: number, cached: number, price: ModelPrice | undefined): number {
+	return price === undefined ? 0 : (session - cached) * price.input + cached * price.cachedInput
 }
 
 function addFigures(node: UsageViewNode, figures: NodeFigures): void {
 	node.now += figures.now ?? 0
 	node.session += figures.session ?? 0
 	node.cached += figures.cached ?? 0
+	node.cost += inputSideCost(figures.session ?? 0, figures.cached ?? 0, figures.price)
 }
 
-type FigureField = keyof Required<NodeFigures>
-type UnsplitFigures = Map<UsageViewNode, Required<NodeFigures>>
+type FigureField = keyof StoredNodeFigures
+type UnsplitFigures = Map<UsageViewNode, StoredNodeFigures>
 
-function addUnsplitFigure(unsplit: UnsplitFigures, node: UsageViewNode, field: FigureField, tokens: number): void {
+function addUnsplitFigure(unsplit: UnsplitFigures, node: UsageViewNode, field: FigureField, amount: number): void {
 	let figures = unsplit.get(node)
 	if (!figures) {
-		figures = { now: 0, session: 0, cached: 0 }
+		figures = { now: 0, session: 0, cached: 0, cost: 0 }
 		unsplit.set(node, figures)
 	}
-	figures[field] += tokens
+	figures[field] += amount
 }
 
 function addNamedFigures(
@@ -207,22 +242,45 @@ function addNamedFigures(
 	figures: NodeFigures,
 	unsplit: UnsplitFigures,
 ): void {
+	const added = new Map<UsageViewNode, { session: number; cached: number }>()
+	let addedUnsplitSession = false
+	const addShareFigure = (target: UsageViewNode, field: "now" | "session" | "cached", amount: number): void => {
+		target[field] += amount
+		if (field === "now") return
+		let targetFigures = added.get(target)
+		if (!targetFigures) {
+			targetFigures = { session: 0, cached: 0 }
+			added.set(target, targetFigures)
+		}
+		targetFigures[field] += amount
+	}
+
 	for (const field of ["now", "session", "cached"] as const) {
 		const total = figures[field] ?? 0
 		if (total === 0) continue
 		const split = splitTokens(total, parentChars, shares)
 		if (split.length === 0) {
 			addUnsplitFigure(unsplit, node, field, total)
+			if (field === "session") addedUnsplitSession = true
 			continue
 		}
 		for (const share of split) {
 			const child = ensureChild(node, share.label)
 			if (share.children === undefined || share.children.length === 0) {
-				child[field] += share.tokens
+				addShareFigure(child, field, share.tokens)
 				continue
 			}
-			for (const grandchild of share.children) ensureChild(child, grandchild.label)[field] += grandchild.tokens
+			for (const grandchild of share.children) {
+				addShareFigure(ensureChild(child, grandchild.label), field, grandchild.tokens)
+			}
 		}
+	}
+
+	if (addedUnsplitSession) {
+		addUnsplitFigure(unsplit, node, "cost", inputSideCost(figures.session ?? 0, figures.cached ?? 0, figures.price))
+	}
+	for (const [target, targetFigures] of added) {
+		target.cost += inputSideCost(targetFigures.session, targetFigures.cached, figures.price)
 	}
 }
 
@@ -299,16 +357,20 @@ function addSessionEntry(
 	entry: UsageBreakdownEntry,
 	names: PrefixNames,
 	unsplit: UnsplitFigures,
+	price: ModelPrice | undefined,
 ): void {
 	for (const rawRow of rowsValue(entry, "input")) {
 		const row = asRecord(rawRow)
 		if (!row) continue
+		const input = numberValue(row.input)
+		const cacheRead = numberValue(row.cacheRead)
+		const cacheWrite = numberValue(row.cacheWrite)
 		addInputFigures(
 			groups,
 			row.category,
 			row.name,
 			numberValue(row.chars),
-			{ session: inputSide(row), cached: numberValue(row.cacheRead) },
+			{ session: input + cacheRead + cacheWrite, cached: cacheRead, price },
 			names,
 			unsplit,
 		)
@@ -349,6 +411,7 @@ function sumChildren(node: UsageViewNode): void {
 	node.now = node.children.reduce((sum, child) => sum + child.now, 0)
 	node.session = node.children.reduce((sum, child) => sum + child.session, 0)
 	node.cached = node.children.reduce((sum, child) => sum + child.cached, 0)
+	node.cost = node.children.reduce((sum, child) => sum + child.cost, 0)
 }
 
 function bySessionThenLabel(a: UsageViewNode, b: UsageViewNode): number {
@@ -397,8 +460,9 @@ function walkUsage(
 
 function applyUnsplitFigures(unsplit: UnsplitFigures): void {
 	for (const [node, figures] of unsplit) {
-		if (node.children.length === 0) addFigures(node, figures)
-		else addFigures(ensureChild(node, "Other"), figures)
+		const target = node.children.length === 0 ? node : ensureChild(node, "Other")
+		addFigures(target, figures)
+		target.cost += figures.cost
 	}
 }
 
@@ -416,6 +480,12 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 		output: 0,
 	}
 	const outputTotals = { text: 0, thinking: 0, toolCall: 0 }
+	const outputCosts = { text: 0, thinking: 0, toolCall: 0 }
+	let outputCost = 0
+	let unpricedCalls = 0
+	const unpricedModels: string[] = []
+	const seenUnpricedModels = new Set<string>()
+	let cacheWritesAsInput = false
 	const directMcpTools: string[] = []
 	const seenDirectMcpTools = new Set<string>()
 	const recordDirectMcpTools = (entry: UsageBreakdownEntry): void => {
@@ -429,16 +499,31 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 
 	session.calls = walkUsage(input.sessionEntries, (entry, names) => {
 		recordDirectMcpTools(entry)
-		addSessionEntry(groups, entry, names, unsplit)
+		const modelId = pricedModelId(entry)
+		const entryModel = modelId === undefined ? "unknown" : cleanName(modelId) || "unknown"
+		const price = priceForEntry(input.prices, entry)
+		addSessionEntry(groups, entry, names, unsplit, price)
 		const usage = asRecord(entry.usage)
 		session.input += numberValue(usage?.input)
 		session.cacheRead += numberValue(usage?.cacheRead)
 		session.cacheWrite += numberValue(usage?.cacheWrite)
 		session.output += numberValue(usage?.output)
+		if (price === undefined) {
+			unpricedCalls++
+			if (!seenUnpricedModels.has(entryModel)) {
+				seenUnpricedModels.add(entryModel)
+				unpricedModels.push(entryModel)
+			}
+		} else {
+			outputCost += numberValue(usage?.output) * price.output
+			if (numberValue(usage?.cacheWrite) > 0) cacheWritesAsInput = true
+		}
 		for (const rawRow of rowsValue(entry, "output")) {
 			const row = asRecord(rawRow)
 			if (row?.kind === "text" || row?.kind === "thinking" || row?.kind === "toolCall") {
-				outputTotals[row.kind] += numberValue(row.tokens)
+				const tokens = numberValue(row.tokens)
+				outputTotals[row.kind] += tokens
+				if (price !== undefined) outputCosts[row.kind] += tokens * price.output
 			}
 		}
 	})
@@ -495,7 +580,8 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 	const contextWindow = positiveNumber(input.contextUsage?.contextWindow) ?? positiveNumber(input.modelContextWindow)
 	const output = (Object.keys(OUTPUT_LABELS) as Array<keyof typeof OUTPUT_LABELS>)
 		.filter((kind) => outputTotals[kind] > 0)
-		.map((kind) => ({ label: OUTPUT_LABELS[kind], tokens: outputTotals[kind] }))
+		.map((kind) => ({ label: OUTPUT_LABELS[kind], tokens: outputTotals[kind], cost: outputCosts[kind] }))
+	const inputCost = rows.reduce((sum, row) => sum + row.cost, 0)
 
 	const model = typeof input.model === "string" && input.model.length > 0 ? cleanName(input.model) : ""
 
@@ -511,6 +597,18 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 		session,
 		directMcpTools,
 		output,
+		cost:
+			input.prices === undefined
+				? undefined
+				: {
+						input: inputCost,
+						output: outputCost,
+						total: inputCost + outputCost,
+						unpricedCalls,
+						unpricedModels,
+						cacheWritesAsInput,
+					},
+		priceListRequested: input.priceListRequested ?? false,
 		subagents: input.subagents,
 	}
 }

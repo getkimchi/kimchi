@@ -1,5 +1,6 @@
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
+import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { testTheme } from "../__mocks__/theme.js"
 import {
 	CONTEXT_ASSEMBLY_ENTRY_TYPE,
@@ -8,6 +9,7 @@ import {
 	type ContextAssemblyToolSurface,
 } from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownRow } from "./attribution.js"
+import type { PriceList } from "./prices.js"
 import { formatTokenCount, gridCells, renderUsageDetails, renderUsageSummary } from "./render.js"
 import type { SubagentUsage } from "./subagents.js"
 import { type BuildUsageViewInput, buildUsageView, type UsageView } from "./view-model.js"
@@ -16,6 +18,11 @@ function stripAnsi(text: string): string {
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping
 	return text.replace(/\x1b\[[0-9;]*m/g, "")
 }
+
+const TEST_PRICES: PriceList = new Map([
+	["test-model", { input: 0.001, cachedInput: 0.0005, output: 0.002 }],
+	["zero-price", { input: 0, cachedInput: 0, output: 0 }],
+])
 
 function makeEntry(overrides?: Partial<UsageBreakdownEntry>): UsageBreakdownEntry {
 	return {
@@ -56,16 +63,22 @@ function prefixChangeEntry(tools: ContextAssemblyToolSurface[]): ContextAssembly
 	}
 }
 
-function namedToolsView(count: number): UsageView {
+function namedToolsView(count: number, prices?: PriceList): UsageView {
 	const tools = Array.from({ length: count }, (_, index) => toolSurface(`tool-${index.toString().padStart(2, "0")}`))
 	const chars = tools.reduce((sum, tool) => sum + tool.name.length + tool.descriptionChars + tool.schemaChars, 0)
-	const usage = wrapped(makeEntry({ input: [{ category: "toolDefinitions", chars, input: count * 10 }] }))
+	const usage = wrapped(
+		makeEntry({
+			input: [{ category: "toolDefinitions", chars, input: count * 10 }],
+			...(prices === undefined ? {} : { provider: KIMCHI_PROVIDER_ID }),
+		}),
+	)
 	return buildUsageView({
 		sessionEntries: [wrappedContextAssembly(prefixChangeEntry(tools)), usage],
 		branchEntries: [wrappedContextAssembly(prefixChangeEntry(tools)), usage],
 		contextUsage: undefined,
 		model: "test-model",
 		modelContextWindow: 100_000,
+		prices,
 	})
 }
 
@@ -83,6 +96,14 @@ function viewWith(
 		modelContextWindow: 100_000,
 		...input,
 	})
+}
+
+function pricedView(
+	rows: UsageBreakdownRow[] = [{ category: "systemPrompt", chars: 400, input: 100 }],
+	entryOverrides: Partial<UsageBreakdownEntry> = {},
+	input: Partial<BuildUsageViewInput> = {},
+): UsageView {
+	return viewWith(rows, { prices: TEST_PRICES, ...input }, { provider: KIMCHI_PROVIDER_ID, ...entryOverrides })
 }
 
 function emptyView(contextWindow?: number): UsageView {
@@ -127,6 +148,10 @@ function subagentRun(id: string, input: number, cacheRead: number, output: numbe
 		input,
 		cacheRead,
 		output,
+		cost: 0,
+		unpricedCalls: 0,
+		unpricedModels: [],
+		cacheWritesAsInput: false,
 	}
 }
 
@@ -140,6 +165,10 @@ function viewWithSubagents(view: UsageView, runs: readonly SubagentUsage[]): Usa
 			input: readable.reduce((sum, run) => sum + run.input, 0),
 			cacheRead: readable.reduce((sum, run) => sum + run.cacheRead, 0),
 			output: readable.reduce((sum, run) => sum + run.output, 0),
+			cost: readable.reduce((sum, run) => sum + run.cost, 0),
+			unpricedCalls: readable.reduce((sum, run) => sum + run.unpricedCalls, 0),
+			unpricedModels: [...new Set(readable.flatMap((run) => run.unpricedModels))],
+			cacheWritesAsInput: readable.some((run) => run.cacheWritesAsInput),
 			unreadable: runs.length - readable.length + runs.reduce((sum, run) => sum + run.nestedUnreadable, 0),
 		},
 	}
@@ -449,6 +478,8 @@ describe("renderUsageSummary", () => {
 		expect(coveredText).toContain("Session so far: 1 model call")
 		expect(coveredText).toContain("Covers 1 of 2 model calls; the others have no recorded breakdown.")
 		expect(empty).not.toContain("Covers")
+		expect(empty).not.toContain("price list")
+		expect(empty).not.toContain("List prices")
 	})
 })
 
@@ -662,5 +693,374 @@ describe("shared empty and unknown-context states", () => {
 		expect(withModel).not.toContain("Free space")
 		expect(withModel).not.toMatch(/[■□]/)
 		expect(gridCells(unknownContextView("test-model"), 20)).toEqual([])
+	})
+})
+
+describe("estimated cost rendering", () => {
+	it.each([120, 100, 90, 76, 60, 45, 30, 1])("keeps priced summary lines within width %i", (width) => {
+		const lines = renderUsageSummary(pricedView(), testTheme, width, { grid: true })
+		const text = lines.join("\n")
+
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		if (width === 45) {
+			expect(text).not.toMatch(/session\s+cost/)
+			expect(text).toContain("Estimated cost at list prices:")
+		}
+	})
+
+	it("aligns the summary cost head with its values at width 120", () => {
+		const lines = renderUsageSummary(pricedView(), testTheme, 120, { grid: true }).map(stripAnsi)
+		const heads = lines.find((line) => line.includes("cost")) ?? ""
+		const firstRow = lines.find((line) => line.includes("System prompt")) ?? ""
+		const costEnd = firstRow.indexOf("$0.10") + "$0.10".length
+
+		expect(heads).not.toBe("")
+		expect(heads).toMatch(/session\s+cost/)
+		expect(costEnd).toBe(heads.indexOf("cost") + "cost".length)
+	})
+
+	it.each([
+		{ width: 96, layout: "side", cells: 20 },
+		{ width: 95, layout: "side", cells: 10 },
+		{ width: 76, layout: "side", cells: 10 },
+		{ width: 75, layout: "stacked", cells: 20 },
+	])("uses the cost-table $layout layout at width $width", ({ width, layout, cells }) => {
+		const lines = renderUsageSummary(pricedView(), testTheme, width, { grid: true })
+		const table = lines.findIndex((line) => line.includes("Estimated tokens by category"))
+		const cellCount = (line: string) => stripAnsi(line).match(/[■□]/g)?.length ?? 0
+
+		if (layout === "side") {
+			const grid = stripAnsi(lines[table]).split("Estimated tokens by category")[0]
+			expect(grid.match(/[■□]/g)).toHaveLength(cells)
+			return
+		}
+		const grid = lines.slice(0, table).filter((line) => cellCount(line) > 1)
+		expect(grid).toHaveLength(5)
+		for (const line of grid) expect(cellCount(line)).toBe(cells)
+	})
+
+	it("renders priced, partially unpriced, fully unpriced, and unavailable-price notes", () => {
+		const priced = renderUsageSummary(pricedView(), testTheme, 300, { grid: false }).join("\n")
+		expect(priced).toContain("Estimated cost at list prices: $0.10 (input $0.10 · output $0.00)")
+
+		const pricedEntry = makeEntry({
+			provider: KIMCHI_PROVIDER_ID,
+			input: [{ category: "systemPrompt", chars: 40, input: 10 }],
+		})
+		const unpricedEntry = (model: string) =>
+			makeEntry({ model, provider: KIMCHI_PROVIDER_ID, input: [{ category: "systemPrompt", chars: 40, input: 10 }] })
+		const mixed = (count: number) => {
+			const entries = [
+				pricedEntry,
+				...Array.from({ length: count }, (_, index) => unpricedEntry(`unlisted-${index + 1}`)),
+			]
+			return renderUsageSummary(
+				buildUsageView({
+					sessionEntries: entries.map(wrapped),
+					branchEntries: entries.map(wrapped),
+					contextUsage: undefined,
+					model: "test-model",
+					modelContextWindow: 1000,
+					prices: TEST_PRICES,
+				}),
+				testTheme,
+				400,
+				{ grid: false },
+			).join("\n")
+		}
+
+		expect(mixed(1)).toContain("1 model call without a list price is not included (unlisted-1)")
+		expect(mixed(2)).toContain("2 model calls without a list price are not included (unlisted-1, unlisted-2)")
+
+		const allUnpriced = renderUsageSummary(
+			pricedView([{ category: "systemPrompt", chars: 40, input: 10 }], { model: "unlisted-model" }),
+			testTheme,
+			200,
+			{ grid: false },
+		).join("\n")
+		const noPrices = renderUsageSummary(
+			viewWith([{ category: "systemPrompt", chars: 40, input: 10 }], { priceListRequested: true }),
+			testTheme,
+			200,
+			{ grid: false },
+		).join("\n")
+		const noGateway = renderUsageSummary(
+			viewWith([{ category: "systemPrompt", chars: 40, input: 10 }]),
+			testTheme,
+			200,
+			{ grid: false },
+		).join("\n")
+
+		expect(allUnpriced).toContain("No list price for unlisted-model; the session's own calls are shown in tokens only.")
+		expect(noPrices).toContain("No price list available right now; showing tokens only.")
+		expect(noGateway).toContain("List prices are available for gateway models only; showing tokens only.")
+	})
+
+	it("mentions cache-write pricing only when a priced call has cache writes", () => {
+		const withoutWrites = renderUsageSummary(pricedView(), testTheme, 200, { grid: false }).join("\n")
+		const withWrites = renderUsageSummary(
+			pricedView([{ category: "systemPrompt", chars: 40, input: 5, cacheWrite: 5 }], {
+				usage: { input: 5, cacheRead: 0, cacheWrite: 5, output: 0 },
+			}),
+			testTheme,
+			200,
+			{ grid: false },
+		).join("\n")
+
+		const unpricedWrites = renderUsageSummary(
+			pricedView([{ category: "systemPrompt", chars: 40, input: 5, cacheWrite: 5 }], {
+				model: "unlisted-model",
+				usage: { input: 5, cacheRead: 0, cacheWrite: 5, output: 0 },
+			}),
+			testTheme,
+			200,
+			{ grid: false },
+		).join("\n")
+
+		expect(withoutWrites).not.toContain("Cache writes are priced as input.")
+		expect(withWrites).toContain("Cache writes are priced as input.")
+		expect(unpricedWrites).not.toContain("Cache writes are priced as input.")
+	})
+
+	it("uses a dash for token-bearing groups whose list price is zero", () => {
+		const view = pricedView([{ category: "systemPrompt", chars: 400, input: 100 }], { model: "zero-price" })
+		const summary = renderUsageSummary(view, testTheme, 120, { grid: false }).map(stripAnsi).join("\n")
+		const details = renderUsageDetails(view, testTheme, 120).map(stripAnsi).join("\n")
+
+		expect(summary).toContain("–")
+		expect(details).toContain("–")
+		expect(summary).not.toMatch(/System prompt[^\n]*\$0\.00/)
+	})
+
+	it("adds costs to detail groups, children, overflow rows, output, and totals", () => {
+		const view = namedToolsView(12, TEST_PRICES)
+		const lines = renderUsageDetails(view, testTheme, 120).map(stripAnsi)
+		const headIndex = lines.findIndex((line) => line.includes("cached") && line.includes("cost"))
+		const heads = lines[headIndex] ?? ""
+		const firstRow = lines[headIndex + 1] ?? ""
+		const more = lines.find((line) => line.includes("2 more")) ?? ""
+
+		expect(heads).not.toBe("")
+		expect(heads).toMatch(/cached\s+cost/)
+		expect(firstRow).toContain("$0.00")
+		expect(firstRow.indexOf("$0.00") + "$0.00".length).toBe(heads.indexOf("cost") + "cost".length)
+		expect(lines.filter((line) => line.includes("$0.01")).length).toBeGreaterThanOrEqual(10)
+		expect(more).toContain("$0.02")
+		expect(more.indexOf("$0.02") + "$0.02".length).toBe(heads.indexOf("cost") + "cost".length)
+
+		const outputView = pricedView([{ category: "systemPrompt", chars: 400, input: 100 }], {
+			usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 5 },
+			output: [{ kind: "text", chars: 20, tokens: 5 }],
+		})
+		const outputLines = renderUsageDetails(outputView, testTheme, 120).map(stripAnsi)
+		const outputCostHead = outputLines.find((line) => line.includes("cached") && line.includes("cost")) ?? ""
+		const outputTotal = outputLines.find((line) => line.startsWith("Total")) ?? ""
+		expect(outputTotal).toContain("$0.01")
+		expect(outputTotal.lastIndexOf("$0.01") + "$0.01".length).toBe(65)
+		expect(outputCostHead).not.toBe("")
+	})
+
+	it.each([
+		{ width: 53, showCost: true },
+		{ width: 52, showCost: false },
+	])("shows the stacked summary cost column at width 53 only: $width", ({ width, showCost }) => {
+		const lines = renderUsageSummary(pricedView(), testTheme, width, { grid: true }).map(stripAnsi)
+		const heads = lines.find((line) => /now\s+window\s+session/.test(line)) ?? ""
+		const row = lines.find((line) => line.includes("System prompt")) ?? ""
+
+		expect(heads.includes("cost")).toBe(showCost)
+		expect(row.includes("$0.10")).toBe(showCost)
+	})
+
+	it("prints cost totals from rounded cents so the line adds up", () => {
+		const base = pricedView()
+		const baseCost = base.cost
+		if (baseCost === undefined) throw new Error("Missing test prices")
+		const withCost = (input: number, output: number): UsageView => ({
+			...base,
+			cost: { ...baseCost, input, output, total: input + output },
+		})
+
+		expect(renderUsageSummary(withCost(0.014, 0.014), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.03 (input $0.01 · output $0.02)",
+		)
+		expect(renderUsageSummary(withCost(0.0757, 0.0061), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.08 (input $0.08 · output <$0.01)",
+		)
+		expect(renderUsageSummary(withCost(0.0061, 0.0757), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.08 (input $0.01 · output $0.07)",
+		)
+		expect(renderUsageSummary(withCost(0.05, 0), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.05 (input $0.05 · output $0.00)",
+		)
+		expect(renderUsageSummary(withCost(0, 0.05), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.05 (input $0.00 · output $0.05)",
+		)
+		const tiny = renderUsageSummary(withCost(0.004, 0), testTheme, 200, { grid: false }).join("\n")
+		expect(tiny).toContain("Estimated cost at list prices: <$0.01")
+		expect(tiny).not.toContain("<$0.01 (")
+		expect(renderUsageSummary(withCost(0.08, 0), testTheme, 200, { grid: false }).join("\n")).toContain(
+			"Estimated cost at list prices: $0.08 (input $0.08 · output $0.00)",
+		)
+	})
+
+	it("uses a dash for both unpriced output rows and their Total", () => {
+		const priced = wrapped(
+			makeEntry({
+				provider: KIMCHI_PROVIDER_ID,
+				usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 0 },
+				input: [{ category: "systemPrompt", chars: 400, input: 100 }],
+			}),
+		)
+		const unpriced = wrapped(
+			makeEntry({
+				model: "unlisted-model",
+				provider: KIMCHI_PROVIDER_ID,
+				usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 5 },
+				output: [{ kind: "text", chars: 20, tokens: 5 }],
+			}),
+		)
+		const view = buildUsageView({
+			sessionEntries: [priced, unpriced],
+			branchEntries: [priced, unpriced],
+			contextUsage: undefined,
+			model: "test-model",
+			modelContextWindow: 1000,
+			prices: TEST_PRICES,
+		})
+		const lines = renderUsageDetails(view, testTheme, 120).map(stripAnsi)
+
+		expect(lines.find((line) => line.startsWith("Text"))).toMatch(/–\s*$/)
+		expect(lines.find((line) => line.startsWith("Total"))).toMatch(/–\s*$/)
+	})
+
+	it("deduplicates unpriced models, preserves their order, and expands all names in details", () => {
+		const models = ["unlisted-one", "unlisted-two", "unlisted-two", "unlisted-three", "unlisted-four"]
+		const entries = models.map((model) =>
+			wrapped(
+				makeEntry({
+					model,
+					provider: KIMCHI_PROVIDER_ID,
+					input: [{ category: "systemPrompt", chars: 40, input: 10 }],
+				}),
+			),
+		)
+		const view = buildUsageView({
+			sessionEntries: entries,
+			branchEntries: entries,
+			contextUsage: undefined,
+			model: "test-model",
+			modelContextWindow: 1000,
+			prices: TEST_PRICES,
+		})
+
+		const summary = renderUsageSummary(view, testTheme, 500, { grid: false }).map(stripAnsi).join("\n")
+		const details = renderUsageDetails(view, testTheme, 500).map(stripAnsi).join("\n")
+		expect(summary).toContain(
+			"No list price for unlisted-one, unlisted-two, unlisted-three, …; the session's own calls are shown in tokens only.",
+		)
+		expect(details).toContain(
+			"No list price for unlisted-one, unlisted-two, unlisted-three, unlisted-four; the session's own calls are shown in tokens only.",
+		)
+		expect(details.match(/unlisted-two/g)).toHaveLength(1)
+	})
+
+	it.each([74, 73])("sets the detail cost columns from the width boundary at %i", (width) => {
+		const run = { ...subagentRun("Reviewer", 100, 0, 10), cost: 0.12 }
+		const view = viewWithSubagents(
+			pricedView([{ category: "systemPrompt", chars: 400, input: 100 }], {
+				usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 5 },
+				output: [{ kind: "text", chars: 20, tokens: 5 }],
+			}),
+			[run],
+		)
+		const lines = renderUsageDetails(view, testTheme, width).map(stripAnsi)
+		const footer = lines.findIndex((line) => line.startsWith("Session so far:"))
+		const tables = lines.slice(0, footer).join("\n")
+		const text = lines.join("\n")
+
+		expect(text).toContain("$0.10")
+		expect(text).toContain("$0.01")
+		expect(text).toContain("$0.12")
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		if (width === 73) expect(tables).not.toContain("$")
+		else {
+			expect(tables).toContain("$0.10")
+			expect(tables).toContain("$0.01")
+			expect(tables).toContain("$0.12")
+		}
+	})
+
+	it("shows ten priced subagent runs and a priced overflow row for eleven runs", () => {
+		const runs = Array.from({ length: 11 }, (_, index) => ({
+			...subagentRun(`Agent-${index.toString().padStart(2, "0")}`, 100, 0, 10),
+			cost: 0.01,
+		}))
+		const lines = renderUsageDetails(viewWithSubagents(pricedView(), runs), testTheme, 120).map(stripAnsi)
+		const more = lines.find((line) => line.startsWith("1 more")) ?? ""
+
+		expect(lines.filter((line) => /^Agent-\d{2} /.test(line))).toHaveLength(10)
+		expect(more).toContain("$0.01")
+	})
+
+	it("shows subagent cost and unpriced calls in the summary and aligned detail totals", () => {
+		const run = {
+			...subagentRun("Reviewer", 100, 0, 10),
+			calls: 2,
+			cost: 0.12,
+			unpricedCalls: 1,
+			unpricedModels: ["unlisted-model"],
+		}
+		const view = viewWithSubagents(pricedView(), [run])
+		const summary = renderUsageSummary(view, testTheme, 300, { grid: false }).map(stripAnsi).join("\n")
+		const details = renderUsageDetails(view, testTheme, 120).map(stripAnsi)
+		const subagentHead = details.findIndex((line) => line.includes("Subagents") && line.includes("cost"))
+		const firstRow = details[subagentHead + 1] ?? ""
+
+		expect(summary).toContain("10 output tokens · $0.12 (1 call unpriced: unlisted-model)")
+		expect(subagentHead).toBeGreaterThanOrEqual(0)
+		expect(details[subagentHead]).toMatch(/output\s+cost/)
+		expect(firstRow).toContain("$0.12")
+		expect(firstRow.indexOf("$0.12") + "$0.12".length).toBe(details[subagentHead].indexOf("cost") + "cost".length)
+	})
+
+	it("shows priced subagent cost when every parent call is unpriced", () => {
+		const run = { ...subagentRun("Reviewer", 100, 0, 10), cost: 0.12 }
+		const view = viewWithSubagents(
+			pricedView([{ category: "systemPrompt", chars: 40, input: 10 }], { model: "unlisted-model" }),
+			[run],
+		)
+		const summary = renderUsageSummary(view, testTheme, 300, { grid: false }).map(stripAnsi).join("\n")
+		const details = renderUsageDetails(view, testTheme, 120).map(stripAnsi).join("\n")
+
+		expect(summary).toContain("No list price for unlisted-model; the session's own calls are shown in tokens only.")
+		expect(summary).toContain("10 output tokens · $0.12")
+		expect(details).toMatch(/Reviewer[^\n]*\$0\.12/)
+		expect(details).toMatch(/Total[^\n]*\$0\.12/)
+	})
+
+	it("lists at most three unpriced subagent models in the summary and all in details", () => {
+		const run = {
+			...subagentRun("Reviewer", 100, 0, 10),
+			calls: 4,
+			cost: 0.12,
+			unpricedCalls: 4,
+			unpricedModels: ["one", "two", "three", "four"],
+		}
+		const view = viewWithSubagents(pricedView(), [run])
+		const summary = renderUsageSummary(view, testTheme, 500, { grid: false }).map(stripAnsi).join("\n")
+		const details = renderUsageDetails(view, testTheme, 500).map(stripAnsi).join("\n")
+
+		expect(summary).toContain("(4 calls unpriced: one, two, three, …)")
+		expect(details).toContain("(4 calls unpriced: one, two, three, four)")
+	})
+
+	it("discloses cache-write pricing for subagent calls", () => {
+		const run = { ...subagentRun("Reviewer", 100, 0, 10), cost: 0.12, cacheWritesAsInput: true }
+		const view = viewWithSubagents(pricedView(), [run])
+
+		expect(renderUsageSummary(view, testTheme, 300, { grid: false }).join("\n")).toContain(
+			"Cache writes are priced as input.",
+		)
 	})
 })

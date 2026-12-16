@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
+import type { PriceList } from "./prices.js"
 import { collectSubagentUsage, listSubagentRuns, MAX_SUBAGENT_DEPTH } from "./subagents.js"
 
 const temporaryDirectories: string[] = []
@@ -16,14 +18,23 @@ afterEach(async () => {
 	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
-function usageEntry(input: number, cacheRead = 0, cacheWrite = 0, output = 0): unknown {
+function usageEntry(
+	input: number,
+	cacheRead = 0,
+	cacheWrite = 0,
+	output = 0,
+	model: unknown = "test-model",
+	provider: unknown = "test",
+	responseModel?: unknown,
+): unknown {
 	return {
 		type: "custom",
 		customType: "usage_breakdown",
 		data: {
 			schemaVersion: 1,
-			model: "test-model",
-			provider: "test",
+			model,
+			...(responseModel === undefined ? {} : { responseModel }),
+			provider,
 			timestamp: 1,
 			stopReason: "stop",
 			usage: { input, cacheRead, cacheWrite, output },
@@ -422,6 +433,125 @@ describe("collectSubagentUsage", () => {
 		expect(readable).toMatchObject({ calls: 1, input: 12, unreadable: 0 })
 		expect(unreadable.runs[0]).toMatchObject({ readable: false, calls: 0, input: 0 })
 		expect(unreadable.unreadable).toBe(1)
+	})
+
+	it("prices readable runs and counts calls without a list price", async () => {
+		const prices: PriceList = new Map([["priced-model", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const directory = await temporaryDirectory()
+		const file = join(directory, "priced.jsonl")
+		await writeLog(file, [usageEntry(10, 2, 1, 3, "priced-model", KIMCHI_PROVIDER_ID), usageEntry(20, 0, 0, 1)])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, prices)
+		const withoutPrices = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, undefined)
+
+		expect(totals.runs[0]?.cost).toBeCloseTo(0.036, 12)
+		expect(totals.runs[0]?.unpricedCalls).toBe(1)
+		expect(totals).toMatchObject({ calls: 2, unpricedCalls: 1 })
+		expect(totals.cost).toBeCloseTo(0.036, 12)
+		expect(withoutPrices.runs[0]).toMatchObject({ cost: 0, unpricedCalls: 2 })
+		expect(withoutPrices).toMatchObject({ cost: 0, unpricedCalls: 2 })
+	})
+
+	it("prices a routed subagent call by the model that served it", async () => {
+		const prices: PriceList = new Map([["priced-model", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const directory = await temporaryDirectory()
+		const file = join(directory, "routed.jsonl")
+		await writeLog(file, [usageEntry(10, 2, 1, 3, "auto", KIMCHI_PROVIDER_ID, "priced-model")])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, prices)
+
+		expect(totals.runs[0]?.cost).toBeCloseTo(0.036, 12)
+		expect(totals).toMatchObject({ unpricedCalls: 0, unpricedModels: [] })
+	})
+
+	it("falls back to the chosen subagent model when the serving spelling is unlisted", async () => {
+		const prices: PriceList = new Map([["alpha", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const directory = await temporaryDirectory()
+		const file = join(directory, "routed-fallback.jsonl")
+		await writeLog(file, [usageEntry(10, 2, 1, 3, "alpha", KIMCHI_PROVIDER_ID, "alpha-2026-01-01")])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, prices)
+
+		expect(totals.runs[0]?.cost).toBeCloseTo(0.036, 12)
+		expect(totals).toMatchObject({ unpricedCalls: 0, unpricedModels: [] })
+	})
+
+	it("names the serving model when a routed subagent call has no list price", async () => {
+		const directory = await temporaryDirectory()
+		const file = join(directory, "routed-unlisted.jsonl")
+		await writeLog(file, [usageEntry(10, 0, 0, 0, "alpha", KIMCHI_PROVIDER_ID, "alpha-2026-01-01")])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, new Map())
+
+		expect(totals).toMatchObject({ unpricedCalls: 1, unpricedModels: ["alpha-2026-01-01"] })
+	})
+
+	it("uses the chosen subagent model when there is no response model", async () => {
+		const directory = await temporaryDirectory()
+		const file = join(directory, "auto.jsonl")
+		await writeLog(file, [usageEntry(10, 0, 0, 0, "auto", KIMCHI_PROVIDER_ID)])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, new Map())
+
+		expect(totals).toMatchObject({ unpricedCalls: 1, unpricedModels: ["auto"] })
+	})
+
+	it("cleans and deduplicates unpriced model names from nested runs", async () => {
+		const directory = await temporaryDirectory()
+		const child = join(directory, "child.jsonl")
+		const parent = join(directory, "parent.jsonl")
+		await writeLog(child, [
+			usageEntry(1, 0, 0, 0, "missing-two", KIMCHI_PROVIDER_ID),
+			usageEntry(1, 0, 0, 0, "missing-one", KIMCHI_PROVIDER_ID),
+		])
+		await writeLog(parent, [
+			usageEntry(1, 0, 0, 0, "\x1b[31mmissing-one\n", KIMCHI_PROVIDER_ID),
+			usageEntry(1, 0, 0, 0, "missing-one", KIMCHI_PROVIDER_ID),
+			record("child", child),
+		])
+
+		const totals = await collectSubagentUsage([record("parent", parent)], { baseDir: undefined }, new Map())
+
+		expect(totals.runs[0]?.unpricedModels).toEqual(["missing-one", "missing-two"])
+		expect(totals.unpricedModels).toEqual(["missing-one", "missing-two"])
+	})
+
+	it("tracks cache writes only on priced calls, including nested runs", async () => {
+		const prices: PriceList = new Map([["priced-model", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const directory = await temporaryDirectory()
+		const child = join(directory, "priced-child.jsonl")
+		const parent = join(directory, "unpriced-parent.jsonl")
+		const unpricedOnly = join(directory, "unpriced-only.jsonl")
+		await writeLog(child, [usageEntry(1, 0, 2, 0, "priced-model", KIMCHI_PROVIDER_ID)])
+		await writeLog(parent, [usageEntry(1, 0, 7, 0, "unlisted-model", KIMCHI_PROVIDER_ID), record("child", child)])
+		await writeLog(unpricedOnly, [usageEntry(1, 0, 7, 0, "unlisted-model", KIMCHI_PROVIDER_ID)])
+
+		const totals = await collectSubagentUsage([record("parent", parent)], { baseDir: undefined }, prices)
+		const unpriced = await collectSubagentUsage([record("unpriced", unpricedOnly)], { baseDir: undefined }, prices)
+
+		expect(totals.runs[0]?.cacheWritesAsInput).toBe(true)
+		expect(totals.cacheWritesAsInput).toBe(true)
+		expect(unpriced.cacheWritesAsInput).toBe(false)
+	})
+
+	it.each([
+		undefined,
+		null,
+		42,
+		{ id: "priced-model" },
+	])("continues pricing a log after an entry whose model is %j", async (model) => {
+		const prices: PriceList = new Map([["priced-model", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const directory = await temporaryDirectory()
+		const file = join(directory, "damaged-model.jsonl")
+		await writeLog(file, [
+			usageEntry(20, 0, 0, 1, model, KIMCHI_PROVIDER_ID),
+			usageEntry(10, 0, 0, 2, "priced-model", KIMCHI_PROVIDER_ID),
+		])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, prices)
+
+		expect(totals).toMatchObject({ calls: 2, input: 30, output: 3, unpricedCalls: 1, unreadable: 0 })
+		expect(totals.cost).toBeCloseTo(0.028, 12)
 	})
 
 	it("cleans escape sequences and line breaks from labels and descriptions", async () => {
