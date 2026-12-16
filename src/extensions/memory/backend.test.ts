@@ -565,7 +565,7 @@ describe("resolveExtractionModel", () => {
 	it("resolves deepseek flash when it is on the gateway list", async () => {
 		const fetchImpl = vi
 			.fn()
-			.mockImplementation(() => Promise.resolve(okModels(["deepseek-v4-flash-0731", "glm-5.3-flash", "kimi-k3"])))
+			.mockImplementation(() => Promise.resolve(okModels(["deepseek-v4.1-flash-1214", "glm-5.3-flash", "kimi-k3"])))
 		expect(await resolveExtractionModel(gateway, { fetchImpl })).toBe(EXTRACTION_MODEL)
 	})
 
@@ -591,8 +591,8 @@ describe("resolveExtractionModel no longer calls the auto router", () => {
 	const okModels = (ids: string[]) => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200 })
 
 	it("resolves without any auto-router call", async () => {
-		const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(okModels(["deepseek-v4-flash-0731"])))
-		expect(await resolveExtractionModel(gateway, { fetchImpl })).toBe("deepseek-v4-flash-0731")
+		const fetchImpl = vi.fn().mockImplementation(() => Promise.resolve(okModels(["deepseek-v4.1-flash-1214"])))
+		expect(await resolveExtractionModel(gateway, { fetchImpl })).toBe("deepseek-v4.1-flash-1214")
 		for (const [input] of fetchImpl.mock.calls) {
 			expect(String(input)).not.toContain("/v1/route")
 		}

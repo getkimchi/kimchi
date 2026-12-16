@@ -443,7 +443,7 @@ describe("suggestSessionName", () => {
 		expect(result).toBe("Hello world")
 	})
 
-	it("should use Deepseek Flash v4 for LLM session names", async () => {
+	it("should use DeepSeek Flash v4.1 without reasoning for LLM session names", async () => {
 		const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => {
 			return new Response(JSON.stringify({ choices: [{ message: { content: "Review Branch" } }] }), { status: 200 })
 		})
@@ -467,9 +467,10 @@ describe("suggestSessionName", () => {
 		const init = fetchMock.mock.calls[0]?.[1]
 		expect(init).toBeDefined()
 		expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-key")
-		const body = JSON.parse(init?.body as string) as { model: string }
+		const body = JSON.parse(init?.body as string) as { model: string; reasoning_effort?: string }
 		expect(body.model).toBe(SESSION_NAME_MODEL)
-		expect(body.model).toBe("deepseek-v4-flash-0731")
+		expect(body.model).toBe("deepseek-v4.1-flash-1214")
+		expect(body.reasoning_effort).toBe("none")
 	})
 
 	it("uses default retries when retry settings omit maxRetries", async () => {

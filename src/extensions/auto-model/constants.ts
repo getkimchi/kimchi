@@ -28,11 +28,11 @@ export const AUTO_MODEL_PI_NAME = `${AUTO_MODEL_NAME} — ${AUTO_MODEL_DESCRIPTI
  * organizations default to a concrete flash model. First match in the served
  * catalog wins; when none is served, upstream's initial model applies.
  *
- * `deepseek-v4-flash` is the platform's canonical slug; `deepseek-v4-flash-0731`
+ * `deepseek-v4-flash` is the platform's canonical slug; `deepseek-v4.1-flash-1214`
  * mirrors the existing extraction-model fallback (memory/backend.ts
  * EXTRACTION_MODEL) so a versioned slug still satisfies the gate.
  */
-export const GATED_DEFAULT_MODEL_CANDIDATES: readonly string[] = ["deepseek-v4-flash", "deepseek-v4-flash-0731"]
+export const GATED_DEFAULT_MODEL_CANDIDATES: readonly string[] = ["deepseek-v4-flash", "deepseek-v4.1-flash-1214"]
 
 /**
  * Whether the model is a routed virtual model, by the `auto*` naming
