@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { PERMISSION_MODES } from "../../permissions/constants.js"
 import { refOf } from "../../session-messages/index.js"
 import {
 	attachCommand,
@@ -301,6 +302,43 @@ describe("command strings", () => {
 		expect(plainAttachCommand({ ...SPEC, cwd: "/home/sandbox/it's" })).toBe(
 			"cd '/home/sandbox/it'\\''s' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
+	})
+
+	describe.each(PERMISSION_MODES)("permission mode %s", (permissionMode) => {
+		const spec = { ...SPEC, permissionMode }
+
+		it("create sets it for kimchi, before the command", () => {
+			expect(createCommand(spec)).toBe(
+				createCommand(SPEC).replace(" -- bash", ` -e 'KIMCHI_PERMISSIONS=${permissionMode}' -- bash`),
+			)
+			expect(createCommand(spec)).toContain(
+				`-e 'KIMCHI_WORKSPACE_NAME=QA Fix 1' -e 'KIMCHI_PERMISSIONS=${permissionMode}' -- bash -lc '`,
+			)
+		})
+
+		it("plain attach exports it before kimchi starts", () => {
+			expect(plainAttachCommand(spec)).toBe(
+				`cd '/home/sandbox/repo' && export KIMCHI_PERMISSIONS='${permissionMode}' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
+			)
+		})
+
+		it("plain attach exports it after the notice", () => {
+			expect(plainAttachCommand(spec, "No tmux here.")).toBe(
+				`printf '%s\\n\\n' 'No tmux here.'; cd '/home/sandbox/repo' && export KIMCHI_PERMISSIONS='${permissionMode}' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
+			)
+		})
+	})
+
+	it("create keeps the permission mode after a workspace name that ends with a semicolon", () => {
+		expect(createCommand({ ...SPEC, workspaceName: "QA one;", permissionMode: "plan" })).toContain(
+			"-e 'KIMCHI_WORKSPACE_NAME=QA one\\;' -e 'KIMCHI_PERMISSIONS=plan' -- bash",
+		)
+	})
+
+	it("passes no permission mode when there is none", () => {
+		const spec = { ...SPEC, permissionMode: undefined }
+		expect(createCommand(spec)).not.toContain("KIMCHI_PERMISSIONS")
+		expect(plainAttachCommand(spec)).not.toContain("KIMCHI_PERMISSIONS")
 	})
 
 	describe.each(["Abc", "a.b", "a:b", "", "a".repeat(65), "x'; rm -rf ~; '"])("invalid name %j", (name) => {

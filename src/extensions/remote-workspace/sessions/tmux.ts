@@ -5,6 +5,8 @@
  * them stable.
  */
 
+import { PERMISSIONS_ENV_KEY } from "../../permissions/constants.js"
+import type { PermissionMode } from "../../permissions/types.js"
 import { shellQuote } from "../../teleport/provisioning/sandbox-ssh.js"
 
 export const TMUX_SOCKET = "kimchi"
@@ -40,6 +42,8 @@ export interface StartSpec {
 	/** The file of a saved chat to open. */
 	chatPath?: string
 	workspaceName: string
+	/** Mode the remote kimchi starts in. Without it, the remote kimchi decides. */
+	permissionMode?: PermissionMode
 }
 
 const CHAT_REF_RE = /^[0-9a-f]{6}$/
@@ -124,12 +128,13 @@ export function createCommand(spec: StartSpec): string {
 	assertSessionName(spec.name)
 	// tmux expands `#` codes in the start folder, so a literal one is doubled.
 	const cwd = spec.cwd.replaceAll("#", "##")
+	const modeFlag = spec.permissionMode ? ` -e ${tmuxArg(`${PERMISSIONS_ENV_KEY}=${spec.permissionMode}`)}` : ""
 	// The separator stays outside quotes so the remote shell hands tmux a bare `;`.
 	// set-option takes a pane target: `=name` alone is read as a window and fails,
 	// so the trailing colon is needed to mean "session name".
 	return [
 		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${tmuxArg(cwd)} -x 200 -y 50`,
-		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec, tmuxArg)}`,
+		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)}${modeFlag} -- ${kimchiLaunch(spec, tmuxArg)}`,
 		`\\; set-option -t ${shellQuote(`=${spec.name}:`)} @kimchi_workspace ${tmuxArg(spec.workspaceName)}`,
 	].join(" ")
 }
@@ -179,7 +184,8 @@ export function stopCommand(name: string): string {
 /** Without tmux there is no message line, so the notice is printed before kimchi starts. */
 export function plainAttachCommand(spec: StartSpec, notice?: string): string {
 	assertSessionName(spec.name)
-	const launch = `cd ${shellQuote(spec.cwd)} && exec ${kimchiLaunch(spec, shellQuote)}`
+	const exportMode = spec.permissionMode ? `export ${PERMISSIONS_ENV_KEY}=${shellQuote(spec.permissionMode)} && ` : ""
+	const launch = `cd ${shellQuote(spec.cwd)} && ${exportMode}exec ${kimchiLaunch(spec, shellQuote)}`
 	const text = notice === undefined ? "" : oneLine(notice)
 	return text ? `printf '%s\\n\\n' ${shellQuote(text)}; ${launch}` : launch
 }
