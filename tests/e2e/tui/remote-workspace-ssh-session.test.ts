@@ -107,7 +107,7 @@ test("without tmux the session runs over plain ssh and ends when you leave", asy
 		const log = ssh().read().log
 		expect(log.some((c) => c.includes(" new-session "))).toBe(false)
 		expect(log.at(-1)).toBe(
-			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
+			"printf '%s\\n\\n' 'This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace.'; cd '/home/sandbox' && export KIMCHI_PERMISSIONS='yolo' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'",
 		)
 		await waitForText(terminal, "FAKE NOTICE This workspace has no tmux 3.2+", {
 			timeoutMs: INPUT_TIMEOUT_MS,
