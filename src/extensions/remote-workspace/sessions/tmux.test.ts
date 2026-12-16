@@ -173,6 +173,27 @@ describe("command strings", () => {
 		expect(createCommand({ ...SPEC, cwd: "/home/sandbox/repo;" })).toContain("-c '/home/sandbox/repo\\;' -x")
 	})
 
+	// tmux reads `#` in the start folder as a format code and falls back to the home folder.
+	it.each([
+		["/home/sandbox/C#Demo", "/home/sandbox/C##Demo"],
+		["/home/sandbox/a#{b}", "/home/sandbox/a##{b}"],
+		["/home/sandbox/##", "/home/sandbox/####"],
+		["/home/sandbox/x#;", "/home/sandbox/x##\\;"],
+	])("create doubles # in the folder %s", (cwd, escaped) => {
+		expect(createCommand({ ...SPEC, cwd })).toContain(`-c '${escaped}' -x`)
+	})
+
+	it("create doubles # only in the folder", () => {
+		const cmd = createCommand({ ...SPEC, workspaceName: "QA #1", chatPath: "/x/C#Demo/c.jsonl" })
+		expect(cmd).toContain("-e 'KIMCHI_WORKSPACE_NAME=QA #1'")
+		expect(cmd).toContain("'/x/C#Demo/c.jsonl'")
+		expect(cmd.endsWith("@kimchi_workspace 'QA #1'")).toBe(true)
+	})
+
+	it("plain attach keeps # as is, because the shell reads the folder", () => {
+		expect(plainAttachCommand({ ...SPEC, cwd: "/home/sandbox/C#Demo" })).toContain("cd '/home/sandbox/C#Demo' ")
+	})
+
 	it("create quotes a cwd with spaces", () => {
 		expect(createCommand({ ...SPEC, cwd: "/home/sandbox/my repo" })).toContain("-c '/home/sandbox/my repo'")
 	})

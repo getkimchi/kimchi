@@ -122,11 +122,13 @@ export function listCommand(): string {
 
 export function createCommand(spec: StartSpec): string {
 	assertSessionName(spec.name)
+	// tmux expands `#` codes in the start folder, so a literal one is doubled.
+	const cwd = spec.cwd.replaceAll("#", "##")
 	// The separator stays outside quotes so the remote shell hands tmux a bare `;`.
 	// set-option takes a pane target: `=name` alone is read as a window and fails,
 	// so the trailing colon is needed to mean "session name".
 	return [
-		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${tmuxArg(spec.cwd)} -x 200 -y 50`,
+		`${tmuxPrefix()} new-session -d -s ${shellQuote(spec.name)} -c ${tmuxArg(cwd)} -x 200 -y 50`,
 		`-e ${tmuxArg(`KIMCHI_WORKSPACE_NAME=${spec.workspaceName}`)} -- ${kimchiLaunch(spec, tmuxArg)}`,
 		`\\; set-option -t ${shellQuote(`=${spec.name}:`)} @kimchi_workspace ${tmuxArg(spec.workspaceName)}`,
 	].join(" ")
