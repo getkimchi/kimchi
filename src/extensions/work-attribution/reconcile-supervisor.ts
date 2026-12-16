@@ -64,7 +64,9 @@ export const STOP_DRAIN_WAIT_MS = 2000
 export const WORKER_PASS_DEADLINE_MS = 5 * 60_000
 /** This many worker crashes inside the window turn the worker off until its retry delay passes. */
 export const WORKER_CRASH_LIMIT = 3
-export const WORKER_CRASH_WINDOW_MS = 10 * 60_000
+// Three consecutive pass timeouts (5 minutes plus the 10 s grace each) span about 620 s between
+// their first and last completions, so the window is wide enough to count them.
+export const WORKER_CRASH_WINDOW_MS = 15 * 60_000
 /** How many consecutive passes with late heartbeats are rerun silently. */
 export const WORKER_STALL_RERUN_LIMIT = 2
 /** A contended ledger writer never blocks the event loop; the pass retries asynchronously. */
