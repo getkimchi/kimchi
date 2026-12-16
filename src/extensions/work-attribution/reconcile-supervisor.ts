@@ -293,7 +293,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					(kind === "reporting" && input.reporting)
 				)
 					channel.running = drained
-			await pass
+			return await pass
 		}
 		const recordWorkerCrash = (error: WorkerFailure) => {
 			if (error.kind !== "crash" && error.kind !== "protocol" && error.kind !== "timeout") return
@@ -325,8 +325,15 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 			debug("Reconcile worker unavailable (%s); deferring this pass", workerHealth.disabledReason ?? launchReason)
 		} else if (launch === undefined || epoch === undefined) {
 			owner.worker?.kill()
-			await runInProcess()
-			lastPassOutcome = signal.aborted ? "canceled" : "completed"
+			const result = await runInProcess()
+			const outcomes = Object.values(result.channels).map((channel) => channel?.outcome)
+			lastPassOutcome = signal.aborted
+				? "canceled"
+				: outcomes.includes("failed")
+					? "failed"
+					: outcomes.includes("canceled")
+						? "canceled"
+						: "completed"
 		} else {
 			if (owner.worker?.alive && owner.worker.build !== launch.build) owner.worker.kill()
 			if (!owner.worker?.alive)
@@ -377,7 +384,12 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 				for (const [, channel] of enabledChannels) channel.running = drained
 				try {
 					const result = await pass
-					lastPassOutcome = result.outcome === "canceled" || signal.aborted ? "canceled" : "completed"
+					lastPassOutcome =
+						result.outcome === "canceled" || signal.aborted
+							? "canceled"
+							: result.outcome === "failed"
+								? "failed"
+								: "completed"
 					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
 					// writes. That is not a failure of the lookup: retry silently up to the consecutive-rerun limit.
 					const stalledPass =

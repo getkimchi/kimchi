@@ -7156,6 +7156,7 @@ describe("bridge bundle directory write protection", () => {
 				decision: "accept",
 				sourceDetail: "classifier",
 				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
