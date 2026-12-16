@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Key, matchesKey } from "@earendil-works/pi-tui"
+import { offerReport } from "../../reporting/report-offers.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { isStaleCtxError } from "../stale-ctx.js"
@@ -410,6 +411,14 @@ async function handleRating(
 		if (isStaleCtxError(err)) return true
 		ctx.ui.notify(`[feedback] Failed to record rating: ${err}`, "error")
 		return false
+	}
+	if (sentiment === "negative") {
+		try {
+			const sessionId = trySessionId(ctx)
+			if (sessionId) offerReport({ kind: "bad_rating", sessionId, ...(result.reason ? { reason: result.reason } : {}) })
+		} catch {
+			// The rating is already recorded; an optional report offer changes nothing.
+		}
 	}
 	return true
 }

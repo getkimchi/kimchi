@@ -1,6 +1,6 @@
 # Error reporting
 
-Kimchi can send small, content-free error reports to Sentry. The first source is a model request that remains failed after retries, recovery, and queued continuations have finished. A user abort or a failure recovered by a retry or compaction is not reported.
+Kimchi can send small, content-free automatic error reports to Sentry. The first source is a model request that remains failed after retries, recovery, and queued continuations have finished. A user abort or a failure recovered by a retry or compaction is not reported.
 
 The binary build reads `KIMCHI_SENTRY_DSN` and embeds its DSN. Builds without the variable stay dark and send nothing, and setting the variable at run time has no effect. Tests and local replays use a file sink instead. No real Sentry project is needed for development.
 
@@ -8,20 +8,36 @@ The binary build reads `KIMCHI_SENTRY_DSN` and embeds its DSN. Builds without th
 
 Each versioned record has a declared site and reason, an `issue` or `handled` class, a timestamp, and optional session and trace IDs. Process facts can include the harness version and channel, OS, architecture, run mode, and validated ACP client name. Model-request values are limited to an HTTP status, retryability, attempt count, subagent and third-party flags, and catalogue IDs for Kimchi's own provider and models. Names from custom providers are omitted, and custom-provider failures are always `handled` rather than `issue`.
 
-Reports never include prompts, model output, file contents, raw provider errors, URLs, email addresses, IP addresses, credentials, or full paths. Error facts, when a site supplies them, use allowlisted types and codes, scrubbed messages, and basename-only stack frames. The Sentry transport rebuilds every event and log from allowlisted fields as a second privacy check. User information and SDK automatic integrations stay disabled. Each report tells Sentry not to read the sender's IP address; the Sentry project must also be configured not to store IP addresses or location.
+Automatic reports never include prompts, model output, file contents, raw provider errors, URLs, email addresses, IP addresses, credentials, or full paths. Error facts, when a site supplies them, use allowlisted types and codes, scrubbed messages, and basename-only stack frames. The Sentry transport rebuilds every event and log from allowlisted fields as a second privacy check. User information and SDK automatic integrations stay disabled. Each report tells Sentry not to read the sender's IP address; the Sentry project must also be configured not to store IP addresses or location.
+
+A confirmed user report also contains the note and diagnostics shown to the user before sending. Notes are checked for personal data and secrets, but paths and URLs the user wrote remain visible. These reports never include the conversation or session logs. Locally saved reports use the same reviewed text and diagnostics.
 
 The first failure with the same site, reason, and class is sent once per session. Repeats are counted and become a summary when the session ends. Caps, a rolling handled-report limit, and a short duplicate cooldown bound the volume.
 
 ## Who controls sending
 
-The rules apply in this order:
+For automatic reports, the rules apply in this order:
 
 1. A client explicitly registered as excluded receives no automatic reports.
 2. The user's `KIMCHI_ERROR_REPORTING` switch and `telemetry.enabled` setting form the user choice. Setting either one off is an opt-out under `USER_CHOICE`.
 3. If organization policy is not known, nothing is sent. User-enabled records are held; user-disabled records are dropped.
 4. Once policy is known, the organization decision wins in both directions. `FORCE_OFF` drops reports even when the user opted in. `FORCE_ON` permits them even when the user opted out through the environment, the telemetry setting, or both.
 
-Before policy is known, records only stay in memory. At shutdown they move to uniquely named files in the agent directory's `pending-reports` folder. Each file holds at most 20 records for seven days, is capped at 256 KB, and is written with mode `0600`; the folder keeps the newest 20 report files. A later allowed process claims each file by rename before sending, and a denied process clears them. A waiting report is sent only under the account that made it: its account hash stays outside the report, and another account drops it.
+A user-confirmed report uses a separate gate: the user's automatic-report opt-outs do not block it, but unknown policy and `FORCE_OFF` do. It is sent once through a separate destination and is never held or written to `pending-reports`; delivery failure is reported to the user instead.
+
+Before policy is known, automatic records only stay in memory. At shutdown they move to uniquely named files in the agent directory's `pending-reports` folder. Each file holds at most 20 records for seven days, is capped at 256 KB, and is written with mode `0600`; the folder keeps the newest 20 report files. A later allowed process claims each file by rename before sending, and a denied process clears them. A waiting report is sent only under the account that made it: its account hash stays outside the report, and another account drops it.
+
+## `/report`
+
+Configured terminal builds offer `/report [note]`. The command opens a note editor and then a scrolling review containing exactly what will be sent: timestamps, session identity, the note, source and trigger facts, and safe diagnostics. The conversation and session logs are never included. Nothing leaves the machine until the user selects Send. The same reviewed object can instead be saved to a file; a failed send is not retried automatically.
+
+Notes are trimmed and capped at 4,000 characters. Strict personal-data redaction and secret scrubbing run before the review and again at the transport boundary. If note checking fails, sending is unavailable, but the user can save the unchecked text after a clear warning. Paths, URLs, file names, and code intentionally typed into the note remain visible because the user reviews them before sending. Card reports sent as written were prepared through the same checks before their draft existed.
+
+An organization can block confirmed reports with `FORCE_OFF`; an unknown policy also prevents sending because Kimchi cannot verify the current decision. Unlike automatic reports, an explicit confirmed report is not blocked by the user's automatic-report opt-outs. Send remains unavailable in an unconfigured build. The command, cards, and picker are terminal-only and are not registered in ACP, print, JSON, or RPC modes.
+
+Local reports are saved under `reports` in the agent directory with mode `0600`; Kimchi never deletes them. Prepared drafts live in `report-drafts` with mode `0600`, inside a mode `0700` folder. At most ten drafts are retained for 30 days. Invalid, expired, and over-64-KB files are removed during maintenance. A draft is deleted when it is sent, saved, or dismissed. An ignored draft remains available, and `/report` without arguments in the same session starts from it.
+
+A card can appear above the terminal input after three consecutive failures of the same tool, a failed model call classified as an issue, a negative rating, or a crash in the previous session. Aborted runs, ordinary command exits, declined or blocked tool calls, model mistakes, rate limits, overloads, and third-party provider failures do not produce cards. Cards appear only when reporting is configured and allowed, while the agent is idle. A session has at most three cards and at most one of each kind. Ctrl+N opens the review, two-press direct-send, and dismiss picker; the key is claimed only while the card is visible. Cards never send anything by themselves.
 
 ## Adding a reporting source
 

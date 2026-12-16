@@ -1,0 +1,97 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "../__mocks__/context.js"
+import { createExtensionApi } from "../__mocks__/extension-api.js"
+import reportExtension from "./index.js"
+
+const state = vi.hoisted(() => ({ configured: true, subagent: false }))
+const screen = vi.hoisted(() => ({
+	show: vi.fn(async (): Promise<"sent" | "saved" | "cancelled"> => "cancelled"),
+}))
+const cards = vi.hoisted(() => ({ register: vi.fn(), tools: vi.fn() }))
+const drafts = vi.hoisted(() => ({
+	find: vi.fn(),
+	remove: vi.fn(),
+	write: vi.fn(),
+}))
+
+vi.mock("../../reporting/report.js", () => ({
+	isReportingConfigured: () => state.configured,
+	sendUserReport: vi.fn(),
+	userReportGateState: () => "allowed",
+	reportingGateState: () => "allowed",
+	onFirstIssue: () => () => {},
+}))
+vi.mock("../prompt-construction/prompt-enrichment.js", () => ({
+	isSubagent: () => state.subagent,
+}))
+vi.mock("./screen.js", () => ({
+	showReportScreen: screen.show,
+	UNCHECKED_SAVE_WARNING: "Not checked for secrets. Read it before sharing.",
+}))
+vi.mock("./card-controller.js", () => ({ registerReportCardController: cards.register }))
+vi.mock("./tool-failures.js", () => ({ registerToolFailureOffers: cards.tools }))
+vi.mock("./drafts.js", () => ({
+	findReportDraft: drafts.find,
+	deleteReportDraft: drafts.remove,
+	writeReportDraft: drafts.write,
+}))
+
+beforeEach(() => {
+	state.configured = true
+	state.subagent = false
+	screen.show.mockClear()
+	screen.show.mockResolvedValue("cancelled")
+	cards.register.mockClear()
+	cards.tools.mockClear()
+	drafts.find.mockReset()
+	drafts.remove.mockClear()
+})
+
+describe("reportExtension", () => {
+	it("registers nothing in an unconfigured build", () => {
+		state.configured = false
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		expect(harness.registerCommand).not.toHaveBeenCalled()
+	})
+
+	it("registers nothing for a subagent", () => {
+		state.subagent = true
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		expect(harness.registerCommand).not.toHaveBeenCalled()
+	})
+
+	it("opens the screen with command text and does not wait for agent idle", async () => {
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const ctx = createCommandContext()
+		await harness.getRegisteredCommand("report").handler("The command failed", ctx)
+		expect(ctx.waitForIdle).not.toHaveBeenCalled()
+		expect(ctx.abort).not.toHaveBeenCalled()
+		expect(screen.show).toHaveBeenCalledWith(
+			ctx,
+			expect.objectContaining({ initialNote: "The command failed", source: "command" }),
+		)
+	})
+
+	it("starts from the unsent same-session draft and removes it after saving", async () => {
+		drafts.find.mockReturnValue({ id: "draft-id", message: "Saved draft" })
+		screen.show.mockResolvedValue("saved")
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const ctx = createCommandContext()
+		await harness.getRegisteredCommand("report").handler("", ctx)
+		expect(drafts.find).toHaveBeenCalledWith(expect.stringContaining("report-drafts"), "test-session")
+		expect(screen.show).toHaveBeenCalledWith(ctx, expect.objectContaining({ initialNote: "Saved draft" }))
+		expect(drafts.remove).toHaveBeenCalledWith(expect.stringContaining("report-drafts"), "draft-id")
+	})
+
+	it("does nothing outside the TUI", async () => {
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const ctx = createCommandContext({ mode: "rpc" })
+		await harness.getRegisteredCommand("report").handler("note", ctx)
+		expect(screen.show).not.toHaveBeenCalled()
+	})
+})

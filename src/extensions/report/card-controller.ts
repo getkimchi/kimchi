@@ -1,0 +1,348 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
+import type { GateState } from "../../reporting/gate.js"
+import { onReportOffer, type ReportOffer } from "../../reporting/report-offers.js"
+import { buildUserReport, type DiagnosticLine, type SendResult } from "../../reporting/user-report.js"
+import { truncateLinesToWidth } from "../../truncate-lines.js"
+import { isRawInputCaptureActive } from "../shared-input.js"
+import { isStaleCtxError } from "../stale-ctx.js"
+import { isVisionGateDialogOpen } from "../vision-gate.js"
+import { type PreparedReportDraft, prepareReportDraft, type ReportDraft } from "./drafts.js"
+import type { ReportScreenOptions, ReportScreenResult } from "./screen.js"
+
+const WIDGET_KEY = "kimchi-report-card"
+const WIDGET_OPTIONS = { placement: "aboveEditor" } as const
+const PRIORITY: Record<ReportOffer["kind"], number> = { crash: 0, model_failure: 1, tool_failures: 2, bad_rating: 3 }
+const SESSION_HISTORY_LIMIT = 200
+
+interface SessionCardHistory {
+	count: number
+	kinds: Set<ReportOffer["kind"]>
+}
+
+const sessionHistory = new Map<string, SessionCardHistory>()
+
+export function resetReportCardHistoryForTests(): void {
+	sessionHistory.clear()
+}
+
+export interface ReportCardControllerDeps {
+	draftsDir: string
+	gateState: () => GateState
+	prepareNote: (text: string) => Promise<string>
+	writeDraft: (dir: string, prepared: PreparedReportDraft) => ReportDraft | undefined
+	deleteDraft: (dir: string, id: string) => void
+	collect: (ctx: ExtensionContext) => DiagnosticLine[]
+	send: (report: ReturnType<typeof buildUserReport>) => Promise<SendResult>
+	showScreen: (ctx: ExtensionContext, options: ReportScreenOptions) => Promise<ReportScreenResult>
+	screenOptions: Omit<ReportScreenOptions, "initialNote" | "source" | "trigger" | "previousSessionId">
+	showPicker: (ctx: ExtensionContext, draftText: string) => Promise<"review" | "send" | "dismiss" | undefined>
+	onOffer?: typeof onReportOffer
+}
+
+export function renderReportCard(message: string, width: number): string[] {
+	return truncateLinesToWidth(
+		[
+			`● Something went wrong: ${message}`,
+			"  Ctrl+N to review, send or dismiss a report. Nothing is sent unless you choose to.",
+		],
+		Math.max(1, width),
+	)
+}
+
+export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardControllerDeps): () => void {
+	let currentCtx: ExtensionContext | undefined
+	let active: { ctx: ExtensionContext; draft: ReportDraft } | undefined
+	const pending = new Map<ReportOffer["kind"], ReportOffer>()
+	let timer: ReturnType<typeof setTimeout> | undefined
+	let stopKey: (() => void) | undefined
+	let generation = 0
+	let stopped = false
+
+	const historyFor = (sessionId: string): SessionCardHistory => {
+		const existing = sessionHistory.get(sessionId)
+		if (existing) return existing
+		if (sessionHistory.size >= SESSION_HISTORY_LIMIT) {
+			const oldest = sessionHistory.keys().next().value
+			if (oldest !== undefined) sessionHistory.delete(oldest)
+		}
+		const created = { count: 0, kinds: new Set<ReportOffer["kind"]>() }
+		sessionHistory.set(sessionId, created)
+		return created
+	}
+
+	const sessionId = (ctx: ExtensionContext): string | undefined => {
+		try {
+			return ctx.sessionManager.getSessionId()
+		} catch {
+			return undefined
+		}
+	}
+
+	const notify = (ctx: ExtensionContext, message: string, severity: "info" | "warning" | "error"): void => {
+		try {
+			ctx.ui.notify(message, severity)
+		} catch {
+			// A late result cannot be shown after its session has gone away.
+		}
+	}
+
+	const clearTimer = () => {
+		if (timer !== undefined) clearTimeout(timer)
+		timer = undefined
+	}
+
+	const clearCard = () => {
+		const previous = active
+		active = undefined
+		try {
+			stopKey?.()
+		} catch {
+			// The old runtime may already be disposed.
+		}
+		stopKey = undefined
+		if (!previous) return
+		try {
+			previous.ctx.ui.setWidget(WIDGET_KEY, undefined, WIDGET_OPTIONS)
+		} catch {
+			// Clearing a stale widget is best-effort.
+		}
+	}
+
+	const reset = (dropPending: boolean) => {
+		generation++
+		clearTimer()
+		clearCard()
+		if (dropPending) pending.clear()
+	}
+
+	const canShow = (ctx: ExtensionContext): boolean => {
+		try {
+			return !stopped && ctx.mode === "tui" && ctx.hasUI && ctx.isIdle() === true && deps.gateState() === "allowed"
+		} catch {
+			return false
+		}
+	}
+
+	const mount = (ctx: ExtensionContext, draft: ReportDraft): boolean => {
+		try {
+			if (!canShow(ctx)) return false
+			clearCard()
+			active = { ctx, draft }
+			ctx.ui.setWidget(
+				WIDGET_KEY,
+				(_tui, theme) => ({
+					render: (width: number) =>
+						renderReportCard(draft.message, width).map((line, index) =>
+							index === 0 ? theme.fg("warning", line) : theme.fg("muted", line),
+						),
+					invalidate: () => {},
+				}),
+				WIDGET_OPTIONS,
+			)
+			// The key belongs to this card alone; remove it with the card so the
+			// session selector's named-filter binding is only displaced temporarily.
+			stopKey = ctx.ui.onTerminalInput((data) => {
+				try {
+					if (isKeyRelease(data) || !matchesKey(data, Key.ctrl("n"))) return undefined
+					if (isRawInputCaptureActive() || isVisionGateDialogOpen()) return undefined
+					void openPicker(ctx, draft).catch(() => {
+						mount(ctx, draft)
+					})
+					return { consume: true }
+				} catch {
+					return undefined
+				}
+			})
+			return true
+		} catch {
+			clearCard()
+			return false
+		}
+	}
+
+	const sameLiveSession = (ctx: ExtensionContext): boolean => {
+		if (stopped || currentCtx !== ctx) return false
+		const id = sessionId(ctx)
+		return id !== undefined && canShow(ctx)
+	}
+
+	const deleteDraft = (draft: ReportDraft): void => {
+		try {
+			deps.deleteDraft(deps.draftsDir, draft.id)
+		} catch {
+			// Storage failure must not strand the UI in its picker.
+		}
+	}
+
+	const sendDraft = async (ctx: ExtensionContext, draft: ReportDraft): Promise<void> => {
+		try {
+			let diagnostics: DiagnosticLine[] = []
+			try {
+				diagnostics = deps.collect(ctx)
+			} catch {
+				// A draft with fewer facts remains reviewable and sendable.
+			}
+			const report = buildUserReport({
+				sessionId: draft.sessionId,
+				previousSessionId: draft.previousSessionId,
+				source: "card",
+				trigger: draft.kind,
+				message: draft.message,
+				diagnostics,
+			})
+			const result = await deps.send(report)
+			if (result === "sent") {
+				deleteDraft(draft)
+				notify(ctx, `Report sent. Reference: ${report.sessionId ?? "not available"}`, "info")
+				return
+			}
+			notify(ctx, "The report could not be sent. Your draft is still here.", "warning")
+			if (sameLiveSession(ctx)) mount(ctx, draft)
+		} catch (error) {
+			if (!isStaleCtxError(error)) notify(ctx, "The report could not be sent. Your draft is still here.", "warning")
+			if (sameLiveSession(ctx)) mount(ctx, draft)
+		}
+	}
+
+	const openPicker = async (ctx: ExtensionContext, draft: ReportDraft): Promise<void> => {
+		clearCard()
+		let action: "review" | "send" | "dismiss" | undefined
+		try {
+			action = await deps.showPicker(ctx, draft.message)
+		} catch (error) {
+			if (!isStaleCtxError(error)) notify(ctx, "The report action could not be opened.", "error")
+		}
+		if (stopped || currentCtx !== ctx) return
+		if (action === "dismiss") {
+			deleteDraft(draft)
+			return
+		}
+		if (action === "send") {
+			await sendDraft(ctx, draft)
+			return
+		}
+		if (action === "review") {
+			let result: ReportScreenResult = "cancelled"
+			try {
+				result = await deps.showScreen(ctx, {
+					...deps.screenOptions,
+					initialNote: draft.message,
+					source: "card",
+					trigger: draft.kind,
+					previousSessionId: draft.previousSessionId,
+				})
+			} catch (error) {
+				if (!isStaleCtxError(error)) notify(ctx, "The report screen could not be opened.", "error")
+			}
+			if (result === "sent" || result === "saved") deleteDraft(draft)
+			else if (sameLiveSession(ctx)) mount(ctx, draft)
+			return
+		}
+		// Escape leaves both the draft and its card available.
+		if (sameLiveSession(ctx)) mount(ctx, draft)
+	}
+
+	const reveal = async (ctx: ExtensionContext, sequence: number): Promise<void> => {
+		try {
+			if (sequence !== generation || active || !canShow(ctx)) return
+			const sessionId = sessionIdFor(ctx)
+			if (!sessionId) return
+			const offers = [...pending.values()]
+				.filter((offer) => offer.kind === "crash" || offer.sessionId === sessionId)
+				.sort((a, b) => PRIORITY[a.kind] - PRIORITY[b.kind])
+			pending.clear()
+			const offer = offers[0]
+			if (!offer) return
+			const history = historyFor(sessionId)
+			if (history.count >= 3 || history.kinds.has(offer.kind)) return
+			const prepared = await prepareReportDraft(offer, sessionId, deps.prepareNote)
+			if (!prepared || sequence !== generation || !canShow(ctx) || currentCtx !== ctx) return
+			// Policy can change while redaction runs; check before writing as well.
+			const draft = deps.writeDraft(deps.draftsDir, prepared)
+			if (!draft) return
+			history.kinds.add(offer.kind)
+			history.count++
+			mount(ctx, draft)
+		} catch (error) {
+			if (isStaleCtxError(error)) return
+			// Preparing or displaying a card is never allowed to break the run.
+		}
+	}
+	const sessionIdFor = sessionId
+
+	const schedule = (ctx: ExtensionContext): void => {
+		if (stopped || active || !canShow(ctx)) return
+		clearTimer()
+		const sequence = generation
+		timer = setTimeout(() => {
+			timer = undefined
+			void reveal(ctx, sequence).catch(() => {})
+		}, 0)
+	}
+
+	const receive = (offer: ReportOffer): void => {
+		try {
+			if (stopped || deps.gateState() !== "allowed") return
+			if (!pending.has(offer.kind)) pending.set(offer.kind, offer)
+			if (currentCtx) schedule(currentCtx)
+		} catch {
+			// Offers must not alter the failure they describe.
+		}
+	}
+
+	const unsubscribe = (deps.onOffer ?? onReportOffer)(receive)
+
+	pi.on("turn_start", (_event, ctx) => {
+		try {
+			currentCtx = ctx
+			reset(true)
+		} catch {
+			// Lifecycle cleanup is reporting-only.
+		}
+	})
+	pi.on("agent_settled", (event, ctx) => {
+		try {
+			currentCtx = ctx
+			clearTimer()
+			if (event.aborted) {
+				reset(true)
+				return
+			}
+			schedule(ctx)
+		} catch {
+			// A stale settled event must not leak into a replacement session.
+		}
+	})
+	pi.on("session_start", (_event, ctx) => {
+		try {
+			reset(false)
+			currentCtx = ctx
+			// Only a startup crash can precede the terminal. Other old-session
+			// offers are filtered by their session id at reveal time.
+			schedule(ctx)
+		} catch {
+			// The command remains available without card support.
+		}
+	})
+	pi.on("session_shutdown", (_event, ctx) => {
+		try {
+			currentCtx = ctx
+			reset(true)
+			stopped = true
+			unsubscribe()
+		} catch {
+			// Shutdown must not fail because a card was visible.
+		}
+	})
+
+	return () => {
+		stopped = true
+		reset(true)
+		try {
+			unsubscribe()
+		} catch {
+			// Disposal is idempotent from the card's point of view.
+		}
+	}
+}

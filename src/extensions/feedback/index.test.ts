@@ -93,6 +93,7 @@ const trackModelSwitchFeedbackMock = vi.hoisted(() => vi.fn())
 const dialogMock = vi.hoisted(() => ({ show: vi.fn() }))
 const modelSwitchDialogMock = vi.hoisted(() => ({ show: vi.fn() }))
 const ratingDialogMock = vi.hoisted(() => ({ show: vi.fn() }))
+const reportOfferMock = vi.hoisted(() => vi.fn())
 
 vi.mock("../telemetry/index.js", () => ({
 	trackFeedback: feedbackMock.trackFeedback,
@@ -123,6 +124,8 @@ vi.mock("./model-switch-dialog.js", () => ({
 vi.mock("./rating-dialog.js", () => ({
 	showRatingSelectorDialog: ratingDialogMock.show,
 }))
+
+vi.mock("../../reporting/report-offers.js", () => ({ offerReport: reportOfferMock }))
 
 const keyboardCapabilityMock = vi.hoisted(() => ({ kittySupport: undefined as boolean | undefined }))
 vi.mock("../terminal-compat/keyboard-capability.js", () => ({
@@ -425,6 +428,20 @@ describe("feedbackExtension state machine", () => {
 			reason: "Too slow",
 			reasonType: "predefined",
 			sessionId: "test-session",
+		})
+	})
+
+	it("offers a report only after a negative rating is recorded", async () => {
+		reportOfferMock.mockClear()
+		const { api, ctx, getHandler, getShortcutHandler } = makeApi()
+		feedbackExtension(api)
+		getHandler("agent_settled")({}, ctx)
+		dialogMock.show.mockResolvedValueOnce({ reason: "Too slow" })
+		await getShortcutHandler(Key.ctrl("2"))?.(ctx)
+		expect(reportOfferMock).toHaveBeenCalledExactlyOnceWith({
+			kind: "bad_rating",
+			sessionId: "test-session",
+			reason: "Too slow",
 		})
 	})
 

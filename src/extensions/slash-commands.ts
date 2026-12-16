@@ -44,6 +44,7 @@ export const SLASH_COMMANDS = {
 	"session-costs": { hint: "Billed cost of this session and your recent sessions" },
 	budget: { hint: "Show current budget and usage" },
 	"memory-residency": { hint: "Show how much session content is in RAM vs mirrored to disk" },
+	report: { hint: "Report a problem to the Kimchi team" },
 	bug: { hint: "Report a bug — opens GitHub issue form" },
 	tips: { hint: "Show all tips" },
 	help: { hint: "Show this help" },
