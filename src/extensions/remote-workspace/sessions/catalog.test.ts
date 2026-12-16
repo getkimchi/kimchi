@@ -126,12 +126,10 @@ describe("listChats", () => {
 		expect(vi.mocked(ssh.converse).mock.calls[0]?.[2]).toMatchObject({ signal })
 	})
 
-	it("keeps the saved chats when the tmux call fails", async () => {
-		const ssh = fakeSsh(async () => ({ stdout: "", stderr: "", code: 255 }))
+	it("rejects when the tmux call fails: without it, a running chat would also show as saved", async () => {
+		const ssh = fakeSsh(async () => ({ stdout: "", stderr: "connection lost\n", code: 255 }))
 		vi.mocked(ssh.converse).mockResolvedValue([CHAT])
-		const listing = await runChats(ssh).result
-		expect(listing.saved).toEqual([CHAT])
-		expect(listing.running).toBeUndefined()
+		await expect(runChats(ssh).result).rejects.toThrow("connection lost")
 	})
 
 	it("rejects when the saved chats cannot be listed", async () => {

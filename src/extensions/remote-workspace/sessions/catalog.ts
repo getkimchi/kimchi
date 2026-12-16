@@ -62,16 +62,16 @@ export async function listRunning(
 
 export interface ChatListing {
 	saved: SavedChat[]
-	/** Undefined when tmux could not be asked. */
+	/** `listChats` always fills it. Without it, the panel's own sessions are used. */
 	running?: ListRunningResult
 }
 
-/** Throws when the saved chats cannot be listed. */
+/** Throws when either list fails: with only one, a running chat would also show as saved. */
 export async function listChats(input: ListRunningInput, deps: Partial<CatalogDeps> = {}): Promise<ChatListing> {
 	const target = await probeTarget(input, deps)
 	const [saved, running] = await Promise.all([
 		listSavedChats(input.ssh, target, input.signal),
-		readRunning(input, target).catch(() => undefined),
+		readRunning(input, target),
 	])
-	return running ? { saved, running } : { saved }
+	return { saved, running }
 }

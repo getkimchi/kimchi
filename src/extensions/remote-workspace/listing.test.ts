@@ -625,6 +625,20 @@ describe("keptTitles", () => {
 		expect(keptTitles("a")).toEqual(new Map([["s-2", "New"]]))
 	})
 
+	it("stays, with the chats, when a later load fails", async () => {
+		const { signal } = new AbortController()
+		const c = controlled([[node("a")]])
+		const first = startListing(c.service, signal).loadChats(node("a"), signal)
+		const good: WorkspaceChats = { sessions: [titled("s-1", "Fix login")], saved: [] }
+		c.chats.get("a")?.resolve(good)
+		await first
+		const second = startListing(c.service, signal).loadChats(node("a"), signal)
+		c.chats.get("a")?.reject(new Error("tmux did not answer"))
+		await expect(second).rejects.toThrow("tmux did not answer")
+		expect(keptChats("a")).toBe(good)
+		expect(keptTitles("a")).toEqual(new Map([["s-1", "Fix login"]]))
+	})
+
 	it("keeps nothing from a load that ends after the panel closed", async () => {
 		const a = settled(node("a"), 1)
 		const t = controlled([[a]])
