@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
+import type { SubagentUsage } from "./subagents.js"
 import type { UsageGroup, UsageView, UsageViewNode } from "./view-model.js"
 
 const GROUP_COLORS: Record<UsageGroup, Parameters<Theme["fg"]>[0]> = {
@@ -175,7 +176,20 @@ function sessionFooter(view: UsageView, theme: Theme): string[] {
 			),
 		)
 	}
-	lines.push(theme.fg("muted", "Subagents are not included. Billed cost of the session: /session-costs"))
+	const subagents = view.subagents
+	if (subagents === undefined || subagents.runs.length === 0) {
+		lines.push(theme.fg("muted", "Billed cost of the session: /session-costs"))
+		return lines
+	}
+	const runCount = subagents.runs.length === 1 ? "1 run" : `${subagents.runs.length} runs`
+	const unreadable = subagents.unreadable > 0 ? ` · ${subagents.unreadable} without a readable log` : ""
+	lines.push(
+		theme.fg(
+			"text",
+			`Subagents: ${runCount} · ${formatTokenCount(subagents.input)} input tokens (${Math.round(ratioPercent(subagents.cacheRead, subagents.input))}% read from cache) · ${formatTokenCount(subagents.output)} output tokens${unreadable}`,
+		),
+		theme.fg("muted", "Subagent tokens are not in the table above. Billed cost of the session: /session-costs"),
+	)
 	return lines
 }
 
@@ -244,25 +258,68 @@ function detailsTable(view: UsageView, theme: Theme): string[] {
 	return lines
 }
 
+function subagentFiguresLine(label: string, input: number, cacheRead: number, output: number, theme: Theme): string {
+	const cached = input === 0 ? "" : `${Math.round(ratioPercent(cacheRead, input))}%`
+	return `${theme.fg("text", fitLabel(label, 36))}  ${theme.fg("text", formatTokenCount(input).padStart(9))}${theme.fg("text", cached.padStart(9))}${theme.fg("text", formatTokenCount(output).padStart(9))}`
+}
+
+function subagentRunLine(run: SubagentUsage, theme: Theme): string {
+	const label = run.description === undefined ? run.label : `${run.label} · ${run.description}`
+	if (run.readable) return subagentFiguresLine(label, run.input, run.cacheRead, run.output, theme)
+	return `${theme.fg("text", fitLabel(label, 36))}  ${theme.fg("muted", "no readable log")}`
+}
+
+function subagentDetailsSection(view: UsageView, theme: Theme): string[] {
+	const subagents = view.subagents
+	if (subagents === undefined || subagents.runs.length === 0) return []
+	const runs = [...subagents.runs].sort((a, b) => b.input - a.input || a.label.localeCompare(b.label))
+	const lines: string[] = []
+	for (const run of runs.slice(0, DETAIL_CHILD_LIMIT)) lines.push(subagentRunLine(run, theme))
+	const remaining = runs.slice(DETAIL_CHILD_LIMIT)
+	if (remaining.length > 0) {
+		lines.push(
+			subagentFiguresLine(
+				`${remaining.length} more`,
+				remaining.reduce((sum, run) => sum + run.input, 0),
+				remaining.reduce((sum, run) => sum + run.cacheRead, 0),
+				remaining.reduce((sum, run) => sum + run.output, 0),
+				theme,
+			),
+		)
+	}
+	lines.push(subagentFiguresLine("Total", subagents.input, subagents.cacheRead, subagents.output, theme))
+	if (subagents.unreadable > 0) {
+		const message =
+			subagents.unreadable === 1
+				? "1 subagent log could not be read; its tokens are not included."
+				: `${subagents.unreadable} subagent logs could not be read; their tokens are not included.`
+		lines.push(theme.fg("muted", message))
+	}
+	lines.push("")
+	const heading = theme.bold("Subagents")
+	const heads = `${theme.fg("text", "input".padStart(9))}${theme.fg("text", "cached".padStart(9))}${theme.fg("text", "output".padStart(9))}`
+	return [`${heading}${" ".repeat(Math.max(2, 38 - visibleWidth(heading)))}${heads}`, ...lines]
+}
+
 export function renderUsageDetails(view: UsageView, theme: Theme, width: number): string[] {
 	const safeWidth = Math.max(1, width)
 	const lines = [...wrapTextWithAnsi(headerLine(view, theme), safeWidth), ""]
 	if (!view.hasData) {
 		lines.push(...wrapTextWithAnsi(theme.fg("muted", emptyMessage(view)), safeWidth), "")
-		for (const line of sessionFooter(view, theme)) lines.push(...wrapTextWithAnsi(line, safeWidth))
-		return truncateLinesToWidth(lines, safeWidth)
-	}
-	if (view.stale) lines.push(...wrapTextWithAnsi(theme.fg("muted", STALE_MESSAGE), safeWidth), "")
-	lines.push(...detailsTable(view, theme), "", theme.bold("Output over the session"))
-	for (const output of view.output) {
+	} else {
+		if (view.stale) lines.push(...wrapTextWithAnsi(theme.fg("muted", STALE_MESSAGE), safeWidth), "")
+		lines.push(...detailsTable(view, theme), "", theme.bold("Output over the session"))
+		for (const output of view.output) {
+			lines.push(
+				`${theme.fg("text", fitLabel(output.label, 47))}${theme.fg("text", formatTokenCount(output.tokens).padStart(9))}`,
+			)
+		}
 		lines.push(
-			`${theme.fg("text", fitLabel(output.label, 47))}${theme.fg("text", formatTokenCount(output.tokens).padStart(9))}`,
+			`${theme.fg("text", fitLabel("Total", 47))}${theme.fg("text", formatTokenCount(view.session.output).padStart(9))}`,
+			"",
 		)
 	}
-	lines.push(
-		`${theme.fg("text", fitLabel("Total", 47))}${theme.fg("text", formatTokenCount(view.session.output).padStart(9))}`,
-		"",
-	)
+	lines.push(...subagentDetailsSection(view, theme))
 	for (const line of sessionFooter(view, theme)) lines.push(...wrapTextWithAnsi(line, safeWidth))
 	return truncateLinesToWidth(lines, safeWidth)
 }
