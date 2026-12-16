@@ -40,12 +40,19 @@ afterEach(() => {
 })
 
 describe("reporting startup", () => {
-	it("stays dark until the release step sets a DSN on purpose", () => {
-		// The release step changes this constant only after a project is provisioned.
+	it("has no DSN in a source run or a build without the build-time variable", () => {
+		// Source runs and binaries built without KIMCHI_SENTRY_DSN have no embedded DSN.
 		expect(SENTRY_DSN).toBeUndefined()
 		startReporting(options("1.2.3"))
 		expect(initReportingMock).not.toHaveBeenCalled()
 		expect(vi.mocked(disableReporting)).toHaveBeenCalled()
+	})
+
+	it("ignores a DSN supplied through the run-time environment", async () => {
+		vi.stubEnv("KIMCHI_SENTRY_DSN", "https://0123456789abcdef@o1.ingest.example.com/42")
+		vi.resetModules()
+		const { SENTRY_DSN: sourceDsn } = await import("./dsn.js")
+		expect(sourceDsn).toBeUndefined()
 	})
 
 	it.each(["0.0.0", "dev", "not-a-version"])("keeps version %s dark without a sink", (version) => {

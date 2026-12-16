@@ -2,7 +2,7 @@
 
 Kimchi can send small, content-free error reports to Sentry. The first source is a model request that remains failed after retries, recovery, and queued continuations have finished. A user abort or a failure recovered by a retry or compaction is not reported.
 
-Builds are dark by default: `src/reporting/dsn.ts` has no DSN, so reporting stays disabled until a release deliberately provides one. Tests and local replays use a file sink instead. No real Sentry project is needed for development.
+The binary build reads `KIMCHI_SENTRY_DSN` and embeds its DSN. Builds without the variable stay dark and send nothing, and setting the variable at run time has no effect. Tests and local replays use a file sink instead. No real Sentry project is needed for development.
 
 ## What a report contains
 

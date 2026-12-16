@@ -311,6 +311,8 @@ export const IGNORED_ENV_VARS: string[] = [
  * only non-test code does.
  */
 export const TEST_SUITE_ENV_VARS: string[] = [
+	// stubbed to verify that the build-time DSN cannot be overridden at run time
+	"KIMCHI_SENTRY_DSN",
 	"KIMCHI_SHOW_OAUTH_PAGE",
 	"PI_MCP_CONFIG_MODE",
 	// stubbed only by the login test suite; nothing in non-test src reads it

@@ -13,6 +13,18 @@
 
 import { readFile } from "node:fs/promises"
 import { parseArgs } from "node:util"
+import { parseSentryDsn } from "./sentry-dsn.js"
+
+let dsn
+try {
+	dsn = parseSentryDsn(process.env.KIMCHI_SENTRY_DSN)
+} catch (error) {
+	console.error(error.message)
+	process.exit(1)
+}
+console.log(
+	dsn === undefined ? "[build] error reporting: no DSN, reports stay off" : "[build] error reporting: DSN set",
+)
 
 // Local builds must embed a Bun that satisfies the declared engine: older
 // runtimes have known fs.watch bugs (fd leaks, per-path watch registration
@@ -61,6 +73,7 @@ const result = await Bun.build({
 	entrypoints: positionals,
 	target: "bun",
 	external: values.external ?? [],
+	define: { __KIMCHI_SENTRY_DSN__: JSON.stringify(dsn ?? "") },
 	plugins: [embedPhotonWasm],
 	compile: {
 		...(values.target ? { target: values.target } : {}),
