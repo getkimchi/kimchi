@@ -27,12 +27,13 @@ function options(version: string) {
 beforeEach(() => {
 	createReportingGateMock.mockReturnValue({
 		state: () => "allowed",
+		userReportState: () => "allowed",
 		revision: () => 1,
 		account: () => "AccountA",
 		onChange: () => () => {},
 		dispose: () => {},
 	})
-	createSentryDestinationMock.mockReturnValue({ send() {}, flush: async () => true })
+	createSentryDestinationMock.mockReturnValue({ send() {}, sendFeedback: async () => true, flush: async () => true })
 })
 
 const createReportingGateMock = vi.mocked(createReportingGate)

@@ -54,6 +54,7 @@ beforeEach(() => {
 	initReporting({
 		gate: {
 			state: () => "allowed",
+			userReportState: () => "allowed",
 			revision: () => 1,
 			account: () => "AccountA",
 			onChange: () => () => {},
@@ -63,6 +64,7 @@ beforeEach(() => {
 		pendingDir: "/tmp/kimchi-model-failure-reporting-test-pending",
 		loadDestination: async () => ({
 			send: (record) => sent.push(record),
+			sendFeedback: async () => true,
 			flush: async () => true,
 		}),
 	})

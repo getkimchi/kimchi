@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubLog } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog } from "./sentry.js"
+import { buildUserReport, formatUserReport, prepareNote, type UserReport } from "./user-report.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
@@ -38,6 +39,24 @@ function record(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 	}
 }
 
+function userReport(message = "The /model command doesn't switch"): UserReport {
+	return buildUserReport({
+		at: NOW,
+		sessionId: SESSION_ID,
+		previousSessionId: "00000000-0000-4000-8000-000000000002",
+		source: "command",
+		trigger: "model_failure",
+		message,
+		diagnostics: [
+			{ key: "version", label: "Kimchi version", value: "1.2.3" },
+			{ key: "os", label: "System", value: "darwin" },
+			{ key: "arch", label: "Architecture", value: "arm64" },
+			{ key: "contextPercent", label: "Context used", value: 42 },
+			{ key: "extendedKeyboard", label: "Extended keyboard", value: false },
+		],
+	})
+}
+
 function temporaryDirectory(): string {
 	const directory = mkdtempSync(join(tmpdir(), "reporting-sentry-"))
 	directories.push(directory)
@@ -60,12 +79,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function sinkLines(path: string): Record<string, unknown>[] {
+function sinkEnvelopes(path: string): Record<string, unknown>[][] {
 	if (!existsSync(path)) return []
 	return readFileSync(path, "utf-8")
 		.split("\n")
 		.filter((line) => line.length > 0)
-		.flatMap((line) => {
+		.map((line) => {
 			const wrapper = JSON.parse(line) as { body: string }
 			return wrapper.body
 				.split("\n")
@@ -74,11 +93,16 @@ function sinkLines(path: string): Record<string, unknown>[] {
 		})
 }
 
+function sinkLines(path: string): Record<string, unknown>[] {
+	return sinkEnvelopes(path).flat()
+}
+
 function itemPayloads(path: string, type: string): Record<string, unknown>[] {
-	const lines = sinkLines(path)
 	const payloads: Record<string, unknown>[] = []
-	for (let index = 0; index < lines.length - 1; index++) {
-		if (lines[index].type === type) payloads.push(lines[index + 1])
+	for (const envelope of sinkEnvelopes(path)) {
+		for (let index = 1; index < envelope.length - 1; index += 2) {
+			if (envelope[index].type === type) payloads.push(envelope[index + 1])
+		}
 	}
 	return payloads
 }
@@ -215,6 +239,7 @@ describe("Sentry destination", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => revision,
 				account: () => accountHash,
 				onChange: () => () => {},
@@ -235,6 +260,7 @@ describe("Sentry destination", () => {
 						dispatched++
 						destination.send(record)
 					},
+					sendFeedback: (report, timeoutMs) => destination.sendFeedback(report, timeoutMs),
 					flush: (timeoutMs) => destination.flush(timeoutMs),
 				}
 			},
@@ -297,6 +323,97 @@ describe("Sentry destination", () => {
 	})
 })
 
+describe("confirmed user feedback", () => {
+	it("writes one feedback event and one diagnostics attachment with exactly the reviewed content", async () => {
+		const secret = "sk-exampleSeed1234567890"
+		const message = await prepareNote(
+			`The /model command doesn't switch; see https://example.com/docs and /Users/alice/a.ts. ${secret}`,
+			async (text) => text,
+		)
+		const report = userReport(message)
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+
+		const events = itemPayloads(subject.sinkPath, "feedback")
+		const attachments = itemPayloads(subject.sinkPath, "attachment")
+		expect(events).toHaveLength(1)
+		expect(attachments).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			type: "feedback",
+			level: "info",
+			platform: "node",
+			sdk: SENTRY_SDK,
+			contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+			tags: {
+				sessionId: SESSION_ID,
+				previousSessionId: "00000000-0000-4000-8000-000000000002",
+				reportSource: "command",
+				trigger: "model_failure",
+				runMode: "tui",
+				os: "darwin",
+				arch: "arm64",
+				harnessVersion: "1.2.3",
+				sessionLogsIncluded: "false",
+			},
+		})
+		expect(attachments[0]).toEqual(Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value])))
+		expect(sinkLines(subject.sinkPath)).toContainEqual(
+			expect.objectContaining({ type: "attachment", filename: "diagnostics.json", content_type: "application/json" }),
+		)
+		const formatted = formatUserReport(report)
+		expect(formatted).toContain(report.message)
+		for (const line of report.diagnostics) expect(formatted).toContain(`${line.label}: ${String(line.value)}`)
+		const raw = readFileSync(subject.sinkPath, "utf8")
+		expect(raw).not.toContain(secret)
+		expect(raw).not.toMatch(/"infer_ip"\s*:\s*"(?!never")[^"]*"/)
+	})
+
+	it("drops an unprepared message that still contains a token", async () => {
+		const report = userReport("token sk-exampleSeed1234567890")
+		const event = scrubFeedback({
+			type: "feedback",
+			contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+		})
+		expect(event).toBeNull()
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(false)
+		expect(subject.sinkPath && existsSync(subject.sinkPath)).toBe(false)
+	})
+
+	it.each([
+		[200, true],
+		[500, false],
+	])("resolves %s delivery as %s", async (status, expected) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status })),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe(expected)
+	})
+
+	it("resolves a rejected fetch as failed delivery", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				throw new Error("offline")
+			}),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe(false)
+	})
+
+	it("resolves false at the delivery timeout", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 20)).resolves.toBe(false)
+	})
+})
+
 describe("Sentry content boundaries", () => {
 	const seeds = [
 		{ seed: "sk-exampleSeed1234567890", message: "API key: sk-exampleSeed1234567890" },
@@ -327,6 +444,7 @@ describe("Sentry content boundaries", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => 1,
 				account: () => "AccountA",
 				onChange: () => () => {},

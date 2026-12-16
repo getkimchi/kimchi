@@ -1,5 +1,5 @@
 import { describeError } from "./error-facts.js"
-import type { ReportingGate } from "./gate.js"
+import type { GateState, ReportingGate } from "./gate.js"
 import { appendPending, clearPending, takePending } from "./pending.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
 import {
@@ -11,9 +11,11 @@ import {
 	sanitizeValues,
 	type ValuesOf,
 } from "./sites.js"
+import type { DiagnosticValue, SendResult, UserReport } from "./user-report.js"
 
 export interface ReportDestination {
 	send(record: ProblemRecord): void
+	sendFeedback(report: UserReport, timeoutMs: number): Promise<boolean>
 	flush(timeoutMs: number): Promise<boolean>
 }
 
@@ -39,12 +41,15 @@ export interface Problem<S extends SiteId> {
 interface PairState {
 	site: SiteId
 	reason: string
+	class: ReportClass
 	repeats: number
+	count: number
 	lastTraceId?: string
 }
 
 interface SessionState {
 	pairs: Map<string, PairState>
+	lastTraceId?: string
 }
 
 interface HeldReport {
@@ -74,6 +79,14 @@ let sessions = new Map<string, SessionState>()
 let handledTimes: number[] = []
 let lastHandled = new Map<string, number>()
 let unsubscribeGate: (() => void) | undefined
+const firstIssueListeners = new Set<
+	(report: {
+		sessionId?: string
+		site: SiteId
+		reason: string
+		values: Readonly<Record<string, DiagnosticValue>>
+	}) => void
+>()
 const dropped = { undeclaredValues: 0, overCap: 0, rateLimited: 0 }
 
 function clock(options = runtime?.options): number {
@@ -81,6 +94,76 @@ function clock(options = runtime?.options): number {
 		return options?.now?.() ?? Date.now()
 	} catch {
 		return Date.now()
+	}
+}
+
+export function isReportingConfigured(): boolean {
+	return !disabled && runtime !== undefined
+}
+
+export function reportingGateState(): GateState {
+	const active = runtime
+	if (disabled || !active) return "denied"
+	try {
+		return active.options.gate.state()
+	} catch {
+		return "denied"
+	}
+}
+
+export function userReportGateState(): GateState {
+	const active = runtime
+	if (disabled || !active) return "denied"
+	try {
+		return active.options.gate.userReportState()
+	} catch {
+		return "denied"
+	}
+}
+
+export function onFirstIssue(
+	listener: (report: {
+		sessionId?: string
+		site: SiteId
+		reason: string
+		values: Readonly<Record<string, DiagnosticValue>>
+	}) => void,
+): () => void {
+	firstIssueListeners.add(listener)
+	return () => firstIssueListeners.delete(listener)
+}
+
+function deniedUserReportResult(state: GateState): SendResult {
+	return state === "unknown" ? "policy_unknown" : "denied"
+}
+
+export async function sendUserReport(report: UserReport, timeoutMs = 8000): Promise<SendResult> {
+	const active = runtime
+	if (disabled || !active) return "unavailable"
+	try {
+		const initialState = userReportGateState()
+		if (initialState !== "allowed") return deniedUserReportResult(initialState)
+		const revision = active.options.gate.revision()
+		const canSend = () => {
+			try {
+				return (
+					runtime === active &&
+					active.options.gate.userReportState() === "allowed" &&
+					active.options.gate.revision() === revision
+				)
+			} catch {
+				return false
+			}
+		}
+		// This destination is deliberately never shared with automatic reporting or pending storage.
+		const destination = await active.options.loadDestination(canSend)
+		if (!canSend()) {
+			const state = userReportGateState()
+			return state === "allowed" ? "failed" : deniedUserReportResult(state)
+		}
+		return (await destination.sendFeedback(report, timeoutMs)) ? "sent" : "failed"
+	} catch {
+		return "failed"
 	}
 }
 
@@ -265,6 +348,30 @@ function sessionFor(id: string): SessionState {
 	return created
 }
 
+export interface SessionReportSummary {
+	site: SiteId
+	reason: string
+	class: ReportClass
+	count: number
+}
+
+export function getSessionReports(sessionId: string): readonly SessionReportSummary[] {
+	const cleaned = cleanSessionId(sessionId)
+	const session = sessions.get(cleaned ?? SHARED_SESSION)
+	if (!session) return []
+	return [...session.pairs.values()].map((pair) => ({
+		site: pair.site,
+		reason: pair.reason,
+		class: pair.class,
+		count: pair.count,
+	}))
+}
+
+export function getLastTraceId(sessionId: string): string | undefined {
+	const cleaned = cleanSessionId(sessionId)
+	return sessions.get(cleaned ?? SHARED_SESSION)?.lastTraceId
+}
+
 export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 	try {
 		if (disabled) return
@@ -274,18 +381,27 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 		const traceId = cleanTraceId(problem.traceId)
 		const sessionKey = sessionId ?? SHARED_SESSION
 		const session = sessionFor(sessionKey)
+		if (traceId !== undefined) session.lastTraceId = traceId
 		const key = `${problem.site}:${problem.reason}:${problem.class}`
 		const existing = session.pairs.get(key)
 		if (existing) {
 			if (traceId !== undefined) existing.lastTraceId = traceId
 			existing.repeats++
+			existing.count++
 			return
 		}
 		if (session.pairs.size >= PAIRS_PER_SESSION) {
 			dropped.overCap++
 			return
 		}
-		session.pairs.set(key, { site: problem.site, reason: problem.reason, repeats: 0, lastTraceId: traceId })
+		session.pairs.set(key, {
+			site: problem.site,
+			reason: problem.reason,
+			class: problem.class,
+			repeats: 0,
+			count: 1,
+			lastTraceId: traceId,
+		})
 
 		const sanitized = sanitizeValues(problem.site, problem.values)
 		dropped.undeclaredValues += sanitized.dropped
@@ -300,6 +416,20 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			values: sanitized.values,
 			...(problem.error !== undefined ? { error: describeError(problem.error) } : {}),
 		})
+		if (problem.class === "issue" && reportingGateState() === "allowed") {
+			for (const listener of [...firstIssueListeners]) {
+				try {
+					listener({
+						...(sessionId !== undefined ? { sessionId } : {}),
+						site: problem.site,
+						reason: problem.reason,
+						values: sanitized.values,
+					})
+				} catch {
+					// A card listener must never affect the failure it observes.
+				}
+			}
+		}
 	} catch {
 		// Reporting must never change the run it observes.
 	}
@@ -402,6 +532,7 @@ export function droppedReportCounts(): Readonly<{
 export function resetReportingForTests(): void {
 	disableReporting()
 	disabled = false
+	firstIssueListeners.clear()
 	handledTimes = []
 	lastHandled = new Map()
 	dropped.undeclaredValues = 0
