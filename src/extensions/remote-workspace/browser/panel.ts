@@ -3,14 +3,13 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { formatRelativeTime } from "../../../components/relative-time.js"
-import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
+import type { QuotaUsage, WorkspaceStatus } from "../../../sandbox/cloud/types.js"
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import { withRawInputCapture } from "../../shared-input.js"
 import { SANDBOX_HOME } from "../../teleport/provisioning/constants.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
-import type { CombinedStatus } from "../../teleport/ui/sessions-table.js"
 import type { WorkspaceRow } from "../../teleport/ui/workspaces-table.js"
 import {
 	isRunning,
@@ -169,11 +168,10 @@ const ALL_HINTS = [
 	DETAILS_HINT,
 ]
 
-// Workspace words match the web console. Session rows use SESSION_STATUS.
-const STATUS_LABEL: Record<CombinedStatus, string> = {
+// The words match the web console. Session rows use SESSION_STATUS.
+const STATUS_LABEL: Record<WorkspaceStatus, string> = {
 	active: "Active",
 	starting: "Starting",
-	disconnected: "Disconnected",
 	idle: "Idle",
 	hibernated: "Hibernated",
 	// Listings filter deleted workspaces out; this label only covers a server that ignores the filter.
@@ -191,7 +189,7 @@ function countStyle(theme: Theme, node: RemoteWorkspaceNode): ((s: string) => st
 	return undefined
 }
 
-function statusStyle(theme: Theme, status: CombinedStatus): (s: string) => string {
+function statusStyle(theme: Theme, status: WorkspaceStatus): (s: string) => string {
 	if (status === "active") return (s) => theme.fg("accent", s)
 	return (s) => theme.fg("dim", s)
 }

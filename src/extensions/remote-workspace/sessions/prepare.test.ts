@@ -18,7 +18,6 @@ import type { ExecResult, RemoteSsh, RemoteTarget } from "./remote-ssh.js"
 import { CSI_U_CONFIG_LINE, PASSTHROUGH_CONFIG_LINE, tmuxConfigText } from "./tmux.js"
 
 const TARGET: RemoteTarget = {
-	workspaceId: "ws-1",
 	workspaceName: "QA Fix 1",
 	host: "ws-1.example",
 	credentials: { token: "test-key" },
@@ -109,7 +108,7 @@ describe("parsePrepareOutput", () => {
 			"\n",
 		)
 		expect(parsePrepareOutput(out)).toEqual({
-			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			tmux: { major: 3, minor: 4 },
 			kimchiPath: "/usr/local/bin/kimchi",
 			clone: "cloned",
 			cwd: "/home/sandbox/repo",
@@ -166,7 +165,7 @@ describe("parsePrepareOutput", () => {
 
 	it("ignores unknown lines, login noise and CRLF", () => {
 		const out = "Welcome to the box\r\nfoo=bar\r\ntmux=tmux 3.4\r\nclone=weird\r\ncwd=/h\r\n"
-		expect(parsePrepareOutput(out)).toEqual({ tmux: { major: 3, minor: 4, raw: "tmux 3.4" }, clone: "none", cwd: "/h" })
+		expect(parsePrepareOutput(out)).toEqual({ tmux: { major: 3, minor: 4 }, clone: "none", cwd: "/h" })
 	})
 
 	it("keeps the first value of a repeated key", () => {

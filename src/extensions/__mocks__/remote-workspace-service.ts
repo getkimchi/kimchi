@@ -72,7 +72,7 @@ export function createFakeRemoteWorkspaceService(
 		deleteWorkspace: (id: string) => record("deleteWorkspace", [id], () => undefined),
 		stopSession: (target: WorkspaceTarget, sessionName: string, signal?: AbortSignal) =>
 			record("stopSession", [target, sessionName, signal], () => undefined),
-		wakeWorkspace: (target: WorkspaceTarget, cwd: string, signal?: AbortSignal) =>
-			record("wakeWorkspace", [target, cwd, signal], () => undefined),
+		wakeWorkspace: (target: WorkspaceTarget, signal?: AbortSignal) =>
+			record("wakeWorkspace", [target, signal], () => undefined),
 	}
 }

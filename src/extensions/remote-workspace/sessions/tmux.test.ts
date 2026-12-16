@@ -50,7 +50,7 @@ describe("parseTmuxVersion", () => {
 		["3.5a", 3, 5],
 		["tmux 10.12\n", 10, 12],
 	])("parses %j", (text, major, minor) => {
-		expect(parseTmuxVersion(text)).toEqual({ major, minor, raw: text.trim() })
+		expect(parseTmuxVersion(text)).toEqual({ major, minor })
 	})
 
 	it.each(["garbage", "", "tmux", "tmux 3"])("returns undefined for %j", (text) => {
@@ -60,11 +60,11 @@ describe("parseTmuxVersion", () => {
 
 describe("isUsableTmux", () => {
 	it.each([
-		[{ major: 3, minor: 1, raw: "tmux 3.1" }, false],
-		[{ major: 3, minor: 2, raw: "tmux 3.2" }, true],
-		[{ major: 3, minor: 5, raw: "tmux 3.5a" }, true],
-		[{ major: 4, minor: 0, raw: "tmux 4.0" }, true],
-		[{ major: 2, minor: 9, raw: "tmux 2.9" }, false],
+		[{ major: 3, minor: 1 }, false],
+		[{ major: 3, minor: 2 }, true],
+		[{ major: 3, minor: 5 }, true],
+		[{ major: 4, minor: 0 }, true],
+		[{ major: 2, minor: 9 }, false],
 		[undefined, false],
 	])("%j -> %s", (version, usable) => {
 		expect(isUsableTmux(version)).toBe(usable)
@@ -329,7 +329,7 @@ describe("parseListOutput", () => {
 
 	it("returns no sessions when no server runs", () => {
 		expect(parseListOutput("tmux=tmux 3.4\nno server running on /tmp/tmux-1000/kimchi\n")).toEqual({
-			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			tmux: { major: 3, minor: 4 },
 			sessions: [],
 		})
 	})
@@ -337,12 +337,11 @@ describe("parseListOutput", () => {
 	it("parses one row", () => {
 		const out = `tmux=tmux 3.4\n${row("fix-login", "1700000000", "1700000100", "1", "/home/sandbox/repo")}\n`
 		expect(parseListOutput(out)).toEqual({
-			tmux: { major: 3, minor: 4, raw: "tmux 3.4" },
+			tmux: { major: 3, minor: 4 },
 			sessions: [
 				{
 					name: "fix-login",
 					cwd: "/home/sandbox/repo",
-					createdAt: new Date(1_700_000_000_000),
 					lastActivityAt: new Date(1_700_000_100_000),
 					attachedClients: 1,
 				},
@@ -418,7 +417,7 @@ describe("parseListOutput", () => {
 	})
 
 	it("uses the first tmux line only", () => {
-		expect(parseListOutput("tmux=tmux 3.4\ntmux=none\n").tmux?.raw).toBe("tmux 3.4")
+		expect(parseListOutput("tmux=tmux 3.4\ntmux=none\n").tmux).toEqual({ major: 3, minor: 4 })
 	})
 
 	it("returns no version for an unreadable version line", () => {

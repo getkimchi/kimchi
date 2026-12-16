@@ -210,7 +210,6 @@ async function connect(
 		throw err
 	}
 	const remote: RemoteTarget = {
-		workspaceId: input.workspaceId,
 		workspaceName: input.workspaceName,
 		host: creds.host,
 		credentials: input.credentials,

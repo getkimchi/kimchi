@@ -34,7 +34,6 @@ async function probeTarget(input: ListRunningInput, deps: Partial<CatalogDeps>):
 	const probe = deps.authenticateWorkspaceProbe ?? authenticateWorkspaceProbe
 	const creds = await probe(input.workspace.id, input.credentials, { endpoint: input.endpoint })
 	return {
-		workspaceId: input.workspace.id,
 		workspaceName: input.workspace.name,
 		host: creds.host,
 		credentials: input.credentials,

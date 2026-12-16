@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { createRemoteSsh, RemoteSshError, type RemoteTarget } from "./remote-ssh.js"
 
 const TARGET: RemoteTarget = {
-	workspaceId: "ws-1",
 	workspaceName: "QA Fix 1",
 	host: "ws-1.example",
 	credentials: { token: "test-key", organizationId: "org-1" },

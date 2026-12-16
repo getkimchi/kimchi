@@ -42,7 +42,6 @@ describe("listRunning", () => {
 				{
 					name: "fix-login",
 					cwd: "/home/sandbox/repo",
-					createdAt: new Date(1700000000 * 1000),
 					lastActivityAt: new Date(1700000060 * 1000),
 					attachedClients: 1,
 				},
@@ -50,7 +49,7 @@ describe("listRunning", () => {
 		})
 		expect(probe).toHaveBeenCalledWith("ws-1", { token: "tok" }, { endpoint: "http://api" })
 		expect(ssh.exec).toHaveBeenCalledWith(
-			{ workspaceId: "ws-1", workspaceName: "QA Fix 1", host: "ws-1.example", credentials: { token: "tok" } },
+			{ workspaceName: "QA Fix 1", host: "ws-1.example", credentials: { token: "tok" } },
 			listCommand(),
 			{ timeoutMs: 8_000, signal },
 		)

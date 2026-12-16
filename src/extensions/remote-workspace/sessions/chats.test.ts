@@ -8,7 +8,6 @@ import type { LineIo, RemoteSsh, RemoteTarget } from "./remote-ssh.js"
 
 const ID = "01a263ff-b912-72d9-a558-a5bdb1047e9a"
 const TARGET: RemoteTarget = {
-	workspaceId: "ws-1",
 	workspaceName: "QA Fix 1",
 	host: "ws-1.example",
 	credentials: { token: "test-key" },

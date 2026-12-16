@@ -29,18 +29,12 @@ export interface SessionKeeper {
 	attachCommand(spec: StartSpec, features: ClientFeatures, notice?: string): string
 	list(target: RemoteTarget, signal?: AbortSignal): Promise<RunningSession[]>
 	exists(target: RemoteTarget, name: string, signal?: AbortSignal): Promise<boolean | undefined>
-	stop(target: RemoteTarget, name: string, signal?: AbortSignal): Promise<void>
 }
 
 export class KeeperError extends Error {
-	readonly stderr: string
-	readonly code: number
-
-	constructor(message: string, stderr: string, code: number) {
+	constructor(message: string) {
 		super(message)
 		this.name = "KeeperError"
-		this.stderr = stderr
-		this.code = code
 	}
 }
 
@@ -74,11 +68,7 @@ export class TmuxKeeper implements SessionKeeper {
 	async create(target: RemoteTarget, spec: StartSpec, signal?: AbortSignal): Promise<void> {
 		const result = await this.ssh.exec(target, createCommand(spec), { timeoutMs: CREATE_TIMEOUT_MS, signal })
 		if (result.code !== 0) {
-			throw new KeeperError(
-				failureMessage(`Could not start session ${spec.name}`, result.stderr, result.code),
-				result.stderr,
-				result.code,
-			)
+			throw new KeeperError(failureMessage(`Could not start session ${spec.name}`, result.stderr, result.code))
 		}
 	}
 
@@ -89,11 +79,7 @@ export class TmuxKeeper implements SessionKeeper {
 	async list(target: RemoteTarget, signal?: AbortSignal): Promise<RunningSession[]> {
 		const result = await this.ssh.exec(target, listCommand(), { timeoutMs: LIST_TIMEOUT_MS, signal })
 		if (result.code !== 0) {
-			throw new KeeperError(
-				failureMessage("Could not list sessions", result.stderr, result.code),
-				result.stderr,
-				result.code,
-			)
+			throw new KeeperError(failureMessage("Could not list sessions", result.stderr, result.code))
 		}
 		return parseListOutput(result.stdout).sessions
 	}
@@ -108,11 +94,7 @@ export class TmuxKeeper implements SessionKeeper {
 	async stop(target: RemoteTarget, name: string, signal?: AbortSignal): Promise<void> {
 		const result = await this.ssh.exec(target, stopCommand(name), { timeoutMs: STOP_TIMEOUT_MS, signal })
 		if (result.code === 0 || ALREADY_GONE_RE.test(result.stderr)) return
-		throw new KeeperError(
-			failureMessage(`Could not stop session ${name}`, result.stderr, result.code),
-			result.stderr,
-			result.code,
-		)
+		throw new KeeperError(failureMessage(`Could not stop session ${name}`, result.stderr, result.code))
 	}
 }
 
@@ -131,10 +113,6 @@ export class PlainKeeper implements SessionKeeper {
 
 	async exists(): Promise<boolean | undefined> {
 		return undefined
-	}
-
-	async stop(): Promise<void> {
-		throw new Error("Plain ssh sessions cannot be stopped from here")
 	}
 }
 

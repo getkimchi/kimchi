@@ -66,7 +66,6 @@ function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 		workspaceId: "ws-aaaaaaaa-1",
 		workspaceName: "alpha",
 		sessionName: "pty-abc12",
-		status: "active",
 		clientConnected: true,
 		lastActivityAt: new Date(NOW.getTime() - 60_000),
 		...over,
@@ -99,8 +98,8 @@ const treeNodes: RemoteWorkspaceNode[] = [
 	node({
 		row: { id: "ws-aaaaaaaa-1", name: "alpha", status: "active", sessionCount: 2 },
 		sessions: [
-			session({ sessionName: "pty-abc12", status: "active", clientConnected: true }),
-			session({ sessionName: "pty-def34", status: "disconnected", clientConnected: false }),
+			session({ sessionName: "pty-abc12", clientConnected: true }),
+			session({ sessionName: "pty-def34", clientConnected: false }),
 		],
 	}),
 	node({
@@ -554,13 +553,13 @@ describe("RemoteWorkspacePanel", () => {
 		})
 
 		it.each([
-			["idle", "Idle"],
-			["completed", "Completed"],
-		] as const)("shows Running for a %s session, not its tmux state", (status, label) => {
-			const { panel } = makePanel([node({ sessions: [session({ sessionName: "s-1", status })] })])
+			["with a client", true],
+			["without a client", false],
+		] as const)("shows Running for a session %s, not its attach state", (_label, clientConnected) => {
+			const { panel } = makePanel([node({ sessions: [session({ sessionName: "s-1", clientConnected })] })])
 			press(panel, RIGHT)
 			expect(lineWith(panel, "s-1")).toContain(testTheme.fg("text", "Running"))
-			expect(stripTerminalSequences(lineWith(panel, "s-1"))).not.toContain(label)
+			expect(stripTerminalSequences(lineWith(panel, "s-1"))).not.toMatch(/connected/i)
 		})
 
 		it.each([ESC, LEFT, "q", "x"])("goes back to the workspace list with %j, keeping the workspace selected", (key) => {

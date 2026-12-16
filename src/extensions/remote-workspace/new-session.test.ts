@@ -307,7 +307,6 @@ describe("startNewSession: tmux", () => {
 
 		const [prepareTarget, , prepareOpts] = ssh.exec.mock.calls[0] ?? []
 		expect(prepareTarget).toEqual({
-			workspaceId: "w-1",
 			workspaceName: "alpha",
 			host: "w.example",
 			credentials: { token: "tok" },

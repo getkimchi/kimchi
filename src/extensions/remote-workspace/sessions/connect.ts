@@ -155,7 +155,7 @@ export async function planResumeDir(
 
 /** Wakes the workspace (a hibernated one resumes) and waits until it takes traffic. */
 export async function connectWorkspace(
-	input: ConnectInput,
+	input: Omit<ConnectInput, "cwd">,
 	cb: ConnectCallbacks,
 	deps: Partial<ConnectDeps> = {},
 ): Promise<WorkspaceCredentials> {

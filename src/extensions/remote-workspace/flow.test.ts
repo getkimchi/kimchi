@@ -47,7 +47,6 @@ function session(over: Partial<RemoteSessionNode> = {}): RemoteSessionNode {
 		workspaceId: "w-1",
 		workspaceName: "alpha",
 		sessionName: "s-1",
-		status: "active",
 		clientConnected: true,
 		...over,
 	}
@@ -802,7 +801,7 @@ describe("runRemoteWorkspace: actions", () => {
 		pickMock.mockResolvedValueOnce({ action: "stop-session", node: session() })
 		const service = createFakeRemoteWorkspaceService({
 			trees: [[ALPHA]],
-			failures: { stopSession: new KeeperError("Could not stop session s-1: permission denied", "", 1) },
+			failures: { stopSession: new KeeperError("Could not stop session s-1: permission denied") },
 		})
 		const { ctx, ui } = makeCtx()
 		chooseDelete(ui)
@@ -937,7 +936,7 @@ describe("runRemoteWorkspace: the next browser shows the result", () => {
 		const text = "Could not stop session s-1: permission denied"
 		const service = createFakeRemoteWorkspaceService({
 			trees: [[ALPHA]],
-			failures: { stopSession: new KeeperError(text, "", 1) },
+			failures: { stopSession: new KeeperError(text) },
 		})
 		const { ctx, ui } = makeCtx()
 		chooseDelete(ui)
@@ -1094,16 +1093,14 @@ describe("runRemoteWorkspace: the wake row", () => {
 		return wake as (node: RemoteWorkspaceNode, signal: AbortSignal) => Promise<RemoteWorkspaceNode>
 	}
 
-	it("wakes the workspace in the session's folder, then probes it as active", async () => {
+	it("wakes the workspace, then probes it as active", async () => {
 		const woken = { ...SLEEPY, row: { ...SLEEPY.row, status: "active" as const, sessionCount: 1 } }
 		const service = createFakeRemoteWorkspaceService({ trees: [[SLEEPY]], probes: { "w-9": woken } })
 		const { ctx } = makeCtx()
 		const wake = await wakeOf(service, ctx)
 		const signal = new AbortController().signal
 		await expect(wake(SLEEPY, signal)).resolves.toBe(woken)
-		expect(service.callsTo("wakeWorkspace")).toEqual([
-			[{ id: "w-9", name: "sleepy", status: "hibernated" }, "/work/proj", signal],
-		])
+		expect(service.callsTo("wakeWorkspace")).toEqual([[{ id: "w-9", name: "sleepy", status: "hibernated" }, signal]])
 		const probes = service.callsTo("probeWorkspace")
 		expect(probes.at(-1)).toEqual([{ ...SLEEPY, row: { ...SLEEPY.row, status: "active" } }, signal])
 		const wakeOrder = service.calls.findIndex((c) => c.method === "wakeWorkspace")

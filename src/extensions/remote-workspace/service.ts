@@ -70,7 +70,7 @@ export interface RemoteWorkspaceService {
 	/** Ends the tmux session; the chat stays in the workspace's session store. */
 	stopSession(target: WorkspaceTarget, sessionName: string, signal?: AbortSignal): Promise<void>
 	/** Resume the workspace and wait until it is ready. Wakes it. Rejects with a ConnectError or an abort. */
-	wakeWorkspace(target: WorkspaceTarget, cwd: string, signal?: AbortSignal): Promise<void>
+	wakeWorkspace(target: WorkspaceTarget, signal?: AbortSignal): Promise<void>
 }
 
 export interface RemoteWorkspaceServiceDeps {
@@ -157,19 +157,14 @@ export function createRemoteWorkspaceService(deps: RemoteWorkspaceServiceDeps): 
 			// The user picked a live session, so waking its workspace is expected here.
 			const credentials = deps.credentials()
 			const creds = await authenticateWorkspace(target.id, credentials, target.name, { endpoint })
-			await new TmuxKeeper(ssh).stop(
-				{ workspaceId: target.id, workspaceName: target.name, host: creds.host, credentials },
-				sessionName,
-				signal,
-			)
+			await new TmuxKeeper(ssh).stop({ workspaceName: target.name, host: creds.host, credentials }, sessionName, signal)
 		},
-		async wakeWorkspace(target, cwd, signal) {
+		async wakeWorkspace(target, signal) {
 			// The panel shows its own progress note, so the connect steps stay silent.
 			await connect(
 				{
 					workspaceId: target.id,
 					workspaceName: target.name,
-					cwd,
 					credentials: deps.credentials(),
 					endpoint,
 					signal,
@@ -309,14 +304,12 @@ export function mergeChats(node: RemoteWorkspaceNode, listing: ChatListing): Wor
 }
 
 export function toRow(ws: Pick<Workspace, "id" | "name">, s: RunningSession): SessionRow {
-	const attached = s.attachedClients > 0
 	return {
 		workspaceId: ws.id,
 		workspaceName: ws.name,
 		sessionName: s.name,
 		cwd: cleanRemoteText(s.cwd) || undefined,
-		status: attached ? "active" : "disconnected",
-		clientConnected: attached,
+		clientConnected: s.attachedClients > 0,
 		lastActivityAt: s.lastActivityAt,
 	}
 }

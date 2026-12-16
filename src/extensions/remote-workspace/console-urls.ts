@@ -5,10 +5,6 @@ function consoleUrl(path: string, orgId: string): string {
 	return `${base}${path}?org=${encodeURIComponent(orgId)}`
 }
 
-export function consoleWorkspacesUrl(orgId: string): string {
-	return consoleUrl("/workspaces", orgId)
-}
-
 export function consoleTemplatesNewUrl(orgId: string): string {
 	return consoleUrl("/workspace-templates/new", orgId)
 }

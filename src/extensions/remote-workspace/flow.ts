@@ -89,7 +89,7 @@ async function wakeAndProbe(
 	node: RemoteWorkspaceNode,
 	signal: AbortSignal,
 ): Promise<RemoteWorkspaceNode> {
-	await service.wakeWorkspace(targetOf(ctx, node), ctx.cwd, signal)
+	await service.wakeWorkspace(targetOf(ctx, node), signal)
 	const probed = await service.probeWorkspace({ ...node, row: { ...node.row, status: "active" } }, signal)
 	keepNode(probed)
 	return probed

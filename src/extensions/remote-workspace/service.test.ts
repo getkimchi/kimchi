@@ -43,7 +43,7 @@ import {
 	type RemoteWorkspaceNode,
 	toRow,
 } from "./service.js"
-import { type ConnectCallbacks, ConnectError, type ConnectInput, type connectWorkspace } from "./sessions/connect.js"
+import { type ConnectCallbacks, ConnectError, type connectWorkspace } from "./sessions/connect.js"
 import type { ExecResult, RemoteSsh } from "./sessions/remote-ssh.js"
 import { stopCommand } from "./sessions/tmux.js"
 
@@ -112,26 +112,23 @@ describe("toRow", () => {
 	const running = {
 		name: "s-1",
 		cwd: "/home/sandbox/proj",
-		createdAt: new Date("2026-05-01T00:00:00Z"),
 		lastActivityAt: new Date("2026-05-01T01:00:00Z"),
 		attachedClients: 0,
 	}
 
-	it("maps a detached tmux session onto a Disconnected row with workspace foreign keys", () => {
+	it("maps a detached tmux session onto a row without a client with workspace foreign keys", () => {
 		expect(toRow(ws("w-1", "alpha"), running)).toEqual({
 			workspaceId: "w-1",
 			workspaceName: "alpha",
 			sessionName: "s-1",
 			cwd: "/home/sandbox/proj",
-			status: "disconnected",
 			clientConnected: false,
 			lastActivityAt: new Date("2026-05-01T01:00:00Z"),
 		})
 	})
 
-	it("maps a session with an attached client onto an Active row", () => {
+	it("maps a session with an attached client onto a connected row", () => {
 		const row = toRow(ws("w-1", "alpha"), { ...running, attachedClients: 2 })
-		expect(row.status).toBe("active")
 		expect(row.clientConnected).toBe(true)
 	})
 
@@ -267,7 +264,7 @@ describe("probeNode", () => {
 		expect(node.keeper).toBe("tmux")
 		expect(node.row.sessionCount).toBe(1)
 		expect(node.sessions.map((s) => s.sessionName)).toEqual(["v-1"])
-		expect(node.sessions[0]?.status).toBe("active")
+		expect(node.sessions[0]?.clientConnected).toBe(true)
 		expect(node.pending).toBeUndefined()
 		expect("pending" in node).toBe(false)
 	})
@@ -662,7 +659,7 @@ describe("createRemoteWorkspaceService", () => {
 		expect(authMock).toHaveBeenCalledWith("w-1", { token: "tok-1" }, "alpha", { endpoint: "https://api.example.com" })
 		expect(probeAuthMock).not.toHaveBeenCalled()
 		expect(ssh.exec).toHaveBeenCalledWith(
-			{ workspaceId: "w-1", workspaceName: "alpha", host: "host.example", credentials: { token: "tok-1" } },
+			{ workspaceName: "alpha", host: "host.example", credentials: { token: "tok-1" } },
 			stopCommand("s-1"),
 			{ timeoutMs: 8_000, signal },
 		)
@@ -696,17 +693,16 @@ describe("wakeWorkspace", () => {
 		return createRemoteWorkspaceService({ credentials, endpoint: "https://api.example.com", ssh, connect })
 	}
 
-	it("passes the id, name, cwd, credentials and signal to the wake", async () => {
+	it("passes the id, name, credentials and signal to the wake", async () => {
 		const connect = vi.fn<typeof connectWorkspace>().mockResolvedValue(CREDS)
 		const signal = new AbortController().signal
 		await expect(
-			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work/repo", signal),
+			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, signal),
 		).resolves.toBeUndefined()
 		expect(connect).toHaveBeenCalledWith(
 			{
 				workspaceId: "w-1",
 				workspaceName: "alpha",
-				cwd: "/work/repo",
 				credentials: { token: "tok-wake" },
 				endpoint: "https://api.example.com",
 				signal,
@@ -717,36 +713,35 @@ describe("wakeWorkspace", () => {
 	})
 
 	it("reports no connect steps", async () => {
-		const connect = vi.fn(async (_input: ConnectInput, cb: ConnectCallbacks) => {
+		const connect = vi.fn(async (_input: Parameters<typeof connectWorkspace>[0], cb: ConnectCallbacks) => {
 			cb.onStep("Authenticating")
 			cb.onStepDone("Authenticated")
 			cb.onNotice("warning", "ignored")
 			return CREDS
 		})
 		await expect(
-			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work"),
+			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }),
 		).resolves.toBeUndefined()
 	})
 
 	it("rejects with the ConnectError of a failed wake", async () => {
 		const error = new ConnectError("auth", "Authentication failed: 403")
 		const connect = vi.fn<typeof connectWorkspace>().mockRejectedValue(error)
-		await expect(
-			wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work"),
-		).rejects.toBe(error)
+		await expect(wakeService(connect).wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" })).rejects.toBe(
+			error,
+		)
 	})
 
 	it("rejects when aborted", async () => {
 		const controller = new AbortController()
 		const connect = vi.fn(
-			(input: ConnectInput) =>
+			(input: Parameters<typeof connectWorkspace>[0]) =>
 				new Promise<WorkspaceCredentials>((_resolve, reject) => {
 					input.signal?.addEventListener("abort", () => reject(input.signal?.reason))
 				}),
 		)
 		const woken = wakeService(connect).wakeWorkspace(
 			{ id: "w-1", name: "alpha", status: "hibernated" },
-			"/work",
 			controller.signal,
 		)
 		controller.abort()
@@ -757,7 +752,7 @@ describe("wakeWorkspace", () => {
 		const { service } = makeService()
 		const failure = new Error("upsert failed")
 		authMock.mockRejectedValue(failure)
-		await expect(service.wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" }, "/work")).rejects.toThrow(
+		await expect(service.wakeWorkspace({ id: "w-1", name: "alpha", status: "hibernated" })).rejects.toThrow(
 			ConnectError,
 		)
 		expect(authMock).toHaveBeenCalledWith("w-1", { token: "tok-1" }, "alpha", { endpoint: "https://api.example.com" })

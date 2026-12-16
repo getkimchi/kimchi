@@ -16,7 +16,6 @@ export const DETACH_HINT = "Ctrl+\\ leaves · kimchi keeps running"
 export interface TmuxVersion {
 	major: number
 	minor: number
-	raw: string
 }
 
 export interface ClientFeatures {
@@ -28,7 +27,6 @@ export interface ClientFeatures {
 export interface RunningSession {
 	name: string
 	cwd: string
-	createdAt: Date
 	lastActivityAt: Date
 	attachedClients: number
 	/** `chatRefOf` the chat kimchi has open there. Unknown while it starts, or with kimchi before 1.43. */
@@ -66,7 +64,7 @@ function assertSessionName(name: string): void {
 export function parseTmuxVersion(text: string): TmuxVersion | undefined {
 	const match = /(\d+)\.(\d+)/.exec(text)
 	if (!match) return undefined
-	return { major: Number(match[1]), minor: Number(match[2]), raw: text.trim() }
+	return { major: Number(match[1]), minor: Number(match[2]) }
 }
 
 export function isUsableTmux(version: TmuxVersion | undefined): boolean {
@@ -196,7 +194,6 @@ function parseSessionRow(line: string): RunningSession | undefined {
 		name,
 		// The path is the last field and may itself contain tabs.
 		cwd: parts.slice(4).join("\t"),
-		createdAt: new Date(Number(created) * 1000),
 		lastActivityAt: new Date(Number(activity) * 1000),
 		attachedClients: Number(attached),
 	}

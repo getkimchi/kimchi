@@ -403,7 +403,6 @@ describe("kept between opens", () => {
 			workspaceId: "a",
 			workspaceName: "a",
 			sessionName: "s-1",
-			status: "active",
 			clientConnected: false,
 		}
 		const chats: WorkspaceChats = { sessions: [s1], saved: [] }
@@ -494,7 +493,7 @@ describe("kept between opens", () => {
 
 describe("forgetKeptSession", () => {
 	function runningSession(sessionName: string): RemoteSessionNode {
-		return { workspaceId: "a", workspaceName: "a", sessionName, status: "active", clientConnected: false }
+		return { workspaceId: "a", workspaceName: "a", sessionName, clientConnected: false }
 	}
 
 	function withSessions(id: string, count: number | "?" | "-", names: string[]): RemoteWorkspaceNode {
@@ -553,7 +552,7 @@ describe("forgetKeptSession", () => {
 
 describe("keptTitles", () => {
 	function titled(sessionName: string, title?: string): RemoteSessionNode {
-		return { workspaceId: "a", workspaceName: "a", sessionName, status: "active", clientConnected: false, title }
+		return { workspaceId: "a", workspaceName: "a", sessionName, clientConnected: false, title }
 	}
 
 	async function loadChats(chats: WorkspaceChats, id = "a"): Promise<void> {
@@ -629,7 +628,6 @@ describe("setKeptOwner", () => {
 					workspaceId: "a",
 					workspaceName: "a",
 					sessionName: "s-1",
-					status: "active",
 					clientConnected: false,
 					title: "Fix",
 				},

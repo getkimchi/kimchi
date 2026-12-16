@@ -12,7 +12,6 @@ import {
 } from "./tmux.js"
 
 const TARGET: RemoteTarget = {
-	workspaceId: "ws-1",
 	workspaceName: "QA Fix 1",
 	host: "ws-1.example",
 	credentials: { token: "test-key" },
@@ -34,9 +33,9 @@ describe("selectKeeper", () => {
 
 	it.each([
 		[undefined, "plain"],
-		[{ major: 3, minor: 1, raw: "tmux 3.1" }, "plain"],
-		[{ major: 3, minor: 2, raw: "tmux 3.2" }, "tmux"],
-		[{ major: 3, minor: 5, raw: "tmux 3.5a" }, "tmux"],
+		[{ major: 3, minor: 1 }, "plain"],
+		[{ major: 3, minor: 2 }, "tmux"],
+		[{ major: 3, minor: 5 }, "tmux"],
 	])("%j -> %s", (version, kind) => {
 		const keeper = selectKeeper(version, ssh)
 		expect(keeper.kind).toBe(kind)
@@ -52,14 +51,12 @@ describe("TmuxKeeper", () => {
 		expect(ssh.exec).toHaveBeenCalledWith(TARGET, createCommand(SPEC), { timeoutMs: 20_000, signal })
 	})
 
-	it("create throws KeeperError with stderr on failure", async () => {
+	it("create throws KeeperError with the reason from stderr", async () => {
 		const ssh = fakeSsh({ code: 1, stderr: "duplicate session: fix-login\n" })
 		const err = await new TmuxKeeper(ssh).create(TARGET, SPEC).catch((e: unknown) => e)
 		expect(err).toBeInstanceOf(KeeperError)
 		expect(err).toMatchObject({
 			message: "Could not start session fix-login: duplicate session: fix-login",
-			stderr: "duplicate session: fix-login\n",
-			code: 1,
 		})
 	})
 
@@ -94,7 +91,6 @@ describe("TmuxKeeper", () => {
 			{
 				name: "fix-login",
 				cwd: "/home/sandbox/repo",
-				createdAt: new Date(10_000),
 				lastActivityAt: new Date(20_000),
 				attachedClients: 1,
 			},
@@ -111,7 +107,6 @@ describe("TmuxKeeper", () => {
 		await expect(new TmuxKeeper(ssh).list(TARGET)).rejects.toMatchObject({
 			name: "KeeperError",
 			message: "Could not list sessions: Connection closed",
-			code: 255,
 		})
 	})
 
@@ -150,8 +145,6 @@ describe("TmuxKeeper", () => {
 		await expect(new TmuxKeeper(ssh).stop(TARGET, "fix-login")).rejects.toMatchObject({
 			name: "KeeperError",
 			message: "Could not stop session fix-login: ssh: connect failed",
-			stderr: "ssh: connect failed\n",
-			code: 255,
 		})
 	})
 
@@ -175,10 +168,6 @@ describe("PlainKeeper", () => {
 
 	it("exists is unknown", async () => {
 		expect(await keeper.exists()).toBeUndefined()
-	})
-
-	it("stop throws", async () => {
-		await expect(keeper.stop()).rejects.toThrow("Plain ssh sessions cannot be stopped from here")
 	})
 
 	it("attachCommand starts kimchi in the folder and ignores features", () => {

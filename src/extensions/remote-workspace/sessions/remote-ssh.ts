@@ -12,7 +12,6 @@ import { buildProxyCommand } from "../../teleport/provisioning/proxy-command.js"
 import { buildSshArgv, buildSshProxyEnv, withSshSession } from "../../teleport/provisioning/sandbox-ssh.js"
 
 export interface RemoteTarget {
-	workspaceId: string
 	workspaceName: string
 	host: string
 	credentials: BearerCredentials
