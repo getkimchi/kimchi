@@ -23,6 +23,10 @@ export interface MainNavigationDowngrade {
 export interface HTTPSDowngradeGuard {
 	/** Recorded independently of the error text Chromium happens to produce. */
 	mainNavigationDowngrade(): MainNavigationDowngrade | undefined
+	/** Set before Chromium is asked to abort an oversized main-document response. */
+	mainResponseTooLarge(): boolean
+	/** Resolves immediately when the current page has an oversized main response. */
+	waitForMainResponseTooLarge(): Promise<void>
 	close(): Promise<void>
 }
 
@@ -37,6 +41,7 @@ export async function installHTTPSDowngradeGuard(
 	page: Page,
 	initialURL: string,
 	proxyCredentials: { username: string; password: string } | undefined,
+	maxResponseBytes: number,
 ): Promise<HTTPSDowngradeGuard> {
 	const session = await page.context().newCDPSession(page)
 	const requestSources = new Map<string, HTTPSource>()
@@ -44,7 +49,18 @@ export async function installHTTPSDowngradeGuard(
 	const proxyAuthAttempts = new Set<string>()
 	let mainFrameId: string | undefined
 	let mainDowngrade: MainNavigationDowngrade | undefined
+	let mainResponseExceeded = false
+	let notifyMainResponseTooLarge: () => void = () => {}
+	const mainResponseTooLarge = new Promise<void>((resolve) => {
+		notifyMainResponseTooLarge = resolve
+	})
+	// One decoded-byte budget per main-frame Network request. A newer main navigation
+	// that never commits (204, download) must not switch off the counting of a document
+	// that is still streaming, so there is no single "active" request to move.
+	const mainBudgets = new Map<string, { decodedBytes: number; ignoreData: boolean }>()
+	const mainNetworkIds = new Map<string, string>()
 	let fetchEnabled = false
+	let networkEnabled = false
 	let closed = false
 
 	const sourceForFrame = (frameId: string): HTTPSource | undefined => {
@@ -66,12 +82,51 @@ export async function installHTTPSDowngradeGuard(
 		mainDowngrade ??= downgrade
 	}
 
+	const recordMainResponseTooLarge = (): void => {
+		// Set the observable result before asking Chromium to stop. Page.stopLoading
+		// can make page.goto either resolve or reject, so callers must not infer the
+		// size failure from Chromium's navigation error.
+		if (mainResponseExceeded) return
+		mainResponseExceeded = true
+		notifyMainResponseTooLarge()
+	}
+
+	/** Chromium keeps one Network request ID across a redirect chain; Fetch IDs differ per hop. */
+	const mainNetworkId = (event: { requestId: string; redirectedRequestId?: string; networkId?: string }) =>
+		event.networkId ??
+		mainNetworkIds.get(event.requestId) ??
+		(event.redirectedRequestId === undefined ? undefined : mainNetworkIds.get(event.redirectedRequestId))
+
+	/** Returns false, touching no state, when the request cannot be budgeted. */
+	const beginMainNavigation = (event: {
+		requestId: string
+		redirectedRequestId?: string
+		networkId?: string
+	}): boolean => {
+		const networkId = mainNetworkId(event)
+		if (networkId === undefined) return false
+		mainNetworkIds.set(event.requestId, networkId)
+		// A redirected hop's body is not the next document's, so each request starts fresh.
+		mainBudgets.set(networkId, { decodedBytes: 0, ignoreData: false })
+		return true
+	}
+
+	const onDataReceived = (event: { requestId: string; dataLength: number }): void => {
+		const budget = mainBudgets.get(event.requestId)
+		if (closed || mainResponseExceeded || !budget || budget.ignoreData) return
+		budget.decodedBytes += event.dataLength
+		if (budget.decodedBytes <= maxResponseBytes) return
+		recordMainResponseTooLarge()
+		void session.send("Page.stopLoading").catch(() => {})
+	}
+
 	const onRequestPaused = (event: {
 		requestId: string
 		request: { url: string }
 		frameId: string
 		resourceType: string
 		redirectedRequestId?: string
+		networkId?: string
 		responseStatusCode?: number
 		responseErrorReason?: string
 		responseHeaders?: Array<{ name: string; value: string }>
@@ -81,6 +136,27 @@ export async function installHTTPSDowngradeGuard(
 			const status = event.responseStatusCode ?? 0
 			const redirect = [301, 302, 303, 307, 308].includes(status)
 			const location = event.responseHeaders?.find((header) => header.name.toLowerCase() === "location")?.value
+			// Chromium renders a redirect status with no Location as the final document
+			// and fails the navigation on a malformed or non-http(s) Location. Only a
+			// followable redirect is excluded from size accounting; counting the rest
+			// conservatively is the safe direction.
+			const followsRedirect = redirect && followsLocation(location, event.request.url)
+			if (isMainNavigation(event)) {
+				const networkId = mainNetworkId(event)
+				const budget = networkId === undefined ? undefined : mainBudgets.get(networkId)
+				if (budget) budget.ignoreData = followsRedirect
+			}
+			const declaredLength = contentLength(event.responseHeaders)
+			if (
+				isMainNavigation(event) &&
+				!followsRedirect &&
+				declaredLength !== undefined &&
+				declaredLength > maxResponseBytes
+			) {
+				recordMainResponseTooLarge()
+				failRequest(session, event.requestId)
+				return
+			}
 			const source = httpSource(event.request.url)
 			let next: HTTPSource | undefined
 			if (location && redirect) {
@@ -96,6 +172,14 @@ export async function installHTTPSDowngradeGuard(
 			} else {
 				continueRequest(session, event.requestId)
 			}
+			return
+		}
+		if (isMainNavigation(event) && !beginMainNavigation(event)) {
+			// Fetch.requestPaused.networkId is optional in CDP, and Network.dataReceived
+			// is only keyed by that Network request ID. Without it the decoded-byte
+			// budget could not be enforced, so fail closed instead of fetching unbounded.
+			// Failing leaves every other document's budget untouched.
+			failRequest(session, event.requestId)
 			return
 		}
 		const next = httpSource(event.request.url)
@@ -158,6 +242,7 @@ export async function installHTTPSDowngradeGuard(
 		void session.send("Fetch.continueWithAuth", { requestId: event.requestId, authChallengeResponse }).catch(() => {})
 	}
 
+	session.on("Network.dataReceived", onDataReceived)
 	session.on("Fetch.requestPaused", onRequestPaused)
 	session.on("Fetch.authRequired", onAuthRequired)
 	session.on("Page.frameAttached", onFrameAttached)
@@ -167,6 +252,7 @@ export async function installHTTPSDowngradeGuard(
 	const close = async (): Promise<void> => {
 		if (closed) return
 		closed = true
+		session.off("Network.dataReceived", onDataReceived)
 		session.off("Fetch.requestPaused", onRequestPaused)
 		session.off("Fetch.authRequired", onAuthRequired)
 		session.off("Page.frameAttached", onFrameAttached)
@@ -175,12 +261,17 @@ export async function installHTTPSDowngradeGuard(
 		requestSources.clear()
 		frames.clear()
 		proxyAuthAttempts.clear()
+		mainBudgets.clear()
+		mainNetworkIds.clear()
 		if (fetchEnabled) await session.send("Fetch.disable").catch(() => {})
+		if (networkEnabled) await session.send("Network.disable").catch(() => {})
 		await session.detach().catch(() => {})
 	}
 
 	try {
 		await session.send("Page.enable")
+		await session.send("Network.enable")
+		networkEnabled = true
 		await session.send("Fetch.enable", {
 			handleAuthRequests: true,
 			patterns: [
@@ -211,7 +302,26 @@ export async function installHTTPSDowngradeGuard(
 
 	return {
 		mainNavigationDowngrade: () => mainDowngrade,
+		mainResponseTooLarge: () => mainResponseExceeded,
+		waitForMainResponseTooLarge: () => mainResponseTooLarge,
 		close,
+	}
+}
+
+function contentLength(headers: Array<{ name: string; value: string }> | undefined): number | undefined {
+	const value = headers?.find((header) => header.name.toLowerCase() === "content-length")?.value.trim()
+	if (!value) return undefined
+	const length = Number(value)
+	return Number.isFinite(length) && length >= 0 ? length : undefined
+}
+
+function followsLocation(location: string | undefined, baseURL: string): boolean {
+	if (location === undefined || location.trim() === "") return false
+	try {
+		const { protocol } = new URL(location, baseURL)
+		return protocol === "http:" || protocol === "https:"
+	} catch {
+		return false
 	}
 }
 
