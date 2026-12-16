@@ -29,6 +29,7 @@ export interface ReportScreenDeps {
 	send: (report: UserReport) => Promise<SendResult>
 	save: (report: UserReport, unchecked: boolean) => string
 	gateState: () => GateState
+	now: () => number
 }
 
 export interface ReportScreenOptions {
@@ -36,6 +37,7 @@ export interface ReportScreenOptions {
 	source: ReportSource
 	trigger?: OfferKind
 	previousSessionId?: string
+	startAt?: "write" | "check"
 	deps: ReportScreenDeps
 }
 
@@ -80,6 +82,7 @@ export class ReportScreenComponent extends Container {
 	private scrollOffset = 0
 	private error: string | undefined
 	private redactionFailed = false
+	private reviewShownAt = 0
 
 	constructor(
 		ctx: ExtensionContext,
@@ -108,6 +111,7 @@ export class ReportScreenComponent extends Container {
 		this.editor = new InlineEditor(tui, editorTheme, keybindings, theme, "Describe what went wrong")
 		this.editor.setText(options.initialNote)
 		this.editor.focused = true
+		if (options.startAt === "check") this.continueToReview()
 	}
 
 	private requestRender(): void {
@@ -185,6 +189,11 @@ export class ReportScreenComponent extends Container {
 		}
 	}
 
+	private showReview(): void {
+		this.phase = "check"
+		this.reviewShownAt = this.options.deps.now()
+	}
+
 	private continueToReview(): void {
 		if (this.busy) return
 		const typed = this.editor.getText()
@@ -204,7 +213,7 @@ export class ReportScreenComponent extends Container {
 				this.gate = this.readGate()
 				this.choiceIndex = 0
 				this.scrollOffset = 0
-				this.phase = "check"
+				this.showReview()
 			})
 			.catch(() => {
 				if (this.completed) return
@@ -273,7 +282,7 @@ export class ReportScreenComponent extends Container {
 					this.notify("The report could not be sent. You can save it to a file.", "warning")
 					return
 				}
-				this.phase = "check"
+				this.showReview()
 				this.error = "The report could not be sent. You can save it to a file."
 				this.choiceIndex = this.gate === "allowed" ? 1 : 0
 				this.requestRender()
@@ -283,7 +292,7 @@ export class ReportScreenComponent extends Container {
 					this.notify("The report could not be sent. You can save it to a file.", "warning")
 					return
 				}
-				this.phase = "check"
+				this.showReview()
 				this.error = "The report could not be sent. You can save it to a file."
 				this.choiceIndex = this.gate === "allowed" ? 1 : 0
 				this.requestRender()
@@ -454,7 +463,15 @@ export class ReportScreenComponent extends Container {
 				this.choiceIndex = Math.min(this.selectableChoiceCount() - 1, this.choiceIndex + 1)
 				return
 			}
-			if (matchesKey(data, Key.enter)) this.activateChoice()
+			if (matchesKey(data, Key.enter)) {
+				const now = this.options.deps.now()
+				if (now - this.reviewShownAt < 300) {
+					// A held Enter keeps repeating; require a quiet interval before selecting.
+					this.reviewShownAt = now
+					return
+				}
+				this.activateChoice()
+			}
 		} catch {
 			// Input handling is reporting-only and never escapes into the agent.
 		}

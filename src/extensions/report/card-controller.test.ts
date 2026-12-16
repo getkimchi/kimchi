@@ -2,11 +2,14 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { GateState } from "../../reporting/gate.js"
 import type { ReportOffer } from "../../reporting/report-offers.js"
-import type { SendResult } from "../../reporting/user-report.js"
 import { createContext, sendTerminalInput } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { claimRawInputCapture } from "../shared-input.js"
-import { registerReportCardController, resetReportCardHistoryForTests } from "./card-controller.js"
+import {
+	registerReportCardController,
+	reportCardHistoryCountForTests,
+	resetReportCardHistoryForTests,
+} from "./card-controller.js"
 import type { PreparedReportDraft, ReportDraft } from "./drafts.js"
 import type { ReportScreenResult } from "./screen.js"
 
@@ -26,7 +29,14 @@ async function flush(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreenResult } = {}) {
+function make(
+	options: {
+		gate?: GateState
+		idle?: boolean
+		screen?: ReportScreenResult
+		prepareNote?: (text: string) => Promise<string>
+	} = {},
+) {
 	const harness = createExtensionApi()
 	const idle = options.idle ?? true
 	const ctx = createContext({
@@ -38,7 +48,7 @@ function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreen
 	const deps = {
 		draftsDir: "/tmp/report-drafts",
 		gateState: vi.fn(() => options.gate ?? "allowed"),
-		prepareNote: vi.fn(async (text: string) => text),
+		prepareNote: vi.fn(options.prepareNote ?? (async (text: string) => text)),
 		writeDraft: vi.fn(
 			(_dir: string, prepared: PreparedReportDraft): ReportDraft => ({
 				v: 1,
@@ -48,8 +58,6 @@ function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreen
 			}),
 		),
 		deleteDraft: vi.fn(),
-		collect: vi.fn(() => [{ key: "reason", label: "Model request", value: "bad_request" }]),
-		send: vi.fn(async (): Promise<SendResult> => "sent"),
 		showScreen: vi.fn(async () => options.screen ?? "cancelled"),
 		screenOptions: {
 			deps: {
@@ -58,6 +66,7 @@ function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreen
 				send: async () => "sent" as const,
 				save: () => "/tmp/report.txt",
 				gateState: () => "allowed" as const,
+				now: () => 0,
 			},
 		},
 		showPicker: vi.fn(async (): Promise<"review" | "send" | "dismiss" | undefined> => undefined),
@@ -68,7 +77,7 @@ function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreen
 			}
 		}),
 	}
-	const dispose = registerReportCardController(harness.api, deps)
+	const controller = registerReportCardController(harness.api, deps)
 	const start = async () => {
 		await harness.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
 		await flush()
@@ -77,7 +86,7 @@ function make(options: { gate?: GateState; idle?: boolean; screen?: ReportScreen
 		listener?.(value)
 		await flush()
 	}
-	return { harness, ctx, deps, dispose, start, offer }
+	return { harness, ctx, deps, controller, dispose: controller.dispose, start, offer }
 }
 
 beforeEach(() => {
@@ -90,9 +99,8 @@ afterEach(() => {
 })
 
 function visibleCard(ctx: ExtensionContext): boolean {
-	return vi
-		.mocked(ctx.ui.setWidget)
-		.mock.calls.some(([key, content]) => key === "kimchi-report-card" && typeof content === "function")
+	const calls = vi.mocked(ctx.ui.setWidget).mock.calls.filter(([key]) => key === "kimchi-report-card")
+	return typeof calls.at(-1)?.[1] === "function"
 }
 
 describe("report card display rules", () => {
@@ -171,6 +179,63 @@ describe("report card display rules", () => {
 	})
 })
 
+describe("report card overlapping offers", () => {
+	it("serializes preparation, writes one draft and card, and records one card", async () => {
+		let resolvePreparation: ((text: string) => void) | undefined
+		const prepareNote = vi
+			.fn<(text: string) => Promise<string>>()
+			.mockImplementationOnce(
+				() =>
+					new Promise<string>((resolve) => {
+						resolvePreparation = resolve
+					}),
+			)
+			.mockImplementation(async (text: string) => text)
+		const current = make({ prepareNote })
+		await current.start()
+		await current.offer()
+		await current.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		expect(prepareNote).toHaveBeenCalledOnce()
+		resolvePreparation?.("The checked model failure")
+		await flush()
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledOnce()
+		expect(visibleCard(current.ctx)).toBe(true)
+		expect(reportCardHistoryCountForTests(SESSION)).toBe(1)
+		expect(prepareNote).toHaveBeenCalledOnce()
+		current.dispose()
+	})
+
+	it("tries the waiting offer when the first preparation fails", async () => {
+		let rejectPreparation: ((error: Error) => void) | undefined
+		const prepareNote = vi
+			.fn<(text: string) => Promise<string>>()
+			.mockImplementationOnce(
+				() =>
+					new Promise<string>((_resolve, reject) => {
+						rejectPreparation = reject
+					}),
+			)
+			.mockImplementation(async (text: string) => text)
+		const current = make({ prepareNote })
+		await current.start()
+		await current.offer()
+		await current.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		expect(prepareNote).toHaveBeenCalledOnce()
+		rejectPreparation?.(new Error("redactor unavailable"))
+		await flush()
+		await flush()
+		expect(prepareNote).toHaveBeenCalledTimes(2)
+		expect(current.deps.writeDraft).toHaveBeenCalledExactlyOnceWith(
+			"/tmp/report-drafts",
+			expect.objectContaining({ kind: "tool_failures" }),
+		)
+		expect(visibleCard(current.ctx)).toBe(true)
+		expect(reportCardHistoryCountForTests(SESSION)).toBe(1)
+		current.dispose()
+	})
+})
+
 describe("report card key and actions", () => {
 	it("claims Ctrl+N only while visible and passes it through to another raw-input owner", async () => {
 		const current = make()
@@ -192,40 +257,27 @@ describe("report card key and actions", () => {
 		current.dispose()
 	})
 
-	it("sends exactly the shown prepared draft with card diagnostics", async () => {
+	it.each([
+		{ action: "review", startAt: "write" },
+		{ action: "send", startAt: "check" },
+	] as const)("opens the $startAt review for the $action card choice", async ({ action, startAt }) => {
 		const current = make()
-		current.deps.showPicker.mockResolvedValue("send")
+		current.deps.showPicker.mockResolvedValue(action)
 		await current.start()
 		await current.offer()
 		sendTerminalInput(current.ctx, CTRL_N)
 		await flush()
 		await flush()
-		expect(current.deps.send).toHaveBeenCalledExactlyOnceWith(
+		expect(current.deps.showScreen).toHaveBeenCalledExactlyOnceWith(
+			current.ctx,
 			expect.objectContaining({
 				source: "card",
 				trigger: "model_failure",
-				message: "A model call failed and Kimchi gave up (bad_request, HTTP 400).",
-				diagnostics: [{ key: "reason", label: "Model request", value: "bad_request" }],
+				initialNote: "A model call failed and Kimchi gave up (bad_request, HTTP 400).",
+				startAt,
 			}),
 		)
-		expect(current.deps.deleteDraft).toHaveBeenCalledWith("/tmp/report-drafts", "draft-1")
-		current.dispose()
-	})
-
-	it("keeps the draft after a failed send", async () => {
-		const current = make()
-		current.deps.send.mockResolvedValue("failed")
-		current.deps.showPicker.mockResolvedValue("send")
-		await current.start()
-		await current.offer()
-		sendTerminalInput(current.ctx, CTRL_N)
-		await flush()
-		await flush()
 		expect(current.deps.deleteDraft).not.toHaveBeenCalled()
-		expect(current.ctx.ui.notify).toHaveBeenCalledWith(
-			"The report could not be sent. Your draft is still here.",
-			"warning",
-		)
 		expect(visibleCard(current.ctx)).toBe(true)
 		current.dispose()
 	})
@@ -251,5 +303,57 @@ describe("report card key and actions", () => {
 		await flush()
 		expect(dismissed.deps.deleteDraft).toHaveBeenCalledWith("/tmp/report-drafts", "draft-1")
 		dismissed.dispose()
+	})
+})
+
+describe("report card draft settlement", () => {
+	it("opens a card through a different command context in the same session only", async () => {
+		const current = make()
+		await current.start()
+		await current.offer()
+		const otherSession = createContext({
+			sessionManager: { getSessionId: () => "00000000-0000-4000-8000-000000000002" },
+		})
+		expect(current.controller.openDraft(otherSession)).toBeUndefined()
+		expect(visibleCard(current.ctx)).toBe(true)
+
+		const commandCtx = createContext({ sessionManager: { getSessionId: () => SESSION } })
+		expect(commandCtx).not.toBe(current.ctx)
+		expect(current.controller.openDraft(commandCtx)?.id).toBe("draft-1")
+		expect(visibleCard(current.ctx)).toBe(false)
+		current.dispose()
+	})
+
+	it.each([
+		"sent",
+		"saved",
+	] as const)("removes the card, draft, and Ctrl+N handler after the command is %s", async (result) => {
+		const current = make()
+		await current.start()
+		await current.offer()
+		const draft = current.controller.openDraft(current.ctx)
+		expect(draft?.id).toBe("draft-1")
+		expect(visibleCard(current.ctx)).toBe(false)
+		current.controller.settle("draft-1", result)
+		expect(current.deps.deleteDraft).toHaveBeenCalledExactlyOnceWith("/tmp/report-drafts", "draft-1")
+		expect(visibleCard(current.ctx)).toBe(false)
+		sendTerminalInput(current.ctx, CTRL_N)
+		await flush()
+		expect(current.deps.showPicker).not.toHaveBeenCalled()
+		current.dispose()
+	})
+
+	it("restores the card and its key when the command is cancelled", async () => {
+		const current = make()
+		await current.start()
+		await current.offer()
+		const draft = current.controller.openDraft(current.ctx)
+		current.controller.settle(draft?.id ?? "missing", "cancelled")
+		expect(current.deps.deleteDraft).not.toHaveBeenCalled()
+		expect(visibleCard(current.ctx)).toBe(true)
+		sendTerminalInput(current.ctx, CTRL_N)
+		await flush()
+		expect(current.deps.showPicker).toHaveBeenCalledOnce()
+		current.dispose()
 	})
 })

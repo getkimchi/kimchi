@@ -54,17 +54,16 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		save: (report, unchecked) =>
 			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : []),
 		gateState: userReportGateState,
+		now: Date.now,
 	}
 
 	registerToolFailureOffers(pi)
-	registerReportCardController(pi, {
+	const cardController = registerReportCardController(pi, {
 		draftsDir,
 		gateState: reportingGateState,
 		prepareNote,
 		writeDraft: writeReportDraft,
 		deleteDraft: deleteReportDraft,
-		collect,
-		send: (report) => sendUserReport(report),
 		showScreen: showReportScreen,
 		screenOptions: { deps: screenDeps },
 		showPicker: showReportCardPicker,
@@ -97,13 +96,18 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") return
 			try {
-				const draft = args.length === 0 ? findReportDraft(draftsDir, ctx.sessionManager.getSessionId()) : undefined
+				const draft =
+					args.length === 0
+						? (cardController.openDraft(ctx) ?? findReportDraft(draftsDir, ctx.sessionManager.getSessionId()))
+						: undefined
 				const result = await showReportScreen(ctx, {
 					initialNote: args.length > 0 ? args : (draft?.message ?? ""),
 					source: "command",
+					trigger: draft?.kind,
+					previousSessionId: draft?.previousSessionId,
 					deps: screenDeps,
 				})
-				if (draft && (result === "sent" || result === "saved")) deleteReportDraft(draftsDir, draft.id)
+				if (draft) cardController.settle(draft.id, result)
 			} catch {
 				try {
 					ctx.ui.notify("The report could not be opened.", "error")

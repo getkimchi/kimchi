@@ -4,7 +4,6 @@ import { ReportCardPickerComponent } from "./card-picker.js"
 
 const ENTER = "\r"
 const DOWN = "\x1b[B"
-const UP = "\x1b[A"
 
 beforeAll(() => initTheme("default"))
 
@@ -19,30 +18,26 @@ function make(message = "A model call failed and Kimchi gave up (bad_request, HT
 }
 
 describe("ReportCardPickerComponent", () => {
-	it("requires a second Enter to send and resets confirmation on movement", () => {
+	it("opens the checked review with one Enter and has no direct-send confirmation state", () => {
 		const { component, done } = make()
-		component.handleInput(DOWN)
-		component.handleInput(ENTER)
-		expect(done).not.toHaveBeenCalled()
-		expect(component.render(100).join("\n")).toContain("Press Enter again to send")
-		component.handleInput(UP)
 		component.handleInput(DOWN)
 		expect(component.render(100).join("\n")).toContain("Send as written")
 		component.handleInput(ENTER)
-		expect(done).not.toHaveBeenCalled()
-		component.handleInput(ENTER)
 		expect(done).toHaveBeenCalledExactlyOnceWith("send")
+		component.handleInput(ENTER)
+		expect(done).toHaveBeenCalledOnce()
 	})
 
 	it("shows the full draft and the no-conversation explanation", () => {
 		const { component } = make("The exact checked draft")
 		const text = component.render(100).join("\n")
 		expect(text).toContain("The exact checked draft")
-		expect(text).toContain("Sends this text and the diagnostics, never the conversation. Review shows everything.")
+		expect(text).toContain("You see everything before it is sent. The conversation is never included.")
 	})
 
-	it("supports Review, Dismiss, and Escape", () => {
+	it("supports Edit first, Dismiss, and Escape", () => {
 		const review = make()
+		expect(review.component.render(100).join("\n")).toContain("Edit first")
 		review.component.handleInput(ENTER)
 		expect(review.done).toHaveBeenCalledWith("review")
 		const dismiss = make()

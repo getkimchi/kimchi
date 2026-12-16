@@ -27,7 +27,6 @@ export class ReportCardPickerComponent extends Container {
 	private readonly draftText: string
 	private readonly done: (action: ReportCardAction | undefined) => void
 	private focusIndex = 0
-	private confirmingSend = false
 	private completed = false
 
 	constructor(theme: Theme, draftText: string, done: (action: ReportCardAction | undefined) => void) {
@@ -54,12 +53,12 @@ export class ReportCardPickerComponent extends Container {
 				lines.push(measuredRow(this.theme.fg("text", row)))
 			}
 			lines.push(emptyRow)
-			const explanation = "Sends this text and the diagnostics, never the conversation. Review shows everything."
+			const explanation = "You see everything before it is sent. The conversation is never included."
 			for (const row of wrapTextWithAnsi(explanation, contentWidth)) {
 				lines.push(measuredRow(this.theme.fg("muted", row)))
 			}
 			lines.push(emptyRow)
-			const labels = ["Review", this.confirmingSend ? "Press Enter again to send" : "Send as written", "Dismiss"]
+			const labels = ["Edit first", "Send as written", "Dismiss"]
 			for (const [index, label] of labels.entries()) {
 				const styled =
 					index === this.focusIndex
@@ -89,14 +88,9 @@ export class ReportCardPickerComponent extends Container {
 			if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
 				const direction = matchesKey(data, Key.up) ? -1 : 1
 				this.focusIndex = Math.max(0, Math.min(2, this.focusIndex + direction))
-				this.confirmingSend = false
 				return
 			}
 			if (!matchesKey(data, Key.enter)) return
-			if (this.focusIndex === 1 && !this.confirmingSend) {
-				this.confirmingSend = true
-				return
-			}
 			this.finish((["review", "send", "dismiss"] as const)[this.focusIndex])
 		} catch {
 			// A reporting-only picker never propagates input failures into the run.

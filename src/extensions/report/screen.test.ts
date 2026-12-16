@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { GateState } from "../../reporting/gate.js"
 import { formatUserReport, type SendResult, type UserReport } from "../../reporting/user-report.js"
 import { createContext } from "../__mocks__/context.js"
-import { ReportScreenComponent, type ReportScreenDeps } from "./screen.js"
+import { ReportScreenComponent, type ReportScreenDeps, type ReportScreenOptions } from "./screen.js"
 
 const ENTER = "\r"
 const ESCAPE = "\x1b"
@@ -52,7 +52,12 @@ function make(
 		note?: string
 		rows?: number
 		diagnostics?: ReportScreenDeps["collect"]
+		prepareNote?: ReportScreenDeps["prepareNote"]
 		send?: () => Promise<SendResult>
+		now?: () => number
+		startAt?: ReportScreenOptions["startAt"]
+		source?: ReportScreenOptions["source"]
+		trigger?: ReportScreenOptions["trigger"]
 	} = {},
 ) {
 	const tui = {
@@ -61,8 +66,9 @@ function make(
 	} as unknown as TUI
 	const ctx = createContext({ sessionManager: { getSessionId: () => "00000000-0000-4000-8000-000000000001" } })
 	const done = vi.fn()
+	let automaticTime = 0
 	const deps: ReportScreenDeps = {
-		prepareNote: vi.fn(async (text: string) => text.trim()),
+		prepareNote: vi.fn(overrides.prepareNote ?? (async (text: string) => text.trim())),
 		collect:
 			overrides.diagnostics ??
 			vi.fn(() => [
@@ -72,13 +78,20 @@ function make(
 		send: overrides.send ? vi.fn(overrides.send) : vi.fn(async (): Promise<SendResult> => "sent"),
 		save: vi.fn(() => "/tmp/kimchi-report.txt"),
 		gateState: vi.fn(() => overrides.gate ?? "allowed"),
+		now: overrides.now ?? (() => (automaticTime += 301)),
 	}
 	const component = new ReportScreenComponent(
 		ctx,
 		tui,
 		plainTheme(),
 		keybindings(),
-		{ initialNote: overrides.note ?? "The request failed", source: "command", deps },
+		{
+			initialNote: overrides.note ?? "The request failed",
+			source: overrides.source ?? "command",
+			trigger: overrides.trigger,
+			startAt: overrides.startAt,
+			deps,
+		},
 		done,
 	)
 	return { component, ctx, done, deps, tui }
@@ -129,9 +142,103 @@ describe("ReportScreenComponent — note step", () => {
 		component.handleInput(ESCAPE)
 		expect(done).toHaveBeenCalledWith("cancelled")
 	})
+
+	it("prepares immediately at the check step and stays on step one if preparation fails", async () => {
+		const pending = make({ startAt: "check" })
+		expect(pending.deps.prepareNote).toHaveBeenCalledExactlyOnceWith("The request failed")
+		expect(textOf(pending.component)).toContain("Checking the note for secrets…")
+		const failed = make({
+			startAt: "check",
+			prepareNote: async () => {
+				throw new Error("redactor unavailable")
+			},
+		})
+		await flush()
+		expect(textOf(failed.component)).toContain("What went wrong?")
+		expect(textOf(failed.component)).toContain("could not check the note for secrets")
+		expect(textOf(failed.component)).not.toContain("This is everything that will be sent")
+	})
 })
 
 describe("ReportScreenComponent — review and choices", () => {
+	it("shows the complete card report before Send as written and ignores Enter for 300 ms", async () => {
+		let now = 0
+		const { component, deps, done } = make({
+			startAt: "check",
+			source: "card",
+			trigger: "model_failure",
+			rows: 200,
+			now: () => now,
+		})
+		await flush()
+		const shown = textOf(component, 140)
+		expect(shown).toContain("This is everything that will be sent")
+		expect(shown).toContain("→ Send")
+		component.handleInput(ENTER)
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).not.toHaveBeenCalled()
+		now = 299
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		now = 598
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		now = 898
+		component.handleInput(ENTER)
+		await flush()
+		expect(done).toHaveBeenCalledWith("sent")
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0] as UserReport
+		expect(sent.source).toBe("card")
+		for (const line of formatUserReport(sent)) expect(shown).toContain(line)
+	})
+
+	it("restarts the Enter wait on every repeat and sends only after 300 ms of quiet", async () => {
+		let now = 0
+		const { component, deps, done } = make({ startAt: "check", now: () => now })
+		await flush()
+		for (; now <= 2000; now += 30) {
+			component.handleInput(ENTER)
+			expect(deps.send).not.toHaveBeenCalled()
+		}
+		now += 300
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).toHaveBeenCalledOnce()
+		expect(done).toHaveBeenCalledOnce()
+		expect(done).toHaveBeenCalledWith("sent")
+	})
+
+	it("does not restart the Enter wait for other keys", async () => {
+		let now = 0
+		const { component, deps } = make({ startAt: "check", now: () => now })
+		await flush()
+		now = 100
+		component.handleInput(PAGE_DOWN)
+		now = 299
+		component.handleInput(PAGE_UP)
+		now = 300
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).toHaveBeenCalledOnce()
+	})
+
+	it("ignores Enter for 300 ms after every return to the review", async () => {
+		let now = 0
+		const { component, deps } = make({ now: () => now, send: async () => "failed" })
+		await review(component)
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		now = 300
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).toHaveBeenCalledOnce()
+		component.handleInput(ENTER)
+		expect(deps.save).not.toHaveBeenCalled()
+		now = 600
+		component.handleInput(ENTER)
+		expect(deps.save).toHaveBeenCalledOnce()
+	})
 	it("sends the reviewed object and notifies with its session reference", async () => {
 		const { component, deps, done, ctx } = make()
 		await review(component)

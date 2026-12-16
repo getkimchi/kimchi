@@ -7,7 +7,13 @@ const state = vi.hoisted(() => ({ configured: true, subagent: false }))
 const screen = vi.hoisted(() => ({
 	show: vi.fn(async (): Promise<"sent" | "saved" | "cancelled"> => "cancelled"),
 }))
-const cards = vi.hoisted(() => ({ register: vi.fn(), tools: vi.fn() }))
+const cards = vi.hoisted(() => ({
+	register: vi.fn(),
+	tools: vi.fn(),
+	dispose: vi.fn(),
+	openDraft: vi.fn(),
+	settle: vi.fn(),
+}))
 const drafts = vi.hoisted(() => ({
 	find: vi.fn(),
 	remove: vi.fn(),
@@ -42,7 +48,10 @@ beforeEach(() => {
 	screen.show.mockClear()
 	screen.show.mockResolvedValue("cancelled")
 	cards.register.mockClear()
+	cards.register.mockReturnValue({ dispose: cards.dispose, openDraft: cards.openDraft, settle: cards.settle })
 	cards.tools.mockClear()
+	cards.openDraft.mockReset()
+	cards.settle.mockClear()
 	drafts.find.mockReset()
 	drafts.remove.mockClear()
 })
@@ -73,9 +82,11 @@ describe("reportExtension", () => {
 			ctx,
 			expect.objectContaining({ initialNote: "The command failed", source: "command" }),
 		)
+		expect(cards.openDraft).not.toHaveBeenCalled()
+		expect(cards.settle).not.toHaveBeenCalled()
 	})
 
-	it("starts from the unsent same-session draft and removes it after saving", async () => {
+	it("starts from the unsent same-session draft and settles it after saving", async () => {
 		drafts.find.mockReturnValue({ id: "draft-id", message: "Saved draft" })
 		screen.show.mockResolvedValue("saved")
 		const harness = createExtensionApi()
@@ -84,7 +95,32 @@ describe("reportExtension", () => {
 		await harness.getRegisteredCommand("report").handler("", ctx)
 		expect(drafts.find).toHaveBeenCalledWith(expect.stringContaining("report-drafts"), "test-session")
 		expect(screen.show).toHaveBeenCalledWith(ctx, expect.objectContaining({ initialNote: "Saved draft" }))
-		expect(drafts.remove).toHaveBeenCalledWith(expect.stringContaining("report-drafts"), "draft-id")
+		expect(cards.settle).toHaveBeenCalledExactlyOnceWith("draft-id", "saved")
+	})
+
+	it("opens a visible card draft through the controller instead of reading a second draft", async () => {
+		cards.openDraft.mockReturnValue({
+			id: "card-draft",
+			message: "Card draft",
+			kind: "model_failure",
+			previousSessionId: "previous-session",
+		})
+		screen.show.mockResolvedValue("sent")
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const ctx = createCommandContext()
+		await harness.getRegisteredCommand("report").handler("", ctx)
+		expect(cards.openDraft).toHaveBeenCalledExactlyOnceWith(ctx)
+		expect(drafts.find).not.toHaveBeenCalled()
+		expect(screen.show).toHaveBeenCalledWith(
+			ctx,
+			expect.objectContaining({
+				initialNote: "Card draft",
+				trigger: "model_failure",
+				previousSessionId: "previous-session",
+			}),
+		)
+		expect(cards.settle).toHaveBeenCalledExactlyOnceWith("card-draft", "sent")
 	})
 
 	it("does nothing outside the TUI", async () => {

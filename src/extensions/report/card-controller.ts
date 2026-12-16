@@ -2,7 +2,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
 import type { GateState } from "../../reporting/gate.js"
 import { onReportOffer, type ReportOffer } from "../../reporting/report-offers.js"
-import { buildUserReport, type DiagnosticLine, type SendResult } from "../../reporting/user-report.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
@@ -26,18 +25,26 @@ export function resetReportCardHistoryForTests(): void {
 	sessionHistory.clear()
 }
 
+export function reportCardHistoryCountForTests(sessionId: string): number {
+	return sessionHistory.get(sessionId)?.count ?? 0
+}
+
 export interface ReportCardControllerDeps {
 	draftsDir: string
 	gateState: () => GateState
 	prepareNote: (text: string) => Promise<string>
 	writeDraft: (dir: string, prepared: PreparedReportDraft) => ReportDraft | undefined
 	deleteDraft: (dir: string, id: string) => void
-	collect: (ctx: ExtensionContext) => DiagnosticLine[]
-	send: (report: ReturnType<typeof buildUserReport>) => Promise<SendResult>
 	showScreen: (ctx: ExtensionContext, options: ReportScreenOptions) => Promise<ReportScreenResult>
-	screenOptions: Omit<ReportScreenOptions, "initialNote" | "source" | "trigger" | "previousSessionId">
+	screenOptions: Omit<ReportScreenOptions, "initialNote" | "source" | "trigger" | "previousSessionId" | "startAt">
 	showPicker: (ctx: ExtensionContext, draftText: string) => Promise<"review" | "send" | "dismiss" | undefined>
 	onOffer?: typeof onReportOffer
+}
+
+export interface ReportCardController {
+	dispose(): void
+	openDraft(ctx: ExtensionContext): ReportDraft | undefined
+	settle(draftId: string, result: ReportScreenResult | "dismissed"): void
 }
 
 export function renderReportCard(message: string, width: number): string[] {
@@ -50,13 +57,15 @@ export function renderReportCard(message: string, width: number): string[] {
 	)
 }
 
-export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardControllerDeps): () => void {
+export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardControllerDeps): ReportCardController {
 	let currentCtx: ExtensionContext | undefined
 	let active: { ctx: ExtensionContext; draft: ReportDraft } | undefined
+	let suspended: { ctx: ExtensionContext; draft: ReportDraft } | undefined
 	const pending = new Map<ReportOffer["kind"], ReportOffer>()
 	let timer: ReturnType<typeof setTimeout> | undefined
 	let stopKey: (() => void) | undefined
 	let generation = 0
+	let revealing = false
 	let stopped = false
 
 	const historyFor = (sessionId: string): SessionCardHistory => {
@@ -113,6 +122,7 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 		generation++
 		clearTimer()
 		clearCard()
+		suspended = undefined
 		if (dropPending) pending.clear()
 	}
 
@@ -154,6 +164,7 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 					return undefined
 				}
 			})
+			pending.clear()
 			return true
 		} catch {
 			clearCard()
@@ -167,83 +178,78 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 		return id !== undefined && canShow(ctx)
 	}
 
-	const deleteDraft = (draft: ReportDraft): void => {
+	const deleteDraft = (draftId: string): void => {
 		try {
-			deps.deleteDraft(deps.draftsDir, draft.id)
+			deps.deleteDraft(deps.draftsDir, draftId)
 		} catch {
 			// Storage failure must not strand the UI in its picker.
 		}
 	}
 
-	const sendDraft = async (ctx: ExtensionContext, draft: ReportDraft): Promise<void> => {
+	const settle = (draftId: string, result: ReportScreenResult | "dismissed"): void => {
+		const previous = suspended?.draft.id === draftId ? suspended : undefined
+		if (previous) suspended = undefined
+		if (result !== "cancelled") {
+			if (active?.draft.id === draftId) clearCard()
+			deleteDraft(draftId)
+			return
+		}
+		// Escape leaves both the draft and its card available when the session
+		// can still display it. Stored command drafts have no card to restore.
+		if (previous && !active && sameLiveSession(previous.ctx)) mount(previous.ctx, previous.draft)
+	}
+
+	const openScreen = async (ctx: ExtensionContext, draft: ReportDraft, startAt: "write" | "check"): Promise<void> => {
+		let result: ReportScreenResult = "cancelled"
 		try {
-			let diagnostics: DiagnosticLine[] = []
-			try {
-				diagnostics = deps.collect(ctx)
-			} catch {
-				// A draft with fewer facts remains reviewable and sendable.
-			}
-			const report = buildUserReport({
-				sessionId: draft.sessionId,
-				previousSessionId: draft.previousSessionId,
+			result = await deps.showScreen(ctx, {
+				...deps.screenOptions,
+				initialNote: draft.message,
 				source: "card",
 				trigger: draft.kind,
-				message: draft.message,
-				diagnostics,
+				previousSessionId: draft.previousSessionId,
+				startAt,
 			})
-			const result = await deps.send(report)
-			if (result === "sent") {
-				deleteDraft(draft)
-				notify(ctx, `Report sent. Reference: ${report.sessionId ?? "not available"}`, "info")
-				return
-			}
-			notify(ctx, "The report could not be sent. Your draft is still here.", "warning")
-			if (sameLiveSession(ctx)) mount(ctx, draft)
 		} catch (error) {
-			if (!isStaleCtxError(error)) notify(ctx, "The report could not be sent. Your draft is still here.", "warning")
-			if (sameLiveSession(ctx)) mount(ctx, draft)
+			if (!isStaleCtxError(error)) notify(ctx, "The report screen could not be opened.", "error")
 		}
+		settle(draft.id, result)
+	}
+
+	const suspendCard = (ctx: ExtensionContext, draft: ReportDraft): void => {
+		suspended = { ctx, draft }
+		clearCard()
 	}
 
 	const openPicker = async (ctx: ExtensionContext, draft: ReportDraft): Promise<void> => {
-		clearCard()
+		suspendCard(ctx, draft)
 		let action: "review" | "send" | "dismiss" | undefined
 		try {
 			action = await deps.showPicker(ctx, draft.message)
 		} catch (error) {
 			if (!isStaleCtxError(error)) notify(ctx, "The report action could not be opened.", "error")
 		}
-		if (stopped || currentCtx !== ctx) return
 		if (action === "dismiss") {
-			deleteDraft(draft)
+			settle(draft.id, "dismissed")
 			return
 		}
-		if (action === "send") {
-			await sendDraft(ctx, draft)
+		if (action === "review" || action === "send") {
+			await openScreen(ctx, draft, action === "send" ? "check" : "write")
 			return
 		}
-		if (action === "review") {
-			let result: ReportScreenResult = "cancelled"
-			try {
-				result = await deps.showScreen(ctx, {
-					...deps.screenOptions,
-					initialNote: draft.message,
-					source: "card",
-					trigger: draft.kind,
-					previousSessionId: draft.previousSessionId,
-				})
-			} catch (error) {
-				if (!isStaleCtxError(error)) notify(ctx, "The report screen could not be opened.", "error")
-			}
-			if (result === "sent" || result === "saved") deleteDraft(draft)
-			else if (sameLiveSession(ctx)) mount(ctx, draft)
-			return
-		}
-		// Escape leaves both the draft and its card available.
-		if (sameLiveSession(ctx)) mount(ctx, draft)
+		settle(draft.id, "cancelled")
+	}
+
+	const openDraft = (ctx: ExtensionContext): ReportDraft | undefined => {
+		if (!active || sessionId(active.ctx) !== sessionId(ctx)) return undefined
+		const draft = active.draft
+		suspendCard(active.ctx, draft)
+		return draft
 	}
 
 	const reveal = async (ctx: ExtensionContext, sequence: number): Promise<void> => {
+		if (revealing) return
+		revealing = true
 		try {
 			if (sequence !== generation || active || !canShow(ctx)) return
 			const sessionId = sessionIdFor(ctx)
@@ -257,22 +263,36 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 			const history = historyFor(sessionId)
 			if (history.count >= 3 || history.kinds.has(offer.kind)) return
 			const prepared = await prepareReportDraft(offer, sessionId, deps.prepareNote)
-			if (!prepared || sequence !== generation || !canShow(ctx) || currentCtx !== ctx) return
-			// Policy can change while redaction runs; check before writing as well.
+			if (
+				!prepared ||
+				sequence !== generation ||
+				active ||
+				!canShow(ctx) ||
+				currentCtx !== ctx ||
+				history.count >= 3 ||
+				history.kinds.has(offer.kind)
+			)
+				return
+			// Policy, history, and card state can change while redaction runs;
+			// everything that gates a new card is checked again before writing.
 			const draft = deps.writeDraft(deps.draftsDir, prepared)
 			if (!draft) return
 			history.kinds.add(offer.kind)
 			history.count++
 			mount(ctx, draft)
 		} catch (error) {
-			if (isStaleCtxError(error)) return
-			// Preparing or displaying a card is never allowed to break the run.
+			if (!isStaleCtxError(error)) {
+				// Preparing or displaying a card is never allowed to break the run.
+			}
+		} finally {
+			revealing = false
+			if (!active && currentCtx && pending.size > 0) schedule(currentCtx)
 		}
 	}
 	const sessionIdFor = sessionId
 
 	const schedule = (ctx: ExtensionContext): void => {
-		if (stopped || active || !canShow(ctx)) return
+		if (stopped || active || revealing || !canShow(ctx)) return
 		clearTimer()
 		const sequence = generation
 		timer = setTimeout(() => {
@@ -336,13 +356,17 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 		}
 	})
 
-	return () => {
-		stopped = true
-		reset(true)
-		try {
-			unsubscribe()
-		} catch {
-			// Disposal is idempotent from the card's point of view.
-		}
+	return {
+		openDraft,
+		settle,
+		dispose: () => {
+			stopped = true
+			reset(true)
+			try {
+				unsubscribe()
+			} catch {
+				// Disposal is idempotent from the card's point of view.
+			}
+		},
 	}
 }

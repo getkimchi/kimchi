@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { fullText, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 const PROMPT_SEED = "privateReportPromptSeed-b41f70"
@@ -83,10 +83,10 @@ test("User reviews and sends a prepared failure report without sending conversat
 			trace.step("model failure card shown after the turn settled")
 
 			terminal.write("\x0e")
-			await waitForText(terminal, "Sends this text and the diagnostics, never the conversation.")
+			await waitForText(terminal, "You see everything before it is sent.")
 			trace.step("report action picker opened with no-conversation explanation")
 
-			terminal.write("\r") // Review
+			terminal.write("\r") // Edit first
 			await waitForText(terminal, "What went wrong?")
 			terminal.write(" reviewed")
 			terminal.write("\r") // Continue
@@ -95,6 +95,7 @@ test("User reviews and sends a prepared failure report without sending conversat
 			await waitForText(terminal, "bad_request")
 			trace.step("review screen showed the edited note and failure diagnostics")
 
+			await new Promise((resolve) => setTimeout(resolve, 350))
 			terminal.write("\r") // Send
 			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("confirmed feedback accepted by the local sink")
@@ -122,6 +123,68 @@ test("User reviews and sends a prepared failure report without sending conversat
 			const raw = readFileSync(sinkPath, "utf8")
 			for (const seed of [PROMPT_SEED, PROVIDER_SEED]) expect(raw).not.toContain(seed)
 			expect(fullText(terminal)).toContain("Report sent. Reference:")
+		},
+	)
+})
+
+test("Typing /report hides its card and sends the prepared draft only once", async ({ terminal }) => {
+	const sinkPath = join(tmpdir(), `kimchi-report-command-typed-${process.pid}-${Date.now()}.ndjson`)
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "report-command-typed",
+			providerId: "kimchi-dev",
+			builtinGateway: true,
+			models: [{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler" }],
+			policy: { modes: undefined, usageReporting: "USER_CHOICE" },
+			env: {
+				KIMCHI_TEST_HARNESS: "1",
+				KIMCHI_TELEMETRY_ENABLED: "true",
+				KIMCHI_ERROR_REPORTING: "1",
+				KIMCHI_E2E_REPORT_SINK: sinkPath,
+			},
+			responses: [
+				{
+					match: (request) =>
+						Array.isArray((request.body as { tools?: unknown[] } | null)?.tools) &&
+						JSON.stringify(request.body).includes(PROMPT_SEED),
+					status: 400,
+					body: { error: { message: `Bad request: ${PROVIDER_SEED}` } },
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit(PROMPT_SEED)
+			await waitForText(terminal, "Something went wrong: A model call failed and Kimchi gave up", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			trace.step("model failure card shown after the turn settled")
+
+			terminal.submit("/report")
+			await waitForText(terminal, "What went wrong?")
+			expect(viewText(terminal)).not.toContain("Something went wrong:")
+			expect(viewText(terminal)).toContain("A model call failed and Kimchi gave up (bad_request, HTTP 400).")
+			trace.step("typed command opened the card draft and removed the card")
+
+			terminal.write("\r") // Continue
+			await waitForText(terminal, "This is everything that will be sent")
+			await new Promise((resolve) => setTimeout(resolve, 350))
+			terminal.write("\r") // Send
+			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("prepared draft sent from the typed command")
+
+			terminal.write("\x0e")
+			await new Promise((resolve) => setTimeout(resolve, 350))
+			expect(fullText(terminal)).not.toContain("You see everything before it is sent.")
+			const items = await waitForSink(sinkPath)
+			const feedback = items.filter((item) => item.type === "feedback")
+			expect(feedback).toHaveLength(1)
+			expect(feedback[0].payload.contexts).toMatchObject({
+				feedback: {
+					message: "A model call failed and Kimchi gave up (bad_request, HTTP 400).",
+					source: "kimchi-report",
+				},
+			})
 		},
 	)
 })
