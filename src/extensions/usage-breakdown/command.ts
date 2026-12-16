@@ -1,0 +1,59 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { createUsagePanelComponent } from "./panel.js"
+import { renderUsageDetails, renderUsageSummary } from "./render.js"
+import { buildUsageView, cleanName } from "./view-model.js"
+
+/** An error's message, cleaned for display; a fixed text when there is none. */
+export function errorText(err: unknown): string {
+	const text = err instanceof Error ? err.message : typeof err === "string" ? err : ""
+	return cleanName(text) || "unknown error"
+}
+
+export const USAGE_COMMAND_DESCRIPTION =
+	"Show what fills the context window and the session's tokens by category (/usage all for details)"
+
+export default function usageCommandExtension(pi: ExtensionAPI): void {
+	pi.registerCommand("usage", {
+		description: USAGE_COMMAND_DESCRIPTION,
+		getArgumentCompletions: (prefix) =>
+			"all".startsWith(prefix.trimStart().toLowerCase())
+				? [{ value: "all", label: "all", description: "/usage all" }]
+				: [],
+		handler: async (args, ctx) => {
+			try {
+				if (!ctx.hasUI) return
+				const mode = args.trim().toLowerCase()
+				if (mode !== "" && mode !== "all") {
+					ctx.ui.notify("Usage: /usage or /usage all", "warning")
+					return
+				}
+				const view = buildUsageView({
+					sessionEntries: ctx.sessionManager.getEntries(),
+					branchEntries: ctx.sessionManager.getBranch(),
+					contextUsage: ctx.getContextUsage(),
+					model: ctx.model?.id,
+					modelContextWindow: ctx.model?.contextWindow,
+				})
+				if (mode === "all") {
+					const columns = process.stdout.columns
+					const width = typeof columns === "number" && columns > 0 ? columns : 100
+					ctx.ui.notify(renderUsageDetails(view, ctx.ui.theme, width).join("\n"), "info")
+					return
+				}
+				if (ctx.mode === "tui") {
+					await ctx.ui.custom<void>((_tui, theme, _kb, done) =>
+						createUsagePanelComponent(theme, (width) => renderUsageSummary(view, theme, width, { grid: true }), done),
+					)
+					return
+				}
+				ctx.ui.notify(renderUsageSummary(view, ctx.ui.theme, 100, { grid: false }).join("\n"), "info")
+			} catch (err) {
+				try {
+					ctx.ui.notify(`Could not show the usage breakdown: ${errorText(err)}`, "error")
+				} catch {
+					// The command must resolve even when the UI cannot report the failure.
+				}
+			}
+		},
+	})
+}
