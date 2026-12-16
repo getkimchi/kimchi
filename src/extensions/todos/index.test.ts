@@ -878,7 +878,17 @@ describe("early todo nudge", () => {
 			})
 			await fireInput(harness, ctx)
 
-			const closeAfterBlockedWork = async (outerId: string, revision: number, commands: string[]) => {
+			const closeAfterBlockedWork = async (
+				outerId: string,
+				revision: number,
+				commands: string[],
+				parentToolName = "codemode",
+			) => {
+				await harness.fire(
+					"tool_call",
+					{ type: "tool_call", toolCallId: outerId, toolName: parentToolName, input: {} },
+					ctx,
+				)
 				for (const [index, command] of commands.entries()) {
 					expect(
 						await harness.fire(
@@ -914,7 +924,7 @@ describe("early todo nudge", () => {
 				)
 				return closing
 			}
-			const outerResult = (outerId: string, text: unknown) =>
+			const outerResult = (outerId: string, text: unknown, isError = false) =>
 				harness.fire(
 					"tool_result",
 					{
@@ -923,7 +933,7 @@ describe("early todo nudge", () => {
 						toolName: "codemode",
 						input: { code: "..." },
 						content: text,
-						isError: false,
+						isError,
 					},
 					ctx,
 				)
@@ -944,6 +954,18 @@ describe("early todo nudge", () => {
 			// A script that forwards the nested closing text gets no duplicate
 			// prepended to its outer result. This also covers the singular form.
 			expect(await outerResult("already-forwarded", closing.content)).toBeUndefined()
+
+			await fireInput(harness, ctx, "Script throws after confirmation")
+			await closeAfterBlockedWork("errored-recovery", 3, ["printf error"])
+			const errored = (await outerResult("errored-recovery", [{ type: "text", text: "Script error: boom" }], true)) as {
+				content: Array<{ text: string }>
+			}
+			expect(errored.content[0]?.text).toContain("1 tool call was blocked by this check-in")
+			expect(errored.content[1]?.text).toBe("Script error: boom")
+
+			await fireInput(harness, ctx, "Nested in an agent")
+			await closeAfterBlockedWork("agent-parent", 4, ["printf agent"], "agent")
+			expect(consumeCodemodeBlockedWorkReminder("session", "agent-parent")).toBeUndefined()
 		})
 
 		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {

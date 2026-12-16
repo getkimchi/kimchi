@@ -111,10 +111,9 @@ interface SessionGateState {
 const gateStates = new Map<string, SessionGateState>()
 const gateListeners = new Set<(sessionId: string, change: CheckinGateChange) => void>()
 
-/** Closing reminders emitted by nested todo results, keyed by session and
- * then parent codemode call. Recorded and consumed synchronously at result
- * boundaries; disposed only with the owning session. */
-const pendingCodemodeReminders = new Map<string, Map<string, string>>()
+/** Admitted codemode parents and any closing reminders they have emitted.
+ * Undefined values track the wrapper without claiming a reminder. */
+const pendingCodemodeReminders = new Map<string, Map<string, string | undefined>>()
 
 /** Reset the one-deferral budget whenever the pending set is empty. */
 function resetDeferralIfIdle(state: SessionGateState): void {
@@ -426,15 +425,21 @@ export function claimGateBlockedWork(sessionId: string): string[] {
 	return blocked
 }
 
-/** Preserve a nested closing reminder until its parent codemode call
- *  produces a model-facing result. Entries never survive session teardown. */
-export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolCallId: string, reminder: string): void {
-	if (reminder.length === 0) return
+export function trackCodemodeParentCall(sessionId: string, toolCallId: string): void {
 	let reminders = pendingCodemodeReminders.get(sessionId)
 	if (!reminders) {
-		reminders = new Map<string, string>()
+		reminders = new Map<string, string | undefined>()
 		pendingCodemodeReminders.set(sessionId, reminders)
 	}
+	reminders.set(toolCallId, undefined)
+}
+
+/** Preserve a nested closing reminder only when its parent is a real admitted
+ *  codemode call. Nested tools used by other parents cannot retain reminders. */
+export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolCallId: string, reminder: string): void {
+	if (reminder.length === 0) return
+	const reminders = pendingCodemodeReminders.get(sessionId)
+	if (!reminders?.has(parentToolCallId)) return
 	reminders.set(parentToolCallId, reminder)
 }
 
@@ -442,10 +447,10 @@ export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolC
  *  Consuming also prevents a replayed outer result from adding it twice. */
 export function consumeCodemodeBlockedWorkReminder(sessionId: string, toolCallId: string): string | undefined {
 	const reminders = pendingCodemodeReminders.get(sessionId)
-	const reminder = reminders?.get(toolCallId)
-	if (reminder === undefined) return undefined
-	reminders?.delete(toolCallId)
-	if (reminders?.size === 0) pendingCodemodeReminders.delete(sessionId)
+	if (!reminders?.has(toolCallId)) return undefined
+	const reminder = reminders.get(toolCallId)
+	reminders.delete(toolCallId)
+	if (reminders.size === 0) pendingCodemodeReminders.delete(sessionId)
 	return reminder
 }
 

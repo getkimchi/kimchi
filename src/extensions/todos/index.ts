@@ -39,6 +39,7 @@ import {
 	setCheckinEnforcementActive,
 	subscribeCheckinGate,
 	TODO_CHECKIN_BLOCK_PREFIX,
+	trackCodemodeParentCall,
 } from "./checkin-gate.js"
 import { registerTodosCommand } from "./command.js"
 import { TODO_CLOSURE_CUSTOM_TYPE, TODO_CUSTOM_ENTRY_TYPE } from "./constants.js"
@@ -673,7 +674,10 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 		// The codemode wrapper must run so scripts can reach nested reconciliation.
 		// Every nested call re-enters this gate, so its work calls remain blocked.
-		if (toolName === "codemode") return { block: false }
+		if (toolName === "codemode") {
+			trackCodemodeParentCall(sessionId, event.toolCallId)
+			return { block: false }
+		}
 
 		// Read-only tools (including questionnaire) pass while gated: they
 		// cannot make the list staler, and the model may need to inspect state
