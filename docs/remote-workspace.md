@@ -620,6 +620,10 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
 - For the same reason, `/resume` inside that session uses the mode from the start and not the
   mode saved in the other chat. A chat that was already open in the same kimchi process keeps its
   mode.
+- A new session does not always start on your current local model. The model reaches the workspace
+  only when it is saved in `settings.json`, which kimchi copies. A model set with `kimchi --model`
+  or `/model <name>` is usually not saved there. When your organization has the Auto model, the
+  session always starts on Auto. Use `/model` in the workspace to change it.
 
 ## Seeing that you are remote
 
