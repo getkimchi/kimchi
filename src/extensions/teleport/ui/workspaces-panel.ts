@@ -70,12 +70,17 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 	return { start, end: start + maxVisible }
 }
 
+// Same words as the web console.
 const STATUS_LABEL: Record<WorkspaceStatus, string> = {
-	active: "active",
-	idle: "idle",
-	hibernated: "hibernated",
-	archived: "archived",
-	completed: "completed",
+	active: "Active",
+	starting: "Starting",
+	idle: "Idle",
+	hibernated: "Hibernated",
+	archived: "Archived",
+	completed: "Completed",
+	deleting: "Deleting",
+	failed: "Failed",
+	terminated: "Terminated",
 }
 
 function statusLabel(s: WorkspaceStatus): string {
@@ -83,10 +88,14 @@ function statusLabel(s: WorkspaceStatus): string {
 	switch (s) {
 		case "active":
 			return fg("36", text)
+		case "starting":
 		case "idle":
 		case "hibernated":
 		case "archived":
 		case "completed":
+		case "deleting":
+		case "failed":
+		case "terminated":
 			return dim(text)
 	}
 }
@@ -197,7 +206,7 @@ export class WorkspacesPanel implements Component {
 		const idLabel = (r: WorkspaceRow) => shortId(r.id)
 		const createdLabel = (r: WorkspaceRow) => (r.createdAt ? formatRelativeTime(r.createdAt, this.now) : "-")
 		const lastLabel = (r: WorkspaceRow) => (r.lastActivityAt ? formatRelativeTime(r.lastActivityAt, this.now) : "-")
-		const sessionsLabel = (r: WorkspaceRow) => (r.sessionCount === "?" ? "?" : String(r.sessionCount))
+		const sessionsLabel = (r: WorkspaceRow) => String(r.sessionCount)
 		const hostLabel = (r: WorkspaceRow) => r.host || "-"
 		const cpuLabel = (r: WorkspaceRow) => (r.cpuMillicores !== undefined ? formatMillicores(r.cpuMillicores) : "-")
 		const ramLabel = (r: WorkspaceRow) => (r.ramBytes !== undefined ? formatK8sBytes(r.ramBytes) : "-")

@@ -843,6 +843,7 @@ describe("handleRemoteCompletion — PR intent", () => {
 
 		expect(mockContinueCloudAgent).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("ACP session id was not captured"), "error")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("use /remote-workspaces."), "error")
 	})
 
 	it("a successful pull deletes the kept session; a failed pull keeps it", async () => {
