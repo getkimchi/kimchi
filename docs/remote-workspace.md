@@ -355,7 +355,9 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
    the host below it. Five rows show at a time, with a `1-5 of N` line under a longer list. `N`
    counts only the credentials, not the `Add more…` row.
    `Space` unchecks or checks a row. `Enter` goes on. **The list is fixed when the workspace is
-   created**, so you cannot add or remove a credential later. `Add more…` opens the console's
+   created**, so you cannot add or remove a credential later. When every row is checked, the workspace
+   gets every credential you have at that moment, also one you added after the list loaded. When you
+   uncheck a row, it gets only the checked ones. `Add more…` opens the console's
    Credentials page (`<console>/secrets?org=<your org>`) and keeps the wizard open. `r` refreshes
    the list. A new sign-in on the Connections tab also adds its credential to the list. Your
    unchecked rows stay unchecked. Without credentials, or while they load, a `Continue` row takes
@@ -366,7 +368,8 @@ The tabs show `■` when done and `□` when not. The last tab, `Create`, has no
    or opening a shell still copies a git token you saved with kimchi for the repo's host, also when
    you uncheck that host's credential here.
 5. **Create.** Shows the name, the template, the connections and the credentials. The credentials
-   line says `all`, `none` or, for example, `2 of 3`. The connections are on one line (for
+   line says `none` or, for example, `all (3)` or `2 of 3`. It says `all` without a number when the
+   list did not load. The connections are on one line (for
    example `Connections: GitHub connected, GitLab not connected, +2 more connected`).
    GitHub and GitLab show when the organization has apps for them. Other apps count only when
    connected. Without any app the line is `Connections: none`. `Enter` creates the workspace. If the
