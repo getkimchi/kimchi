@@ -5,7 +5,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { AgentSession, type ExtensionAPI, parseArgs as parsePiArgs } from "@earendil-works/pi-coding-agent"
+import {
+	AgentSession,
+	type ExtensionAPI,
+	InteractiveMode,
+	parseArgs as parsePiArgs,
+} from "@earendil-works/pi-coding-agent"
 import piWorkflowsExtension from "@kimchi-dev/kimchi-workflows/extension"
 import { resolveAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
 import { startBashParserInit } from "./bash-parser-startup.js"
@@ -34,7 +39,9 @@ import { applyPostMainInfrastructureExitPolicy } from "./cli-infrastructure-exit
 import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
 import { isKnownCommand } from "./commands/registry.js"
+import { installExtensionErrorReporting } from "./extension-error-reporting.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
+import { nameExtensions } from "./extensions/extension-names.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
 import { setProjectScopeTrusted } from "./project-scope-trust.js"
@@ -241,6 +248,8 @@ import {
 import { getAcpClientInfo, IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
 import { syncPiAuth } from "./pi-auth.js"
+import { type CrashInteractiveModeClass, startupFailureClass } from "./reporting/crash-hooks.js"
+import { flushReporting, reportProblem } from "./reporting/report.js"
 import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
@@ -377,6 +386,7 @@ async function cliMain(): Promise<void> {
 	// Detects print/json runs that end without a prompt or final answer.
 	const runOutcomeTracker = createRunOutcomeTracker()
 	installOneShotCustomMessageGuard()
+	installExtensionErrorReporting()
 	if (!IS_ACP_MODE) observeAgentSessionPrompts(AgentSession.prototype, runOutcomeTracker.notePrompt)
 
 	// Monkey-patch AgentSession.prototype.exportToJsonl so ALL JSONL exports
@@ -520,6 +530,7 @@ async function cliMain(): Promise<void> {
 						: "print",
 			version: getDetectedVersion(),
 			clientName: () => getAcpClientInfo()?.name,
+			interactiveMode: InteractiveMode as unknown as CrashInteractiveModeClass,
 		})
 		// --- Telemetry ---
 		// The org usage-reporting policy clamp applies at this single construction
@@ -1041,6 +1052,7 @@ async function cliMain(): Promise<void> {
 				...policyManagedExtensionFactories([
 					{
 						id: "extensions.skills-manager",
+						name: "skills-manager",
 						factory: (pi: ExtensionAPI) => {
 							if (!resources.noSkills) skillsManagerExtension(pi, { registerSkillManageTool: false })
 						},
@@ -1068,6 +1080,7 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
 					{
 						id: "extensions.agents-rules",
+						name: "agents-rules",
 						factory: (pi) => {
 							if (!resources.noContextFiles) agentsRulesExtension(pi)
 						},
@@ -1130,6 +1143,7 @@ async function cliMain(): Promise<void> {
 				...policyManagedExtensionFactories([
 					{
 						id: "extensions.claude-code-skills",
+						name: "claude-code-skills",
 						factory: (pi) => {
 							if (!resources.noSkills) claudeCodeSkillsExtension(pi, configuredSkillPaths)
 						},
@@ -1168,7 +1182,7 @@ async function cliMain(): Promise<void> {
 				sessionModeOnboarding,
 				tipsExtension(),
 				...policyManagedExtensionFactories([
-					{ id: "extensions.agents", factory: (pi) => agentsExtension(pi, resources) },
+					{ id: "extensions.agents", name: "agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
 				] satisfies ManagedExtensionFactory[]),
 				...FERMENT_V2_EXTENSION_FACTORIES,
@@ -1184,7 +1198,10 @@ async function cliMain(): Promise<void> {
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
 				] satisfies ManagedExtensionFactory[]),
-				(pi: ExtensionAPI) => telemetryExtension(readEffectiveTelemetryConfig())(pi),
+				{
+					name: "telemetry",
+					factory: (pi: ExtensionAPI) => telemetryExtension(readEffectiveTelemetryConfig())(pi),
+				},
 				sessionMetadataExtension(),
 				surveysExtension(),
 				toolRenderingExtension,
@@ -1223,9 +1240,9 @@ async function cliMain(): Promise<void> {
 				contextAssemblyExtension,
 				cacheSummaryExtension,
 				...policyManagedExtensionFactories([
-					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },
-					{ id: COST_PER_PR_RESOURCE_ID, factory: pullRequestStatusExtension },
-					{ id: COST_PER_PR_RESOURCE_ID, factory: prCostReportingExtension },
+					{ id: COST_PER_PR_RESOURCE_ID, name: "work-attribution", factory: createWorkAttributionExtension() },
+					{ id: COST_PER_PR_RESOURCE_ID, name: "pull-request-status", factory: pullRequestStatusExtension },
+					{ id: COST_PER_PR_RESOURCE_ID, name: "pr-cost-reporting", factory: prCostReportingExtension },
 				] satisfies ManagedExtensionFactory[]),
 				// Compaction summarization with thinking off + scope-reduction fallback
 				// (session_before_compact hook). MUST register after work-attribution:
@@ -1261,10 +1278,11 @@ async function cliMain(): Promise<void> {
 				{ skipStartupLoad: shouldSkipStartupLoad({ wizardRan: interactiveBeforeSession, args: rawArgs }) },
 			)
 			// ACP appends its confirmer after its own MCP and subagent factories instead.
-			const sessionFactories = (resources?: SessionResourceFlags) => [
-				...sessionLaunch.withBashParserGate(extensionFactories(resources)),
-				...(IS_ACP_MODE ? [] : [perfSubmitConfirmer]),
-			]
+			const sessionFactories = (resources?: SessionResourceFlags) =>
+				nameExtensions([
+					...sessionLaunch.withBashParserGate(extensionFactories(resources)),
+					...(IS_ACP_MODE ? [] : [perfSubmitConfirmer]),
+				])
 			// Provider-scoped guard against post-logout replay of the launch CLI
 			// --api-key. Upstream's session factory re-applies parsed.apiKey on every
 			// runtime it creates — the initial one and each /new, /resume, /fork
@@ -1318,6 +1336,8 @@ async function cliMain(): Promise<void> {
 			process.exitCode = 130
 		} else {
 			console.error(err instanceof Error ? err.message : String(err))
+			reportProblem({ site: "startup", reason: "failed", class: startupFailureClass(err), error: err })
+			await flushReporting()
 			const isInfraFailure = applyInfrastructureExitPolicy(infrastructureErrorTracker.getFailure())
 			process.exit(isInfraFailure ? KIMCHI_INFRA_ERROR_EXIT_CODE : 1)
 		}

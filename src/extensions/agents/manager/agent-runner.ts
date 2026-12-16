@@ -35,6 +35,7 @@ import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
 import { getEffectiveModel } from "../../auto-model/state.js"
 import { DAP_ENTRY_TOOL_NAMES, DAP_SESSION_TOOL_NAMES } from "../../dap/tools.js"
 import dapExtension from "../../dap.js"
+import { nameExtensions } from "../../extension-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
@@ -736,6 +737,7 @@ ${skillLines}`
 	// event bus, leaving orphaned duplicate copies whose bus subscriptions
 	// duplicated channel events (e.g. 2× subagent.bash_clamped telemetry).
 	const settingsManager = createSubagentSettingsManager(configurationCwd, agentDir)
+	const namedExtensionFactories = nameExtensions(extensionFactories)
 	const loader = new SubagentResourceLoader({
 		cwd: effectiveCwd,
 		agentDir,
@@ -748,7 +750,7 @@ ${skillLines}`
 		noContextFiles: true,
 		readSystemPrompt: () => systemPrompt,
 		appendSystemPromptOverride: () => [],
-		extensionFactories,
+		extensionFactories: namedExtensionFactories,
 	})
 	await loader.reload()
 	const workerGateLoadError = loader
@@ -1242,13 +1244,16 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	const autoExtensionFactories: InlineExtension[] = isAutoRoutedModel(deps.model)
 		? [
 				createAutoModelRoutingExtension(),
-				(pi) => {
-					pi.on("before_agent_start", (_event, childCtx) => {
-						const effectiveModel = getEffectiveModel(childCtx)
-						const rebuilt = deps.buildSystemPrompt(pi.getActiveTools(), effectiveModel?.id)
-						deps.onSystemPrompt?.(rebuilt)
-						return { systemPrompt: rebuilt }
-					})
+				{
+					name: "auto-system-prompt",
+					factory: (pi) => {
+						pi.on("before_agent_start", (_event, childCtx) => {
+							const effectiveModel = getEffectiveModel(childCtx)
+							const rebuilt = deps.buildSystemPrompt(pi.getActiveTools(), effectiveModel?.id)
+							deps.onSystemPrompt?.(rebuilt)
+							return { systemPrompt: rebuilt }
+						})
+					},
 				},
 			]
 		: []
@@ -1293,21 +1298,22 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		// Headless children: drop config warnings (no UI; console output is noise
 		// in the parent process) and use lazy gateway discovery so a subagent
 		// never retains an eager gateway connection.
-		extensionFactories.push(
-			createKimchiMcpAdapterExtension({
+		extensionFactories.push({
+			name: "mcp-adapter",
+			factory: createKimchiMcpAdapterExtension({
 				cwd: deps.effectiveCwd,
 				suppressWarnings: true,
 				lazyGatewayConnect: true,
 				parentSessionId: deps.parentSessionId,
 			}),
-		)
+		})
 	}
 	// The caller constructs this before loader initialization so a load failure
 	// cannot be swallowed into an unchecked child. Isolation never disables the gate.
 	extensionFactories.push({ name: WORKER_PERMISSIONS_EXTENSION_NAME, factory: deps.workerPermissionsExtension })
 	// Last, matching the main list. It adds no tools, so the gate still sees every tool provider.
 	extensionFactories.push(perfExtension)
-	return extensionFactories
+	return nameExtensions(extensionFactories)
 }
 
 /**

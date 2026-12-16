@@ -16,7 +16,7 @@ vi.mock("./extensions/ferment-v3/index.js", () => ({ default: vi.fn() }))
 /** Run the same lists cli.ts spreads into the session's extension factories. */
 function loadFermentFactories(api: ExtensionAPI): void {
 	for (const policyFactory of [...FERMENT_V3_EXTENSION_FACTORIES, ...FERMENT_V2_EXTENSION_FACTORIES]) {
-		policyFactory(api)
+		void policyFactory.factory(api)
 	}
 }
 
