@@ -522,6 +522,11 @@ What the session clones depends on your current folder. Nothing is uploaded with
 The session name is `<folder>-<6 random characters>`, at most 40 characters, where the folder
 is the one kimchi starts in. A session from the resume row is named `resume-<6 random characters>`.
 
+A new session starts in the permission mode that your local session has at that moment, also
+when the mode came from a launch flag. This includes YOLO. The org policy still applies in the
+workspace. The resume row and saved chats do not get the local mode: a saved chat keeps its own
+mode.
+
 ### Attached to a session
 
 While you are attached, the screen belongs to the kimchi in the workspace. tmux shows one line
@@ -572,7 +577,7 @@ The same text is printed in the workspace before kimchi starts. The warning stay
 after you come back. The session ends when you leave, so the
 notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
 leave with `/quit`. The session level lists the saved chats, and
-`Enter` opens one the same way.
+`Enter` opens one the same way. A new session also exports `KIMCHI_PERMISSIONS` before the start.
 
 ### The remote contract
 
@@ -593,7 +598,8 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
   `~/.config/kimchi/live-sessions/<ref>.sock`, where `<ref>` is the last 6 characters of the
   chat ID. Without the socket the chat is unknown.
 - The environment has `KIMCHI_TMUX=1`, `KIMCHI_WORKSPACE_NAME=<name>` and
-  `COLORTERM=truecolor`.
+  `COLORTERM=truecolor`. A new session can also have `KIMCHI_PERMISSIONS=<mode>`. A client may
+  leave it out, and kimchi then picks its own mode.
 - Listing uses `list-sessions -F` with the fields session name, created, last activity,
   attached clients and pane folder, separated by tab characters.
 - Chats are in the remote kimchi's normal session store. No client writes there.
@@ -607,6 +613,13 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
 - Chats in a custom session folder (`--session-dir`) cannot be opened from the list.
 - Listing starts kimchi in the workspace for a moment, so it can write its usual config and
   cache files there.
+- A new session gets its permission mode in the `KIMCHI_PERMISSIONS` variable, which stays set
+  while that kimchi runs. After you change the mode there, `/new` goes back to the mode from the
+  start. For example, a session that started in YOLO returns to YOLO, also if you changed it to
+  `default` before. The status line always shows the current mode.
+- For the same reason, `/resume` inside that session uses the mode from the start and not the
+  mode saved in the other chat. A chat that was already open in the same kimchi process keeps its
+  mode.
 
 ## Seeing that you are remote
 

@@ -30,6 +30,10 @@ test("starting a session hands the terminal to the workspace and leaving keeps i
 				expect(viewText(terminal)).not.toContain("REMOTE")
 				trace.step("local kimchi shows no remote label")
 
+				terminal.submit("/permissions mode plan")
+				await waitForText(terminal, /plan(?: → shift\+tab)? · basic\b/, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+				trace.step("the user changes the local mode from yolo to plan")
+
 				terminal.submit("/remote-workspaces")
 				await waitForText(terminal, LIST_HINT, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
 				await waitForText(terminal, /QA Fix 1 ›\s+0\s+Active/, { timeoutMs: STARTUP_TIMEOUT_MS, full: false })
@@ -38,6 +42,7 @@ test("starting a session hands the terminal to the workspace and leaving keeps i
 				const created = (ssh?.read().log ?? []).find((c) => c.includes(" new-session "))
 				expect(created).toContain("bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'")
 				expect(created).toContain("KIMCHI_WORKSPACE_NAME=QA Fix 1")
+				expect(created).toContain("-e 'KIMCHI_PERMISSIONS=plan' -- bash")
 				const remoteView = viewText(terminal)
 				expect(remoteView).toContain("Connecting to QA Fix 1…")
 				expect(remoteView.indexOf("Connecting to QA Fix 1…")).toBeLessThan(remoteView.indexOf(REMOTE_SCREEN))
