@@ -966,6 +966,11 @@ describe("early todo nudge", () => {
 			await fireInput(harness, ctx, "Nested in an agent")
 			await closeAfterBlockedWork("agent-parent", 4, ["printf agent"], "agent")
 			expect(consumeCodemodeBlockedWorkReminder("session", "agent-parent")).toBeUndefined()
+
+			await fireInput(harness, ctx, "Wrapper aborts after confirmation")
+			await closeAfterBlockedWork("abandoned", 5, ["printf abandoned"])
+			await harness.fire("turn_end", terminalTurn("aborted"), ctx)
+			expect(consumeCodemodeBlockedWorkReminder("session", "abandoned")).toBeUndefined()
 		})
 
 		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {

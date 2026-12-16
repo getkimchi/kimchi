@@ -434,6 +434,12 @@ export function trackCodemodeParentCall(sessionId: string, toolCallId: string): 
 	reminders.set(toolCallId, undefined)
 }
 
+/** Reclaim all parent markers after every turn, including wrappers that
+ *  aborted before a result could carry their reminders. */
+export function clearCodemodeParentCalls(sessionId: string): void {
+	pendingCodemodeReminders.delete(sessionId)
+}
+
 /** Preserve a nested closing reminder only when its parent is a real admitted
  *  codemode call. Nested tools used by other parents cannot retain reminders. */
 export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolCallId: string, reminder: string): void {

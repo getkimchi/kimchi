@@ -17,6 +17,7 @@ import {
 	type CheckinPending,
 	canOpenStalenessGate,
 	clearCheckinDeferrals,
+	clearCodemodeParentCalls,
 	clearGateBlockedWork,
 	consumeCheckinDeferral,
 	consumeCodemodeBlockedWorkReminder,
@@ -1013,6 +1014,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 	pi.on("turn_end", (event, ctx) => {
 		clearCheckinDeferrals(ctx.sessionManager.getSessionId())
+		clearCodemodeParentCalls(ctx.sessionManager.getSessionId())
 		const message = event.message
 		// Role check first: isRecord narrows to the only Record-assignable
 		// union member (toolResult) under upstream pi's message types.
