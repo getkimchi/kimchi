@@ -61,6 +61,15 @@ it("counts decisions and attempts while replacing queue and price gauges", () =>
 	expect(collectMetrics(state)).toEqual(metrics)
 })
 
+it("counts worker failures and fallbacks by outcome", () => {
+	trackPRCostMetric({ kind: "workerFailure", outcome: "crash" })
+	trackPRCostMetric({ kind: "workerFailure", outcome: "crash" })
+	trackPRCostMetric({ kind: "workerFailure", outcome: "timeout" })
+	trackPRCostMetric({ kind: "workerFallback", outcome: "spawn" })
+	expect(fixture.context?.cumulative.prCost?.workerFailure).toEqual({ crash: 2, timeout: 1 })
+	expect(fixture.context?.cumulative.prCost?.workerFallback).toEqual({ spawn: 1 })
+})
+
 it("does not collect while disabled and clears prior values when consent is revoked", () => {
 	vi.useFakeTimers()
 	vi.setSystemTime(100_000)

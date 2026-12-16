@@ -1699,6 +1699,21 @@ describe("issue selection", () => {
 		)
 	})
 
+	it("warns before work details when reconciliation is stale", async () => {
+		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, mode: "rpc" }) }
+		const mock = createExtensionApi()
+		createWorkAttributionExtension()(mock.api)
+		vi.spyOn(supervisor, "reconciliationStartedAt").mockReturnValue(Date.now() - 181_000)
+
+		await mock.getRegisteredCommand("work").handler("", ctx)
+
+		const notification = vi.mocked(ctx.ui.notify).mock.lastCall
+		expect(notification?.[1]).toBe("warning")
+		expect(notification?.[0]).toMatch(
+			/^Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes\.\nWork ID: /,
+		)
+	})
+
 	it("prints the work's issue in the /work details, and shows, clears and rejects with /work issue", async () => {
 		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, mode: "rpc" }) }
 		const mock = createExtensionApi()
