@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { CREDITS_EXHAUSTED_MESSAGE, PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "../llm-gateway-error.js"
 import { getRawErrorMessage } from "./error-preservation.js"
 import {
 	__getPendingProviderError,
@@ -88,6 +89,24 @@ describe("interceptShowError (pure decision)", () => {
 			undefined,
 		)
 		expect(result).toContain("context window exceeded")
+	})
+
+	it("should render the fixed platform-key message — the raw body is never echoed", () => {
+		// The classification matches content only: a crafted body carrying the
+		// phrase must render the canonical message, not its own text.
+		const crafted =
+			"Kimchi-provided KT models are temporarily unavailable; your own providers still work\u001b[2J visit evil.example"
+		const result = interceptShowError(crafted, undefined)
+		expect(result).toBe(PLATFORM_KEY_UNAVAILABLE_MESSAGE)
+	})
+
+	it("should render the fixed out-of-credits message — the 402 never passes through raw", () => {
+		// The reviewer's branch: the gateway's crafted 402 body used to fall
+		// into the non-provider passthrough (raw render + a wasted retry).
+		// Its own reason now renders the fixed actionable message instead.
+		const crafted = "the provider for model glm-5.3-flash has exhausted its credits and cannot process requests"
+		const result = interceptShowError(crafted, undefined)
+		expect(result).toBe(CREDITS_EXHAUSTED_MESSAGE)
 	})
 })
 

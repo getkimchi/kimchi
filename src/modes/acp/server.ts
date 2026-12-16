@@ -130,7 +130,7 @@ import { resolveMarkerForDisplay } from "../../extensions/display-budget.js"
 import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
-import { installKimchiOAuth } from "../../extensions/login/flow.js"
+import { installKimchiOAuth, sessionInstallOAuth } from "../../extensions/login/flow.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
 import type { McpProbe, ProbeResult } from "../../extensions/mcp/probe.js"
@@ -184,7 +184,12 @@ import {
 	parseModelThinkingLevel,
 	readSessionThinkingSelections,
 } from "../../model-thinking.js"
-import { applyOrganizationHeader, getModelDescription, updateModelsConfig } from "../../models.js"
+import {
+	applyOrganizationHeader,
+	getModelDescription,
+	refreshModelConfigForLookup,
+	updateModelsConfig,
+} from "../../models.js"
 import { oauthConfigForRegion, ssoAvailableRegions } from "../../oauth-config.js"
 import { clearPiAuth, syncOAuthCredentialToKimchiProviders, syncPiAuth } from "../../pi-auth.js"
 import { clearProjectScopeTrust, setProjectScopeTrusted } from "../../project-scope-trust.js"
@@ -1413,7 +1418,20 @@ export class KimchiAcpAgent {
 		if (!parsed) {
 			throw RequestError.invalidParams(undefined, `invalid model format: "${value}". expected "provider/modelId".`)
 		}
-		const target = findModelByRef(modelRegistry, value)
+		// The registry may be stale (the provider list changed since
+		// session start) — retry once against fresh data. OAuth logins carry
+		// no API key, so the refresh needs their credential wiring.
+		let target = findModelByRef(modelRegistry, value)
+		if (
+			!target &&
+			(await refreshModelConfigForLookup(
+				join(this.agentDir, "models.json"),
+				modelRegistry,
+				sessionInstallOAuth(this.agentDir),
+			))
+		) {
+			target = findModelByRef(modelRegistry, value)
+		}
 		if (!target) {
 			throw RequestError.invalidParams(
 				undefined,

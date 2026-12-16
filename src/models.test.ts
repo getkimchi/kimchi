@@ -14,16 +14,19 @@ import { modelDeprecationsPath, readModelDeprecations } from "./model-deprecatio
 import {
 	__clearModelDescriptionsForTest,
 	__clearModelThinkingLevelsForTest,
+	__resetModelConfigRefreshForTest,
 	buildModelsConfig,
 	discoverModelsConfig,
 	getModelDescription,
 	getModelLabel,
+	getModelThinkingEngageable,
 	getModelThinkingLevels,
 	getModelVirtualIdentity,
 	injectExperimentalProvider,
 	isTransientModelsError,
 	ModelsFetchError,
 	readExperimentalModels,
+	refreshModelConfigForLookup,
 	registerAutoDescriptionFallback,
 	registerDeprecationMarkers,
 	registerModelDescription,
@@ -39,10 +42,14 @@ vi.mock("./config.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./config.js")>()
 	return {
 		...actual,
-		loadConfig: () =>
-			({ apiKey: process.env.KIMCHI_API_KEY ?? "", region: undefined }) as unknown as ReturnType<
-				typeof actual.loadConfig
-			>,
+		// A vi.fn so individual tests can override one call (e.g. the refresh
+		// helper's unreadable-config guard).
+		loadConfig: vi.fn(
+			() =>
+				({ apiKey: process.env.KIMCHI_API_KEY ?? "", region: undefined }) as unknown as ReturnType<
+					typeof actual.loadConfig
+				>,
+		),
 	}
 })
 
@@ -1792,6 +1799,12 @@ describe("model thinking levels registry (/model table THINKING column)", () => 
 		expect(getModelThinkingLevels("kimchi-dev/glm-5-fp8")).toEqual(["low", "high", "max"])
 		expect(getModelThinkingLevels("kimchi-dev/minimax-m3")).toEqual([])
 		expect(getModelThinkingLevels("kimchi-dev/claude-sonnet-4-6")).toBeUndefined()
+
+		// Thinking engageability follows the level map: curated models with a
+		// map (gateway dialect) can engage /thinking; reasoning-inherent models
+		// without one (KT) cannot.
+		expect(getModelThinkingEngageable("kimchi-dev/kimi-k2.5")).toBe(true)
+		expect(getModelThinkingEngageable("kimchi-dev/minimax-m3")).toBe(true)
 	})
 
 	it("stamps curated-none models so the wire carries no explicit effort", async () => {
@@ -2296,6 +2309,140 @@ describe("chatgpt feed entries", () => {
 	})
 })
 
+describe("refreshModelConfigForLookup", () => {
+	let tempDir: string
+	let modelsJsonPath: string
+
+	beforeEach(async () => {
+		__resetModelConfigRefreshForTest()
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-models-refresh-test-"))
+		modelsJsonPath = join(tempDir, "models.json")
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", tempDir)
+		vi.stubGlobal("fetch", vi.fn())
+		// A login session: the key comes from the saved config, the environment
+		// carries none — the refresh's target mode.
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementation(
+			() => ({ apiKey: "test-key", region: undefined }) as unknown as ReturnType<typeof loadConfig>,
+		)
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+		vi.unstubAllEnvs()
+		vi.restoreAllMocks()
+	})
+
+	it("returns false without an API key — the caller keeps its not-found error", async () => {
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementationOnce(
+			() => ({ apiKey: "", region: undefined }) as unknown as ReturnType<typeof loadConfig>,
+		)
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it("returns false in an env-key session — the provider list is frozen there, no refresh", async () => {
+		// Env-key sessions install their providers as a startup overlay that
+		// survives registry refreshes: a refresh here would update the file and
+		// the labels but never the session's model list. Doing nothing keeps the
+		// not-found error clean instead of leaving a half-refreshed state.
+		vi.stubEnv("KIMCHI_API_KEY", "env-key")
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+		expect(registry.refresh).not.toHaveBeenCalled()
+		expect(existsSync(modelsJsonPath)).toBe(false)
+	})
+
+	it("should refresh and reload the registry when the provider list changed", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
+		expect(registry.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		expect(existsSync(modelsJsonPath)).toBe(true)
+	})
+
+	it("returns false when the discovery fails — the not-found error stands", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [] }),
+		} as Response)
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(registry.refresh).not.toHaveBeenCalled()
+	})
+
+	it("should not throw when the config cannot be read — the not-found error stands", async () => {
+		const { loadConfig } = await import("./config.js")
+		vi.mocked(loadConfig).mockImplementationOnce(() => {
+			throw new Error("corrupted config")
+		})
+		const registry = { refresh: vi.fn() }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it("should coalesce concurrent misses into one refresh", async () => {
+		let releaseFetch!: () => void
+		vi.mocked(fetch).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					releaseFetch = () => resolve({ ok: true, json: async () => ({ models: [KIMI] }) } as Response)
+				}),
+		)
+		const registryA = { refresh: vi.fn(async () => undefined) }
+		const registryB = { refresh: vi.fn(async () => undefined) }
+		const first = refreshModelConfigForLookup(modelsJsonPath, registryA)
+		const second = refreshModelConfigForLookup(modelsJsonPath, registryB)
+		releaseFetch()
+		await expect(first).resolves.toBe(true)
+		await expect(second).resolves.toBe(true)
+		// One discovery serves both: the second caller never fetches on its
+		// own — but its OWN registry still reloads from the written file.
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(registryA.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+		expect(registryB.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+	})
+
+	it("should reload a second caller's registry inside the cooldown window without a new fetch", async () => {
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(true)
+
+		// A second miss within the window is a typo or a retry loop, not new
+		// information: no new discovery — but this caller's registry still
+		// reloads from the file the first attempt wrote, so a real model that
+		// appeared is found rather than reported missing.
+		const registry2 = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(true)
+		expect(fetch).toHaveBeenCalledTimes(1)
+		expect(registry2.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+	})
+
+	it("should keep a failed discovery false for its caller, and a cooldown caller still reloads", async () => {
+		// A discovery that cannot fetch resolves false — that caller keeps its
+		// not-found error. A caller inside the cooldown window afterwards
+		// still reloads from the (unchanged) file: the retry decides, and a
+		// typo misses the same way it would have anyway.
+		vi.mocked(fetch).mockRejectedValue(new Error("network down"))
+		const registry = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry)).resolves.toBe(false)
+		expect(registry.refresh).not.toHaveBeenCalled()
+
+		const registry2 = { refresh: vi.fn(async () => undefined) }
+		await expect(refreshModelConfigForLookup(modelsJsonPath, registry2)).resolves.toBe(true)
+		expect(registry2.refresh).toHaveBeenCalledWith({ allowNetwork: false })
+	})
+})
+
 describe("model picker labels", () => {
 	const block = (name: string | undefined, ...ids: string[]) => ({
 		models: ids.map((id) => ({ id, ...(name ? { providerName: name } : {}) })),
@@ -2328,5 +2475,35 @@ describe("model picker labels", () => {
 		})
 		expect(getModelLabel("kimchi-dev/openai/gpt-5.5")).toBe("gpt-5.5 (kimchi-dev/openai)")
 		expect(getModelLabel("kimchi-dev/openai-codex/gpt-5.5")).toBe("gpt-5.5 (kimchi-dev/openai-codex, subscription)")
+	})
+
+	it("should label a managed provider's sibling row with the platform-key marker, not the row name", () => {
+		// The KT shape: the org's own registration ("kt-test") next to the
+		// managed row ("KT") — the raw names are guesswork, the managed label
+		// must say whose key serves.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt": block("kt-test", "kimi-k3"),
+			"kimchi-dev/kt_cloud": block("KT", "kimi-k3"),
+		})
+		expect(getModelLabel("kimchi-dev/kt/kimi-k3")).toBe("kimi-k3 (kt-test)")
+		expect(getModelLabel("kimchi-dev/kt_cloud/kimi-k3")).toBe("kimi-k3 (KT — Kimchi-managed)")
+	})
+
+	it("should label a managed row even when no sibling block serves the model", () => {
+		// Provenance is not conditional on a sibling existing: a managed-only
+		// model must still say whose key serves it.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt_cloud": block("KT", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt_cloud/solar-pro4")).toBe("solar-pro4 (KT — Kimchi-managed)")
+	})
+
+	it("should not label an own-registration row when no sibling block serves the model", () => {
+		// Instance names exist to tell own registrations apart — alone, they
+		// are noise.
+		registerModelInfoFromProviders({
+			"kimchi-dev/kt": block("kt-test", "solar-pro4"),
+		})
+		expect(getModelLabel("kimchi-dev/kt/solar-pro4")).toBeUndefined()
 	})
 })

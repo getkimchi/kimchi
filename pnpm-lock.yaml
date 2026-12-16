@@ -10,6 +10,7 @@ overrides:
   shell-quote: ^1.11.0
   tinypool: ^2.1.2
   body-parser: ^2.4.0
+  cross-spawn: ^7.1.2
   fast-uri: ^3.1.7
   follow-redirects: ^1.16.2
   hono: ^4.13.11
@@ -78,8 +79,8 @@ importers:
         specifier: 1.6.0
         version: 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
       '@getkimchi/kimchi-bridge':
-        specifier: github:getkimchi/kimchi-bridge#a79bba940d1281879acd6830b3255a01954c94e3
-        version: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/a79bba940d1281879acd6830b3255a01954c94e3(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: github:getkimchi/kimchi-bridge#31c6efc792cbcf7eead9155aa6430a07146c7308
+        version: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/31c6efc792cbcf7eead9155aa6430a07146c7308(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@hyzyla/pdfium':
         specifier: ^3.0.0
         version: 3.0.0
@@ -686,8 +687,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/a79bba940d1281879acd6830b3255a01954c94e3':
-    resolution: {tarball: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/a79bba940d1281879acd6830b3255a01954c94e3}
+  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/31c6efc792cbcf7eead9155aa6430a07146c7308':
+    resolution: {tarball: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/31c6efc792cbcf7eead9155aa6430a07146c7308}
     version: 0.1.0
     engines: {bun: '>=1.4.0'}
 
@@ -1919,8 +1920,8 @@ packages:
     resolution: {integrity: sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw==}
     engines: {node: '>= 0.10'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   culori@4.0.2:
@@ -3955,7 +3956,7 @@ snapshots:
       '@silvia-odwyer/photon-node': 0.3.4
       brace-expansion: 5.0.12
       chalk: 6.0.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       diff: 8.0.4
       highlight.js: 10.7.3
       hosted-git-info: 9.0.3
@@ -3984,7 +3985,7 @@ snapshots:
 
   '@earendil-works/pi-mcp@1.6.0':
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
 
   '@earendil-works/pi-schema@1.6.0': {}
 
@@ -4074,7 +4075,7 @@ snapshots:
   '@esbuild/win32-x64@0.27.7':
     optional: true
 
-  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/a79bba940d1281879acd6830b3255a01954c94e3(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
+  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/31c6efc792cbcf7eead9155aa6430a07146c7308(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
     dependencies:
       '@openai/agents-core': 0.21.0(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       diff: 9.0.0
@@ -4155,7 +4156,7 @@ snapshots:
       '@earendil-works/pi-coding-agent': 1.6.0(patch_hash=be9acf30e7b49ab8f1293f9009781cc1b2e4ae11437a0b5ad8085f6a1b66fe5f)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
       '@types/node': 22.19.18
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       jiti: 2.7.0
       typebox: 1.3.7
       typescript: 7.0.2
@@ -4225,7 +4226,7 @@ snapshots:
   '@modelcontextprotocol/client@2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a)':
     dependencies:
       '@modelcontextprotocol/core': 2.3.1
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.0.8
       jose: 6.2.3
@@ -4272,7 +4273,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.0.8
       express: 5.2.1(supports-color@10.2.2)
@@ -5149,7 +5150,7 @@ snapshots:
       object-assign: 4.1.1
       vary: 1.1.2
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -6141,7 +6142,7 @@ snapshots:
       '@typesafe-ai/sdk': 0.6.0
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       open: 10.2.0
       quickjs-wasi: 3.6.2
       recheck: 4.6.0-beta.3
