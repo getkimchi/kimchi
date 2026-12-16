@@ -492,6 +492,91 @@ async function replaySince(fixture: AcpFixture, sessionId: string, updateCount: 
 	return JSON.stringify(fixture.client.sessionUpdates.slice(updateCount))
 }
 
+const CREATE_CODEMODE_TODO_SCRIPT = [
+	"// @description: Create the unfinished todo used to open the check-in gate",
+	'return await tools.todos({ todos: [{ content: "Verify nested reconciliation", status: "pending" }] });',
+].join("\n")
+
+const RECONCILE_CODEMODE_TODO_SCRIPT = [
+	"// @description: Confirm the todo before running nested work and completing it",
+	"await tools.todos({ confirm: 2 });",
+	"const work = await tools.bash({ command: \"printf 'nested work ran\\n'\" });",
+	'await tools.todos({ todos: [{ id: 1, content: "Verify nested reconciliation", status: "completed" }] });',
+	"return work;",
+].join("\n")
+
+describe("ACP integration — codemode-only check-in reconciliation", () => {
+	it(
+		"executes nested confirmation before nested work through the same codemode call",
+		async () => {
+			const fixture = await startAcpFixture({
+				artifactName: "todo-checkin-codemode-only",
+				extraArgs: ["--yolo"],
+				settings: { codemode: { mode: "only" } },
+				responses: [
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "codemode",
+									arguments: JSON.stringify({ code: CREATE_CODEMODE_TODO_SCRIPT }),
+								},
+							},
+						],
+					},
+					{ stream: ["Todo created."] },
+					// The outer codemode call counts as work, so the terminal cleanup
+					// continuation fires once; leave the unfinished todo intact.
+					{ stream: ["<done>"] },
+					{
+						toolCalls: [
+							{
+								function: {
+									name: "codemode",
+									arguments: JSON.stringify({ code: RECONCILE_CODEMODE_TODO_SCRIPT }),
+								},
+							},
+						],
+					},
+					{ stream: ["Nested reconciliation and work completed."] },
+				],
+			})
+			try {
+				const sessionId = await newSession(fixture, fixture.workDir)
+				expect((await prompt(fixture, sessionId, "Create the pending verification todo")).stopReason).toBe("end_turn")
+				expect((await prompt(fixture, sessionId, "Confirm the todo and run the verification")).stopReason).toBe(
+					"end_turn",
+				)
+
+				const outerCall = fixture.client.sessionUpdates.find(
+					(update) =>
+						update.sessionId === sessionId &&
+						update.update.sessionUpdate === "tool_call" &&
+						(update.update.rawInput as { code?: string } | undefined)?.code === RECONCILE_CODEMODE_TODO_SCRIPT,
+				)
+				if (outerCall?.update.sessionUpdate !== "tool_call") throw new Error("Missing reconciliation codemode call")
+				const output = JSON.parse(terminalRawOutput(fixture, sessionId, outerCall.update.toolCallId)) as {
+					details?: { calls?: Array<{ name: string; status: string }> }
+				}
+				expect(output.details?.calls).toEqual([
+					expect.objectContaining({ name: "todos", status: "ok" }),
+					expect.objectContaining({ name: "bash", status: "ok" }),
+					expect.objectContaining({ name: "todos", status: "ok" }),
+				])
+				expect(JSON.stringify(output)).toContain("nested work ran")
+				expect(JSON.stringify(output)).not.toContain("Todo check-in pending")
+
+				const replay = await replaySince(fixture, sessionId, fixture.client.sessionUpdates.length)
+				expect(replay).toContain("nested work ran")
+				expect(replay).not.toContain("Todo check-in pending")
+			} finally {
+				await fixture.stop()
+			}
+		},
+		PROMPT_TIMEOUT_MS * 2,
+	)
+})
+
 describe("ACP integration — legacy large-write check-in behavior", () => {
 	it("keeps large writes gated in every ACP client and preserves the result on replay", async () => {
 		const fixture = await startAcpFixture({

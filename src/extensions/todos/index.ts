@@ -669,6 +669,10 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			return { block: false }
 		}
 
+		// The codemode wrapper must run so scripts can reach nested reconciliation.
+		// Every nested call re-enters this gate, so its work calls remain blocked.
+		if (toolName === "codemode") return { block: false }
+
 		// Read-only tools (including questionnaire) pass while gated: they
 		// cannot make the list staler, and the model may need to inspect state
 		// or ask the user a clarifying question in order to reconcile against

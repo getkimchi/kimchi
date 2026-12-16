@@ -830,6 +830,43 @@ describe("early todo nudge", () => {
 			).toEqual({ block: false })
 		})
 
+		it("admits codemode wrappers so nested reconciliation can close the gate without admitting nested work", async () => {
+			const harness = createTodosHarness(["codemode", ...TODO_TOOL_NAMES])
+			const ctx = createToolContext("session", [])
+			await harness.fire("session_start", { reason: "new" }, ctx)
+			applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, "session", {
+				origin: "tool",
+				inputRevision: 0,
+			})
+			await fireInput(harness, ctx)
+
+			const outer = { type: "tool_call", toolCallId: "codemode-1", toolName: "codemode", input: { code: "..." } }
+			expect(await harness.fire("tool_call", outer, ctx)).toEqual({ block: false })
+
+			const nestedWork = {
+				type: "tool_call",
+				toolCallId: "codemode-1/1",
+				parentToolCallId: "codemode-1",
+				toolName: "bash",
+				input: { command: "printf guarded" },
+			}
+			expect(await harness.fire("tool_call", nestedWork, ctx)).toMatchObject({ block: true })
+
+			const nestedConfirm = {
+				type: "tool_call",
+				toolCallId: "codemode-1/2",
+				parentToolCallId: "codemode-1",
+				toolName: "todos",
+				input: { confirm: 1 },
+			}
+			expect(await harness.fire("tool_call", nestedConfirm, ctx)).toEqual({ block: false })
+			await harness.registeredTool("todos").execute("codemode-1/2", { confirm: 1 }, undefined, undefined, ctx)
+			expect(getPendingCheckins("session")).toHaveLength(0)
+			expect(await harness.fire("tool_call", { ...nestedWork, toolCallId: "codemode-1/3" }, ctx)).toEqual({
+				block: false,
+			})
+		})
+
 		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {
 			isAcpSessionHostMock.mockReturnValue(true)
 			try {
@@ -2033,6 +2070,38 @@ describe("early todo nudge", () => {
 			expect(await harness.fire("tool_call", expensiveCall("large"), ctx)).toEqual({ block: false })
 			expect(isGateBlockedToolCall("large")).toBe(false)
 			expect(getPendingCheckins("session")).toHaveLength(1)
+		})
+
+		it("admits expensive codemode wrappers without consuming the deferral or attaching its reminder", async () => {
+			const { harness, ctx } = await pendingGate("session")
+			const call = {
+				type: "tool_call",
+				toolCallId: "codemode-large",
+				toolName: "codemode",
+				input: { code: "x".repeat(1000) },
+			}
+			expect(await harness.fire("tool_call", call, ctx)).toEqual({ block: false })
+			expect(
+				await harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: call.toolCallId,
+						toolName: call.toolName,
+						input: call.input,
+						content: [{ type: "text", text: "codemode result" }],
+						isError: false,
+					},
+					ctx,
+				),
+			).toBeUndefined()
+
+			// The ordinary expensive call still gets the opening's one deferral.
+			const bashCall = expensiveCall("after-codemode")
+			expect(await harness.fire("tool_call", bashCall, ctx)).toEqual({ block: false })
+			expect(JSON.stringify(await harness.fire("tool_result", resultFor(bashCall), ctx))).toContain(
+				"This expensive tool call was admitted",
+			)
 		})
 
 		it("prepends the reminder once while preserving the result and the pending check", async () => {
