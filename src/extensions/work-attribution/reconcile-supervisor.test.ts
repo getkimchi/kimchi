@@ -1138,6 +1138,36 @@ describe("reconciliation status", () => {
 		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 	})
 
+	it("records a resolved failed worker pass without advancing the last completion", async () => {
+		enableWorker()
+		let calls = 0
+		workerBody = async () => {
+			calls++
+			if (calls === 2) return { outcome: "failed", channels: { files: { outcome: "failed", error: "boom" } } }
+			return { outcome: "ok", channels: {} }
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const lastPassAt = savedStatus().lastPassAt
+		expect(lastPassAt).toBeDefined()
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({ mode: "worker", lastPassOutcome: "failed", lastPassAt })
+	})
+
+	it("records a resolved failed inline pass without advancing the last completion", async () => {
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		const lastPassAt = savedStatus().lastPassAt
+		expect(savedStatus()).toMatchObject({ mode: "inline", lastPassOutcome: "completed" })
+		passResult = { channels: { ...okChannels(), files: { outcome: "failed", error: "boom" } }, progress: {} }
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(savedStatus()).toMatchObject({ mode: "inline", lastPassOutcome: "failed", lastPassAt })
+	})
+
 	it("does not overwrite another lease holder's status", async () => {
 		const path = join(directory, "work-attribution")
 		mkdirSync(path)
