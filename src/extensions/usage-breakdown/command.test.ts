@@ -2,11 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { UsageBreakdownEntry } from "./attribution.js"
 import usageCommandExtension, { errorText } from "./command.js"
+import { resetPriceCacheForTests } from "./prices.js"
 import { collectSubagentUsage, type SubagentTotals } from "./subagents.js"
 
 vi.mock("./subagents.js", async (importOriginal) => {
@@ -16,7 +18,12 @@ vi.mock("./subagents.js", async (importOriginal) => {
 
 const temporaryDirectories: string[] = []
 
+beforeEach(() => {
+	resetPriceCacheForTests()
+})
+
 afterEach(async () => {
+	vi.unstubAllGlobals()
 	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
@@ -59,7 +66,84 @@ function setup(overrides?: Parameters<typeof createCommandContext>[0]) {
 	}
 }
 
+function priceListResponse(): Response {
+	return new Response(
+		JSON.stringify({
+			object: "list",
+			data: [
+				{
+					id: "test-model",
+					pricing: { currency: "USD", unit: "token", input: "0.001", output: "0.002", cached_input: "0.0005" },
+				},
+			],
+		}),
+		{ status: 200, headers: { "Content-Type": "application/json" } },
+	)
+}
+
 describe("usage command", () => {
+	it("shows estimated cost when the gateway price list is available", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => priceListResponse())
+		vi.stubGlobal("fetch", fetchMock)
+		const pricedEntry = { ...entry, provider: KIMCHI_PROVIDER_ID }
+		const wrapped = {
+			id: "entry-1",
+			parentId: null,
+			timestamp: "1",
+			type: "custom" as const,
+			customType: "usage_breakdown",
+			data: pricedEntry,
+		}
+		const { ctx, run } = setup({
+			mode: "rpc",
+			model: {
+				id: "test-model",
+				provider: KIMCHI_PROVIDER_ID,
+				baseUrl: "https://gateway.example/openai/v1",
+				contextWindow: 1000,
+			},
+			sessionManager: { getEntries: () => [wrapped], getBranch: () => [wrapped] },
+		})
+
+		await run()
+
+		expect(fetchMock).toHaveBeenCalledWith("https://gateway.example/v1/model-prices", expect.anything())
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("Estimated cost at list prices:")
+	})
+
+	it("falls back to tokens when the price request rejects", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof fetch>(async () => Promise.reject(new Error("offline"))),
+		)
+		const { ctx, run } = setup({
+			mode: "rpc",
+			model: {
+				id: "test-model",
+				provider: KIMCHI_PROVIDER_ID,
+				baseUrl: "https://gateway.example/openai/v1",
+				contextWindow: 1000,
+			},
+		})
+
+		await expect(run()).resolves.toBeUndefined()
+
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("No price list available right now")
+	})
+
+	it("does not fetch prices without a gateway model", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => priceListResponse())
+		vi.stubGlobal("fetch", fetchMock)
+		const { ctx, run } = setup({ mode: "rpc" })
+
+		await run()
+
+		expect(fetchMock).not.toHaveBeenCalled()
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain(
+			"List prices are available for gateway models only; showing tokens only.",
+		)
+	})
+
 	it("opens a panel in TUI mode without notifying", async () => {
 		const { ctx, run } = setup()
 
@@ -102,6 +186,10 @@ describe("usage command", () => {
 		const secondEntry = { ...firstEntry, id: "entry-2", timestamp: "2" }
 		const calls: string[] = []
 		let branchReads = 0
+		const getEntries = vi.fn(() => {
+			calls.push("entries")
+			return [firstEntry]
+		})
 		const getBranch = vi.fn(() => {
 			calls.push("branch")
 			branchReads++
@@ -121,6 +209,10 @@ describe("usage command", () => {
 			input: 0,
 			cacheRead: 0,
 			output: 0,
+			cost: 0,
+			unpricedCalls: 0,
+			unpricedModels: [],
+			cacheWritesAsInput: false,
 			unreadable: 0,
 		}
 		const collect = vi.mocked(collectSubagentUsage)
@@ -131,12 +223,9 @@ describe("usage command", () => {
 				return subagentTotals
 			})
 		})
-		const { run } = setup({
+		const { ctx, run } = setup({
 			sessionManager: {
-				getEntries: () => {
-					calls.push("entries")
-					return [firstEntry]
-				},
+				getEntries,
 				getBranch,
 				getSessionFile: () => {
 					calls.push("session-file")
@@ -148,6 +237,8 @@ describe("usage command", () => {
 
 		const pending = run("all")
 
+		await vi.waitFor(() => expect(calls).toContain("subagents:start"))
+		expect(getEntries).toHaveBeenCalledTimes(1)
 		expect(getBranch).toHaveBeenCalledTimes(1)
 		expect(getContextUsage).toHaveBeenCalledTimes(1)
 		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start"])
@@ -156,6 +247,7 @@ describe("usage command", () => {
 		await pending
 
 		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start", "subagents:end"])
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("15 of 1.0k tokens in context")
 		expect(getBranch).toHaveBeenCalledTimes(1)
 		expect(getContextUsage).toHaveBeenCalledTimes(1)
 	})
