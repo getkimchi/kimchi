@@ -215,9 +215,9 @@ function computeVisibleWindow(selected: number, total: number, maxVisible: numbe
 	return { start, end: start + maxVisible }
 }
 
-/** The name the user typed; the SSH alias, then the ID prefix, only when it is empty. */
+/** The name the user typed. When it is empty: the SSH alias, or its short form without a host, then the ID prefix. */
 export function workspaceLabel(row: WorkspaceRow): string {
-	return row.name.trim() || row.displayName || row.id.slice(0, 8)
+	return row.name.trim() || row.sshAlias || row.displayName || row.id.slice(0, 8)
 }
 
 function workspaceName(node: RemoteWorkspaceNode): string {
@@ -480,7 +480,7 @@ export class RemoteWorkspacePanel implements Component {
 
 	private workspaceItems(): WorkspaceItem[] {
 		const { query } = this.workspaceSearch
-		const matches = this.nodeList.filter((n) => matchesQuery(query, n.row.displayName, n.row.name))
+		const matches = this.nodeList.filter((n) => matchesQuery(query, n.row.displayName, workspaceLabel(n.row)))
 		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
 	}
 

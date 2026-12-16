@@ -855,6 +855,21 @@ describe("RemoteWorkspacePanel", () => {
 			expect(selectedLine(panel)).toContain("qa-test-1")
 		})
 
+		it("shows the full SSH alias of an unnamed workspace, and search finds it", () => {
+			const row = { id: "ws-1", name: "", displayName: "qa-fix-1", sshAlias: "kimchi-qa-fix-1", sessionCount: 0 }
+			const { panel } = makePanel([node({ row: { ...row, status: "active" } })])
+			expect(selectedLine(panel)).toContain("kimchi-qa-fix-1 ›")
+			press(panel, "/", ..."kimchi-qa")
+			expect(textOf(panel)).toContain("kimchi-qa-fix-1 ›")
+		})
+
+		it("does not match the kimchi- prefix of a named workspace", () => {
+			const row = { id: "ws-1", name: "docs", displayName: "docs", sshAlias: "kimchi-docs", sessionCount: 0 }
+			const { panel } = makePanel([node({ row: { ...row, status: "active" } })])
+			press(panel, "/", ..."kimchi")
+			expect(textOf(panel)).toContain("No workspaces match.")
+		})
+
 		it("falls back to the ID prefix when the name and the alias are empty", () => {
 			const { panel } = makePanel([named("")])
 			expect(selectedLine(panel)).toContain("8c2f9a1e")

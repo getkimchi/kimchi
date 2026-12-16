@@ -83,7 +83,9 @@ count is still `…`.
 
 Rows show the workspace name as you typed it, the same as the console (for example
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
-its ID. Search matches both the name and the SSH alias.
+its ID. Kimchi gives such a workspace the name of your local folder when you start or open a
+session in it, stop a session, or resume it from the panel. Search matches the name a
+row shows, and the SSH alias without its `kimchi-` prefix.
 
 | Key | Action |
 |---|---|
