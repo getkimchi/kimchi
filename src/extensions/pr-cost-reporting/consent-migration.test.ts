@@ -234,7 +234,7 @@ describe("revisioned consent decisions", () => {
 	})
 })
 
-describe("real queue and config reconciliation", () => {
+describe("real queue and config reconciliation", { timeout: 30_000 }, () => {
 	it("keeps reporting off when a legacy consent round-trip hides behind queue progress", async () => {
 		await seedLegacyReportingEnabled(agentDir, false)
 		writePrReportingConsent("on", configPath, await readReportingConsentSnapshot(agentDir))

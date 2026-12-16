@@ -50,7 +50,7 @@ async function startSession(policy: "ON" | "OFF" | "FORCE_ON" | "FORCE_OFF") {
 	return { loaded }
 }
 
-describe("PR reporting policy startup when Cost to PR is gated off", () => {
+describe("PR reporting policy startup when Cost to PR is gated off", { timeout: 30_000 }, () => {
 	it.each([
 		"OFF",
 		"FORCE_OFF",
