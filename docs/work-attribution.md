@@ -529,7 +529,7 @@ Kimchi does the work inside its own process instead only in a run from source, i
 
 After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker, ran inline, or was deferred, and why, the live worker's pid and build, and when the last pass finished. `/pr-reporting status` shows this in a `Reconciliation` row. `/pr-reporting status` and `/work` warn when no reconciliation pass has finished for three minutes.
 
-A source run, the e2e inline seam, or a ledger that cannot grant a writer epoch reconciles in the session (`inline`). An installed binary whose worker is missing, belongs to another release, fails to start, or crashes three times in ten minutes does not: running a pass on the input thread is the stall the worker removes. It records `deferred` with the reason and skips the pass. Durable results already in the ledger keep displaying while passes are deferred, and the stale-data warning appears after three minutes.
+A source run, the e2e inline seam, or a ledger that cannot grant a writer epoch reconciles in the session (`inline`). An installed binary whose worker is missing, belongs to another release, fails to start, or crashes three times in fifteen minutes does not: running a pass on the input thread is the stall the worker removes. It records `deferred` with the reason and skips the pass. Durable results already in the ledger keep displaying while passes are deferred, and the stale-data warning appears after three minutes.
 
 What happens next depends on the reason:
 
@@ -543,7 +543,7 @@ The worker's health is kept once per Kimchi process, not per agent directory, be
 | Event | Effect |
 |---|---|
 | Start or handshake failure | disabled, delay doubles (30 s start, 10 min cap) |
-| Third crash within ten minutes | disabled, delay doubles |
+| Third crash within fifteen minutes | disabled, delay doubles |
 | First scheduled pass after the delay | enabled again, crash window cleared, the delay is kept |
 | A worker pass completes | delay resets to zero |
 

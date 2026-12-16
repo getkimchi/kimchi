@@ -1712,6 +1712,28 @@ describe("worker mode", () => {
 		expect(mockedRunPass).not.toHaveBeenCalled()
 	})
 
+	it("counts three timeout failures that each span most of the crash window", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+		vi.setSystemTime(1_000_000)
+		enableWorker()
+		workerError = new WorkerFailure("timeout", "worker timed out")
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		vi.setSystemTime(1_000_000 + 310_000)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		vi.setSystemTime(Date.now() + 310_000)
+		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
+		await vi.waitFor(() => expect(releases()).toBe(3), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readReconciliationStatus(directory)).toMatchObject({
+			mode: "deferred",
+			deferredReason: "crashes",
+			recentCrashes: 3,
+		})
+		expect(mockedDebug).toHaveBeenCalledWith("Reconcile worker failed %d times; deferring passes", 3)
+	})
+
 	it("kills the worker on lease loss without counting a crash", async () => {
 		let compromised: locks.LockOptions["onCompromised"]
 		vi.spyOn(locks, "lock").mockImplementation(async (_path, options) => {
