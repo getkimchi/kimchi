@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as reportingConfig from "../../config.js"
 import {
 	__resetPrReportingConflictFallbacksForTest,
+	adoptPrReportingConsent,
 	initializePrReportingConsent,
 	type PrReportingConsent,
 	readPrReportingConsent,
@@ -588,6 +589,40 @@ describe("real queue and config reconciliation", () => {
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
 		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
+	})
+
+	it("restores the saved opt-out when an older build adopts the forced mirror during the lock", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		const legacy = await readReportingConsentSnapshot(agentDir)
+		expect(legacy.choice).toBe("on")
+		// An older build ignores prReportingPolicy and adopts the forced mirror as the saved choice.
+		adoptPrReportingConsent("on", "off", legacy, configPath)
+		expect(readPrReportingPreferences(configPath).consent).toBe("on")
+
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		expect(readPrReportingPreferences(configPath)).toMatchObject({
+			consent: "off",
+			sync: { state: "synchronized", config: "off", legacy: "off" },
+		})
+		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("off")
+	})
+
+	it("clears leftover policy metadata when the user chooses after enforcement is gone", async () => {
+		await choosePrReportingConsent(agentDir, "off", configPath)
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPolicy(configPath).policy).toMatchObject({ enforcement: "on", previous: "off" })
+
+		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
+		await expect(choosePrReportingConsent(agentDir, "on", configPath)).resolves.toBe("synchronized")
+		expect(readPrReportingPolicy(configPath).policy).toBeUndefined()
+		await expect(reconcilePrReportingConsent(agentDir, configPath)).resolves.toBe("unchanged")
+		expect(readPrReportingPreferences(configPath).consent).toBe("on")
 		expect((await readReportingConsentSnapshot(agentDir)).choice).toBe("on")
 	})
 

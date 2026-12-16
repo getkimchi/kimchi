@@ -408,7 +408,7 @@ async function reconcilePrReportingConsentWithinLock(
 			await synchronizeEnforcedMirror(agentDir, enforcement)
 			return outcome
 		}
-		const choice = preferences.consent ?? current.policy?.previous
+		const choice = current.policy?.previous ?? preferences.consent
 		if (!choice) throw new Error("Missing PR reporting choice before enforcement")
 		if (preferences.sync?.state === "conflict" || hasPrReportingConflict(configPath))
 			return await retainConflictForRelease(agentDir, configPath)
@@ -422,6 +422,7 @@ async function reconcilePrReportingConsentWithinLock(
 			clearPrReportingPolicy(configPath)
 			return "conflict"
 		}
+		if (preferences.consent !== choice) writePrReportingConsent(choice, configPath, legacy)
 		await applyPrReportingChoice(agentDir, choice, configPath, legacy.legacyVersion)
 		return releasePrReportingPolicy(agentDir, choice, configPath)
 	} catch (error) {
@@ -469,6 +470,7 @@ export async function choosePrReportingConsent(
 				return "error"
 			}
 			await applyPrReportingChoice(agentDir, choice, configPath, before.legacyVersion)
+			if (readPrReportingPolicy(configPath).policy) clearPrReportingPolicy(configPath)
 			return "synchronized"
 		})
 	} catch (error) {
