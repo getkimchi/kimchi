@@ -29,7 +29,23 @@
 #   runGitRemoteCommand change and its regression test to earendil-works/pi.
 #   Removal: delete the hunk once upstream's runGitRemoteCommand uses
 #   getNonInteractiveGitEnv (or otherwise sets ssh BatchMode).
+# Extension-dialog title windowing: upstream issue submission pending; upstream PR
+#   plan: submit the scrollable prompt-title window (shift+↑/↓ and pageUp/pageDown
+#   scrolling, range hint) for ExtensionSelectorComponent/ExtensionInputComponent
+#   to earendil-works/pi. Removal: delete the prompt-scroll hunks (including the
+#   new components/prompt-scroll.js) once upstream ships equivalent overflow
+#   handling in its extension dialogs.
 # Changes:
+#   - Extension dialogs (ui.select/ui.confirm/ui.input) window their title to
+#     the terminal height when the dialog would otherwise overflow: the editor
+#     dock slices an over-tall component from the bottom, which hid the options
+#     and key hints under long prompts (e.g. a large bash command in a permission
+#     prompt). A windowed title shows a `… x-y of z (shift+↑/↓ to scroll)` range
+#     hint and scrolls with shift+↑/↓ or pageUp/pageDown (the questionnaire
+#     form's keys); the selector's option list also shrinks its window when the
+#     fixed parts alone overflow, so every choice stays reachable. New shared
+#     component prompt-scroll.js owns the window state (countdown-safe: an
+#     externally re-set title is adopted without resetting the scroll).
 #   - runGitRemoteCommand (the startup update check's `git ls-remote`) uses
 #     getNonInteractiveGitEnv, as upstream's captured installs already do:
 #     GIT_SSH_COMMAND="ssh -o BatchMode=yes" unless the user set their own, so
@@ -1645,11 +1661,58 @@ index 1c120bdc65cde4edaf547fc8c9f11c1dcaec647b..7c766c48bf8df157309680d31e8f03b1
          this.rebuild();
      }
      setExpanded(expanded) {
+diff --git a/dist/modes/interactive/components/extension-input.js b/dist/modes/interactive/components/extension-input.js
+index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..787f3d0f5a709e426e0faffd08acfbe205ae1f32 100644
+--- a/dist/modes/interactive/components/extension-input.js
++++ b/dist/modes/interactive/components/extension-input.js
+@@ -6,6 +6,7 @@ import { theme } from "../theme/theme.js";
+ import { CountdownTimer } from "./countdown-timer.js";
+ import { DynamicBorder } from "./dynamic-border.js";
+ import { keyHint } from "./keybinding-hints.js";
++import { PromptTitleWindow } from "./prompt-scroll.js";
+ export class ExtensionInputComponent extends Container {
+     input;
+     onSubmitCallback;
+@@ -13,6 +14,8 @@ export class ExtensionInputComponent extends Container {
+     titleText;
+     baseTitle;
+     countdown;
++    titleScroll;
++    tui;
+     // Focusable implementation - propagate to input for IME cursor positioning
+     _focused = false;
+     get focused() {
+@@ -31,6 +34,8 @@ export class ExtensionInputComponent extends Container {
+         this.addChild(new Spacer(1));
+         this.titleText = new Text(theme.fg("accent", title), 1, 0);
+         this.addChild(this.titleText);
++        this.tui = opts?.tui;
++        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui);
+         if (opts?.description) {
+             this.addChild(new Spacer(1));
+             this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
+@@ -48,7 +53,16 @@ export class ExtensionInputComponent extends Container {
+         this.addChild(new Spacer(1));
+         this.addChild(new DynamicBorder());
+     }
++    render(width) {
++        // [kimchi] Window the title so the dialog never grows past the terminal
++        // (the editor dock slices an over-tall component from the bottom,
++        // which would hide the input field and key hints).
++        return this.titleScroll.renderWithWindow(width, () => super.render(width));
++    }
+     handleInput(keyData) {
++        // [kimchi] A windowed title scrolls before the input consumes the key.
++        if (this.titleScroll.handleScrollKey(keyData))
++            return;
+         const kb = getKeybindings();
+         if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
+             this.onSubmitCallback(this.input.getValue());
 diff --git a/dist/modes/interactive/components/extension-selector.js b/dist/modes/interactive/components/extension-selector.js
-index 8a52dcee06b47756d3d35d59a1751e41520c5990..b120ce126bc9ae1b5b65396ccf5f70f9ecd213f4 100644
+index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c17eae7d9 100644
 --- a/dist/modes/interactive/components/extension-selector.js
 +++ b/dist/modes/interactive/components/extension-selector.js
-@@ -2,7 +2,7 @@
+@@ -2,11 +2,12 @@
   * Generic selector component for extensions.
   * Displays a list of string options with keyboard navigation.
   */
@@ -1658,7 +1721,71 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..b120ce126bc9ae1b5b65396ccf5f70f9
  import { theme } from "../theme/theme.js";
  import { CountdownTimer } from "./countdown-timer.js";
  import { DynamicBorder } from "./dynamic-border.js";
-@@ -87,6 +87,16 @@ export class ExtensionSelectorComponent extends Container {
+ import { keyHint, rawKeyHint } from "./keybinding-hints.js";
++import { PromptTitleWindow } from "./prompt-scroll.js";
+ export class ExtensionSelectorComponent extends Container {
+     options;
+     selectedIndex = 0;
+@@ -17,6 +18,9 @@ export class ExtensionSelectorComponent extends Container {
+     baseTitle;
+     countdown;
+     onToggleToolsExpanded;
++    titleScroll;
++    tui;
++    listWindow = 10;
+     constructor(title, options, onSelect, onCancel, opts) {
+         super();
+         this.options = options;
+@@ -28,6 +32,8 @@ export class ExtensionSelectorComponent extends Container {
+         this.addChild(new Spacer(1));
+         this.titleText = new Text(theme.fg("accent", theme.bold(title)), 1, 0);
+         this.addChild(this.titleText);
++        this.tui = opts?.tui;
++        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui);
+         if (opts?.description) {
+             this.addChild(new Spacer(1));
+             this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
+@@ -50,7 +56,7 @@ export class ExtensionSelectorComponent extends Container {
+     }
+     updateList() {
+         this.listContainer.clear();
+-        const maxVisible = 10;
++        const maxVisible = Math.max(1, this.listWindow);
+         // Center the window on the selection, then clamp it to the list boundaries.
+         const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.options.length - maxVisible));
+         const endIndex = Math.min(startIndex + maxVisible, this.options.length);
+@@ -66,7 +72,30 @@ export class ExtensionSelectorComponent extends Container {
+             this.listContainer.addChild(new Text(scrollInfo, 0, 0));
+         }
+     }
++    render(width) {
++        // [kimchi] Window the title (and, if that is not enough, the option
++        // list) so the dialog never grows past the terminal: the editor dock
++        // slices an over-tall component from the bottom, which would hide the
++        // options and key hints under a long prompt (e.g. a large bash command
++        // in a permission prompt).
++        this.listWindow = 10;
++        let lines = this.titleScroll.renderWithWindow(width, () => super.render(width));
++        const rows = this.tui?.terminal?.rows ?? 0;
++        if (rows > 0 && lines.length > rows && this.listWindow > 1) {
++            // The fixed parts alone overflow: shrink the option window so
++            // every choice stays reachable (up/down scroll it as before).
++            this.listWindow = Math.max(1, this.listWindow - (lines.length - rows));
++            this.updateList();
++            // The freed rows go back to the title window.
++            lines = this.titleScroll.renderWithWindow(width, () => super.render(width));
++        }
++        return lines;
++    }
+     handleInput(keyData) {
++        // [kimchi] A windowed title scrolls before option navigation, so a
++        // long prompt can be reviewed without moving the selection.
++        if (this.titleScroll.handleScrollKey(keyData))
++            return;
+         const kb = getKeybindings();
+         if (kb.matches(keyData, "app.tools.expand")) {
+             this.onToggleToolsExpanded?.();
+@@ -87,6 +116,16 @@ export class ExtensionSelectorComponent extends Container {
          else if (kb.matches(keyData, "tui.select.cancel")) {
              this.onCancelCallback();
          }
@@ -1695,7 +1822,7 @@ index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223a
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..94827878b6a9936bbb84a9866c449edb21cb5bd8 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87974f00a2 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
 @@ -89,7 +89,9 @@ export class ModelSelectorComponent extends Container {
@@ -1790,6 +1917,121 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..94827878b6a9936bbb84a9866c449edb
          }
          // Add scroll indicator if needed
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
+diff --git a/dist/modes/interactive/components/prompt-scroll.js b/dist/modes/interactive/components/prompt-scroll.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0370a8cd0a0d66ae562cd6c016a4e4eb0fd2462c
+--- /dev/null
++++ b/dist/modes/interactive/components/prompt-scroll.js
+@@ -0,0 +1,109 @@
++/**
++ * [kimchi] Scroll window for extension dialog titles.
++ *
++ * The editor dock hands an inline dialog its natural height and slices it from
++ * the bottom, so a dialog whose title is taller than the terminal loses its
++ * options and key hints — the parts the user answers with. This helper windows
++ * the title instead: the consumer renders once at its natural height to
++ * measure, and when that overflows the terminal the wrapped title is sliced to
++ * the remaining rows and shown with a range hint the user can scroll through
++ * (shift+↑/↓ or pageUp/pageDown — the keys the questionnaire form uses).
++ *
++ * The helper owns the window state; the consumer only routes render() through
++ * renderWithWindow() and offers handleScrollKey() first in handleInput().
++ */
++import { Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
++import { theme } from "../theme/theme.js"
++
++const RESET = "\x1b[0m"
++
++export class PromptTitleWindow {
++	constructor(titleText, tui) {
++		this.titleText = titleText
++		this.tui = tui
++		/** Un-windowed title text adopted from the Text component. */
++		this.full = undefined
++		/** Windowed text last applied to the Text component. */
++		this.applied = undefined
++		/** First visible wrapped line. Clamped, never reset, so a countdown
++		 *  tick that rewrites the title does not yank the user's scroll. */
++		this.offset = 0
++		/** Wrapped lines in the current window; 0 when not windowed. */
++		this.visible = 0
++		this.wrappedSource = undefined
++		this.wrappedWidth = 0
++		this.wrappedLines = []
++	}
++
++	/** Adopt a title set from outside (constructor or countdown tick): a text
++	 *  that differs from the last window we applied is a fresh full title. */
++	adopt() {
++		if (this.titleText.text !== this.applied) this.full = this.titleText.text
++	}
++
++	/**
++	 * Render the consumer at `width`, windowing the title when the result
++	 * would overflow the terminal. `renderBody` must render the consumer
++	 * component; it is called a second time only when windowing applies.
++	 */
++	renderWithWindow(width, renderBody) {
++		this.adopt()
++		const rows = this.tui?.terminal?.rows ?? 0
++		if (!this.full || rows <= 0) {
++			this.visible = 0
++			return renderBody()
++		}
++		// Measure the natural height with the full title applied.
++		if (this.titleText.text !== this.full) this.titleText.setText(this.full)
++		const lines = renderBody()
++		if (lines.length <= rows) {
++			this.visible = 0
++			return lines
++		}
++		// The dialog overflows: window the wrapped title so the options and
++		// key hints below it stay on screen.
++		const contentWidth = Math.max(1, width - 2) // the title Text renders with paddingX = 1
++		if (this.wrappedSource !== this.full || this.wrappedWidth !== contentWidth) {
++			this.wrappedLines = wrapTextWithAnsi(this.full.replace(/\t/g, "   "), contentWidth)
++			this.wrappedSource = this.full
++			this.wrappedWidth = contentWidth
++		}
++		// Every overflowing line must go, plus one for the range hint line.
++		const keep = this.wrappedLines.length - (lines.length - rows) - 1
++		if (keep <= 0) {
++			// The fixed parts alone overflow — nothing to window.
++			this.visible = 0
++			return lines
++		}
++		this.visible = keep
++		const maxOffset = this.wrappedLines.length - keep
++		if (this.offset > maxOffset) this.offset = maxOffset
++		const end = this.offset + keep
++		const hint = theme.fg(
++			"muted",
++			` … ${this.offset + 1}-${end} of ${this.wrappedLines.length} (shift+↑/↓ to scroll)`,
++		)
++		this.applied = `${this.wrappedLines.slice(this.offset, end).join("\n")}${RESET}\n${hint}`
++		this.titleText.setText(this.applied)
++		return renderBody()
++	}
++
++	/** Consume a scroll key while the title is windowed; returns whether the
++	 *  key was consumed (callers must not also treat it as navigation). */
++	handleScrollKey(keyData) {
++		if (this.visible <= 0) return false
++		let delta = 0
++		if (matchesKey(keyData, Key.shift("up"))) delta = -1
++		else if (matchesKey(keyData, Key.shift("down"))) delta = 1
++		else if (matchesKey(keyData, Key.pageUp)) delta = -Math.max(1, this.visible)
++		else if (matchesKey(keyData, Key.pageDown)) delta = Math.max(1, this.visible)
++		if (delta === 0) return false
++		const maxOffset = Math.max(0, this.wrappedLines.length - this.visible)
++		const next = Math.max(0, Math.min(this.offset + delta, maxOffset))
++		if (next !== this.offset) {
++			this.offset = next
++			this.tui?.requestRender()
++		}
++		return true
++	}
++}
 diff --git a/dist/modes/interactive/components/settings-selector.js b/dist/modes/interactive/components/settings-selector.js
 index f7929f1dfb9dcdd1e80e71e1c4e6fc05578d8a49..1220678a5b098eb7b6b806a92d3253d9f2a48136 100644
 --- a/dist/modes/interactive/components/settings-selector.js
