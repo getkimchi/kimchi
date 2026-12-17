@@ -10,6 +10,7 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
+import type { TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui"
 import { liveTheme } from "../components/live-theme.js"
 import { buildAlignedLine } from "../components/tool-block.js"
 import { loadConfig, normalizeTuiTimezone, writeTuiTimestamps, writeTuiTimezone } from "../config.js"
@@ -33,6 +34,8 @@ const displayConfig: Required<TranscriptTimestampConfig> = {
 }
 
 const componentTimestamps = new WeakMap<object, number>()
+/** Components whose last render drew a timestamp line above their own lines. */
+const stampedComponents = new WeakSet<object>()
 const formatterCache = new Map<string, Intl.DateTimeFormat>()
 const patchedRenderers = new WeakSet<object>()
 const patchedAdapters = new WeakSet<object>()
@@ -114,6 +117,7 @@ function messageTimestamp(component: object): number | undefined {
 
 interface TimestampRenderable {
 	render(width: number): readonly string[]
+	handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined
 }
 
 /** Prepend role-labelled, right-aligned metadata outside content and ANSI zones. */
@@ -127,6 +131,7 @@ function patchTimestampRenderer(prototype: TimestampRenderable, label: string): 
 	patchedRenderers.add(prototype)
 
 	prototype.render = function timestampedRender(width: number): readonly string[] {
+		stampedComponents.delete(this)
 		const lines = originalRender.call(this, width)
 		if (!displayConfig.enabled || lines.length === 0) return lines
 		const timestamp = messageTimestamp(this)
@@ -137,7 +142,17 @@ function patchTimestampRenderer(prototype: TimestampRenderable, label: string): 
 		const theme = liveTheme()
 		const role = theme?.fg("accent", `${label} ·`) ?? `${label} ·`
 		const datetime = theme?.fg("muted", text) ?? text
+		stampedComponents.add(this)
 		return [buildAlignedLine(role, datetime, Math.max(1, Math.floor(width))), ...lines]
+	}
+
+	const originalHandleMouse = prototype.handleMouse
+	if (typeof originalHandleMouse !== "function") return
+	// The component hit-tests its own lines, which start below the timestamp line.
+	prototype.handleMouse = function timestampedHandleMouse(event: TuiMouseEvent) {
+		if (!stampedComponents.has(this)) return originalHandleMouse.call(this, event)
+		if (event.y < 1) return undefined
+		return originalHandleMouse.call(this, { ...event, y: event.y - 1, height: Math.max(0, event.height - 1) })
 	}
 }
 

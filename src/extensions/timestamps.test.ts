@@ -10,7 +10,7 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Container, visibleWidth } from "@earendil-works/pi-tui"
+import { Container, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	configureTranscriptTimestamps,
@@ -322,5 +322,74 @@ describe("tool and bash completion timestamps", () => {
 		component.setComplete(0, false)
 		expectTimestampRow(component.render(80), "bash completed")
 		expect(component.render(80).join("\n")).toContain("replayed output")
+	})
+})
+
+describe("mouse events under a timestamp line", () => {
+	function mouseAt(y: number, height: number): TuiMouseEvent {
+		return {
+			type: "click",
+			button: "left",
+			x: 2,
+			y,
+			screenX: 2,
+			screenY: 40 + y,
+			width: 80,
+			height,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		}
+	}
+
+	/** A finished tool with a last child that records the local row of each click. */
+	function clickableTool(): { component: ToolExecutionComponent; clicks: number[] } {
+		const component = createTool()
+		component.updateResult(
+			{ content: [{ type: "text", text: "Original tool output" }], isError: false, timestamp: FIXED_MS } as never,
+			false,
+		)
+		const clicks: number[] = []
+		component.addChild({
+			render: () => ["PROBE"],
+			invalidate: () => {},
+			handleMouse: (event: TuiMouseEvent) => {
+				clicks.push(event.y)
+				return { handled: true }
+			},
+		})
+		return { component, clicks }
+	}
+
+	const probeLine = (lines: readonly string[]): number => lines.findIndex((line) => line.includes("PROBE"))
+
+	it("sends a click to the same content line with and without the timestamp line", () => {
+		const { component, clicks } = clickableTool()
+		configureTranscriptTimestamps({ enabled: false, timezone: "UTC" })
+		const plain = component.render(80)
+		component.handleMouse(mouseAt(probeLine(plain), plain.length))
+
+		configureTranscriptTimestamps({ enabled: true, timezone: "UTC" })
+		const stamped = component.render(80)
+		expect(probeLine(stamped)).toBe(probeLine(plain) + 1)
+		component.handleMouse(mouseAt(probeLine(stamped), stamped.length))
+		expect(clicks).toEqual([0, 0])
+	})
+
+	it("does not pass a click on the timestamp line to the component", () => {
+		const { component, clicks } = clickableTool()
+		const stamped = component.render(80)
+		expectTimestampRow(stamped, "tool completed")
+		expect(component.handleMouse(mouseAt(0, stamped.length))).toBeUndefined()
+		expect(clicks).toEqual([])
+	})
+
+	it("stops shifting clicks once a render draws no timestamp line", () => {
+		const { component, clicks } = clickableTool()
+		component.render(80)
+		configureTranscriptTimestamps({ enabled: false, timezone: "UTC" })
+		const plain = component.render(80)
+		component.handleMouse(mouseAt(probeLine(plain), plain.length))
+		expect(clicks).toEqual([0])
 	})
 })
