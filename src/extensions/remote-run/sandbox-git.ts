@@ -391,7 +391,11 @@ export function classifyPushFailure(stderr: string): PushFailure {
 			stderr,
 		}
 	}
-	if (/permission denied|authentication failed|could not read from|403|401|repository not found/.test(text)) {
+	if (
+		/permission denied|authentication failed|could not read from|could not read (username|password)|terminal prompts disabled|403|401|repository not found/.test(
+			text,
+		)
+	) {
 		return {
 			kind: "auth",
 			reason:

@@ -371,6 +371,12 @@ describe("classifyPushFailure", () => {
 		expect(classifyPushFailure("fatal: unable to access 'https://x': The requested URL returned error: 403").kind).toBe(
 			"auth",
 		)
+		expect(
+			classifyPushFailure("fatal: could not read Username for 'https://github.com': terminal prompts disabled").kind,
+		).toBe("auth")
+		expect(
+			classifyPushFailure("fatal: could not read Password for 'https://u@github.com': terminal prompts disabled").kind,
+		).toBe("auth")
 		expect(classifyPushFailure("ssh: connect to host x port 22: Connection refused").kind).toBe("transport")
 		expect(classifyPushFailure("ssh: Could not resolve hostname x: Name or service not known").kind).toBe("transport")
 		expect(classifyPushFailure("something totally unexpected").kind).toBe("unknown")
@@ -636,6 +642,25 @@ describe("pullBranchLocally", () => {
 		expect(result.kind).toBe("failed")
 		if (result.kind === "failed") {
 			expect(result.reason).toContain("Permission denied")
+			expect(result.reason).toContain("ssh-add")
+			expect(result.reason).toContain("credential helper")
+		}
+	})
+
+	// An HTTPS remote without a credential helper can't ask for a username once prompts are off,
+	// so that failure gets the same hint as the ssh one.
+	it("keeps the credential hint when an HTTPS fetch can't ask for a username", () => {
+		const execFile = vi.fn(() => {
+			throw Object.assign(new Error("fetch failed"), {
+				stderr: Buffer.from("fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+			})
+		}) as unknown as typeof execFileSync
+
+		const result = pullBranchLocally({ localRepo: "/repo", branch: "kimchi/fix", execFile })
+
+		expect(result.kind).toBe("failed")
+		if (result.kind === "failed") {
+			expect(result.reason).toContain("could not read Username")
 			expect(result.reason).toContain("ssh-add")
 			expect(result.reason).toContain("credential helper")
 		}
