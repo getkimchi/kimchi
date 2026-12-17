@@ -497,13 +497,19 @@ export async function pushViaLocalFallback(opts: {
 		} catch (err) {
 			const stderr = stderrOf(err) || (err instanceof Error ? err.message : String(err))
 			const failure = classifyPushFailure(stderr)
-			const reason =
-				failure.kind === "auth" || failure.kind === "unknown"
-					? `${failure.reason} ${GIT_CREDENTIAL_RETRY_HINT}`
-					: failure.reason
-			return { ok: false, failure: { ...failure, reason } }
+			return { ok: false, failure: { ...failure, reason: localFallbackReason(failure) } }
 		}
 	})
+}
+
+// classifyPushFailure words its auth reason for the sandbox push ("use the local fallback"),
+// which would contradict itself here: this is the local fallback, using the user's credentials.
+function localFallbackReason(failure: PushFailure): string {
+	if (failure.kind === "auth") {
+		return `Git could not authenticate with your local credentials. ${GIT_CREDENTIAL_RETRY_HINT}`
+	}
+	if (failure.kind === "unknown") return `${failure.reason} ${GIT_CREDENTIAL_RETRY_HINT}`
+	return failure.reason
 }
 
 function stderrOf(err: unknown): string {

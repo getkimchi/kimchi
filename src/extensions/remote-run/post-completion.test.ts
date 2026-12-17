@@ -1502,6 +1502,45 @@ describe("handleRemoteCompletion — PR intent", () => {
 		expect(mockDeleteRemoteSession).toHaveBeenCalledTimes(1)
 	})
 
+	it("reports a failed local fallback push once, without a doubled period", async () => {
+		mockStreamRemotePatch.mockImplementation((opts: { onChunk: (v: 1, chunk: string) => void }) => {
+			opts.onChunk(1, "diff --git a/a.ts b/a.ts\n+x\n")
+			return { cancel: vi.fn(), promise: Promise.resolve({ bytesAppended: 25, cancelled: false }) }
+		})
+		mockPushBranchRemotely.mockResolvedValue({
+			ok: false,
+			failure: { kind: "auth", reason: "The sandbox's git credential could not push (read-only or missing)." },
+		})
+		mockPushViaLocalFallback.mockResolvedValue({
+			ok: false,
+			failure: {
+				kind: "auth",
+				reason: "Git could not authenticate with your local credentials. Load the key and retry.",
+			},
+		})
+		const pi = makePi()
+		const ctx = makeCtx()
+		const select = ctx.ui.select as ReturnType<typeof vi.fn>
+		select
+			.mockResolvedValueOnce("Push remote changes, pull and continue locally")
+			.mockResolvedValueOnce("Push kimchi/fix-login to origin and pull it locally")
+			.mockResolvedValueOnce("Push with my local credentials instead")
+			// Dismissed — the failed fallback terminates nothing.
+			.mockResolvedValueOnce(undefined)
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", {
+			remoteSession: REMOTE,
+			acpSessionId: "acp-9",
+			gitWorkflow: GIT,
+		})
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Local fallback push also failed (auth): Git could not authenticate with your local credentials. Load the key and retry. Nothing was pushed — the branch stays on the sandbox.",
+			"error",
+		)
+		expect(mockDeleteRemoteSession).not.toHaveBeenCalled()
+	})
+
 	it("declining the fallback offer pushes nothing and keeps the branch on the sandbox", async () => {
 		mockStreamRemotePatch.mockImplementation((opts: { onChunk: (v: 1, chunk: string) => void }) => {
 			opts.onChunk(1, "diff --git a/a.ts b/a.ts\n+x\n")

@@ -526,6 +526,10 @@ describe("pushViaLocalFallback", () => {
 			expect(result.failure.kind).toBe("auth")
 			expect(result.failure.reason).toContain("ssh-add")
 			expect(result.failure.reason).toContain("credential helper")
+			// This is already the local fallback: the sandbox push's advice would contradict it.
+			expect(result.failure.reason).toContain("your local credentials")
+			expect(result.failure.reason).not.toContain("sandbox")
+			expect(result.failure.reason).not.toContain("Use the local fallback")
 		}
 	})
 
