@@ -3,11 +3,13 @@
 
 Gated metrics are kernel-exact counters, contention-insensitive by
 construction: instructions/cycles aggregated over the tree's cgroup (short-
-lived children counted, never sampled), root rchar/wchar, cgroup memory.peak
+lived children counted, never sampled), whole-process-tree disk bytes
+(`disk_tree_*`, with root fallback for legacy records), cgroup memory.peak,
 and pids.peak. The one exception is keystroke echo latency, gated as a
-coarse absolute blocker detector (under 100 ms), not a calibrated budget:
-wall-clock can never be 100% deterministic, but a 25x margin over observed
-noise makes pass/fail insensitive to scheduling jitter. Budgets live in
+coarse absolute blocker detector (under 50 ms p95; cold 1,000 ms max; submit
+echo 250 ms max), not a calibrated budget: wall-clock can never be 100%
+deterministic, but a 12x margin over observed noise makes pass/fail
+insensitive to scheduling jitter. Budgets live in
 tools/perf/budgets.json as median x headroom from a calibration run on one
 runner class — regenerate deliberately with `pnpm run perf:budgets`, never
 hand-tune a failing number away.
@@ -45,12 +47,12 @@ def _wu(instr, cycles, cpu_ms=0):
     return instr or cycles or cpu_ms
 
 
-def _tree_disk_mb(record, direction):
+def _tree_disk_mb(record, direction, phase=1):
     """Whole-tree disk bytes over counted buckets. Prefer the additive
     disk_tree_* counter so worker children are included; legacy records without
     it fall back to root + last-seen descendant fields."""
     total = 0
-    buckets = [b for b in record.get("buckets", []) if b.get("p", 1) == 1][1:]
+    buckets = [b for b in record.get("buckets", []) if b.get("p", 1) == phase][1:]
     for b in buckets:
         tree = b.get(f"disk_tree_{direction}")
         if isinstance(tree, (int, float)):
@@ -58,6 +60,15 @@ def _tree_disk_mb(record, direction):
         else:
             total += b.get(f"disk_{direction}", 0) + b.get(f"desc_disk_{direction}", 0)
     return total / 1e6
+
+
+def _total_tree_disk_mb(record, direction):
+    """Whole-tree session disk bytes; legacy totals without disk_tree_* use root."""
+    total = record.get("total") or {}
+    tree = total.get(f"disk_tree_{direction}")
+    if isinstance(tree, (int, float)):
+        return tree / 1e6
+    return (total.get(f"disk_{direction}", 0) or 0) / 1e6
 
 
 # metric name -> (extractor, unit, why it is gated, headroom)
@@ -111,8 +122,8 @@ EXTRACTORS = {
         "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
                                 (r.get("total") or {}).get("cpu_ms")), "work units",
                   "whole-session work; catches per-turn blowups", (RATIO, WORK)),
-        "disk_w_mb": (lambda r: (r.get("total") or {}).get("disk_w", 0) / 1e6, "MB written",
-                      "ledger/WAL/session churn (v1.22 wrote more)", (RATIO, BYTES)),
+        "disk_w_mb": (lambda r: _total_tree_disk_mb(r, "w"), "MB written",
+                      "ledger/WAL/session churn (v1.22 wrote more; whole process tree)", (RATIO, BYTES)),
         "peak_mem_mb": (lambda r: ((r.get("total") or {}).get("peak_mem") or 0) / 1e6, "MB peak",
                         "memory ceiling of one ordinary session (whole tree)", (RATIO, WORK)),
         # Work units spent on the step-shaped ~360KB thinking turn (fakellm
@@ -170,8 +181,8 @@ EXTRACTORS = {
                                  _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
                                  for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]),
                   "work units", "idle background work over the window (v1.10 class)", (RATIO, IDLE_WORK)),
-        "read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                    "MB read", "root's own per-pass re-reads of accumulated data", (RATIO, IDLE_READS)),
+        "read_mb": (lambda r: _tree_disk_mb(r, "r", phase=1),
+                    "MB read", "whole-tree per-pass re-reads of accumulated data", (RATIO, IDLE_READS)),
         # Phase 2: retry deadlines moved past the window — nothing is due, the
         # queue is still stuck, and the endpoint still refuses. The fix
         # (sleep-until-retry) shows a work collapse after the single pass that
@@ -182,8 +193,8 @@ EXTRACTORS = {
                                        _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
                                        for b in [b for b in r.get("buckets", []) if b.get("p") == 2][1:]),
                         "work units", "background work with a stuck queue and no due retries (sleep-schedule class)", (RATIO, IDLE_WORK)),
-        "stuck_read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 2][1:]) / 1e6,
-                          "MB read", "reads with a stuck queue and no due retries", (RATIO, IDLE_READS)),
+        "stuck_read_mb": (lambda r: _tree_disk_mb(r, "r", phase=2),
+                          "MB read", "whole-tree reads with a stuck queue and no due retries", (RATIO, IDLE_READS)),
         # pids.peak is the kernel's own record of the run's peak concurrency —
         # exact, unlike any sampled child count. The additive allowance covers
         # an occasional extra helper, not a ratio on a small integer.
@@ -393,6 +404,20 @@ def run_selfcheck():
     ledger_tree_metrics, _ = collect([ledger_tree])
     if ledger_tree_metrics.get("read_mb") != [5.0] or ledger_tree_metrics.get("disk_w_mb") != [6.0]:
         problems.append("ledger: whole-tree disk counters did not take precedence over root-only fields")
+    session_tree = dict(rec_tpl["session"], total={
+        **rec_tpl["session"]["total"], "disk_w": 2_000_000, "disk_tree_w": 7_000_000})
+    session_tree_metrics, _ = collect([session_tree])
+    if session_tree_metrics.get("disk_w_mb") != [7.0]:
+        problems.append("session: whole-tree disk counter did not take precedence")
+    idle_tree = dict(rec_tpl["idle"], buckets=[
+        rec_tpl["idle"]["buckets"][0],
+        {**rec_tpl["idle"]["buckets"][1], "disk_r": 1_000_000, "disk_tree_r": 5_000_000},
+        rec_tpl["idle"]["buckets"][2],
+        {**rec_tpl["idle"]["buckets"][3], "disk_r": 1_000_000, "disk_tree_r": 7_000_000},
+    ])
+    idle_tree_metrics, _ = collect([idle_tree])
+    if idle_tree_metrics.get("read_mb") != [5.0] or idle_tree_metrics.get("stuck_read_mb") != [7.0]:
+        problems.append("idle: whole-tree disk counters did not take precedence")
     # 2. A breach fails with the ratio.
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):

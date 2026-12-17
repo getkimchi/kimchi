@@ -55,9 +55,9 @@ silently compared against exact instruction budgets.
 
 Counter sources: instructions/cycles via `perf_event_open` in cgroup
 mode (the raw syscall; glibc has no wrapper), bytes via `/proc/<pid>/io`
-of the root process (`rchar`/`wchar` — syscall-level, independent of
-page cache and I/O scheduling; descendant byte traffic is represented by
-the exact child *work* counters instead), peak memory via the cgroup's
+(`rchar`/`wchar` — syscall-level, independent of page cache and I/O
+scheduling) summed over the root and last-seen descendants (`disk_tree_*`;
+legacy records fall back to root-only fields), peak memory via the cgroup's
 `memory.peak`, peak helper concurrency via `pids.peak`; the macOS dev
 backend reads per-process `proc_pid_rusage` and is sampling-tier. A work
 metric that reads exactly zero fails the run (a dead counter is never a

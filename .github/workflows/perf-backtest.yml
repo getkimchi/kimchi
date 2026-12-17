@@ -100,6 +100,14 @@ jobs:
       - name: Build binary
         run: pnpm run build:binary
 
+      - name: Resolve selected scenarios
+        id: scenario_selection
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$SCENARIOS")"
+          echo "advisory=$ADVISORY" >> "$GITHUB_OUTPUT"
+
       - name: Run perf gate
         env:
           # Dispatch inputs never interpolate into the run shell: an expansion inside a run block
@@ -118,7 +126,7 @@ jobs:
           python3 tools/perf/gate.py --binary dist/bin/kimchi --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --reps "${REPS:-2}" --scenarios "$GATE_SCENARIOS" ${{ env.CALIBRATE == 'true' && '--calibrate' || '' }}
 
       - name: Advisory lanes
-        if: always() && (inputs.scenarios == 'standard' || inputs.scenarios == 'all' || contains(inputs.scenarios, 'idle'))
+        if: always() && steps.scenario_selection.outputs.advisory == 'true'
         env:
           ADVISORY_REPS: ${{ inputs.reps }}
         run: |

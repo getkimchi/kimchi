@@ -285,7 +285,7 @@ class Decision:
 
 
 def decide(valid: list[Night], budgets: dict) -> list[Decision]:
-    """Return one Decision per metric in EXTRACTORS for session, resume, idle.
+    """Return one Decision per metric in EXTRACTORS for every gated scenario.
 
     Uses week_max (max over nightly values from valid nights) and the
     headroom from EXTRACTORS to propose a new limit. Lowers only when
