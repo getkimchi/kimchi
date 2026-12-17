@@ -124,6 +124,33 @@ function isSessionEnvironmentValues(value: unknown): value is SessionEnvironment
 	)
 }
 
+type EnvironmentContextBaseline =
+	| { state: "none" }
+	| { state: "valid"; values: SessionEnvironmentValues }
+	| { state: "invalid" }
+
+function readEnvironmentContextBaseline(
+	sessionManager: ExtensionContext["sessionManager"],
+): EnvironmentContextBaseline {
+	const projectedEntries = sessionManager.buildSessionProjection().entries
+	for (let index = projectedEntries.length - 1; index >= 0; index--) {
+		const { sourceEntry, messages } = projectedEntries[index]
+		if (sourceEntry.type !== "custom_message" || sourceEntry.customType !== "environment_update") continue
+		if (messages.length === 0) continue
+		const message = messages[0]
+		if (
+			messages.length !== 1 ||
+			message.role !== "custom" ||
+			message.content !== sourceEntry.content ||
+			!isSessionEnvironmentValues(sourceEntry.details)
+		) {
+			return { state: "invalid" }
+		}
+		return { state: "valid", values: sourceEntry.details }
+	}
+	return { state: "none" }
+}
+
 /** undefined = no origin; null = unreadable, retain the last known value. */
 function readGitRemote(cwd: string): string | null | undefined {
 	try {
@@ -543,6 +570,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 					if (environmentState?.pendingValues !== undefined) {
 						environmentState.lastSentValues = environmentState.pendingValues
 						environmentState.pendingValues = undefined
+						environmentState.forceEnvironmentUpdate = false
 					}
 				}
 				if (event.message.role !== "assistant") return
@@ -751,14 +779,14 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 
 		let cachedContextFiles: ContextFile[] | undefined
 		const gitRemoteWarnings = new WeakSet<object>()
-		const sessionEnvironments = new WeakMap<
-			object,
-			{
-				promptValues: SessionEnvironmentValues
-				lastSentValues: SessionEnvironmentValues
-				pendingValues?: SessionEnvironmentValues
-			}
-		>()
+		type SessionEnvironmentState = {
+			promptValues: SessionEnvironmentValues
+			lastSentValues: SessionEnvironmentValues
+			pendingValues?: SessionEnvironmentValues
+			baselineNeedsRefresh: boolean
+			forceEnvironmentUpdate: boolean
+		}
+		const sessionEnvironments = new WeakMap<object, SessionEnvironmentState>()
 
 		pi.on("resources_discover", async (event) => {
 			// Contribute Kimchi-only skill sources to pi's resource inventory so
@@ -804,15 +832,23 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			// through resources_discover above.
 			const skills = event.systemPromptOptions?.skills ?? []
 
-			const environmentState = sessionEnvironments.get(ctx.sessionManager)
-			const latestUpdate = ctx.sessionManager
-				.buildContextEntries()
-				.findLast((entry) => entry.type === "custom_message" && entry.customType === "environment_update")
-			const contextValues =
-				latestUpdate?.type === "custom_message" && isSessionEnvironmentValues(latestUpdate.details)
-					? latestUpdate.details
-					: undefined
-			const lastSentValues = contextValues ?? environmentState?.promptValues
+			let environmentState = sessionEnvironments.get(ctx.sessionManager)
+			let contextBaseline: EnvironmentContextBaseline | undefined
+			if (environmentState === undefined || environmentState.baselineNeedsRefresh) {
+				contextBaseline = readEnvironmentContextBaseline(ctx.sessionManager)
+				if (environmentState !== undefined) {
+					environmentState.baselineNeedsRefresh = false
+					if (contextBaseline.state === "valid") {
+						environmentState.lastSentValues = contextBaseline.values
+						environmentState.forceEnvironmentUpdate = false
+					} else {
+						environmentState.lastSentValues = environmentState.promptValues
+						environmentState.forceEnvironmentUpdate = contextBaseline.state === "invalid"
+					}
+				}
+			}
+			const lastSentValues =
+				environmentState?.lastSentValues ?? (contextBaseline?.state === "valid" ? contextBaseline.values : undefined)
 			let currentValues = lastSentValues
 			if (environmentState === undefined || event.messageType === "user") {
 				const isGitRepo = existsSync(join(ctx.cwd, ".git", "HEAD"))
@@ -833,6 +869,15 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 				}
 			}
 			if (currentValues === undefined) throw new Error("session environment values were not initialized")
+			if (environmentState === undefined) {
+				environmentState = {
+					promptValues: currentValues,
+					lastSentValues: lastSentValues ?? currentValues,
+					baselineNeedsRefresh: false,
+					forceEnvironmentUpdate: contextBaseline?.state === "invalid",
+				}
+				sessionEnvironments.set(ctx.sessionManager, environmentState)
+			}
 			const currentEnvironment: EnvironmentInfo = {
 				os: cachedOs,
 				rawPlatform: cachedRawPlatform,
@@ -845,23 +890,17 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			}
 
 			const environmentChanged =
-				(latestUpdate !== undefined && contextValues === undefined) ||
-				(lastSentValues !== undefined &&
-					(lastSentValues.localDate !== currentValues.localDate ||
-						lastSentValues.cwd !== currentValues.cwd ||
-						lastSentValues.isGitRepo !== currentValues.isGitRepo ||
-						lastSentValues.gitBranch !== currentValues.gitBranch ||
-						lastSentValues.gitRemote !== currentValues.gitRemote))
+				environmentState.forceEnvironmentUpdate ||
+				environmentState.lastSentValues.localDate !== currentValues.localDate ||
+				environmentState.lastSentValues.cwd !== currentValues.cwd ||
+				environmentState.lastSentValues.isGitRepo !== currentValues.isGitRepo ||
+				environmentState.lastSentValues.gitBranch !== currentValues.gitBranch ||
+				environmentState.lastSentValues.gitRemote !== currentValues.gitRemote
 			const environmentUpdate = event.messageType === "user" && environmentChanged
-			if (environmentState === undefined) {
-				sessionEnvironments.set(ctx.sessionManager, {
-					promptValues: currentValues,
-					lastSentValues: currentValues,
-				})
-			} else if (environmentUpdate) {
+			if (environmentUpdate) {
 				environmentState.pendingValues = currentValues
 			}
-			const env = environmentState ? { ...currentEnvironment, ...environmentState.promptValues } : currentEnvironment
+			const env = { ...currentEnvironment, ...environmentState.promptValues }
 
 			const mode: PromptMode = subagentMode ? "subagent" : "single"
 
@@ -945,6 +984,15 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 		pi.on("agent_start", async (_event, ctx) => {
 			const prompt = ctx.getSystemPrompt()
 			if (prompt) recordSessionSystemPrompt(ctx.sessionManager.getSessionId(), prompt)
+		})
+
+		pi.on("session_compact", async (_event, ctx) => {
+			const environmentState = sessionEnvironments.get(ctx.sessionManager)
+			if (environmentState) environmentState.baselineNeedsRefresh = true
+		})
+		pi.on("session_tree", async (_event, ctx) => {
+			const environmentState = sessionEnvironments.get(ctx.sessionManager)
+			if (environmentState) environmentState.baselineNeedsRefresh = true
 		})
 
 		// A shut-down session's capture becomes evictable in the bounded store.

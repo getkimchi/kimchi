@@ -183,6 +183,7 @@ export function createContext(
 						getEntries: () => [],
 						getBranch: () => [],
 						buildContextEntries: () => [],
+						buildSessionProjection: () => ({ entries: [], messages: [], thinkingLevel: "off", model: null }),
 						getHeader: () => null,
 						...overrides?.sessionManager,
 					} as SessionManager),

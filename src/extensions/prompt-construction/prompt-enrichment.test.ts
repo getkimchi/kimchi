@@ -4,9 +4,11 @@ import { arch, version as osVersion, platform, release, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai"
 import {
+	type CustomMessageEntry,
 	DefaultPackageManager,
 	type ExtensionAPI,
 	loadSkillsFromDir,
+	type SessionProjection,
 	type ToolInfo,
 } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
@@ -465,11 +467,11 @@ describe("prompt enrichment environment context", () => {
 				},
 				firstCtx,
 			)
-			const persistedEntry = {
+			const persistedEntry: CustomMessageEntry = {
 				id: "feature-update",
 				parentId: null,
 				timestamp: "1970-01-01T00:00:00.000Z",
-				type: "custom_message" as const,
+				type: "custom_message",
 				customType: "environment_update",
 				content: "- Git branch: feature",
 				display: false,
@@ -481,18 +483,35 @@ describe("prompt enrichment environment context", () => {
 					gitBranch: "feature",
 				},
 			}
-			const history = [persistedEntry]
-			firstCtx.sessionManager.buildContextEntries = () => history
-
+			const projectionFor = (entries: CustomMessageEntry[]): SessionProjection => ({
+				entries: entries.map((sourceEntry) => ({
+					sourceEntry,
+					messages: [
+						{
+							role: "custom",
+							customType: sourceEntry.customType,
+							content: sourceEntry.content,
+							display: sourceEntry.display,
+							details: sourceEntry.details,
+							timestamp: Date.parse(sourceEntry.timestamp),
+						},
+					],
+				})),
+				messages: [],
+				thinkingLevel: "off",
+				model: null,
+			})
 			const unchanged = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(unchanged.systemPrompt).toBe(first.systemPrompt)
 			expect(unchanged.message).toBeUndefined()
 
-			const malformedHistory = [{ ...persistedEntry, details: "invalid" }]
-			firstCtx.sessionManager.buildContextEntries = () => malformedHistory
+			const malformedEntry: CustomMessageEntry = { ...persistedEntry, details: "invalid" }
+			firstCtx.sessionManager.buildSessionProjection = vi.fn(() => projectionFor([malformedEntry]))
+			const compacted = handlers.get("session_compact")
+			if (!compacted) throw new Error("session_compact handler was not registered")
+			await compacted({ reason: "manual" }, firstCtx)
 			const recoveredMetadata = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(recoveredMetadata.message?.details).toMatchObject({ gitBranch: "feature", cwd: firstCwd })
-			firstCtx.sessionManager.buildContextEntries = () => history
 
 			writeFileSync(join(firstCwd, ".kimchi"), "not a directory")
 			process.env.KIMCHI_DEBUG_SESSION = "debug-failure"
@@ -625,7 +644,7 @@ describe("prompt enrichment environment context", () => {
 			if (!sessionShutdown) throw new Error("session_shutdown handler was not registered")
 			await sessionShutdown({ reason: "new" }, firstCtx)
 			// The replacement session has no prior environment context.
-			firstCtx.sessionManager.buildContextEntries = () => []
+			firstCtx.sessionManager.buildSessionProjection = vi.fn(() => projectionFor([]))
 			process.env.KIMCHI_CONTEXT_DATE = "2026-01-03"
 			const newSession = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(newSession.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-03")
@@ -637,6 +656,115 @@ describe("prompt enrichment environment context", () => {
 			if (oldDebugSession === undefined) delete process.env.KIMCHI_DEBUG_SESSION
 			else process.env.KIMCHI_DEBUG_SESSION = oldDebugSession
 			for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+		}
+	}, 30_000)
+
+	it("caches the context baseline and refreshes it after compaction or tree navigation", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "kimchi-prompt-environment-cache-"))
+		type StartResult = {
+			systemPrompt: string
+			message?: { customType: string; content: string; display: boolean; details?: unknown }
+		}
+		const oldDate = process.env.KIMCHI_CONTEXT_DATE
+		try {
+			execFileSync("git", ["init", "-b", "main"], { cwd, stdio: "ignore" })
+			process.env.KIMCHI_CONTEXT_DATE = "2026-02-01"
+			const persistedFeature: CustomMessageEntry = {
+				id: "feature-update",
+				parentId: null,
+				timestamp: "1970-01-01T00:00:00.000Z",
+				type: "custom_message",
+				customType: "environment_update",
+				content: "- Git branch: feature",
+				display: false,
+				details: {
+					localDate: "2026-02-01",
+					cwd,
+					documentsDir: join(cwd, ".kimchi", "docs"),
+					isGitRepo: true,
+					gitBranch: "feature",
+				},
+			}
+			const projectionFor = (entries: CustomMessageEntry[]): SessionProjection => ({
+				entries: entries.map((sourceEntry) => ({
+					sourceEntry,
+					messages: [
+						{
+							role: "custom",
+							customType: sourceEntry.customType,
+							content: sourceEntry.content,
+							display: sourceEntry.display,
+							details: sourceEntry.details,
+							timestamp: Date.parse(sourceEntry.timestamp),
+						},
+					],
+				})),
+				messages: [],
+				thinkingLevel: "off",
+				model: null,
+			})
+			const projection = vi.fn(() => projectionFor([]))
+			const ctx = createContext({
+				cwd,
+				hasUI: false,
+				sessionManager: { getSessionId: () => "cache-session", buildSessionProjection: projection },
+			})
+			const { beforeAgentStart, handlers } = buildPromptExtensionWithHandlers()
+			if (!beforeAgentStart) throw new Error("before_agent_start handler was not registered")
+			const messageEnd = handlers.get("message_end")
+			const compact = handlers.get("session_compact")
+			const tree = handlers.get("session_tree")
+			if (!messageEnd || !compact || !tree) throw new Error("environment lifecycle handlers were not registered")
+
+			const initial = (await beforeAgentStart({ messageType: "user" }, ctx)) as StartResult
+			expect(initial.message).toBeUndefined()
+			expect(projection).toHaveBeenCalledTimes(1)
+
+			execFileSync("git", ["switch", "-c", "feature"], { cwd, stdio: "ignore" })
+			const changed = (await beforeAgentStart({ messageType: "user" }, ctx)) as StartResult
+			expect(changed.message?.content).toContain("- Git branch: feature")
+			await messageEnd(
+				{
+					message: {
+						role: "custom",
+						customType: "environment_update",
+						content: changed.message?.content,
+						display: false,
+					},
+				},
+				ctx,
+			)
+
+			const stable = (await beforeAgentStart({ messageType: "user" }, ctx)) as StartResult
+			expect(stable.message).toBeUndefined()
+			expect(projection).toHaveBeenCalledTimes(1)
+
+			await compact({ reason: "manual" }, ctx)
+			const afterCompaction = (await beforeAgentStart({ messageType: "user" }, ctx)) as StartResult
+			expect(projection).toHaveBeenCalledTimes(2)
+			expect(afterCompaction.message?.content).toContain("- Git branch: feature")
+			await messageEnd(
+				{
+					message: {
+						role: "custom",
+						customType: "environment_update",
+						content: afterCompaction.message?.content,
+						display: false,
+					},
+				},
+				ctx,
+			)
+
+			execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], { cwd, stdio: "ignore" })
+			projection.mockImplementation(() => projectionFor([persistedFeature]))
+			await tree({ newLeafId: "feature-update", oldLeafId: null }, ctx)
+			const afterTree = (await beforeAgentStart({ messageType: "user" }, ctx)) as StartResult
+			expect(projection).toHaveBeenCalledTimes(3)
+			expect(afterTree.message?.content).toContain("- Git branch: main")
+		} finally {
+			if (oldDate === undefined) delete process.env.KIMCHI_CONTEXT_DATE
+			else process.env.KIMCHI_CONTEXT_DATE = oldDate
+			rmSync(cwd, { recursive: true, force: true })
 		}
 	}, 30_000)
 })
