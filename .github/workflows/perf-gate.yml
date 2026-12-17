@@ -111,7 +111,7 @@ jobs:
         env:
           # Never interpolate workflow inputs directly into run: blocks.
           CALIBRATE: ${{ github.event.inputs.calibrate }}
-          SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'cold,session,resume,idle,ledger' || 'cold,session,resume,idle' }}
+          SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
         run: |

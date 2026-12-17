@@ -76,9 +76,6 @@ IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
 # Nightly perf-gate.yml runs pass no --reps, so they use this value, and the
 # ratchet requires exactly this many reps per scenario.
 NIGHTLY_REPS = 2
-# PR/local gate runs omit the heavy ledger lane; nightly and calibration runs
-# select it explicitly in perf-gate.yml.
-DEFAULT_SCENARIOS = "cold,session,resume,idle"
 
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
 # post-processor. A metric absent from the table never ratchets. Steps derive
@@ -89,6 +86,8 @@ RATCHET_STEP = {
     # both SoCs); turn is the large, stable side (71.7-72.1G).
     "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
     "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+    # Ledger runs show ~8% instruction and ~7% tree-read spread across reps.
+    "ledger": {"instr": 0.05, "read_mb": 0.05},
 }
 # Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
 # Empty today: no gated metric has an unstable floor. Resume's phases had one
@@ -224,6 +223,32 @@ EXTRACTORS = {
                         "cgroup memory.peak usage high-water across the process tree", (ABS, 6123.0)),
     },
 }
+
+# Named scenario groups keep workflows, calibration and the ratchet on one list.
+SCENARIO_GROUPS = {
+    "standard": ("cold", "session", "resume", "idle"),
+    "all": tuple(EXTRACTORS),
+}
+DEFAULT_SCENARIOS = "standard"
+
+
+def parse_scenarios(spec):
+    """Expand scenario groups/aliases and comma-separated names, preserving order."""
+    selected = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        candidates = SCENARIO_GROUPS.get(token, (token,))
+        for name in candidates:
+            if name not in EXTRACTORS:
+                raise SystemExit(f"unknown scenario(s): {name} (valid: {', '.join(EXTRACTORS)}; "
+                                 f"groups: {', '.join(SCENARIO_GROUPS)})")
+            if name not in selected:
+                selected.append(name)
+    if not selected:
+        raise SystemExit("no scenarios selected")
+    return selected
 
 
 def budget_limit(sc, m, v):
@@ -735,7 +760,8 @@ def main():
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
     ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
-    ap.add_argument("--scenarios", default=DEFAULT_SCENARIOS)
+    ap.add_argument("--scenarios", default=DEFAULT_SCENARIOS,
+                    help="comma list or group alias: standard, all")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
                     help="idle stuck-queue phase window (s): retries retired past the window, work must collapse")
@@ -751,11 +777,7 @@ def main():
     args = ap.parse_args()
     if args.selfcheck:
         sys.exit(run_selfcheck())
-    scenarios = args.scenarios.split(",")
-    unknown_sc = [s for s in scenarios if s not in EXTRACTORS]
-    if unknown_sc:
-        raise SystemExit(f"unknown scenario(s): {', '.join(unknown_sc)} "
-                         f"(valid: {', '.join(EXTRACTORS)})")
+    scenarios = parse_scenarios(args.scenarios)
 
     if args.dry_run and args.calibrate:
         raise SystemExit("refusing --calibrate on --dry-run: calibration requires an exact source measurement")

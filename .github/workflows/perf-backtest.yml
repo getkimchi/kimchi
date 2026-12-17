@@ -23,12 +23,9 @@ on:
           - inline
         default: "worker"
         required: false
-      gate_scenarios:
-        description: "Scenarios to measure: standard (four gate lanes) or ledger (heavy only)"
-        type: choice
-        options:
-          - standard
-          - ledger
+      scenarios:
+        description: "Scenarios to measure: comma-separated names or group alias (standard, all, ledger)"
+        type: string
         default: "standard"
         required: false
 
@@ -109,7 +106,7 @@ jobs:
           # is expanded by GitHub before bash parses it, so a crafted value breaks out of argv.
           REPS: ${{ inputs.reps }}
           CALIBRATE: ${{ inputs.calibrate }}
-          GATE_SCENARIOS: ${{ inputs.gate_scenarios == 'ledger' && 'ledger' || 'cold,session,resume,idle' }}
+          GATE_SCENARIOS: ${{ inputs.scenarios }}
           KIMCHI_PERF_SOURCE_SHA: ${{ matrix.entry.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
           KIMCHI_PERF_RECONCILE_MODE: ${{ matrix.entry.reconcile_mode }}
@@ -121,7 +118,7 @@ jobs:
           python3 tools/perf/gate.py --binary dist/bin/kimchi --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --reps "${REPS:-2}" --scenarios "$GATE_SCENARIOS" ${{ env.CALIBRATE == 'true' && '--calibrate' || '' }}
 
       - name: Advisory lanes
-        if: always() && inputs.gate_scenarios == 'standard'
+        if: always() && (inputs.scenarios == 'standard' || inputs.scenarios == 'all' || contains(inputs.scenarios, 'idle'))
         env:
           ADVISORY_REPS: ${{ inputs.reps }}
         run: |

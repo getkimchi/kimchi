@@ -16,6 +16,7 @@ from unittest import mock
 
 # Import gate and ratchet from the same directory.
 sys.path.insert(0, os.path.dirname(__file__))
+import fixtures
 import gate
 import ratchet as _ratchet
 import stale_pr
@@ -71,29 +72,59 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
             "turn": {"instr": 1_000_000, "cycles": 0, "cpu_ms": 0},
             "peak_mem": 100_000_000,
         }
-    # idle: phase-1 and phase-2 buckets needed for all idle extractors.
-    return {
-        "scenario": "idle",
-        "ok": ok,
-        "counter": counter,
-        "host": host,
-        "buckets": [
-            # Phase 1, bucket 0: skipped by the instr/read_mb extractors.
-            {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0},
-            # Phase 1, bucket 1: counted.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0},
-            # Phase 2, bucket 0: skipped by stuck_instr/stuck_read_mb.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
-            # Phase 2, bucket 1: counted.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
-        ],
-        "pids_peak": 4,
-        "keylat_p95_ms": 5.0,
-    }
+    if scenario == "cold":
+        return {
+            "scenario": "cold",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "keylat_max_ms": 10.0,
+        }
+    if scenario == "ledger":
+        return {
+            "scenario": "ledger",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "fixture_generation": fixtures.LEDGER_GENERATION,
+            "buckets": [
+                # First bucket is skipped by every ledger extractor.
+                {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0, "disk_tree_r": 0,
+                 "disk_w": 0, "desc_disk_w": 0, "disk_tree_w": 0, "p": 1},
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0,
+                 "disk_tree_r": 2_000_000, "disk_w": 1_000_000, "desc_disk_w": 0,
+                 "disk_tree_w": 1_000_000, "p": 1},
+            ],
+            "keylat_p95_ms": 5.0,
+            "keylat_max_ms": 6.0,
+            "peak_mem": 100_000_000,
+        }
+    if scenario == "idle":
+        return {
+            "scenario": "idle",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "buckets": [
+                # Phase 1, bucket 0: skipped by the instr/read_mb extractors.
+                {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0},
+                # Phase 1, bucket 1: counted.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0},
+                # Phase 2, bucket 0: skipped by stuck_instr/stuck_read_mb.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+                # Phase 2, bucket 1: counted.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+            ],
+            "pids_peak": 4,
+            "keylat_p95_ms": 5.0,
+        }
+    raise AssertionError(f"unknown scenario {scenario!r}")
 
 
 def make_night(
@@ -203,7 +234,12 @@ class StepTableChecks(unittest.TestCase):
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
             "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+            "ledger": {"instr": 0.05, "read_mb": 0.05},
         })
+
+    def test_covers_every_gated_scenario(self):
+        self.assertEqual(set(_ratchet.SCENARIOS), set(gate.EXTRACTORS))
+        self.assertIn("ledger", gate.RATCHET_STEP)
 
     def test_keys_exist_and_are_ratio(self):
         """Test that all metrics in RATCHET_STEP exist in EXTRACTORS and are RATIO type."""
@@ -233,10 +269,11 @@ class NightChecks(unittest.TestCase):
     """Checks for the nightly run loader and validity classifier."""
 
     # Default budgets meta used by most tests.
-    _META = {"counter": "cgroup-instructions", "arch": "aarch64"}
+    _META = {"counter": "cgroup-instructions", "arch": "aarch64",
+             "ledger_generation": fixtures.LEDGER_GENERATION}
 
     def test_loads_index_and_records(self):
-        """load_nights returns 2 nights sorted by created_at, each with 3 scenarios."""
+        """load_nights returns 2 nights sorted by created_at with every scenario."""
         with tempfile.TemporaryDirectory() as tmp:
             e1 = make_night(tmp, "r1", "sha1", created_at="2024-01-02T00:00:00Z")
             e2 = make_night(tmp, "r2", "sha2", created_at="2024-01-01T00:00:00Z")
@@ -247,7 +284,7 @@ class NightChecks(unittest.TestCase):
             self.assertEqual(nights[0].run_id, "r2")
             self.assertEqual(nights[1].run_id, "r1")
             for n in nights:
-                self.assertEqual(set(n.records.keys()), {"session", "resume", "idle"})
+                self.assertEqual(set(n.records.keys()), set(_SCENARIOS))
                 for sc in _SCENARIOS:
                     self.assertEqual(len(n.records[sc]), 2)
 
@@ -487,24 +524,16 @@ class NightChecks(unittest.TestCase):
             for _, reason in invalid:
                 self.assertEqual(reason, "measured before the latest budgets.json change")
 
-    def test_extra_scenario_ignored(self):
-        """A ledger.jsonl in the artifact folder does not affect validity or values."""
+    def test_ledger_generation_must_match(self):
+        """A ledger night from another fixture generation cannot lower budgets."""
         with tempfile.TemporaryDirectory() as tmp:
             e = make_night(tmp, "r1", "sha1")
-            # Write a ledger.jsonl that load_nights must not load.
-            ledger_path = os.path.join(tmp, "r1", "ledger.jsonl")
-            with open(ledger_path, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"scenario": "ledger", "ok": False}) + "\n")
             index = _write_index(tmp, [e])
             nights = _ratchet.load_nights(tmp, index)
-            self.assertNotIn("ledger", nights[0].records)
-            reason = _ratchet.invalid_reason(
-                nights[0], self._META, None, True
-            )
-            self.assertIsNone(reason)
-            vals = _ratchet.night_values(nights[0])
-            ledger_keys = [k for k in vals if k[0] == "ledger"]
-            self.assertEqual(ledger_keys, [])
+            self.assertIsNone(_ratchet.invalid_reason(nights[0], self._META, None, True))
+            old_meta = dict(self._META, ledger_generation="old-generation")
+            reason = _ratchet.invalid_reason(nights[0], old_meta, None, True)
+            self.assertIn("ledger generation", reason)
 
     def test_night_values_median(self):
         """RATIO metrics use median across reps; ADD metrics use max."""
@@ -744,7 +773,16 @@ class DecideChecks(unittest.TestCase):
     # Base budgets that cover every EXTRACTORS metric with slack so that
     # individual tests only need to override the limits they care about.
     _BUDGETS = {
-        "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+        "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
+                  "ledger_generation": fixtures.LEDGER_GENERATION},
+        "cold": {"keylat_max_ms": {"limit": 1000.0}},
+        "ledger": {
+            "instr": {"limit": 1000},
+            "read_mb": {"limit": 10.0},
+            "keylat_p95_ms": {"limit": 100.0},
+            "disk_w_mb": {"limit": 93.0},
+            "peak_mem_mb": {"limit": 6123.0},
+        },
         "session": {
             "instr": {"limit": 2_000_000},
             "disk_w_mb": {"limit": 5.0},
@@ -1046,7 +1084,8 @@ class DecideChecks(unittest.TestCase):
 
 _REAL_BUDGETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budgets.json")
 _CALIBRATED = {
-    "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+    "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
+              "ledger_generation": fixtures.LEDGER_GENERATION},
     "session": {
         "instr": {"limit": 2_000_000, "budget_note": "n"},
         "disk_w_mb": {"limit": 41, "budget_note": "n"},
@@ -1640,8 +1679,7 @@ class WorkflowChecks(unittest.TestCase):
         with open(_PERF_GATE_PATH, encoding="utf-8") as f:
             text = f.read()
         expected = ("SCENARIOS: ${{ (github.event_name == 'schedule' || "
-                    "github.event.inputs.calibrate == 'true') && "
-                    "'cold,session,resume,idle,ledger' || 'cold,session,resume,idle' }}")
+                    "github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}")
         self.assertIn(expected, text)
         self.assertEqual(text.count('--scenarios "$SCENARIOS"'), 2)
 

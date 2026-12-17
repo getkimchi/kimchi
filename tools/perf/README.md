@@ -125,12 +125,14 @@ The gate compares against the matching fixture generation.
 Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
-Pull request and local gate runs cover `cold`, `session`, `resume`, and
-`idle`. Nightly perf-gate runs and calibration dispatches also run the heavy
-`ledger` lane, so its budgets gate `master` nightly. The lane compares
-against the matching `ledger-heavy-v2` fixture generation and requires
-explicit measurement identities (CI supplies them). For a local same-tree
-comparison, provide them explicitly:
+Pull request and local gate runs cover the `standard` scenario group
+(`cold`, `session`, `resume`, `idle`). Nightly perf-gate runs and calibration
+dispatches run `all`, adding the heavy `ledger` lane, so its budgets gate
+`master` nightly. `--scenarios` accepts `standard`, `all`, or any
+comma-separated scenario list. The ledger lane compares against the matching
+`ledger-heavy-v2` fixture generation and requires explicit measurement
+identities (CI supplies them). For a local same-tree comparison, provide
+them explicitly:
 
 ```sh
 KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
@@ -147,12 +149,15 @@ calibration. The 100 ms keystroke guard is always preserved.
 
 ```sh
 pnpm run build:binary
-pnpm run perf:gate          # run the standard scenarios, compare medians to budgets
-pnpm run perf:gate --scenarios cold,session,resume,idle,ledger  # include the heavy ledger lane
+pnpm run perf:gate          # standard group, compare medians to budgets
+pnpm run perf:gate --scenarios all  # all five scenarios, including the heavy ledger lane
 pnpm run perf:budgets       # regenerate tools/perf/budgets.json from two green reps
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
 python3 tools/perf/gate.py --dry-run --runs <records.jsonl>  # validate saved measurements
 ```
+
+The manual perf backtest workflow accepts the same `standard`/`all` aliases or
+any comma-separated scenario list through its `scenarios` input.
 
 Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
@@ -200,9 +205,9 @@ backend is for local runs only.
 
 Budgets only go down, and a weekly workflow proposes the change.
 
-The perf gate runs every night on master at 02:43 UTC. Each run uploads
-a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl`,
-`idle.jsonl` and `ledger.jsonl`. The ratchet reads the first three.
+The perf gate runs every night on master at 02:43 UTC with all five
+scenarios. Each run uploads a `perf-gate-runs` artifact with one JSONL per
+scenario, and the ratchet compares every gated scenario.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
 master runs created in the exact 7 days before it starts. The window
@@ -247,7 +252,8 @@ The rule:
   - was measured on a commit that includes the latest `budgets.json`
     change;
   - has every rep of every scenario, all `ok`, with unique rep IDs;
-  - has a positive, finite value for every ratcheted metric in every rep.
+  - has a positive, finite value for every ratcheted metric in every rep;
+  - for the ledger scenario, matches the budgets' fixture generation.
 
   The run result itself is not checked. A night from a failed or
   cancelled run counts when its records meet these rules. A value over
@@ -264,7 +270,7 @@ The rule:
 
 Never ratcheted:
 
-- `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
+- `cold.keylat_max_ms`, `ledger.keylat_p95_ms`, `ledger.disk_w_mb`, `ledger.peak_mem_mb`, `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
 - `idle.pids_peak`: an exact discrete count.
 
 To change a step, edit `RATCHET_STEP` in `gate.py` and the same values

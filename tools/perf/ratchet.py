@@ -24,9 +24,9 @@ from typing import Callable
 from gate import (ABS, ADD, EXTRACTORS, NIGHTLY_REPS, RATCHET_EXCLUDED, RATCHET_STEP,
                   aggregate, collect, dump_budgets, budget_limit)
 
-# Only these three scenarios are compared by the ratchet.
-# Ledger and any future scenarios are silently ignored.
-SCENARIOS = ("session", "resume", "idle")
+# Cover every gated scenario; fixed detectors (cold, ABS metrics) stay unchanged.
+SCENARIOS = ("session", "resume", "idle", "ledger") + tuple(
+    sc for sc in EXTRACTORS if sc not in ("session", "resume", "idle", "ledger"))
 MIN_VALID_NIGHTS = 5
 
 
@@ -152,7 +152,7 @@ def invalid_reason(
     only raise the week max, and a failed scenario already shows as a failed
     or missing rep.
     """
-    # Check 1: all three scenarios must be present.
+    # Check 1: every scenario must be present.
     for sc in SCENARIOS:
         if sc not in night.records:
             return f"missing scenario: {sc}"
@@ -171,6 +171,13 @@ def invalid_reason(
         reps = [rec.get("rep") for rec in night.records[sc]]
         if not all(type(r) is int for r in reps) or sorted(reps) != list(range(NIGHTLY_REPS)):
             return f"incomplete reps in {sc}: got {_sorted_reps(reps)}, want {NIGHTLY_REPS}"
+
+    # The ledger profile is generation-scoped, like the gate's own comparison.
+    expected_generation = meta.get("ledger_generation")
+    for rec in night.records.get("ledger", []):
+        if rec.get("fixture_generation") != expected_generation:
+            return (f"ledger generation {rec.get('fixture_generation')!r}, "
+                    f"budgets use {expected_generation!r}")
 
     # Check 2b: every ratcheted metric must be present and positive and finite
     # in every rep. Only RATCHET_STEP metrics are checked because they are the
