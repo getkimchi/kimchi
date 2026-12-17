@@ -19,10 +19,10 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-let parseYaml
+let parseAllDocuments
 try {
 	const require = createRequire(import.meta.url)
-	parseYaml = require("yaml").parse
+	parseAllDocuments = require("yaml").parseAllDocuments
 } catch (error) {
 	console.error(
 		`check-bridge-pin: could not load the yaml dependency; run pnpm install (${error instanceof Error ? error.message : String(error)})`,
@@ -80,7 +80,13 @@ export function pinCommit(spec) {
 export function lockfilePin(lockfileText, packageJsonSpec) {
 	let lockfile
 	try {
-		lockfile = parseYaml(lockfileText)
+		const documents = parseAllDocuments(lockfileText)
+		for (const document of documents) {
+			if (document.errors.length > 0) throw document.errors[0]
+		}
+		lockfile = documents
+			.map((document) => document.toJS())
+			.find((candidate) => candidate?.importers?.["."]?.dependencies?.[BRIDGE_PACKAGE])
 	} catch (error) {
 		return {
 			error: `could not parse pnpm-lock.yaml: ${error instanceof Error ? error.message : String(error)}`,
@@ -198,6 +204,15 @@ function runSelfTest() {
 			name: "matching package pin passes",
 			given: { packageJsonSpec: SPEC_A, lockfile: lockfile(), bundleScript: PACKAGED },
 			expect: (r) => r.ok === true && r.reason.includes(PIN_A) && r.reason.includes("pnpm-lock.yaml"),
+		},
+		{
+			name: "root importer in a later YAML document passes",
+			given: {
+				packageJsonSpec: SPEC_A,
+				lockfile: `packageManagerDependencies: {}\n---\n${lockfile()}`,
+				bundleScript: PACKAGED,
+			},
+			expect: (r) => r.ok === true,
 		},
 		{
 			name: "a new commit cannot reuse VERSION",
