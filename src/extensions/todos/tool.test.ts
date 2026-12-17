@@ -9,7 +9,6 @@ import { RETIRED_TODO_TOOL_NAMES } from "./session.js"
 import { __resetTodoStore, GLOBAL_TODO_SCOPE, getTodosForScope, subscribeTodoStore } from "./store.js"
 import {
 	codemodeBlockedWorkReminder,
-	isCodemodeBlockedWorkReminder,
 	isTodoConfirmInput,
 	isTodoConfirmResult,
 	registerTodosTool,
@@ -763,8 +762,6 @@ describe("codemode blocked-work reminder wording", () => {
 		)
 		expect(outer).toContain("If this script did not already do so, re-issue it (or its updated equivalent) now")
 		expect(outer).not.toContain("never executed")
-		expect(isCodemodeBlockedWorkReminder(`\n\n${outer}`)).toBe(true)
-		expect(isCodemodeBlockedWorkReminder(nested)).toBe(false)
 	})
 
 	it("anchors the rewrite so reminder-shaped text in a blocked-call preview stays intact", () => {

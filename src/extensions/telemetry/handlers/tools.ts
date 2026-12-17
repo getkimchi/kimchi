@@ -2,7 +2,7 @@ import type { CodemodeToolDetails, ExtensionContext } from "@earendil-works/pi-c
 import { BASH_TIMEOUT_STATUS_PATTERN } from "../../agents/subagent-bash-clamp.js"
 import { FERMENT_V2_TOOL_NAMES } from "../../ferment-v2/constants.js"
 import { isCheckinDeferralReminder } from "../../todos/checkin-gate.js"
-import { isCodemodeBlockedWorkReminder, TODO_TOOL_NAMES } from "../../todos/tool.js"
+import { TODO_TOOL_NAMES } from "../../todos/tool.js"
 import { accumulateToolUsage, handleBashCumulativeMetrics, handleEditCumulativeMetrics } from "../accumulator.js"
 import {
 	computeLineChanges,
@@ -162,7 +162,7 @@ function isTruncatedCodemodeOutput(result: unknown): boolean {
 	let sawHeader = false
 	for (const block of blocks) {
 		if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue
-		if (isCheckinDeferralReminder(block.text) || isCodemodeBlockedWorkReminder(block.text)) continue
+		if (isCheckinDeferralReminder(block.text)) continue
 		if (!sawHeader && (block.text.startsWith("Script completed") || block.text.startsWith("Script failed"))) {
 			sawHeader = true
 			continue

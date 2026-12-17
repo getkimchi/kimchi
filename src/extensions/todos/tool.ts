@@ -25,7 +25,6 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\
 const BLOCKED_WORK_COUNT = String.raw`\d+ tool calls? (?:was|were) blocked by this check-in`
 const BLOCKED_WORK_EXTRACT_RE = new RegExp(` ${BLOCKED_WORK_COUNT} ${escapeRegExp(NESTED_BLOCKED_WORK_STATE)}`)
 const BLOCKED_WORK_OUTER_HEAD_RE = new RegExp(`^(${BLOCKED_WORK_COUNT}) ${escapeRegExp(NESTED_BLOCKED_WORK_STATE)}`)
-const BLOCKED_WORK_OUTER_RE = new RegExp(`^\\s*${BLOCKED_WORK_COUNT} ${escapeRegExp(OUTER_BLOCKED_WORK_STATE)}`)
 const BLOCKED_WORK_REISSUE_TAIL_RE =
 	/ Re-issue (it \(or its updated equivalent\)|them \(or their updated equivalents\)) now — the gate does not replay blocked calls\.$/
 
@@ -64,12 +63,6 @@ export function codemodeBlockedWorkReminder(reminder: string): string {
 			BLOCKED_WORK_REISSUE_TAIL_RE,
 			" If this script did not already do so, re-issue $1 now — the gate does not replay blocked calls.",
 		)
-}
-
-/** True for the harness-owned reminder block appended to an outer codemode
- *  result. Telemetry skips it when reading the script's own output. */
-export function isCodemodeBlockedWorkReminder(text: string): boolean {
-	return BLOCKED_WORK_OUTER_RE.test(text)
 }
 
 /** Live tools — the single registered todo tool. The retired names
