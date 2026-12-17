@@ -162,6 +162,7 @@ function createCtx(overrides?: Partial<ExtensionContext>): ExtensionContext {
 			notify: vi.fn(),
 		} as unknown as ExtensionUIContext,
 		sessionManager: { getSessionId: () => "test-session-id" } as unknown as ExtensionContext["sessionManager"],
+		isProjectTrusted: () => true,
 		...overrides,
 	} as unknown as ExtensionContext
 }

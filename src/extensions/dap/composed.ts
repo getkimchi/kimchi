@@ -35,6 +35,7 @@ const MAX_TRACE_CALLS = 1000
  *  DapToolDeps from tools.ts — the existing deps object can be passed directly. */
 export interface ComposedDeps {
 	cwd: string
+	assertTrusted: () => void
 	getSession: (id: string) => DapSession | undefined
 	launchSession: (opts: {
 		program: string
@@ -198,6 +199,7 @@ async function resolveSession(
 	sessionTimeoutMs?: number,
 ): Promise<{ session: DapSession; shouldTerminate: boolean }> {
 	if (sessionId) {
+		deps.assertTrusted()
 		const session = deps.getSession(sessionId)
 		if (!session) throw new Error(`No DAP session found for sessionId: ${sessionId}`)
 		return { session, shouldTerminate: false }
