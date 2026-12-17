@@ -209,6 +209,47 @@ describe("codemodeFailureReason", () => {
 	})
 })
 
+describe("codemodeFailureReason terminal control sanitization", () => {
+	const TITLE = "\x1b]0;codemode-title\x07" // OSC 0 with BEL
+	const CLIPBOARD = "\x1b]52;c;Y29kZW1vZGU=\x1b\\" // OSC 52 with ST
+	const SGR = "\x1b[48;2;4;5;6m" // CSI SGR
+
+	it("strips an OSC 52 clipboard sequence from the failure reason, keeping surrounding text", () => {
+		expect(codemodeFailureReason(failed(`Script error:\nError: before${CLIPBOARD}after`))).toBe("Error: beforeafter")
+	})
+
+	it("returns undefined when only a CSI SGR sequence remains after sanitization", () => {
+		expect(codemodeFailureReason(failed(`Script error:\n${SGR}`))).toBeUndefined()
+	})
+
+	it("strips an OSC 0 title sequence from the failure reason, keeping surrounding text", () => {
+		expect(codemodeFailureReason(failed(`Script error:\nError: before${TITLE}after`))).toBe("Error: beforeafter")
+	})
+
+	it("returns undefined when only an OSC title sequence remains after sanitization", () => {
+		expect(codemodeFailureReason(failed(`Script error:\n${TITLE}`))).toBeUndefined()
+	})
+
+	it("strips a C1 OSC sequence from the failure reason", () => {
+		// C1 OSC introduction: 0x9D followed by payload + BEL
+		expect(codemodeFailureReason(failed(`Script error:\nError: before\x9d0;c1-title\x07after`))).toBe(
+			"Error: beforeafter",
+		)
+	})
+
+	it("strips an unterminated CSI sequence, consuming the entire tail", () => {
+		expect(codemodeFailureReason(failed(`Script error:\nError: before\x1b[48;2;4;5;6`))).toBe("Error: before")
+	})
+
+	it("truncates to 120 code points after sanitization, not before", () => {
+		const raw = `${CLIPBOARD}${"+".repeat(121)}`
+		const result = codemodeFailureReason(failed(`Script error:\nError: ${raw}`))
+		expect(result).toHaveLength(120)
+		expect(result?.endsWith("…")).toBe(true)
+		expect(result?.startsWith("Error: +")).toBe(true)
+	})
+})
+
 describe("truncateForDisplay", () => {
 	it("keeps text within the limit unchanged", () => {
 		expect(truncateForDisplay("abc", 3)).toBe("abc")

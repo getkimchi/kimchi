@@ -143,6 +143,40 @@ describe("AgentWidget token display", () => {
 	})
 })
 
+describe("AgentWidget terminal controls", () => {
+	const ATTACK = "\x1b]0;widget-title\x07\x1b]52;c;d2lkZ2V0\x1b\\\x1b[31m"
+
+	it.each(["running", "completed"])("removes them from the description of a %s agent", (status) => {
+		const record = {
+			id: "ctl-1",
+			type: "general-purpose",
+			description: `find${ATTACK} files`,
+			status,
+			visibility: "user",
+			toolUses: 0,
+			startedAt: 1_000,
+			completedAt: status === "completed" ? 2_000 : undefined,
+			lifetimeUsage: ZERO_USAGE,
+		}
+		const manager = { listAgents: () => [record] } as unknown as AgentManager
+
+		const rendered = renderOnce(manager, new Map(), status === "completed" ? "ctl-1" : undefined)
+
+		expect(rendered).toContain("find files")
+		expect(rendered).not.toContain("\x1b]")
+		expect(rendered).not.toContain("\x1b[31m")
+		expect(record.description).toBe(`find${ATTACK} files`)
+	})
+
+	it("removes them from the activity line, before the length limit", () => {
+		expect(describeActivity(new Map(), `${ATTACK}${"a".repeat(60)}`)).toBe("a".repeat(60))
+	})
+
+	it("skips a line with only controls and shows the next readable line", () => {
+		expect(describeActivity(new Map(), `${ATTACK}\nreadable`)).toBe("readable")
+	})
+})
+
 describe("AgentWidget todo crowding", () => {
 	it("holds one crowding claim while shown and releases it exactly once", () => {
 		const release = vi.fn()
