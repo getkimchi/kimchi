@@ -35,6 +35,7 @@ import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
 import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
+import { installForeignSessionPatches } from "./foreign-session-patch.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
 import { pinProjectTrustResolution } from "./project-scope-trust.js"
@@ -862,6 +863,7 @@ async function cliMain(): Promise<void> {
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			installForeignSessionPatches()
 			const reviewRequiredError = printReviewRequiredError(rawArgs)
 			if (reviewRequiredError) throw new Error(reviewRequiredError)
 			const resourceOptions = getParsedCliArgs().options
