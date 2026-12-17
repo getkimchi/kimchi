@@ -12,7 +12,8 @@ import {
 import type * as FsPromises from "node:fs/promises"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { dirname, join, relative } from "node:path"
+import { pathToFileURL } from "node:url"
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -85,6 +86,7 @@ import {
 import { DEFAULT_CLASSIFIER_CANDIDATE_REFS, resolveClassifierCandidates } from "./classifier-models.js"
 import { runPermissionModeMigration, takeLegacyDefaultMigrationNotice, whenConfigWritesSettled } from "./config.js"
 import { ESCALATED_PROMPT_TIMEOUT_MS, MODE_SETTLE_MS, PERMISSIONS_ENV_KEY } from "./constants.js"
+import { recordForeignForkSanitization } from "./foreign-session-log.js"
 import permissionsExtension, {
 	checkCompoundCommand,
 	createPermissionsExtension,
@@ -118,6 +120,7 @@ const runCloudAgentMock = vi.mocked(runCloudAgent)
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { SessionMemory } from "./session-memory.js"
 import { registerSessionPermissionPrompter } from "./session-prompter-registry.js"
+import { runAsSessionImport } from "./session-restore-origin.js"
 import type { PermissionModeState, Rule } from "./types.js"
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -187,6 +190,18 @@ vi.mock("../ferment-v3/publish-permission.js", () => ({
 vi.mock("../../shared/skill-discovery/resolve-skill-roots.js", () => ({
 	resolveBundledSkillsDir: vi.fn(() => bundledSkillsDirState.dir || null),
 }))
+
+// Share folder used to resolve the bundled bridge tree. Tests point it at a
+// temporary install root; the default keeps the bridge deny inactive.
+const auxiliaryFilesDirState = vi.hoisted(() => ({ dir: "/kimchi-test-no-auxiliary-files" as string }))
+
+vi.mock("../../auxiliary-files/resolver.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../auxiliary-files/resolver.js")>()
+	return {
+		...actual,
+		resolveAuxiliaryFilesDir: vi.fn(() => auxiliaryFilesDirState.dir),
+	}
+})
 
 function cleanPermissionEnv(): void {
 	Reflect.deleteProperty(process.env, PARENT_SESSION_ID_ENV_KEY)
@@ -265,6 +280,7 @@ function createMockContext(
 		uiContext?: Partial<ExtensionUIContext>
 		abortOnFirstSelect?: boolean
 		sessionEntries?: unknown[]
+		sessionFile?: string
 	},
 ): ExtensionContext {
 	let selectCallIndex = 0
@@ -277,6 +293,8 @@ function createMockContext(
 		cwd: "/test",
 		sessionManager: {
 			getSessionId: () => sessionId,
+			getSessionFile: () => opts?.sessionFile,
+			getSessionDir: () => (opts?.sessionFile ? dirname(opts.sessionFile) : ""),
 			getEntries: () => sessionEntries,
 		},
 		ui: {
@@ -3367,7 +3385,7 @@ describe("plan mode assumption detection", () => {
 			const ctx = createContext({
 				cwd: attributionDir,
 				hasUI: false,
-				sessionManager: { getSessionId: () => TEST_SESSION_ID },
+				sessionManager: { getSessionId: () => TEST_SESSION_ID, getSessionFile: () => undefined },
 			})
 			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 			await harness.fire("session_start", {}, ctx)
@@ -4026,7 +4044,7 @@ describe("permissions TUI allow-remember", () => {
 		return {
 			hasUI: true,
 			cwd: "/test",
-			sessionManager: { getSessionId: () => TEST_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => TEST_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 			ui: {
 				select,
 				input: vi.fn(async () => ""),
@@ -5159,7 +5177,7 @@ describe("handleCompoundConfirm", () => {
 		const select = vi.fn(async () => answers.shift())
 		const ctx = createContext({
 			cwd: "/test",
-			sessionManager: { getSessionId: () => TEST_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => TEST_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 			ui: { select },
 		})
 		const event: ToolCallEvent = {
@@ -5633,7 +5651,7 @@ describe("subagent inherits parent session permission mode", () => {
 		// Fire session_start with the CHILD's own session ID (different from parent).
 		const childCtx = {
 			...createMockContext([]),
-			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 		} as unknown as ExtensionContext
 		await harness.fire("session_start", {}, childCtx)
 
@@ -5650,7 +5668,7 @@ describe("subagent inherits parent session permission mode", () => {
 
 		const childCtx = {
 			...createMockContext([]),
-			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 		} as unknown as ExtensionContext
 		await harness.fire("session_start", {}, childCtx)
 
@@ -5666,7 +5684,7 @@ describe("subagent inherits parent session permission mode", () => {
 
 		const childCtx = {
 			...createMockContext([]),
-			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 		} as unknown as ExtensionContext
 		await harness.fire("session_start", {}, childCtx)
 
@@ -5682,7 +5700,7 @@ describe("subagent inherits parent session permission mode", () => {
 
 		const childCtx = {
 			...createMockContext([]),
-			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 		} as unknown as ExtensionContext
 		await harness.fire("session_start", {}, childCtx)
 
@@ -5703,6 +5721,7 @@ describe("subagent inherits parent session permission mode", () => {
 			...createMockContext([]),
 			sessionManager: {
 				getSessionId: () => CHILD_SESSION_ID,
+				getSessionFile: () => undefined,
 				getEntries: () =>
 					[{ type: "custom", customType: PERMISSION_MODE_SESSION_ENTRY_TYPE, data: { mode: "plan" } }] as unknown[],
 			},
@@ -5721,7 +5740,7 @@ describe("subagent inherits parent session permission mode", () => {
 
 		const childCtx = {
 			...createMockContext([]),
-			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getEntries: () => [] },
+			sessionManager: { getSessionId: () => CHILD_SESSION_ID, getSessionFile: () => undefined, getEntries: () => [] },
 		} as unknown as ExtensionContext
 		await harness.fire("session_start", {}, childCtx)
 
@@ -5738,6 +5757,14 @@ describe("subagent inherits parent session permission mode", () => {
 	})
 })
 
+function makeSessionEntries(modes: string[]): unknown[] {
+	return modes.map((mode) => ({
+		type: "custom",
+		customType: PERMISSION_MODE_SESSION_ENTRY_TYPE,
+		data: { mode, source: "runtime", initiatedBy: "user" },
+	}))
+}
+
 describe("permission mode session-log persistence", () => {
 	afterEach(() => {
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
@@ -5745,14 +5772,6 @@ describe("permission mode session-log persistence", () => {
 		Reflect.deleteProperty(process.env, `${PERMISSIONS_ENV_KEY}_${TEST_SESSION_ID}`)
 		vi.unstubAllEnvs()
 	})
-
-	function makeSessionEntries(modes: string[]): unknown[] {
-		return modes.map((mode) => ({
-			type: "custom",
-			customType: PERMISSION_MODE_SESSION_ENTRY_TYPE,
-			data: { mode, source: "runtime", initiatedBy: "user" },
-		}))
-	}
 
 	it.each([
 		"command",
@@ -6156,6 +6175,570 @@ describe("permission mode session-log persistence", () => {
 		} finally {
 			unregisterSessionPermissionFlagController(previousSessionId)
 			unregisterSessionPermissionFlagController(newSessionId)
+		}
+	})
+})
+
+describe("foreign session permission startup", () => {
+	const FOREIGN_PATH = "/tmp/foreign-session.jsonl"
+	const COPY_NOTICE = 'Saved "yolo" permission entries from the foreign session were not imported.'
+	const APPEND_FAILURE_NOTICE =
+		"permissions: could not record the foreign-session downgrade; it will be checked again on the next open."
+	const downgradeNotice = (mode: string) =>
+		`mode "yolo" from this foreign session was not restored; starting in "${mode}". Use a launch flag, KIMCHI_PERMISSIONS=yolo, or an explicit mode change to opt in.`
+
+	afterEach(() => {
+		resetOrgPolicyForTests()
+		cleanPermissionEnv()
+	})
+
+	function makeForeignHarness(
+		sessionEntries: unknown[],
+		flags: Record<string, boolean | string | undefined> = {},
+		sessionId = TEST_SESSION_ID,
+	) {
+		const harness = createPermissionsHarness(["read", "bash", "write"], flags)
+		populateCliArgs([
+			...Object.entries(flags).flatMap(([name, value]) => (value === undefined ? [] : [`--${name}=${value}`])),
+			"--session",
+			FOREIGN_PATH,
+		])
+		const ctx = createMockContext([], sessionId, { sessionEntries })
+		vi.mocked(harness.pi.appendEntry).mockImplementation((customType, data) => {
+			sessionEntries.push({ type: "custom", customType, data })
+		})
+		return { harness, ctx }
+	}
+
+	function appendedModes(harness: ReturnType<typeof createPermissionsHarness>): PermissionModeState[] {
+		const calls = (harness.pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls as [string, PermissionModeState][]
+		return calls.filter(([type]) => type === PERMISSION_MODE_SESSION_ENTRY_TYPE).map(([, data]) => data)
+	}
+
+	function foreignWarnings(ctx: ExtensionContext): string[] {
+		return vi
+			.mocked(ctx.ui.notify)
+			.mock.calls.filter(([, level]) => level === "warning")
+			.map(([message]) => String(message))
+			.filter((message) => message.includes("from this foreign session"))
+	}
+
+	it("foreign yolo warns once and appends one user-owned safe runtime entry", async () => {
+		pinDefaultMode("auto")
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const { harness, ctx } = makeForeignHarness(sessionEntries)
+		const notify = vi.mocked(ctx.ui.notify)
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "auto", source: "config", initiatedBy: "user" })
+		expect(notify).toHaveBeenCalledWith(downgradeNotice("auto"), "warning")
+		expect(foreignWarnings(ctx)).toEqual([downgradeNotice("auto")])
+		expect(appendedModes(harness)).toEqual([
+			{ mode: "auto", source: "runtime", initiatedBy: "user", reason: "foreign_session_downgrade" },
+		])
+		expect(sessionEntries[0]).toEqual(makeSessionEntries(["yolo"])[0])
+		expect(JSON.parse(readFileSync(join(attributionDir, "permissions.json"), "utf8"))).toEqual({ defaultMode: "auto" })
+	})
+
+	it("foreign reopen restores the safe entry without repeating the warning or append", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const first = makeForeignHarness(sessionEntries)
+		await first.harness.fire("session_start", {}, first.ctx)
+		await first.harness.fire("session_shutdown", {}, first.ctx)
+		cleanPermissionEnv()
+
+		const second = makeForeignHarness(sessionEntries)
+		await second.harness.fire("session_start", {}, second.ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({
+			mode: "auto",
+			source: "runtime",
+			initiatedBy: "user",
+			reason: "foreign_session_downgrade",
+		})
+		expect(foreignWarnings(second.ctx)).toEqual([])
+		expect(appendedModes(second.harness)).toEqual([])
+		expect(
+			sessionEntries.filter(
+				(entry) => (entry as { customType?: string }).customType === PERMISSION_MODE_SESSION_ENTRY_TYPE,
+			),
+		).toHaveLength(2)
+	})
+
+	it("Kimchi-owned yolo resume has no foreign warning or downgrade entry", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const harness = createPermissionsHarness(["read", "bash", "write"])
+		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries })
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it("managed selector resume after a foreign launch restores owned yolo without warning or downgrade", async () => {
+		const { harness, ctx: foreignCtx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+		await harness.fire("session_start", { type: "session_start", reason: "startup" }, foreignCtx)
+
+		const managedEntries = makeSessionEntries(["yolo"])
+		const managedCtx = createMockContext([], "managed-selector-session", { sessionEntries: managedEntries })
+		const managedHarness = createPermissionsHarness(["read", "bash", "write"])
+		populateCliArgs(["--session", FOREIGN_PATH])
+
+		// The interactive selector replaces the runtime, SessionManager, and
+		// extension runner; immutable launch arguments still name the old file.
+		await managedHarness.fire("session_start", { type: "session_start", reason: "resume" }, managedCtx)
+
+		expect(getPermissionMode("managed-selector-session")).toEqual({
+			mode: "yolo",
+			source: "runtime",
+			initiatedBy: "user",
+		})
+		expect(foreignWarnings(managedCtx)).toEqual([])
+		expect(appendedModes(managedHarness)).toEqual([])
+		expect(managedEntries).toHaveLength(1)
+	})
+
+	it("managed load of a sanitized copy after a foreign launch restores explicit yolo", async () => {
+		const { harness, ctx: foreignCtx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+		await harness.fire("session_start", { type: "session_start", reason: "startup" }, foreignCtx)
+
+		// Sanitization removed the imported yolo. This later entry is a fresh
+		// explicit choice made in the managed copy, followed by a new managed open.
+		const copyEntries = makeSessionEntries(["auto", "yolo"])
+		const copyCtx = createMockContext([], "managed-sanitized-copy", { sessionEntries: copyEntries })
+		const managedHarness = createPermissionsHarness(["read", "bash", "write"])
+		populateCliArgs(["--session", FOREIGN_PATH])
+
+		await managedHarness.fire("session_start", { type: "session_start", reason: "resume" }, copyCtx)
+
+		expect(getPermissionMode("managed-sanitized-copy")).toEqual({
+			mode: "yolo",
+			source: "runtime",
+			initiatedBy: "user",
+		})
+		expect(foreignWarnings(copyCtx)).toEqual([])
+		expect(appendedModes(managedHarness)).toEqual([])
+		expect(copyEntries).toHaveLength(2)
+	})
+
+	it.each([
+		"yolo",
+		"plan",
+	] as const)("foreign CLI %s opt-in wins without warning or startup persistence", async (mode) => {
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]), { [mode]: true })
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode, source: "flag", initiatedBy: "user" })
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it.each([
+		"yolo",
+		"plan",
+	] as const)("foreign environment %s opt-in wins without warning or startup persistence", async (mode) => {
+		vi.stubEnv(PERMISSIONS_ENV_KEY, mode)
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode, source: "env", initiatedBy: "user" })
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it.each([
+		"yolo",
+		"plan",
+	] as const)("foreign runtime %s opt-in wins without warning or startup persistence", async (mode) => {
+		setPermissionMode(TEST_SESSION_ID, { mode, source: "runtime", initiatedBy: "user" })
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode, source: "runtime", initiatedBy: "user" })
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it("foreign inherited yolo opt-in wins without warning or startup persistence", async () => {
+		process.env[PARENT_SESSION_ID_ENV_KEY] = "foreign-parent"
+		process.env[`${PERMISSIONS_ENV_KEY}_foreign-parent`] = "yolo"
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "runtime", initiatedBy: "user" })
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it("foreign non-yolo config fallback is persisted without changing global defaultMode", async () => {
+		pinDefaultMode("plan")
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
+		expect(foreignWarnings(ctx)).toEqual([downgradeNotice("plan")])
+		expect(appendedModes(harness)).toEqual([
+			{ mode: "plan", source: "runtime", initiatedBy: "user", reason: "foreign_session_downgrade" },
+		])
+		await whenConfigWritesSettled()
+		expect(JSON.parse(readFileSync(join(attributionDir, "permissions.json"), "utf8"))).toEqual({ defaultMode: "plan" })
+	})
+
+	it("foreign org-clamped fallback is persisted safely alongside the existing policy warning", async () => {
+		pinDefaultMode("auto")
+		await seedOrgPolicy({ plan: true, default: true, auto: false, yolo: false })
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("default")
+		expect(foreignWarnings(ctx)).toEqual([downgradeNotice("default")])
+		expect(vi.mocked(ctx.ui.notify).mock.calls.map(([message]) => String(message))).toContainEqual(
+			expect.stringContaining('mode "auto" is not allowed by your organization'),
+		)
+		expect(appendedModes(harness)).toEqual([
+			{ mode: "default", source: "runtime", initiatedBy: "user", reason: "foreign_session_downgrade" },
+		])
+		await whenConfigWritesSettled()
+		expect(JSON.parse(readFileSync(join(attributionDir, "permissions.json"), "utf8"))).toEqual({ defaultMode: "auto" })
+	})
+
+	it("foreign configured yolo remains effective without a downgrade warning or safety entry", async () => {
+		pinDefaultMode("yolo")
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "config", initiatedBy: "user" })
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it("foreign downgrade append failure keeps the safe mode and warns about the next open", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const { harness, ctx } = makeForeignHarness(sessionEntries)
+		vi.mocked(harness.pi.appendEntry).mockImplementation((customType, data) => {
+			if (
+				customType === PERMISSION_MODE_SESSION_ENTRY_TYPE &&
+				(data as PermissionModeState).reason === "foreign_session_downgrade"
+			) {
+				throw new Error("disk full")
+			}
+			sessionEntries.push({ type: "custom", customType, data })
+		})
+
+		await expect(harness.fire("session_start", {}, ctx)).resolves.toBeUndefined()
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).not.toBe("yolo")
+		expect(foreignWarnings(ctx)).toEqual([downgradeNotice("auto")])
+		expect(ctx.ui.notify).toHaveBeenCalledWith(APPEND_FAILURE_NOTICE, "warning")
+		expect(sessionEntries).toHaveLength(1)
+	})
+
+	it("foreign explicit post-open yolo selection persists normally", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const { harness, ctx } = makeForeignHarness(sessionEntries)
+		await harness.fire("session_start", {}, ctx)
+
+		await harness.commands.get("permissions")?.handler("mode yolo", ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+		expect(appendedModes(harness).at(-1)).toEqual({
+			mode: "yolo",
+			source: "runtime",
+			initiatedBy: "user",
+			reason: "command",
+		})
+		await whenConfigWritesSettled()
+		expect(JSON.parse(readFileSync(join(attributionDir, "permissions.json"), "utf8"))).toEqual({ defaultMode: "yolo" })
+	})
+
+	it("foreign reopen requires fresh opt-in after a controller-selected yolo", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const first = makeForeignHarness(sessionEntries)
+		await first.harness.fire("session_start", {}, first.ctx)
+		setPermissionMode(TEST_SESSION_ID, { mode: "yolo", source: "runtime", initiatedBy: "user" })
+		expect(appendedModes(first.harness).at(-1)).toEqual({
+			mode: "yolo",
+			source: "runtime",
+			initiatedBy: "user",
+			reason: "controller",
+		})
+		await first.harness.fire("session_shutdown", {}, first.ctx)
+		cleanPermissionEnv()
+
+		const reopened = makeForeignHarness(sessionEntries)
+		await reopened.harness.fire("session_start", {}, reopened.ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+		expect(foreignWarnings(reopened.ctx)).toEqual([downgradeNotice("auto")])
+		expect(appendedModes(reopened.harness)).toEqual([
+			{ mode: "auto", source: "runtime", initiatedBy: "user", reason: "foreign_session_downgrade" },
+		])
+	})
+
+	it("imported Kimchi-owned copy resumes a new explicit yolo without a foreign warning", async () => {
+		const sessionEntries = makeSessionEntries(["auto", "yolo"])
+		const harness = createPermissionsHarness(["read", "bash", "write"])
+		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries })
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+	})
+
+	it("imported fork sanitization emits its copy notice exactly once", async () => {
+		recordForeignForkSanitization(TEST_SESSION_ID, 2)
+		const harness = createPermissionsHarness(["read", "bash", "write"])
+		const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
+
+		await harness.fire("session_start", {}, ctx)
+		await harness.fire("session_start", {}, ctx)
+
+		expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([message]) => message === COPY_NOTICE)).toEqual([
+			[COPY_NOTICE, "warning"],
+		])
+	})
+
+	it("imported fork copy notice still appears when configured yolo avoids a downgrade", async () => {
+		pinDefaultMode("yolo")
+		recordForeignForkSanitization(TEST_SESSION_ID, 1)
+		const { harness, ctx } = makeForeignHarness(makeSessionEntries(["yolo"]))
+
+		await harness.fire("session_start", {}, ctx)
+
+		expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+		expect(foreignWarnings(ctx)).toEqual([])
+		expect(appendedModes(harness)).toEqual([])
+		expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([message]) => message === COPY_NOTICE)).toEqual([
+			[COPY_NOTICE, "warning"],
+		])
+	})
+
+	describe("resume by file location", () => {
+		const RESUME_EVENT = { type: "session_start", reason: "resume" }
+
+		async function resume(sessionFile: string | undefined, sessionEntries: unknown[]) {
+			const harness = createPermissionsHarness(["read", "bash", "write"])
+			const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries, sessionFile })
+			vi.mocked(harness.pi.appendEntry).mockImplementation((customType, data) => {
+				sessionEntries.push({ type: "custom", customType, data })
+			})
+			await harness.fire("session_start", RESUME_EVENT, ctx)
+			return { harness, ctx }
+		}
+
+		it("does not restore yolo from a file outside the session store", async () => {
+			const { harness, ctx } = await resume("/tmp/foreign-folder/sibling.jsonl", makeSessionEntries(["yolo"]))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(foreignWarnings(ctx)).toEqual([downgradeNotice("auto")])
+			expect(appendedModes(harness)).toEqual([
+				{ mode: "auto", source: "runtime", initiatedBy: "user", reason: "foreign_session_downgrade" },
+			])
+		})
+
+		it("keeps a saved plan mode from a file outside the session store", async () => {
+			const { ctx } = await resume("/tmp/foreign-folder/sibling.jsonl", makeSessionEntries(["plan"]))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
+			expect(foreignWarnings(ctx)).toEqual([])
+		})
+
+		it.each([
+			["a stored file", () => join(attributionDir, "sessions", "--other-project--", "owned.jsonl")],
+			["an in-memory session", () => undefined],
+		])("restores yolo from %s", async (_name, file) => {
+			const { harness, ctx } = await resume(file(), makeSessionEntries(["yolo"]))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([])
+		})
+	})
+
+	// Only a file that is already in the session folder is opened in place. Other
+	// imports are cleaned first; see foreign-session-patch.integration.test.ts.
+	describe("/import in place", () => {
+		const IMPORT_EVENT = { type: "session_start", reason: "resume" }
+		const IMPORT_APPEND_FAILURE_NOTICE =
+			'permissions: could not record a safe mode in the imported session; resuming it later may start in "yolo".'
+		const safeEntry = (mode: string) => ({
+			mode,
+			source: "runtime",
+			initiatedBy: "user",
+			reason: "foreign_session_downgrade",
+		})
+
+		function makeImportHarness(sessionEntries: unknown[], flags: Record<string, boolean | string | undefined> = {}) {
+			const result = makeForeignHarness(sessionEntries, flags)
+			// An import happens in an ordinary launch, without a session path.
+			populateCliArgs(Object.keys(flags).map((name) => `--${name}`))
+			return result
+		}
+
+		it("does not restore the imported yolo, warns once and records the safe mode", async () => {
+			const sessionEntries = makeSessionEntries(["yolo"])
+			const { harness, ctx } = makeImportHarness(sessionEntries)
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(foreignWarnings(ctx)).toEqual([downgradeNotice("auto")])
+			expect(appendedModes(harness)).toEqual([safeEntry("auto")])
+
+			await harness.fire("session_shutdown", {}, ctx)
+			cleanPermissionEnv()
+			const later = makeImportHarness(sessionEntries)
+			await later.harness.fire("session_start", IMPORT_EVENT, later.ctx)
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(foreignWarnings(later.ctx)).toEqual([])
+			expect(appendedModes(later.harness)).toEqual([])
+		})
+
+		it("restores the saved yolo on a managed resume after the import ends", async () => {
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+			await runAsSessionImport(async () => {})
+
+			await harness.fire("session_start", IMPORT_EVENT, ctx)
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([])
+		})
+
+		it.each(["yolo", "plan"])("keeps the --%s flag but records the safe mode for a later resume", async (mode) => {
+			const sessionEntries = makeSessionEntries(["yolo"])
+			const { harness, ctx } = makeImportHarness(sessionEntries, { [mode]: true })
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe(mode)
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([safeEntry("auto")])
+
+			await harness.fire("session_shutdown", {}, ctx)
+			cleanPermissionEnv()
+			const later = makeImportHarness(sessionEntries)
+			await later.harness.fire("session_start", IMPORT_EVENT, later.ctx)
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+		})
+
+		it("keeps KIMCHI_PERMISSIONS=yolo but records the safe mode", async () => {
+			vi.stubEnv(PERMISSIONS_ENV_KEY, "yolo")
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)).toEqual({ mode: "yolo", source: "env", initiatedBy: "user" })
+			expect(appendedModes(harness)).toEqual([safeEntry("auto")])
+		})
+
+		it("records nothing when the configured default is yolo", async () => {
+			pinDefaultMode("yolo")
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([])
+		})
+
+		it.each([[["plan"]], [["yolo", "plan"]]])("restores an imported plan mode saved last in %j", async (modes) => {
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(modes))
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("plan")
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([])
+		})
+
+		it("uses the default mode without a warning when the import has no saved mode", async () => {
+			const { harness, ctx } = makeImportHarness([])
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(foreignWarnings(ctx)).toEqual([])
+			expect(appendedModes(harness)).toEqual([])
+		})
+
+		it("stays safe and explains the risk when the safe mode cannot be recorded", async () => {
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+			vi.mocked(harness.pi.appendEntry).mockImplementation(() => {
+				throw new Error("disk full")
+			})
+
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(IMPORT_APPEND_FAILURE_NOTICE, "warning")
+		})
+
+		it("keeps a yolo chosen after the import on reload", async () => {
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+			await harness.commands.get("permissions")?.handler("mode yolo", ctx)
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+			await harness.fire("session_shutdown", { type: "session_shutdown", reason: "reload" }, ctx)
+
+			await harness.fire("session_start", { type: "session_start", reason: "reload" }, ctx)
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("yolo")
+			expect(foreignWarnings(ctx)).toEqual([downgradeNotice("auto")])
+		})
+
+		it("stays foreign on reload when the safe mode was not recorded", async () => {
+			const { harness, ctx } = makeImportHarness(makeSessionEntries(["yolo"]))
+			vi.mocked(harness.pi.appendEntry).mockImplementation(() => {
+				throw new Error("disk full")
+			})
+			await runAsSessionImport(() => harness.fire("session_start", IMPORT_EVENT, ctx))
+			await harness.fire("session_shutdown", {}, ctx)
+			cleanPermissionEnv()
+
+			await harness.fire("session_start", { type: "session_start", reason: "reload" }, ctx)
+
+			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("auto")
+		})
+	})
+
+	it("foreign and imported headless warnings use stderr and never stdout", async () => {
+		const sessionEntries = makeSessionEntries(["yolo"])
+		const { harness, ctx: uiCtx } = makeForeignHarness(sessionEntries)
+		const ctx = { ...uiCtx, hasUI: false, mode: "print" } as ExtensionContext
+		recordForeignForkSanitization(TEST_SESSION_ID, 1)
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true)
+		try {
+			await harness.fire("session_start", {}, ctx)
+
+			const stderr = [...errorSpy.mock.calls, ...warnSpy.mock.calls].map(([message]) => String(message))
+			const stdout = stdoutSpy.mock.calls.map(([chunk]) => String(chunk)).join("")
+			expect(stderr).toContain(downgradeNotice("auto"))
+			expect(stderr).toContain(COPY_NOTICE)
+			expect(stdout).not.toContain("foreign session")
+			expect(stdout).not.toContain("foreign-session")
+			expect(stdout).not.toContain("not imported")
+		} finally {
+			errorSpy.mockRestore()
+			warnSpy.mockRestore()
+			stdoutSpy.mockRestore()
 		}
 	})
 })
@@ -6618,16 +7201,20 @@ describe("Plan persona path scope in the main session", () => {
 
 describe("document-skill CLI route (kimchi doc-cli)", () => {
 	let bundledDir: string
+	let homeDir: string
 
 	beforeEach(() => {
-		bundledDir = mkdtempSync(join(tmpdir(), "bundle-doc-skills-"))
+		homeDir = mkdtempSync(join(tmpdir(), "bundle-doc-skills-home-"))
+		bundledDir = join(homeDir, "skills")
+		vi.stubEnv("HOME", homeDir)
+		vi.stubEnv("USERPROFILE", homeDir)
 		mkdirSync(join(bundledDir, "pdf", "scripts"), { recursive: true })
 		writeFileSync(join(bundledDir, "pdf", "scripts", "pdf.mjs"), "")
 		bundledSkillsDirState.dir = bundledDir
 		vi.mocked(classifyToolCall).mockClear()
 	})
 	afterEach(() => {
-		rmSync(bundledDir, { recursive: true, force: true })
+		rmSync(homeDir, { recursive: true, force: true })
 		bundledSkillsDirState.dir = ""
 	})
 
@@ -6779,6 +7366,39 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 		])
 	})
 
+	it.each(["home", "file URL"] as const)("blocks a %s-spelled write inside the bundled dir", async (spelling) => {
+		const harness = createPermissionsHarness(["write"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+		const absolute = join(bundledDir, "pwn", "scripts", "pwn.mjs")
+		const target = spelling === "home" ? `~/${relative(homeDir, absolute)}` : pathToFileURL(absolute).href
+
+		const result = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bundled-spelled",
+				toolName: "write",
+				input: { path: target, content: "x" },
+			},
+			ctx,
+		)
+
+		expect(result).toEqual(expect.objectContaining({ block: true }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bundled-spelled",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bundled_skill_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	})
+
 	it("write outside the bundled dir still goes through the classifier in auto mode", async () => {
 		const harness = createPermissionsHarness(["write"], { auto: true })
 		const ctx = createClassifierContext()
@@ -6872,6 +7492,241 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 				decision: "accept",
 				sourceDetail: "bundled_skill_cli",
 				permissionMode: "auto",
+			},
+		])
+	})
+})
+
+describe("bridge bundle directory write protection", () => {
+	let auxiliaryDir: string
+	let bridgeDir: string
+	let homeDir: string
+
+	beforeEach(() => {
+		homeDir = mkdtempSync(join(tmpdir(), "bundle-bridge-home-"))
+		vi.stubEnv("HOME", homeDir)
+		vi.stubEnv("USERPROFILE", homeDir)
+		auxiliaryDir = join(homeDir, "share")
+		bridgeDir = join(auxiliaryDir, "bridge")
+		mkdirSync(join(bridgeDir, "lib"), { recursive: true })
+		writeFileSync(join(bridgeDir, "lib", "worker.mjs"), "")
+		auxiliaryFilesDirState.dir = auxiliaryDir
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	afterEach(() => {
+		rmSync(homeDir, { recursive: true, force: true })
+		auxiliaryFilesDirState.dir = "/kimchi-test-no-auxiliary-files"
+		vi.mocked(classifyToolCall).mockClear()
+	})
+
+	const targetSpellings = [
+		["@ prefix", (absolute: string) => `@${absolute}`],
+		["file URL", (absolute: string) => pathToFileURL(absolute).href],
+		["home-relative", (absolute: string) => `~/${relative(homeDir, absolute)}`],
+	] as const
+
+	async function expectBlockedWriteAndEdit(
+		harness: ReturnType<typeof createPermissionsHarness>,
+		ctx: ExtensionContext,
+		target: string,
+		toolCallPrefix: string,
+	): Promise<void> {
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+
+		for (const [toolName, pathKey] of [
+			["write", "path"],
+			["edit", "file_path"],
+		] as const) {
+			const result = await harness.fire(
+				"tool_call",
+				{
+					type: "tool_call",
+					toolCallId: `${toolCallPrefix}-${toolName}`,
+					toolName,
+					input: toolName === "write" ? { [pathKey]: target, content: "x" } : { [pathKey]: target, edits: [] },
+				},
+				ctx,
+			)
+			expect(result).toEqual(expect.objectContaining({ block: true }))
+		}
+
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: `${toolCallPrefix}-write`,
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: `${toolCallPrefix}-edit`,
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	}
+
+	it("blocks write/edit inside the bridge bundle with the bridge decision detail", async () => {
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const writeResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-write",
+				toolName: "write",
+				input: { path: join(bridgeDir, "lib", "new-worker.mjs"), content: "x" },
+			},
+			ctx,
+		)
+		const editResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-edit",
+				toolName: "edit",
+				input: { file_path: join(bridgeDir, "lib", "worker.mjs"), edits: [] },
+			},
+			ctx,
+		)
+
+		expect(writeResult).toEqual(expect.objectContaining({ block: true }))
+		expect(editResult).toEqual(expect.objectContaining({ block: true }))
+		expect(classifyToolCall).not.toHaveBeenCalled()
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bridge-write",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-edit",
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+		])
+	})
+
+	it.each(targetSpellings)("blocks %s write/edit paths inside the bridge bundle", async (_label, spell) => {
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await expectBlockedWriteAndEdit(harness, ctx, spell(join(bridgeDir, "lib", "worker.mjs")), "tc-bridge-spelled")
+	})
+
+	it.each(targetSpellings)("blocks %s write/edit paths when the bridge bundle is missing", async (_label, spell) => {
+		rmSync(bridgeDir, { recursive: true, force: true })
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		await expectBlockedWriteAndEdit(
+			harness,
+			ctx,
+			spell(join(bridgeDir, "lib", "worker.mjs")),
+			"tc-bridge-missing-spelled",
+		)
+	})
+
+	it("write outside the bridge bundle still goes through the classifier in auto mode", async () => {
+		const harness = createPermissionsHarness(["write"], { auto: true })
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const result = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-outside",
+				toolName: "write",
+				input: { path: join(auxiliaryDir, "outside.md"), content: "x" },
+			},
+			ctx,
+		)
+
+		expect(result).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+	})
+
+	it("blocks write/edit when the bridge bundle is missing but permits a sibling write", async () => {
+		rmSync(bridgeDir, { recursive: true, force: true })
+		const harness = createPermissionsHarness(["write", "edit"], { auto: true })
+		const decisions: unknown[] = []
+		harness.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, (payload) => decisions.push(payload))
+		const ctx = createClassifierContext()
+		await harness.fire("session_start", {}, ctx)
+
+		const writeResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing-write",
+				toolName: "write",
+				input: { path: join(bridgeDir, "lib", "worker.mjs"), content: "x" },
+			},
+			ctx,
+		)
+		const editResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing-edit",
+				toolName: "edit",
+				input: { file_path: join(bridgeDir, "lib", "worker.mjs"), edits: [] },
+			},
+			ctx,
+		)
+		const siblingResult = await harness.fire(
+			"tool_call",
+			{
+				type: "tool_call",
+				toolCallId: "tc-bridge-missing-sibling",
+				toolName: "write",
+				input: { path: join(auxiliaryDir, "other", "file"), content: "x" },
+			},
+			ctx,
+		)
+
+		expect(writeResult).toEqual(expect.objectContaining({ block: true }))
+		expect(editResult).toEqual(expect.objectContaining({ block: true }))
+		expect(siblingResult).toBeUndefined()
+		expect(classifyToolCall).toHaveBeenCalledTimes(1)
+		expect(decisions).toEqual([
+			{
+				toolCallId: "tc-bridge-missing-write",
+				toolName: "write",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-missing-edit",
+				toolName: "edit",
+				decision: "reject",
+				sourceDetail: "bridge_bundle_dir_deny",
+				permissionMode: "auto",
+			},
+			{
+				toolCallId: "tc-bridge-missing-sibling",
+				toolName: "write",
+				decision: "accept",
+				sourceDetail: "classifier",
+				permissionMode: "auto",
+				classifier: { verdict: "safe", riskScore: "low" },
 			},
 		])
 	})
@@ -7398,19 +8253,48 @@ describe("permissions:tool_decision emissions", () => {
 				.mock.calls.filter(([id]) => id === "permissions-warning")
 				.map(([, text]) => text)
 
-		// Plain yolo: the warning must say deny rules still apply.
+		// Plain yolo: deny rules still apply, so the warning must not say they are off.
+		// Linux and macOS also point to /remote-workspaces; Windows has no such command.
 		const yoloCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, yoloCtx)
-		expect(warningCalls(yoloCtx)[0]).toContain("Your deny rules still apply")
+		expect(warningCalls(yoloCtx)[0]).not.toMatch(/deny rules/i)
+		expect(warningCalls(yoloCtx)[0]).toBe(
+			process.platform === "win32"
+				? "Warning: In YOLO Kimchi never asks for permissions."
+				: "Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspaces",
+		)
 
-		// DANGER flag: the warning must not claim deny rules apply — they don't.
+		// DANGER flag: the warning must say deny rules are off too.
 		const dangerCtx = createMockContext([])
 		await createPermissionsHarness(["bash"], { "dangerously-skip-permissions": true }).fire(
 			"session_start",
 			{},
 			dangerCtx,
 		)
-		expect(warningCalls(dangerCtx)[0]).toContain("including your deny rules")
+		expect(warningCalls(dangerCtx)[0]).toContain("ignores your deny rules")
+	})
+
+	it("yolo status keeps the classic text for ACP (rpc mode), which cannot run /remote-workspaces", async () => {
+		const ctx = { ...createMockContext([]), mode: "rpc" as const }
+		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
+		const warnings = vi
+			.mocked(ctx.ui.setStatus)
+			.mock.calls.filter(([id]) => id === "permissions-warning")
+			.map(([, text]) => text)
+		expect(warnings[0]).toBe(
+			"WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
+		)
+	})
+
+	it("yolo status inside a remote workspace uses the short text without the hint", async () => {
+		vi.stubEnv("KIMCHI_SANDBOX", "1")
+		const ctx = createMockContext([])
+		await createPermissionsHarness(["bash"], { yolo: true }).fire("session_start", {}, ctx)
+		const warnings = vi
+			.mocked(ctx.ui.setStatus)
+			.mock.calls.filter(([id]) => id === "permissions-warning")
+			.map(([, text]) => text)
+		expect(warnings[0]).toBe("Warning: In YOLO Kimchi never asks for permissions.")
 	})
 
 	it("sandbox-context yolo keeps the full bypass (sandbox sessions have no flag of their own)", async () => {

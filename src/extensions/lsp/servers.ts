@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { canAcquireServer, canAcquireServerAtRoot, type LspExecutionScope } from "./trust-policy.js"
 import type { ServerConfig } from "./types.js"
 
 const TS_EXTENSIONS = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
@@ -93,12 +94,15 @@ function exists(cmd: string): boolean {
  * activated when their binary is on PATH — e.g. a Go project won't activate
  * typescript-language-server even if it's on PATH.
  */
-export function detectServers(cwd: string): ServerConfig[] {
+export function detectServers(cwd: string, scope: LspExecutionScope): ServerConfig[] {
 	const winner = selectWinner(cwd)
 	if (!winner) return []
 	// TypeScript resolves to one of two flavors (classic vs TS7 native) —
-	// the workspace's own compiler decides.
-	if (winner.server === TYPESCRIPT_LANGUAGE_SERVER) return detectTsServers(cwd)
+	// the workspace's own compiler decides, but only after execution trust.
+	if (winner.server === TYPESCRIPT_LANGUAGE_SERVER) {
+		if (!canAcquireServer(winner.server, scope)) return []
+		return detectTsServers(cwd)
+	}
 	return exists(winner.server.command) ? [winner.server] : []
 }
 
@@ -214,15 +218,23 @@ function tsServerForRoot(root: string): ServerConfig | null {
  * selection). Used to surface a degraded LSP state to the user instead of
  * silently no-op'ing.
  */
-export function detectMissingCandidates(cwd: string): ServerConfig[] {
+export function detectMissingCandidates(cwd: string, scope: LspExecutionScope): ServerConfig[] {
 	const winner = selectWinner(cwd)
 	if (!winner) return []
 	if (winner.server === TYPESCRIPT_LANGUAGE_SERVER) {
+		if (!canAcquireServer(winner.server, scope)) return []
 		// TypeScript is only "missing" when neither the classic server nor
 		// the TypeScript 7 native fallback could be activated.
 		return detectTsServers(cwd).length === 0 ? [winner.server] : []
 	}
 	return exists(winner.server.command) ? [] : [winner.server]
+}
+
+/** Report a denied TypeScript winner without resolving compilers or binaries. */
+export function detectTrustBlockedCandidates(cwd: string, scope: LspExecutionScope): ServerConfig[] {
+	const winner = selectWinner(cwd)
+	if (!winner || winner.server !== TYPESCRIPT_LANGUAGE_SERVER) return []
+	return canAcquireServer(winner.server, scope) ? [] : [winner.server]
 }
 
 /** Get the server config for a specific file path, or null if no server applies. */
@@ -256,13 +268,16 @@ export function serverForFile(filePath: string, servers: ServerConfig[]): Server
  * run unthrottled on every server-supported-extension file touch while no
  * server is active.
  */
-export function detectServerForPath(filePath: string): { server: ServerConfig; root: string } | null {
+export function detectServerForPath(
+	filePath: string,
+	scope: LspExecutionScope,
+): { server: ServerConfig; root: string } | null {
 	const ext = path.extname(filePath).slice(1).toLowerCase()
 	// Registry extension sets are disjoint — at most one candidate serves the
 	// extension, so the walk checks a single marker set, and unsupported files
 	// (the common case: .md, .json, ...) exit before any filesystem access.
 	const candidate = SERVERS.find((s) => s.extensions.includes(ext))
-	if (!candidate) return null
+	if (!candidate || !canAcquireServer(candidate, scope)) return null
 
 	let dir = path.resolve(path.dirname(filePath))
 	while (true) {
@@ -270,6 +285,7 @@ export function detectServerForPath(filePath: string): { server: ServerConfig; r
 		if (markers.some((m) => fs.existsSync(path.join(dir, m)))) {
 			let server: ServerConfig | null
 			if (candidate === TYPESCRIPT_LANGUAGE_SERVER) {
+				if (!canAcquireServerAtRoot(candidate, dir, scope)) return null
 				// TypeScript resolves its flavor (classic vs TS7 native) from the
 				// matched root's own typescript package — the same decision
 				// session-start detection would make for this workspace. Flavor
@@ -314,22 +330,10 @@ export function findMainRepoRoot(cwd: string): string | undefined {
 	return path.isAbsolute(mainRoot) ? mainRoot : path.resolve(cwd, mainRoot)
 }
 
-/**
- * Resolve the tsserver.js path for the given cwd.
- * Checks cwd's node_modules first, then the main repo root if cwd is a
- * git worktree. Returns undefined if nothing is found.
- */
+/** Resolve tsserver.js only from the activated workspace's own package. */
 export function resolveTsserverPath(cwd: string): string | undefined {
 	const localTsserver = path.join(cwd, "node_modules/typescript/lib/tsserver.js")
-	if (fs.existsSync(localTsserver)) return localTsserver
-
-	const mainRepo = findMainRepoRoot(cwd)
-	if (mainRepo) {
-		const mainTsserver = path.join(mainRepo, "node_modules/typescript/lib/tsserver.js")
-		if (fs.existsSync(mainTsserver)) return mainTsserver
-	}
-
-	return undefined
+	return fs.existsSync(localTsserver) ? localTsserver : undefined
 }
 
 /**
@@ -344,21 +348,9 @@ function tsNativeBinAt(dir: string): string | undefined {
 	return fs.existsSync(bin) && !fs.existsSync(tsserver) ? bin : undefined
 }
 
-/**
- * Resolve the TypeScript 7 native server's tsc launcher for the given cwd.
- * The workspace's own typescript package decides the flavor: when cwd's own
- * package is classic (tsserver.js present) the native server is NOT used,
- * even if the main repo is native — the workspace's compiler semantics win.
- * Only when cwd has no resolvable typescript package at all does the
- * main-repo fallback (git worktrees) apply.
- */
+/** Resolve the TypeScript 7 native launcher only from the activated workspace. */
 export function resolveTsNativeServerPath(cwd: string): string | undefined {
-	const ownNative = tsNativeBinAt(cwd)
-	if (ownNative) return ownNative
-	if (fs.existsSync(path.join(cwd, "node_modules/typescript/lib/tsserver.js"))) return undefined
-	const mainRepo = findMainRepoRoot(cwd)
-	if (mainRepo) return tsNativeBinAt(mainRepo)
-	return undefined
+	return tsNativeBinAt(cwd)
 }
 
 /** Build the ServerConfig for a TypeScript 7 native server at tscPath. */

@@ -7,11 +7,14 @@ import { PARENT_SESSION_ID_ENV_KEY } from "../agents/manager/constants.js"
 import type { LoadedConfig } from "./config.js"
 import { PERMISSION_MODE_SESSION_ENTRY_TYPE } from "./mode.js"
 import {
+	bindPermissionModeToFile,
 	clearInitialPermissionMode,
 	clearPermissionModeEnv,
 	createSessionPermissionFlagController,
+	dropPermissionModeOfOtherFile,
 	getInitialPermissionMode,
 	getPermissionMode,
+	getPermissionModeEnvKey,
 	getPersistedPermissionMode,
 	type InitialPermissionModeResolution,
 	persistPermissionModeIfChanged,
@@ -20,6 +23,7 @@ import {
 	resolveInitialPermissionModeDetailed,
 	setPermissionMode,
 } from "./mode-controller.js"
+import { unregisterSessionPermissionFlagController } from "./mode-controller-registry.js"
 import type { PermissionMode, PermissionModeState } from "./types.js"
 
 vi.mock("../../api/org-settings.js", () => ({
@@ -69,6 +73,7 @@ describe("initial permission mode registrations", () => {
 			state: { mode, source: "flag", initiatedBy: "user" },
 			requested: mode,
 			explicit: true,
+			foreignYoloDowngraded: false,
 		})
 		const firstResolution = resolution("default")
 		const liveResolution = resolution("auto")
@@ -324,6 +329,293 @@ describe("persistPermissionModeIfChanged", () => {
 	})
 })
 
+describe("foreign session permission restoration", () => {
+	const autoConfig: LoadedConfig = {
+		...TEST_CONFIG,
+		config: { ...TEST_CONFIG.config, defaultMode: "auto" },
+	}
+	const savedParentSessionId = process.env[PARENT_SESSION_ID_ENV_KEY]
+
+	beforeEach(() => {
+		delete process.env[PARENT_SESSION_ID_ENV_KEY]
+		clearPermissionModeEnv("sess-foreign")
+	})
+
+	afterEach(() => {
+		if (savedParentSessionId !== undefined) process.env[PARENT_SESSION_ID_ENV_KEY] = savedParentSessionId
+	})
+
+	function sessionManagerWith(modes: PermissionMode[], sessionId = "sess-foreign") {
+		return {
+			getSessionId: () => sessionId,
+			getEntries: () => makeEntries(modes),
+		}
+	}
+
+	function sessionManagerWithStates(states: PermissionModeState[]) {
+		return {
+			getSessionId: () => "sess-foreign",
+			getEntries: (): CustomEntry[] =>
+				states.map((data, i) => ({
+					type: "custom",
+					id: `foreign-mode-entry-${i}`,
+					parentId: null,
+					timestamp: "2026-01-01T00:00:00.000Z",
+					customType: PERMISSION_MODE_SESSION_ENTRY_TYPE,
+					data,
+				})),
+		}
+	}
+
+	it("omits a crafted foreign user yolo and resolves the configured auto fallback", () => {
+		const sm = sessionManagerWith(["yolo"])
+		const foreign = resolveInitialPermissionModeDetailed(sm, undefined, undefined, autoConfig, "foreign")
+		expect(foreign).toMatchObject({
+			foreignYoloDowngraded: true,
+			requested: "auto",
+			state: { mode: "auto", source: "config" },
+		})
+		expect(resolveInitialPermissionMode(sm, undefined, undefined, autoConfig, "foreign")).toMatchObject({
+			mode: "auto",
+			source: "config",
+		})
+	})
+
+	it("restores the same yolo entry for a Kimchi-owned session", () => {
+		const owned = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			undefined,
+			autoConfig,
+			"kimchi-owned",
+		)
+		expect(owned).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			explicit: true,
+			state: { mode: "yolo", source: "runtime" },
+		})
+	})
+
+	it.each(["default", "plan", "auto"] as const)("retains foreign non-yolo persisted mode %s", (mode) => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith([mode]),
+			undefined,
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: mode,
+			state: { mode, source: "runtime" },
+		})
+	})
+
+	it("allows a CLI yolo opt-in to outrank a foreign persisted yolo", () => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			"yolo",
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			state: { mode: "yolo", source: "flag" },
+		})
+	})
+
+	it("allows an environment yolo opt-in to outrank a foreign persisted yolo", () => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			"yolo",
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			state: { mode: "yolo", source: "env" },
+		})
+	})
+
+	it("allows a runtime yolo opt-in to outrank a foreign persisted yolo", () => {
+		const sessionId = "sess-foreign-runtime"
+		setPermissionMode(sessionId, { mode: "yolo", source: "runtime", initiatedBy: "user" })
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"], sessionId),
+			undefined,
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			state: { mode: "yolo", source: "runtime" },
+		})
+		clearPermissionModeEnv(sessionId)
+	})
+
+	it("allows an inherited runtime yolo to outrank a foreign persisted yolo", () => {
+		const parentSessionId = "sess-foreign-parent"
+		process.env[PARENT_SESSION_ID_ENV_KEY] = parentSessionId
+		setPermissionMode(parentSessionId, { mode: "yolo", source: "runtime", initiatedBy: "user" })
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			state: { mode: "yolo", source: "runtime" },
+		})
+		clearPermissionModeEnv(parentSessionId)
+	})
+
+	it.each([
+		{ name: "CLI", env: undefined, flag: "plan" as const, source: "flag" },
+		{ name: "environment", env: "plan", flag: undefined, source: "env" },
+	])("keeps a higher-precedence non-yolo $name choice without a foreign downgrade", ({ env, flag, source }) => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			env,
+			flag,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "plan",
+			state: { mode: "plan", source },
+		})
+	})
+
+	it("ignores an invalid environment value and downgrades the foreign persisted yolo", () => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			"not-a-mode",
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: true,
+			requested: "auto",
+			state: { mode: "auto", source: "config" },
+		})
+	})
+
+	it("keeps an allowed configured yolo effective without a foreign downgrade warning", () => {
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			undefined,
+			{
+				...autoConfig,
+				defaultModeConfigured: true,
+				config: { ...autoConfig.config, defaultMode: "yolo" },
+			},
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			explicit: true,
+			state: { mode: "yolo", source: "config" },
+		})
+	})
+
+	it("clamps the configured fallback after omitting foreign yolo", async () => {
+		await allowModes({ plan: true, default: true, auto: false, yolo: false })
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			undefined,
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: true,
+			requested: "auto",
+			state: { mode: "default", source: "config" },
+		})
+	})
+
+	it("does not attribute a foreign downgrade to an org-clamped CLI yolo", async () => {
+		await allowModes({ plan: true, default: true, auto: false, yolo: false })
+		const resolved = resolveInitialPermissionModeDetailed(
+			sessionManagerWith(["yolo"]),
+			undefined,
+			"yolo",
+			autoConfig,
+			"foreign",
+		)
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "yolo",
+			state: { mode: "default", source: "flag" },
+		})
+	})
+
+	it("keeps later ferment and system entries inert in a foreign mixed-owner history", () => {
+		const sm = sessionManagerWithStates([
+			{ mode: "yolo", source: "runtime", initiatedBy: "user" },
+			{ mode: "plan", source: "runtime", initiatedBy: "ferment" },
+			{ mode: "auto", source: "runtime", initiatedBy: "system" },
+		])
+		const resolved = resolveInitialPermissionModeDetailed(sm, undefined, undefined, autoConfig, "foreign")
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: true,
+			requested: "auto",
+			state: { mode: "auto", source: "config" },
+		})
+	})
+
+	it("retains the last user non-yolo behind a later ferment yolo in a foreign history", () => {
+		const sm = sessionManagerWithStates([
+			{ mode: "plan", source: "runtime", initiatedBy: "user" },
+			{ mode: "yolo", source: "runtime", initiatedBy: "ferment" },
+		])
+		const resolved = resolveInitialPermissionModeDetailed(sm, undefined, undefined, autoConfig, "foreign")
+		expect(resolved).toMatchObject({
+			foreignYoloDowngraded: false,
+			requested: "plan",
+			state: { mode: "plan", source: "runtime" },
+		})
+	})
+
+	it("uses the configured fallback for empty and unrelated foreign entries", () => {
+		const unrelated = {
+			getSessionId: () => "sess-foreign",
+			getEntries: () =>
+				[
+					{
+						type: "custom",
+						id: "unrelated",
+						parentId: null,
+						timestamp: "2026-01-01T00:00:00.000Z",
+						customType: "other",
+						data: { mode: "yolo", source: "runtime", initiatedBy: "user" },
+					},
+				] as CustomEntry[],
+		}
+		for (const sm of [sessionManagerWith([]), unrelated]) {
+			expect(resolveInitialPermissionModeDetailed(sm, undefined, undefined, autoConfig, "foreign")).toMatchObject({
+				foreignYoloDowngraded: false,
+				requested: "auto",
+				state: { mode: "auto", source: "config" },
+			})
+		}
+	})
+})
+
 describe("org-policy mode clamping", () => {
 	// Hermetic: the harness may leak its own KIMCHI_PARENT_SESSION_ID +
 	// KIMCHI_PERMISSIONS_<parent> into the process env, which the resolution
@@ -421,5 +713,46 @@ describe("org-policy mode clamping", () => {
 		await seedOrgPolicy(undefined)
 		const resolved = resolveInitialPermissionMode(sessionManagerWith([]), undefined, "yolo", TEST_CONFIG)
 		expect(resolved.mode).toBe("yolo")
+	})
+})
+
+describe("live mode of a session file", () => {
+	const sessionId = "sess-live-file"
+	const yolo: PermissionModeState = { mode: "yolo", source: "runtime", initiatedBy: "user" }
+
+	afterEach(() => {
+		unregisterSessionPermissionFlagController(sessionId)
+		clearPermissionModeEnv(sessionId)
+	})
+
+	it.each([["/b.jsonl"], [undefined]])("drops the mode and its env record for another file: %s", (otherFile) => {
+		setPermissionMode(sessionId, yolo)
+		bindPermissionModeToFile(sessionId, "/a.jsonl")
+
+		dropPermissionModeOfOtherFile(sessionId, otherFile)
+
+		expect(getPermissionMode(sessionId)).toBeUndefined()
+		expect(process.env[getPermissionModeEnvKey(sessionId)]).toBeUndefined()
+	})
+
+	it.each([["/a.jsonl"], [undefined]])("keeps the mode for the same file: %s", (file) => {
+		setPermissionMode(sessionId, yolo)
+		bindPermissionModeToFile(sessionId, file)
+
+		dropPermissionModeOfOtherFile(sessionId, file)
+
+		expect(getPermissionMode(sessionId)).toEqual(yolo)
+	})
+
+	it("keeps a mode that no file was recorded for", () => {
+		setPermissionMode(sessionId, yolo)
+		dropPermissionModeOfOtherFile(sessionId, "/a.jsonl")
+		expect(getPermissionMode(sessionId)).toEqual(yolo)
+	})
+
+	it("does nothing when the session has no live mode", () => {
+		bindPermissionModeToFile(sessionId, "/a.jsonl")
+		dropPermissionModeOfOtherFile(sessionId, "/b.jsonl")
+		expect(getPermissionMode(sessionId)).toBeUndefined()
 	})
 })

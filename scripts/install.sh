@@ -160,8 +160,8 @@ if [ "$NEEDS_PATH_SETUP" = "yes" ] || { [ "$NEEDS_PATH_SETUP" = "maybe" ] && ! c
 fi
 
 # The release carries Kimchi's work-reporting plugins for the official Claude
-# Code and Codex CLIs (getkimchi/kimchi-bridge). Adding them wires hooks into
-# another tool's configuration, so it always needs consent: ask through the
+# Code, Codex and OMP CLIs (getkimchi/kimchi-bridge). Adding them wires hooks
+# into another tool's configuration, so it always needs consent: ask through the
 # controlling terminal — curl pipes this script over stdin, so `[ -t 0 ]`
 # alone never asks — treat KIMCHI_BRIDGE_YES as scripted consent, honor
 # KIMCHI_BRIDGE_SKIP, and skip silently-installing anywhere else. Anyone who
@@ -169,12 +169,12 @@ fi
 BRIDGE_INSTALLER="$DATA_DIR/kimchi/bridge/install.sh"
 if [ -f "$BRIDGE_INSTALLER" ] && [ -n "${SUDO_USER:-}" ]; then
 	# Under sudo the plugins would be registered by another user, leaving files in this home that
-	# Claude Code and Codex could no longer write.
-	echo -e "${YELLOW}Skipping Kimchi work reporting under sudo. Rerun this installer without sudo to add it to Claude Code and Codex.${NC}" >&2
+	# Claude Code, Codex and OMP could no longer write.
+	echo -e "${YELLOW}Skipping Kimchi work reporting under sudo. Rerun this installer without sudo to add it to Claude Code, Codex and OMP.${NC}" >&2
 elif [ -f "$BRIDGE_INSTALLER" ] && [ -n "${KIMCHI_BRIDGE_SKIP:-}" ]; then
 	echo -e "${BLUE}Kimchi work reporting not added (KIMCHI_BRIDGE_SKIP). Run ${GREEN}kimchi bridge setup${NC} anytime to add it.${NC}"
 elif [ -f "$BRIDGE_INSTALLER" ]; then
-	for client in claude codex; do
+	for client in claude codex omp; do
 		command -v "$client" >/dev/null 2>&1 || continue
 		# Consent comes first: scripted yes, an interactive stdin, or a prompt
 		# delivered through the controlling terminal when stdin is the curl pipe —

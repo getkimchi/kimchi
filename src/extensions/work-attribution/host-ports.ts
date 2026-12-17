@@ -3,10 +3,11 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { type HostPorts, setDefaultHostPorts } from "@getkimchi/kimchi-bridge/reconcile"
 import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
-import { loadConfig, readGitToken, readPrReportingConsent, resolveEndpoints } from "../../config.js"
+import { loadConfig, readGitToken, resolveEndpoints } from "../../config.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
 import { readE2eSeam } from "../e2e-seam.js"
+import { effectivePrReportingConsent } from "../pr-cost-reporting/policy.js"
 import { trackPRCostMetric } from "../telemetry/pr-cost.js"
 
 /**
@@ -17,6 +18,16 @@ import { trackPRCostMetric } from "../telemetry/pr-cost.js"
  * to it even when set.
  */
 const BRIDGE_E2E_SEAMS = new Set(["KIMCHI_E2E_COST_REPORT_REFRESH_MS"])
+
+/** The e2e seams the bridge reads, with their current values, for a worker's hello message. */
+export function bridgeE2eSeams(): Record<string, string> {
+	const seams: Record<string, string> = {}
+	for (const name of BRIDGE_E2E_SEAMS) {
+		const value = readE2eSeam(name)
+		if (value !== undefined) seams[name] = value
+	}
+	return seams
+}
 
 /**
  * Kimchi's in-process HostPorts: the bridge's ledger and reconcile code
@@ -37,9 +48,10 @@ const BRIDGE_E2E_SEAMS = new Set(["KIMCHI_E2E_COST_REPORT_REFRESH_MS"])
  *   gateway URLs against exactly these bases).
  * - `orgPolicy().resourceEnabled(id)` is `isResourceEnabled(id)`.
  * - `telemetryConsent()` is `isTelemetryEnabled()`.
- * - `reportingConsent()` is `readPrReportingConsent()` — a live read of the config-owned
- *   `prReporting` key (undefined while unmigrated; "off" when the config is unreadable),
- *   never a cached value, so an explicit `/pr-reporting off` applies to the next read.
+ * - `reportingConsent()` is the effective live read of the config-owned `prReporting` key,
+ *   overridden only by a mandatory Cost to PR resource policy. Without that lock, the raw
+ *   choice still applies (undefined while unmigrated; "off" when the config is unreadable).
+ *   Ferment's PR-URL telemetry reads the same effective value.
  * - `metric(m)` is `trackPRCostMetric(m)`.
  * - `fetch` is the global instrumented fetch (installGlobalFetchInstrumentation
  *   patches it before any reconcile code runs).
@@ -69,7 +81,7 @@ export function kimchiHostPorts(): HostPorts {
 		endpoints: (cwd) => resolveEndpoints({ cwd }),
 		orgPolicy: () => ({ resourceEnabled: (id) => isResourceEnabled(id) }),
 		telemetryConsent: isTelemetryEnabled,
-		reportingConsent: () => readPrReportingConsent(undefined, prReportingConsentAgentDir(resolve(getAgentDir()))),
+		reportingConsent: () => effectivePrReportingConsent(undefined, prReportingConsentAgentDir(resolve(getAgentDir()))),
 		metric: trackPRCostMetric,
 		fetch: (input, init) => fetch(input, init),
 	}

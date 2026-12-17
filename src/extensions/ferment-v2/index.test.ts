@@ -61,7 +61,7 @@ import {
 	type FermentV2JournalEntry,
 	type SessionFermentV2,
 } from "./types.js"
-import { snapshotWorkspace } from "./workspace.js"
+import { pruneStaleBaselineWorktrees, snapshotWorkspace } from "./workspace.js"
 
 vi.mock("./evaluator.js", () => ({ evaluateFermentV2: vi.fn() }))
 vi.mock("./settings.js", async (importOriginal) => {
@@ -72,12 +72,18 @@ vi.mock("./workspace.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./workspace.js")>()
 	// Only the baseline snapshot is controllable; every other export stays
 	// real so baseline capture and worktree pruning behave as in production.
-	return { ...actual, snapshotWorkspace: vi.fn(actual.snapshotWorkspace) }
+	// The session-start prune is only observed, so teardown can wait for it.
+	return {
+		...actual,
+		snapshotWorkspace: vi.fn(actual.snapshotWorkspace),
+		pruneStaleBaselineWorktrees: vi.fn(actual.pruneStaleBaselineWorktrees),
+	}
 })
 
 const evaluateFermentV2Mock = vi.mocked(evaluateFermentV2)
 const fermentV2SettingsMock = vi.mocked(getFermentV2Settings)
 const snapshotWorkspaceMock = vi.mocked(snapshotWorkspace)
+const pruneStaleBaselineWorktreesMock = vi.mocked(pruneStaleBaselineWorktrees)
 const TEST_SESSION_ID = "session-a"
 const EVALUATOR_USAGE = {
 	input: 10,
@@ -143,6 +149,11 @@ describe("Ferment V2 extension", () => {
 	afterEach(async () => {
 		resetProjectScopeTrustForTests()
 		await harness.fire("session_shutdown", { type: "session_shutdown" })
+		// session_start prunes stale baseline worktrees in the background, running
+		// git in cwd; removing cwd before that git starts strands it in getcwd()
+		// past the end of the run. Let every prune settle before cleanup.
+		await Promise.allSettled(pruneStaleBaselineWorktreesMock.mock.results.map((result) => result.value))
+		pruneStaleBaselineWorktreesMock.mockClear()
 		clearPermissionModeEnv(TEST_SESSION_ID)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		__resetTodoStore()

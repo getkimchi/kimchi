@@ -134,6 +134,12 @@ export const CLI_OPTIONS: Record<string, CliOptionDef> = {
 		description: "Resume a specific session file (full path or partial UUID)",
 		placeholder: "<path>",
 	},
+	fork: {
+		type: "string",
+		hidden: true,
+		description: "Fork a specific session file (full path or partial UUID)",
+		placeholder: "<path>",
+	},
 	"no-session": {
 		type: "boolean",
 		description: "Run ephemerally — don't write a session file",
@@ -297,6 +303,8 @@ export interface SessionCliArgs {
 		thinking?: string
 		mode?: string
 		print?: boolean
+		session?: string
+		fork?: string
 		"no-session"?: boolean
 		"allow-tool"?: string[]
 		"deny-tool"?: string[]
@@ -405,6 +413,8 @@ export const CACHEABLE_OPTION_NAMES = [
 	"thinking",
 	"mode",
 	"print",
+	"session",
+	"fork",
 	"no-session",
 	"allow-tool",
 	"deny-tool",

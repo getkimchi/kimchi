@@ -1,7 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
-import { runRemoteSessions } from "./commands/remote-sessions.js"
 import { runTerminal } from "./commands/terminal.js"
 import teleportExtension from "./index.js"
 
@@ -28,7 +27,6 @@ vi.mock("../../auth/gateway-credentials.js", () => ({
 
 vi.mock("./commands/terminal.js", () => ({ runTerminal: vi.fn() }))
 vi.mock("./commands/sync.js", () => ({ runSync: vi.fn() }))
-vi.mock("./commands/remote-sessions.js", () => ({ runRemoteSessions: vi.fn() }))
 vi.mock("./commands/ssh-config.js", () => ({ runSshConfig: vi.fn() }))
 
 function makePi() {
@@ -49,20 +47,21 @@ describe("teleportExtension", () => {
 		osTypeMock.mockReturnValue("Linux")
 	})
 
-	it("registers the remote workspace commands but not teleport on Linux", () => {
+	it("registers the remote workspace commands but not teleport or remote-sessions on Linux", () => {
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
+		expect(pi.registerCommand).toHaveBeenCalledTimes(3)
 		const names = (pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls.map(([name]) => name)
-		expect(names).toEqual(["terminal", "sync", "remote-sessions", "ssh-config"])
+		expect(names).toEqual(["terminal", "sync", "ssh-config"])
 		expect(names).not.toContain("teleport")
+		expect(names).not.toContain("remote-sessions")
 	})
 
 	it("registers commands on macOS", () => {
 		osTypeMock.mockReturnValue("Darwin")
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
+		expect(pi.registerCommand).toHaveBeenCalledTimes(3)
 	})
 
 	it("registers commands on WSL because WSL reports Linux", () => {
@@ -70,7 +69,7 @@ describe("teleportExtension", () => {
 		osTypeMock.mockReturnValue("Linux")
 		const pi = makePi()
 		teleportExtension(pi)
-		expect(pi.registerCommand).toHaveBeenCalledTimes(4)
+		expect(pi.registerCommand).toHaveBeenCalledTimes(3)
 	})
 
 	it("does not register commands on Windows", () => {
@@ -91,10 +90,10 @@ describe("teleportExtension", () => {
 		const pi = makePi()
 		teleportExtension(pi)
 
-		await getHandler(pi, "remote-sessions")("", createCommandContext())
+		await getHandler(pi, "terminal")("ws", createCommandContext())
 
-		expect(runRemoteSessions).toHaveBeenCalledWith(
-			"",
+		expect(runTerminal).toHaveBeenCalledWith(
+			"ws",
 			expect.objectContaining({
 				credentials: expect.objectContaining({ token: "tok", organizationId: "org-a" }),
 			}),

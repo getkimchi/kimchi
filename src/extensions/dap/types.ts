@@ -268,6 +268,10 @@ export interface DapClient {
 	 *  transparently routes to it. The child reader still updates THIS (parent)
 	 *  client's stoppedEvent/outputLines/etc. */
 	childClient?: DapClient
+	/** Child handshake still in progress. Shutdown cancels it, which kills the
+	 *  child socket and rejects its pending requests. Cleared when childClient
+	 *  takes over normal cleanup. */
+	startingChild?: { proc: BunProcess; cancel: (err: Error) => void }
 	/** Resolves once the child client has completed its initialize + launch +
 	 *  configurationDone handshake (or failed — then `childClient` remains unset
 	 *  and `childSetupError` is set). `sendRequest` awaits this before routing
@@ -310,7 +314,7 @@ export interface DapAdapterConfig {
 	 *  Used for adapters that need custom detection logic beyond a simple
 	 *  `which` check or module probe — e.g. js-debug checks for the
 	 *  dapDebugServer.js script at known install paths. */
-	detect?: () => boolean
+	detect?: (cwd: string) => boolean
 	/** Transport the DAP client uses to talk to this adapter. Defaults to stdio. */
 	transport?: DapTransport
 	languages: string[]

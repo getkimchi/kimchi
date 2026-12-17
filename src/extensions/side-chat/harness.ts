@@ -236,6 +236,8 @@ interface InteractiveModeInternals {
 	init(): Promise<void>
 	getMarkdownThemeWithSettings(): MarkdownTheme
 	getRegisteredToolDefinition(name: string): ToolDefinition | undefined
+	/** Optional: without it only the terminal title is wrong, so it is not a required patched member. */
+	updateTerminalTitle?(): void
 }
 
 const altProto = TuiAltScreen.prototype as unknown as AltScreenInternals
@@ -369,6 +371,8 @@ export interface SideChatHost {
 	settledSelection(): { bounds: SelectionBounds; text: string } | undefined
 	clearSelection(): void
 	requestRender(): void
+	/** Set kimchi's own terminal title again, after another program changed it. */
+	restoreTerminalTitle(): void
 }
 
 function mountLayoutRoot(mode: InteractiveModeInternals, build: (base: Component) => Component): void {
@@ -468,5 +472,6 @@ export function getSideChatHost(): SideChatHost | undefined {
 			if (renderer instanceof TuiAltScreen) renderer.resetTextSelection()
 		},
 		requestRender: () => mode.ui.requestRender(),
+		restoreTerminalTitle: () => mode.updateTerminalTitle?.(),
 	}
 }

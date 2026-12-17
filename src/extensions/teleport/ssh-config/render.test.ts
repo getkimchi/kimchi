@@ -5,7 +5,7 @@ vi.mock("../provisioning/proxy-command.js", () => ({
 }))
 
 import type { Workspace } from "../../../sandbox/cloud/types.js"
-import { MANAGED_HEADER, renderSshConfig } from "./render.js"
+import { MANAGED_HEADER, renderSshConfig, sshHostAliases } from "./render.js"
 
 function ws(over: Partial<Workspace> & { id: string; name: string }): Workspace {
 	return {
@@ -18,6 +18,26 @@ function ws(over: Partial<Workspace> & { id: string; name: string }): Workspace 
 }
 
 const FIXED_NOW = new Date("2026-06-03T12:00:00Z")
+
+describe("sshHostAliases", () => {
+	it("returns the exact Host value renderSshConfig writes, only for workspaces with a host", () => {
+		const list = [
+			ws({ id: "w-1", name: "QA Test_1" }),
+			ws({ id: "w-2", name: "dup" }),
+			ws({ id: "w-3", name: "dup" }),
+			ws({ id: "w-4", name: "no-host", host: undefined }),
+		]
+		const aliases = sshHostAliases(list)
+		expect(aliases.get("w-1")).toBe("kimchi-qa-test-1")
+		expect(aliases.has("w-4")).toBe(false)
+		const hosts = [...renderSshConfig(list, FIXED_NOW).matchAll(/^Host (.+)$/gm)].map((m) => m[1])
+		expect([...aliases.values()].sort()).toEqual([...hosts].sort())
+	})
+
+	it("returns an empty map for no workspaces", () => {
+		expect(sshHostAliases([]).size).toBe(0)
+	})
+})
 
 describe("renderSshConfig", () => {
 	it("emits the managed header", () => {

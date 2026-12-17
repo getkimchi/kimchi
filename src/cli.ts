@@ -35,10 +35,11 @@ import { applyPostMainRunOutcomeExitPolicy } from "./cli-run-outcome-exit.js"
 import { dispatchSubcommand } from "./commands/dispatch.js"
 import { isKnownCommand } from "./commands/registry.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
+import { installForeignSessionPatches } from "./foreign-session-patch.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
-import { setProjectScopeTrusted } from "./project-scope-trust.js"
-import { resolvePreMainProjectTrustWithOverrides } from "./project-trust.js"
+import { pinProjectTrustResolution } from "./project-scope-trust.js"
+import { resolvePreMainProjectTrustResolutionWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
 // IMPORTANT: must be first local import — patches InteractiveMode.prototype
 // before any module can construct an InteractiveMode instance.
@@ -161,6 +162,7 @@ import plannotatorExtension from "./extensions/plannotator/index.js"
 import pluginPackageHooksAdapter from "./extensions/plugin-package-hook-adapter/index.js"
 import powershellGateExtension from "./extensions/powershell-gate.js"
 import prCostReportingExtension from "./extensions/pr-cost-reporting/index.js"
+import { prReportingPolicyStartupExtension } from "./extensions/pr-cost-reporting/startup.js"
 import prWatchExtension from "./extensions/pr-watch/index.js"
 import { setPrintGate } from "./extensions/print-mode.js"
 import promptEnrichmentExtension from "./extensions/prompt-construction/prompt-enrichment.js"
@@ -170,6 +172,7 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import remoteWorkspaceExtension from "./extensions/remote-workspace/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -493,10 +496,12 @@ async function cliMain(): Promise<void> {
 		const cliTrustOverride =
 			cliTrustOptions["no-approve"] === true ? false : cliTrustOptions.approve === true ? true : undefined
 		const preMainAgentDir = process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir()
-		setProjectScopeTrusted(
+		const preMainTrust = resolvePreMainProjectTrustResolutionWithOverrides(
 			process.cwd(),
-			resolvePreMainProjectTrustWithOverrides(process.cwd(), preMainAgentDir, cliTrustOverride),
+			preMainAgentDir,
+			cliTrustOverride,
 		)
+		pinProjectTrustResolution(process.cwd(), preMainTrust)
 
 		// Resolve after trust (project key precedence) and SSO renewal, before any
 		// telemetry, policy-aware commands, or runtime factory selection.
@@ -873,6 +878,7 @@ async function cliMain(): Promise<void> {
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			installForeignSessionPatches()
 			const reviewRequiredError = printReviewRequiredError(rawArgs)
 			if (reviewRequiredError) throw new Error(reviewRequiredError)
 			const resourceOptions = getParsedCliArgs().options
@@ -1180,6 +1186,7 @@ async function cliMain(): Promise<void> {
 				bugReportDestinationExtension,
 				tagsExtension,
 				teleportExtension,
+				remoteWorkspaceExtension,
 				...policyManagedExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
@@ -1222,6 +1229,7 @@ async function cliMain(): Promise<void> {
 				traceIdExtension,
 				contextAssemblyExtension,
 				cacheSummaryExtension,
+				prReportingPolicyStartupExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, factory: pullRequestStatusExtension },
@@ -1238,7 +1246,8 @@ async function cliMain(): Promise<void> {
 				submitTimingExtension,
 				llmResponseLogExtension,
 				activityExtension,
-				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files,
+				// or files -> live -> closed when the `@` text has a slash.
 				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,

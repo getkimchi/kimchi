@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -15,6 +15,17 @@ describe("tool-output-store", () => {
 	afterEach(() => {
 		rmSync(dir, { recursive: true, force: true })
 		for (const key of INT_KEYS) delete process.env[key]
+	})
+
+	it("creates its directory on the first record, not on construction", () => {
+		// A process that never externalizes a result must not leave a per-pid
+		// directory behind in the temp dir.
+		const storeDir = join(dir, "artifacts")
+		const store = createToolOutputStore(storeDir)
+		expect(existsSync(storeDir)).toBe(false)
+		const handle = store.record("hello")
+		expect(existsSync(storeDir)).toBe(true)
+		expect(store.read(handle)).toBe("hello")
 	})
 
 	it("round-trips text through record + read", () => {

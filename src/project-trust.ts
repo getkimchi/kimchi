@@ -5,37 +5,56 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
 
+export interface ProjectTrustResolution {
+	/** Existing .kimchi/.claude/Pi project-resource behavior. */
+	projectScopeAllowed: boolean
+
+	/** Permission to execute workspace-provided TypeScript. */
+	workspaceCodeAllowed: boolean
+}
+
 /**
- * Resolve project trust for a headless session (no UI to prompt with),
- * mirroring pi's own resolveProjectTrusted minus the interactive prompt and the
- * project_trust extension event:
- *
- * 1. A cwd with no trust-requiring project resources is trivially trusted
- *    (there is nothing project-scoped to gate).
- * 2. A decision persisted in <agentDir>/trust.json (from a previous interactive
- *    run's trust prompt) is honored.
- * 3. Otherwise the `defaultProjectTrust` setting decides: "always" trusts,
- *    "never" refuses, and "ask" — with no UI to ask — falls back to untrusted,
- *    exactly like pi's own no-UI path.
+ * Resolve project-resource and workspace-code trust for a headless session.
+ * A persisted decision takes precedence over resource detection so a denial
+ * also covers code introduced after that decision. Without a decision, an
+ * intentional "always" grant covers both capabilities. Automatic no-resource
+ * trust covers project resources only.
  *
  * `defaultProjectTrust` must come from a global-scope read (a manager created
  * with projectTrusted: false): a project must not be able to grant itself
  * trust through its own .pi/settings.json.
  */
+export function resolveHeadlessProjectTrustResolution(
+	cwd: string,
+	agentDir: string,
+	defaultProjectTrust: DefaultProjectTrust | undefined,
+): ProjectTrustResolution {
+	try {
+		const decision = new ProjectTrustStore(agentDir).get(cwd)
+		if (decision !== null) {
+			return { projectScopeAllowed: decision, workspaceCodeAllowed: decision }
+		}
+		if (!hasTrustRequiringProjectResources(cwd)) {
+			return {
+				projectScopeAllowed: true,
+				workspaceCodeAllowed: defaultProjectTrust === "always",
+			}
+		}
+		const allowed = defaultProjectTrust === "always"
+		return { projectScopeAllowed: allowed, workspaceCodeAllowed: allowed }
+	} catch {
+		// Trust resolution must never take a session down; fail closed.
+		return { projectScopeAllowed: false, workspaceCodeAllowed: false }
+	}
+}
+
+/** Resolve project-resource trust for existing boolean-only callers. */
 export function resolveHeadlessProjectTrust(
 	cwd: string,
 	agentDir: string,
 	defaultProjectTrust: DefaultProjectTrust | undefined,
 ): boolean {
-	try {
-		if (!hasTrustRequiringProjectResources(cwd)) return true
-		const decision = new ProjectTrustStore(agentDir).get(cwd)
-		if (decision !== null) return decision
-		return defaultProjectTrust === "always"
-	} catch {
-		// Trust resolution must never take a session down; fail closed.
-		return false
-	}
+	return resolveHeadlessProjectTrustResolution(cwd, agentDir, defaultProjectTrust).projectScopeAllowed
 }
 
 /**
@@ -52,14 +71,19 @@ export function resolveHeadlessProjectTrust(
  * previously trusted project's .kimchi/config.json would stay inert at every
  * startup, not just the first one.
  */
-export function resolvePreMainProjectTrust(cwd: string, agentDir: string): boolean {
+export function resolvePreMainProjectTrustResolution(cwd: string, agentDir: string): ProjectTrustResolution {
 	try {
 		const globalScope = SettingsManager.create(cwd, agentDir, { projectTrusted: false })
-		return resolveHeadlessProjectTrust(cwd, agentDir, globalScope.getDefaultProjectTrust())
+		return resolveHeadlessProjectTrustResolution(cwd, agentDir, globalScope.getDefaultProjectTrust())
 	} catch {
 		// Trust resolution must never take a session down; fail closed.
-		return false
+		return { projectScopeAllowed: false, workspaceCodeAllowed: false }
 	}
+}
+
+/** Resolve pre-main project-resource trust for existing boolean-only callers. */
+export function resolvePreMainProjectTrust(cwd: string, agentDir: string): boolean {
+	return resolvePreMainProjectTrustResolution(cwd, agentDir).projectScopeAllowed
 }
 
 /**
@@ -69,11 +93,22 @@ export function resolvePreMainProjectTrust(cwd: string, agentDir: string): boole
  * persisted decision / defaultProjectTrust decides. Mirrors the explicitTrust
  * precedence in the MCP facade (src/extensions/mcp/index.ts).
  */
+export function resolvePreMainProjectTrustResolutionWithOverrides(
+	cwd: string,
+	agentDir: string,
+	trustOverride: boolean | undefined,
+): ProjectTrustResolution {
+	if (trustOverride !== undefined) {
+		return { projectScopeAllowed: trustOverride, workspaceCodeAllowed: trustOverride }
+	}
+	return resolvePreMainProjectTrustResolution(cwd, agentDir)
+}
+
+/** Resolve overridden pre-main project-resource trust for existing callers. */
 export function resolvePreMainProjectTrustWithOverrides(
 	cwd: string,
 	agentDir: string,
 	trustOverride: boolean | undefined,
 ): boolean {
-	if (trustOverride !== undefined) return trustOverride
-	return resolvePreMainProjectTrust(cwd, agentDir)
+	return resolvePreMainProjectTrustResolutionWithOverrides(cwd, agentDir, trustOverride).projectScopeAllowed
 }
