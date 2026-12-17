@@ -79,8 +79,8 @@ importers:
         specifier: 1.6.0
         version: 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
       '@getkimchi/kimchi-bridge':
-        specifier: github:getkimchi/kimchi-bridge#09f8274ebf89ce9d68cad6d2b30caa30e73323ab
-        version: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/09f8274ebf89ce9d68cad6d2b30caa30e73323ab(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: github:getkimchi/kimchi-bridge#6efe3514f71412bed3bc30c205cc7f9134ee173f
+        version: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/6efe3514f71412bed3bc30c205cc7f9134ee173f(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@hyzyla/pdfium':
         specifier: ^3.0.0
         version: 3.0.0
@@ -684,8 +684,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/09f8274ebf89ce9d68cad6d2b30caa30e73323ab':
-    resolution: {tarball: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/09f8274ebf89ce9d68cad6d2b30caa30e73323ab}
+  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/6efe3514f71412bed3bc30c205cc7f9134ee173f':
+    resolution: {tarball: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/6efe3514f71412bed3bc30c205cc7f9134ee173f}
     version: 0.1.0
     engines: {bun: '>=1.4.0'}
 
@@ -4060,7 +4060,7 @@ snapshots:
   '@esbuild/win32-x64@0.27.7':
     optional: true
 
-  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/09f8274ebf89ce9d68cad6d2b30caa30e73323ab(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
+  '@getkimchi/kimchi-bridge@https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/6efe3514f71412bed3bc30c205cc7f9134ee173f(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
     dependencies:
       '@openai/agents-core': 0.21.0(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       diff: 9.0.0
