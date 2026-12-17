@@ -61,6 +61,8 @@ IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
 # Nightly perf-gate.yml runs pass no --reps, so they use this value, and the
 # ratchet requires exactly this many reps per scenario.
 NIGHTLY_REPS = 2
+# Every gate run includes cold, session, resume, idle, and the heavy ledger lane.
+DEFAULT_SCENARIOS = "cold,session,resume,idle,ledger"
 
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
 # post-processor. A metric absent from the table never ratchets. Steps derive
@@ -709,7 +711,7 @@ def main():
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
     ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
-    ap.add_argument("--scenarios", default="cold,session,resume,idle")
+    ap.add_argument("--scenarios", default=DEFAULT_SCENARIOS)
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
                     help="idle stuck-queue phase window (s): retries retired past the window, work must collapse")

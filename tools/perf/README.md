@@ -19,7 +19,7 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Gated scenarios, one per shipped regression class plus opt-in heavy-install scaling:
+Gated scenarios, one per shipped regression class plus heavy-install scaling:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
@@ -121,14 +121,14 @@ step summary.
 
 The current limits live in [budgets.json](budgets.json); its `_meta`
 records the arch/commit/runner/counter tier they were calibrated on.
-The ordinary gate compares against the matching fixture generation.
+The gate compares against the matching fixture generation.
 Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
-The ordinary gate covers `session`, `resume`, and `idle`. The `ledger`
-comparison is opt-in until its new generation has budgets from exactly two
-complete, passing repetitions of the actual source PR. For a local same-tree
-comparison, provide its measurement identities explicitly:
+The gate covers `cold`, `session`, `resume`, `idle`, and `ledger` by default.
+The `ledger` lane compares against the matching `ledger-heavy-v2` fixture
+generation and requires explicit measurement identities (CI supplies them).
+For a local same-tree comparison, provide them explicitly:
 
 ```sh
 KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
@@ -136,9 +136,10 @@ KIMCHI_PERF_HARNESS_SHA="$(git rev-parse HEAD)" \
 python3 tools/perf/gate.py --scenarios ledger
 ```
 
-Backtests keep their distinct measured-source and harness SHAs. Never
-repurpose legacy-run limits as a new-generation calibration. The 100 ms
-keystroke guard is always preserved.
+The ledger budgets come from exactly two complete, passing repetitions of
+the actual source PR. Backtests keep their distinct measured-source and
+harness SHAs. Never repurpose legacy-run limits as a new-generation
+calibration. The 100 ms keystroke guard is always preserved.
 
 ## Usage
 
@@ -197,8 +198,8 @@ backend is for local runs only.
 Budgets only go down, and a weekly workflow proposes the change.
 
 The perf gate runs every night on master at 02:43 UTC. Each run uploads
-a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
-`idle.jsonl`. The ratchet reads these artifacts.
+a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl`,
+`idle.jsonl` and `ledger.jsonl`. The ratchet reads the first three.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
 master runs created in the exact 7 days before it starts. The window

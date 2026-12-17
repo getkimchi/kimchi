@@ -45,7 +45,9 @@ jobs:
     # calibration context in _meta; recalibrate via the calibrate dispatch
     # when this label moves.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # The mandatory ledger lane gets two 180s measured reps plus fixture
+    # warm/cache work; gate.py reaps that scenario at 45 min.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
