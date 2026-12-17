@@ -111,6 +111,24 @@ describe("user reports", () => {
 			"Kimchi version: 1.2.3",
 			"Context used: 42",
 			"Extended keyboard: false",
+			"",
+			"Conversation: not included",
+		])
+	})
+
+	it("formats and freezes an included conversation with singular, plural, and size details", () => {
+		const text = "{}\n"
+		const subject = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			conversation: { text, bytes: 1024 * 1024, entries: 1, leftOut: 1, tooOld: 2, redactions: 1 },
+		})
+		expect(Object.isFrozen(subject.conversation)).toBe(true)
+		expect(formatUserReport(subject).slice(-3)).toEqual([
+			"",
+			"Conversation: included, 1 entry, 1.0 MB, 1 value redacted",
+			"Left out: 1 internal record, 2 oldest entries over the size limit",
 		])
 	})
 

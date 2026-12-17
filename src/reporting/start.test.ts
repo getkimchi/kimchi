@@ -33,7 +33,11 @@ beforeEach(() => {
 		onChange: () => () => {},
 		dispose: () => {},
 	})
-	createSentryDestinationMock.mockReturnValue({ send() {}, sendFeedback: async () => true, flush: async () => true })
+	createSentryDestinationMock.mockReturnValue({
+		send() {},
+		sendFeedback: async () => "sent" as const,
+		flush: async () => true,
+	})
 })
 
 const createReportingGateMock = vi.mocked(createReportingGate)
