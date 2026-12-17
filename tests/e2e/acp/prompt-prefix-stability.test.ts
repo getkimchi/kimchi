@@ -43,10 +43,10 @@ it(
 			expect(finalHistory).toContain("Environment update")
 			expect(finalHistory).toContain("prefix-change")
 			expect(finalHistory.split("Environment update").length - 1).toBe(1)
-			expect(JSON.stringify(fixture.client.sessionUpdates)).not.toContain("Environment update")
+			expect(JSON.stringify(fixture.client.sessionUpdates)).not.toContain("environment_update")
 
 			await fixture.conn.loadSession({ sessionId, cwd: fixture.workDir, mcpServers: [] })
-			expect(JSON.stringify(fixture.client.sessionUpdates)).not.toContain("Environment update")
+			expect(JSON.stringify(fixture.client.sessionUpdates)).not.toContain("environment_update")
 		} finally {
 			await fixture.stop()
 		}

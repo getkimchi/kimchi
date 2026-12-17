@@ -182,6 +182,7 @@ export function createContext(
 						getSessionFile: () => undefined,
 						getEntries: () => [],
 						getBranch: () => [],
+						buildContextEntries: () => [],
 						getHeader: () => null,
 						...overrides?.sessionManager,
 					} as SessionManager),

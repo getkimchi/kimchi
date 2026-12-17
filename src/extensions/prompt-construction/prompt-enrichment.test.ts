@@ -410,7 +410,10 @@ describe("prompt enrichment environment context", () => {
 			if (!beforeAgentStart) throw new Error("before_agent_start handler was not registered")
 			process.env.KIMCHI_CONTEXT_DATE = "2026-01-01"
 
-			type StartResult = { systemPrompt: string; message?: { customType: string; content: string; display: boolean } }
+			type StartResult = {
+				systemPrompt: string
+				message?: { customType: string; content: string; display: boolean; details?: unknown }
+			}
 			const first = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(first.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-01")
 			expect(first.systemPrompt).toContain("- Git branch (recorded at session start): main")
@@ -432,6 +435,13 @@ describe("prompt enrichment environment context", () => {
 			expect(changed.message).toEqual({
 				customType: "environment_update",
 				display: false,
+				details: {
+					localDate: "2026-01-02",
+					cwd: firstCwd,
+					documentsDir: join(firstCwd, ".kimchi", "docs"),
+					isGitRepo: true,
+					gitBranch: "feature",
+				},
 				content: [
 					"Environment update (session-start values are recorded in the system prompt):",
 					"- Current date: 2026-01-02",
@@ -455,9 +465,34 @@ describe("prompt enrichment environment context", () => {
 				},
 				firstCtx,
 			)
+			const persistedEntry = {
+				id: "feature-update",
+				parentId: null,
+				timestamp: "1970-01-01T00:00:00.000Z",
+				type: "custom_message" as const,
+				customType: "environment_update",
+				content: "- Git branch: feature",
+				display: false,
+				details: {
+					localDate: "2026-01-02",
+					cwd: firstCwd,
+					documentsDir: join(firstCwd, ".kimchi", "docs"),
+					isGitRepo: true,
+					gitBranch: "feature",
+				},
+			}
+			const history = [persistedEntry]
+			firstCtx.sessionManager.buildContextEntries = () => history
+
 			const unchanged = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(unchanged.systemPrompt).toBe(first.systemPrompt)
 			expect(unchanged.message).toBeUndefined()
+
+			const malformedHistory = [{ ...persistedEntry, details: "invalid" }]
+			firstCtx.sessionManager.buildContextEntries = () => malformedHistory
+			const recoveredMetadata = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
+			expect(recoveredMetadata.message?.details).toMatchObject({ gitBranch: "feature", cwd: firstCwd })
+			firstCtx.sessionManager.buildContextEntries = () => history
 
 			writeFileSync(join(firstCwd, ".kimchi"), "not a directory")
 			process.env.KIMCHI_DEBUG_SESSION = "debug-failure"
@@ -589,6 +624,8 @@ describe("prompt enrichment environment context", () => {
 			const sessionShutdown = handlers.get("session_shutdown")
 			if (!sessionShutdown) throw new Error("session_shutdown handler was not registered")
 			await sessionShutdown({ reason: "new" }, firstCtx)
+			// The replacement session has no prior environment context.
+			firstCtx.sessionManager.buildContextEntries = () => []
 			process.env.KIMCHI_CONTEXT_DATE = "2026-01-03"
 			const newSession = (await beforeAgentStart({ messageType: "user" }, firstCtx)) as StartResult
 			expect(newSession.systemPrompt).toContain("- Current date (recorded at session start): 2026-01-03")
@@ -602,6 +639,31 @@ describe("prompt enrichment environment context", () => {
 			for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
 		}
 	}, 30_000)
+})
+
+describe("prompt enrichment environment remotes", () => {
+	it("reads remotes from partial clones", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "kimchi-prompt-partial-clone-"))
+		try {
+			execFileSync("git", ["init", "-b", "main"], { cwd, stdio: "ignore" })
+			execFileSync("git", ["remote", "add", "origin", "https://github.com/getkimchi/kimchi.git"], {
+				cwd,
+				stdio: "ignore",
+			})
+			execFileSync("git", ["config", "remote.origin.partialclonefilter", "blob:none"], { cwd, stdio: "ignore" })
+			execFileSync("git", ["config", "remote.origin.promisor", "true"], { cwd, stdio: "ignore" })
+			const { beforeAgentStart } = buildPromptExtensionWithHandlers()
+			if (!beforeAgentStart) throw new Error("before_agent_start handler was not registered")
+			const result = (await beforeAgentStart({ messageType: "user" }, createContext({ cwd, hasUI: false }))) as {
+				systemPrompt: string
+			}
+			expect(result.systemPrompt).toContain(
+				"Git remote (recorded at session start): https://github.com/getkimchi/kimchi.git",
+			)
+		} finally {
+			rmSync(cwd, { recursive: true, force: true })
+		}
+	})
 })
 
 describe("prompt enrichment language pin", () => {

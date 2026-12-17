@@ -105,11 +105,30 @@ function safeUsername(): string {
 	}
 }
 
+type SessionEnvironmentValues = Pick<
+	EnvironmentInfo,
+	"localDate" | "cwd" | "documentsDir" | "isGitRepo" | "gitBranch" | "gitRemote"
+>
+
+function isSessionEnvironmentValues(value: unknown): value is SessionEnvironmentValues {
+	if (typeof value !== "object" || value === null) return false
+	const candidate = value as Record<string, unknown>
+	const optionalString = (key: string) => candidate[key] === undefined || typeof candidate[key] === "string"
+	return (
+		typeof candidate.localDate === "string" &&
+		typeof candidate.cwd === "string" &&
+		typeof candidate.documentsDir === "string" &&
+		typeof candidate.isGitRepo === "boolean" &&
+		optionalString("gitBranch") &&
+		optionalString("gitRemote")
+	)
+}
+
 /** undefined = no origin; null = unreadable, retain the last known value. */
 function readGitRemote(cwd: string): string | null | undefined {
 	try {
 		const output = execSync("git remote --verbose", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-		const remote = output.match(/^origin\s+(.+?)\s+\(fetch\)$/m)?.[1]?.trim()
+		const remote = output.match(/^origin\s+(.+?)\s+\(fetch\)(?:\s+\[.*\])?$/m)?.[1]?.trim()
 		return remote ? sanitizeGitRemote(remote) : undefined
 	} catch {
 		return null
@@ -731,10 +750,6 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 		const cachedHomeDir = homedir()
 
 		let cachedContextFiles: ContextFile[] | undefined
-		type SessionEnvironmentValues = Pick<
-			EnvironmentInfo,
-			"localDate" | "cwd" | "documentsDir" | "isGitRepo" | "gitBranch" | "gitRemote"
-		>
 		const gitRemoteWarnings = new WeakSet<object>()
 		const sessionEnvironments = new WeakMap<
 			object,
@@ -790,7 +805,14 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			const skills = event.systemPromptOptions?.skills ?? []
 
 			const environmentState = sessionEnvironments.get(ctx.sessionManager)
-			const lastSentValues = environmentState?.lastSentValues
+			const latestUpdate = ctx.sessionManager
+				.buildContextEntries()
+				.findLast((entry) => entry.type === "custom_message" && entry.customType === "environment_update")
+			const contextValues =
+				latestUpdate?.type === "custom_message" && isSessionEnvironmentValues(latestUpdate.details)
+					? latestUpdate.details
+					: undefined
+			const lastSentValues = contextValues ?? environmentState?.promptValues
 			let currentValues = lastSentValues
 			if (environmentState === undefined || event.messageType === "user") {
 				const isGitRepo = existsSync(join(ctx.cwd, ".git", "HEAD"))
@@ -823,12 +845,13 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 			}
 
 			const environmentChanged =
-				lastSentValues !== undefined &&
-				(lastSentValues.localDate !== currentValues.localDate ||
-					lastSentValues.cwd !== currentValues.cwd ||
-					lastSentValues.isGitRepo !== currentValues.isGitRepo ||
-					lastSentValues.gitBranch !== currentValues.gitBranch ||
-					lastSentValues.gitRemote !== currentValues.gitRemote)
+				(latestUpdate !== undefined && contextValues === undefined) ||
+				(lastSentValues !== undefined &&
+					(lastSentValues.localDate !== currentValues.localDate ||
+						lastSentValues.cwd !== currentValues.cwd ||
+						lastSentValues.isGitRepo !== currentValues.isGitRepo ||
+						lastSentValues.gitBranch !== currentValues.gitBranch ||
+						lastSentValues.gitRemote !== currentValues.gitRemote))
 			const environmentUpdate = event.messageType === "user" && environmentChanged
 			if (environmentState === undefined) {
 				sessionEnvironments.set(ctx.sessionManager, {
@@ -903,6 +926,7 @@ export default function (getSkillPathsFromConfig: () => string[], resources: Ses
 					message: {
 						customType: "environment_update",
 						content: formatEnvironmentUpdate(currentEnvironment),
+						details: currentValues,
 						display: false,
 					},
 				}
