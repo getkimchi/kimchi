@@ -1683,6 +1683,16 @@ class WorkflowChecks(unittest.TestCase):
         self.assertIn(expected, text)
         self.assertEqual(text.count('--scenarios "$SCENARIOS"'), 2)
 
+    def test_job_timeout_tracks_the_lane(self):
+        # A pull request runs the standard group, which fits in the original
+        # 15 minutes. The heavy lane only runs nightly or on a calibration
+        # dispatch, so only those get the long timeout.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            text = f.read()
+        expected = ("timeout-minutes: ${{ (github.event_name == 'schedule' || "
+                    "github.event.inputs.calibrate == 'true') && 120 || 15 }}")
+        self.assertIn(expected, text)
+
     def test_step_helper_on_fixture(self):
         lines = ["steps:", "- name: a", "run: x", "- name: b", "if: y", "run: z"]
         self.assertEqual(_step(lines, "a"), ["- name: a", "run: x"])

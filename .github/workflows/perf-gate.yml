@@ -51,8 +51,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Nightly and calibration runs also execute the heavy ledger lane (two
     # 180s measured reps plus fixture warm/cache work); gate.py reaps that
-    # scenario at 45 min.
-    timeout-minutes: 120
+    # scenario at 45 min. A pull request runs the standard group only, which
+    # fits in the original 15 minutes, so the timeout tracks the lane.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 120 || 15 }}
     steps:
       - uses: actions/checkout@v4
 
