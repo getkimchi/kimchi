@@ -1539,6 +1539,7 @@ class CliChecks(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_COMMITTED_BUDGETS = os.path.join(os.path.dirname(__file__), "budgets.json")
 _HISTORY_REL = "tools/perf/history.jsonl"
 
 
@@ -1925,11 +1926,27 @@ class ReconcileModeChecks(unittest.TestCase):
         # reconciled. Rewriting mode-labelled budgets with unlabelled ones
         # would drop the label and disarm the check for every later
         # calibration, so the label is carried forward.
-        mode = gate._calibration_mode({"ledger": [self._ledger()]})
-        self.assertIsNone(mode)
-        with open(os.path.join(os.path.dirname(__file__), "budgets.json"), encoding="utf-8") as f:
-            committed = json.load(f)
-        self.assertEqual(committed.get("_meta", {}).get("reconcile_mode"), "worker")
+        with tempfile.TemporaryDirectory(prefix="kimchi-mode-less-cal-") as tmp:
+            budgets = os.path.join(tmp, "budgets.json")
+            with open(_COMMITTED_BUDGETS, encoding="utf-8") as f:
+                committed = json.load(f)
+            with open(budgets, "w") as f:
+                json.dump(committed, f)
+            records = []
+            for rep in range(_ratchet.NIGHTLY_REPS):
+                record = self._ledger(source_sha="a" * 40, harness_sha="a" * 40)
+                record["rep"] = rep
+                records.append(record)
+            with mock.patch.dict(os.environ, {"KIMCHI_PERF_SOURCE_SHA": "a" * 40,
+                                             "KIMCHI_PERF_HARNESS_SHA": "a" * 40}), \
+                    mock.patch.object(gate, "run_scenarios", return_value=({"ledger": records}, set())), \
+                    mock.patch.object(sys, "argv", ["gate.py", "--binary", sys.executable,
+                                                     "--calibrate", "--budgets", budgets,
+                                                     "--scenarios", "ledger", "--reps", "2"]):
+                gate.main()
+            with open(budgets, encoding="utf-8") as f:
+                written = json.load(f)
+            self.assertEqual(written["_meta"].get("reconcile_mode"), "worker")
 
 
 class StalePrChecks(unittest.TestCase):
