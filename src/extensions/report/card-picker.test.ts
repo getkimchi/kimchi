@@ -32,7 +32,7 @@ describe("ReportCardPickerComponent", () => {
 		const { component } = make("The exact checked draft")
 		const text = component.render(100).join("\n")
 		expect(text).toContain("The exact checked draft")
-		expect(text).toContain("You see everything before it is sent. The conversation is never included.")
+		expect(text).toContain("You see everything before it is sent. The conversation is not included unless you add it.")
 	})
 
 	it("supports Edit first, Dismiss, and Escape", () => {

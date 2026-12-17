@@ -53,7 +53,7 @@ export class ReportCardPickerComponent extends Container {
 				lines.push(measuredRow(this.theme.fg("text", row)))
 			}
 			lines.push(emptyRow)
-			const explanation = "You see everything before it is sent. The conversation is never included."
+			const explanation = "You see everything before it is sent. The conversation is not included unless you add it."
 			for (const row of wrapTextWithAnsi(explanation, contentWidth)) {
 				lines.push(measuredRow(this.theme.fg("muted", row)))
 			}

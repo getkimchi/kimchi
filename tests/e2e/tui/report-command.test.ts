@@ -127,6 +127,88 @@ test("User reviews and sends a prepared failure report without sending conversat
 	)
 })
 
+test("User opts in, reads the redacted conversation, and sends exactly that attachment", async ({ terminal }) => {
+	const sinkPath = join(tmpdir(), `kimchi-report-conversation-${process.pid}-${Date.now()}.ndjson`)
+	const marker = "reportConversationMarker-e2e"
+	const address = ["alice", "example.com"].join("@")
+	const fakeKey = ["sk-", "fakeConversationKey123456"].join("")
+	const prompt = `${marker} ${address} ${fakeKey}`
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "report-command-conversation",
+			providerId: "kimchi-dev",
+			builtinGateway: true,
+			models: [{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler" }],
+			policy: { modes: undefined, usageReporting: "USER_CHOICE" },
+			env: {
+				KIMCHI_TEST_HARNESS: "1",
+				KIMCHI_TELEMETRY_ENABLED: "true",
+				KIMCHI_ERROR_REPORTING: "1",
+				KIMCHI_E2E_REPORT_SINK: sinkPath,
+			},
+			responses: [
+				{
+					match: (request) => JSON.stringify(request.body).includes(marker),
+					status: 400,
+					body: { error: { message: `Bad request near ${marker}` } },
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit(prompt)
+			await waitForText(terminal, "Something went wrong: A model call failed and Kimchi gave up", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			terminal.submit("/report Investigated the failure")
+			await waitForText(terminal, "What went wrong?")
+			terminal.write("\r")
+			await waitForText(terminal, "This is everything that will be sent")
+			trace.step("review opened with the conversation excluded")
+
+			terminal.write("\x1b[B")
+			await new Promise((resolve) => setTimeout(resolve, 350))
+			terminal.write("\r")
+			await waitForText(terminal, "[x] Include the conversation", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, "Read the conversation")
+			trace.step("conversation prepared after the explicit opt-in")
+
+			terminal.write("\x1b[B")
+			await new Promise((resolve) => setTimeout(resolve, 350))
+			terminal.write("\r")
+			await waitForText(terminal, "The conversation that will be sent")
+			for (let page = 0; page < 30 && !viewText(terminal).includes(marker); page++) {
+				expect(viewText(terminal)).not.toContain(address)
+				expect(viewText(terminal)).not.toContain(fakeKey)
+				terminal.write("\x1b[6~")
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			await waitForText(terminal, marker)
+			expect(viewText(terminal)).not.toContain(address)
+			expect(viewText(terminal)).not.toContain(fakeKey)
+			trace.step("reader paged to the marker without revealing the address or fake key")
+
+			terminal.write("\x1b")
+			await waitForText(terminal, "This is everything that will be sent")
+			terminal.write("\x1b[A")
+			terminal.write("\x1b[A")
+			await new Promise((resolve) => setTimeout(resolve, 350))
+			terminal.write("\r")
+			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
+			const items = await waitForSink(sinkPath)
+			const feedback = items.filter((item) => item.type === "feedback")
+			expect(feedback).toHaveLength(1)
+			expect(feedback[0].payload.tags).toMatchObject({ sessionLogsIncluded: "true" })
+			const raw = readFileSync(sinkPath, "utf8")
+			expect(raw).toContain("session.jsonl")
+			expect(raw).toContain(marker)
+			expect(raw).not.toContain(address)
+			expect(raw).not.toContain(fakeKey)
+			trace.step("sink contained the reviewed redacted JSONL and included tag")
+		},
+	)
+})
+
 test("Typing /report hides its card and sends the prepared draft only once", async ({ terminal }) => {
 	const sinkPath = join(tmpdir(), `kimchi-report-command-typed-${process.pid}-${Date.now()}.ndjson`)
 	await runKimchiSession(

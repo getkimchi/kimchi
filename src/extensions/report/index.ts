@@ -1,3 +1,4 @@
+import { homedir, hostname, userInfo } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { defaultAgentDir } from "../../agent-dir.js"
@@ -50,6 +51,25 @@ export default function reportExtension(pi: ExtensionAPI): void {
 	const screenDeps: ReportScreenDeps = {
 		prepareNote,
 		collect,
+		buildConversation: async (ctx, signal) => {
+			const { buildConversation, readSessionCrashes } = await import("./conversation.js")
+			let userName = ""
+			try {
+				userName = userInfo().username
+			} catch {
+				// The path-segment and home-directory cleanup still applies.
+			}
+			const sessionFile = ctx.sessionManager.getSessionFile()
+			return buildConversation(
+				{
+					sessionId: ctx.sessionManager.getSessionId(),
+					cwd: ctx.cwd,
+					entries: ctx.sessionManager.getBranch(),
+					crashes: readSessionCrashes(agentDir(), sessionFile),
+				},
+				{ homeDir: homedir(), userName, hostName: hostname(), signal },
+			)
+		},
 		send: (report) => sendUserReport(report),
 		save: (report, unchecked) =>
 			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : []),

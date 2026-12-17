@@ -53,6 +53,7 @@ function make(
 		rows?: number
 		diagnostics?: ReportScreenDeps["collect"]
 		prepareNote?: ReportScreenDeps["prepareNote"]
+		buildConversation?: ReportScreenDeps["buildConversation"]
 		send?: () => Promise<SendResult>
 		now?: () => number
 		startAt?: ReportScreenOptions["startAt"]
@@ -75,6 +76,17 @@ function make(
 				{ key: "version", label: "Kimchi version", value: "1.2.3" },
 				{ key: "reason", label: "Model request", value: "bad_request" },
 			]),
+		buildConversation: vi.fn(
+			overrides.buildConversation ??
+				(async () => ({
+					text: '{"type":"session","version":3,"id":"s","timestamp":"2026-01-08T00:00:00.000Z","cwd":""}\n{"type":"message","id":"00000001","parentId":null,"message":{"role":"user","content":"reviewed conversation","timestamp":1}}\n',
+					bytes: 220,
+					entries: 1,
+					leftOut: 0,
+					tooOld: 0,
+					redactions: 0,
+				})),
+		),
 		send: overrides.send ? vi.fn(overrides.send) : vi.fn(async (): Promise<SendResult> => "sent"),
 		save: vi.fn(() => "/tmp/kimchi-report.txt"),
 		gateState: vi.fn(() => overrides.gate ?? "allowed"),
@@ -117,6 +129,7 @@ describe("ReportScreenComponent — note step", () => {
 		component.handleInput("\x1b\r")
 		await review(component)
 		expect(textOf(component)).toContain("This is everything that will be sent")
+		component.handleInput(ARROW_DOWN)
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
@@ -239,6 +252,16 @@ describe("ReportScreenComponent — review and choices", () => {
 		component.handleInput(ENTER)
 		expect(deps.save).toHaveBeenCalledOnce()
 	})
+	it("does not activate Send with Space or bypass the Enter guard", async () => {
+		const now = 0
+		const { component, deps } = make({ startAt: "check", now: () => now })
+		await flush()
+		component.handleInput(" ")
+		await flush()
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(textOf(component)).toContain("→ Send")
+	})
+
 	it("sends the reviewed object and notifies with its session reference", async () => {
 		const { component, deps, done, ctx } = make()
 		await review(component)
@@ -252,6 +275,7 @@ describe("ReportScreenComponent — review and choices", () => {
 	it("saves the same reviewed object", async () => {
 		const { component, deps, done } = make()
 		await review(component)
+		component.handleInput(ARROW_DOWN)
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
 		expect(deps.save).toHaveBeenCalledWith(expect.objectContaining({ message: "The request failed" }), false)
@@ -268,11 +292,11 @@ describe("ReportScreenComponent — review and choices", () => {
 		expect(done).toHaveBeenCalledWith("cancelled")
 	})
 
-	it("does not allow the disabled conversation line to be selected", async () => {
+	it("keeps the conversation off by default and Back as the last choice", async () => {
 		const { component, deps, done } = make()
 		await review(component)
 		for (let index = 0; index < 10; index++) component.handleInput(ARROW_DOWN)
-		expect(textOf(component)).toContain("Include the conversation (not available yet)")
+		expect(textOf(component)).toContain("[ ] Include the conversation")
 		expect(textOf(component)).toContain("→ Back")
 		component.handleInput(ENTER)
 		expect(deps.send).not.toHaveBeenCalled()
@@ -321,8 +345,9 @@ describe("ReportScreenComponent — user gate", () => {
 		await review(component)
 		const text = textOf(component)
 		expect(text).toContain(sentence)
-		expect(text).toContain("→ Save to a file")
+		expect(text).toContain("→ [ ] Include the conversation")
 		expect(text).not.toContain("→ Send")
+		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
 		expect(deps.save).toHaveBeenCalledTimes(1)
 		expect(deps.send).not.toHaveBeenCalled()
@@ -337,7 +362,7 @@ describe("ReportScreenComponent — user gate", () => {
 		component.handleInput(ENTER)
 		expect(deps.send).not.toHaveBeenCalled()
 		expect(textOf(component)).toContain("Your organization has turned reports off.")
-		expect(textOf(component)).toContain("→ Save to a file")
+		expect(textOf(component)).toContain("→ [ ] Include the conversation")
 	})
 })
 
@@ -406,26 +431,32 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 			label: `Unique diagnostic ${index}`,
 			value: `distinct-value-${index}`,
 		}))
-		const { component, deps, tui } = make({ note, rows, diagnostics: () => diagnostics })
+		const { component, tui, deps } = make({ note, rows, diagnostics: () => diagnostics })
 		await review(component)
 
 		let currentWidth = width
 		const capture = () => {
 			const rendered = component.render(currentWidth).map((line) => line.replace(ANSI_RE, ""))
-			const viewport = Math.max(0, Math.floor(tui.terminal.rows * 0.85) - 12)
 			const offset = Number(/^│\s*↑ (\d+) more/.exec(rendered[1] ?? "")?.[1] ?? 0)
-			const start = offset > 0 ? 2 : 1
 			const rows: string[] = []
-			for (const line of rendered.slice(start, start + viewport)) {
+			for (const line of rendered.slice(1)) {
 				const frame = /^│(.*)│$/.exec(line)?.[1]?.trim()
 				if (frame === undefined) continue
 				if (
-					["→ Send", "  Send", "Save to a file", "Back", "Include the conversation"].some((label) =>
-						frame.startsWith(label),
-					)
+					[
+						"→ Send",
+						"Send",
+						"→ [ ] Include",
+						"[ ] Include",
+						"Save to a file",
+						"Back",
+						"Your organization",
+						"Make the terminal larger",
+						"[Enter] Select",
+					].some((label) => frame.startsWith(label))
 				)
 					break
-				rows.push(frame)
+				if (frame && !/^[↑↓] \d+ more$/.test(frame)) rows.push(frame)
 			}
 			return { offset, rows }
 		}
@@ -459,10 +490,13 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 		const up = collectUp()
 		const resized = collectDown(true)
 		collectUp()
+		;(tui.terminal as { rows: number }).rows = 200
+		component.handleInput(ARROW_UP)
 		component.handleInput(ENTER)
 		await flush()
 		const sent = vi.mocked(deps.send).mock.calls[0]?.[0] as UserReport
-		const expected = formatUserReport(sent).join("\n").replace(/\s/gu, "")
+		expect(sent.message).toHaveLength(3000)
+		const expected = formatUserReport(sent).slice(3).join("\n").replace(/\s/gu, "")
 		for (const [phase, collected] of [
 			["down", down],
 			["up", up],
@@ -494,5 +528,177 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 		component.handleInput(ENTER)
 		await flush()
 		expect(deps.send).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("ReportScreenComponent — included conversation", () => {
+	async function tick(component: ReportScreenComponent): Promise<void> {
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		await flush()
+	}
+
+	it("is off when opened from the command and from Send as written", async () => {
+		const command = make()
+		await review(command.component)
+		expect(textOf(command.component)).toContain("[ ] Include the conversation")
+		expect(textOf(command.component)).toContain("Conversation: not included")
+		const card = make({ source: "card", startAt: "check" })
+		await flush()
+		expect(textOf(card.component)).toContain("[ ] Include the conversation")
+		expect(card.deps.buildConversation).not.toHaveBeenCalled()
+	})
+
+	it("uses Space to toggle only the selected conversation box", async () => {
+		const { component, deps } = make()
+		await review(component)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(" ")
+		await flush()
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(textOf(component)).toContain("[x] Include the conversation")
+		component.handleInput(" ")
+		expect(textOf(component)).toContain("[ ] Include the conversation")
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(deps.save).not.toHaveBeenCalled()
+	})
+
+	it("keeps the box selected by name when Send appears after a resize", async () => {
+		const { component, tui, deps } = make({ rows: 5 })
+		await review(component)
+		expect(textOf(component)).toContain("→ [ ] Include the conversation")
+		;(tui.terminal as { rows: number }).rows = 60
+		expect(textOf(component)).toContain("Send")
+		expect(textOf(component)).toContain("→ [ ] Include the conversation")
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+	})
+
+	it("sends exactly the prepared text and can untick it immediately", async () => {
+		const { component, deps } = make()
+		await review(component)
+		await tick(component)
+		expect(textOf(component)).toContain("[x] Include the conversation")
+		expect(textOf(component)).toContain("Conversation: included, 1 entry")
+		component.handleInput(ARROW_UP)
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0]
+		const expected = await deps.buildConversation(createContext(), new AbortController().signal)
+		expect(sent?.conversation?.text).toBe(expected.text)
+
+		const unticked = make()
+		await review(unticked.component)
+		await tick(unticked.component)
+		unticked.component.handleInput(ENTER) // Include remains selected after preparation.
+		await flush()
+		unticked.component.handleInput(ARROW_UP)
+		unticked.component.handleInput(ENTER)
+		await flush()
+		expect(vi.mocked(unticked.deps.send).mock.calls[0]?.[0].conversation).toBeUndefined()
+	})
+
+	it("does not Send or Save while preparing, cancels Back, and ignores a late result", async () => {
+		let resolveBuild!: (value: Awaited<ReturnType<ReportScreenDeps["buildConversation"]>>) => void
+		const { component, deps } = make({
+			buildConversation: () =>
+				new Promise((resolve) => {
+					resolveBuild = resolve
+				}),
+		})
+		await review(component)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		expect(textOf(component)).toContain("[…] Preparing the conversation…")
+		component.handleInput(ARROW_UP)
+		component.handleInput(ENTER)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(deps.save).not.toHaveBeenCalled()
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		resolveBuild({ text: "late\n", bytes: 5, entries: 0, leftOut: 0, tooOld: 0, redactions: 0 })
+		await flush()
+		expect(textOf(component)).toContain("What went wrong?")
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+	})
+
+	it("fails closed and still allows sending without the conversation", async () => {
+		const { component, deps } = make({
+			buildConversation: async () => {
+				throw new Error("unavailable")
+			},
+		})
+		await review(component)
+		await tick(component)
+		expect(textOf(component)).toContain("Kimchi could not check the conversation for secrets, so it can't be included.")
+		expect(textOf(component)).toContain("[ ] Include the conversation")
+		component.handleInput(ARROW_UP)
+		component.handleInput(ENTER)
+		await flush()
+		expect(vi.mocked(deps.send).mock.calls[0]?.[0].conversation).toBeUndefined()
+	})
+
+	it("reads the exact text, returns with a fresh Enter guard, and reuses preparation after Back", async () => {
+		let now = 0
+		const { component, deps } = make({ now: () => now })
+		await review(component)
+		now = 301
+		await tick(component)
+		now = 602
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		component.handleInput(ESCAPE)
+		now = 903
+		await review(component)
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(textOf(component)).toContain("[x] Include the conversation")
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ARROW_DOWN)
+		now = 1204
+		component.handleInput(ENTER)
+		const shown = textOf(component, 120)
+		expect(shown).toContain("The conversation that will be sent")
+		expect(shown).toContain("Header")
+		expect(shown).not.toContain("Entry 0 of")
+		expect(shown).toContain("reviewed conversation")
+		component.handleInput(ENTER)
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(textOf(component)).toContain("This is everything that will be sent")
+	})
+
+	it.each([24, 44])("shows choices, the full explanation, and hints at %i rows", async (rows) => {
+		const { component } = make({ rows })
+		await review(component)
+		await tick(component)
+		const text = textOf(component, 120)
+		for (const expected of [
+			"Send",
+			"Read the conversation",
+			"Save to a file",
+			"Back",
+			"Secrets and personal data are removed, but this can miss some, so read it before you send.",
+			"Images and project instructions are not included.",
+			"[Enter] Select",
+		])
+			expect(text.replace(/[│\s]/gu, "")).toContain(expected.replace(/[│\s]/gu, ""))
+	})
+
+	it("warns when Sentry may have dropped only the conversation", async () => {
+		const { component, ctx, done } = make({ send: async () => "sent_conversation_unsure" })
+		await review(component)
+		await tick(component)
+		component.handleInput(ARROW_UP)
+		component.handleInput(ENTER)
+		await flush()
+		expect(done).toHaveBeenCalledWith("sent")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Report sent, but Sentry may not have kept the conversation. Reference: 00000000-0000-4000-8000-000000000001",
+			"warning",
+		)
 	})
 })
