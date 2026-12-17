@@ -464,6 +464,22 @@ describe("authenticateWorkspace", () => {
 		expect(mockFetch).toHaveBeenCalledTimes(3)
 	})
 
+	it("keeps a resume 429 a quota error even when its body says 'already running'", async () => {
+		const mockFetch = mockFlowWithResumeReply(
+			429,
+			JSON.stringify({ message: "quota exceeded: maximum number of workspaces already running" }),
+		)
+
+		const err = await authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch }).then(
+			(result) => {
+				expect.unreachable(`expected quota failure, got credentials ${JSON.stringify(result)}`)
+			},
+			(e: unknown) => e,
+		)
+		expect(err).toBeInstanceOf(RemoteQuotaError)
+		expect(mockFetch).toHaveBeenCalledTimes(3)
+	})
+
 	it("accepts a plain-text 400 resume reply that says 'already running'", async () => {
 		const mockFetch = mockFlowWithResumeReply(400, "workspace is already running")
 

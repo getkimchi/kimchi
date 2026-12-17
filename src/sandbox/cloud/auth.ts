@@ -99,7 +99,7 @@ const RUNNING_REPLIES = ["not suspended", "already running"]
  *
  * Success resolves. So does a 4xx reply that says the workspace already runs:
  * "workspace is not suspended", or "workspace is already running" when KAP's
- * stored status is stale. A 5xx is never accepted. Every other failure
+ * stored status is stale. A 429 or 5xx is never accepted. Every other failure
  * propagates as the typed cloud error.
  */
 async function resumeWorkspace(
@@ -133,8 +133,9 @@ async function resumeWorkspace(
 	// message and the RemoteQuotaError classification for 429s.
 	const rest = resp.clone()
 
+	// A 429 is a quota or rate limit, never "the workspace runs", even if its text uses the same words.
 	const body = await resp.text().catch(() => "")
-	if (resp.status >= 400 && resp.status < 500 && RUNNING_REPLIES.some((m) => body.includes(m))) {
+	if (resp.status >= 400 && resp.status < 500 && resp.status !== 429 && RUNNING_REPLIES.some((m) => body.includes(m))) {
 		return
 	}
 
