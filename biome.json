@@ -99,7 +99,7 @@
 			}
 		},
 		{
-			"includes": ["**/*.test.*", "tests/**"],
+			"includes": ["**/*.test.*", "tests/**", "scripts/**"],
 			"linter": {
 				"rules": {
 					"style": {
@@ -111,21 +111,6 @@
 		{
 			"includes": [
 				"resources/skills/kimchi-tmux/scripts/harness-live.mjs",
-				"scripts/build-binary.js",
-				"scripts/build-proxy-helper.js",
-				"scripts/check-acp-wire.mjs",
-				"scripts/ci/changes.js",
-				"scripts/commit-pi-patch.js",
-				"scripts/copy-resources.js",
-				"scripts/mcp-live-google-lifecycle.mjs",
-				"scripts/mcp-live-probe.mjs",
-				"scripts/mcp-live-public.mjs",
-				"scripts/package-release-asset.js",
-				"scripts/run-tui-e2e.js",
-				"scripts/tui-e2e/update-timings.js",
-				"scripts/verify-acp-load.mjs",
-				"scripts/verify-acp.mjs",
-				"scripts/verify-bridge-worker.mjs",
 				"src/cli-auth/index.ts",
 				"src/commands/bridge.ts",
 				"src/config/shell-profile.ts",
