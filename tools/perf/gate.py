@@ -45,6 +45,21 @@ def _wu(instr, cycles, cpu_ms=0):
     return instr or cycles or cpu_ms
 
 
+def _tree_disk_mb(record, direction):
+    """Whole-tree disk bytes over counted buckets. Prefer the additive
+    disk_tree_* counter so worker children are included; legacy records without
+    it fall back to root + last-seen descendant fields."""
+    total = 0
+    buckets = [b for b in record.get("buckets", []) if b.get("p", 1) == 1][1:]
+    for b in buckets:
+        tree = b.get(f"disk_tree_{direction}")
+        if isinstance(tree, (int, float)):
+            total += tree
+        else:
+            total += b.get(f"disk_{direction}", 0) + b.get(f"desc_disk_{direction}", 0)
+    return total / 1e6
+
+
 # metric name -> (extractor, unit, why it is gated, headroom)
 # extractors receive one scenario's record and return a number or None.
 # Headroom is measured, not chosen: with 4 samples per metric the budget
@@ -197,13 +212,13 @@ EXTRACTORS = {
                                  _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
                                  for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]),
                   "work units", "per-pass ledger re-reads at production record counts", (RATIO, WORK)),
-        "read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                    "MB read", "per-pass re-reads of the scaled ledger (real-disk runners; page-cache-immune twin of instr)", (RATIO, IDLE_READS)),
+        "read_mb": (lambda r: _tree_disk_mb(r, "r"),
+                    "MB read", "per-pass re-reads of the scaled ledger (whole process tree; real-disk runners; page-cache-immune twin of instr)", (RATIO, IDLE_READS)),
         "keylat_p95_ms": (lambda r: r.get("keylat_p95_ms"), "ms p95",
                           "keystroke echo latency while reconcile passes run over the big ledger; "
                           "absolute event-loop-hold detector (the user-reported stall class)", (ABS, 100.0)),
-        "disk_w_mb": (lambda r: sum((b.get("disk_w", 0) + b.get("desc_disk_w", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                      "MB written", "journal appends and ledger writes during heavy-install passes", (ABS, 93.0)),
+        "disk_w_mb": (lambda r: _tree_disk_mb(r, "w"),
+                      "MB written", "journal appends and ledger writes during heavy-install passes (whole process tree)", (ABS, 93.0)),
         "peak_mem_mb": (lambda r: (r.get("peak_mem") or 0) / 1e6, "MB peak",
                         "cgroup memory.peak usage high-water across the process tree", (ABS, 6123.0)),
     },
@@ -344,6 +359,14 @@ def run_selfcheck():
         _, fails = classify(sc, rec, good)
         if fails:
             problems.append(f"{sc}: in-budget record failed: {fails}")
+    ledger_tree = dict(rec_tpl["ledger"], buckets=[
+        rec_tpl["ledger"]["buckets"][0],
+        {**rec_tpl["ledger"]["buckets"][1], "disk_r": 1_000_000, "disk_w": 2_000_000,
+         "disk_tree_r": 5_000_000, "disk_tree_w": 6_000_000},
+    ])
+    ledger_tree_metrics, _ = collect([ledger_tree])
+    if ledger_tree_metrics.get("read_mb") != [5.0] or ledger_tree_metrics.get("disk_w_mb") != [6.0]:
+        problems.append("ledger: whole-tree disk counters did not take precedence over root-only fields")
     # 2. A breach fails with the ratio.
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):
