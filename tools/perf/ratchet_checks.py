@@ -1636,6 +1636,15 @@ class WorkflowChecks(unittest.TestCase):
         step = _step(jobs["perf-gate"], "Ratchet checks")
         self.assertIn("if: github.event_name != 'schedule'", step)
 
+    def test_heavy_ledger_runs_nightly_and_on_calibration(self):
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            text = f.read()
+        expected = ("SCENARIOS: ${{ (github.event_name == 'schedule' || "
+                    "github.event.inputs.calibrate == 'true') && "
+                    "'cold,session,resume,idle,ledger' || 'cold,session,resume,idle' }}")
+        self.assertIn(expected, text)
+        self.assertEqual(text.count('--scenarios "$SCENARIOS"'), 2)
+
     def test_step_helper_on_fixture(self):
         lines = ["steps:", "- name: a", "run: x", "- name: b", "if: y", "run: z"]
         self.assertEqual(_step(lines, "a"), ["- name: a", "run: x"])

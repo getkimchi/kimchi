@@ -19,7 +19,7 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Gated scenarios, one per shipped regression class plus heavy-install scaling:
+Gated scenarios, one per shipped regression class plus the nightly heavy-install ledger:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
@@ -125,10 +125,12 @@ The gate compares against the matching fixture generation.
 Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
-The gate covers `cold`, `session`, `resume`, `idle`, and `ledger` by default.
-The `ledger` lane compares against the matching `ledger-heavy-v2` fixture
-generation and requires explicit measurement identities (CI supplies them).
-For a local same-tree comparison, provide them explicitly:
+Pull request and local gate runs cover `cold`, `session`, `resume`, and
+`idle`. Nightly perf-gate runs and calibration dispatches also run the heavy
+`ledger` lane, so its budgets gate `master` nightly. The lane compares
+against the matching `ledger-heavy-v2` fixture generation and requires
+explicit measurement identities (CI supplies them). For a local same-tree
+comparison, provide them explicitly:
 
 ```sh
 KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
@@ -145,7 +147,8 @@ calibration. The 100 ms keystroke guard is always preserved.
 
 ```sh
 pnpm run build:binary
-pnpm run perf:gate          # run all scenarios, compare medians to budgets
+pnpm run perf:gate          # run the standard scenarios, compare medians to budgets
+pnpm run perf:gate --scenarios cold,session,resume,idle,ledger  # include the heavy ledger lane
 pnpm run perf:budgets       # regenerate tools/perf/budgets.json from two green reps
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
 python3 tools/perf/gate.py --dry-run --runs <records.jsonl>  # validate saved measurements

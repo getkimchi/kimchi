@@ -76,8 +76,9 @@ IDLE_READS = 1.25  # pass-phase shifts whole passes in/out of the window:
 # Nightly perf-gate.yml runs pass no --reps, so they use this value, and the
 # ratchet requires exactly this many reps per scenario.
 NIGHTLY_REPS = 2
-# Every gate run includes cold, session, resume, idle, and the heavy ledger lane.
-DEFAULT_SCENARIOS = "cold,session,resume,idle,ledger"
+# PR/local gate runs omit the heavy ledger lane; nightly and calibration runs
+# select it explicitly in perf-gate.yml.
+DEFAULT_SCENARIOS = "cold,session,resume,idle"
 
 # Per-metric minimum ratchet step (fraction of budget). Read by the ratchet
 # post-processor. A metric absent from the table never ratchets. Steps derive

@@ -45,8 +45,9 @@ jobs:
     # calibration context in _meta; recalibrate via the calibrate dispatch
     # when this label moves.
     runs-on: ubuntu-24.04-arm
-    # The mandatory ledger lane gets two 180s measured reps plus fixture
-    # warm/cache work; gate.py reaps that scenario at 45 min.
+    # Nightly and calibration runs also execute the heavy ledger lane (two
+    # 180s measured reps plus fixture warm/cache work); gate.py reaps that
+    # scenario at 45 min.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -110,16 +111,17 @@ jobs:
         env:
           # Never interpolate workflow inputs directly into run: blocks.
           CALIBRATE: ${{ github.event.inputs.calibrate }}
+          SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'cold,session,resume,idle,ledger' || 'cold,session,resume,idle' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "$CALIBRATE" = "true" ]; then
-            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS"
           else
             # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
             # reps per scenario on a nightly run.
-            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS"
           fi
 
       - name: Upload recalibrated budgets
