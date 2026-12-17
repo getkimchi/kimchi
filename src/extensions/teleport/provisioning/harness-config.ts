@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
@@ -85,6 +85,7 @@ function prepareHarnessConfig(localConfigDir: string): PreparedHarnessConfig {
 					preserveTimestamps: true,
 					verbatimSymlinks: true,
 				})
+				restoreDirectoryTimes(from, join(tempDir, name))
 			}
 		}
 		writeFileSync(join(tempDir, "settings.json"), `${JSON.stringify(filtered.settings, null, 2)}\n`)
@@ -93,6 +94,15 @@ function prepareHarnessConfig(localConfigDir: string): PreparedHarnessConfig {
 		throw err
 	}
 	return { sourceDir: tempDir, omittedLocalPackages: filtered.localSources, cleanup }
+}
+
+// cpSync's preserveTimestamps keeps file times only on Linux, so set directory
+// times here. Children go first because writing them changes the parent's mtime.
+function restoreDirectoryTimes(from: string, to: string): void {
+	const stat = lstatSync(from)
+	if (!stat.isDirectory()) return
+	for (const child of readdirSync(from)) restoreDirectoryTimes(join(from, child), join(to, child))
+	utimesSync(to, stat.atime, stat.mtime)
 }
 
 /**
