@@ -84,9 +84,18 @@ export function lockfilePin(lockfileText, packageJsonSpec) {
 		for (const document of documents) {
 			if (document.errors.length > 0) throw document.errors[0]
 		}
-		lockfile = documents
+		const rootImporters = documents
 			.map((document) => document.toJS())
-			.find((candidate) => candidate?.importers?.["."]?.dependencies?.[BRIDGE_PACKAGE])
+			.filter((candidate) => {
+				const importer = candidate?.importers?.["."]
+				if (!importer) return false
+				// pnpm 12 writes a package-manager-only root in a separate document.
+				return Object.keys(importer).some((key) => key !== "configDependencies" && key !== "packageManagerDependencies")
+			})
+		if (rootImporters.length > 1) {
+			return { error: "pnpm-lock.yaml has multiple root importers; expected exactly one" }
+		}
+		lockfile = rootImporters[0]
 	} catch (error) {
 		return {
 			error: `could not parse pnpm-lock.yaml: ${error instanceof Error ? error.message : String(error)}`,
@@ -213,6 +222,33 @@ function runSelfTest() {
 				bundleScript: PACKAGED,
 			},
 			expect: (r) => r.ok === true,
+		},
+		{
+			name: "package-manager root importer and later project root pass",
+			given: {
+				packageJsonSpec: SPEC_A,
+				lockfile: `importers:\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.16.1\n        version: 12.16.1\n---\n${lockfile()}`,
+				bundleScript: PACKAGED,
+			},
+			expect: (r) => r.ok === true,
+		},
+		{
+			name: "conflicting root importers fail when the approved pin is first",
+			given: {
+				packageJsonSpec: SPEC_A,
+				lockfile: `${lockfile()}---\n${lockfile({ sha: PIN_B })}`,
+				bundleScript: PACKAGED,
+			},
+			expect: (r) => r.ok === false && r.reason.includes("multiple root importers"),
+		},
+		{
+			name: "conflicting root importers fail when the approved pin is last",
+			given: {
+				packageJsonSpec: SPEC_A,
+				lockfile: `${lockfile({ sha: PIN_B })}---\n${lockfile()}`,
+				bundleScript: PACKAGED,
+			},
+			expect: (r) => r.ok === false && r.reason.includes("multiple root importers"),
 		},
 		{
 			name: "a new commit cannot reuse VERSION",
