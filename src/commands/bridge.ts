@@ -8,14 +8,14 @@ import { stableExecutablePath } from "../update/paths.js"
 
 /**
  * `kimchi bridge setup|enable|disable|remove|status` — manage the work-reporting
- * plugins for Claude Code and Codex (getkimchi/kimchi-bridge) that the
+ * plugins for Claude Code, Codex and OMP (getkimchi/kimchi-bridge) that the
  * installer bundles and, with consent, registers.
  *
  * Routing inference through the Kimchi gateway is opt-in: signing into Kimchi
  * does not enable it. `kimchi bridge setup` is the explicit opt-in — it
  * installs/updates the plugins, resumes recording AND enables gateway routing
  * when a sign-in exists. `disable` pauses recording and turns the gateway off;
- * `enable` undoes it without reinstalling; `remove [claude|codex|both]`
+ * `enable` undoes it without reinstalling; `remove [claude|codex|omp|all|both]`
  * uninstalls the plugins from the selected clients (default both; local
  * records are kept).
  *
@@ -23,17 +23,48 @@ import { stableExecutablePath } from "../update/paths.js"
  * dir next to the binary's auxiliary files, and the bridge CLI the installer
  * maintained at ~/.local/bin/kimchi-bridge.
  */
+/**
+ * The clients the bridge can wire. "both" is the older alias of "all" that
+ * every released Kimchi passes as its default.
+ */
+type BridgeClient = "claude" | "codex" | "omp" | "all" | "both"
+
 const BRIDGE_USAGE = [
-	"Usage: kimchi bridge setup|remove [claude|codex|both]|enable|disable|status",
+	"Usage: kimchi bridge setup|remove [claude|codex|omp|all|both]|enable|disable|status",
 	"       kimchi bridge setup [--mode plan|usage-based] [--provider NAME]",
 	"       kimchi bridge setup claude-desktop [--reauthorize] [--mode plan|usage-based] [--provider NAME]",
 ].join("\n")
-const BRIDGE_CLIENTS = new Set(["claude", "codex", "both"])
 
-/** Default to both clients; an unrecognised selector is rejected. */
-function selectClient(client?: string): string | undefined {
+/** Default to every client; an unrecognised selector is rejected. */
+function selectClient(client?: string): BridgeClient | undefined {
 	const selected = client ?? "both"
-	return BRIDGE_CLIENTS.has(selected) ? selected : undefined
+	return isBridgeClient(selected) ? selected : undefined
+}
+
+function isBridgeClient(value: string): value is BridgeClient {
+	return value === "claude" || value === "codex" || value === "omp" || value === "all" || value === "both"
+}
+
+/** A client the selector names explicitly, or every client it covers. */
+function covers(selected: BridgeClient, client: "claude" | "codex" | "omp"): boolean {
+	switch (selected) {
+		case "claude":
+			return client === "claude"
+		case "codex":
+			return client === "codex"
+		case "omp":
+			return client === "omp"
+		case "all":
+		case "both":
+			return true
+		default:
+			return assertNever(selected)
+	}
+}
+
+/** The compiler rejects a selector this function does not handle. */
+function assertNever(value: never): never {
+	throw new Error(`unhandled bridge client: ${value}`)
 }
 
 export async function runBridge(args: string[]): Promise<number | undefined> {
@@ -122,7 +153,7 @@ function bridgeSetup(args: string[]): number {
 			(!selected && !desktopOnly) ||
 			(!desktopOnly && values.reauthorize) ||
 			(values.mode !== undefined && values.mode !== "plan" && values.mode !== "usage-based") ||
-			(selected === "codex" && flags.length)
+			((selected === "codex" || selected === "omp") && flags.length)
 		)
 			throw new Error()
 		if ((desktopOnly || values.mode === "plan") && process.platform !== "darwin") {
@@ -138,22 +169,34 @@ function bridgeSetup(args: string[]): number {
 		return runBridgeCli(["gateway", "setup-claude-desktop", ...flags]) ? 0 : 1
 	}
 	if (!selected) return 1
-	// install.sh takes a single client argument (claude|codex|both); the third
-	// argv slot is a version override. "both" is the only way to cover both
-	// clients — separate args would feed "codex" into the version slot and
-	// fail with "Requested version differs from this package.".
+	// install.sh takes a single client argument (claude|codex|omp|all|both); the
+	// third argv slot is a version override. One selector is the only way to
+	// cover several clients — separate args would feed "codex" into the version
+	// slot and fail with "Requested version differs from this package.".
 	if (!runInstaller("install", selected)) return 1
 	// Setup is the documented opt-in, so it must also undo `kimchi bridge
 	// disable`: otherwise the gateway comes back while recording stays paused
-	// and the bridge silently drops every hook.
-	runBridgeCli(["enable"])
+	// and the bridge silently drops every hook. A failure here is reported:
+	// recording that stayed paused means no PR costs and no warning.
+	const recording = runBridgeCli(["enable"])
 	console.log("")
 	console.log("Work reporting is installed. Routing inference through the Kimchi gateway is a separate step:")
-	if (selected === "codex") {
-		runBridgeCli(["gateway", "enable"])
-		return 0
-	}
-	return runBridgeCli(["gateway", "setup", ...flags]) ? 0 : 1
+	// `gateway setup` wires the shared Claude routing (Claude Code, Claude
+	// Desktop) and Codex's picker. `gateway enable` writes each harness's own
+	// picker, and OMP is wired only there — the shared setup never touches it.
+	// So a selection that includes OMP needs `gateway enable`, and a selection
+	// that includes Claude needs `gateway setup`.
+	//
+	// The enable runs first: it short-circuits once the shared Claude routing
+	// is recorded, and the shared setup is what records it — so the other order
+	// leaves OMP unwired. Both run even when one fails: the two wirings are
+	// independent, and one failing must not leave the other unwired.
+	const needsEnable = covers(selected, "codex") || covers(selected, "omp")
+	const needsSetup = covers(selected, "claude")
+	let ok = recording
+	if (needsEnable) ok = runBridgeCli(["gateway", "enable"]) && ok
+	if (needsSetup) ok = runBridgeCli(["gateway", "setup", ...flags]) && ok
+	return ok ? 0 : 1
 }
 
 /** Inverse of `disable`: resume recording, then route through the gateway. */

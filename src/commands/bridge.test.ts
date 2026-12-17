@@ -74,6 +74,134 @@ describe("kimchi bridge command", () => {
 		)
 	})
 
+	it("setup forwards an 'omp' selector to the installer", async () => {
+		// OMP is a first-class client next to claude and codex: the bridge's
+		// installer accepts it and skips the clients it does not find.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(0)
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "install", "omp"],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
+	it("setup forwards an 'all' selector to the installer", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "all"])
+
+		expect(code).toBe(0)
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "install", "all"],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
+	it("setup wires OMP through the gateway, which is the only path that configures it", async () => {
+		// Regression: the shared Claude setup never touches OMP — only
+		// `gateway enable` writes OMP's picker. Setup that used the shared
+		// setup for every client left OMP unwired on an OMP-only host.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(0)
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"]])
+		expect(spawnSync).not.toHaveBeenCalledWith("bash", expect.anything(), expect.arrayContaining(["gateway", "setup"]))
+	})
+
+	it("setup enables the gateway and then the shared Claude setup for 'all'", async () => {
+		// `gateway enable` short-circuits once the shared Claude routing is
+		// recorded, and `gateway setup` is what records it — so the enable has
+		// to come first, or OMP is never wired.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "all"])
+
+		expect(code).toBe(0)
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"], ["gateway", "setup"]])
+	})
+
+	it("setup reports a failed gateway enable instead of claiming success", async () => {
+		// Regression: the OMP branch discarded the gateway result and returned
+		// 0, so a failed setup looked successful and automation could not retry.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({
+			status: args[0] === "gateway" ? 1 : 0,
+		}))
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(1)
+	})
+
+	it("setup reports a failed recording resume", async () => {
+		// Recording that stayed paused means no PR costs and no warning, so
+		// the setup has to say so.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({
+			status: args[0] === "enable" ? 1 : 0,
+		}))
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(1)
+	})
+
+	it("setup wires each selector to the clients it names", async () => {
+		// Every accepted selector has to state its own routing: a new client
+		// added to the accepted set must not silently inherit every-client
+		// setup.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const expected: Record<string, string[][]> = {
+			claude: [["enable"], ["gateway", "setup"]],
+			codex: [["enable"], ["gateway", "enable"]],
+			omp: [["enable"], ["gateway", "enable"]],
+			all: [["enable"], ["gateway", "enable"], ["gateway", "setup"]],
+			both: [["enable"], ["gateway", "enable"], ["gateway", "setup"]],
+		}
+
+		for (const [client, calls] of Object.entries(expected)) {
+			spawnSync.mockClear()
+			expect(await runBridge(["setup", client]), client).toBe(0)
+			expect(bridgeCliCalls(), client).toEqual(calls)
+		}
+	})
+
+	it("setup keeps the shared Claude setup alone for a 'claude' selection", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "claude"])
+
+		expect(code).toBe(0)
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "setup"]])
+	})
+
+	it("setup rejects flags on an OMP selection", async () => {
+		// The shared Claude flags mean nothing to an OMP-only setup.
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["setup", "omp", "--mode", "usage-based"])
+
+		expect(code).toBe(1)
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove"))
+	})
+
 	it("setup rejects an unsupported client without spawning the installer", async () => {
 		existsSync.mockReturnValue(true)
 		spawnSync.mockReturnValue({ status: 0 })
@@ -83,7 +211,9 @@ describe("kimchi bridge command", () => {
 
 		expect(code).toBe(1)
 		expect(spawnSync).not.toHaveBeenCalled()
-		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|both]"))
+		expect(error).toHaveBeenCalledWith(
+			expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|omp|all|both]"),
+		)
 	})
 
 	it.each([{ flags: [] }, { flags: ["--reauthorize"] }])("sets up Claude Desktop separately ($flags)", async ({
@@ -163,7 +293,10 @@ describe("kimchi bridge command", () => {
 
 		await runBridge(["setup"])
 
-		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "setup"]])
+		// The default covers every client: the gateway is enabled for the
+		// harnesses that carry their own picker (Codex, OMP) and then set up
+		// for the shared Claude routing.
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"], ["gateway", "setup"]])
 	})
 
 	it("enable undoes disable: resumes recording and re-enables the gateway", async () => {
@@ -277,6 +410,20 @@ describe("kimchi bridge command", () => {
 		)
 	})
 
+	it.each(["omp", "all"])("remove forwards the '%s' selector to the installer", async (client) => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const code = await runBridge(["remove", client])
+
+		expect(code).toBe(0)
+		expect(spawnSync).toHaveBeenCalledWith(
+			"bash",
+			[expect.stringMatching(/install\.sh$/), "uninstall", client],
+			expect.objectContaining({ stdio: "inherit" }),
+		)
+	})
+
 	it("remove rejects an unsupported client without spawning the installer", async () => {
 		existsSync.mockReturnValue(true)
 		spawnSync.mockReturnValue({ status: 0 })
@@ -286,6 +433,8 @@ describe("kimchi bridge command", () => {
 
 		expect(code).toBe(1)
 		expect(spawnSync).not.toHaveBeenCalled()
-		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|both]"))
+		expect(error).toHaveBeenCalledWith(
+			expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|omp|all|both]"),
+		)
 	})
 })
