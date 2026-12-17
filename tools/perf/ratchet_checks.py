@@ -1847,6 +1847,43 @@ class ReconcileModeChecks(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("reconcile-mode", proc.stdout)
 
+    def _night(self, mode=None, requested=None):
+        records = {}
+        for scenario in _ratchet.SCENARIOS:
+            base = _base_record(scenario, True, "cgroup-instructions", "aarch64", "Neoverse-V3")
+            reps = []
+            for rep in (0, 1):
+                record = dict(base, rep=rep)
+                if requested is not None:
+                    record["reconcile_mode_requested"] = requested
+                    record["reconcile_mode"] = mode
+                    record["reconcile_mode_observation"] = "current-process-status"
+                reps.append(record)
+            records[scenario] = reps
+        return _ratchet.Night(run_id="1", head_sha="a" * 40,
+                              created_at="2026-12-17T02:45:38Z", url="https://example",
+                              records=records)
+
+    def _meta(self):
+        return {"counter": "cgroup-instructions", "ledger_generation": fixtures.LEDGER_GENERATION,
+                "arch": "aarch64"}
+
+    def test_ratchet_rejects_a_night_with_a_mode_mismatch(self):
+        # A night whose reps reconciled in a different implementation than the
+        # one requested must not inform a limit calibrated against that one.
+        reason = _ratchet.invalid_reason(self._night("inline", "worker"), self._meta(), None, True)
+        self.assertIsNotNone(reason)
+        self.assertIn("reconcile mode mismatch", reason)
+
+    def test_ratchet_rejects_a_night_with_an_unobserved_mode(self):
+        reason = _ratchet.invalid_reason(self._night(None, "worker"), self._meta(), None, True)
+        self.assertIsNotNone(reason)
+        self.assertIn("reconcile mode mismatch", reason)
+
+    def test_ratchet_accepts_a_matching_night(self):
+        self.assertIsNone(_ratchet.invalid_reason(self._night("worker", "worker"), self._meta(), None, True))
+        self.assertIsNone(_ratchet.invalid_reason(self._night(), self._meta(), None, True))
+
 
 class StalePrChecks(unittest.TestCase):
     """Checks for stale_pr.pick_stale_pr and the stale_pr CLI."""

@@ -973,6 +973,14 @@ def main():
                 failures = compare(sc, metrics, previous)[1]
                 if failures:
                     raise SystemExit(f"refusing to calibrate because the exact source failed its guards: {sc}: {failures}")
+        # A rep that reconciled in a different implementation than the one
+        # requested measures a different system. Stamping its numbers into
+        # the budgets would calibrate the limits against the wrong
+        # implementation, so the calibration refuses it.
+        mode_mismatch = reconcile_mode_mismatch(
+            [record for recs in ok_by_scenario.values() for record in recs])
+        if mode_mismatch is not None:
+            raise SystemExit(f"refusing to calibrate: {mode_mismatch}")
         budgets = {"_meta": _meta(ctx.get("version", "?"), ctx.get("git", "?"), args.reps)}
         budgets["_meta"]["counter"] = sorted(tiers)[0]
         ledger_records = by_scenario.get("ledger", [])

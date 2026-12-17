@@ -28,8 +28,8 @@
    "budget_note": "whole-session work; catches per-turn blowups"
   },
   "disk_w_mb": {
-   "limit": 1000000,
-   "budget_note": "ledger/WAL/session churn (v1.22 wrote more)"
+   "limit": 26,
+   "budget_note": "ledger/WAL/session churn (v1.22 wrote more; whole process tree)"
   },
   "peak_mem_mb": {
    "limit": 473,
@@ -86,16 +86,16 @@
    "budget_note": "idle background work over the window (v1.10 class)"
   },
   "read_mb": {
-   "limit": 1000000,
-   "budget_note": "root's own per-pass re-reads of accumulated data"
+   "limit": 125,
+   "budget_note": "whole-tree per-pass re-reads of accumulated data"
   },
   "stuck_instr": {
    "limit": 10227180919,
    "budget_note": "background work with a stuck queue and no due retries (sleep-schedule class)"
   },
   "stuck_read_mb": {
-   "limit": 1000000,
-   "budget_note": "reads with a stuck queue and no due retries"
+   "limit": 52,
+   "budget_note": "reads with a stuck queue and no due retries (whole process tree)"
   },
   "pids_peak": {
    "limit": 35,

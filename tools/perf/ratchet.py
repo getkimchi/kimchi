@@ -22,7 +22,7 @@ from typing import Callable
 
 # Running the script puts its folder on sys.path, so gate imports directly.
 from gate import (ABS, ADD, EXTRACTORS, NIGHTLY_REPS, RATCHET_EXCLUDED, RATCHET_STEP,
-                  aggregate, collect, dump_budgets, budget_limit)
+                  aggregate, collect, dump_budgets, budget_limit, reconcile_mode_mismatch)
 
 # Cover every gated scenario; fixed detectors (cold, ABS metrics) stay unchanged.
 SCENARIOS = ("session", "resume", "idle", "ledger") + tuple(
@@ -178,6 +178,14 @@ def invalid_reason(
         if rec.get("fixture_generation") != expected_generation:
             return (f"ledger generation {rec.get('fixture_generation')!r}, "
                     f"budgets use {expected_generation!r}")
+
+    # A rep that reconciled in a different implementation than the one
+    # requested measures a different system, so its numbers cannot inform a
+    # limit calibrated against the requested one. The gate refuses the same
+    # rep; the ratchet must refuse the night for the same reason.
+    mode_mismatch = reconcile_mode_mismatch([rec for sc in SCENARIOS for rec in night.records[sc]])
+    if mode_mismatch is not None:
+        return f"reconcile mode mismatch: {mode_mismatch}"
 
     # Check 2b: every ratcheted metric must be present and positive and finite
     # in every rep. Only RATCHET_STEP metrics are checked because they are the
