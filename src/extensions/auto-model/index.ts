@@ -447,10 +447,12 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 			// unwrapped. Subagents are excluded so a child never rewrites the global
 			// default, and a resumed conversation keeps the model it was using.
 			const freshSession = isFreshSession(event, entries)
-			// --model is the only exemption from the default, and it pins the model
-			// for the whole process: the launch session and every /new or /clear
-			// (reason "new") after it. A launch without --model (--models included) gets
-			// the default. (--provider alone is rejected at launch.)
+			// --model is one exemption from the default, and it pins the model for the
+			// whole process: the launch session and every /new or /clear (reason "new")
+			// after it. A launch without --model (--models included) gets the default.
+			// (--provider alone is rejected at launch.) The start model is the other
+			// exemption: session_start applies it before this runs and skips this when
+			// it was applied.
 			const pinnedCliModel = cliOptions?.model
 			const mainFreshLaunch = !!options.handleCliModelSelection && freshSession && !pinnedCliModel
 
