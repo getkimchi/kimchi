@@ -393,6 +393,94 @@ describe("authenticateWorkspace", () => {
 		expect(mockFetch.mock.calls[2][0]).toContain(":resume")
 	})
 
+	// Verify, create, the given resume reply, then a token exchange that only runs if resume is accepted.
+	function mockFlowWithResumeReply(status: number, body: string) {
+		return vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ organizationId: "org-1", userId: "user-1" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ uri: "wss://h.example.com" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			)
+			.mockResolvedValueOnce(new Response(body, { status }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ token: "jwt-tok", expireTime: "2026-01-01T00:00:00Z" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			)
+	}
+
+	it("treats resume's 400 'already running' reply (control-plane 409 relayed by KAP) as success (regression)", async () => {
+		// KAP's stored status was stale, so it asked the control plane, which refused with 409.
+		const mockFetch = mockFlowWithResumeReply(
+			400,
+			'{"message":"resume workspace: controlplane: controlplane: http 409 (conflict): workspace is already running","fieldViolations":[]}',
+		)
+
+		const result = await authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch })
+		expect(result.connectToken).toBe("jwt-tok")
+		expect(mockFetch).toHaveBeenCalledTimes(4)
+		expect(mockFetch.mock.calls[2][0]).toContain(":resume")
+		expect(mockFetch.mock.calls[3][0]).not.toContain(":resume")
+	})
+
+	it("treats resume's direct 409 'already running' reply as success", async () => {
+		const mockFetch = mockFlowWithResumeReply(409, JSON.stringify({ message: "workspace is already running" }))
+
+		const result = await authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch })
+		expect(result.connectToken).toBe("jwt-tok")
+		expect(mockFetch).toHaveBeenCalledTimes(4)
+	})
+
+	it("still fails a resume 409 whose body does not say the workspace runs", async () => {
+		const mockFetch = mockFlowWithResumeReply(409, JSON.stringify({ message: "resume workspace: conflict" }))
+
+		const err = await authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch }).then(
+			(result) => {
+				expect.unreachable(`expected conflict failure, got credentials ${JSON.stringify(result)}`)
+			},
+			(e: unknown) => e,
+		)
+		expect(err).toBeInstanceOf(RemoteAuthError)
+		expect(err).toMatchObject({ statusCode: 409 })
+		expect(mockFetch).toHaveBeenCalledTimes(3)
+	})
+
+	it("still fails a resume 5xx even when its body says 'already running'", async () => {
+		// Resume is the only way out of hibernation, so a server error must surface.
+		const mockFetch = mockFlowWithResumeReply(503, JSON.stringify({ message: "workspace is already running" }))
+
+		await expect(
+			authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch }),
+		).rejects.toBeInstanceOf(RemoteNetworkError)
+		expect(mockFetch).toHaveBeenCalledTimes(3)
+	})
+
+	it("accepts a plain-text 400 resume reply that says 'already running'", async () => {
+		const mockFetch = mockFlowWithResumeReply(400, "workspace is already running")
+
+		const result = await authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch })
+		expect(result.connectToken).toBe("jwt-tok")
+		expect(mockFetch).toHaveBeenCalledTimes(4)
+	})
+
+	it("fails a resume 400 with an empty body", async () => {
+		const mockFetch = mockFlowWithResumeReply(400, "")
+
+		await expect(
+			authenticateWorkspace("ws-1", KEY, "desc", { endpoint: BASE, fetch: mockFetch }),
+		).rejects.toBeInstanceOf(RemoteNetworkError)
+		expect(mockFetch).toHaveBeenCalledTimes(3)
+	})
+
 	it.each([
 		[400, "resume workspace: sandbox creation disabled"],
 		[429, "quota exceeded: user CPU limit exceeded"],

@@ -81,6 +81,13 @@ export async function authenticateWorkspace(
 	})
 }
 
+// Both replies mean the workspace runs, which is what resume wants.
+// "not suspended": KAP checked the live pod. "already running": KAP's stored
+// status said suspended, so it called the control plane, which refused with
+// 409; KAP sends that as 400. Other rejections (for example sandbox creation
+// disabled) must surface.
+const RUNNING_REPLIES = ["not suspended", "already running"]
+
 /**
  * Resumes a suspended (hibernated) workspace: POST
  * /ai-optimizer/v1beta/organizations/{org}/workspaces/{id}:resume.
@@ -90,9 +97,10 @@ export async function authenticateWorkspace(
  * never touches replicas, so it CANNOT wake a hibernated workspace — only
  * this RPC can (it scales the pod back to 1).
  *
- * Success and "workspace is not suspended" (FailedPrecondition → HTTP 400
- * wrapping ErrWorkspaceNotSuspended) both mean the workspace is running and
- * resolve normally. Every other failure propagates as the typed cloud error.
+ * Success resolves. So does a 4xx reply that says the workspace already runs:
+ * "workspace is not suspended", or "workspace is already running" when KAP's
+ * stored status is stale. A 5xx is never accepted. Every other failure
+ * propagates as the typed cloud error.
  */
 async function resumeWorkspace(
 	orgId: string,
@@ -125,11 +133,8 @@ async function resumeWorkspace(
 	// message and the RemoteQuotaError classification for 429s.
 	const rest = resp.clone()
 
-	// "Not suspended" = workspace already running — desired end state. Other
-	// FailedPrecondition rejections carry different messages (e.g. sandbox
-	// creation disabled) and must surface.
 	const body = await resp.text().catch(() => "")
-	if (resp.status >= 400 && resp.status < 500 && body.includes("not suspended")) {
+	if (resp.status >= 400 && resp.status < 500 && RUNNING_REPLIES.some((m) => body.includes(m))) {
 		return
 	}
 
