@@ -593,6 +593,66 @@ describe("authenticateWorkspaceProbe", () => {
 		)
 		expect(mockFetch).toHaveBeenCalledTimes(2)
 	})
+
+	it.each([
+		{ step: "verify key", activeCall: 0 },
+		{ step: "get workspace", activeCall: 1 },
+		{ step: "exchange token", activeCall: 2 },
+	])("aborts the $step request and starts no later step", async ({ activeCall }) => {
+		const responses = [
+			Response.json({ organizationId: "org-1", userId: "user-1" }),
+			Response.json({ uri: "wss://h.example.com" }),
+			Response.json({ token: "jwt-probe", expireTime: "2026-01-01T00:00:00Z" }),
+		]
+		let fetchCount = 0
+		let activeSignal: AbortSignal | undefined
+		let rejectActive: (reason: unknown) => void = () => {}
+		let markActiveStarted: () => void = () => {}
+		const activeStarted = new Promise<void>((resolve) => {
+			markActiveStarted = resolve
+		})
+		const mockFetch = vi.fn<typeof globalThis.fetch>((_input, init) => {
+			const call = fetchCount++
+			if (call !== activeCall) return Promise.resolve(responses[call])
+			const signal = init?.signal ?? undefined
+			activeSignal = signal
+			markActiveStarted()
+			return new Promise<Response>((_resolve, reject) => {
+				rejectActive = reject
+				signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+			})
+		})
+		const controller = new AbortController()
+		const result = authenticateWorkspaceProbe("ws-1", KEY, {
+			endpoint: BASE,
+			fetch: mockFetch,
+			signal: controller.signal,
+		})
+		const outcome = result.catch((error: unknown) => error)
+		await activeStarted
+
+		controller.abort()
+		const activeRequestAborted = activeSignal?.aborted ?? false
+		if (!activeRequestAborted) rejectActive(new Error("test cleanup"))
+
+		expect(await outcome).toBeInstanceOf(RemoteNetworkError)
+		expect(activeRequestAborted).toBe(true)
+		expect(mockFetch).toHaveBeenCalledTimes(activeCall + 1)
+	})
+
+	it("starts no fetch for a pre-aborted signal", async () => {
+		const mockFetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ organizationId: "org-1" }))
+		const controller = new AbortController()
+		controller.abort()
+
+		await authenticateWorkspaceProbe("ws-1", KEY, {
+			endpoint: BASE,
+			fetch: mockFetch,
+			signal: controller.signal,
+		}).catch(() => {})
+
+		expect(mockFetch).not.toHaveBeenCalled()
+	})
 })
 
 describe("createOrUpdateWorkspace secretMappings", () => {

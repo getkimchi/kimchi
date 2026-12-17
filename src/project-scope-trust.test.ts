@@ -3,10 +3,12 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
+	clearProjectScopeTrust,
 	getProjectScopeTrustDecision,
 	isProjectScopeAllowed,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
+	subscribeProjectScopeTrustChanged,
 	TRUST_REQUIRING_PROJECT_RESOURCES,
 } from "./project-scope-trust.js"
 
@@ -76,6 +78,81 @@ describe("getProjectScopeTrustDecision", () => {
 		setProjectScopeTrusted(join(ROOT, "repo"), false)
 		expect(getProjectScopeTrustDecision(join(ROOT, "repo", "sub"))).toBe(false)
 		expect(getProjectScopeTrustDecision(join(ROOT, "other"))).toBe(true)
+	})
+})
+
+describe("subscribeProjectScopeTrustChanged", () => {
+	it("batches synchronous set and clear writes into one later notification with the final ancestor-aware value", async () => {
+		resetProjectScopeTrustForTests()
+		const repo = join(ROOT, "repo")
+		const values: boolean[] = []
+		const unsubscribe = subscribeProjectScopeTrustChanged(() => {
+			values.push(isProjectScopeAllowed(join(repo, "nested")))
+		})
+		try {
+			setProjectScopeTrusted(ROOT, true)
+			setProjectScopeTrusted(repo, false)
+			clearProjectScopeTrust(repo)
+			expect(values).toEqual([])
+			await Promise.resolve()
+			expect(values).toEqual([true])
+		} finally {
+			unsubscribe()
+		}
+	})
+
+	it("notifies when a clear write is the only change", async () => {
+		resetProjectScopeTrustForTests()
+		setProjectScopeTrusted(ROOT, true)
+		setProjectScopeTrusted(join(ROOT, "repo"), false)
+		await Promise.resolve()
+		let notifications = 0
+		const unsubscribe = subscribeProjectScopeTrustChanged(() => {
+			notifications += 1
+		})
+		try {
+			clearProjectScopeTrust(join(ROOT, "repo"))
+			expect(notifications).toBe(0)
+			await Promise.resolve()
+			expect(notifications).toBe(1)
+		} finally {
+			unsubscribe()
+		}
+	})
+
+	it("stops delivery after an idempotent unsubscribe", async () => {
+		resetProjectScopeTrustForTests()
+		let notifications = 0
+		const unsubscribe = subscribeProjectScopeTrustChanged(() => {
+			notifications += 1
+		})
+		setProjectScopeTrusted(ROOT, true)
+		unsubscribe()
+		unsubscribe()
+		await Promise.resolve()
+		expect(notifications).toBe(0)
+		setProjectScopeTrusted(ROOT, false)
+		await Promise.resolve()
+		expect(notifications).toBe(0)
+	})
+
+	it("isolates a throwing listener from other listeners", async () => {
+		resetProjectScopeTrustForTests()
+		let secondListenerCalls = 0
+		const unsubscribeFirst = subscribeProjectScopeTrustChanged(() => {
+			throw new Error("listener failed")
+		})
+		const unsubscribeSecond = subscribeProjectScopeTrustChanged(() => {
+			secondListenerCalls += 1
+		})
+		try {
+			setProjectScopeTrusted(ROOT, true)
+			await Promise.resolve()
+			expect(secondListenerCalls).toBe(1)
+		} finally {
+			unsubscribeFirst()
+			unsubscribeSecond()
+		}
 	})
 })
 

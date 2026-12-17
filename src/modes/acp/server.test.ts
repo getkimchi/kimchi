@@ -79,6 +79,7 @@ import {
 	BASH_BACKGROUND_SETTLE_MESSAGE_TYPE,
 	type BashBackgroundSettleData,
 } from "../../shared/bash-background-settle.js"
+import { testTempDir } from "../../temp-dir.test-utils.js"
 import { thinkingSelection } from "../../thinking-selection.js"
 
 // Palette tests can inject file-change notifications without OS startup races.
@@ -12663,7 +12664,7 @@ describe("loadSession available commands", () => {
 
 describe("newSession skill commands", () => {
 	function makeSkillDir(loose = false): { dir: string; skillName: string; skill: Skill } {
-		const dir = mkdtempSync(join(tmpdir(), "acp-server-skills-"))
+		const dir = testTempDir("acp-server-skills-")
 		const skillName = "acp-test-skill"
 		const skillDir = loose ? join(dir, ".pi", "agent", "skills") : join(dir, ".pi", "agent", "skills", skillName)
 		mkdirSync(skillDir, { recursive: true })
@@ -12834,8 +12835,8 @@ describe("newSession skill commands", () => {
 		const notifySkillAdded = await simulateSkillWatchEvents()
 		// Hermetic home: the watcher resolves roots from os.homedir() ($HOME),
 		// so without this the real dev harness dir is also watched.
-		vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "acp-server-home-")))
-		const agentDir = mkdtempSync(join(tmpdir(), "acp-server-agdir-"))
+		vi.stubEnv("HOME", testTempDir("acp-server-home-"))
+		const agentDir = testTempDir("acp-server-agdir-")
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-global", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
@@ -12882,12 +12883,12 @@ describe("newSession skill commands", () => {
 		const { dir, skillName, skill } = makeSkillDir()
 		const notifySkillAdded = await simulateSkillWatchEvents()
 		// Hermetic home: the watcher resolves roots from os.homedir() ($HOME).
-		vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "acp-server-home-")))
-		const agentDir = mkdtempSync(join(tmpdir(), "acp-server-agdir-"))
+		vi.stubEnv("HOME", testTempDir("acp-server-home-"))
+		const agentDir = testTempDir("acp-server-agdir-")
 		// The private root exists before session creation — the watcher's
 		// resolver skips nonexistent extra roots at startup (Studio pre-creates
 		// the root before spawning the ACP process).
-		const privateSkills = mkdtempSync(join(tmpdir(), "acp-server-private-skills-"))
+		const privateSkills = testTempDir("acp-server-private-skills-")
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-private", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
@@ -12938,8 +12939,8 @@ describe("newSession skill commands", () => {
 		const { dir, skillName, skill } = makeSkillDir()
 		const notifySkillAdded = await simulateSkillWatchEvents()
 		// Hermetic home: the watcher resolves roots from os.homedir() ($HOME).
-		vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "acp-server-home-")))
-		const agentDir = mkdtempSync(join(tmpdir(), "acp-server-agdir-"))
+		vi.stubEnv("HOME", testTempDir("acp-server-home-"))
+		const agentDir = testTempDir("acp-server-agdir-")
 		// A relative root under the (untrusted) session cwd: the config-path
 		// resolver would drop it, but process-scoped roots are watched as-is.
 		const privateSkills = join(dir, "private-skills")
@@ -12989,11 +12990,11 @@ describe("newSession skill commands", () => {
 		const { dir, skillName, skill } = makeSkillDir()
 		const notifySkillAdded = await simulateSkillWatchEvents()
 		// Hermetic home: the watcher resolves roots from os.homedir() ($HOME).
-		vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "acp-server-home-")))
-		const agentDir = mkdtempSync(join(tmpdir(), "acp-server-agdir-"))
+		vi.stubEnv("HOME", testTempDir("acp-server-home-"))
+		const agentDir = testTempDir("acp-server-agdir-")
 		// The root does NOT exist when the session is created: the watcher must
 		// still watch it (chokidar tolerates roots that appear later).
-		const privateSkills = join(mkdtempSync(join(tmpdir(), "acp-server-late-parent-")), "skills")
+		const privateSkills = join(testTempDir("acp-server-late-parent-"), "skills")
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-late", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)
@@ -13038,12 +13039,12 @@ describe("newSession skill commands", () => {
 	it("re-advertises palettes when a project skill changes on disk", async () => {
 		const { dir, skillName, skill } = makeSkillDir()
 		const notifySkillAdded = await simulateSkillWatchEvents()
-		vi.stubEnv("HOME", mkdtempSync(join(tmpdir(), "acp-server-home-")))
+		vi.stubEnv("HOME", testTempDir("acp-server-home-"))
 		// .claude/skills is one of the resolver's default config paths; it is
 		// picked up only while the project is trusted.
 		setProjectScopeTrusted(dir, true)
 		mkdirSync(join(dir, ".claude", "skills"), { recursive: true })
-		const agentDir = mkdtempSync(join(tmpdir(), "acp-server-agdir-"))
+		const agentDir = testTempDir("acp-server-agdir-")
 		const skills: Skill[] = []
 		const { fake, reloads } = makeRefreshableSession("session-skill-watch-project", dir, skills)
 		const factory: AcpSessionFactory = async () => asSession(fake)

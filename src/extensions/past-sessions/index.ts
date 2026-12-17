@@ -5,7 +5,8 @@
  * Purely read-only and standalone: never modifies session files, never deletes
  * live sockets, never registers an `input` handler, and never imports from
  * `session-messages`. Registered in `src/cli.ts` immediately before
- * `sessionMessagesExtension` so TUI `@` order is: live → closed → files.
+ * `sessionMessagesExtension` so TUI `@` order is: live → closed → files, or
+ * files → live → closed when the `@` text has a slash.
  */
 
 import { execFile } from "node:child_process"
@@ -30,6 +31,7 @@ import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-
 import { Type } from "typebox"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { INTERNAL_SESSION_ENTRY, SUBAGENT_SESSION_ENTRY } from "../../session-visibility.js"
+import { mergeSessions } from "../../shared/at-list-order.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { isHarnessSteer } from "../steer-marker.js"
 import { workRepository } from "../work-attribution/scope.js"
@@ -1861,7 +1863,7 @@ export function createPastSessionsExtension(options: PastSessionsOptions = {}): 
 			return items
 		}
 
-		/** Closed sessions from the current repository appear below live sessions and above files. */
+		/** Closed sessions follow files for path queries and otherwise precede them. */
 		const withPastSessions = (current: AutocompleteProvider): AutocompleteProvider => ({
 			triggerCharacters: current.triggerCharacters,
 			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
@@ -1885,7 +1887,7 @@ export function createPastSessionsExtension(options: PastSessionsOptions = {}): 
 				const [files, closedItems] = await Promise.all([filesPromise, closedPromise])
 				if (signal?.aborted) return null
 				if (closedItems.length === 0) return files
-				return { prefix: typed, items: [...closedItems, ...(files?.items ?? [])] }
+				return { prefix: typed, items: mergeSessions(typed, closedItems, files?.items ?? []) }
 			},
 		})
 

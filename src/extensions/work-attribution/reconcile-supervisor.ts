@@ -1,17 +1,27 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
+import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import {
 	type ContinuationProgress,
 	debugWorkAttribution as debug,
+	hydrateWorkPullRequestUpdates,
 	type PassInput,
-	readWorkPullRequestUpdates,
+	readWorkPullRequestChanges,
 	runReconciliationPass,
 	type WorkPullRequestUpdate,
+	workPullRequestSnapshot,
 } from "@getkimchi/kimchi-bridge/reconcile"
+import type { PassChannels } from "@getkimchi/kimchi-bridge/worker-protocol"
 import { lock } from "proper-lockfile"
+import { getVersion } from "../../utils.js"
 import { readE2eSeam } from "../e2e-seam.js"
-import { kimchiHostPorts } from "./host-ports.js"
+import { type PRCostMetric, trackPRCostMetric } from "../telemetry/pr-cost.js"
+import { bridgeE2eSeams, kimchiHostPorts } from "./host-ports.js"
+import { type ReconciliationStatus, writeReconciliationStatus } from "./reconcile-status.js"
+import { ReconcileWorker, WorkerFailure, type WorkerLaunch } from "./reconcile-worker.js"
+import { resolveWorkerLaunchOrReason, type WorkerUnavailableReason } from "./reconcile-worker-launch.js"
 
 const DEFAULT_RECONCILIATION_INTERVAL_MS = 30_000
 /**
@@ -50,6 +60,55 @@ export function resolveFirstTickDelayMs(): number {
  */
 export const STOP_DRAIN_WAIT_MS = 2000
 
+/** A pass's total budget in the worker; the in-process pass has none. */
+export const WORKER_PASS_DEADLINE_MS = 5 * 60_000
+/** This many worker crashes inside the window turn the worker off until its retry delay passes. */
+export const WORKER_CRASH_LIMIT = 3
+// Three consecutive pass timeouts (5 minutes plus the 10 s grace each) span about 620 s between
+// their first and last completions, so the window is wide enough to count them.
+export const WORKER_CRASH_WINDOW_MS = 15 * 60_000
+/** How many consecutive passes with late heartbeats are rerun silently. */
+export const WORKER_STALL_RERUN_LIMIT = 2
+/** A contended ledger writer never blocks the event loop; the pass retries asynchronously. */
+export const WRITER_BUSY_RETRY_MS = 1_000
+export const WRITER_BUSY_RETRY_LIMIT = 5
+
+/** A packaged build that cannot use its worker waits and retries, first after this long, doubling up to the cap. */
+export const WORKER_RETRY_BASE_MS = 30_000
+export const WORKER_RETRY_MAX_MS = 10 * 60_000
+
+/** Worker health for this process: off after a failed start or too many crashes, until its retry time. */
+const workerHealth = {
+	disabled: false,
+	disabledReason: undefined as "spawn" | "handshake" | "crashes" | undefined,
+	crashes: [] as number[],
+	backoffMs: 0,
+	retryAt: 0,
+}
+/** Test-only: forget recorded worker failures. */
+export function resetReconcileWorkerHealthForTests(): void {
+	workerHealth.disabled = false
+	workerHealth.disabledReason = undefined
+	workerHealth.crashes = []
+	workerHealth.backoffMs = 0
+	workerHealth.retryAt = 0
+}
+
+function disableWorker(reason: "spawn" | "handshake" | "crashes"): void {
+	workerHealth.disabled = true
+	workerHealth.disabledReason = reason
+	workerHealth.backoffMs = Math.min(WORKER_RETRY_MAX_MS, Math.max(WORKER_RETRY_BASE_MS, workerHealth.backoffMs * 2))
+	workerHealth.retryAt = Date.now() + workerHealth.backoffMs
+}
+
+/** Gives a disabled worker another chance once its backoff has passed. */
+function reviveWorkerWhenDue(): void {
+	if (!workerHealth.disabled || Date.now() < workerHealth.retryAt) return
+	workerHealth.disabled = false
+	workerHealth.disabledReason = undefined
+	workerHealth.crashes = []
+}
+
 /** Waits for cancelled work to exit, for at most STOP_DRAIN_WAIT_MS. */
 async function drainedWithinBound(work: Promise<unknown> | undefined): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined
@@ -71,10 +130,15 @@ interface Channel {
 interface Supervisor {
 	subscribers: Set<ReconciliationSubscriber>
 	controller: AbortController
+	startedAt: number
+	lastPassAt?: number
 	timer?: ReturnType<typeof setInterval>
 	firstTick?: ReturnType<typeof setTimeout>
 	hadPass?: boolean
 	running?: Promise<void>
+	worker?: ReconcileWorker
+	/** Consecutive stalled passes already rerun without reporting their failures. */
+	stallReruns?: number
 	requested?: boolean
 	nextRepository?: string
 	/** Continuation repair progress, carried across passes (PassResult.progress). */
@@ -82,6 +146,10 @@ interface Supervisor {
 	channels: Map<ChannelKind, Channel>
 	/** True while an in-flight pass has built its PassInput: the subscriber snapshot is frozen. */
 	passFrozen?: boolean
+	hydrated?: boolean
+	hydration?: Promise<void>
+	busyRetries?: number
+	busyRetry?: ReturnType<typeof setTimeout>
 }
 interface ReconciliationSubscriber {
 	kind: "files" | ChannelKind
@@ -91,6 +159,27 @@ interface ReconciliationSubscriber {
 	reportingCwd?: () => string | undefined
 }
 const supervisors = new Map<string, Supervisor>()
+
+export function reconciliationStartedAt(agentDir = getAgentDir()): number | undefined {
+	const owner = supervisors.get(resolve(agentDir))
+	return owner && !owner.controller.signal.aborted ? owner.startedAt : undefined
+}
+
+function trackWorkerMetric(metric: Extract<PRCostMetric, { kind: "workerFailure" | "workerFallback" }>): void {
+	try {
+		trackPRCostMetric(metric)
+	} catch {
+		// Metrics are diagnostic only and must never fail reconciliation.
+	}
+}
+
+/** The grant failed because another process held the ledger writer for the whole bounded wait. */
+function isLedgerWriterBusy(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	if (error.name === "LedgerBusyError") return true
+	const code = "code" in error ? String(error.code) : ""
+	return code === "pr-cost-ledger/busy" || code.startsWith("SQLITE_BUSY")
+}
 
 async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 	const directory = join(agentDir, "work-attribution")
@@ -117,21 +206,51 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		signal.throwIfAborted()
 		if (compromised) throw compromised
 	}
+	let epoch: number | undefined
+	let reachedPass = false
+	let mode: ReconciliationStatus["mode"] = "inline"
+	let lastPassOutcome: ReconciliationStatus["lastPassOutcome"] = "failed"
+	let launch: WorkerLaunch | undefined
+	let launchReason: WorkerUnavailableReason | undefined
 	try {
+		try {
+			epoch = acquireLedgerWriterEpoch(agentDir, { busyMs: 0 })
+			owner.busyRetries = 0
+		} catch (error) {
+			if (isLedgerWriterBusy(error)) {
+				owner.busyRetries = Math.min(WRITER_BUSY_RETRY_LIMIT, (owner.busyRetries ?? 0) + 1)
+				if (owner.busyRetries < WRITER_BUSY_RETRY_LIMIT) {
+					owner.busyRetry = setTimeout(() => {
+						owner.busyRetry = undefined
+						if (owner.running) owner.requested = true
+						else tick(agentDir, owner)
+					}, WRITER_BUSY_RETRY_MS)
+					owner.busyRetry.unref()
+				}
+				debug("The ledger writer is busy; skipping this reconciliation pass")
+				return
+			}
+			debug("Could not grant a ledger writer epoch: %o", error)
+		}
+		reachedPass = true
 		const files = [...owner.subscribers].some((subscriber) => subscriber.kind === "files")
 		// The reporting channel runs for the reporting session's cwd, read fresh at
 		// every pass the way the old onReport closure read its captured context.
 		const reportingCwd = owner.channels.has("reporting")
 			? [...owner.subscribers].find((subscriber) => subscriber.kind === "reporting")?.reportingCwd?.()
 			: undefined
+		// Captured before the pass exists. Subscriber callbacks run in it, so work they start does
+		// not inherit the pass's ledger write fence and outlive it.
+		const outsidePass = AsyncLocalStorage.snapshot()
 		const input: PassInput = {
 			files: files || undefined,
 			pullRequests: owner.channels.has("pull-requests")
 				? {
-						onUpdate: (update) => {
-							for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
-						},
-						onError: (error) => reportError(owner, error),
+						onUpdate: (update) =>
+							outsidePass(() => {
+								for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+							}),
+						onError: (error) => outsidePass(() => reportError(owner, error)),
 						signal: owner.channels.get("pull-requests")?.controller.signal,
 					}
 				: undefined,
@@ -144,6 +263,10 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 						}
 					: undefined,
 			nextRepository: owner.nextRepository,
+			// The epoch fences this pass's ledger writes against a pass granted later by another
+			// lease holder. A pass runs unfenced only when the grant failed for a reason other than
+			// a busy writer, or the ledger has no cross-process store.
+			...(epoch === undefined ? {} : { epoch }),
 			// Cross-pass continuation progress: the pass materializes it once and returns
 			// it in PassResult.progress, exactly how the old scan() body threaded `owner`.
 			progress: owner.progress,
@@ -152,28 +275,193 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 		// longer reach the input (the old scan() read the reporting set just before
 		// its channel ran, so such changes cancel and requeue below instead).
 		owner.passFrozen = true
-		const pass = runReconciliationPass(input, kimchiHostPorts(), { signal, assertLease })
-		// The pass runs every enabled channel in one body, so a cancelled channel's
-		// work drains no later than that pass. Track it on each enabled channel (the
-		// old runChannel wrapper's per-channel promise) so a partial unsubscribe keeps
-		// stop() pending until the aborted channel has actually exited.
-		const drained = pass.then(
-			(result) => {
-				owner.nextRepository = result.nextRepository
-				owner.progress = result.progress
-			},
-			() => {},
-		)
-		for (const [kind, channel] of owner.channels)
-			if (
-				(kind === "pull-requests" && input.pullRequests) ||
-				(kind === "costs" && input.costs) ||
-				(kind === "reporting" && input.reporting)
+		const runInProcess = async () => {
+			const pass = runReconciliationPass(input, kimchiHostPorts(), { signal, assertLease })
+			// The pass runs every enabled channel in one body, so a cancelled channel's
+			// work drains no later than that pass. Track it on each enabled channel (the
+			// old runChannel wrapper's per-channel promise) so a partial unsubscribe keeps
+			// stop() pending until the aborted channel has actually exited.
+			const drained = pass.then(
+				(result) => {
+					owner.nextRepository = result.nextRepository
+					owner.progress = result.progress
+				},
+				() => {},
 			)
-				channel.running = drained
-		await pass
+			for (const [kind, channel] of owner.channels)
+				if (
+					(kind === "pull-requests" && input.pullRequests) ||
+					(kind === "costs" && input.costs) ||
+					(kind === "reporting" && input.reporting)
+				)
+					channel.running = drained
+			return await pass
+		}
+		const recordWorkerCrash = (error: WorkerFailure) => {
+			if (error.kind !== "crash" && error.kind !== "protocol" && error.kind !== "timeout") return
+			trackWorkerMetric({ kind: "workerFailure", outcome: error.kind })
+			workerHealth.crashes.push(Date.now())
+			const cutoff = Date.now() - WORKER_CRASH_WINDOW_MS
+			workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= cutoff)
+			debug("Reconcile worker crashed (%d of %d): %s", workerHealth.crashes.length, WORKER_CRASH_LIMIT, error.message)
+			if (workerHealth.crashes.length >= WORKER_CRASH_LIMIT) {
+				if (workerHealth.crashes.length === WORKER_CRASH_LIMIT)
+					trackWorkerMetric({ kind: "workerFallback", outcome: "crashes" })
+				disableWorker("crashes")
+				debug("Reconcile worker failed %d times; deferring passes", WORKER_CRASH_LIMIT)
+			}
+			owner.worker?.kill()
+		}
+		reviveWorkerWhenDue()
+		const resolution = epoch === undefined || workerHealth.disabled ? undefined : resolveWorkerLaunchOrReason(agentDir)
+		launch = resolution && "launch" in resolution ? resolution.launch : undefined
+		launchReason = resolution && "reason" in resolution ? resolution.reason : undefined
+		// Only a source run, the test seam, or a ledger that cannot grant an epoch reconcile in the session.
+		// Every other packaged-build failure waits for the worker: a pass on the keystroke thread is the stall
+		// the worker exists to remove.
+		const inProcessAllowed = epoch === undefined || launchReason === "seam" || launchReason === "source-run"
+		if (launch === undefined && !inProcessAllowed) {
+			owner.worker?.kill()
+			mode = "deferred"
+			lastPassOutcome = "canceled"
+			debug("Reconcile worker unavailable (%s); deferring this pass", workerHealth.disabledReason ?? launchReason)
+		} else if (launch === undefined || epoch === undefined) {
+			owner.worker?.kill()
+			const result = await runInProcess()
+			const outcomes = Object.values(result.channels).map((channel) => channel?.outcome)
+			lastPassOutcome = signal.aborted
+				? "canceled"
+				: outcomes.includes("failed")
+					? "failed"
+					: outcomes.includes("canceled")
+						? "canceled"
+						: "completed"
+		} else {
+			if (owner.worker?.alive && owner.worker.build !== launch.build) owner.worker.kill()
+			if (!owner.worker?.alive)
+				owner.worker = new ReconcileWorker({
+					launch,
+					agentDir,
+					host: kimchiHostPorts(),
+					seams: bridgeE2eSeams(),
+					userAgent: `kimchi/${getVersion()}`,
+					onUnexpectedExit: recordWorkerCrash,
+				})
+			const worker = owner.worker
+			const channels: PassChannels = {
+				...(input.files ? { files: true } : {}),
+				...(input.pullRequests ? { pullRequests: true } : {}),
+				...(input.costs ? { costs: true } : {}),
+				...(input.reporting ? { reporting: true } : {}),
+			}
+			const enabledChannels = [...owner.channels].filter(
+				([kind]) =>
+					(kind === "pull-requests" && input.pullRequests) ||
+					(kind === "costs" && input.costs) ||
+					(kind === "reporting" && input.reporting),
+			)
+			// The worker protocol cancels a whole pass, not one channel, so any enabled
+			// channel aborting cancels the pass.
+			const passSignal = AbortSignal.any([signal, ...enabledChannels.map(([, channel]) => channel.controller.signal)])
+			// A lost lease means another process may already be reconciling, so the worker is not
+			// given time to unwind.
+			const onLeaseLost = () => worker.kill({ force: true })
+			leaseLost.signal.addEventListener("abort", onLeaseLost, { once: true })
+			try {
+				mode = "worker"
+				const pass = worker.runPass(
+					{
+						channels,
+						nextRepository: owner.nextRepository,
+						reportingCwd,
+						epoch,
+						deadlineMs: WORKER_PASS_DEADLINE_MS,
+					},
+					passSignal,
+				)
+				const drained = pass.then(
+					() => {},
+					() => {},
+				)
+				for (const [, channel] of enabledChannels) channel.running = drained
+				try {
+					const result = await pass
+					lastPassOutcome =
+						result.outcome === "canceled" || signal.aborted
+							? "canceled"
+							: result.outcome === "failed"
+								? "failed"
+								: "completed"
+					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
+					// writes. That is not a failure of the lookup: retry silently up to the consecutive-rerun limit.
+					const stalledPass =
+						result.heartbeatStalled === true &&
+						Object.values(result.channels).some((channel) => channel?.outcome === "failed")
+					const stalled = stalledPass && (owner.stallReruns ?? 0) < WORKER_STALL_RERUN_LIMIT
+					owner.stallReruns = stalled ? (owner.stallReruns ?? 0) + 1 : 0
+					if (stalled) debug("Reconcile worker pass ran with late heartbeats; running it again")
+					else if (stalledPass) debug("Reconcile worker pass ran with late heartbeats; silent rerun limit reached")
+					if (result.nextRepository !== undefined) owner.nextRepository = result.nextRepository
+					if (result.channels.pullRequests?.outcome === "failed" && !stalled)
+						reportError(owner, new Error(result.channels.pullRequests.error ?? "Reconciliation unavailable"))
+					drainDurableUpdates(agentDir, owner)
+					if (
+						(result.outcome === "canceled" || stalled) &&
+						!owner.controller.signal.aborted &&
+						!leaseLost.signal.aborted
+					)
+						owner.requested = true
+				} catch (error) {
+					if (!(error instanceof WorkerFailure)) throw error
+					if (leaseLost.signal.aborted) {
+						assertLease()
+						return
+					}
+					if (owner.controller.signal.aborted || error.kind === "stopped") {
+						if (error.kind === "stopped") lastPassOutcome = "canceled"
+						return
+					}
+					if (error.kind === "spawn" || error.kind === "handshake") {
+						trackWorkerMetric({ kind: "workerFallback", outcome: error.kind })
+						disableWorker(error.kind)
+						debug("Reconcile worker unavailable (%s): %s; deferring passes", error.kind, error.message)
+					} else {
+						recordWorkerCrash(error)
+					}
+					owner.worker?.kill()
+					if (workerHealth.disabled && !signal.aborted) {
+						mode = "deferred"
+						lastPassOutcome = "canceled"
+					}
+				}
+			} finally {
+				leaseLost.signal.removeEventListener("abort", onLeaseLost)
+			}
+		}
 	} finally {
 		owner.passFrozen = false
+		if (reachedPass && !compromised && !owner.controller.signal.aborted) {
+			if (lastPassOutcome === "completed") owner.lastPassAt = Date.now()
+			if (lastPassOutcome === "completed" && mode === "worker") workerHealth.backoffMs = 0
+			workerHealth.crashes = workerHealth.crashes.filter((crash) => crash >= Date.now() - WORKER_CRASH_WINDOW_MS)
+			const workerPid = owner.worker?.pid
+			const unavailableReason = epoch === undefined ? "no-epoch" : (workerHealth.disabledReason ?? launchReason)
+			const deferredReason = mode === "deferred" && unavailableReason !== "no-epoch" ? unavailableReason : undefined
+			writeReconciliationStatus(agentDir, {
+				version: 1,
+				pid: process.pid,
+				mode,
+				...(mode === "inline" && unavailableReason ? { inlineReason: unavailableReason } : {}),
+				...(deferredReason && deferredReason !== "seam" && deferredReason !== "source-run" ? { deferredReason } : {}),
+				...(mode === "worker" && workerPid !== undefined && launch
+					? { worker: { pid: workerPid, build: launch.build } }
+					: {}),
+				...(owner.lastPassAt === undefined ? {} : { lastPassAt: owner.lastPassAt }),
+				lastPassOutcome,
+				recentCrashes: workerHealth.crashes.length,
+				updatedAt: Date.now(),
+			})
+		}
 		if (!compromised) await release()
 	}
 }
@@ -188,13 +476,32 @@ function reportError(owner: Supervisor, error: unknown): void {
 	if (!reported) debug("Reconciliation unavailable:", error)
 }
 
-/** Cheap local refresh: surface durable pull-request updates the session already holds. */
+/** Surface durable pull-request updates without a historical scan on the input event loop. */
 function drainDurableUpdates(agentDir: string, owner: Supervisor): void {
-	if (owner.controller.signal.aborted) return
+	if (owner.controller.signal.aborted || !owner.channels.has("pull-requests")) return
+	if (!owner.hydrated) {
+		owner.hydration ??= hydrateWorkPullRequestUpdates(agentDir, owner.controller.signal)
+			.then(() => {
+				owner.hydrated = true
+				if (owner.controller.signal.aborted || !owner.channels.has("pull-requests")) return
+				for (const update of workPullRequestSnapshot(agentDir))
+					for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+				drainDurableUpdates(agentDir, owner)
+			})
+			.catch((error) => {
+				// A new supervisor may inherit the previous generation's already-aborted
+				// hydration. Its cancellation is not an error for the new session.
+				const aborted = error instanceof Error && error.name === "AbortError"
+				if (!aborted && !owner.controller.signal.aborted) reportError(owner, error)
+			})
+			.finally(() => {
+				owner.hydration = undefined
+			})
+		return
+	}
 	try {
-		if (owner.channels.has("pull-requests"))
-			for (const update of readWorkPullRequestUpdates(agentDir))
-				for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
+		for (const update of readWorkPullRequestChanges(agentDir))
+			for (const subscriber of owner.subscribers) subscriber.onPullRequest?.(update)
 	} catch (error) {
 		reportError(owner, error)
 	}
@@ -205,7 +512,7 @@ function tick(agentDir: string, owner: Supervisor): void {
 	// Every process can display durable results, even while another process owns
 	// the lease for Git and GitHub queries.
 	drainDurableUpdates(agentDir, owner)
-	if (owner.running) return
+	if (owner.running || owner.busyRetry) return
 	owner.hadPass = true
 	// A pass has run: the delayed first tick is moot. Clearing it (not just guarding it) lets a
 	// subscriber joining now tick immediately — the startup window is over in substance.
@@ -262,7 +569,12 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 	const agentDir = resolve(getAgentDir())
 	let owner = supervisors.get(agentDir)
 	if (!owner || owner.controller.signal.aborted) {
-		owner = { subscribers: new Set(), controller: new AbortController(), channels: new Map() }
+		owner = {
+			subscribers: new Set(),
+			controller: new AbortController(),
+			startedAt: Date.now(),
+			channels: new Map(),
+		}
 		supervisors.set(agentDir, owner)
 		const current = owner
 		current.timer = setInterval(() => tick(agentDir, current), RECONCILIATION_INTERVAL_MS)
@@ -285,6 +597,15 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 	// A channel-kind subscriber joining mid-pass was absent from the frozen input: requeue it.
 	if (owner.passFrozen && subscriber.kind !== "files") owner.requested = true
 	if (subscriber.kind === "reporting") refreshReportingChannel(owner)
+	// A late PR subscriber needs the current state once, before the shared tick. Its own
+	// snapshot must not rebroadcast that state to subscribers already attached.
+	if (subscription.kind === "pull-requests" && owner.hydrated) {
+		try {
+			for (const update of workPullRequestSnapshot(agentDir)) subscription.onPullRequest?.(update)
+		} catch (error) {
+			reportError(owner, error)
+		}
+	}
 	if (owner.firstTick === undefined || owner.hadPass) tick(agentDir, owner)
 	// A subscriber joining inside the delayed first-pass window — before any pass has run — skips
 	// the expensive scan (that is the point of the delay) but still receives the durable pull-request
@@ -313,14 +634,18 @@ function subscribeReconciliation(subscriber: ReconciliationSubscriber): () => Pr
 			return
 		}
 		clearInterval(current.timer)
+		clearTimeout(current.busyRetry)
+		current.busyRetry = undefined
 		if (current.firstTick !== undefined) {
 			clearTimeout(current.firstTick)
 			current.firstTick = undefined
 		}
 		current.controller.abort()
+		const worker = current.worker
+		current.worker = undefined
 		// A pass still running after the bound finishes on its own; a later subscriber starts a
 		// new supervisor, whose passes skip until this one releases the lease.
-		await drainedWithinBound(current.running)
+		await drainedWithinBound(Promise.all([current.running, worker?.stop()]))
 		if (supervisors.get(agentDir) === current) supervisors.delete(agentDir)
 	}
 }

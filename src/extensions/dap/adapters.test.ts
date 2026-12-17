@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
 
 // Mock fs and child_process so we control marker-file presence and binary
 // availability — mirrors lsp/servers.test.ts exactly.
@@ -17,6 +18,7 @@ vi.mock("node:child_process", () => ({
 }))
 
 import {
+	adapterExists,
 	adapterForDirectory,
 	adapterForFile,
 	adapterForLanguage,
@@ -34,6 +36,8 @@ const mockSpawnSync = vi.mocked(spawnSync)
 
 // Suppress Bun global so exists() uses the spawnSync path (deterministic).
 beforeEach(() => {
+	resetProjectScopeTrustForTests()
+	setProjectScopeTrusted("/project", true)
 	mockExistsSync.mockReset()
 	mockReaddirSync.mockReset()
 	mockStatSync.mockReset()
@@ -43,6 +47,10 @@ beforeEach(() => {
 	mockReaddirSync.mockReturnValue([] as never)
 	// biome-ignore lint/suspicious/noExplicitAny: suppress Bun global for deterministic Node-path testing
 	;(globalThis as any).Bun = undefined
+})
+
+afterEach(() => {
+	resetProjectScopeTrustForTests()
 })
 
 function setFiles(files: string[]) {
@@ -95,6 +103,106 @@ function setJsDebugAvailable() {
 		return original ? original(p as fs.PathLike) : false
 	}) as never)
 }
+
+describe("project trust and probe cwd", () => {
+	it("fails closed without marker scans, subprocesses, or js-debug path probes", () => {
+		const bunSpawnSync = vi.fn()
+		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+		;(globalThis as any).Bun = { spawnSync: bunSpawnSync }
+		const detect = vi.fn(() => true)
+
+		expect(detectAdapters("/untrusted")).toEqual([])
+		expect(detectMissingAdapters("/untrusted")).toEqual([])
+		expect(
+			adapterExists(
+				{
+					name: "custom",
+					command: "custom",
+					detect,
+					languages: [],
+					extensions: [],
+					launchType: "custom",
+				},
+				"/untrusted",
+			),
+		).toBe(false)
+		expect(resolveJsDebugScript("/untrusted")).toBeNull()
+
+		expect(detect).not.toHaveBeenCalled()
+		expect(mockExistsSync).not.toHaveBeenCalled()
+		expect(mockReaddirSync).not.toHaveBeenCalled()
+		expect(mockSpawnSync).not.toHaveBeenCalled()
+		expect(bunSpawnSync).not.toHaveBeenCalled()
+	})
+
+	it("isolates trusted and denied cwds in the same process", () => {
+		setProjectScopeTrusted("/denied", false)
+		setBinaries(["dlv"])
+		mockExistsSync.mockImplementation(((p: unknown) => {
+			return String(p) === "/project/go.mod" || String(p) === "/denied/go.mod"
+		}) as never)
+
+		expect(detectAdapters("/project").map((a) => a.name)).toEqual(["dlv"])
+		expect(detectAdapters("/denied")).toEqual([])
+		expect(detectMissingAdapters("/denied")).toEqual([])
+	})
+
+	it("passes the supplied cwd to the Node python3 module probe", () => {
+		const debugpy = allAdapters().find((a) => a.name === "debugpy")
+		if (!debugpy) throw new Error("debugpy adapter missing")
+		mockSpawnSync.mockReturnValue({ status: 0 } as never)
+
+		expect(adapterExists(debugpy, "/project")).toBe(true)
+		expect(mockSpawnSync).toHaveBeenCalledWith("python3", ["-c", "import debugpy"], {
+			stdio: "pipe",
+			cwd: "/project",
+		})
+	})
+
+	it("passes the supplied cwd to the Node which probe", () => {
+		const dlv = allAdapters().find((a) => a.name === "dlv")
+		if (!dlv) throw new Error("dlv adapter missing")
+		mockSpawnSync.mockReturnValue({ status: 0 } as never)
+
+		expect(adapterExists(dlv, "/project")).toBe(true)
+		expect(mockSpawnSync).toHaveBeenCalledWith("which", ["dlv"], { stdio: "pipe", cwd: "/project" })
+	})
+
+	it("passes the supplied cwd to both Bun probe helpers", () => {
+		const bunSpawnSync = vi.fn(() => ({ exitCode: 0 }))
+		// biome-ignore lint/suspicious/noExplicitAny: Bun global is untyped in tests
+		;(globalThis as any).Bun = { spawnSync: bunSpawnSync }
+		const dlv = allAdapters().find((a) => a.name === "dlv")
+		const debugpy = allAdapters().find((a) => a.name === "debugpy")
+		if (!dlv || !debugpy) throw new Error("adapter fixtures missing")
+
+		expect(adapterExists(dlv, "/project")).toBe(true)
+		expect(bunSpawnSync).toHaveBeenLastCalledWith(["which", "dlv"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			cwd: "/project",
+		})
+		expect(adapterExists(debugpy, "/project")).toBe(true)
+		expect(bunSpawnSync).toHaveBeenLastCalledWith(["python3", "-c", "import debugpy"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			cwd: "/project",
+		})
+	})
+
+	it("passes the supplied cwd to the npm global-prefix probe", () => {
+		mockExistsSync.mockImplementation(((p: unknown) => {
+			return String(p) === "/opt/npm/lib/node_modules/js-debug-adapter/src/dapDebugServer.js"
+		}) as never)
+		mockSpawnSync.mockReturnValue({ status: 0, stdout: "/opt/npm\n" } as never)
+
+		expect(resolveJsDebugScript("/project")).toBe("/opt/npm/lib/node_modules/js-debug-adapter/src/dapDebugServer.js")
+		expect(mockSpawnSync).toHaveBeenCalledWith("npm", ["prefix", "-g"], {
+			encoding: "utf-8",
+			cwd: "/project",
+		})
+	})
+})
 
 describe("detectAdapters", () => {
 	it("returns dlv when go.mod present and dlv binary on PATH", () => {
@@ -366,15 +474,37 @@ describe("module-based detection (detectModule)", () => {
 	})
 })
 
-describe("resolveJsDebugScript JS_DEBUG_PATH validation", () => {
+describe("resolveJsDebugScript path resolution", () => {
 	afterEach(() => {
 		delete process.env.JS_DEBUG_PATH
 	})
 
-	it("honors JS_DEBUG_PATH only when the file exists", () => {
+	it("honors an absolute JS_DEBUG_PATH only when the file exists", () => {
 		process.env.JS_DEBUG_PATH = "/opt/js-debug/src/dapDebugServer.js"
 		mockExistsSync.mockImplementation(((p: unknown) => String(p) === "/opt/js-debug/src/dapDebugServer.js") as never)
-		expect(resolveJsDebugScript()).toBe("/opt/js-debug/src/dapDebugServer.js")
+		expect(resolveJsDebugScript("/project")).toBe("/opt/js-debug/src/dapDebugServer.js")
+	})
+
+	it("resolves a relative JS_DEBUG_PATH against the supplied cwd", () => {
+		process.env.JS_DEBUG_PATH = "tools/dapDebugServer.js"
+		mockExistsSync.mockImplementation(((p: unknown) => String(p) === "/project/tools/dapDebugServer.js") as never)
+		expect(resolveJsDebugScript("/project")).toBe("/project/tools/dapDebugServer.js")
+	})
+
+	it("returns absolute paths for local node_modules candidates", () => {
+		mockExistsSync.mockImplementation(((p: unknown) => {
+			return String(p) === "/project/node_modules/js-debug-adapter/src/dapDebugServer.js"
+		}) as never)
+		expect(resolveJsDebugScript("/project")).toBe("/project/node_modules/js-debug-adapter/src/dapDebugServer.js")
+	})
+
+	it("never resolves session detection through process-cwd node_modules", () => {
+		mockExistsSync.mockImplementation(((p: unknown) => !String(p).startsWith("/project/")) as never)
+		mockSpawnSync.mockReturnValue({ status: 1, stdout: "" } as never)
+
+		expect(resolveJsDebugScript("/project")).toBeNull()
+		expect(mockExistsSync).not.toHaveBeenCalledWith("node_modules/js-debug-adapter/src/dapDebugServer.js")
+		expect(mockExistsSync).not.toHaveBeenCalledWith("node_modules/@vscode/js-debug/src/dapDebugServer.js")
 	})
 
 	it("ignores JS_DEBUG_PATH when the file does not exist", () => {
@@ -383,11 +513,17 @@ describe("resolveJsDebugScript JS_DEBUG_PATH validation", () => {
 		// inside client.ts.
 		process.env.JS_DEBUG_PATH = "/opt/js-debug/WRONG-PATH/dapDebugServer.js"
 		mockExistsSync.mockImplementation((() => false) as never)
-		expect(resolveJsDebugScript()).toBeNull()
+		expect(resolveJsDebugScript("/project")).toBeNull()
 	})
 })
 
 describe("KIMCHI_DAP_BINARIES override", () => {
+	async function importTrustedAdapters() {
+		const { setProjectScopeTrusted: setTrusted } = await import("../../project-scope-trust.js")
+		setTrusted("/project", true)
+		return import("./adapters.js")
+	}
+
 	// The override is read at module load (process.env.KIMCHI_DAP_BINARIES),
 	// so each test resets modules and re-imports adapters.js with the env set.
 	beforeEach(() => {
@@ -402,7 +538,7 @@ describe("KIMCHI_DAP_BINARIES override", () => {
 	it("uses the override whitelist instead of `which`", async () => {
 		process.env.KIMCHI_DAP_BINARIES = "dlv"
 		// Marker present; spawnSync should NOT be called (override short-circuits).
-		const { detectAdapters } = await import("./adapters.js")
+		const { detectAdapters } = await importTrustedAdapters()
 		// Re-establish the marker mock for the re-imported module.
 		vi.mocked(fs.existsSync).mockImplementation(((p: unknown) => {
 			return String(p) === "/project/go.mod"
@@ -418,7 +554,7 @@ describe("KIMCHI_DAP_BINARIES override", () => {
 		// name) whitelists the module-based adapter, not "python3" (the argv[0]
 		// of its detectModule check).
 		process.env.KIMCHI_DAP_BINARIES = "js-debug,debugpy"
-		const { detectAdapters } = await import("./adapters.js")
+		const { detectAdapters } = await importTrustedAdapters()
 		// Multiple markers present; only js-debug + debugpy whitelisted (not dlv).
 		vi.mocked(fs.existsSync).mockImplementation(((p: unknown) => {
 			const rel = String(p).replace(/^\/project\//, "")
@@ -433,7 +569,7 @@ describe("KIMCHI_DAP_BINARIES override", () => {
 		// the executor of the module check ({ python3 -c "import debugpy" }) and
 		// must NOT activate debugpy on its own.
 		process.env.KIMCHI_DAP_BINARIES = "python3"
-		const { detectAdapters } = await import("./adapters.js")
+		const { detectAdapters } = await importTrustedAdapters()
 		vi.mocked(fs.existsSync).mockImplementation(((p: unknown) => {
 			return String(p) === "/project/pyproject.toml"
 		}) as never)
@@ -443,7 +579,7 @@ describe("KIMCHI_DAP_BINARIES override", () => {
 
 	it("returns empty when override is set but no detectBinary is whitelisted", async () => {
 		process.env.KIMCHI_DAP_BINARIES = ""
-		const { detectAdapters } = await import("./adapters.js")
+		const { detectAdapters } = await importTrustedAdapters()
 		vi.mocked(fs.existsSync).mockImplementation(((p: unknown) => {
 			const rel = String(p).replace(/^\/project\//, "")
 			return ["go.mod", "package.json"].includes(rel)
@@ -451,7 +587,7 @@ describe("KIMCHI_DAP_BINARIES override", () => {
 		// Empty string → splits to [""] → matches no binary → all absent.
 		expect(detectAdapters("/project")).toHaveLength(0)
 		// And both surface as missing (markers present, binaries absent).
-		const { detectMissingAdapters } = await import("./adapters.js")
+		const { detectMissingAdapters } = await importTrustedAdapters()
 		vi.mocked(fs.existsSync).mockImplementation(((p: unknown) => {
 			const rel = String(p).replace(/^\/project\//, "")
 			return ["go.mod", "package.json"].includes(rel)

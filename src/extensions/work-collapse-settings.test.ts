@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../project-scope-trust.js"
+import { testTempDir } from "../temp-dir.test-utils.js"
 import {
 	DEFAULT_COLLAPSE_WORK_MODE,
 	getAgentDir,
@@ -44,7 +45,7 @@ interface Dirs {
 }
 
 function makeDirs(): Dirs {
-	const root = mkdtempSync(join(tmpdir(), "kimchi-collapse-work-"))
+	const root = testTempDir("kimchi-collapse-work-")
 	const globalDir = join(root, "global")
 	const projectDir = join(root, "project", ".kimchi")
 	const cwd = join(root, "project")
@@ -331,7 +332,7 @@ describe("writeCollapseWorkMode", () => {
 	})
 
 	it("creates a missing agent directory", () => {
-		const root = mkdtempSync(join(tmpdir(), "kimchi-collapse-work-mkdir-"))
+		const root = testTempDir("kimchi-collapse-work-mkdir-")
 		const agentDir = join(root, "deep", "nested", "harness")
 		process.env.KIMCHI_CODING_AGENT_DIR = agentDir
 		expect(existsSync(agentDir)).toBe(false)
