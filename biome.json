@@ -114,7 +114,6 @@
 				"scripts/build-binary.js",
 				"scripts/build-proxy-helper.js",
 				"scripts/check-acp-wire.mjs",
-				"scripts/check-bridge-pin.js",
 				"scripts/ci/changes.js",
 				"scripts/commit-pi-patch.js",
 				"scripts/copy-resources.js",
