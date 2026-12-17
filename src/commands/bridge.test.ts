@@ -131,6 +131,54 @@ describe("kimchi bridge command", () => {
 		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"], ["gateway", "setup"]])
 	})
 
+	it("setup reports a failed gateway enable instead of claiming success", async () => {
+		// Regression: the OMP branch discarded the gateway result and returned
+		// 0, so a failed setup looked successful and automation could not retry.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({
+			status: args[0] === "gateway" ? 1 : 0,
+		}))
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(1)
+	})
+
+	it("setup reports a failed recording resume", async () => {
+		// Recording that stayed paused means no PR costs and no warning, so
+		// the setup has to say so.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({
+			status: args[0] === "enable" ? 1 : 0,
+		}))
+
+		const code = await runBridge(["setup", "omp"])
+
+		expect(code).toBe(1)
+	})
+
+	it("setup wires each selector to the clients it names", async () => {
+		// Every accepted selector has to state its own routing: a new client
+		// added to the accepted set must not silently inherit every-client
+		// setup.
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		const expected: Record<string, string[][]> = {
+			claude: [["enable"], ["gateway", "setup"]],
+			codex: [["enable"], ["gateway", "enable"]],
+			omp: [["enable"], ["gateway", "enable"]],
+			all: [["enable"], ["gateway", "enable"], ["gateway", "setup"]],
+			both: [["enable"], ["gateway", "enable"], ["gateway", "setup"]],
+		}
+
+		for (const [client, calls] of Object.entries(expected)) {
+			spawnSync.mockClear()
+			expect(await runBridge(["setup", client]), client).toBe(0)
+			expect(bridgeCliCalls(), client).toEqual(calls)
+		}
+	})
+
 	it("setup keeps the shared Claude setup alone for a 'claude' selection", async () => {
 		existsSync.mockReturnValue(true)
 		spawnSync.mockReturnValue({ status: 0 })
