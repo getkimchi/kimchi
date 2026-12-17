@@ -530,6 +530,19 @@ when the mode came from a launch flag. This includes YOLO. The org policy still 
 workspace. The resume row and saved chats do not get the local mode: a saved chat keeps its own
 mode.
 
+A new session also starts on the model that your local session uses at that moment. The
+workspace checks the model when kimchi starts there. If the workspace does not serve the model,
+or the model needs a sign-in that the workspace does not have (local sign-ins are not copied),
+the session starts on the workspace default and says why:
+
+| Case | Notice in the session |
+| --- | --- |
+| The model is not served there | `Your local model <provider>/<id> is not available in this workspace. This session uses <model>.` |
+| The model's provider has no sign-in there | `Your local model <provider>/<id> needs a sign-in for <provider>, and this workspace does not have one. This session uses <model>. To use it here, sign in with /login.` |
+
+The model is not saved as the workspace default. `/new` in the session starts on the workspace
+default. The resume row and saved chats keep their own model.
+
 ### Local packages in the harness config
 
 Kimchi copies `settings.json` from your harness config to the workspace. Before the copy, it
@@ -626,7 +639,8 @@ The same text is printed in the workspace before kimchi starts. The warning stay
 after you come back. The session ends when you leave, so the
 notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
 leave with `/quit`. The session level lists the saved chats, and
-`Enter` opens one the same way. A new session also exports `KIMCHI_PERMISSIONS` before the start.
+`Enter` opens one the same way. A new session also exports `KIMCHI_PERMISSIONS` and
+`KIMCHI_START_MODEL` before the start.
 
 ### The remote contract
 
@@ -648,7 +662,9 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
   chat ID. Without the socket the chat is unknown.
 - The environment has `KIMCHI_TMUX=1`, `KIMCHI_WORKSPACE_NAME=<name>` and
   `COLORTERM=truecolor`. A new session can also have `KIMCHI_PERMISSIONS=<mode>`. A client may
-  leave it out, and kimchi then picks its own mode.
+  leave it out, and kimchi then picks its own mode. It can also have
+  `KIMCHI_START_MODEL=<provider>/<id>`. kimchi reads it once, for its first session, and removes
+  it from its environment. Without it, kimchi starts on its default model.
 - Listing uses `list-sessions -F` with the fields session name, created, last activity,
   attached clients and pane folder, separated by tab characters.
 - Chats are in the remote kimchi's normal session store. No client writes there.
@@ -669,10 +685,10 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
 - For the same reason, `/resume` inside that session uses the mode from the start and not the
   mode saved in the other chat. A chat that was already open in the same kimchi process keeps its
   mode.
-- A new session does not always start on your current local model. The model reaches the workspace
-  only when it is saved in `settings.json`, which kimchi copies. A model set with `kimchi --model`
-  or `/model <name>` is usually not saved there. When your organization has the Auto model, the
-  session always starts on Auto. Use `/model` in the workspace to change it.
+- The local thinking level is not passed. The session uses the workspace's own setting.
+- tmux keeps `KIMCHI_START_MODEL` and `KIMCHI_PERMISSIONS` in the session's environment. A
+  kimchi that you start by hand in a new tmux window of that session also gets them.
+- A workspace with an older kimchi ignores `KIMCHI_START_MODEL` and starts on its default model.
 
 ## Seeing that you are remote
 

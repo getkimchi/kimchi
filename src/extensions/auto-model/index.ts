@@ -8,6 +8,7 @@ import type {
 	MessageEndEvent,
 	MessageUpdateEvent,
 	SessionEntry,
+	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
 import { getParsedCliArgs } from "../../cli-args.js"
@@ -15,10 +16,12 @@ import { writeJson } from "../../config/json.js"
 import { getAgentConfigDir } from "../../config.js"
 import { readModelDeprecations } from "../../model-deprecation.js"
 import { getSettingsManager } from "../../settings-watcher.js"
+import { refFromModel } from "../../shared/model-ref.js"
 import { syncAutoCapabilities } from "./capabilities.js"
 import { AUTO_MODEL_NAME, AUTO_MODEL_PROVIDER, GATED_DEFAULT_MODEL_CANDIDATES, isAutoRoutedModel } from "./constants.js"
 import { beginRoutedEffort, captureRoutedEffort, clearRoutedEffort, takeRoutedEffort } from "./routed-effort.js"
 import { type RoutedModelRegistry, type RoutedModelResolution, resolveRoutedModel } from "./routed-model.js"
+import { takeStartModel, whileApplyingStartModel } from "./start-model.js"
 import { clearAutoRoutingState, setAutoRoutingState } from "./state.js"
 
 export const ROUTED_MODEL_RESOLUTION_ENTRY = "kimchi_routed_model_resolution"
@@ -230,6 +233,58 @@ export function sessionSelectsRoutedAuto(entries: readonly SessionEntry[]): bool
 	return selected
 }
 
+/**
+ * "Resumed" means the session has messages, matching upstream's own rule
+ * (sdk.js `hasExistingSession`): a session file without messages, such as one a
+ * launch wrapper pre-creates, gets no model restored upstream either.
+ */
+function isFreshSession(event: SessionStartEvent, entries: SessionEntry[]): boolean {
+	return (
+		event.reason === "new" ||
+		(event.reason === "startup" && !event.previousSessionFile && !entries.some((entry) => entry.type === "message"))
+	)
+}
+
+/** Why the start model was not used. The notice names the model the session got instead. */
+interface StartModelFallback {
+	reason: string
+	hint?: string
+}
+
+function startModelFallbackNotice(fallback: StartModelFallback, sessionModelName: string | undefined): string {
+	return [fallback.reason, sessionModelName && `This session uses ${sessionModelName}.`, fallback.hint]
+		.filter(Boolean)
+		.join(" ")
+}
+
+function displayNameOf(model: Model<Api> | undefined): string | undefined {
+	if (!model) return undefined
+	return isAutoRoutedModel(model) ? AUTO_MODEL_NAME : model.name
+}
+
+/**
+ * Puts the session on the start model. Returns undefined when it did, else why
+ * not. A session-only switch: the workspace default must not change.
+ */
+async function applyStartModel(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	ref: string,
+): Promise<StartModelFallback | undefined> {
+	// getAll, not findModelByRef: a model without a sign-in here is still served.
+	const model = ctx.modelRegistry.getAll().find((m) => refFromModel(m) === ref)
+	if (!model) return { reason: `Your local model ${ref} is not available in this workspace.` }
+	// Upstream throws when a stored credential cannot be used; that is a missing sign-in too.
+	const switched =
+		ctx.modelRegistry.hasConfiguredAuth(model) &&
+		(await whileApplyingStartModel(() => pi.setModel(model)).catch(() => false))
+	if (switched) return undefined
+	return {
+		reason: `Your local model ${ref} needs a sign-in for ${model.provider}, and this workspace does not have one.`,
+		hint: "To use it here, sign in with /login.",
+	}
+}
+
 export interface AutoModelRoutingExtensionOptions {
 	/** Apply main-session defaults and CLI choices; leave child model selection to the caller. */
 	handleCliModelSelection?: boolean
@@ -293,6 +348,9 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 	}
 
 	return (pi: ExtensionAPI) => {
+		// Taken at load, before any subagent or bash command can inherit it.
+		let pendingStartModel = options.handleCliModelSelection ? takeStartModel() : undefined
+
 		// Custom entries stay out of LLM context but render in the transcript, so
 		// `<requested> picked <routed>.` is visible on resume without leaking into
 		// future model requests.
@@ -324,6 +382,42 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 		})
 
 		pi.on("session_start", async (event, ctx) => {
+			const startModel = pendingStartModel
+			pendingStartModel = undefined
+			let fallback: StartModelFallback | undefined
+			const startModelApplies =
+				startModel !== undefined &&
+				event.reason === "startup" &&
+				!getParsedCliArgs().options.model &&
+				isFreshSession(event, ctx.sessionManager.getEntries())
+			if (startModelApplies) {
+				fallback = await applyStartModel(pi, ctx, startModel)
+				if (!fallback) {
+					resetLastNotified(ctx.sessionManager.getSessionId())
+					return
+				}
+			}
+			// The fallback notice replaces the default-install notice: the TUI shows only the latest info line.
+			let installedDefault: string | undefined
+			const onDefaultInstalled = fallback
+				? (displayName: string) => {
+						installedDefault = displayName
+					}
+				: undefined
+			try {
+				await onSessionStart(event, ctx, onDefaultInstalled)
+			} finally {
+				if (fallback) {
+					ctx.ui.notify(startModelFallbackNotice(fallback, installedDefault ?? displayNameOf(ctx.model)), "info")
+				}
+			}
+		})
+
+		const onSessionStart = async (
+			event: SessionStartEvent,
+			ctx: ExtensionContext,
+			onDefaultInstalled: ((displayName: string) => void) | undefined,
+		): Promise<void> => {
 			const sessionId = ctx.sessionManager.getSessionId()
 			const entries = ctx.sessionManager.getEntries()
 			const cliOptions = options.handleCliModelSelection ? getParsedCliArgs().options : undefined
@@ -352,16 +446,13 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 			// command line is the only moment a saved default may be installed or
 			// unwrapped. Subagents are excluded so a child never rewrites the global
 			// default, and a resumed conversation keeps the model it was using.
-			// "Resumed" means the session has messages, matching upstream's own rule
-			// (sdk.js `hasExistingSession`): a session file without messages, such as
-			// one a launch wrapper pre-creates, gets no model restored upstream either.
-			const freshSession =
-				event.reason === "new" ||
-				(event.reason === "startup" && !event.previousSessionFile && !entries.some((entry) => entry.type === "message"))
-			// --model is the only exemption from the default, and it pins the model
-			// for the whole process: the launch session and every /new or /clear
-			// (reason "new") after it. A launch without --model (--models included) gets
-			// the default. (--provider alone is rejected at launch.)
+			const freshSession = isFreshSession(event, entries)
+			// --model is one exemption from the default, and it pins the model for the
+			// whole process: the launch session and every /new or /clear (reason "new")
+			// after it. A launch without --model (--models included) gets the default.
+			// (--provider alone is rejected at launch.) The start model is the other
+			// exemption: session_start applies it before this runs and skips this when
+			// it was applied.
 			const pinnedCliModel = cliOptions?.model
 			const mainFreshLaunch = !!options.handleCliModelSelection && freshSession && !pinnedCliModel
 
@@ -433,8 +524,12 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 				// the tenth repeat — state the policy and the escape hatch instead of
 				// pretending this is a first-time install.
 				const installFreshDefault = async (candidate: Model<Api>, displayName: string): Promise<void> => {
-					await pi.setModel(candidate, { persist: true })
+					const installed = await pi.setModel(candidate, { persist: true })
 					resetLastNotified(sessionId)
+					if (onDefaultInstalled) {
+						if (installed) onDefaultInstalled(displayName)
+						return
+					}
 					// Mode-neutral copy: this notice is also relayed to ACP clients
 					// (Zed, Studio), where /model is not an available interaction.
 					ctx.ui.notify(
@@ -527,7 +622,7 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 					clearAutoRoutingState(sessionId)
 				}
 			}
-		})
+		}
 
 		// When the user switches to a different model, invalidate the per-session
 		// pick so re-selecting a virtual model re-runs the capability sync. Without

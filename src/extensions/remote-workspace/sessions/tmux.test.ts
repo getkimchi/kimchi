@@ -341,6 +341,47 @@ describe("command strings", () => {
 		expect(plainAttachCommand(spec)).not.toContain("KIMCHI_PERMISSIONS")
 	})
 
+	describe("start model", () => {
+		const spec = { ...SPEC, model: "kimchi-dev/kimi-k2.6" }
+
+		it("create sets it for kimchi, before the command", () => {
+			expect(createCommand(spec)).toBe(
+				createCommand(SPEC).replace(" -- bash", " -e 'KIMCHI_START_MODEL=kimchi-dev/kimi-k2.6' -- bash"),
+			)
+		})
+
+		it("plain attach exports it before kimchi starts", () => {
+			expect(plainAttachCommand(spec)).toBe(
+				`cd '/home/sandbox/repo' && export KIMCHI_START_MODEL='kimchi-dev/kimi-k2.6' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
+			)
+		})
+
+		it("create and plain attach set it next to the permission mode", () => {
+			const both = { ...spec, permissionMode: "plan" as const }
+			expect(createCommand(both)).toContain(
+				"-e 'KIMCHI_PERMISSIONS=plan' -e 'KIMCHI_START_MODEL=kimchi-dev/kimi-k2.6' -- bash",
+			)
+			expect(plainAttachCommand(both)).toContain(
+				"export KIMCHI_PERMISSIONS='plan' && export KIMCHI_START_MODEL='kimchi-dev/kimi-k2.6' && exec",
+			)
+		})
+
+		it("quotes an id with a slash, a space, a single quote and #", () => {
+			const odd = { ...SPEC, model: "custom/org/it's #1 model" }
+			expect(createCommand(odd)).toContain("-e 'KIMCHI_START_MODEL=custom/org/it'\\''s #1 model' -- bash")
+			expect(plainAttachCommand(odd)).toContain("export KIMCHI_START_MODEL='custom/org/it'\\''s #1 model' && exec")
+		})
+
+		it("escapes a final semicolon for tmux", () => {
+			expect(createCommand({ ...SPEC, model: "p/m;" })).toContain("-e 'KIMCHI_START_MODEL=p/m\\;' -- bash")
+		})
+
+		it("passes no model when there is none", () => {
+			expect(createCommand(SPEC)).not.toContain("KIMCHI_START_MODEL")
+			expect(plainAttachCommand(SPEC)).not.toContain("KIMCHI_START_MODEL")
+		})
+	})
+
 	describe.each(["Abc", "a.b", "a:b", "", "a".repeat(65), "x'; rm -rf ~; '"])("invalid name %j", (name) => {
 		it("throws before any command is built", () => {
 			const spec = { ...SPEC, name }

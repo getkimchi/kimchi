@@ -37,6 +37,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "Initial permissions mode: default | plan | auto | yolo",
 	},
 	{
+		name: "KIMCHI_START_MODEL",
+		description:
+			"Model (<provider>/<id>) for the first session only, set by /remote-workspaces. Read once and removed; falls back to the default when the workspace cannot use it",
+	},
+	{
 		name: "KIMCHI_TELEMETRY_ENABLED",
 		description:
 			"Override telemetry (1/true to enable, 0/false to disable). On by default; an organization policy can enforce the effective state",

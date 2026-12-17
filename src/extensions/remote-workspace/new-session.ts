@@ -348,8 +348,9 @@ export async function startNewSession(
 			cwd: prepared.cwd,
 			resume,
 			workspaceName: target.name,
-			// A resumed chat keeps the mode saved in it.
+			// A resumed chat keeps the mode and model saved in it.
 			permissionMode: resume ? undefined : ctx.getPermissionMode?.(),
+			model: resume ? undefined : ctx.getModel?.(),
 		}
 		await createSession(ctx, progress, keeper, remote, spec)
 	} finally {
