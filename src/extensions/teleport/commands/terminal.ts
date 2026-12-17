@@ -140,7 +140,8 @@ export async function runTerminal(
 		...buildSshProxyEnv({ credentials: ctx.credentials }),
 	}
 
-	info(ctx, `Connecting to ${options.workspaceName ?? workspaceId.slice(0, 8)}…`)
+	const label = options.workspaceName ?? workspaceId.slice(0, 8)
+	info(ctx, `Connecting to ${label}…`)
 	options.onConnecting?.()
 	let code = 0
 	try {
@@ -154,9 +155,11 @@ export async function runTerminal(
 	} catch (err) {
 		refuse(ctx, `Failed to launch ssh: ${err instanceof Error ? err.message : String(err)}`)
 	}
-	// 130 (SIGINT) and 143 (SIGTERM) are the normal ways to leave an interactive
-	// shell (Ctrl-C / Ctrl-D), so don't warn on them — only on genuine failures.
-	if (code !== 0 && code !== 130 && code !== 143) {
+	// 130 (SIGINT) and 143 (SIGTERM) are normal ways to leave an interactive shell.
+	// The closing line replaces "Connecting to …" as the last line on screen.
+	if (code === 0 || code === 130 || code === 143) {
+		info(ctx, `Left ${label}.`)
+	} else {
 		warn(ctx, `ssh exited with code ${code}.`)
 	}
 }
