@@ -114,7 +114,8 @@ while READY lands at ~1.4 s on V3 and ~1.7 s on N2.
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
 green median of the surviving reps), a zero-reading counter, a
-work-counter tier different from the budgets' calibration tier, or a
+work-counter tier different from the budgets' calibration tier, a
+reconciliation mode different from the requested one, or a
 binary whose self-reported version differs from what CI built
 (`--expect-version`) all fail the run. Unknown budget keys fail (rename drift in the other
 direction); PR-controlled strings are sanitized before they reach the CI
@@ -140,6 +141,15 @@ KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
 KIMCHI_PERF_HARNESS_SHA="$(git rev-parse HEAD)" \
 python3 tools/perf/gate.py --scenarios ledger
 ```
+
+The reconciliation mode is part of what the ledger lane measures. The
+budgets are calibrated against the background worker, so a run that
+reconciled in the session instead measures a different implementation and
+its numbers are not comparable to those budgets. CI requests the worker
+mode (`KIMCHI_PERF_RECONCILE_MODE=worker`) and the gate fails the rep when
+the observed mode differs — including when the mode could not be observed
+at all. A backtest that deliberately measures the inline path requests
+`inline` and is checked against that instead.
 
 Calibration requires exactly two complete, passing repetitions of every
 selected scenario and rewrites the limits for every scenario it measured;

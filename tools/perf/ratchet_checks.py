@@ -1709,6 +1709,72 @@ class WorkflowChecks(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# BacktestWorkflowChecks: scenario selection in perf-backtest.yml
+# ---------------------------------------------------------------------------
+
+_BACKTEST_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-backtest.yml")
+
+
+class BacktestWorkflowChecks(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with open(_BACKTEST_PATH, encoding="utf-8") as f:
+            cls.text = f.read()
+        cls.jobs = _workflow_jobs(cls.text)
+
+    def _step(self, name):
+        return "\n".join(_step(self.jobs["backtest"], name))
+
+    def test_scenarios_input_accepts_free_form_values(self):
+        # The dispatch input widened from a two-value choice to any
+        # comma-separated scenario list or group alias.
+        self.assertIn("scenarios:", self.text)
+        self.assertNotIn('default: "standard"\n        required: false\n      gate_scenarios:', self.text)
+
+    def test_legacy_gate_scenarios_input_is_still_accepted(self):
+        # The pre-rename input stays dispatchable so existing callers do not
+        # break; it is resolved as a fallback, not dropped.
+        self.assertIn("gate_scenarios:", self.text)
+        step = self._step("Resolve selected scenarios")
+        self.assertIn("inputs.gate_scenarios", step)
+        self.assertIn("LEGACY_SCENARIOS", step)
+
+    def test_explicit_scenarios_wins_over_the_legacy_alias(self):
+        step = self._step("Resolve selected scenarios")
+        # The new input carries no default, so an empty value is what "not
+        # supplied" looks like; an explicit value must win.
+        self.assertIn('SELECTED="$SCENARIOS"', step)
+        self.assertIn('if [ -z "$SELECTED" ]', step)
+
+    def test_advisory_lanes_follow_the_resolved_selection(self):
+        # The advisory step must key off the resolved scenario list, not the
+        # raw dispatch string: a mixed list expands to a set that contains
+        # idle even when the raw string does not name it.
+        step = self._step("Resolve selected scenarios")
+        self.assertIn("gate.parse_scenarios", step)
+        self.assertIn('"idle" in gate.parse_scenarios', step)
+        self.assertIn("steps.scenario_selection.outputs.advisory", self.text)
+        self.assertNotIn("contains(inputs.scenarios, 'idle')", self.text)
+
+    def test_gate_runs_the_resolved_scenario_list(self):
+        # The gate must measure what the selection step resolved.
+        run = self._step("Run perf gate")
+        self.assertIn("steps.scenario_selection.outputs.scenarios", run)
+        self.assertIn('--scenarios "$GATE_SCENARIOS"', run)
+
+    def test_resolved_selection_is_a_valid_scenario_list(self):
+        # Every alias the dispatch accepts must parse; the resolution step
+        # fails closed on an unknown one.
+        for spec in ("standard", "all", "ledger", "standard,ledger", "ledger,standard",
+                     "cold,session,resume,idle", "idle"):
+            self.assertTrue(gate.parse_scenarios(spec))
+        for spec in ("bogus", "standard,bogus", ""):
+            with self.assertRaises(SystemExit):
+                gate.parse_scenarios(spec)
+
+
+# ---------------------------------------------------------------------------
 # StalePrChecks: pick_stale_pr logic and CLI
 # ---------------------------------------------------------------------------
 
@@ -1723,6 +1789,63 @@ def _pr(number, cross=False, owner="getkimchi", labels=("perf-ratchet",)):
 
 
 _STALE_PR_PATH = os.path.join(os.path.dirname(__file__), "stale_pr.py")
+
+
+class ReconcileModeChecks(unittest.TestCase):
+    """A rep that reconciled in a different implementation than requested
+    measures a different system: its numbers are not comparable to the
+    budgets, so the lane must not pass on it."""
+
+    def _ledger(self, **overrides):
+        record = _base_record("ledger", True, "cgroup-instructions", "aarch64", "Neoverse-V3")
+        record.update({"source_sha": "a" * 40, "harness_sha": "a" * 40})
+        record.update(overrides)
+        return record
+
+    def test_matching_mode_is_not_flagged(self):
+        self.assertIsNone(gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode="worker",
+                         reconcile_mode_observation="current-process-status")]))
+
+    def test_inline_fallback_is_flagged(self):
+        reason = gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode="inline",
+                         reconcile_mode_observation="current-process-status")])
+        self.assertIsNotNone(reason)
+        self.assertIn("worker", reason)
+        self.assertIn("inline", reason)
+
+    def test_unobserved_mode_is_flagged(self):
+        # The rep cannot prove it ran the requested implementation.
+        reason = gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode=None,
+                         reconcile_mode_observation="FileNotFoundError")])
+        self.assertIsNotNone(reason)
+        self.assertIn("none", reason)
+
+    def test_explicit_inline_backtest_still_passes(self):
+        # An inline run that asked for inline is the measured implementation.
+        self.assertIsNone(gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="inline", reconcile_mode="inline",
+                         reconcile_mode_observation="current-process-status")]))
+
+    def test_rep_without_a_requested_mode_is_not_flagged(self):
+        # A run that did not request a mode is not gated on one.
+        self.assertIsNone(gate.reconcile_mode_mismatch([self._ledger(reconcile_mode="worker")]))
+
+    def test_dry_run_fails_closed_on_a_mode_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix="kimchi-mode-check-") as tmp:
+            runs = os.path.join(tmp, "ledger.jsonl")
+            with open(runs, "w") as f:
+                f.write(json.dumps(self._ledger(reconcile_mode_requested="worker",
+                                               reconcile_mode="inline",
+                                               reconcile_mode_observation="current-process-status")) + "\n")
+            proc = subprocess.run(
+                [sys.executable, os.path.join(os.path.dirname(__file__), "gate.py"),
+                 "--dry-run", "--scenarios", "ledger", "--runs", runs],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("reconcile-mode", proc.stdout)
 
 
 class StalePrChecks(unittest.TestCase):

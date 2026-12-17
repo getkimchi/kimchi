@@ -119,6 +119,11 @@ jobs:
           SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
+          # The ledger budgets are calibrated against worker-mode reconciliation.
+          # Requesting it makes the gate verify the rep actually reconciled in
+          # the worker: a fallback to the in-session path measures a different
+          # implementation and must not pass those budgets.
+          KIMCHI_PERF_RECONCILE_MODE: worker
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "$CALIBRATE" = "true" ]; then

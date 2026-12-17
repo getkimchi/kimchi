@@ -24,9 +24,15 @@ on:
         default: "worker"
         required: false
       scenarios:
-        description: "Scenarios to measure: comma-separated names or group alias (standard, all, ledger)"
+        description: "Scenarios to measure: comma-separated names or group alias (standard, all, ledger). Leave empty to use the default (standard) or the deprecated gate_scenarios alias."
         type: string
-        default: "standard"
+        required: false
+      gate_scenarios:
+        description: "Deprecated alias for scenarios (standard or ledger); ignored when scenarios is set"
+        type: choice
+        options:
+          - standard
+          - ledger
         required: false
 
 permissions:
@@ -104,8 +110,21 @@ jobs:
         id: scenario_selection
         env:
           SCENARIOS: ${{ inputs.scenarios }}
+          LEGACY_SCENARIOS: ${{ inputs.gate_scenarios }}
         run: |
-          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$SCENARIOS")"
+          # gate_scenarios is the pre-rename alias (standard or ledger). The
+          # new input carries no default, so an empty value means it was not
+          # supplied and the alias may still speak for it; an explicit
+          # scenarios value always wins.
+          SELECTED="$SCENARIOS"
+          if [ -z "$SELECTED" ]; then
+            SELECTED="$LEGACY_SCENARIOS"
+          fi
+          if [ -z "$SELECTED" ]; then
+            SELECTED="standard"
+          fi
+          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$SELECTED")"
+          echo "scenarios=$SELECTED" >> "$GITHUB_OUTPUT"
           echo "advisory=$ADVISORY" >> "$GITHUB_OUTPUT"
 
       - name: Run perf gate
@@ -114,7 +133,7 @@ jobs:
           # is expanded by GitHub before bash parses it, so a crafted value breaks out of argv.
           REPS: ${{ inputs.reps }}
           CALIBRATE: ${{ inputs.calibrate }}
-          GATE_SCENARIOS: ${{ inputs.scenarios }}
+          GATE_SCENARIOS: ${{ steps.scenario_selection.outputs.scenarios }}
           KIMCHI_PERF_SOURCE_SHA: ${{ matrix.entry.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
           KIMCHI_PERF_RECONCILE_MODE: ${{ matrix.entry.reconcile_mode }}

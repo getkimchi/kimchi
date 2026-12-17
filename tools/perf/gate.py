@@ -563,6 +563,23 @@ def run_selfcheck():
         problems.append("tier guard: cpu_ms vs cgroup-instructions not flagged")
     if tier_mismatch([{}], "cgroup-instructions") is None:
         problems.append("tier guard: missing counter tier not flagged")
+    # 11. A rep that reconciled in a different implementation than the one
+    #     requested measures a different system: its numbers are not
+    #     comparable to the budgets, so the lane must not pass on it.
+    worker_rep = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                       reconcile_mode="worker", reconcile_mode_observation="current-process-status")
+    if reconcile_mode_mismatch([worker_rep]) is not None:
+        problems.append("reconcile-mode guard: matching mode flagged as mismatch")
+    inline_fallback = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                            reconcile_mode="inline", reconcile_mode_observation="current-process-status")
+    if reconcile_mode_mismatch([inline_fallback]) is None:
+        problems.append("reconcile-mode guard: inline fallback not flagged")
+    unobserved = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                       reconcile_mode=None, reconcile_mode_observation="FileNotFoundError")
+    if reconcile_mode_mismatch([unobserved]) is None:
+        problems.append("reconcile-mode guard: unobserved mode not flagged")
+    if reconcile_mode_mismatch([dict(rec_tpl["ledger"], reconcile_mode="worker")]) is not None:
+        problems.append("reconcile-mode guard: rep without a requested mode flagged as mismatch")
     if problems:
         print("GATE SELFCHECK FAILED:\n- " + "\n- ".join(problems), file=sys.stderr)
         return 1
@@ -684,6 +701,28 @@ def load_runs(path, out_dir):
             except json.JSONDecodeError:
                 print(f"[gate] warning: truncated record at end of {path}", file=sys.stderr)
     return records
+
+
+def reconcile_mode_mismatch(records):
+    """Return a reason when a rep reconciled in a different mode than requested.
+
+    The ledger budgets are calibrated against one reconciliation
+    implementation. A rep that fell back to the other one measures a
+    different system, so its numbers are not comparable to the budgets even
+    when they fit: the lane would pass without exercising what it gates.
+    An unobserved mode is a mismatch too — the rep cannot prove it ran the
+    requested implementation.
+    """
+    for record in records:
+        requested = record.get("reconcile_mode_requested")
+        if not requested:
+            continue
+        observed = record.get("reconcile_mode")
+        if observed != requested:
+            observation = record.get("reconcile_mode_observation") or "unobserved"
+            return (f"requested {requested} reconciliation but observed "
+                    f"{observed or 'none'} ({observation})")
+    return None
 
 
 def run_scenarios(binary, scenarios, args, out_dir):
@@ -834,6 +873,12 @@ def main():
                 failures.append((sc, "counter-tier", None, None, None))
                 all_rows.append((sc, "counter-tier", None, None, None,
                                  f"FAIL (measured {tiers} but budgets calibrated on {expected_tier})"))
+                continue
+            mode_mismatch = reconcile_mode_mismatch(recs)
+            if mode_mismatch is not None:
+                failures.append((sc, "reconcile-mode", None, None, None))
+                all_rows.append((sc, "reconcile-mode", None, None, None,
+                                 f"FAIL ({mode_mismatch})"))
                 continue
             metrics, adv = collect(recs)
             rows, fails = compare(sc, metrics, budgets)
@@ -1028,6 +1073,14 @@ def main():
             failures.append((sc, "counter-tier", None, None, None))
             all_rows.append((sc, "counter-tier", None, None, None,
                              f"FAIL (measured {tiers} but budgets calibrated on {expected_tier})"))
+        mode_mismatch = reconcile_mode_mismatch(recs)
+        if mode_mismatch is not None:
+            # The rep reconciled in a different implementation than the one
+            # the budgets were calibrated against: passing it would gate a
+            # lane that never ran the measured path.
+            failures.append((sc, "reconcile-mode", None, None, None))
+            all_rows.append((sc, "reconcile-mode", None, None, None,
+                             f"FAIL ({mode_mismatch})"))
     report = markdown(all_rows, all_adv, ctx)
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
