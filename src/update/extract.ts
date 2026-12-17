@@ -46,10 +46,13 @@ export async function extractTarGz(archivePath: string): Promise<string> {
 	await tarExtract({
 		file: archivePath,
 		cwd: root,
-		// tar's filter accepts (path, entry) — we don't filter, just want the
-		// default behavior, but we set strict to false so we don't blow up on
-		// minor format quirks. Block path traversal explicitly.
-		filter: (path) => !path.startsWith(".."),
+		// Reject traversal instead of silently producing an incomplete install.
+		filter: (path) => {
+			if (path.split(/[\\/]/).includes("..")) {
+				throw new Error(`archive entry contains path traversal: ${path}`)
+			}
+			return true
+		},
 	})
 	return root
 }
