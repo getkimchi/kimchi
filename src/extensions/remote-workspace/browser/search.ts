@@ -13,6 +13,12 @@ export function matchesQuery(query: string, ...names: Array<string | undefined>)
 	return names.some((name) => name?.toLowerCase().includes(q))
 }
 
+/** Every alias shares the prefix, so a query must go past it, or it would match every row. */
+export function matchesAlias(query: string, alias: string | undefined, prefix: string): boolean {
+	const q = query.trim().toLowerCase()
+	return alias !== undefined && q.length > prefix.length && q.startsWith(prefix) && alias.toLowerCase().includes(q)
+}
+
 /**
  * Text typed into the search line, or undefined for keys that are not text.
  * A paste arrives as one chunk inside bracketed-paste markers.

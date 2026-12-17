@@ -85,7 +85,10 @@ Rows show the workspace name as you typed it, the same as the console (for examp
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
 its ID. Kimchi gives such a workspace the name of your local folder when you start or open a
 session in it, stop a session, or resume it from the panel. Search matches the name a
-row shows, and the SSH alias without its `kimchi-` prefix.
+row shows, and the SSH alias of a named workspace. An alias query must start with `kimchi-`
+and continue past the prefix, for example `kimchi-pay` or the full alias. `kimchi` and
+`kimchi-` alone do not match through the alias, but still match names and the displayed
+aliases of unnamed workspaces as before.
 
 | Key | Action |
 |---|---|
@@ -240,8 +243,8 @@ cancel the sessions show again with no message. `←` goes to the workspace list
 
 The search line is the first line under the title, with a divider under it. When it is empty
 it reads `/ Search workspaces…` or `/ Search sessions…`. `/` focuses it on either level. Typing filters the rows (case-insensitive
-substring): workspaces by name, sessions by title, full folder and tmux name. While the search line has focus, letters are text,
-not shortcuts.
+substring): workspaces by name and SSH alias, sessions by title, full folder and tmux name. For a named workspace, an alias query
+must go past the `kimchi-` prefix, as described above. While the search line has focus, letters are text, not shortcuts.
 
 | Key | Action |
 |---|---|

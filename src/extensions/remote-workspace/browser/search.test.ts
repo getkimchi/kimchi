@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { decodeSearchText, matchesQuery } from "./search.js"
+import { SSH_HOST_PREFIX } from "../../teleport/ssh-config/render.js"
+import { decodeSearchText, matchesAlias, matchesQuery } from "./search.js"
 
 describe("matchesQuery", () => {
 	it("matches everything for an empty or blank query", () => {
@@ -19,6 +20,48 @@ describe("matchesQuery", () => {
 
 	it("skips missing names", () => {
 		expect(matchesQuery("a", undefined)).toBe(false)
+	})
+})
+
+describe("matchesAlias", () => {
+	const alias = `${SSH_HOST_PREFIX}payments-api`
+
+	it("matches the full alias", () => {
+		expect(matchesAlias(alias, alias, SSH_HOST_PREFIX)).toBe(true)
+	})
+
+	it("matches a partial alias past the prefix", () => {
+		expect(matchesAlias(`${SSH_HOST_PREFIX}pay`, alias, SSH_HOST_PREFIX)).toBe(true)
+	})
+
+	it("does not match the prefix without its dash", () => {
+		expect(matchesAlias(SSH_HOST_PREFIX.slice(0, -1), alias, SSH_HOST_PREFIX)).toBe(false)
+	})
+
+	it("does not match the exact prefix", () => {
+		expect(matchesAlias(SSH_HOST_PREFIX, alias, SSH_HOST_PREFIX)).toBe(false)
+	})
+
+	it("does not match a different alias", () => {
+		expect(matchesAlias(`${SSH_HOST_PREFIX}docs`, alias, SSH_HOST_PREFIX)).toBe(false)
+	})
+
+	it("ignores case and surrounding spaces", () => {
+		expect(matchesAlias(`  ${SSH_HOST_PREFIX.toUpperCase()}Payments `, alias, SSH_HOST_PREFIX)).toBe(true)
+	})
+
+	it("does not match a missing alias", () => {
+		expect(matchesAlias(`${SSH_HOST_PREFIX}pay`, undefined, SSH_HOST_PREFIX)).toBe(false)
+	})
+
+	it("does not match a query without the prefix", () => {
+		expect(matchesAlias("payments", alias, SSH_HOST_PREFIX)).toBe(false)
+	})
+
+	it("uses the given prefix", () => {
+		expect(matchesAlias("dev-x", "dev-xy", "dev-")).toBe(true)
+		expect(matchesAlias("dev-", "dev-xy", "dev-")).toBe(false)
+		expect(matchesAlias("kimchi-x", "dev-xy", "dev-")).toBe(false)
 	})
 })
 

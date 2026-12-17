@@ -4,6 +4,7 @@ import type { QuotaUsage } from "../../../sandbox/cloud/types.js"
 import { createContext } from "../../__mocks__/context.js"
 import { testTheme } from "../../__mocks__/theme.js"
 import { isRawInputCaptureActive } from "../../shared-input.js"
+import { SSH_HOST_PREFIX } from "../../teleport/ssh-config/render.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import type { QuotaInput } from "../../teleport/ui/quota-footer.js"
 import type { RemoteSessionNode, RemoteWorkspaceNode, SavedChatNode, WorkspaceChats } from "../service.js"
@@ -868,6 +869,39 @@ describe("RemoteWorkspacePanel", () => {
 			const { panel } = makePanel([node({ row: { ...row, status: "active" } })])
 			press(panel, "/", ..."kimchi")
 			expect(textOf(panel)).toContain("No workspaces match.")
+		})
+
+		describe("search by the SSH alias of a named workspace", () => {
+			const alias = `${SSH_HOST_PREFIX}payments-api`
+			const payments = () =>
+				node({
+					row: {
+						id: "ws-1",
+						name: "Payments",
+						displayName: "payments-api",
+						sshAlias: alias,
+						status: "active",
+						sessionCount: 0,
+					},
+				})
+
+			it("finds it by the full alias", () => {
+				const { panel } = makePanel([payments()])
+				press(panel, "/", ...alias)
+				expect(textOf(panel)).toContain("Payments ›")
+			})
+
+			it("finds it by a partial alias past the prefix", () => {
+				const { panel } = makePanel([payments()])
+				press(panel, "/", ...`${SSH_HOST_PREFIX}pay`)
+				expect(textOf(panel)).toContain("Payments ›")
+			})
+
+			it("does not match the prefix alone", () => {
+				const { panel } = makePanel([payments()])
+				press(panel, "/", ...SSH_HOST_PREFIX)
+				expect(textOf(panel)).toContain("No workspaces match.")
+			})
 		})
 
 		it("falls back to the ID prefix when the name and the alias are empty", () => {

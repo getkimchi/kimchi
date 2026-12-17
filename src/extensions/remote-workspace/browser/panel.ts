@@ -7,6 +7,7 @@ import type { QuotaUsage, WorkspaceStatus } from "../../../sandbox/cloud/types.j
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import { withRawInputCapture } from "../../shared-input.js"
 import { SANDBOX_HOME } from "../../teleport/provisioning/constants.js"
+import { SSH_HOST_PREFIX } from "../../teleport/ssh-config/render.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
@@ -21,7 +22,7 @@ import {
 import { cleanRemoteText, remoteErrorReason } from "../sessions/remote-text.js"
 import { fitDetailsBody } from "./details-body.js"
 import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
-import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
+import { decodeSearchText, matchesAlias, matchesQuery, type SearchState } from "./search.js"
 import { canWake, HIBERNATED_NOTE, STARTING_NOTE, type WakeFn, Wakes, wakeNote, wakeRowTitle } from "./wake.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
@@ -480,7 +481,11 @@ export class RemoteWorkspacePanel implements Component {
 
 	private workspaceItems(): WorkspaceItem[] {
 		const { query } = this.workspaceSearch
-		const matches = this.nodeList.filter((n) => matchesQuery(query, n.row.displayName, workspaceLabel(n.row)))
+		const matches = this.nodeList.filter(
+			(n) =>
+				matchesQuery(query, n.row.displayName, workspaceLabel(n.row)) ||
+				matchesAlias(query, n.row.sshAlias, SSH_HOST_PREFIX),
+		)
 		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
 	}
 
