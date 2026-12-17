@@ -1,9 +1,10 @@
 import { stripVTControlCharacters } from "node:util"
-import { visibleWidth } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
 import { factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
 import type { Action, Detail, FactoryClient } from "./client.js"
+import { NotAPersonError } from "./client.js"
 import { FactoriesPanel } from "./panel.js"
 
 const waiting: Detail = {
@@ -48,6 +49,7 @@ const stopped: Detail = {
 
 function fixture(rows: Detail[] = [waiting, stopped]) {
 	const list = vi.fn<FactoryClient["list"]>(async () => ({ runs: [...rows], nextCursor: "" }))
+	const count = vi.fn<FactoryClient["count"]>(async () => rows.length)
 	const get = vi.fn(async (id: string) => {
 		const row = rows.find((r) => r.id === id)
 		if (!row) throw new Error("Run not found")
@@ -57,9 +59,10 @@ function fixture(rows: Detail[] = [waiting, stopped]) {
 	const answer = vi.fn(async (_choice: Action, _run: Detail, _note?: string) => "Recorded by the reviewer.")
 	const screen = { requestRender: vi.fn(), terminal: { rows: 40 } }
 	const done = vi.fn()
-	const view = new FactoriesPanel(screen, testTheme, { list, get, step, answer }, done)
-	const text = (width = 95) => stripVTControlCharacters(view.render(width).join("\n"))
-	return { list, get, step, answer, screen, view, text, done }
+	const view = new FactoriesPanel(screen, testTheme, { list, count, get, step, answer }, done)
+	// The search row carries the cursor of the focused field, so its sequences go too.
+	const text = (width = 95) => stripTerminalSequences(stripVTControlCharacters(view.render(width).join("\n")))
+	return { list, count, get, step, answer, screen, view, text, done }
 }
 afterEach(() => vi.useRealTimers())
 
@@ -626,7 +629,7 @@ it("shows when older runs are outside the list in both views", async () => {
 	f.view.handleInput("m")
 	expect(f.list).toHaveBeenCalledTimes(3)
 	await vi.waitFor(() => expect(f.text()).toContain(stopped.task))
-	expect(f.list).toHaveBeenLastCalledWith({ runs: [waiting], nextCursor: "older" })
+	expect(f.list).toHaveBeenLastCalledWith({ runs: [waiting], nextCursor: "older" }, "mine")
 	expect(f.text()).not.toContain("load older runs")
 })
 
@@ -669,7 +672,7 @@ it("ignores m during a refresh and then uses the fresh cursor", async () => {
 	await vi.waitFor(() => expect(f.text()).toContain(stopped.task))
 	expect(f.text()).not.toContain(waiting.task)
 	f.view.handleInput("m")
-	expect(f.list).toHaveBeenLastCalledWith({ runs: [stopped], nextCursor: "fresh" })
+	expect(f.list).toHaveBeenLastCalledWith({ runs: [stopped], nextCursor: "fresh" }, "mine")
 })
 
 it.each([waiting, stopped])("offers inspection only for an API key on $task", async (row) => {
@@ -739,4 +742,279 @@ it("resets submitting when selection changes while a submission is in flight", a
 	// Panel must not be wedged in submitting=true: navigation keys work again.
 	f.view.handleInput("j")
 	await vi.waitFor(() => expect(f.text()).toContain(`› ${stopped.task}`))
+})
+
+it("filters the run list as the search is typed", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	expect(f.text()).toContain("2 runs")
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	expect(f.text()).toContain("1 of 2 runs")
+	expect(f.text()).toContain("› TASK-1")
+	expect(f.text()).not.toContain("TASK-2")
+})
+
+it("keeps the search open while typing and closes it on Enter", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	expect(f.text()).toContain("task, flow, stage or status")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	expect(f.text()).toContain("/  TASK-1")
+	// Enter leaves the field; the status line shows the query that stays applied.
+	f.view.handleInput("\r")
+	expect(f.text()).toContain('Mine · 1 of 2 runs matches "TASK-1"')
+	expect(f.text()).not.toContain("/  TASK-1")
+	expect(f.text()).toContain("› TASK-1")
+	expect(f.text()).not.toContain("TASK-2")
+})
+
+it("clears the query and closes the field with one Esc", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	expect(f.text()).not.toContain("TASK-2")
+	f.view.handleInput("\x1b")
+	expect(f.text()).toContain("Mine · 2 runs")
+	expect(f.text()).toContain("› TASK-1")
+	expect(f.text()).not.toContain("task, flow, stage or status")
+	expect(f.done).not.toHaveBeenCalled()
+	// The field is closed and no query is applied, so Esc closes the panel.
+	f.view.handleInput("\x1b")
+	expect(f.done).toHaveBeenCalledOnce()
+})
+
+it("clears an applied query with Esc before Esc closes the panel", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	f.view.handleInput("\r")
+	expect(f.text()).toContain("Esc  Clear search")
+	f.view.handleInput("\x1b")
+	expect(f.done).not.toHaveBeenCalled()
+	expect(f.text()).toContain("Mine · 2 runs")
+	expect(f.text()).toContain("Esc  Close")
+	f.view.handleInput("\x1b")
+	expect(f.done).toHaveBeenCalledOnce()
+})
+
+it("moves the selection with the arrows while the search is open", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK") f.view.handleInput(ch)
+	f.view.handleInput("\x1b[B")
+	await vi.waitFor(() => expect(f.text()).toContain("› TASK-2"))
+	// The field stays open with its query.
+	expect(f.text()).toContain("/  TASK")
+	f.view.handleInput("\x1b[A")
+	await vi.waitFor(() => expect(f.text()).toContain("› TASK-1"))
+})
+
+it("offers no action keys while the search is open, since letters go to the field", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain("[a] Approve"))
+	f.view.handleInput("/")
+	expect(f.text()).not.toContain("[a] Approve")
+	expect(f.text()).toContain("Enter  Keep     Esc  Clear")
+	f.view.handleInput("a")
+	expect(f.text()).toContain("/  a")
+	expect(f.answer).not.toHaveBeenCalled()
+})
+
+it("says the search covers only the loaded runs while older runs wait", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockResolvedValue({ runs: [waiting, stopped], nextCursor: "older" })
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "nothing") f.view.handleInput(ch)
+	expect(f.text()).toContain("0 of 2 loaded runs")
+	f.view.handleInput("\r")
+	expect(f.text()).toContain('0 of 2 loaded runs match "nothing" · [m] Load older runs')
+})
+
+it("shows a search that matches nothing", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "nothing") f.view.handleInput(ch)
+	expect(f.text()).toContain("No factory runs match the search.")
+	expect(f.text()).toContain("0 of 2 runs")
+})
+
+it("moves the selection to the first run that matches the search", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	expect(f.text()).toContain("› TASK-1")
+	f.view.handleInput("/")
+	for (const ch of "TASK-2") f.view.handleInput(ch)
+	expect(f.text()).toContain("› TASK-2")
+	expect(f.text()).not.toContain("› TASK-1")
+})
+
+it("keeps the selected run when the search still matches it", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	expect(f.text()).toContain("› TASK-1")
+	// Shortening the query keeps the selection on the same run.
+	for (let i = 0; i < 6; i++) f.view.handleInput("\x7f")
+	expect(f.text()).toContain("› TASK-1")
+	expect(f.text()).toContain("2 runs")
+})
+
+it("does not open the search in the full flow view", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("f")
+	f.view.handleInput("/")
+	expect(f.text()).not.toContain("task, flow, stage or status")
+})
+
+it("keeps the search row and the table within the terminal width", async () => {
+	const f = fixture(factoryRuns())
+	await f.view.refresh()
+	for (const width of [1, 4, 25, 55, 95]) {
+		expect(f.view.render(width).every((l) => visibleWidth(l) <= width)).toBe(true)
+	}
+})
+
+it("keeps the query when the list refreshes", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	f.view.handleInput("\r")
+	await f.view.refresh()
+	expect(f.text()).toContain('1 of 2 runs matches "TASK-1"')
+	expect(f.text()).not.toContain("TASK-2")
+})
+
+it("keeps the query when older runs are loaded", async () => {
+	const f = fixture([waiting])
+	f.list.mockResolvedValueOnce({ runs: [waiting], nextCursor: "older" })
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	f.view.handleInput("\r")
+	f.list.mockResolvedValueOnce({ runs: [waiting, stopped], nextCursor: "" })
+	f.view.handleInput("m")
+	await vi.waitFor(() => expect(f.text()).toContain('1 of 2 runs matches "TASK-1"'))
+	expect(f.text()).not.toContain("TASK-2")
+})
+
+it("opens on the caller's own runs and switches to everyone's", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	expect(f.list).toHaveBeenLastCalledWith(undefined, "mine")
+	expect(f.text()).toContain("Mine · 2 runs")
+	expect(f.text()).toContain("[s] Show everyone")
+	f.view.handleInput("s")
+	await vi.waitFor(() => expect(f.list).toHaveBeenLastCalledWith(undefined, "everyone"))
+	await vi.waitFor(() => expect(f.text()).toContain("Everyone · 2 runs"))
+})
+
+it("shows the other scope's count", async () => {
+	const f = fixture([waiting, stopped])
+	f.count.mockResolvedValue(7)
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.count).toHaveBeenCalledWith("everyone"))
+	expect(f.text()).toContain("7")
+})
+
+it("falls back to everyone's runs when the caller is not a person", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockRejectedValueOnce(new NotAPersonError())
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.list).toHaveBeenLastCalledWith(undefined, "everyone"))
+	expect(f.text()).not.toContain("Mine")
+	expect(f.text()).toContain(waiting.task)
+})
+
+it("keeps the search when the scope changes", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "TASK-1") f.view.handleInput(ch)
+	f.view.handleInput("\r")
+	f.view.handleInput("s")
+	await vi.waitFor(() => expect(f.list).toHaveBeenLastCalledWith(undefined, "everyone"))
+	await vi.waitFor(() => expect(f.text()).toContain('Everyone · 1 of 2 runs matches "TASK-1"'))
+})
+
+it("types s into the search instead of switching the scope", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	f.view.handleInput("s")
+	expect(f.text()).toContain("/  s")
+	expect(f.list).toHaveBeenLastCalledWith(undefined, "mine")
+})
+
+it("shows the scope in the status line and the other scope's count on its right", async () => {
+	const f = fixture([waiting, stopped])
+	f.count.mockResolvedValue(122)
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain("Mine · 2 runs · 1 needs approval   [s] Show everyone (122)"))
+	// The header carries only the views.
+	expect(f.text().split("\n")[0]).not.toContain("Mine")
+})
+
+it("keeps the other scope in view while older runs wait and runs need approval", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockResolvedValue({ runs: [waiting, stopped], nextCursor: "older" })
+	f.count.mockResolvedValue(122)
+	await f.view.refresh()
+	await vi.waitFor(() =>
+		expect(f.text()).toContain(
+			"Mine · 2 runs loaded · [m] Load older runs · 1 needs approval   [s] Show everyone (122)",
+		),
+	)
+})
+
+it("keeps the scope key visible on a narrow terminal", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockResolvedValue({ runs: [waiting, stopped], nextCursor: "older" })
+	f.count.mockResolvedValue(122)
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text(60)).toContain("[s] Show everyone (122)"))
+})
+
+it("offers the way back to the caller's own runs", async () => {
+	const f = fixture([waiting, stopped])
+	f.count.mockResolvedValue(3)
+	await f.view.refresh()
+	f.view.handleInput("s")
+	await vi.waitFor(() => expect(f.text()).toContain("Everyone · 2 runs"))
+	expect(f.text()).toContain("[s] Show mine")
+})
+
+it("does not switch the scope from the full flow view", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("f")
+	f.view.handleInput("s")
+	expect(f.list).toHaveBeenLastCalledWith(undefined, "mine")
+})
+
+it("keeps the open search field within the terminal width", async () => {
+	const f = fixture(factoryRuns())
+	await f.view.refresh()
+	f.view.handleInput("/")
+	for (const ch of "a long query that keeps going") f.view.handleInput(ch)
+	for (const width of [1, 4, 25, 55, 95]) {
+		expect(f.view.render(width).every((l) => visibleWidth(l) <= width)).toBe(true)
+	}
+})
+
+it("shows the scope of the flow view", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("f")
+	expect(f.text()).not.toContain("No factory runs.")
 })

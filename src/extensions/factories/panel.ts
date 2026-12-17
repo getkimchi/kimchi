@@ -10,11 +10,13 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
 import { safePanelText } from "../../components/input-panel.js"
-import type { Action, Detail, FactoryClient, Run } from "./client.js"
+import type { Action, Detail, FactoryClient, Run, Scope } from "./client.js"
+import { NotAPersonError } from "./client.js"
 import { fullFlow } from "./flow.js"
 import { runList } from "./list.js"
 import { overview } from "./overview.js"
 import { visitLines } from "./results.js"
+import { filterRuns, searchPlaceholder, searchPrompt } from "./search.js"
 import { actions, checkLines, confirmation, historyLines, offered } from "./views.js"
 
 type Screen = Pick<TUI, "requestRender"> & { terminal: Pick<Terminal, "rows"> }
@@ -22,12 +24,18 @@ type Screen = Pick<TUI, "requestRender"> & { terminal: Pick<Terminal, "rows"> }
 // Wait for repeated arrow keys before reading the selected run.
 const selectionDelayMs = 150
 
+/** The scope that is not shown. */
+function otherScope(scope: Scope): Scope {
+	return scope === "mine" ? "everyone" : "mine"
+}
+
 function words(error: unknown) {
 	return error instanceof Error ? safePanelText(error.message) : "The factory server could not be reached."
 }
 
 export class FactoriesPanel {
 	private runs: Run[] = []
+	private visible: Run[] = []
 	private selected = 0
 	private showingFlow = false
 	private focusStage = false
@@ -52,6 +60,12 @@ export class FactoriesPanel {
 	private listVersion = 0
 	private timer?: ReturnType<typeof setTimeout>
 	private details = new Map<string, Promise<Detail>>()
+	private query = ""
+	private search?: Input
+	private scope: Scope = "mine"
+	// A caller that is not a person has no own runs, so the scope stays on everyone.
+	private personal = true
+	private scopeCounts: Partial<Record<Scope, number>> = {}
 
 	constructor(
 		private tui: Screen,
@@ -68,20 +82,41 @@ export class FactoriesPanel {
 		if (!this.runs.length) this.loading = "Reading factory runs…"
 		this.tui.requestRender()
 		try {
-			const page = await this.client.list(older ? { runs: this.runs, nextCursor: this.nextCursor } : undefined)
+			const page = await this.client.list(
+				older ? { runs: this.runs, nextCursor: this.nextCursor } : undefined,
+				this.scope,
+			)
 			if (version !== this.listVersion) return
-			const id = this.runs[this.selected]?.id
+			const id = this.visible[this.selected]?.id
 			this.details.clear()
 			this.nextCursor = page.nextCursor
 			this.runs = page.runs
+			this.visible = filterRuns(this.runs, this.query)
+			if (page.total !== undefined) this.scopeCounts[this.scope] = page.total
 			await this.select(
 				Math.max(
 					0,
-					this.runs.findIndex((r) => r.id === id),
+					this.visible.findIndex((r) => r.id === id),
 				),
 			)
+			// The other scope's count tells the person how much waits beyond their own work.
+			if (this.personal && this.scopeCounts[otherScope(this.scope)] === undefined) {
+				void this.readOtherCount(version)
+			}
 		} catch (error) {
 			if (version !== this.listVersion) return
+			if (error instanceof NotAPersonError) {
+				// Only a person has own runs. Everyone else sees the whole organization.
+				this.personal = false
+				this.scope = "everyone"
+				this.listProblem = ""
+				if (older) {
+					this.tui.requestRender()
+					return
+				}
+				await this.refresh(older)
+				return
+			}
 			this.listProblem = words(error)
 			if (!this.runs.length) this.loading = ""
 			this.tui.requestRender()
@@ -98,7 +133,7 @@ export class FactoriesPanel {
 		const version = ++this.selectionVersion
 		this.selected = index
 		this.focusStage = this.showingFlow
-		if (action || this.detail?.id !== this.runs[index]?.id) this.detail = undefined
+		if (action || this.detail?.id !== this.visible[index]?.id) this.detail = undefined
 		this.section = this.visit = undefined
 		this.confirm = action
 		this.confirmationVisible = false
@@ -106,7 +141,7 @@ export class FactoriesPanel {
 		this.noteEditor = undefined
 		this.offset = this.lastOffset = 0
 		this.problem = ""
-		const row = this.runs[index]
+		const row = this.visible[index]
 		this.loading = action ? "Checking the current run…" : row ? "Reading selected run…" : ""
 		this.tui.requestRender()
 		if (!row) return
@@ -138,7 +173,12 @@ export class FactoriesPanel {
 				this.confirm = undefined
 				this.notice = "This action is no longer available for the current run."
 			}
-			this.runs[this.selected] = this.detail
+			// The list row shows the run that was read, in the list and in the filtered view.
+			// The slot is replaced, not mutated, so the run the server sent stays intact.
+			const listed = this.runs.findIndex((run) => run.id === row.id)
+			if (listed >= 0) this.runs[listed] = this.detail
+			const shown = this.visible.findIndex((run) => run.id === row.id)
+			if (shown >= 0) this.visible[shown] = this.detail
 		} catch (error) {
 			if (this.details.get(row.id) === request) this.details.delete(row.id)
 			if (version !== this.selectionVersion) return
@@ -196,6 +236,12 @@ export class FactoriesPanel {
 			this.tui.requestRender()
 			return
 		}
+		// While the search is open, the arrows and paging keys still move through the list.
+		const navigation = ["up", "down", "pageUp", "pageDown"] as const
+		if (this.search && !navigation.some((name) => matchesKey(key, name))) {
+			this.handleSearch(key)
+			return
+		}
 		if (matchesKey(key, "pageDown") || matchesKey(key, "pageUp")) {
 			const direction = matchesKey(key, "pageDown") ? 1 : -1
 			this.offset = Math.max(0, Math.min(this.lastOffset, this.offset + direction * this.pageSize))
@@ -238,11 +284,24 @@ export class FactoriesPanel {
 			}
 			return
 		}
+		if (matchesKey(key, "/") && !this.showingFlow && !isKeyRepeat(key)) {
+			this.openSearch()
+			return
+		}
+		if (matchesKey(key, "s") && this.personal && !this.showingFlow && !isKeyRepeat(key)) {
+			this.toggleScope()
+			return
+		}
 		const back = matchesKey(key, "escape") || matchesKey(key, "q")
+		// An applied query is cleared before Esc closes the panel, so the panel never closes on a hidden filter.
+		if (back && !this.showingFlow && this.query) {
+			this.applyQuery("")
+			return
+		}
 		const toggle = matchesKey(key, "tab") || matchesKey(key, "f")
 		const changeView = this.showingFlow
 			? toggle || back || matchesKey(key, "left")
-			: toggle || matchesKey(key, "right") || (this.runs.length > 0 && matchesKey(key, "enter"))
+			: toggle || matchesKey(key, "right") || (this.visible.length > 0 && matchesKey(key, "enter"))
 		if (!this.submitting && changeView && !isKeyRepeat(key)) {
 			this.showingFlow = !this.showingFlow
 			this.focusStage = this.showingFlow
@@ -261,14 +320,14 @@ export class FactoriesPanel {
 			void this.refresh()
 		} else if (matchesKey(key, "m") && !isKeyRepeat(key)) {
 			void this.refresh(true)
-		} else if (this.runs.length) {
+		} else if (this.visible.length) {
 			const direction =
 				matchesKey(key, "up") || matchesKey(key, "k") ? -1 : matchesKey(key, "down") || matchesKey(key, "j") ? 1 : 0
 			if (direction) {
-				const next = Math.max(0, Math.min(this.runs.length - 1, this.selected + direction))
+				const next = Math.max(0, Math.min(this.visible.length - 1, this.selected + direction))
 				if (next === this.selected) return
 				this.notice = ""
-				if (this.showingFlow) this.details.delete(this.runs[next].id)
+				if (this.showingFlow) this.details.delete(this.visible[next].id)
 				void this.select(next, true)
 			} else if (!this.showingFlow && this.detail && !isKeyRepeat(key)) {
 				if (matchesKey(key, "h") && this.detail.history?.length) this.section = "history"
@@ -292,6 +351,89 @@ export class FactoriesPanel {
 				}
 			}
 		}
+	}
+
+	/** Read the count of the scope that is not shown. */
+	private async readOtherCount(version: number) {
+		const scope = otherScope(this.scope)
+		try {
+			const total = await this.client.count(scope)
+			if (version !== this.listVersion) return
+			if (total !== undefined) this.scopeCounts[scope] = total
+			this.tui.requestRender()
+		} catch (error) {
+			// The count is a hint; a failure leaves it unknown rather than failing the list.
+			if (error instanceof NotAPersonError) {
+				if (version !== this.listVersion) return
+				this.personal = false
+				this.scope = "everyone"
+				this.tui.requestRender()
+			}
+		}
+	}
+
+	/** Switch between the caller's own runs and everyone's, and read the new scope. */
+	private async toggleScope() {
+		this.scope = this.scope === "mine" ? "everyone" : "mine"
+		this.runs = []
+		this.visible = []
+		this.selected = 0
+		this.detail = undefined
+		this.nextCursor = ""
+		this.notice = ""
+		this.listProblem = ""
+		this.loading = "Reading factory runs…"
+		this.tui.requestRender()
+		await this.refresh()
+	}
+
+	/** Open the search field. The current query stays so it can be refined. */
+	private openSearch() {
+		const input = new Input({ prompt: searchPrompt, placeholder: searchPlaceholder })
+		input.focused = true
+		// Feeding the text in puts the cursor behind it, so the next keystroke extends the query.
+		input.handleInput(safePanelText(this.query).replaceAll("\n", " "))
+		this.search = input
+		this.tui.requestRender()
+	}
+
+	/** Feed a keystroke to the search field and apply the resulting query. */
+	private handleSearch(key: string) {
+		const input = this.search
+		if (!input) return
+		if (matchesKey(key, "escape")) {
+			// Esc gives up the search: the query is cleared and the field closes.
+			this.closeSearch()
+			this.applyQuery("")
+			return
+		}
+		if (matchesKey(key, "enter")) {
+			this.closeSearch()
+			return
+		}
+		input.handleInput(key)
+		this.applyQuery(input.getValue())
+	}
+
+	/** Apply a query, keeping the selection on the same run when it still matches. */
+	private applyQuery(query: string) {
+		const selected = this.visible[this.selected]?.id
+		this.query = query
+		this.visible = filterRuns(this.runs, query)
+		const index = this.visible.findIndex((run) => run.id === selected)
+		const next = index >= 0 ? index : 0
+		const changed = this.visible[next]?.id !== selected
+		this.selected = next
+		this.offset = this.lastOffset = 0
+		// The detail follows the selection, so a run the search drops is read out of the overview.
+		if (changed) void this.select(next, true)
+		else this.tui.requestRender()
+	}
+
+	/** Leave the search field and keep the query in the panel. */
+	private closeSearch() {
+		this.search = undefined
+		this.tui.requestRender()
 	}
 
 	private page(lines: string[], room: number) {
@@ -337,7 +479,7 @@ export class FactoriesPanel {
 			if (loading) messages.push(fg("muted", loading))
 			if (this.nextCursor) messages.push(fg("muted", "More runs available. Press m to load older runs."))
 			return menu(
-				fullFlow(this.theme, inner, height, this.runs, this.selected, d, messages, (lines, room, current) => {
+				fullFlow(this.theme, inner, height, this.visible, this.selected, d, messages, (lines, room, current) => {
 					if (d && !this.loading && this.focusStage) {
 						this.offset = current >= room - 1 ? current - Math.floor((room - 1) / 2) : 0
 						this.focusStage = false
@@ -385,11 +527,15 @@ export class FactoriesPanel {
 			inner,
 			height,
 			{
-				runs: this.runs,
+				runs: this.visible,
 				selected: this.selected,
 				detail: d,
 				more: Boolean(this.nextCursor),
 				submitting: this.submitting,
+				total: this.runs.length,
+				query: this.query,
+				field: this.search,
+				scope: this.personal ? { shown: this.scope, otherCount: this.scopeCounts[otherScope(this.scope)] } : undefined,
 			},
 			info,
 			(lines, room) => this.page(lines, room).lines,
@@ -401,6 +547,7 @@ export class FactoriesPanel {
 	dispose() {
 		this.showingFlow = false
 		this.section = this.visit = undefined
+		this.search = undefined
 		clearTimeout(this.timer)
 		this.selectionVersion++
 		this.listVersion++

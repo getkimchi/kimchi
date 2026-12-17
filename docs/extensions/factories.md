@@ -12,6 +12,10 @@ Each refresh includes the 100 most recently updated runs and the latest 100 wait
 
 Use **↑/↓** to select a run and **Tab** to switch between **Runs** and **Full flow**. **Ctrl+R** refreshes both the list and the selection. For older workflows, the panel shows the stages recorded on the run.
 
+The panel opens on **Mine**: the runs on tickets you raised, are assigned, approved, answered or restarted. The line above the run list names the scope and counts its runs. Beside it, **[s] Show everyone** switches to **Everyone**, the whole organization, with the number of runs there; **[s] Show mine** switches back. A caller that is not a person has no own runs, so the panel shows everyone's from the start and offers no switch.
+
+Press **/** to search the runs. The search field takes the place of that line, and the list narrows as you type. Every word of the query must appear in the task, title, flow, stage or status of a run, in any order. **↑/↓** still move the selection while you type. **Enter** closes the field and keeps the query, which the line then shows. **Esc** in the field clears the query. With a query applied, **Esc** clears it first and only a second **Esc** closes the panel. The search covers the runs that were read; while older runs remain on the server the count says "loaded", and **m** reads more.
+
 Press **h** for the five newest history entries, **c** for approval checks or **v** for visit results. **←/→** switches visits, **PgUp/PgDn** scrolls and **Esc** returns.
 
 ![Full flow with the current approval stage and possible outcomes.](../assets/factories/flow-waiting.png)

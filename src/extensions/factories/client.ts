@@ -38,6 +38,17 @@ export interface Run {
 	successor_run_id?: string
 }
 
+/** Which runs the list shows: only the caller's own, or the whole organization. */
+export type Scope = "mine" | "everyone"
+
+/** The server refuses a personal scope for a caller that is not a person. */
+export class NotAPersonError extends Error {
+	constructor() {
+		super("Sign in as a person to list your own work.")
+		this.name = "NotAPersonError"
+	}
+}
+
 interface Stop {
 	stage: string
 	attempt?: number
@@ -579,6 +590,28 @@ function listPriority(run: Run) {
 	return 2
 }
 
+// The server answers a refused request with the gRPC code in the body.
+const invalidArgumentCode = 3
+
+/**
+ * Whether the server refused the request because the caller is not a person.
+ * The body is read here and nowhere else, so the caller cannot see the wording.
+ */
+async function refusedBy(response: Response): Promise<boolean> {
+	if (response.status !== 400) return false
+	let parsed: unknown
+	try {
+		const raw = await response.text()
+		parsed = raw ? JSON.parse(raw) : undefined
+	} catch {
+		// A body that cannot be read is not a refusal; the caller sees the status.
+		void response.body?.cancel().catch(() => {})
+		return false
+	}
+	if (!parsed || typeof parsed !== "object") return false
+	return (parsed as { code?: unknown }).code === invalidArgumentCode
+}
+
 export function factoryClient(ctx: ExtensionContext) {
 	const orgCache = new Map<string, Promise<string>>()
 	const pipelineCache = new Map<string, string[]>()
@@ -649,6 +682,9 @@ export function factoryClient(ctx: ExtensionContext) {
 			)
 		}
 		if (!response.ok) {
+			const refused = await refusedBy(response)
+			if (refused) throw new NotAPersonError()
+			// The body was not read, so it is released here.
 			void response.body?.cancel().catch(() => {})
 			throw new FactoryHttpError(response.status, httpErrorMessage(response.status, Boolean(body)))
 		}
@@ -698,14 +734,21 @@ export function factoryClient(ctx: ExtensionContext) {
 		}
 	}
 
-	async function listPage(sort: "status" | "update_time", cursor?: string) {
+	async function listPage(
+		sort: "status" | "update_time",
+		cursor?: string,
+		scope: Scope = "everyone",
+	): Promise<{ runs: Run[]; nextCursor: string; total?: number }> {
 		const params = new URLSearchParams({
 			"page.limit": String(LIST_PAGE_LIMIT),
 			"sort.field": sort,
 			"sort.order": sort === "status" ? "ASC" : "DESC",
 		})
 		if (cursor) params.set("page.cursor", cursor)
-		const { data } = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown }>(`/factory-runs?${params}`)
+		if (scope === "mine") params.set("mine", "true")
+		const { data } = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown; totalCount?: unknown }>(
+			`/factory-runs?${params}`,
+		)
 		if (!data || typeof data !== "object") throw new Error("The factory server returned an unreadable result.")
 		const nextCursor = typeof data.nextPageCursor === "string" ? data.nextPageCursor : ""
 		if (nextCursor && nextCursor === cursor)
@@ -713,14 +756,18 @@ export function factoryClient(ctx: ExtensionContext) {
 		const items = Array.isArray(data.items) ? data.items : []
 		const rows =
 			sort === "status" ? items.filter((run) => run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL") : items
-		return { runs: rows.map(mapRun), nextCursor }
+		const total = optionalInt(data.totalCount)
+		return { runs: rows.map(mapRun), nextCursor, total }
 	}
 
 	return {
-		list: async (previous?: { runs: Run[]; nextCursor: string }) => {
+		list: async (
+			previous?: { runs: Run[]; nextCursor: string; total?: number },
+			scope: Scope = "everyone",
+		): Promise<{ runs: Run[]; nextCursor: string; total?: number }> => {
 			const [retained, recent] = await Promise.all([
-				previous ?? listPage("status"),
-				listPage("update_time", previous?.nextCursor),
+				previous ?? listPage("status", undefined, scope),
+				listPage("update_time", previous?.nextCursor, scope),
 			])
 			const runs = new Map([...retained.runs, ...recent.runs].map((run) => [run.id, run]))
 			// Removing the UTC suffix keeps variable-length fractional seconds in chronological order.
@@ -728,7 +775,17 @@ export function factoryClient(ctx: ExtensionContext) {
 			const sorted = [...runs.values()].sort(
 				(a, b) => listPriority(a) - listPriority(b) || updated(b).localeCompare(updated(a)) || b.id.localeCompare(a.id),
 			)
-			return { runs: sorted, nextCursor: recent.nextCursor }
+			// The recent page counts every run of the scope; the waiting page counts only its own.
+			const total = recent.total ?? retained.total
+			return { runs: sorted, nextCursor: recent.nextCursor, total }
+		},
+
+		/** The number of runs in a scope. One row is enough to learn the total. */
+		count: async (scope: Scope): Promise<number | undefined> => {
+			const params = new URLSearchParams({ "page.limit": "1" })
+			if (scope === "mine") params.set("mine", "true")
+			const { data } = await requestJson<{ totalCount?: unknown }>(`/factory-runs?${params}`)
+			return optionalInt((data as { totalCount?: unknown })?.totalCount)
 		},
 
 		get: async (id: string): Promise<Detail> => {
