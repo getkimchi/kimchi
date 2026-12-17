@@ -766,4 +766,14 @@ describe("codemode blocked-work reminder wording", () => {
 		expect(isCodemodeBlockedWorkReminder(`\n\n${outer}`)).toBe(true)
 		expect(isCodemodeBlockedWorkReminder(nested)).toBe(false)
 	})
+
+	it("anchors the rewrite so reminder-shaped text in a blocked-call preview stays intact", () => {
+		const preview = "bash(echo 'Re-issue and never executed ( now')"
+		const nested = `1 tool call was blocked by this check-in and never executed (${preview}). Re-issue it (or its updated equivalent) now — the gate does not replay blocked calls.`
+		const outer = codemodeBlockedWorkReminder(nested)
+
+		expect(outer).toContain(`before it closed (${preview})`)
+		expect(outer).toContain("If this script did not already do so, re-issue it (or its updated equivalent) now")
+		expect(outer).not.toContain("Re-issue it (or its updated equivalent) now")
+	})
 })
