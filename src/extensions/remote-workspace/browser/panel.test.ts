@@ -124,7 +124,7 @@ function flush(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-/** The resume row shows only after a failed chat load. */
+/** A panel whose chat load has failed. */
 async function failedLoadPanel(nodes: RemoteWorkspaceNode[] = treeNodes) {
 	const made = makePanel(nodes, { start: { loadChats: () => Promise.reject(new Error("ssh timed out.")) } })
 	press(made.panel, RIGHT)
