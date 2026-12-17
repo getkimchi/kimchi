@@ -522,10 +522,10 @@ export function createAutoModelRoutingExtension(options: AutoModelRoutingExtensi
 				// the tenth repeat — state the policy and the escape hatch instead of
 				// pretending this is a first-time install.
 				const installFreshDefault = async (candidate: Model<Api>, displayName: string): Promise<void> => {
-					await pi.setModel(candidate, { persist: true })
+					const installed = await pi.setModel(candidate, { persist: true })
 					resetLastNotified(sessionId)
 					if (onDefaultInstalled) {
-						onDefaultInstalled(displayName)
+						if (installed) onDefaultInstalled(displayName)
 						return
 					}
 					// Mode-neutral copy: this notice is also relayed to ACP clients

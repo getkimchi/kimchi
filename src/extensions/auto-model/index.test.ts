@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { populateCliArgs } from "../../cli-args.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { createModelRegistry } from "../__mocks__/model-registry.js"
 
 // The retired-marker cleanup reads settings.json under the real agent config
 // dir; point it at a per-test temp dir so tests never touch the developer's
@@ -1349,12 +1350,9 @@ describe("start model from a remote-workspace launch", () => {
 
 	/** kimchi-dev models by id; `provider/id` pairs must match exactly, as in the real registry. */
 	function registry(served: Model<Api>[], hasConfiguredAuth: (m: Model<Api>) => boolean = () => true) {
-		return {
-			find: (provider: string, id: string) => served.find((m) => m.provider === provider && m.id === id),
-			getAll: () => served,
-			getAvailable: () => served,
-			hasConfiguredAuth,
-		}
+		const registry = createModelRegistry(served)
+		registry.hasConfiguredAuth.mockImplementation(hasConfiguredAuth)
+		return registry
 	}
 
 	function launch(
@@ -1509,6 +1507,28 @@ describe("start model from a remote-workspace launch", () => {
 		expect(setModel).toHaveBeenLastCalledWith(auto(), { persist: true })
 		expect(c.ui.notify).toHaveBeenCalledWith(
 			`Your local model kimchi-dev/${TARGET} needs a sign-in for kimchi-dev, and this workspace does not have one. This session uses Auto. ${SIGN_IN_TAIL}`,
+			"info",
+		)
+	})
+
+	it("does not name Auto when the signed-out start model and fallback default both fail", async () => {
+		const {
+			setModel,
+			ctx: c,
+			start,
+		} = launch(`kimchi-dev/${TARGET}`, {
+			model: undefined,
+			modelRegistry: registry([auto(), model(TARGET, { name: "Kimi K2.6" })], () => false),
+		})
+		setModel.mockResolvedValue(false)
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledOnce()
+		expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledOnce()
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			`Your local model kimchi-dev/${TARGET} needs a sign-in for kimchi-dev, and this workspace does not have one. ${SIGN_IN_TAIL}`,
 			"info",
 		)
 	})
