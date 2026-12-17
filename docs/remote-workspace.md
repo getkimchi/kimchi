@@ -537,7 +537,7 @@ nothing in the workspace uses it. Other `packages` entries, such as `npm:` and `
 are copied. All other settings are copied as they are, also when they hold local paths.
 
 Your local `settings.json` does not change. Kimchi writes the filtered copy to a temporary
-folder and deletes that folder after the copy.
+folder and cleans it up on a best-effort basis after the copy.
 
 When at least one local package was left out, kimchi shows one warning before the session
 starts. It lists every source that was left out, as it is written in `settings.json`:

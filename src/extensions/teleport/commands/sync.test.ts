@@ -243,6 +243,34 @@ describe("harness config sync", () => {
 		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("Could not sync harness config: boom"), "error")
 	})
 
+	it("ignores a late harness config success after abort", async () => {
+		const controller = new AbortController()
+		provisionHarnessConfigMock.mockImplementationOnce(async () => {
+			controller.abort()
+			return { ok: true, omittedLocalPackages: ["./x"] }
+		})
+		const { ctx, ui } = makeCtx({ cwd: syncTempDir, signal: controller.signal })
+
+		await expect(runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)).resolves.toBeUndefined()
+
+		expect(ui.notify.mock.calls.filter(([, level]) => level === "warning" || level === "error")).toEqual([])
+		expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/^Sync complete/), "info")
+		expect(ui.setWidget).toHaveBeenCalledWith("kimchi-sync-progress", undefined, { placement: "aboveEditor" })
+	})
+
+	it("ignores a late harness config failure after abort", async () => {
+		const controller = new AbortController()
+		provisionHarnessConfigMock.mockImplementationOnce(async () => {
+			controller.abort()
+			return { ok: false, error: "boom" }
+		})
+		const { ctx, ui } = makeCtx({ cwd: syncTempDir, signal: controller.signal })
+
+		await expect(runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)).resolves.toBeUndefined()
+
+		expect(ui.notify.mock.calls.filter(([, level]) => level === "warning" || level === "error")).toEqual([])
+	})
+
 	describe("local package warning", () => {
 		const sources = ["./local-package", "/Users/me/other"]
 

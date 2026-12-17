@@ -100,6 +100,7 @@ export async function runSync(rawArgs: string, ctx: TeleportContext): Promise<vo
 				credentials: ctx.credentials,
 				signal: ctx.signal,
 			})
+			if (ctx.signal?.aborted) return
 			if (!configResult.ok) {
 				refuse(ctx, `Could not sync harness config: ${configResult.error}`)
 			}

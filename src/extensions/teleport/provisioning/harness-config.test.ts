@@ -1,4 +1,18 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import * as fs from "node:fs"
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -13,6 +27,10 @@ vi.mock("./rsync-runner.js", async (importOriginal) => {
 		runRsync: vi.fn(),
 	}
 })
+
+vi.mock("node:fs", async (importOriginal) => ({
+	...(await importOriginal<typeof fs>()),
+}))
 
 // Mock the config dir so getAgentConfigDir returns a fixed path.
 const MOCK_CONFIG_DIR = "/home/test/.config/kimchi/harness"
@@ -98,7 +116,15 @@ describe("provisionHarnessConfig local package filtering", () => {
 		return dir
 	}
 
+	function failCleanup(error: Error) {
+		return vi.spyOn(fs, "rmSync").mockImplementationOnce((path) => {
+			dirs.push(String(path))
+			throw error
+		})
+	}
+
 	afterEach(() => {
+		vi.restoreAllMocks()
 		configDirOverride = undefined
 		for (const dir of dirs.splice(0)) {
 			chmodSafe(join(dir, "models.json"))
@@ -179,6 +205,61 @@ describe("provisionHarnessConfig local package filtering", () => {
 		expect(readFileSync(join(dir, "settings.json"), "utf-8")).toBe(MIXED)
 	})
 
+	it("preserves copied config and theme mtimes while staging sanitized settings", async () => {
+		const dir = makeConfigDir({
+			"settings.json": '{"packages":["./x"]}',
+			"models.json": "{}",
+			"keybindings.json": "{}",
+			"themes/nested/dark.json": "{}",
+		})
+		const timestamp = new Date("2020-01-02T03:04:05.000Z")
+		const entries = ["models.json", "keybindings.json", "themes", "themes/nested", "themes/nested/dark.json"]
+		for (const entry of entries) utimesSync(join(dir, entry), timestamp, timestamp)
+		const sourceMtimes = Object.fromEntries(entries.map((entry) => [entry, statSync(join(dir, entry)).mtimeMs]))
+		const stagedMtimes: Record<string, number> = {}
+		mockedRunRsync.mockImplementationOnce(async (opts) => {
+			for (const entry of entries) stagedMtimes[entry] = statSync(join(opts.localPath, entry)).mtimeMs
+			return { fileCount: 0, totalBytes: 0, durationMs: 0 }
+		})
+
+		const result = await provisionHarnessConfig(baseArgs())
+
+		expect(result).toEqual({ ok: true, omittedLocalPackages: ["./x"] })
+		expect(stagedMtimes).toEqual(sourceMtimes)
+	})
+
+	it.skipIf(process.platform === "win32")(
+		"preserves relative symlink targets in staged config and themes",
+		async () => {
+			const dir = makeConfigDir({
+				"settings.json": '{"packages":["./x"]}',
+				"actual-models.json": "{}",
+				"actual-keybindings.json": "{}",
+				"themes/dark.json": "{}",
+			})
+			symlinkSync("actual-models.json", join(dir, "models.json"))
+			symlinkSync("actual-keybindings.json", join(dir, "keybindings.json"))
+			symlinkSync("dark.json", join(dir, "themes/current.json"))
+			const stagedLinks: Record<string, { isLink: boolean; target: string }> = {}
+			mockedRunRsync.mockImplementationOnce(async (opts) => {
+				for (const entry of ["models.json", "keybindings.json", "themes/current.json"]) {
+					const stagedPath = join(opts.localPath, entry)
+					stagedLinks[entry] = { isLink: lstatSync(stagedPath).isSymbolicLink(), target: readlinkSync(stagedPath) }
+				}
+				return { fileCount: 0, totalBytes: 0, durationMs: 0 }
+			})
+
+			const result = await provisionHarnessConfig(baseArgs())
+
+			expect(result).toEqual({ ok: true, omittedLocalPackages: ["./x"] })
+			expect(stagedLinks).toEqual({
+				"models.json": { isLink: true, target: "actual-models.json" },
+				"keybindings.json": { isLink: true, target: "actual-keybindings.json" },
+				"themes/current.json": { isLink: true, target: "dark.json" },
+			})
+		},
+	)
+
 	it("keeps rsync arguments other than the source path", async () => {
 		makeConfigDir({ "settings.json": '{"packages":["./x"]}' })
 		const signal = new AbortController().signal
@@ -224,6 +305,53 @@ describe("provisionHarnessConfig local package filtering", () => {
 		controller.abort()
 		await expect(provisionHarnessConfig(baseArgs({ signal: controller.signal }))).rejects.toBe(err)
 		expect(existsSync(mockedRunRsync.mock.calls[0][0].localPath)).toBe(false)
+	})
+
+	it("does not let temporary cleanup failure replace a successful rsync result", async () => {
+		makeConfigDir({ "settings.json": '{"packages":["./x"]}' })
+		mockedRunRsync.mockResolvedValueOnce({ fileCount: 0, totalBytes: 0, durationMs: 0 })
+		const cleanup = failCleanup(new Error("cleanup failed"))
+
+		const result = await provisionHarnessConfig(baseArgs())
+
+		expect(result).toEqual({ ok: true, omittedLocalPackages: ["./x"] })
+		expect(cleanup).toHaveBeenCalledOnce()
+	})
+
+	it("does not let temporary cleanup failure replace an rsync failure", async () => {
+		makeConfigDir({ "settings.json": '{"packages":["./x"]}' })
+		const rsyncError = new RsyncError(23, "boom")
+		mockedRunRsync.mockRejectedValueOnce(rsyncError)
+		failCleanup(new Error("cleanup failed"))
+
+		const result = await provisionHarnessConfig(baseArgs())
+
+		expect(result).toEqual({ ok: false, error: formatRsyncFailure(rsyncError) })
+	})
+
+	it("does not let temporary cleanup failure replace an abort error", async () => {
+		makeConfigDir({ "settings.json": '{"packages":["./x"]}' })
+		const abortError = new RsyncError(143, "aborted")
+		mockedRunRsync.mockRejectedValueOnce(abortError)
+		failCleanup(new Error("cleanup failed"))
+		const controller = new AbortController()
+		controller.abort()
+
+		await expect(provisionHarnessConfig(baseArgs({ signal: controller.signal }))).rejects.toBe(abortError)
+	})
+
+	it("does not let temporary cleanup failure replace a staging error", async () => {
+		makeConfigDir({ "settings.json": '{"packages":["./x"]}', "models.json": "{}" })
+		const stagingError = new Error("staging failed")
+		vi.spyOn(fs, "cpSync").mockImplementationOnce(() => {
+			throw stagingError
+		})
+		failCleanup(new Error("cleanup failed"))
+
+		const result = await provisionHarnessConfig(baseArgs())
+
+		expect(result).toEqual({ ok: false, error: stagingError.message })
+		expect(mockedRunRsync).not.toHaveBeenCalled()
 	})
 
 	it("stages the copy when only kimchictl is removed and reports no omissions", async () => {

@@ -67,13 +67,25 @@ function prepareHarnessConfig(localConfigDir: string): PreparedHarnessConfig {
 	if (!filtered.changed) return original
 
 	const tempDir = mkdtempSync(join(tmpdir(), "kimchi-harness-config-"))
-	const cleanup = () => rmSync(tempDir, { recursive: true, force: true })
+	const cleanup = () => {
+		try {
+			rmSync(tempDir, { recursive: true, force: true })
+		} catch {
+			// Cleanup failure must not mask the primary result.
+		}
+	}
 	try {
 		for (const entry of HARNESS_CONFIG_ALLOWLIST) {
 			const name = entry.replace(/\/$/, "")
 			if (name === "settings.json") continue
 			const from = join(localConfigDir, name)
-			if (existsSync(from)) cpSync(from, join(tempDir, name), { recursive: true })
+			if (existsSync(from)) {
+				cpSync(from, join(tempDir, name), {
+					recursive: true,
+					preserveTimestamps: true,
+					verbatimSymlinks: true,
+				})
+			}
 		}
 		writeFileSync(join(tempDir, "settings.json"), `${JSON.stringify(filtered.settings, null, 2)}\n`)
 	} catch (err) {
