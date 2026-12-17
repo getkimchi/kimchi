@@ -25,6 +25,10 @@ on:
         description: Regenerate budgets.json from this run (uploaded as an artifact for review + commit)
         type: boolean
         default: false
+      allow_budget_increase:
+        description: Allow calibration to raise existing limits (for review before committing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,13 +115,14 @@ jobs:
         env:
           # Never interpolate workflow inputs directly into run: blocks.
           CALIBRATE: ${{ github.event.inputs.calibrate }}
+          ALLOW_INC: ${{ github.event.inputs.allow_budget_increase == 'true' && '--allow-budget-increase' || '' }}
           SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "$CALIBRATE" = "true" ]; then
-            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS"
+            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS" $ALLOW_INC
           else
             # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
             # reps per scenario on a nightly run.

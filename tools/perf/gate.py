@@ -934,12 +934,23 @@ def main():
             if zero:
                 raise SystemExit(f"refusing to calibrate: {sc} read zero for {', '.join(zero)}; "
                                  "fix the counter before regenerating budgets")
-            budgets[sc] = {m: {"limit": budget_limit(sc, m, v),
-                               "budget_note": EXTRACTORS[sc][m][2]}
-                          for m, v in metrics.items()}
-        # The approved ledger section and source/harness identities are the only rewrites.
-        budgets = {**previous, "_meta": budgets["_meta"],
-                   "ledger": budgets.get("ledger", previous.get("ledger"))}
+            section = {}
+            for m in EXTRACTORS[sc]:
+                if m in metrics:
+                    section[m] = {"limit": budget_limit(sc, m, metrics[m]),
+                                  "budget_note": EXTRACTORS[sc][m][2]}
+                elif m == "submit_echo_max_ms":
+                    prior = previous.get(sc, {}).get(m)
+                    section[m] = prior if isinstance(prior, dict) else {
+                        "limit": EXTRACTORS[sc][m][3][1],
+                        "budget_note": EXTRACTORS[sc][m][2],
+                    }
+            budgets[sc] = section
+        # Rewrite every measured scenario; unmeasured scenarios keep their limits.
+        written = {**previous, "_meta": budgets["_meta"]}
+        for sc in ok_by_scenario:
+            written[sc] = budgets[sc]
+        budgets = written
         increases = []
         for sc, metrics in budgets.items():
             if sc == "_meta":

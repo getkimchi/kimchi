@@ -140,10 +140,13 @@ KIMCHI_PERF_HARNESS_SHA="$(git rev-parse HEAD)" \
 python3 tools/perf/gate.py --scenarios ledger
 ```
 
-The ledger budgets come from exactly two complete, passing repetitions of
-the actual source PR. Backtests keep their distinct measured-source and
-harness SHAs. Never repurpose legacy-run limits as a new-generation
-calibration. The 100 ms keystroke guard is always preserved.
+Calibration requires exactly two complete, passing repetitions of every
+selected scenario and rewrites the limits for every scenario it measured;
+unmeasured scenarios keep their previous limits. The ledger budgets also
+come from two passing reps with their source/harness identities; backtests
+keep their distinct measured-source and harness SHAs. Never repurpose
+legacy-run limits as a new-generation calibration. The 100 ms keystroke
+guard is always preserved.
 
 ## Usage
 
@@ -151,7 +154,8 @@ calibration. The 100 ms keystroke guard is always preserved.
 pnpm run build:binary
 pnpm run perf:gate          # standard group, compare medians to budgets
 pnpm run perf:gate --scenarios all  # all five scenarios, including the heavy ledger lane
-pnpm run perf:budgets       # regenerate tools/perf/budgets.json from two green reps
+pnpm run perf:budgets       # recalibrate measured scenarios from two green reps
+pnpm run perf:budgets --scenarios all  # recalibrate every scenario
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
 python3 tools/perf/gate.py --dry-run --runs <records.jsonl>  # validate saved measurements
 ```
