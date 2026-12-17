@@ -363,18 +363,18 @@ test("collapseWork: a footer click folds a long opened row", async ({ terminal }
 			trace.step("the long row opened by its header")
 
 			terminal.keyPress(Key.End, { ctrl: true })
-			await waitForText(terminal, "click to collapse", { full: false })
+			await waitForText(terminal, "▲ collapse", { full: false })
 			lines = viewText(terminal).split("\n")
-			const footer = lines.findIndex((line) => line.includes("click to collapse"))
+			const footer = lines.findIndex((line) => line.includes("▲ collapse"))
 			expect(footer).toBeGreaterThanOrEqual(0)
-			terminal.mousePress(lines[footer].indexOf("click to collapse"), footer)
+			terminal.mousePress(lines[footer].indexOf("▲ collapse"), footer)
 
 			await waitForText(
 				terminal,
 				(view) =>
 					/Worked for .*read 22 files/.test(view) &&
 					view.includes(FINAL) &&
-					!view.includes("click to collapse") &&
+					!view.includes("▲ collapse") &&
 					!view.includes("Read a.txt"),
 				{ full: false },
 			)

@@ -16,6 +16,7 @@ import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { testTheme } from "./__mocks__/theme.js"
 import { retainThinkingStepsPatch } from "./thinking-steps/internal-patch.js"
 import { resetThinkingStepsViewState } from "./thinking-steps/state.js"
+import { configureTranscriptTimestamps, installTranscriptTimestampAdapters } from "./timestamps.js"
 import registerToolGrouping, {
 	buildCurrentToolLine,
 	buildGroupSummaryText,
@@ -34,6 +35,7 @@ import type { FoldSegment } from "./work-collapse/fold-plan.js"
 import { collectFoldUnits, resetFoldPlanCache } from "./work-collapse/fold-units.js"
 import { messagePartKind, tagThinkingPart } from "./work-collapse/message-parts.js"
 import { setQuietWorkOverrideForTest } from "./work-collapse/quiet-work.js"
+import { formatRowFooterLine } from "./work-collapse/row-footer.js"
 import { classifyTool } from "./work-collapse/tool-category.js"
 import { applyExpandStep, getWorkViewLevel, isRowOpen, toggleRowOpen } from "./work-collapse/view-state.js"
 
@@ -1468,12 +1470,28 @@ describe("fold render patches", () => {
 		}
 	}
 
+	/** Only the footer reads the terminal height, so a throwing getter fails just that step. */
+	function withFailingFooter<T>(run: () => T): T {
+		const rows = Object.getOwnPropertyDescriptor(process.stdout, "rows")
+		Object.defineProperty(process.stdout, "rows", {
+			configurable: true,
+			get: () => {
+				throw new Error("footer boom")
+			},
+		})
+		try {
+			return run()
+		} finally {
+			if (rows) Object.defineProperty(process.stdout, "rows", rows)
+		}
+	}
+
 	function mouseAt(y: number, extra: Record<string, unknown> = {}): any {
 		return { type: "click", button: "left", x: 2, y, width: 80, height: 100, ...extra }
 	}
 
 	function footerY(component: any, width = 80): number {
-		const y = plain(component.render(width)).findIndex((line: string) => line.includes("click to collapse"))
+		const y = plain(component.render(width)).findIndex((line: string) => line.includes("▲ collapse"))
 		expect(y).toBeGreaterThanOrEqual(0)
 		return y
 	}
@@ -1491,8 +1509,8 @@ describe("fold render patches", () => {
 				applyExpandStep({ level: "open" })
 				const parent = chat(tool("A"), tool("B"), tool("C"))
 				const lines = plain(parent.render(80))
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				const footer = lines.findIndex((line) => line.includes("▲ collapse"))
 				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("call-C")))
 				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("result-C")))
 			})
@@ -1504,12 +1522,12 @@ describe("fold render patches", () => {
 				const parent = chat(tool("A"), tool("B"), tool("C"))
 				process.stdout.rows = 10_000
 				applyExpandStep({ level: "open" })
-				expect(text(parent.render(80))).not.toContain("click to collapse")
+				expect(text(parent.render(80))).not.toContain("▲ collapse")
 
 				process.stdout.rows = 2
 				applyExpandStep({ level: "folded" })
 				resetFoldPlanCache()
-				expect(text(parent.render(80))).not.toContain("click to collapse")
+				expect(text(parent.render(80))).not.toContain("▲ collapse")
 			})
 		})
 
@@ -1522,7 +1540,7 @@ describe("fold render patches", () => {
 				applyExpandStep({ level: "open" })
 				const parent = chat(tool("A"), tool("B"), tool("C"))
 				expect(getWorkViewLevel()).toBe("open")
-				expect(text(parent.render(80))).not.toContain("click to collapse")
+				expect(text(parent.render(80))).not.toContain("▲ collapse")
 			} finally {
 				process.stdout.rows = rows
 				await endSession()
@@ -1541,8 +1559,8 @@ describe("fold render patches", () => {
 				})
 
 				const lines = plain(parent.render(80))
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				const footer = lines.findIndex((line) => line.includes("▲ collapse"))
 				expect(footer).toBeGreaterThan(lines.findIndex((line) => line.includes("result-C")))
 				expect(text(lines)).not.toContain("call-F")
 			})
@@ -1559,35 +1577,35 @@ describe("fold render patches", () => {
 
 				process.stdout.rows = contentHeight
 				resetFoldPlanCache()
-				expect(text(parent.render(80))).not.toContain("click to collapse")
+				expect(text(parent.render(80))).not.toContain("▲ collapse")
 
 				process.stdout.rows = contentHeight - 1
 				resetFoldPlanCache()
-				expect(text(parent.render(80))).toContain("click to collapse")
+				expect(text(parent.render(80))).toContain("▲ collapse")
 			})
 		})
 
 		it.each([
-			["default", 1, false],
-			["default", 2, false],
-			["default", 5, false],
-			["default", 10, false],
-			["default", 20, false],
-			["default", 21, true],
-			["default", 80, true],
-			["outlines", 1, false],
-			["outlines", 2, false],
-			["outlines", 5, false],
-			["outlines", 10, false],
-			["outlines", 20, false],
-			["outlines", 21, true],
-			["outlines", 80, true],
-		] as const)("fits a %s footer at width %i", (mode, width, showsLabel) => {
-			const segment = segmentOf([mockTool("A"), mockTool("B")])
-			const lines = renderWorkRowFooter(segment, width, renderTheme, mode)
-			expect(lines.some((line) => line.includes("click to collapse"))).toBe(showsLabel)
+			[1, false],
+			[9, false],
+			[10, true],
+			[80, true],
+		] as const)("draws the footer at width %i as a blank line and an unframed rule: %s", (width, shown) => {
+			const lines = renderWorkRowFooter(width, renderTheme)
+			expect(lines).toEqual(shown ? ["", formatRowFooterLine(width)] : [])
 			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
-			if (!showsLabel) expect(lines).toEqual([])
+		})
+
+		it("paints the footer rule dim, not in the row's stroke colour", () => {
+			const calls: string[] = []
+			const theme = {
+				fg: (key: string, value: string) => {
+					calls.push(key)
+					return value
+				},
+			}
+			renderWorkRowFooter(80, theme)
+			expect(calls).toEqual(["dim"])
 		})
 
 		it("renders every direct tool exactly once while measuring a long open row", () => {
@@ -1597,7 +1615,7 @@ describe("fold render patches", () => {
 				const tools = [tool("A"), tool("B"), tool("C")]
 				const renders = tools.map((child) => vi.spyOn(child, "render"))
 				const parent = chat(...tools)
-				expect(text(parent.render(80))).toContain("click to collapse")
+				expect(text(parent.render(80))).toContain("▲ collapse")
 				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
 			})
 		})
@@ -1609,15 +1627,10 @@ describe("fold render patches", () => {
 				const c = tool("C")
 				chat(tool("A"), tool("B"), c)
 				const originalPartRenders = c.contentBox.children.map((part: Component) => vi.spyOn(part, "render"))
-				const setHeader = vi.spyOn(ToolBlockView.prototype, "setHeader").mockImplementationOnce(() => {
-					throw new Error("footer boom")
-				})
-
-				const lines = c.render(80)
-				setHeader.mockRestore()
+				const lines = withFailingFooter(() => c.render(80))
 				for (const render of originalPartRenders) expect(render).toHaveBeenCalledTimes(1)
 				expect(lines).toEqual(classicToolRender.call(c, 80))
-				expect(text(lines)).not.toContain("click to collapse")
+				expect(text(lines)).not.toContain("▲ collapse")
 			})
 		})
 
@@ -1635,6 +1648,42 @@ describe("fold render patches", () => {
 			})
 		})
 
+		it("draws a blank line above the footer rule that does not fold the row", () => {
+			withRows(2, () => {
+				settings.mode = "tools"
+				applyExpandStep({ level: "open" })
+				const c = tool("C")
+				chat(tool("A"), tool("B"), c).render(80)
+				const y = footerY(c)
+				expect(plain(c.render(80))[y - 1]).toBe("")
+				c.handleMouse(mouseAt(y - 1))
+				expect(isRowOpen("A")).toBe(true)
+			})
+		})
+
+		it("folds the row from its footer rule, not the blank line, under a timestamp line", () => {
+			installTranscriptTimestampAdapters()
+			configureTranscriptTimestamps({ enabled: true, timezone: "UTC" })
+			try {
+				withRows(2, () => {
+					settings.mode = "tools"
+					applyExpandStep({ level: "open" })
+					const c = tool("C")
+					c.lastMessage = { timestamp: Date.parse("2026-11-23T13:04:05.000Z") }
+					chat(tool("A"), tool("B"), c).render(80)
+					const lines = plain(c.render(80))
+					expect(lines[0]).toContain("tool completed")
+					const y = footerY(c)
+					c.handleMouse(mouseAt(y - 1, { height: lines.length }))
+					expect(isRowOpen("A")).toBe(true)
+					c.handleMouse(mouseAt(y, { height: lines.length }))
+					expect(isRowOpen("A")).toBe(false)
+				})
+			} finally {
+				configureTranscriptTimestamps({ enabled: false, timezone: "local" })
+			}
+		})
+
 		it("folds only the first of two open rows when its footer is clicked", () => {
 			withRows(2, () => {
 				settings.mode = "tools"
@@ -1647,7 +1696,7 @@ describe("fold render patches", () => {
 				expect(isRowOpen("D")).toBe(true)
 				expect(output).not.toContain("call-C")
 				expect(output).toContain("call-F")
-				expect(output.match(/click to collapse/g)).toHaveLength(1)
+				expect(output.match(/▲ collapse/g)).toHaveLength(1)
 			})
 		})
 
@@ -1711,17 +1760,17 @@ describe("fold render patches", () => {
 			})
 		})
 
-		it("removes an invisible footer and its hit region after narrowing below 21", () => {
+		it("removes an invisible footer and its hit region after narrowing below 10", () => {
 			withRows(2, () => {
 				settings.mode = "tools"
 				applyExpandStep({ level: "open" })
 				const c = tool("C")
 				chat(tool("A"), tool("B"), c).render(80)
 				const oldY = footerY(c)
-				const narrow = plain(c.render(20))
-				expect(text(narrow)).not.toContain("click to collapse")
-				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
-				c.handleMouse(mouseAt(oldY, { width: 20 }))
+				const narrow = plain(c.render(9))
+				expect(text(narrow)).not.toContain("▲ collapse")
+				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(9)
+				c.handleMouse(mouseAt(oldY, { width: 9 }))
 				expect(isRowOpen("A")).toBe(true)
 			})
 		})
@@ -1735,11 +1784,7 @@ describe("fold render patches", () => {
 				const c = tool("C")
 				chat(a, b, c).render(80)
 				const oldY = footerY(c)
-				const setHeader = vi.spyOn(ToolBlockView.prototype, "setHeader").mockImplementationOnce(() => {
-					throw new Error("boom")
-				})
-				const fallback = c.render(80)
-				setHeader.mockRestore()
+				const fallback = withFailingFooter(() => c.render(80))
 				expect(fallback).toEqual(classicToolRender.call(c, 80))
 				c.handleMouse(mouseAt(oldY))
 				expect(isRowOpen("A")).toBe(true)
@@ -1818,15 +1863,15 @@ describe("fold render patches", () => {
 				const renders = parts.map((part) => vi.spyOn(part, "render"))
 
 				const output = plain(parent.render(80))
-				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				const footer = output.findIndex((line) => line.includes("click to collapse"))
+				expect(output.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				const footer = output.findIndex((line) => line.includes("▲ collapse"))
 				const assistantRow = output.findIndex((line) => line.includes("read 2 files"))
 				const trailingThinking = output.findLastIndex((line) => line.includes("THINKING_LABEL"))
 				expect(assistantRow).toBeGreaterThanOrEqual(0)
 				expect(footer).toBeGreaterThan(assistantRow)
 				expect(footer).toBeGreaterThan(trailingThinking)
-				expect(text(a.render(80))).not.toContain("click to collapse")
-				expect(text(b.render(80))).not.toContain("click to collapse")
+				expect(text(a.render(80))).not.toContain("▲ collapse")
+				expect(text(b.render(80))).not.toContain("▲ collapse")
 				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
 
 				const y = footerY(m)
@@ -1846,9 +1891,9 @@ describe("fold render patches", () => {
 
 				process.stdout.rows = 2
 				const longOutput = plain(parent.render(80))
-				expect(longOutput.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(longOutput.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
 				expect(longOutput.findIndex((line) => line.includes("result-B"))).toBeGreaterThanOrEqual(0)
-				expect(longOutput.findIndex((line) => line.includes("click to collapse"))).toBeGreaterThan(
+				expect(longOutput.findIndex((line) => line.includes("▲ collapse"))).toBeGreaterThan(
 					longOutput.findIndex((line) => line.includes("result-B")),
 				)
 
@@ -1856,22 +1901,22 @@ describe("fold render patches", () => {
 				resetFoldPlanCache()
 				const unfootered = plain(parent.render(80))
 				const contentHeight = unfootered.length
-				expect(text(unfootered)).not.toContain("click to collapse")
+				expect(text(unfootered)).not.toContain("▲ collapse")
 				const assistantLines = plain(m.render(80))
 				expect(assistantLines).toEqual(unfootered.slice(0, assistantLines.length))
 
 				process.stdout.rows = contentHeight
 				resetFoldPlanCache()
-				expect(text(parent.render(80))).not.toContain("click to collapse")
+				expect(text(parent.render(80))).not.toContain("▲ collapse")
 
 				process.stdout.rows = contentHeight - 1
 				resetFoldPlanCache()
 				const output = plain(parent.render(80))
-				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				expect(output.findIndex((line) => line.includes("click to collapse"))).toBeGreaterThan(
+				expect(output.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				expect(output.findIndex((line) => line.includes("▲ collapse"))).toBeGreaterThan(
 					output.findIndex((line) => line.includes("result-B")),
 				)
-				expect(text(m.render(80))).not.toContain("click to collapse")
+				expect(text(m.render(80))).not.toContain("▲ collapse")
 
 				process.stdout.rows = 2
 				resetFoldPlanCache()
@@ -1889,14 +1934,14 @@ describe("fold render patches", () => {
 				openToolsMode()
 				const { m, parent, a, b } = fullyVisibleAssistantRow()
 				const output = plain(parent.render(80))
-				expect(output.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				const footer = output.findIndex((line) => line.includes("click to collapse"))
+				expect(output.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				const footer = output.findIndex((line) => line.includes("▲ collapse"))
 				const trailingThinking = output.findIndex((line) => line.includes("THINKING_LABEL"))
 				expect(trailingThinking).toBeGreaterThanOrEqual(0)
 				expect(footer).toBeGreaterThan(trailingThinking)
-				expect(text(a.render(80))).not.toContain("click to collapse")
-				expect(text(b.render(80))).not.toContain("click to collapse")
-				expect(text(m.render(80))).toContain("click to collapse")
+				expect(text(a.render(80))).not.toContain("▲ collapse")
+				expect(text(b.render(80))).not.toContain("▲ collapse")
+				expect(text(m.render(80))).toContain("▲ collapse")
 			})
 		})
 
@@ -1912,8 +1957,8 @@ describe("fold render patches", () => {
 
 				const lines = plain(m.render(80))
 				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
-				const footer = lineOf("click to collapse")
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				const footer = lineOf("▲ collapse")
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
 				expect(lineOf("THINKING_LABEL")).toBeGreaterThanOrEqual(0)
 				expect(footer).toBeGreaterThan(lineOf("THINKING_LABEL"))
 				expect(lineOf("FINAL_ANSWER")).toBeGreaterThan(footer)
@@ -1943,10 +1988,10 @@ describe("fold render patches", () => {
 				chat(tool("A"), tool("B"), m, tool("C"), tool("D")).render(80)
 
 				const lines = plain(m.render(80))
-				const footer = lines.findIndex((line) => line.includes("click to collapse"))
+				const footer = lines.findIndex((line) => line.includes("▲ collapse"))
 				const note = lines.findIndex((line) => line.includes("NOTE"))
 				const nextRow = lines.findIndex((line) => line.includes("read 2 files"))
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
 				const tail = lines.findIndex((line) => line.includes("THINKING_LABEL"))
 				expect(tail).toBeGreaterThanOrEqual(0)
 				expect(footer).toBeGreaterThan(tail)
@@ -1971,7 +2016,7 @@ describe("fold render patches", () => {
 			withRows(2, () => {
 				openToolsMode()
 				const { m, parent } = fullyVisibleAssistantRow()
-				expect(text(parent.render(80))).toContain("click to collapse")
+				expect(text(parent.render(80))).toContain("▲ collapse")
 
 				const container = (m as any).contentContainer
 				const parts = container.children as Component[]
@@ -1979,7 +2024,7 @@ describe("fold render patches", () => {
 				// Warm the real width-60 render and its cache before hiding the layout.
 				// Upstream Container.render itself returns this.childLines.lines, so a
 				// no-op setter can only model unreadable metadata on a cached render.
-				expect(text(m.render(60))).toContain("click to collapse")
+				expect(text(m.render(60))).toContain("▲ collapse")
 				Object.defineProperty(container, "childLines", {
 					configurable: true,
 					get: () => undefined,
@@ -1990,7 +2035,7 @@ describe("fold render patches", () => {
 					output = plain(m.render(60))
 				}).not.toThrow()
 				expect(output.join("\n")).toContain("THINKING_LABEL")
-				expect(output.join("\n")).not.toContain("click to collapse")
+				expect(output.join("\n")).not.toContain("▲ collapse")
 				for (const render of renders) expect(render).toHaveBeenCalledTimes(1)
 			})
 		})
@@ -1999,7 +2044,7 @@ describe("fold render patches", () => {
 			withRows(2, () => {
 				openToolsMode()
 				const { m, parent } = fullyVisibleAssistantRow()
-				expect(text(parent.render(80))).toContain("click to collapse")
+				expect(text(parent.render(80))).toContain("▲ collapse")
 
 				const container = (m as any).contentContainer
 				const layout = container.childLines
@@ -2010,7 +2055,7 @@ describe("fold render patches", () => {
 						: { ...layout, children: [...layout.children].reverse() }
 				const output = text(m.render(80))
 				expect(output).toContain("THINKING_LABEL")
-				expect(output).not.toContain("click to collapse")
+				expect(output).not.toContain("▲ collapse")
 			})
 		})
 
@@ -2041,7 +2086,7 @@ describe("fold render patches", () => {
 				const oldY = footerY(m)
 				full = true
 				resetFoldPlanCache()
-				expect(text(m.render(80))).not.toContain("click to collapse")
+				expect(text(m.render(80))).not.toContain("▲ collapse")
 				m.handleMouse(mouseAt(oldY))
 				expect(isRowOpen("A")).toBe(true)
 				full = false
@@ -2053,16 +2098,16 @@ describe("fold render patches", () => {
 			}
 		})
 
-		it("clears an assistant footer hit region after narrowing below 21", () => {
+		it("clears an assistant footer hit region after narrowing below 10", () => {
 			withRows(2, () => {
 				openToolsMode()
 				const { m, parent } = fullyVisibleAssistantRow()
 				parent.render(80)
 				const oldY = footerY(m)
-				const narrow = plain(m.render(20))
-				expect(narrow.join("\n")).not.toContain("click to collapse")
-				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
-				m.handleMouse(mouseAt(oldY, { width: 20 }))
+				const narrow = plain(m.render(9))
+				expect(narrow.join("\n")).not.toContain("▲ collapse")
+				for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(9)
+				m.handleMouse(mouseAt(oldY, { width: 9 }))
 				expect(isRowOpen("A")).toBe(true)
 			})
 		})
@@ -2087,7 +2132,7 @@ describe("fold render patches", () => {
 				const output = text(chat(message([call("A")]), tool("A"), answer).render(80))
 				expect(output).toContain("result-A")
 				expect(output).toContain("ANSWER_39")
-				expect(output).not.toContain("click to collapse")
+				expect(output).not.toContain("▲ collapse")
 			})
 		})
 
@@ -2104,7 +2149,7 @@ describe("fold render patches", () => {
 				const output = text(chat(thinking, tool("A")).render(80))
 				expect(output).toContain("THOUGHT_39")
 				expect(output).toContain("result-A")
-				expect(output).not.toContain("click to collapse")
+				expect(output).not.toContain("▲ collapse")
 			})
 		})
 
@@ -2121,7 +2166,7 @@ describe("fold render patches", () => {
 				const output = text(chat(tool("A"), tallTool("B", { running: true })).render(80))
 				expect(output).toContain("result-A")
 				expect(output).toContain("OUT_B_39")
-				expect(output).not.toContain("click to collapse")
+				expect(output).not.toContain("▲ collapse")
 			})
 		})
 
@@ -2133,9 +2178,9 @@ describe("fold render patches", () => {
 				const parent = chat(a, tool("B", { running: true }))
 				const lines = plain(parent.render(80))
 				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				expect(lineOf("click to collapse")).toBeGreaterThan(lineOf("OUT_A_39"))
-				expect(lineOf("call-B")).toBeGreaterThan(lineOf("click to collapse"))
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				expect(lineOf("▲ collapse")).toBeGreaterThan(lineOf("OUT_A_39"))
+				expect(lineOf("call-B")).toBeGreaterThan(lineOf("▲ collapse"))
 				expect(a.handleMouse(mouseAt(footerY(a)))).toEqual({ handled: true })
 				const folded = text(parent.render(80))
 				expect(folded).not.toContain("OUT_A_39")
@@ -2152,9 +2197,9 @@ describe("fold render patches", () => {
 				const parent = chat(message([call("A")]), a, message([x("LIVE_NOTE")]))
 				const lines = plain(parent.render(80))
 				const lineOf = (label: string) => lines.findIndex((line) => line.includes(label))
-				expect(lines.filter((line) => line.includes("click to collapse"))).toHaveLength(1)
-				expect(lineOf("click to collapse")).toBeGreaterThan(lineOf("result-A"))
-				expect(lineOf("LIVE_NOTE")).toBeGreaterThan(lineOf("click to collapse"))
+				expect(lines.filter((line) => line.includes("▲ collapse"))).toHaveLength(1)
+				expect(lineOf("▲ collapse")).toBeGreaterThan(lineOf("result-A"))
+				expect(lineOf("LIVE_NOTE")).toBeGreaterThan(lineOf("▲ collapse"))
 				expect(a.handleMouse(mouseAt(footerY(a)))).toEqual({ handled: true })
 				expect(isRowOpen("A")).toBe(false)
 				expect(text(parent.render(80))).toContain("LIVE_NOTE")
@@ -2173,7 +2218,7 @@ describe("fold render patches", () => {
 			for (const child of tools) child.ui = { ...child.ui, mode: uiMode }
 			const output = text(chat(...tools).render(80))
 			expect(output).toContain("result-B")
-			expect(output.includes("click to collapse")).toBe(shown)
+			expect(output.includes("▲ collapse")).toBe(shown)
 		})
 	})
 

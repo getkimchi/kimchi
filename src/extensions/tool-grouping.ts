@@ -29,7 +29,7 @@ import {
 } from "./work-collapse/mode.js"
 import { invalidateQuietWorkCache, isQuietWorkActive } from "./work-collapse/quiet-work.js"
 import {
-	COLLAPSE_FOOTER_TEXT,
+	formatRowFooterLine,
 	getRowHeight,
 	ROW_FRAME_CELLS,
 	recordRowMemberHeight,
@@ -381,22 +381,21 @@ export function renderWorkRow(
 	return frameToolBlockLines([...lines], safeWidth, mode)
 }
 
-export function renderWorkRowFooter(
-	segment: FoldSegment,
-	width: number,
-	theme: RowTheme,
-	mode?: ToolBackgroundMode,
-): string[] {
+/**
+ * No tool frame in any background mode, so the footer never reads as a tool.
+ * The blank line keeps the rule apart from the border of the tool above it.
+ */
+export function renderWorkRowFooter(width: number, theme: RowTheme): string[] {
 	if (!rowFooterFits(width)) return []
-	const box = new Box(1, 0, (s: string) => theme.fg(segmentColour(segment), s))
-	box.addChild(buildRowView(segment, theme, "", theme.fg("dim", COLLAPSE_FOOTER_TEXT)))
-	return frameToolBlockLines([...box.render(width)], width, mode)
+	return ["", theme.fg("dim", formatRowFooterLine(width))]
 }
 
 interface RowHitRegion {
 	segment: FoldSegment
 	start: number
 	height: number
+	/** Leading lines that swallow events without toggling the row. */
+	inert?: number
 }
 
 interface RowMouseRegions {
@@ -431,12 +430,13 @@ function insertRowFooterIfOwned(
 		terminalHeight: terminalRowsOrDefault(process.stdout.rows),
 	})
 	if (!eligible) return lines
-	const footer = renderWorkRowFooter(segment, width, rowTheme())
+	const footer = renderWorkRowFooter(width, rowTheme())
 	if (footer.length === 0) return lines
 	const regions = rowMouseRegions.get(component) ?? {}
 	rowMouseRegions.set(component, {
 		...regions,
-		footer: { segment, start, height: footer.length },
+		// Only the rule takes clicks, not the blank line above it.
+		footer: { segment, start, height: footer.length, inert: footer.length - 1 },
 	})
 	return [...lines.slice(0, start), ...footer, ...lines.slice(start)]
 }
@@ -524,6 +524,7 @@ function rowRegionMouse(
 		if (!region) continue
 		const offset = event.y - region.start
 		if (offset < 0 || offset >= region.height) continue
+		if (offset < (region.inert ?? 0)) return undefined
 		if (isLeftClick(event)) {
 			// Full output hides the footer without requiring a render. Consume its
 			// stale target when clicked so it cannot toggle after full output ends.

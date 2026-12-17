@@ -1,6 +1,9 @@
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
 import type { FoldSegment } from "./fold-plan.js"
 import {
+	COLLAPSE_FOOTER_TEXT,
+	formatRowFooterLine,
 	getRowHeight,
 	recordRowMemberHeight,
 	rowFooterFits,
@@ -18,6 +21,30 @@ const segment = (key: string): FoldSegment => ({
 	open: true,
 })
 
+describe("row footer line", () => {
+	it("labels the footer with a collapse arrow and no row summary", () => {
+		expect(COLLAPSE_FOOTER_TEXT).toBe("▲ collapse")
+	})
+
+	it("centres the label in a full-width rule", () => {
+		expect(formatRowFooterLine(30)).toBe("───────── ▲ collapse ─────────")
+		expect(visibleWidth(formatRowFooterLine(80))).toBe(80)
+	})
+
+	it("puts the odd rule cell on the right", () => {
+		expect(formatRowFooterLine(17)).toBe("── ▲ collapse ───")
+	})
+
+	it("draws two rule cells per side at the smallest rule width", () => {
+		expect(formatRowFooterLine(16)).toBe("── ▲ collapse ──")
+	})
+
+	it("drops the rule when it would be shorter than two cells per side", () => {
+		expect(formatRowFooterLine(15)).toBe(COLLAPSE_FOOTER_TEXT)
+		expect(formatRowFooterLine(10)).toBe(COLLAPSE_FOOTER_TEXT)
+	})
+})
+
 describe("row footer eligibility", () => {
 	it("requires an open, non-full-output row taller than the terminal", () => {
 		expect(shouldShowRowFooter({ open: true, fullOutput: false, rowHeight: 41, terminalHeight: 40 })).toBe(true)
@@ -26,9 +53,10 @@ describe("row footer eligibility", () => {
 		expect(shouldShowRowFooter({ open: true, fullOutput: true, rowHeight: 41, terminalHeight: 40 })).toBe(false)
 	})
 
-	it("fits only when the width includes the label and four frame cells", () => {
-		expect(rowFooterFits(20)).toBe(false)
-		expect(rowFooterFits(21)).toBe(true)
+	it("fits only when the width holds the label", () => {
+		expect(rowFooterFits(0)).toBe(false)
+		expect(rowFooterFits(9)).toBe(false)
+		expect(rowFooterFits(10)).toBe(true)
 	})
 
 	it("uses positive finite terminal rows and defaults invalid values to 24", () => {
