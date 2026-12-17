@@ -26,7 +26,7 @@ import {
 import { endpointsForRegion, loadConfig } from "./config.js"
 import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
-import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
+import { filterCodexSubscription, offersCodexSubscription } from "./extensions/login/codex-gateway.js"
 import {
 	completeKimchiSsoLogin,
 	createLoginChoiceSelector,
@@ -477,6 +477,7 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 
 	const providerOptions = filterCodexSubscription(
 		modeLike.getLoginProviderOptions("oauth").filter((provider) => !isKimchiProvider(provider.id)),
+		offersCodexSubscription(asLoginRegistry(modeLike.session.modelRuntime)),
 	)
 	if (providerOptions.length === 0) {
 		modeLike.showStatus?.("No subscription providers available.")

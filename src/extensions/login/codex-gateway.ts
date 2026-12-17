@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import type { StreamOptions } from "@earendil-works/pi-ai"
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy"
 import { registerApiProvider } from "@earendil-works/pi-ai/compat"
@@ -13,38 +11,30 @@ import { codexRequestMetadata, resolveCodexSession } from "./codex-request-conte
 
 type CodexProvider = ReturnType<typeof openaiCodexProvider>
 
-/** Header carrying the Kimchi credential next to the ChatGPT login's Bearer token. */
+/** Header carrying a Kimchi API-key session's credential next to the ChatGPT Bearer token. */
 export const KIMCHI_KEY_HEADER = "X-API-Key"
 
+/** Header carrying the Kimchi credential when `Authorization` holds the ChatGPT login (SSO). */
+export const KIMCHI_AUTHORIZATION_HEADER = "X-Kimchi-Authorization"
+
+/** Organization the Kimchi credential belongs to; the gateway routes SSO traffic by it. */
+export const KIMCHI_ORGANIZATION_HEADER = "X-Kimchi-Organization-Id"
+
 /**
- * True when the model feed listed chatgpt rows (persisted by the models
- * refresh as the `kimchi-dev/openai-codex` block) and the session uses a Kimchi API key.
- * The ChatGPT login takes `Authorization`, and the gateway reads `X-API-Key`
- * only as an API key, so SSO sessions cannot reach it.
- * Gates the "OpenAI Codex" entry under "Use a subscription".
+ * True when the model feed listed chatgpt rows, which the models refresh
+ * persists as the `kimchi-dev/openai-codex` block. Both credential sources are
+ * offered: the credential itself is added per request from whichever source the
+ * session has. Gates the "OpenAI Codex" entry under "Use a subscription".
  */
-export function isCodexGatewayAvailable(): boolean {
-	if (resolveGatewayCredentials(loadConfig()).source !== "api-key") return false
-	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
-	if (!agentDir) return false
-	const modelsPath = resolve(agentDir, "models.json")
-	if (!existsSync(modelsPath)) return false
-	try {
-		const parsed = JSON.parse(readFileSync(modelsPath, "utf-8")) as {
-			providers?: Record<string, { models?: unknown[] }>
-		}
-		return (parsed.providers?.[CODEX_PROVIDER_ID]?.models?.length ?? 0) > 0
-	} catch {
-		return false
-	}
+export function offersCodexSubscription(registry: { getAll(): readonly { provider: string }[] }): boolean {
+	return registry.getAll().some((model) => model.provider === CODEX_PROVIDER_ID)
 }
 
 /**
  * Drops "OpenAI Codex" from a provider list unless the gateway offers it, and
  * always drops pi's own `openai-codex` (direct to chatgpt.com).
  */
-export function filterCodexSubscription<T extends { id: string }>(providers: T[]): T[] {
-	const codexOffered = isCodexGatewayAvailable()
+export function filterCodexSubscription<T extends { id: string }>(providers: T[], codexOffered: boolean): T[] {
 	return providers.filter(
 		(provider) => provider.id !== PI_CODEX_PROVIDER_ID && (provider.id !== CODEX_PROVIDER_ID || codexOffered),
 	)
@@ -87,16 +77,27 @@ export function codexCorrelation(sessionId: string): {
 
 /**
  * Gateway options for a Codex request: SSE, the kimchi user agent and the
- * Kimchi key. Only for a model whose baseUrl is the configured gateway and an
- * API key session; anything else (e.g. an old Codex login pointing at
- * chatgpt.com) is left untouched so the Kimchi key never leaves the gateway.
+ * session's Kimchi credential. Only for a model whose baseUrl is the configured
+ * gateway and a session that has a credential; anything else (e.g. an old Codex
+ * login pointing at chatgpt.com) is left untouched so the credential never
+ * leaves the gateway.
  */
 export function withGatewayOptions<
 	T extends Pick<StreamOptions, "sessionId" | "cacheRetention" | "onPayload" | "headers"> | undefined,
 >(model: { baseUrl: string }, options: T) {
 	const config = loadConfig()
-	const { token, source } = resolveGatewayCredentials(config)
-	if (source !== "api-key" || model.baseUrl !== chatCompletionsApi(config.customLlmEndpoint)) return options
+	const { token, organizationId, source } = resolveGatewayCredentials(config)
+	if (!token || model.baseUrl !== chatCompletionsApi(config.customLlmEndpoint)) return options
+	// An API-key session keeps its key in X-API-Key. An SSO session leaves
+	// `Authorization` to the ChatGPT login and sends the credential, with the
+	// organization the gateway routes by, in the Kimchi headers.
+	const credentialHeaders =
+		source === "api-key"
+			? { [KIMCHI_KEY_HEADER]: token }
+			: {
+					[KIMCHI_AUTHORIZATION_HEADER]: `Bearer ${token}`,
+					...(organizationId ? { [KIMCHI_ORGANIZATION_HEADER]: organizationId } : {}),
+				}
 	// pi's Codex client defaults User-Agent to "pi (...)"; the gateway attributes traffic by `kimchi/<version>`.
 	// pi drops the session id upstream when cacheRetention is "none", so no thread/window data is sent for it.
 	// A compaction request (pi sets "none" with a random id) still maps to the compacting session.
@@ -111,7 +112,7 @@ export function withGatewayOptions<
 			...options?.headers,
 			originator: CODEX_ORIGINATOR,
 			...correlation?.headers,
-			[KIMCHI_KEY_HEADER]: token,
+			...credentialHeaders,
 		},
 		...(correlation && {
 			onPayload: async (payload: unknown, m: Parameters<NonNullable<typeof callerOnPayload>>[1]) => ({
@@ -124,9 +125,9 @@ export function withGatewayOptions<
 
 /**
  * Wrap pi's stock Codex Responses client so gateway requests go over SSE and
- * carry the Kimchi key in `X-API-Key` next to the ChatGPT Bearer token pi adds
- * itself (see withGatewayOptions). The credential is resolved per request so a re-login or key
- * change applies without a restart. Replaces the registry entry for the
+ * carry the Kimchi credential next to the ChatGPT Bearer token pi adds itself
+ * (see withGatewayOptions). The credential is resolved per request so a re-login
+ * or key change applies without a restart. Replaces the registry entry for the
  * `openai-codex-responses` api (only the Codex provider uses it).
  */
 export function registerGatewayCodexApi(): void {

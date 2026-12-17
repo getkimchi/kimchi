@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	createGatewayCodexProvider,
 	filterCodexSubscription,
-	isCodexGatewayAvailable,
+	offersCodexSubscription,
 	withGatewayOptions,
 } from "./codex-gateway.js"
 import { beginCodexCompaction, endCodexCompaction, resetCodexSession, startCodexTurn } from "./codex-request-context.js"
@@ -16,23 +16,17 @@ const { loadConfigMock } = vi.hoisted(() => ({ loadConfigMock: vi.fn() }))
 vi.mock("../../config.js", () => ({ loadConfig: loadConfigMock }))
 
 const GATEWAY = "https://gw.example/openai/v1"
-const SSO_AUTH = { "kimchi-dev": { type: "oauth", access: "sso-jwt", orgId: "org-1" } }
+const SSO_CREDENTIAL = { type: "oauth", access: "sso-jwt", orgId: "org-1" }
 
 let agentDir: string
-
-function writeModels(codexModels: unknown[]): void {
-	const providers =
-		codexModels.length > 0 ? { "kimchi-dev/openai-codex": { baseUrl: GATEWAY, models: codexModels } } : {}
-	writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers }))
-}
 
 function useApiKey(): void {
 	loadConfigMock.mockReturnValue({ apiKey: "kimchi-key", customLlmEndpoint: "https://gw.example" })
 }
 
-function useSso(): void {
+function useSso(credential: Record<string, unknown> = SSO_CREDENTIAL): void {
 	loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: "https://gw.example" })
-	writeFileSync(join(agentDir, "auth.json"), JSON.stringify(SSO_AUTH))
+	writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "kimchi-dev": credential }))
 }
 
 beforeEach(() => {
@@ -46,23 +40,17 @@ afterEach(() => {
 	rmSync(agentDir, { recursive: true, force: true })
 })
 
-describe("isCodexGatewayAvailable", () => {
-	it("is true for an API key session when the feed listed chatgpt models", () => {
-		useApiKey()
-		writeModels([{ id: "gpt-6-sol" }])
-		expect(isCodexGatewayAvailable()).toBe(true)
+describe("offersCodexSubscription", () => {
+	const registryWith = (...providers: string[]) => ({
+		getAll: () => providers.map((provider) => ({ provider })),
+	})
+
+	it("is true when the models refresh wrote the chatgpt block", () => {
+		expect(offersCodexSubscription(registryWith("kimchi-dev", "kimchi-dev/openai-codex"))).toBe(true)
 	})
 
 	it("is false when the feed listed no chatgpt models", () => {
-		useApiKey()
-		writeModels([])
-		expect(isCodexGatewayAvailable()).toBe(false)
-	})
-
-	it("is false for an SSO session: the gateway accepts only a Kimchi API key next to a ChatGPT login", () => {
-		useSso()
-		writeModels([{ id: "gpt-6-sol" }])
-		expect(isCodexGatewayAvailable()).toBe(false)
+		expect(offersCodexSubscription(registryWith("kimchi-dev", "kimchi-dev/anthropic"))).toBe(false)
 	})
 })
 
@@ -70,24 +58,18 @@ describe("filterCodexSubscription", () => {
 	const providers = [{ id: "anthropic" }, { id: "kimchi-dev/openai-codex" }]
 
 	it("keeps OpenAI Codex when the gateway offers it", () => {
-		useApiKey()
-		writeModels([{ id: "gpt-6-sol" }])
-		expect(filterCodexSubscription(providers).map((p) => p.id)).toEqual(["anthropic", "kimchi-dev/openai-codex"])
+		expect(filterCodexSubscription(providers, true).map((p) => p.id)).toEqual(["anthropic", "kimchi-dev/openai-codex"])
 	})
 
 	it("never lists pi's own direct-to-chatgpt.com openai-codex provider", () => {
-		useApiKey()
-		writeModels([{ id: "gpt-6-sol" }])
-		expect(filterCodexSubscription([...providers, { id: "openai-codex" }]).map((p) => p.id)).toEqual([
+		expect(filterCodexSubscription([...providers, { id: "openai-codex" }], true).map((p) => p.id)).toEqual([
 			"anthropic",
 			"kimchi-dev/openai-codex",
 		])
 	})
 
-	it("drops OpenAI Codex otherwise and keeps the rest", () => {
-		useSso()
-		writeModels([{ id: "gpt-6-sol" }])
-		expect(filterCodexSubscription(providers).map((p) => p.id)).toEqual(["anthropic"])
+	it("drops OpenAI Codex when the feed offered none and keeps the rest", () => {
+		expect(filterCodexSubscription(providers, false).map((p) => p.id)).toEqual(["anthropic"])
 	})
 })
 
@@ -135,13 +117,31 @@ describe("withGatewayOptions", () => {
 		expect(options.onPayload).toBe(onPayload)
 	})
 
-	it("sends no SSO token as X-API-Key", () => {
+	it("sends an SSO session's credential and organization in the Kimchi headers, leaving Authorization to the ChatGPT login", () => {
 		useSso()
+		const options = withGatewayOptions(
+			{ baseUrl: GATEWAY },
+			{ sessionId: "s1", headers: { Authorization: "Bearer chatgpt-login" } },
+		)
+		const headers = options.headers as Record<string, string>
+		expect(headers["X-Kimchi-Authorization"]).toBe("Bearer sso-jwt")
+		expect(headers["X-Kimchi-Organization-Id"]).toBe("org-1")
+		expect(headers.Authorization).toBe("Bearer chatgpt-login")
+		expect(headers).not.toHaveProperty("X-API-Key")
+	})
+
+	it("sends no organization header when the credential carries none", () => {
+		useSso({ type: "oauth", access: "sso-jwt" })
+		const options = withGatewayOptions({ baseUrl: GATEWAY }, { sessionId: "s1" }) as StreamOptions
+		const headers = options.headers as Record<string, string>
+		expect(headers["X-Kimchi-Authorization"]).toBe("Bearer sso-jwt")
+		expect(headers).not.toHaveProperty("X-Kimchi-Organization-Id")
+	})
+
+	it("leaves a session with no Kimchi credential untouched", () => {
+		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: "https://gw.example" })
 		const given: StreamOptions = { sessionId: "s1", headers: { "x-extra": "1" } }
-		const options = withGatewayOptions({ baseUrl: GATEWAY }, given)
-		expect(options).toBe(given)
-		expect(options.headers).not.toHaveProperty("originator")
-		expect(options.headers).not.toHaveProperty("thread-id")
+		expect(withGatewayOptions({ baseUrl: GATEWAY }, given)).toBe(given)
 	})
 })
 
