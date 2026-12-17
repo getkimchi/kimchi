@@ -718,7 +718,7 @@ index f3f5bc650149916b2acf68fb12dee5155df5a2d5..b225fb9ecd01bcae7eb95cdb69295f44
      }
      async runWithConcurrency(tasks, limit) {
 diff --git a/dist/core/project-trust.js b/dist/core/project-trust.js
-index cb85af42b0625907552bbffd8340260ff2532fb5..61a1b94068552a143251887aa06cc587e8f572a6 100644
+index cb85af42b0625907552bbffd8340260ff2532fb5..d79d362c1c412ad0dd5e1c433d85b46737d1f4da 100644
 --- a/dist/core/project-trust.js
 +++ b/dist/core/project-trust.js
 @@ -3,7 +3,10 @@ import { emitProjectTrustEvent } from "./extensions/runner.js";
@@ -729,7 +729,7 @@ index cb85af42b0625907552bbffd8340260ff2532fb5..61a1b94068552a143251887aa06cc587
 +    // Kimchi addition: mention .kimchi/ and .claude/ alongside the config-dir
 +    // resources, since the Kimchi trust scan gates those too, and speak as
 +    // Kimchi rather than the upstream app name.
-+    return `Trust project folder?\n${cwd}\n\nThis allows Kimchi to load ${CONFIG_DIR_NAME} settings and resources, Kimchi's .kimchi/ and .claude/ project resources (config, permissions, hooks, skills), install missing project packages, and execute project extensions.`;
++    return `Trust project folder?\n${cwd}\n\nThis allows Kimchi to load ${CONFIG_DIR_NAME} settings and resources, Kimchi's .kimchi/ and .claude/ project resources (config, permissions, hooks, skills), install missing project packages, and execute project extensions.\n\nProject-provided TypeScript language servers and compilers may execute code.`;
  }
  async function selectProjectTrustOption(cwd, ctx) {
      const options = getProjectTrustOptions(cwd, { includeSessionOnly: true });
@@ -1359,17 +1359,18 @@ index a64a3d1da0d346cf6df32489c5f1346ad1e173b9..daadd5af284b006a02581899ab28f5fb
  function buildEditCallComponent(component, args, theme, cwd, outputPad) {
      component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 diff --git a/dist/core/trust-manager.js b/dist/core/trust-manager.js
-index 3aef414c45801134350fbd83dfdd5dec537a2edf..0c506ff7971b6fbb6d875a847a70063713c0ebd6 100644
+index 3aef414c45801134350fbd83dfdd5dec537a2edf..4e5dd8d91052d2178e5d76e01346fc1b73ad347a 100644
 --- a/dist/core/trust-manager.js
 +++ b/dist/core/trust-manager.js
 @@ -1,5 +1,5 @@
- import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 -import { homedir } from "node:os";
++import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 +import { homedir, tmpdir } from "node:os";
  import { dirname, join } from "node:path";
  import lockfile from "proper-lockfile";
  import { CONFIG_DIR_NAME } from "../config.js";
-@@ -15,6 +15,40 @@ const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
+@@ -15,6 +15,75 @@ const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
      "SYSTEM.md",
      "APPEND_SYSTEM.md",
  ];
@@ -1406,11 +1407,46 @@ index 3aef414c45801134350fbd83dfdd5dec537a2edf..0c506ff7971b6fbb6d875a847a700637
 +    ".claude/settings.json",
 +    ".claude/settings.local.json",
 +    ".agents/rules",
++    "package.json",
++    "tsconfig.json",
++    "node_modules/typescript",
++    ".vscode/pnpify/typescript",
++    ".yarn/sdks/typescript",
++    ".pnpm/sdks/typescript",
 +];
++// Match the LSP's bounded nested TypeScript activation scan. Dot-directories,
++// vendored dependencies, and build output are not project discovery roots.
++const KIMCHI_NESTED_TYPESCRIPT_MARKERS = ["package.json", "tsconfig.json"];
++const KIMCHI_NESTED_TYPESCRIPT_SKIP_DIRS = new Set(["node_modules", "vendor", "dist", "build", "out", "target"]);
++function hasNestedTypeScriptProjectResource(cwd, depth) {
++    if (depth <= 0) {
++        return false;
++    }
++    let entries;
++    try {
++        entries = readdirSync(cwd, { withFileTypes: true });
++    }
++    catch {
++        return false;
++    }
++    for (const entry of entries) {
++        if (!entry.isDirectory() || entry.name.startsWith(".") || KIMCHI_NESTED_TYPESCRIPT_SKIP_DIRS.has(entry.name)) {
++            continue;
++        }
++        const child = join(cwd, entry.name);
++        if (KIMCHI_NESTED_TYPESCRIPT_MARKERS.some((marker) => existsSync(join(child, marker)))) {
++            return true;
++        }
++        if (hasNestedTypeScriptProjectResource(child, depth - 1)) {
++            return true;
++        }
++    }
++    return false;
++}
  function normalizeCwd(cwd) {
      return canonicalizePath(resolvePath(cwd));
  }
-@@ -149,19 +183,38 @@ function withTrustFileLock(path, fn) {
+@@ -149,19 +218,41 @@ function withTrustFileLock(path, fn) {
  }
  /**
   * Returns true when cwd has project-local resources that must be gated by
@@ -1450,6 +1486,9 @@ index 3aef414c45801134350fbd83dfdd5dec537a2edf..0c506ff7971b6fbb6d875a847a700637
 +            break;
 +        }
 +        kimchiDir = parentDir;
++    }
++    if (hasNestedTypeScriptProjectResource(startDir, 2)) {
++        return true;
 +    }
 +    let currentDir = startDir;
      while (true) {
