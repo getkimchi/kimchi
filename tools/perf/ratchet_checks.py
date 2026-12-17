@@ -1920,6 +1920,17 @@ class ReconcileModeChecks(unittest.TestCase):
             committed = json.load(f)
         self.assertEqual(committed.get("_meta", {}).get("reconcile_mode"), "worker")
 
+    def test_a_mode_less_calibration_keeps_the_committed_mode(self):
+        # A run that requested no mode proves nothing about how it
+        # reconciled. Rewriting mode-labelled budgets with unlabelled ones
+        # would drop the label and disarm the check for every later
+        # calibration, so the label is carried forward.
+        mode = gate._calibration_mode({"ledger": [self._ledger()]})
+        self.assertIsNone(mode)
+        with open(os.path.join(os.path.dirname(__file__), "budgets.json"), encoding="utf-8") as f:
+            committed = json.load(f)
+        self.assertEqual(committed.get("_meta", {}).get("reconcile_mode"), "worker")
+
 
 class StalePrChecks(unittest.TestCase):
     """Checks for stale_pr.pick_stale_pr and the stale_pr CLI."""

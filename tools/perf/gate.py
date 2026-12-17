@@ -1016,6 +1016,12 @@ def main():
                 f"refusing to calibrate: measured {calibration_mode} reconciliation but the budgets "
                 f"were calibrated against {previous_mode}; recalibrating would replace limits that "
                 f"were measured against a different implementation")
+        if calibration_mode is None and previous_mode is not None:
+            # The run requested no mode, so nothing is known about how it
+            # reconciled. Rewriting mode-labelled budgets with unlabelled
+            # ones would drop the label and disarm the check for every
+            # later calibration, so the label is carried forward.
+            budgets["_meta"]["reconcile_mode"] = previous_mode
         ledger_record = ledger_records[0] if ledger_records else {}
         if calibration_mode is not None:
             budgets["_meta"]["reconcile_mode"] = calibration_mode
@@ -1024,7 +1030,7 @@ def main():
             budgets["_meta"]["source_sha"] = ledger_record["source_sha"]
             budgets["_meta"]["harness_sha"] = ledger_record["harness_sha"]
         else:
-            for key in ("ledger_generation", "source_sha", "harness_sha"):
+            for key in ("ledger_generation", "source_sha", "harness_sha", "reconcile_mode"):
                 if key in previous.get("_meta", {}):
                     budgets["_meta"][key] = previous["_meta"][key]
         for sc, recs in ok_by_scenario.items():
