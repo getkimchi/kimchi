@@ -13,6 +13,7 @@
   "runner_arch": "ARM64",
   "counter": "cgroup-instructions",
   "ledger_generation": "ledger-heavy-v2",
+  "reconcile_mode": "worker",
   "source_sha": "7ac26df906a084062d57e9349bc2ec46d1fc3dd3",
   "harness_sha": "7ac26df906a084062d57e9349bc2ec46d1fc3dd3"
  },

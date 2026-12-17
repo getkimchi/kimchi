@@ -1903,6 +1903,23 @@ class ReconcileModeChecks(unittest.TestCase):
         self.assertIsNone(_ratchet.invalid_reason(self._night("worker", "worker"), self._meta(), None, True))
         self.assertIsNone(_ratchet.invalid_reason(self._night(), self._meta(), None, True))
 
+    def test_calibration_mode_is_read_from_the_records(self):
+        # The mode a calibration measured in is what the budgets record.
+        worker = self._ledger(reconcile_mode_requested="worker", reconcile_mode="worker")
+        self.assertEqual(gate._calibration_mode({"ledger": [worker]}), "worker")
+        inline = self._ledger(reconcile_mode_requested="inline", reconcile_mode="inline")
+        self.assertEqual(gate._calibration_mode({"ledger": [inline]}), "inline")
+        # A run that requested no mode proves nothing about how it reconciled.
+        self.assertIsNone(gate._calibration_mode({"ledger": [self._ledger()]}))
+        self.assertIsNone(gate._calibration_mode({}))
+
+    def test_committed_budgets_record_their_reconciliation_mode(self):
+        # Without this key a calibration in another mode would silently
+        # replace limits that were measured against the worker.
+        with open(os.path.join(os.path.dirname(__file__), "budgets.json"), encoding="utf-8") as f:
+            committed = json.load(f)
+        self.assertEqual(committed.get("_meta", {}).get("reconcile_mode"), "worker")
+
 
 class StalePrChecks(unittest.TestCase):
     """Checks for stale_pr.pick_stale_pr and the stale_pr CLI."""

@@ -725,6 +725,23 @@ def reconcile_mode_mismatch(records):
     return None
 
 
+def _calibration_mode(records_by_scenario):
+    """The reconciliation mode these records were measured in, or None.
+
+    A run that requested no mode leaves this unknown: the records predate the
+    mode contract, so nothing can be asserted about how they reconciled.
+    """
+    modes = set()
+    for records in records_by_scenario.values():
+        for record in records:
+            requested = record.get("reconcile_mode_requested")
+            if requested:
+                modes.add(requested)
+    if len(modes) == 1:
+        return modes.pop()
+    return None
+
+
 def run_scenarios(binary, scenarios, args, out_dir):
     """Run each scenario; a failed scenario does not abort the others.
 
@@ -988,7 +1005,20 @@ def main():
             mismatch = measurement_identity_mismatch(ledger_records)
             if mismatch is not None:
                 raise SystemExit(f"refusing to calibrate: {mismatch}")
+        # The budgets record the reconciliation mode they were calibrated
+        # against. A calibration that measured a different implementation
+        # would replace limits every later run is compared against, so it is
+        # refused rather than written and reviewed by eye.
+        calibration_mode = _calibration_mode(ok_by_scenario)
+        previous_mode = previous.get("_meta", {}).get("reconcile_mode")
+        if calibration_mode is not None and previous_mode is not None and calibration_mode != previous_mode:
+            raise SystemExit(
+                f"refusing to calibrate: measured {calibration_mode} reconciliation but the budgets "
+                f"were calibrated against {previous_mode}; recalibrating would replace limits that "
+                f"were measured against a different implementation")
         ledger_record = ledger_records[0] if ledger_records else {}
+        if calibration_mode is not None:
+            budgets["_meta"]["reconcile_mode"] = calibration_mode
         if ledger_records:
             budgets["_meta"]["ledger_generation"] = ledger_record["fixture_generation"]
             budgets["_meta"]["source_sha"] = ledger_record["source_sha"]
