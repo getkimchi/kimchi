@@ -25,7 +25,7 @@ export interface RunTerminalInternals {
 export interface RunTerminalOptions extends RunTerminalInternals {
 	/** Lets another command keep its own name on the progress overlay. */
 	progressTitle?: string
-	/** The workspace name for the connecting line; the caller knows it, /terminal only has the ID. */
+	/** The workspace name for the connecting and closing lines; the caller knows it, /terminal only has the ID. */
 	workspaceName?: string
 	/** Called just before ssh takes the terminal. */
 	onConnecting?: () => void
