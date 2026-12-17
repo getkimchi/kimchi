@@ -159,6 +159,8 @@ export interface FakeOrgPolicy {
 		| undefined
 	/** Usage reporting directive; undefined omits the field from settings:resolve. */
 	usageReporting?: "USER_CHOICE" | "FORCE_ON" | "FORCE_OFF"
+	/** Resource directives keyed by the harness resource ID. */
+	resources?: Record<string, "ON" | "OFF" | "FORCE_ON" | "FORCE_OFF">
 }
 
 export const DEFAULT_MODEL: Required<FakeModel> = {
@@ -356,6 +358,16 @@ export async function startFakeOpenAiServer(options: StartFakeOpenAiServerOption
 								}
 							: {}),
 						...(usageReporting ? { kimchiUsageReporting: `KIMCHI_USAGE_REPORTING_${usageReporting}` } : {}),
+						...(options.policy.resources
+							? {
+									kimchiResources: Object.fromEntries(
+										Object.entries(options.policy.resources).map(([id, value]) => [
+											id,
+											`KIMCHI_RESOURCE_POLICY_${value}`,
+										]),
+									),
+								}
+							: {}),
 					},
 				})
 				return

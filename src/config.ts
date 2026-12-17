@@ -1464,6 +1464,56 @@ function parseSync(value: unknown): PrReportingSync | undefined {
 	}
 }
 
+/** Temporary organization enforcement, stored apart from the user's saved PR-reporting preference. */
+export interface PrReportingPolicy {
+	protocol: 1
+	enforcement: "on" | "off"
+	previous: PrReportingConsent
+}
+
+export function readPrReportingPolicy(configPath?: string): { policy?: PrReportingPolicy; invalid: boolean } {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	try {
+		const raw = readJson(path)
+		const candidate = raw.prReportingPolicy
+		if (candidate === undefined) return { invalid: false }
+		if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return { invalid: true }
+		const policy = candidate as Record<string, unknown>
+		const enforcement = policy.enforcement
+		const previous = policy.previous
+		if (policy.protocol !== 1 || (enforcement !== "on" && enforcement !== "off") || !isConsent(previous))
+			return { invalid: true }
+		return { policy: { protocol: 1, enforcement, previous }, invalid: false }
+	} catch (error) {
+		console.error(`kimchi: could not read PR reporting policy from ${path}: ${configErrorMessage(error)}`)
+		return { invalid: true }
+	}
+}
+
+export function writePrReportingPolicy(
+	enforcement: PrReportingPolicy["enforcement"],
+	previous: PrReportingConsent,
+	configPath?: string,
+): void {
+	updateConfigFile(
+		configPath ?? KIMCHI_CONFIG_PATH,
+		(raw) => {
+			raw.prReportingPolicy = { protocol: 1, enforcement, previous } satisfies PrReportingPolicy
+		},
+		{ strictJson: true },
+	)
+}
+
+export function clearPrReportingPolicy(configPath?: string): void {
+	updateConfigFile(
+		configPath ?? KIMCHI_CONFIG_PATH,
+		(raw) => {
+			raw.prReportingPolicy = undefined
+		},
+		{ strictJson: true },
+	)
+}
+
 interface ConflictFallbackEntry {
 	token: symbol
 	sync: PrReportingSync | undefined

@@ -161,6 +161,7 @@ import plannotatorExtension from "./extensions/plannotator/index.js"
 import pluginPackageHooksAdapter from "./extensions/plugin-package-hook-adapter/index.js"
 import powershellGateExtension from "./extensions/powershell-gate.js"
 import prCostReportingExtension from "./extensions/pr-cost-reporting/index.js"
+import { prReportingPolicyStartupExtension } from "./extensions/pr-cost-reporting/startup.js"
 import prWatchExtension from "./extensions/pr-watch/index.js"
 import { setPrintGate } from "./extensions/print-mode.js"
 import promptEnrichmentExtension from "./extensions/prompt-construction/prompt-enrichment.js"
@@ -1214,6 +1215,7 @@ async function cliMain(): Promise<void> {
 				traceIdExtension,
 				contextAssemblyExtension,
 				cacheSummaryExtension,
+				prReportingPolicyStartupExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, factory: pullRequestStatusExtension },

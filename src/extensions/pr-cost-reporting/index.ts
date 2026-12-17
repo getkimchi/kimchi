@@ -1,4 +1,3 @@
-import { mkdir } from "node:fs/promises"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Text } from "@earendil-works/pi-tui"
 import { readOutboxStatus } from "@getkimchi/kimchi-bridge/ledger"
@@ -8,7 +7,6 @@ import {
 	takeLimitNotices,
 	takeReportingNotice,
 } from "@getkimchi/kimchi-bridge/reconcile"
-import { prReportingConsentAgentDir } from "../../agent-dir.js"
 import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
@@ -23,9 +21,10 @@ import { uploadSkipReason } from "./automation.js"
 import {
 	type ConsentMigrationOutcome,
 	choosePrReportingConsent,
-	reconcilePrReportingConsent,
 	settlePrReportingConsent,
 } from "./consent-migration.js"
+import { effectivePrReportingConsent, prReportingConsentHeld, prReportingEnforcement } from "./policy.js"
+import { consentAgentDir, migrateReportingConsent } from "./startup.js"
 import { limitNoticeTexts, statusText } from "./status.js"
 
 const ARGUMENT_COMPLETIONS = [
@@ -36,19 +35,8 @@ const ARGUMENT_COMPLETIONS = [
 
 const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
-
-/** Where consent is reconciled: the default agent directory, whichever one the session runs in. */
-function consentAgentDir(): string {
-	return prReportingConsentAgentDir(getAgentDir())
-}
-
-async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
-	const agentDir = consentAgentDir()
-	// A session given another agent directory can be the first to need the default one, and the
-	// legacy state cannot be read or written in a directory that does not exist.
-	if (agentDir !== getAgentDir()) await mkdir(agentDir, { recursive: true, mode: 0o700 }).catch(() => {})
-	return reconcilePrReportingConsent(agentDir)
-}
+const ACTIVATION_WARNING =
+	"PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
 
 /**
  * True while the live consent read answers "off" only because it cannot vouch for the stored
@@ -58,7 +46,7 @@ async function migrateReportingConsent(): Promise<ConsentMigrationOutcome> {
  * skipped that would have run.
  */
 function consentHeld(): boolean {
-	return inspectPrReportingConsent(undefined, consentAgentDir()).hold !== undefined
+	return prReportingConsentHeld(undefined, consentAgentDir())
 }
 
 export default function prCostReportingExtension(pi: ExtensionAPI): void {
@@ -130,7 +118,21 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 		const pending = consentMigration
 		const migration = await pending
 		if (migration === "error" && consentMigration === pending) consentMigration = undefined
-		if ((migration === "conflict" || migration === "blocked") && event.reason !== "resume" && ctx.hasUI)
+		if (
+			prReportingEnforcement() &&
+			(migration === "error" || migration === "conflict" || migration === "blocked") &&
+			consentHeld() &&
+			event.reason !== "resume" &&
+			ctx.hasUI
+		) {
+			ctx.ui.notify(ACTIVATION_WARNING, "warning")
+		}
+		if (
+			(migration === "conflict" || migration === "blocked") &&
+			!prReportingEnforcement() &&
+			event.reason !== "resume" &&
+			ctx.hasUI
+		)
 			ctx.ui.notify(CONFLICT_WARNING, "warning")
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
@@ -145,8 +147,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			if (!started) return
 			// A choice that could not be settled at start or by its command is retried here, before
 			// the pass this turn requests.
-			if ((await settlePrReportingConsent(consentAgentDir())) === "conflict" && ctx.hasUI)
-				ctx.ui.notify(CONFLICT_WARNING, "warning")
+			const migration = await settlePrReportingConsent(consentAgentDir())
+			if (
+				prReportingEnforcement() &&
+				(migration === "error" || migration === "conflict" || migration === "blocked") &&
+				consentHeld() &&
+				ctx.hasUI
+			)
+				ctx.ui.notify(ACTIVATION_WARNING, "warning")
+			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(CONFLICT_WARNING, "warning")
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
 	})
@@ -170,6 +179,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			}
 			try {
 				if (command === "on" || command === "off") {
+					const enforcement = prReportingEnforcement()
+					if (enforcement) {
+						if (command === "on" && enforcement === "on" && started && stop) requestWorkReconciliation()
+						ctx.ui.notify(
+							`PR reporting is ${enforcement === "on" ? "enabled" : "disabled"} by your organization's Cost to PR attribution policy. The saved preference is unchanged.`,
+							"info",
+						)
+						return
+					}
 					const result = await choosePrReportingConsent(consentAgentDir(), command)
 					if (result !== "synchronized") {
 						if (hasPrReportingConflict()) {
@@ -194,7 +212,9 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					await consentMigration
 					// The same read the upload path makes, so the status cannot say enabled while uploads are held.
 					const { consent, hold, stored } = inspectPrReportingConsent(undefined, consentAgentDir())
-					if (hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
+					const enforcement = prReportingEnforcement()
+					const effectiveConsent = effectivePrReportingConsent(undefined, consentAgentDir())
+					if (!enforcement && hasPrReportingConflict()) ctx.ui.notify(CONFLICT_WARNING, "warning")
 					const now = Date.now()
 					const startedAt = reconciliationStartedAt()
 					const reconciliationStatus = readReconciliationStatus(getAgentDir())
@@ -206,10 +226,15 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 						readOutboxStatus(getAgentDir()),
 						// The config key wins once it exists; before that the legacy state.json
 						// value is the only recorded choice.
-						consent && {
-							value: consent,
+						(consent || enforcement) && {
+							value: effectiveConsent ?? "off",
 							telemetryEnabled: isTelemetryEnabled(),
 							paused: stored && (hold === "pending" || hold === "mismatch") ? { stored, hold } : undefined,
+							enforcement: effectiveConsent === enforcement ? enforcement : undefined,
+							enforcementError:
+								enforcement && effectiveConsent !== enforcement
+									? "PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
+									: undefined,
 						},
 						{
 							status: reconciliationStatus,
