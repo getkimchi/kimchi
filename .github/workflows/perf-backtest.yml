@@ -123,8 +123,13 @@ jobs:
           if [ -z "$SELECTED" ]; then
             SELECTED="standard"
           fi
-          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$SELECTED")"
-          echo "scenarios=$SELECTED" >> "$GITHUB_OUTPUT"
+          # Canonicalise through the parser before writing anything to the
+          # output file: an unknown scenario fails here, and the canonical
+          # form is a single newline-free line, so a crafted dispatch value
+          # cannot inject extra output keys.
+          RESOLVED="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print(",".join(gate.parse_scenarios(sys.argv[1])))' "$SELECTED")"
+          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$RESOLVED")"
+          echo "scenarios=$RESOLVED" >> "$GITHUB_OUTPUT"
           echo "advisory=$ADVISORY" >> "$GITHUB_OUTPUT"
 
       - name: Run perf gate

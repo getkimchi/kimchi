@@ -1757,6 +1757,15 @@ class BacktestWorkflowChecks(unittest.TestCase):
         self.assertIn("steps.scenario_selection.outputs.advisory", self.text)
         self.assertNotIn("contains(inputs.scenarios, 'idle')", self.text)
 
+    def test_selection_is_canonicalised_before_it_is_written(self):
+        # The value written to the output file must be the parser's canonical
+        # form: one newline-free line, so a crafted dispatch value cannot
+        # inject extra output keys, and an unknown scenario fails here.
+        step = self._step("Resolve selected scenarios")
+        self.assertIn('print(",".join(gate.parse_scenarios(sys.argv[1])))', step)
+        self.assertIn('echo "scenarios=$RESOLVED"', step)
+        self.assertNotIn('echo "scenarios=$SELECTED"', step)
+
     def test_gate_runs_the_resolved_scenario_list(self):
         # The gate must measure what the selection step resolved.
         run = self._step("Run perf gate")
