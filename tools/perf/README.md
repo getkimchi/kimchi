@@ -78,12 +78,13 @@ Raising an existing limit additionally requires the explicit
 **Keystroke echo latency** is the one wall-clock metric: during the idle
 window the harness types a character, times the first PTY bytes back (its
 echo), and erases it. Wall clock can never be 100% deterministic, so it
-is gated as a coarse absolute blocker detector: p95 under 100 ms (p95,
+is gated as a coarse absolute blocker detector: p95 under 50 ms (p95,
 not max — a VM pause can stall one probe; it cannot lift 95% of them).
 Normal p95 is ~4 ms and the historical regressions stalled every
-keystroke at 0.9–1.9 s, so the threshold sits 25x above noise and 9x
+keystroke at 0.9–1.9 s, so the threshold sits 12x above noise and 18x
 below a real regression — pass/fail is decided by orders of magnitude,
-never scheduling jitter. Idle p50/max stay advisory.
+never scheduling jitter. The submit-echo max guard (Enter to message-entry)
+is a fixed 250 ms absolute limit. Idle p50/max stay advisory.
 
 The cold scenario targets the opposite shape: one isolated hold during the
 first reconciliation pass, which p95 would dilute. It probes continuously
@@ -145,8 +146,8 @@ selected scenario and rewrites the limits for every scenario it measured;
 unmeasured scenarios keep their previous limits. The ledger budgets also
 come from two passing reps with their source/harness identities; backtests
 keep their distinct measured-source and harness SHAs. Never repurpose
-legacy-run limits as a new-generation calibration. The 100 ms keystroke
-guard is always preserved.
+legacy-run limits as a new-generation calibration. The fixed keystroke
+guards are always preserved.
 
 ## Usage
 

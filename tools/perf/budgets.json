@@ -40,7 +40,7 @@
    "budget_note": "renderer work for a streaming step-shaped thinking turn (#1645 class)"
   },
   "submit_echo_max_ms": {
-   "limit": 1000.0,
+   "limit": 250.0,
    "budget_note": "Enter to message-entry (blocking pre-request work)"
   }
  },
@@ -68,7 +68,7 @@
    "budget_note": "per-pass re-reads of the scaled ledger (whole process tree; real-disk runners; page-cache-immune twin of instr)"
   },
   "keylat_p95_ms": {
-   "limit": 100.0,
+   "limit": 50.0,
    "budget_note": "keystroke echo latency while reconcile passes run over the big ledger; absolute event-loop-hold detector (the user-reported stall class)"
   },
   "disk_w_mb": {
@@ -102,7 +102,7 @@
    "budget_note": "peak helper concurrency (git pollers, tar+gzip archiver)"
   },
   "keylat_p95_ms": {
-   "limit": 100.0,
+   "limit": 50.0,
    "budget_note": "keystroke echo latency; absolute event-loop-blocker detector"
   }
  }

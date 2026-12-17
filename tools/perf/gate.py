@@ -142,7 +142,7 @@ EXTRACTORS = {
         # scenario fails the rep if marks exist but no samples were parsed,
         # so the SKIP can never mask a measurement failure.
         "submit_echo_max_ms": (lambda r: r.get("submit_echo_max_ms"), "ms",
-                                 "Enter to message-entry (blocking pre-request work)", (ABS, 1000.0)),
+                                 "Enter to message-entry (blocking pre-request work)", (ABS, 250.0)),
     },
     "resume": {
         # load ends at READY, so it covers the work of opening the session and
@@ -194,10 +194,10 @@ EXTRACTORS = {
         # historical regressions stalled EVERY keystroke at 0.9-1.9 s. p95
         # keeps the gate immune to single-sample VM pauses (a lone >200 ms
         # host dip was observed once); the historical stall moves p95
-        # wholesale past the threshold, 20x above noise and 9x below a
+        # wholesale past the threshold, 12x above noise and 18x below a
         # real regression.
         "keylat_p95_ms": (lambda r: r.get("keylat_p95_ms"), "ms p95",
-                          "keystroke echo latency; absolute event-loop-blocker detector", (ABS, 100.0)),
+                          "keystroke echo latency; absolute event-loop-blocker detector", (ABS, 50.0)),
     },
     "ledger": {
         # Production-scale ledger (LEDGER_RECORDS seeded records), idle timeline.
@@ -216,7 +216,7 @@ EXTRACTORS = {
                     "MB read", "per-pass re-reads of the scaled ledger (whole process tree; real-disk runners; page-cache-immune twin of instr)", (RATIO, IDLE_READS)),
         "keylat_p95_ms": (lambda r: r.get("keylat_p95_ms"), "ms p95",
                           "keystroke echo latency while reconcile passes run over the big ledger; "
-                          "absolute event-loop-hold detector (the user-reported stall class)", (ABS, 100.0)),
+                          "absolute event-loop-hold detector (the user-reported stall class)", (ABS, 50.0)),
         "disk_w_mb": (lambda r: _tree_disk_mb(r, "w"),
                       "MB written", "journal appends and ledger writes during heavy-install passes (whole process tree)", (ABS, 93.0)),
         "peak_mem_mb": (lambda r: (r.get("peak_mem") or 0) / 1e6, "MB peak",
