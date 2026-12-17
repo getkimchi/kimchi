@@ -231,6 +231,18 @@ describe("harness config sync", () => {
 		expect(provisionHarnessConfigMock).not.toHaveBeenCalled()
 	})
 
+	it("/sync up shows the aggregate local-package warning exactly once", async () => {
+		const warning = "Local packages are not available in a remote workspace and were not copied: /Users/me/a, ./b."
+		provisionHarnessConfigMock.mockResolvedValueOnce({ ok: true, warning })
+		const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+		await runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)
+
+		expect(
+			ui.notify.mock.calls.filter(([message, severity]) => message === warning && severity === "warning"),
+		).toHaveLength(1)
+	})
+
 	it("refuses when provisionHarnessConfig returns ok: false", async () => {
 		provisionHarnessConfigMock.mockResolvedValueOnce({ ok: false, error: "boom" })
 		const { ctx, ui } = makeCtx({ cwd: syncTempDir })

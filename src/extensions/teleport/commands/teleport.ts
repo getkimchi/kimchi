@@ -321,6 +321,7 @@ export async function runTeleport(rawArgs: string, ctx: TeleportContext): Promis
 			if (!result.ok && !signal.aborted && !commandFailed) {
 				warn(ctx, `Could not sync harness config to sandbox: ${result.error}`)
 			}
+			if (result.warning && !signal.aborted && !commandFailed) warn(ctx, result.warning)
 		})
 
 		let existing: Awaited<ReturnType<typeof listSessions>>

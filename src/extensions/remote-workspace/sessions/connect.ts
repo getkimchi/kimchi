@@ -190,7 +190,7 @@ export async function provisionWorkspace(
 	creds: WorkspaceCredentials,
 	cb: ConnectCallbacks,
 	deps: Partial<ConnectDeps> = {},
-): Promise<void> {
+): Promise<string | undefined> {
 	const d = { ...DEFAULT_CONNECT_DEPS, ...deps }
 	const signal = input.signal
 	cb.onStep("Provisioning workspace")
@@ -205,6 +205,7 @@ export async function provisionWorkspace(
 		if (!signal?.aborted) cb.onNotice("warning", `${prefix}: ${errorText(err)}`)
 	}
 
+	let localPackageWarning: string | undefined
 	await Promise.all([
 		gitConfig.name || gitConfig.email
 			? d
@@ -219,7 +220,12 @@ export async function provisionWorkspace(
 		d.provisionHarnessConfig({ remoteHost: creds.host, credentials: input.credentials, signal }).then((result) => {
 			if (!result.ok && !signal?.aborted)
 				cb.onNotice("warning", `Could not sync harness config to sandbox: ${result.error}`)
+			if (result.warning) {
+				localPackageWarning = result.warning
+				if (!signal?.aborted) cb.onNotice("warning", result.warning)
+			}
 		}),
 	])
 	cb.onStepDone("Workspace provisioned")
+	return localPackageWarning
 }

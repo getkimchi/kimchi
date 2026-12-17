@@ -122,6 +122,16 @@ When `--source` is a directory, default excludes (`node_modules/`, `dist/`, `.ne
 
 On completion, a summary shows the number of files and bytes transferred.
 
+### Harness settings copied to workspaces
+
+Workspace provisioning copies the harness `settings.json` without package entries that use
+local paths, because those paths do not exist there. One warning names every omitted path:
+`Local packages are not available in a remote workspace and were not copied: <paths>.`
+The package `npm:@kimchi-dev/kimchictl`, with or without a version, is also left out silently.
+All other packages and settings transfer unchanged, and the local `settings.json` stays
+byte-for-byte unchanged. Package folders are not uploaded. Other path-based settings, including
+`extensions`, `skills`, `prompts` and `themes`, are not filtered.
+
 **Examples:**
 
 ```

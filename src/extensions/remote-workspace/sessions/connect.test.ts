@@ -344,6 +344,16 @@ describe("provisionWorkspace", () => {
 		expect(events).toEqual(["step:Provisioning workspace", "done:Workspace provisioned"])
 	})
 
+	it("shows and returns the local-package warning for the in-session notice", async () => {
+		const warning = "Local packages are not available in a remote workspace and were not copied: /Users/me/a, ./b."
+		deps.provisionHarnessConfig.mockResolvedValue({ ok: true, warning })
+		const { cb } = makeCallbacks()
+
+		await expect(provisionWorkspace(INPUT, CREDS, cb, deps)).resolves.toBe(warning)
+
+		expect(warnings(cb)).toEqual([warning])
+	})
+
 	it("only warns when provisioning fails, and still finishes the step", async () => {
 		deps.provisionGitIdentity.mockRejectedValue(new Error("identity down"))
 		deps.provisionGitCredential.mockRejectedValue("secret down")

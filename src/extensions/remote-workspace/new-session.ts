@@ -40,6 +40,7 @@ export const PROGRESS_TITLE = "Remote workspace"
 export const PREPARE_STEP = "Preparing the workspace"
 export const NO_TMUX_NOTICE =
 	"This workspace has no tmux 3.2+, so the session stops when you disconnect. Saved chats stay in the workspace."
+const LOCAL_PACKAGES_TMUX_NOTICE = "Local packages were not copied. Leave to see which."
 
 const INTERACTIVE_ONLY = "/remote-workspaces needs the interactive terminal."
 const NO_CREDENTIALS = "No credentials configured. Run `kimchi` and sign in (API key or SSO)."
@@ -319,10 +320,11 @@ export async function startNewSession(
 	let prepared: PrepareResult
 	let keeper: SessionKeeper
 	let spec: StartSpec
+	let localPackageWarning: string | undefined
 	try {
 		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
-		await provisionWorkspace(input, connected.creds, cb)
+		localPackageWarning = await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
 			runPrepare(ssh, remote, resumeDir ? { existingDir: resumeDir } : plan?.clone, ctx.signal),
@@ -349,7 +351,9 @@ export async function startNewSession(
 	// `notes` join the notice after leaving. `inSession` is shown on the remote
 	// screen, because the local TUI is hidden while the user is attached.
 	const notes: string[] = []
-	const inSession: string[] = []
+	const inSession = localPackageWarning
+		? [keeper.kind === "plain" ? localPackageWarning : LOCAL_PACKAGES_TMUX_NOTICE]
+		: []
 	if (plan?.clone && prepared.clone === "failed") {
 		const reason = lastLine(prepared.cloneError ?? "") || "unknown error"
 		const cloneFailed = `Could not clone ${plan.repo}: ${reason}. The session started in the workspace home.`
@@ -385,10 +389,11 @@ export async function openSavedChat(
 	let remote: RemoteTarget
 	let keeper: SessionKeeper
 	let spec: StartSpec
+	let localPackageWarning: string | undefined
 	try {
 		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
-		await provisionWorkspace(input, connected.creds, cb)
+		localPackageWarning = await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		const prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
 			runPrepare(ssh, remote, undefined, ctx.signal),
@@ -423,7 +428,16 @@ export async function openSavedChat(
 	} finally {
 		progress.stop()
 	}
-	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession: [], onConnecting: opts.onConnecting })
+	await enterSession(ctx, {
+		tui,
+		ssh,
+		keeper,
+		remote,
+		spec,
+		notes: [],
+		inSession: localPackageWarning ? [keeper.kind === "plain" ? localPackageWarning : LOCAL_PACKAGES_TMUX_NOTICE] : [],
+		onConnecting: opts.onConnecting,
+	})
 	return "opened"
 }
 

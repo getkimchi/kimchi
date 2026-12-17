@@ -505,6 +505,17 @@ The steps:
    terminal to `ssh -t … tmux attach`. Without tmux, see
    [Without tmux](#without-tmux).
 
+The copied `settings.json` leaves out package entries that use local paths, because those paths
+do not exist in the workspace. One warning names every omitted path:
+`Local packages are not available in a remote workspace and were not copied: <paths>.`
+It appears locally and again inside the new session. Without tmux, the full warning prints
+before kimchi starts. Tmux's short notice says `Local packages were not copied. Leave to see which.`
+This applies to new sessions, the resume row and saved chats. The package
+`npm:@kimchi-dev/kimchictl`, with or without a version, is also left out, but has no warning.
+All other packages and settings transfer unchanged, and your local `settings.json` is never
+modified. Package folders are not uploaded. Other path-based settings, including `extensions`,
+`skills`, `prompts` and `themes`, are not filtered.
+
 What the session clones depends on your current folder. Nothing is uploaded with rsync.
 
 | Your folder | The session |

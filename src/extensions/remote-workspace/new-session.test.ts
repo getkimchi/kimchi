@@ -72,6 +72,9 @@ const CREDS = { connectToken: "ctok", expiresAt: "2030-01-01T00:00:00Z", wsUrl: 
 const TARGET: WorkspaceTarget = { id: "w-1", name: "alpha", status: "active" }
 const CLONE = { httpsUrl: "https://github.com/acme/widgets.git", branch: "feat-x", dir: "widgets" }
 const PLAN = { clone: CLONE, repo: "acme/widgets", notices: ["Starting a session in alpha on acme/widgets (feat-x)."] }
+const PACKAGE_WARNING =
+	"Local packages are not available in a remote workspace and were not copied: /Users/me/a, ./relative-package."
+const PACKAGE_TMUX_NOTICE = "Local packages were not copied. Leave to see which."
 
 const CHAT: SavedChatNode = {
 	workspaceId: "w-1",
@@ -343,6 +346,19 @@ describe("startNewSession: tmux", () => {
 		expect(notices(ui, "warning")).toEqual([])
 	})
 
+	it("shows the local-package warning locally and a short notice in the attached tmux session", async () => {
+		m.provisionWorkspace.mockImplementation(async (_input, _creds, cb) => {
+			cb.onNotice("warning", PACKAGE_WARNING)
+			return PACKAGE_WARNING
+		})
+		const { ctx, ui } = makeCtx()
+
+		await startNewSession(ctx, TARGET)
+
+		expect(notices(ui, "warning")).toEqual([PACKAGE_WARNING])
+		expect(attachedCommand()).toContain(`display-message -d 4000 '${PACKAGE_TMUX_NOTICE}'`)
+	})
+
 	it("shows nothing while the terminal belongs to ssh", async () => {
 		const { ctx, ui } = makeCtx()
 		let during = -1
@@ -578,6 +594,16 @@ describe("startNewSession: resume", () => {
 		expect(attachedCommand()).toContain(
 			"cd '/home/sandbox/widgets' && exec bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi --resume'",
 		)
+	})
+
+	it("shows the local-package warning inside a plain-ssh session too", async () => {
+		state.prepare = prepareOutput({ tmux: "none" })
+		m.provisionWorkspace.mockResolvedValue(PACKAGE_WARNING)
+		const { ctx } = makeCtx()
+
+		await startNewSession(ctx, TARGET)
+
+		expect(attachedCommand()).toContain(`printf '%s\\n\\n' '${PACKAGE_WARNING} · ${NO_TMUX_NOTICE}'`)
 	})
 
 	it("uses --resume over plain ssh too", async () => {
@@ -894,6 +920,15 @@ describe("openSavedChat", () => {
 		expect(chatGoneNotice("alpha")).toBe("This chat no longer exists in alpha.")
 		expect(m.runChild).not.toHaveBeenCalled()
 		expect(m.progress.stop).toHaveBeenCalled()
+	})
+
+	it("carries the short local-package notice into the saved-chat tmux session", async () => {
+		m.provisionWorkspace.mockResolvedValue(PACKAGE_WARNING)
+		const { ctx } = makeCtx()
+
+		await expect(openSavedChat(ctx, TARGET, CHAT)).resolves.toBe("opened")
+
+		expect(attachedCommand()).toContain(`display-message -d 4000 '${PACKAGE_TMUX_NOTICE}'`)
 	})
 
 	it("runs over plain ssh without tmux, and looks for no sessions", async () => {

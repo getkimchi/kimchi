@@ -777,6 +777,19 @@ describe("runTeleport", () => {
 			expect(ui.custom).toHaveBeenCalledOnce()
 		})
 
+		it("shows the aggregate local-package warning exactly once", async () => {
+			const warning = "Local packages are not available in a remote workspace and were not copied: /Users/me/a."
+			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: true, warning })
+			const { ctx, ui } = makeCtx()
+
+			await runTeleport("mysession --workspace 22222222-2222-4222-8222-222222222222", ctx)
+
+			expect(
+				ui.notify.mock.calls.filter(([message, severity]) => message === warning && severity === "warning"),
+			).toHaveLength(1)
+			expect(ui.custom).toHaveBeenCalledOnce()
+		})
+
 		it("warns but continues when config sync fails", async () => {
 			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: false, error: "boom" })
 			const { ctx, ui } = makeCtx()
