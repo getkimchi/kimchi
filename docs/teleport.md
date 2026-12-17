@@ -1,6 +1,6 @@
 # Remote workspace commands
 
-Kimchi can connect to cloud sandboxes (workspaces). You can open a shell in a workspace, run kimchi sessions there, and sync files between your local machine and a workspace.
+Kimchi can connect to cloud sandboxes (workspaces). This page covers three commands: `/terminal` opens a shell in a workspace, `/sync` copies files between your machine and a workspace, and `/ssh-config` writes ssh aliases for your workspaces. To browse workspaces and run kimchi sessions in them, use `/remote-workspaces` (see [remote-workspace.md](remote-workspace.md)).
 
 ## Availability
 
@@ -34,7 +34,7 @@ You reference a workspace by:
 
 ### Session
 
-A **session** is a kimchi that runs in tmux inside a workspace. It keeps running after you disconnect. Without tmux 3.2 or newer in the workspace, the session stops when you disconnect.
+A **session** is kimchi running in tmux inside a workspace. It keeps running after you leave. Without tmux 3.2 or newer in the workspace, the session stops when you disconnect. `/remote-workspaces` lists, starts, attaches and stops sessions. See [remote-workspace.md](remote-workspace.md).
 
 ---
 
@@ -42,7 +42,7 @@ A **session** is a kimchi that runs in tmux inside a workspace. It keeps running
 
 ### `/terminal`
 
-Open a raw SSH shell into a workspace. This gives you a plain SSH session, useful for debugging or running one-off commands.
+Open a raw SSH shell into a workspace. It is useful for debugging or running one-off commands.
 
 ```
 /terminal [workspace]
@@ -140,39 +140,25 @@ On completion, a summary shows the number of files and bytes transferred.
 
 ---
 
-### `/remote-workspaces`
+### `/ssh-config`
 
-`/remote-workspaces` replaces `/remote-sessions`. It lists your workspaces and their sessions
-without waking any of them, and lets you open a shell, reattach, start a new session, rename
-and delete. See [remote-workspace.md](remote-workspace.md).
+Write an ssh alias for each of your workspaces, so plain `ssh` and other tools can reach them.
+
+```
+/ssh-config
+```
+
+It writes one `Host kimchi-<alias>` entry per workspace that has a host (deleted workspaces are left out) to `~/.config/kimchi/ssh_config`. It also adds an `Include` line for that file to `~/.ssh/config`, between marker comments, once. Each alias connects through `kimchi --ssh-proxy`. `/remote-workspaces` refreshes the same file each time it lists your workspaces, so you need `/ssh-config` only when you do not use `/remote-workspaces`.
 
 ---
 
-## Attached to a session
+### `/remote-workspaces`
 
-When you attach to a session with `/remote-workspaces`, kimchi gives your terminal to `ssh`. The
-screen then belongs to the kimchi in the workspace. `Ctrl+\` leaves and the session keeps
-running. See [remote-workspace.md](remote-workspace.md#attached-to-a-session).
+`/remote-workspaces` replaces `/remote-sessions`. It lists your workspaces and their sessions without waking any of them. It lets you open a shell, attach to a running session, start a new session, stop a session, rename and delete. See [remote-workspace.md](remote-workspace.md).
 
 ---
 
 ## Common workflows
-
-### Re-enter a workspace later
-
-```
-/remote-workspaces # → shows the sessions of a workspace, Enter attaches
-```
-
-### Multiple sessions in one workspace
-
-```
-/remote-workspaces # n on a workspace starts another session
-# in the session
-Ctrl+\             # leave it running, then open /remote-workspaces to pick another
-```
-
-Sessions share the same workspace filesystem but have independent chats.
 
 ### Raw SSH for debugging
 
@@ -195,21 +181,12 @@ exit                         # return to kimchi
 /sync up --workspace mybox --source ./ --target ~/project/ --dry-run
 ```
 
-### Manage sessions and workspaces
+### Use your own ssh client
 
 ```
-/remote-workspaces # two levels: workspaces, then the sessions of one workspace
-                   #   → shows the sessions of a workspace; ← goes back
-                   #   Enter on a workspace → shell; on a session → attach
-                   #   n → new session; d → delete workspace or stop session; r → rename workspace
-```
-
-### Recover from a lost connection
-
-With tmux in the workspace, the session keeps running. Reattach to it:
-
-```
-/remote-workspaces # → on the workspace, then Enter on the session
+/ssh-config
+# then, in any terminal:
+ssh kimchi-mybox
 ```
 
 ---
@@ -219,10 +196,6 @@ With tmux in the workspace, the session keeps running. Reattach to it:
 ### rsync not found
 
 If `rsync` is not on your `PATH`, `/sync` will fail with an install hint. On macOS: `brew install rsync`. On Linux: use your package manager (e.g. `apt install rsync`).
-
-### Session not found
-
-If you reference a session that no longer exists, kimchi will suggest using `/remote-workspaces` to browse available sessions. Sessions that have finished and been cleaned up server-side cannot be reattached.
 
 ### Workspace not found
 
