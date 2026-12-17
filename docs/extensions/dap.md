@@ -42,6 +42,30 @@ dap.ts (extension entry point)
 | rdbg | Ruby | stdio | `which rdbg` |
 | php-debug-adapter | PHP | stdio | `which php-debug-adapter` |
 
+## Project trust
+
+DAP detection and execution require project trust for the session cwd. While the project is untrusted, adapter discovery returns no adapters and does not run binary or module probes. This prevents discovery commands such as `python3 -c "import debugpy"` from importing code in the worktree.
+
+Deferred tool visibility is unchanged. A guessed debug tool can still receive the normal `Tool ... not found` result before the deferred reveal. After the reveal, direct and composed DAP calls made without trust return this error:
+
+```text
+DAP requires project trust because debugging executes adapter and repository code. Trust this project and retry.
+```
+
+Granting trust applies to the live session without a restart. Discovery runs again and trusted adapter controls become available. Revoking trust immediately cancels blocked startup work, terminates active DAP sessions and their adapter processes, and cleans up deferred child launches. This can discard debuggee runtime state. A debuggee that the adapter runs as a separate process is not killed. Later DAP calls return the trust error until the project is trusted again.
+
+Detection APIs require the session cwd explicitly. They must not fall back to the ACP server process cwd:
+
+```typescript
+resolveJsDebugScript(cwd: string): string | null
+adapterExists(adapter: DapAdapterConfig, cwd: string): boolean
+detectAdapters(cwd: string): DapAdapterConfig[]
+detectMissingAdapters(cwd: string): DapAdapterConfig[]
+detect?: (cwd: string) => boolean
+```
+
+The same cwd is used for trust checks, root-marker lookup, executable and module probes, and adapter process creation.
+
 ## Adapter Config Format
 
 Each adapter is defined in the `ADAPTERS` array in `adapters.ts`:

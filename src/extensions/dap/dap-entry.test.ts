@@ -13,7 +13,11 @@
 // captures `on` handlers, `registerTool` calls, and `setStatus`/`notify` calls.
 
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../project-scope-trust.js"
+import { runAsAgentWorker } from "../agent-worker-context.js"
+import { revealDeferredTool } from "../deferred-reveal.js"
+import { DAP_PROJECT_TRUST_ERROR } from "./project-trust.js"
 import type { DapAdapterConfig } from "./types.js"
 
 // =============================================================================
@@ -48,12 +52,18 @@ vi.mock("./adapters.js", () => ({
 const clientState = vi.hoisted(() => ({
 	shutdownAllCalled: false,
 	clearAllCalled: false,
+	shutdownAllCalls: 0,
+	clearAllCalls: 0,
+	getOrCreateCalled: false,
+	getOrCreateImpl: undefined as (() => Promise<unknown>) | undefined,
+	createSessionCalls: 0,
+	existingSession: undefined as { id: string } | undefined,
 	registeredTools: [] as string[],
 	toolObjects: new Map<string, { execute: (...args: unknown[]) => Promise<unknown> }>(),
 	// sessionAfterCreate lets a test substitute the object sessionRegistry
 	// .create returns — e.g. a session whose launch rejects.
 	sessionAfterCreate: undefined as
-		| { id: string; launch: () => Promise<void>; terminate: () => Promise<void> }
+		| { id: string; adapter?: DapAdapterConfig; launch: () => Promise<void>; terminate: () => Promise<void> }
 		| undefined,
 	removedSessionId: undefined as string | undefined,
 }))
@@ -62,9 +72,14 @@ vi.mock("./client.js", () => ({
 	// biome-ignore lint/complexity/useArrowFunction: vitest 4 invokes this mock with new — arrows are not constructable
 	DapClientRegistry: vi.fn().mockImplementation(function () {
 		return {
-			getOrCreate: vi.fn(async () => ({}) as unknown),
+			getOrCreate: vi.fn(async () => {
+				clientState.getOrCreateCalled = true
+				if (clientState.getOrCreateImpl) return clientState.getOrCreateImpl()
+				return {} as unknown
+			}),
 			shutdownAll: vi.fn(() => {
 				clientState.shutdownAllCalled = true
+				clientState.shutdownAllCalls++
 			}),
 			getAll: vi.fn(() => []),
 		}
@@ -75,13 +90,18 @@ vi.mock("./session.js", () => ({
 	// biome-ignore lint/complexity/useArrowFunction: vitest 4 invokes this mock with new — arrows are not constructable
 	DapSessionRegistry: vi.fn().mockImplementation(function () {
 		return {
-			create: vi.fn(() => clientState.sessionAfterCreate ?? { id: "test-session" }),
-			get: vi.fn(() => undefined),
+			create: vi.fn(() => {
+				clientState.createSessionCalls++
+				return clientState.sessionAfterCreate ?? { id: "test-session" }
+			}),
+			get: vi.fn((id: string) => (clientState.existingSession?.id === id ? clientState.existingSession : undefined)),
 			remove: vi.fn((id: string) => {
 				clientState.removedSessionId = id
 			}),
 			clearAll: vi.fn(() => {
 				clientState.clearAllCalled = true
+				clientState.clearAllCalls++
+				clientState.existingSession = undefined
 			}),
 			getActive: vi.fn(() => []),
 		}
@@ -110,6 +130,7 @@ function renderAllPromptBlocks(): string | undefined {
 
 // Import the default export AFTER mocks are set up.
 const dapExtension = (await import("../dap.js")).default
+const adapterMocks = vi.mocked(await import("./adapters.js"))
 
 // =============================================================================
 // Mock ExtensionAPI — captures event handlers and tool registrations
@@ -169,6 +190,7 @@ function createCtx(overrides?: Partial<ExtensionContext> & { ui?: Partial<Extens
 			notify: vi.fn(),
 			...overrides?.ui,
 		} as unknown as ExtensionUIContext,
+		isProjectTrusted: () => true,
 		sessionManager: {
 			getSessionId: () => "test-session-id",
 		} as unknown as ExtensionContext["sessionManager"],
@@ -207,6 +229,23 @@ const DEBUGPY: DapAdapterConfig = {
 	launchType: "python",
 }
 
+async function executeRegisteredTool(
+	name: string,
+	params: Record<string, unknown>,
+	ctx: ExtensionContext,
+): Promise<string> {
+	const tool = clientState.toolObjects.get(name)
+	if (!tool) throw new Error(`Tool ${name} was not registered`)
+	const result = (await tool.execute("tc-trust", params, undefined, undefined, ctx)) as {
+		content: Array<{ type: string; text: string }>
+	}
+	return result.content[0].text
+}
+
+async function flushTrustChange(): Promise<void> {
+	await Promise.resolve()
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -215,17 +254,258 @@ describe("DAP extension entry point", () => {
 	let mock: ReturnType<typeof createMockPi>
 
 	beforeEach(() => {
+		vi.clearAllMocks()
+		resetProjectScopeTrustForTests()
+		setProjectScopeTrusted("/tmp/test", true)
 		mock = createMockPi()
 		adapterState.active = []
 		adapterState.missing = []
 		clientState.shutdownAllCalled = false
 		clientState.clearAllCalled = false
+		clientState.shutdownAllCalls = 0
+		clientState.clearAllCalls = 0
+		clientState.getOrCreateCalled = false
+		clientState.getOrCreateImpl = undefined
+		clientState.createSessionCalls = 0
+		clientState.existingSession = undefined
 		clientState.registeredTools = []
 		clientState.toolObjects = new Map()
 		clientState.sessionAfterCreate = undefined
 		clientState.removedSessionId = undefined
 		promptBlocks.blocks = []
 		dapExtension(mock.pi)
+	})
+
+	afterEach(async () => {
+		await mock.handlers.session_shutdown?.()
+		resetProjectScopeTrustForTests()
+	})
+
+	describe("project trust lifecycle", () => {
+		it("does not probe adapters during factory construction", () => {
+			expect(adapterMocks.detectAdapters).not.toHaveBeenCalled()
+			expect(adapterMocks.detectMissingAdapters).not.toHaveBeenCalled()
+		})
+
+		it("keeps an untrusted startup inert", async () => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx({ isProjectTrusted: () => false })
+
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+
+			expect(adapterMocks.detectAdapters).not.toHaveBeenCalled()
+			expect(adapterMocks.detectMissingAdapters).not.toHaveBeenCalled()
+			expect(ctx.ui?.setStatus).toHaveBeenCalledWith("dap", undefined)
+			expect(renderAllPromptBlocks()).toBeUndefined()
+		})
+
+		it("initializes trust and detection for a trusted inline worker", async () => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx()
+
+			await runAsAgentWorker(async () => {
+				await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			})
+
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(1)
+			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect([...mock.activeTools]).toContain("debug_launch")
+		})
+
+		it("keeps an untrusted inline worker blocked", async () => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx({ isProjectTrusted: () => false })
+
+			await runAsAgentWorker(async () => {
+				await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			})
+
+			expect(adapterMocks.detectAdapters).not.toHaveBeenCalled()
+			expect(renderAllPromptBlocks()).toBeUndefined()
+			expect(await executeRegisteredTool("debug_launch", { program: "/test/app.ts" }, ctx)).toContain(
+				DAP_PROJECT_TRUST_ERROR,
+			)
+		})
+
+		it("refreshes detection and footer when a new trusted session changes cwd", async () => {
+			setProjectScopeTrusted("/tmp/test-a", true)
+			setProjectScopeTrusted("/tmp/test-b", true)
+			adapterState.active = [JS_DEBUG]
+			const firstCtx = createCtx({ cwd: "/tmp/test-a" })
+			await mock.handlers.session_start?.({ type: "session_start" }, firstCtx)
+			expect(firstCtx.ui?.setStatus).toHaveBeenLastCalledWith("dap", "DAP: js-debug")
+
+			adapterState.active = [DLV]
+			const secondCtx = createCtx({ cwd: "/tmp/test-b" })
+			await mock.handlers.session_start?.({ type: "session_start" }, secondCtx)
+
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(2)
+			expect(adapterMocks.detectAdapters).toHaveBeenLastCalledWith("/tmp/test-b")
+			expect(adapterMocks.detectMissingAdapters).toHaveBeenLastCalledWith("/tmp/test-b")
+			expect(secondCtx.ui?.setStatus).toHaveBeenLastCalledWith("dap", "DAP: dlv")
+			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+
+			adapterMocks.detectAdapters.mockClear()
+			adapterMocks.detectMissingAdapters.mockClear()
+			setProjectScopeTrusted(secondCtx.cwd, true)
+			await flushTrustChange()
+			expect(adapterMocks.detectAdapters).not.toHaveBeenCalled()
+			expect(adapterMocks.detectMissingAdapters).not.toHaveBeenCalled()
+		})
+
+		it("refreshes detection and footer when a trusted session restarts after shutdown", async () => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx()
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			await mock.handlers.session_shutdown?.()
+
+			adapterState.active = [DLV]
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(2)
+			expect(adapterMocks.detectMissingAdapters).toHaveBeenCalledTimes(2)
+			expect(ctx.ui?.setStatus).toHaveBeenLastCalledWith("dap", "DAP: dlv")
+			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+		})
+
+		it("detects on grant, clears state on revoke, and launches after regrant", async () => {
+			const ctx = createCtx({ isProjectTrusted: () => false })
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			adapterMocks.detectAdapters.mockClear()
+			adapterMocks.detectMissingAdapters.mockClear()
+			adapterState.active = [DLV]
+
+			setProjectScopeTrusted(ctx.cwd, true)
+			await flushTrustChange()
+
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(1)
+			expect(adapterMocks.detectMissingAdapters).toHaveBeenCalledTimes(1)
+			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect([...mock.activeTools]).not.toContain("debug_launch")
+			await mock.handlers.tool_call?.({ toolName: "debug_launch" }, ctx)
+			expect(renderAllPromptBlocks()).toContain("### Go Debugging")
+
+			setProjectScopeTrusted(ctx.cwd, true)
+			await flushTrustChange()
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(1)
+
+			setProjectScopeTrusted(ctx.cwd, false)
+			await flushTrustChange()
+
+			expect(clientState.clearAllCalls).toBe(1)
+			expect(clientState.shutdownAllCalls).toBe(1)
+			expect(ctx.ui?.setStatus).toHaveBeenLastCalledWith("dap", undefined)
+			expect(renderAllPromptBlocks()).toBeUndefined()
+			expect([...mock.activeTools]).not.toContain("debug_launch")
+
+			adapterState.active = [JS_DEBUG]
+			clientState.sessionAfterCreate = {
+				id: "test-session",
+				adapter: JS_DEBUG,
+				launch: () => Promise.resolve(),
+				terminate: () => Promise.resolve(),
+			}
+			setProjectScopeTrusted(ctx.cwd, true)
+			await flushTrustChange()
+
+			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(2)
+			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect(renderAllPromptBlocks()).not.toContain("### Go Debugging")
+			expect(await executeRegisteredTool("debug_launch", { program: "/test/app.ts" }, ctx)).toContain(
+				"session_id: test-session",
+			)
+			expect(clientState.getOrCreateCalled).toBe(true)
+		})
+
+		it.each([
+			"debug_launch",
+			"debug_state_at",
+		])("returns the trust error from %s before adapter resolution or client creation", async (toolName) => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx({ isProjectTrusted: () => false })
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			adapterMocks.allAdapters.mockClear()
+			adapterMocks.resolveAdapterForProgram.mockClear()
+
+			const params = toolName === "debug_launch" ? { program: "/test/app.ts" } : { file: "/test/app.ts", line: 1 }
+			const output = await executeRegisteredTool(toolName, params, ctx)
+
+			expect(output).toContain(DAP_PROJECT_TRUST_ERROR)
+			expect(adapterMocks.allAdapters).not.toHaveBeenCalled()
+			expect(adapterMocks.resolveAdapterForProgram).not.toHaveBeenCalled()
+			expect(clientState.getOrCreateCalled).toBe(false)
+		})
+
+		it("kills a client returned after revocation instead of constructing a session", async () => {
+			adapterState.active = [JS_DEBUG]
+			const ctx = createCtx()
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			const kill = vi.fn()
+			let resolveClient!: () => void
+			clientState.getOrCreateImpl = () =>
+				new Promise((resolve) => {
+					resolveClient = () => resolve({ proc: { kill } })
+				})
+
+			const launch = executeRegisteredTool("debug_launch", { program: "/test/app.ts" }, ctx)
+			setProjectScopeTrusted(ctx.cwd, false)
+			await flushTrustChange()
+			resolveClient()
+
+			expect(await launch).toContain(DAP_PROJECT_TRUST_ERROR)
+			expect(kill).toHaveBeenCalledTimes(1)
+			expect(clientState.createSessionCalls).toBe(0)
+		})
+
+		it("returns the trust error for primitive and composed existing-session activity after the revocation listener clears the registry", async () => {
+			const ctx = createCtx()
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			clientState.existingSession = { id: "existing-session" }
+			setProjectScopeTrusted(ctx.cwd, false)
+			await flushTrustChange()
+
+			const primitive = await executeRegisteredTool("debug_continue", { session_id: "existing-session" }, ctx)
+			const composed = await executeRegisteredTool(
+				"debug_state_at",
+				{ session_id: "existing-session", file: "/test/app.ts", line: 1 },
+				ctx,
+			)
+
+			expect(primitive).toContain(DAP_PROJECT_TRUST_ERROR)
+			expect(composed).toContain(DAP_PROJECT_TRUST_ERROR)
+			expect(primitive).not.toContain("No DAP session found")
+			expect(composed).not.toContain("No DAP session found")
+		})
+
+		it("preserves deferred reveal while execution enforces trust", async () => {
+			const ctx = createCtx({ isProjectTrusted: () => false })
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			expect([...mock.activeTools]).not.toContain("debug_launch")
+
+			expect(revealDeferredTool("debug_launch")).toBeDefined()
+			expect([...mock.activeTools]).toContain("debug_launch")
+			expect(await executeRegisteredTool("debug_launch", { program: "/test/app.ts" }, ctx)).toContain(
+				DAP_PROJECT_TRUST_ERROR,
+			)
+			expect([...mock.activeTools]).toContain("debug_launch")
+		})
+
+		it("unsubscribes from trust changes before shutdown cleanup", async () => {
+			const ctx = createCtx()
+			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
+			await mock.handlers.session_shutdown?.()
+			expect(clientState.clearAllCalls).toBe(1)
+			expect(clientState.shutdownAllCalls).toBe(1)
+			adapterMocks.detectAdapters.mockClear()
+
+			setProjectScopeTrusted(ctx.cwd, false)
+			setProjectScopeTrusted(ctx.cwd, true)
+			await flushTrustChange()
+
+			expect(clientState.clearAllCalls).toBe(1)
+			expect(clientState.shutdownAllCalls).toBe(1)
+			expect(adapterMocks.detectAdapters).not.toHaveBeenCalled()
+		})
 	})
 
 	describe("session_start — status footer", () => {

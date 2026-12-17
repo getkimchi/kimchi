@@ -81,10 +81,36 @@ const projectScopeTrustByCwd = new Map<string, boolean>()
 const projectWorkspaceCodeAllowedByCwd = new Map<string, boolean>()
 /** Exact cwds whose workspace-code denial came from automatic no-resource trust. */
 const automaticWorkspaceCodeDenials = new Set<string>()
+const projectScopeTrustListeners = new Set<() => void>()
+let projectScopeTrustNotificationPending = false
+
+function scheduleProjectScopeTrustNotification(): void {
+	if (projectScopeTrustNotificationPending) return
+	projectScopeTrustNotificationPending = true
+	queueMicrotask(() => {
+		projectScopeTrustNotificationPending = false
+		for (const listener of [...projectScopeTrustListeners]) {
+			try {
+				listener()
+			} catch {
+				// A listener failure must not block trust updates for other listeners.
+			}
+		}
+	})
+}
+
+/** Subscribe to batched project-trust changes. Returns an idempotent unsubscribe function. */
+export function subscribeProjectScopeTrustChanged(listener: () => void): () => void {
+	projectScopeTrustListeners.add(listener)
+	return () => {
+		projectScopeTrustListeners.delete(listener)
+	}
+}
 
 /** Record the project-trust decision for a session cwd. */
 export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
 	projectScopeTrustByCwd.set(resolve(cwd), trusted)
+	scheduleProjectScopeTrustNotification()
 }
 
 /**
@@ -97,6 +123,7 @@ export function clearProjectScopeTrust(cwd: string): void {
 	projectScopeTrustByCwd.delete(resolvedCwd)
 	projectWorkspaceCodeAllowedByCwd.delete(resolvedCwd)
 	automaticWorkspaceCodeDenials.delete(resolvedCwd)
+	scheduleProjectScopeTrustNotification()
 }
 
 /** Record an intentional workspace-code decision for a session cwd. */
