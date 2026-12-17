@@ -59,10 +59,10 @@ const BUDGET = {
 	 *  design, trim before growing further. */
 	systemPromptInteractive: 3400,
 	/** buildSystemPrompt, headless variant (hasUserLoop: false — --print, json,
-	 *  piped IO; what TB2.1 exercises). Raised from 1120 for the #1474
-	 *  product-identity intro; measured 1132
-	 *  (includes the ## Language section). */
-	systemPromptHeadless: 1140,
+	 *  piped IO; what TB2.1 exercises). Frozen-environment labels add 56
+	 *  characters (14 estimated tokens) to the two date/repository fields;
+	 *  measured 1153 including the ## Language section. */
+	systemPromptHeadless: 1160,
 	/** Sum of name + description chars across resources/skills frontmatter,
 	 * including create-skill (gh/glab guidance lives in behaviour bodies, not
 	 * bundled skills). Rendered as a Codex-style markdown catalog (name +
