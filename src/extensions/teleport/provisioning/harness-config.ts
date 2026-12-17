@@ -1,6 +1,11 @@
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { BearerCredentials } from "../../../auth/gateway-credentials.js"
+import { readJson } from "../../../config/json.js"
 import { getAgentConfigDir } from "../../../config.js"
 import { SANDBOX_HOME, SANDBOX_USER } from "./constants.js"
+import { filterPackagesForRemote } from "./local-packages.js"
 import { formatRsyncFailure, runRsync } from "./rsync-runner.js"
 
 /** Allowlist — only these transfer. --files-from is case-sensitive, so a
@@ -28,6 +33,76 @@ export const REMOTE_HARNESS_CONFIG_DIR = `${SANDBOX_HOME}/.config/kimchi/harness
 export interface ProvisionHarnessConfigResult {
 	ok: boolean
 	error?: string
+	/** Local package sources left out of the remote settings. Always set on success. */
+	omittedLocalPackages?: string[]
+}
+
+interface PreparedHarnessConfig {
+	sourceDir: string
+	omittedLocalPackages: string[]
+	cleanup(): void
+}
+
+/**
+ * Returns the directory to rsync. The original config dir is used unless
+ * settings.json lists packages that must not reach the remote copy. Then an
+ * allowlisted temporary copy holds sanitized settings. Unreadable or
+ * malformed settings keep the old behavior (copy as is).
+ */
+function prepareHarnessConfig(localConfigDir: string): PreparedHarnessConfig {
+	const original: PreparedHarnessConfig = {
+		sourceDir: localConfigDir,
+		omittedLocalPackages: [],
+		cleanup: () => {},
+	}
+	const settingsPath = join(localConfigDir, "settings.json")
+	if (!existsSync(settingsPath)) return original
+
+	let filtered: ReturnType<typeof filterPackagesForRemote>
+	try {
+		filtered = filterPackagesForRemote(readJson(settingsPath))
+	} catch {
+		return original
+	}
+	if (!filtered.changed) return original
+
+	const tempDir = mkdtempSync(join(tmpdir(), "kimchi-harness-config-"))
+	const cleanup = () => {
+		try {
+			rmSync(tempDir, { recursive: true, force: true })
+		} catch {
+			// Cleanup failure must not mask the primary result.
+		}
+	}
+	try {
+		for (const entry of HARNESS_CONFIG_ALLOWLIST) {
+			const name = entry.replace(/\/$/, "")
+			if (name === "settings.json") continue
+			const from = join(localConfigDir, name)
+			if (existsSync(from)) {
+				cpSync(from, join(tempDir, name), {
+					recursive: true,
+					preserveTimestamps: true,
+					verbatimSymlinks: true,
+				})
+				restoreDirectoryTimes(from, join(tempDir, name))
+			}
+		}
+		writeFileSync(join(tempDir, "settings.json"), `${JSON.stringify(filtered.settings, null, 2)}\n`)
+	} catch (err) {
+		cleanup()
+		throw err
+	}
+	return { sourceDir: tempDir, omittedLocalPackages: filtered.localSources, cleanup }
+}
+
+// cpSync's preserveTimestamps keeps file times only on Linux, so set directory
+// times here. Children go first because writing them changes the parent's mtime.
+function restoreDirectoryTimes(from: string, to: string): void {
+	const stat = lstatSync(from)
+	if (!stat.isDirectory()) return
+	for (const child of readdirSync(from)) restoreDirectoryTimes(join(from, child), join(to, child))
+	utimesSync(to, stat.atime, stat.mtime)
 }
 
 /**
@@ -50,7 +125,12 @@ export async function provisionHarnessConfig(args: {
 	credentials: BearerCredentials
 	signal?: AbortSignal
 }): Promise<ProvisionHarnessConfigResult> {
-	const localConfigDir = getAgentConfigDir()
+	let prepared: PreparedHarnessConfig
+	try {
+		prepared = prepareHarnessConfig(getAgentConfigDir())
+	} catch (err) {
+		return { ok: false, error: err instanceof Error ? err.message : String(err) }
+	}
 	try {
 		await runRsync({
 			// Trailing slash is load-bearing: without it rsync copies the `harness`
@@ -58,7 +138,7 @@ export async function provisionHarnessConfig(args: {
 			// nesting it as .../harness/harness/settings.json instead of
 			// .../harness/settings.json. The trailing slash copies the dir's
 			// *contents* into the dest.
-			localPath: `${localConfigDir}/`,
+			localPath: `${prepared.sourceDir}/`,
 			remotePath: REMOTE_HARNESS_CONFIG_DIR,
 			isSourceDirectory: true,
 			remoteHost: args.remoteHost,
@@ -68,9 +148,11 @@ export async function provisionHarnessConfig(args: {
 			deleteExtraneous: false,
 			signal: args.signal,
 		})
-		return { ok: true }
+		return { ok: true, omittedLocalPackages: prepared.omittedLocalPackages }
 	} catch (err) {
 		if (args.signal?.aborted) throw err
 		return { ok: false, error: formatRsyncFailure(err) }
+	} finally {
+		prepared.cleanup()
 	}
 }

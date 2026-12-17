@@ -530,6 +530,50 @@ when the mode came from a launch flag. This includes YOLO. The org policy still 
 workspace. The resume row and saved chats do not get the local mode: a saved chat keeps its own
 mode.
 
+### Local packages in the harness config
+
+Kimchi copies `settings.json` from your harness config to the workspace. Before the copy, it
+takes out the `packages` entries that point to a local path: an absolute path, a relative path,
+a bare path or a `file:` URL. These paths are on your computer, so the workspace cannot load
+them. Kimchi also takes out `npm:@kimchi-dev/kimchictl` (any version) without a notice, because
+nothing in the workspace uses it. Other `packages` entries, such as `npm:` and `git:` sources,
+are copied. All other settings are copied as they are, also when they hold local paths.
+
+Your local `settings.json` does not change. Kimchi writes the filtered copy to a temporary
+folder and cleans it up on a best-effort basis after the copy.
+
+When at least one local package was left out, kimchi shows one warning before the session
+starts. It lists every source that was left out, as it is written in `settings.json`:
+
+```
+Local packages not copied to this workspace:
+  ./packages/team-tools
+  file:///Users/me/my-package
+
+Kimchi will not load these packages from the copied settings. Your local settings.json is unchanged.
+Use npm:/git: sources, or install and configure the packages in the workspace.
+```
+
+The warning stays in the local chat, so you can read it after you leave the session. The remote
+screen shows the same event:
+
+- With tmux, the bottom line shows a short form for 4 seconds, or until you press a key:
+  `2 local packages not copied: team-tools, my-package. Leave to see details.` Each package is
+  named by the last part of its path.
+- Without tmux, the full warning is printed on one line before kimchi starts.
+
+These messages are added to the clone and no-tmux messages, joined with ` · `. They do not
+replace them.
+
+- No local package left out: no package message.
+- The config copy failed: no package message. Kimchi shows its usual
+  `Could not sync harness config to sandbox: <reason>` warning.
+- Opening a saved chat copies the config too, so it shows the same messages as a new session.
+- Reattaching to a running session copies nothing, so it shows no package message.
+
+Kimchi does not check whether the same path exists in the workspace. It always leaves local
+packages out.
+
 ### Attached to a session
 
 While you are attached, the screen belongs to the kimchi in the workspace. tmux shows one line
@@ -563,7 +607,9 @@ handover that is not a warning (`Using the existing folder ~/<repo>.`) is added 
 What you need to know inside the session is also shown on the remote screen. With tmux, a
 failed clone replaces the bottom line for 4 seconds, or until you press a key, with
 `Could not clone <owner/repo>. Started in home. Leave to see why.` Without tmux, the full text
-of the failed clone and the missing tmux is printed before kimchi starts.
+of the failed clone and the missing tmux is printed before kimchi starts. Local packages that
+were not copied are shown the same way, see
+[Local packages in the harness config](#local-packages-in-the-harness-config).
 
 A hibernated workspace stops every process, so its tmux sessions end too. The chats stay
 saved. To continue one, open the workspace with `→` and press `Enter` on

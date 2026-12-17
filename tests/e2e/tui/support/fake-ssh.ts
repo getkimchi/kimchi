@@ -40,6 +40,8 @@ export interface FakeSshState {
 	chatsHeld?: boolean
 	/** How long every tmux session list takes. */
 	listDelayMs?: number
+	/** Accept rsync copies into a fake remote root (see `remoteRoot`). Default false: rsync fails. */
+	rsync?: boolean
 }
 
 export interface FakeSshFileState {
@@ -51,12 +53,15 @@ export interface FakeSshFileState {
 	chatsDelayMs: number
 	chatsHeld: boolean
 	listDelayMs: number
+	rsync: boolean
 	/** Every remote command, in order. */
 	log: string[]
 }
 
 export interface FakeSsh {
 	env: { PATH: string; KIMCHI_FAKE_SSH_STATE: string }
+	/** Where an accepted rsync writes: a remote path maps to `<remoteRoot><path>`. */
+	remoteRoot: string
 	read(): FakeSshFileState
 	/** Change the state; the next ssh call sees it. */
 	update(change: (state: Omit<FakeSshFileState, "log">) => void): void
@@ -135,6 +140,13 @@ if (command === "bash -s") {
 		}
 	})
 	lines.on("close", () => done(0))
+} else if (command.startsWith("rsync") && state.rsync) {
+	// The local rsync serves the remote side; only the destination moves under the fake root.
+	const args = command.split(" ").filter(Boolean)
+	const dest = require("node:path").join(statePath + ".remote", args[args.length - 1])
+	fs.mkdirSync(dest, { recursive: true })
+	const child = require("node:child_process").spawn("rsync", [...args.slice(1, -1), dest], { stdio: "inherit" })
+	child.on("exit", (code) => done(code ?? 1))
 } else if (command.startsWith("rsync")) {
 	process.stderr.write("fake ssh: no rsync here\n")
 	done(1)
@@ -211,12 +223,14 @@ export function installFakeSsh(homeDir: string, initial: FakeSshState): FakeSsh 
 		chatsDelayMs: initial.chatsDelayMs ?? 0,
 		chatsHeld: initial.chatsHeld ?? false,
 		listDelayMs: initial.listDelayMs ?? 0,
+		rsync: initial.rsync ?? false,
 	}
 	writeFileSync(statePath, JSON.stringify(state, null, 2))
 	const readState = () => JSON.parse(readFileSync(statePath, "utf-8")) as Omit<FakeSshFileState, "log">
 
 	return {
 		env: { PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`, KIMCHI_FAKE_SSH_STATE: statePath },
+		remoteRoot: `${statePath}.remote`,
 		update: (change) => {
 			const next = readState()
 			change(next)
