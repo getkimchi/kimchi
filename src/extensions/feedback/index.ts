@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
+import { isApplyingStartModel } from "../auto-model/start-model.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 
@@ -220,6 +221,8 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 		// Only react when the new model is a concrete model.
 		const newModel = event.model
 		if (isAutoRoutedModel(newModel)) return
+		// A remote workspace session taking over the local model is not a switch the user made.
+		if (isApplyingStartModel()) return
 
 		const modelId = newModel.id
 		const modelName = newModel.name ?? newModel.id

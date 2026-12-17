@@ -1127,6 +1127,69 @@ describe("permission mode of the remote session", () => {
 	})
 })
 
+describe("model of the remote session", () => {
+	const ENV = "KIMCHI_START_MODEL"
+	const LOCAL = "kimchi-dev/kimi-k2.6"
+	const createdCommand = () => execCommands().find((c) => c.includes(" new-session ")) ?? ""
+
+	it("a new session with tmux starts on the local model", async () => {
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain(" -e 'KIMCHI_START_MODEL=kimchi-dev/kimi-k2.6' -- bash -lc '")
+		expect(attachedCommand()).not.toContain(ENV)
+	})
+
+	it("a new session without tmux starts on the local model", async () => {
+		state.prepare = prepareOutput({ tmux: "none" })
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(
+			"cd '/home/sandbox/widgets' && export KIMCHI_START_MODEL='kimchi-dev/kimi-k2.6' && exec bash -lc '",
+		)
+	})
+
+	it("reads the model when the session starts, not when the context is built", async () => {
+		let model = LOCAL
+		const { ctx } = makeCtx({ getModel: () => model })
+		model = "kimchi-dev/zai-org/GLM-5.1-FP8"
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain("'KIMCHI_START_MODEL=kimchi-dev/zai-org/GLM-5.1-FP8'")
+	})
+
+	it.each([
+		["no local model is selected", { getModel: () => undefined }],
+		["the context cannot tell the model", {}],
+	])("passes nothing when %s", async (_label, over) => {
+		const { ctx } = makeCtx(over)
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).not.toBe("")
+		expect(createdCommand()).not.toContain(ENV)
+	})
+
+	describe.each([
+		["with tmux", "tmux 3.4"],
+		["without tmux", "none"],
+	])("%s", (_label, tmux) => {
+		it.each([
+			["the resume row", (ctx: TeleportContext) => startNewSession(ctx, TARGET, { resume: true })],
+			["a saved chat", (ctx: TeleportContext) => openSavedChat(ctx, TARGET, CHAT)],
+		])("%s passes nothing", async (_action, run) => {
+			state.prepare = prepareOutput({ tmux, clone: "none", cwd: "/home/sandbox" })
+			const { ctx } = makeCtx({ getModel: () => LOCAL })
+			await run(ctx)
+			expect(m.runChild).toHaveBeenCalledTimes(1)
+			expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
+		})
+	})
+
+	it("reattaching passes nothing", async () => {
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
+		await attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" })
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
+	})
+})
+
 describe("onConnecting", () => {
 	type Run = (ctx: TeleportContext, onConnecting: () => void) => Promise<unknown>
 	const flows: Array<[string, Run]> = [

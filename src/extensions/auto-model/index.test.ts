@@ -74,6 +74,7 @@ vi.mock(import("../../config/settings.js"), async (importOriginal) => {
 })
 
 import { entryRenderOptions } from "../__mocks__/keybinding-hints.js"
+import { START_MODEL_ENV_KEY } from "./constants.js"
 import autoModelExtension, {
 	_resetAutoModelNoticeCache,
 	createAutoModelRoutingExtension,
@@ -81,6 +82,7 @@ import autoModelExtension, {
 	ROUTED_MODEL_RESOLUTION_ENTRY,
 	sessionSelectsRoutedAuto,
 } from "./index.js"
+import { isApplyingStartModel } from "./start-model.js"
 import { clearAutoRoutingState, getAutoRoutingState } from "./state.js"
 
 const SESSION_ID = "session-1"
@@ -1324,5 +1326,313 @@ describe("main-session CLI model selection", () => {
 		await extension.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "startup" }, c)
 
 		expect(setModel).not.toHaveBeenCalled()
+	})
+})
+
+describe("start model from a remote-workspace launch", () => {
+	const TARGET = "kimi-k2.6"
+	const SIGN_IN_TAIL = "To use it here, sign in with /login."
+
+	beforeEach(() => {
+		populateCliArgs([])
+		settingsStubs.getDefaultModel.mockReturnValue(undefined)
+		settingsStubs.getDefaultProvider.mockReturnValue(undefined)
+	})
+
+	afterEach(() => {
+		delete process.env[START_MODEL_ENV_KEY]
+	})
+
+	function auto(): Model<Api> {
+		return model("auto", { name: "Auto" })
+	}
+
+	/** kimchi-dev models by id; `provider/id` pairs must match exactly, as in the real registry. */
+	function registry(served: Model<Api>[], hasConfiguredAuth: (m: Model<Api>) => boolean = () => true) {
+		return {
+			find: (provider: string, id: string) => served.find((m) => m.provider === provider && m.id === id),
+			getAll: () => served,
+			getAvailable: () => served,
+			hasConfiguredAuth,
+		}
+	}
+
+	function launch(
+		startModel: string | undefined,
+		ctxOverride: Parameters<typeof createContext>[0] = {},
+		factory: ExtensionFactory = autoModelExtension,
+	) {
+		if (startModel !== undefined) process.env[START_MODEL_ENV_KEY] = startModel
+		const extension = createExtensionApi()
+		factory(extension.api)
+		const c = createContext({
+			model: model("kimi-k2.5"),
+			modelRegistry: registry([auto(), model(TARGET, { name: "Kimi K2.6" })]),
+			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
+			...ctxOverride,
+		})
+		const start = (reason: "startup" | "new" = "startup") =>
+			extension.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason }, c)
+		return { ...extension, ctx: c, start }
+	}
+
+	it("marks the switch as a start model while setModel runs", async () => {
+		const { setModel, start } = launch(`kimchi-dev/${TARGET}`)
+		const marked: boolean[] = []
+		setModel.mockImplementation(async () => {
+			marked.push(isApplyingStartModel())
+			return true
+		})
+
+		await start()
+
+		expect(marked).toEqual([true])
+		expect(isApplyingStartModel()).toBe(false)
+	})
+
+	it("starts on the start model without saving it or showing a notice", async () => {
+		const { setModel, ctx: c, start } = launch(`kimchi-dev/${TARGET}`)
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledOnce()
+		expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: TARGET }))
+		expect(c.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("starts on the start model in a gated org and does not install the gated default", async () => {
+		const gated = model("deepseek-v4-flash")
+		const target = model(TARGET)
+		const { setModel, start } = launch(`kimchi-dev/${TARGET}`, { modelRegistry: registry([gated, target]) })
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledOnce()
+		expect(setModel).toHaveBeenCalledWith(target)
+	})
+
+	it("finds a start model whose id contains a slash", async () => {
+		const target = model("zai-org/GLM-5.1-FP8")
+		const { setModel, start } = launch("kimchi-dev/zai-org/GLM-5.1-FP8", {
+			modelRegistry: registry([auto(), target]),
+		})
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledWith(target)
+	})
+
+	it("finds a start model whose provider contains a slash", async () => {
+		const claude = model("claude-sonnet-5-5", { provider: "kimchi-dev/anthropic" })
+		const {
+			setModel,
+			ctx: c,
+			start,
+		} = launch("kimchi-dev/anthropic/claude-sonnet-5-5", {
+			modelRegistry: registry([auto(), claude]),
+		})
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledWith(claude)
+		expect(c.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("falls back to Auto and says so when the start model is not served", async () => {
+		const { setModel, ctx: c, start } = launch("kimchi-dev/gone-model")
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledOnce()
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			"Your local model kimchi-dev/gone-model is not available in this workspace. This session uses Auto.",
+			"info",
+		)
+	})
+
+	it("treats a malformed value as not available", async () => {
+		const { ctx: c, start } = launch("no-slash")
+
+		await start()
+
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			"Your local model no-slash is not available in this workspace. This session uses Auto.",
+			"info",
+		)
+	})
+
+	it("falls back and asks for a sign-in when the provider has no credentials here", async () => {
+		const personal = model("gpt-5", { provider: "openai-codex" })
+		const {
+			setModel,
+			ctx: c,
+			start,
+		} = launch("openai-codex/gpt-5", {
+			modelRegistry: registry([auto(), personal], (m) => m.provider !== "openai-codex"),
+		})
+
+		await start()
+
+		expect(setModel).not.toHaveBeenCalledWith(personal)
+		expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledOnce()
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			`Your local model openai-codex/gpt-5 needs a sign-in for openai-codex, and this workspace does not have one. This session uses Auto. ${SIGN_IN_TAIL}`,
+			"info",
+		)
+	})
+
+	it("falls back and asks for a sign-in when setModel refuses the start model", async () => {
+		const { setModel, ctx: c, start } = launch(`kimchi-dev/${TARGET}`)
+		setModel.mockImplementation(async (m) => m.id !== TARGET)
+
+		await start()
+
+		expect(setModel).toHaveBeenLastCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			`Your local model kimchi-dev/${TARGET} needs a sign-in for kimchi-dev, and this workspace does not have one. This session uses Auto. ${SIGN_IN_TAIL}`,
+			"info",
+		)
+	})
+
+	it("falls back and asks for a sign-in when setModel throws for the start model", async () => {
+		// Upstream throws "No API key" when a stored credential cannot be used.
+		const { setModel, ctx: c, start } = launch(`kimchi-dev/${TARGET}`)
+		setModel.mockImplementation(async (m) => {
+			if (m.id === TARGET) throw new Error(`No API key for kimchi-dev/${TARGET}`)
+			return true
+		})
+
+		await start()
+
+		expect(setModel).toHaveBeenLastCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			`Your local model kimchi-dev/${TARGET} needs a sign-in for kimchi-dev, and this workspace does not have one. This session uses Auto. ${SIGN_IN_TAIL}`,
+			"info",
+		)
+	})
+
+	it("names the current model when the session already runs on the default", async () => {
+		const { setModel, ctx: c, start } = launch("kimchi-dev/gone-model", { model: auto() })
+
+		await start()
+
+		expect(setModel).not.toHaveBeenCalled()
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			"Your local model kimchi-dev/gone-model is not available in this workspace. This session uses Auto.",
+			"info",
+		)
+	})
+
+	it("leaves out the model sentence when no model is selected after the fallback", async () => {
+		const { ctx: c, start } = launch("kimchi-dev/gone-model", { model: undefined, modelRegistry: registry([]) })
+
+		await start()
+
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			"Your local model kimchi-dev/gone-model is not available in this workspace.",
+			"info",
+		)
+	})
+
+	it("ignores the start model when --model is given", async () => {
+		populateCliArgs(["--model", "kimi-k2.5"])
+		const { setModel, ctx: c, start } = launch(`kimchi-dev/${TARGET}`)
+
+		await start()
+
+		expect(setModel).not.toHaveBeenCalled()
+		expect(c.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("ignores the start model on a resumed session", async () => {
+		const entries: SessionEntry[] = [
+			{
+				type: "message",
+				id: "user-1",
+				parentId: null,
+				timestamp: new Date().toISOString(),
+				message: { role: "user", content: "hi", timestamp: Date.now() },
+			},
+		]
+		const {
+			setModel,
+			ctx: c,
+			start,
+		} = launch(`kimchi-dev/${TARGET}`, {
+			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => entries },
+		})
+
+		await start()
+
+		expect(setModel).not.toHaveBeenCalled()
+		expect(c.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("uses the start model only for the first session: /new goes back to the default", async () => {
+		const { setModel, start } = launch(`kimchi-dev/${TARGET}`)
+
+		await start("startup")
+		setModel.mockClear()
+		await start("new")
+
+		expect(setModel).toHaveBeenCalledOnce()
+		expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+	})
+
+	it("removes the env var when the extension loads", () => {
+		launch(`kimchi-dev/${TARGET}`)
+
+		expect(process.env[START_MODEL_ENV_KEY]).toBeUndefined()
+	})
+
+	it("is ignored by a subagent instance", async () => {
+		const { setModel, start } = launch(`kimchi-dev/${TARGET}`, {}, createAutoModelRoutingExtension())
+
+		await start()
+
+		expect(setModel).not.toHaveBeenCalled()
+	})
+
+	describe("with a saved default the catalog no longer serves", () => {
+		beforeEach(() => {
+			settingsStubs.getDefaultProvider.mockReturnValue("kimchi-dev")
+			settingsStubs.getDefaultModel.mockReturnValue("sunset-model")
+		})
+
+		it("uses the start model and leaves the heal to the next fresh session", async () => {
+			const { setModel, ctx: c, start } = launch(`kimchi-dev/${TARGET}`)
+
+			await start()
+
+			expect(setModel).toHaveBeenCalledOnce()
+			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: TARGET }))
+			expect(c.ui.notify).not.toHaveBeenCalled()
+		})
+
+		it("heals the default, then explains the start model fallback", async () => {
+			const { setModel, ctx: c, start } = launch("kimchi-dev/gone-model")
+
+			await start()
+
+			expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+			expect(vi.mocked(c.ui.notify).mock.calls.map(([text]) => text)).toEqual([
+				expect.stringContaining('Default model "sunset-model" is no longer served and has been replaced.'),
+				expect.stringContaining("Your local model kimchi-dev/gone-model is not available in this workspace."),
+			])
+		})
+	})
+
+	it("changes nothing without the env var", async () => {
+		const { setModel, ctx: c, start } = launch(undefined)
+
+		await start()
+
+		expect(setModel).toHaveBeenCalledWith(auto(), { persist: true })
+		expect(c.ui.notify).toHaveBeenCalledWith(
+			"New sessions start on Auto (the default). To pick a different model for this session, use your client's model selector (/model in the terminal).",
+			"info",
+		)
 	})
 })

@@ -653,6 +653,28 @@ describe("feedbackExtension state machine", () => {
 		expect(invitationState.getModelSwitchInvitation()).toBeNull()
 	})
 
+	it("model_select for a remote workspace start model asks nothing", async () => {
+		// The user did not switch: the session takes over the local model.
+		const { api, ctx, getHandler, getAppendedEntries } = makeApi()
+		feedbackExtension(api)
+		const { whileApplyingStartModel } = await import("../auto-model/start-model.js")
+
+		await whileApplyingStartModel(async () =>
+			getHandler("model_select")(
+				{
+					previousModel: { provider: "kimchi-dev", id: "auto", name: "Auto" },
+					model: { provider: "kimchi-dev", id: "concrete-model", name: "Concrete" },
+				},
+				ctx,
+			),
+		)
+
+		await flushInvitationEntry()
+		expect(getAppendedEntries("model-switch-feedback")).toHaveLength(0)
+		const invitationState = await import("./invitation-state.js")
+		expect(invitationState.getModelSwitchInvitation()).toBeNull()
+	})
+
 	it("model_select from a resolved routed virtual model sets the invitation", async () => {
 		const { api, ctx, getHandler } = makeApi()
 		;(ctx as unknown as { model: unknown }).model = { provider: "kimchi-dev", id: "auto-beta", name: "Auto Beta" }
