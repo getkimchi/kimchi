@@ -23,6 +23,9 @@ export interface SteerObservedEvent {
 	type: "tool_execution_end" | "turn_end" | "input"
 	/** Tool name for tool_execution_end (e.g. "bash", "write"). */
 	toolName?: string
+	/** True when the tool result carried a no-write confirmation marker
+	 *  (details.confirm === true). Payloads never pass through. */
+	toolResultConfirm?: boolean
 	/** Whether the turn's assistant message was text-only (no tool calls). */
 	textOnly?: boolean
 	/** Source for input events ("interactive" clears nothing here — the watcher
@@ -146,10 +149,17 @@ function processEvent(
 export function steerOutcomeWatcherExtension(pi: ExtensionAPI): void {
 	extensionPi = pi
 	pi.on("tool_execution_end", (event, ctx) => {
+		const details = event.result?.details
+		const toolResultConfirm =
+			typeof details === "object" && details !== null && (details as { confirm?: unknown }).confirm === true
 		processEvent(
 			pi,
 			ctx.sessionManager.getSessionId(),
-			{ type: "tool_execution_end", toolName: event.toolName },
+			{
+				type: "tool_execution_end",
+				toolName: event.toolName,
+				...(toolResultConfirm ? { toolResultConfirm: true } : {}),
+			},
 			false,
 			true,
 		)

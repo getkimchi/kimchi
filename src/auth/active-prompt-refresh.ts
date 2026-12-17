@@ -6,12 +6,60 @@ import { clearRefreshedCredentialStale, isCredentialKeyRejected } from "../crede
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 import { syncOAuthCredentialToKimchiProviders } from "../pi-auth.js"
 import {
+	CredentialCommitRefusedError,
 	hasStoredOAuthRefreshConfiguration,
 	KIMCHI_OAUTH_MINIMUM_VALIDITY_MS,
 	type RefreshAwareCredentialPaths,
+	type RefreshAwareCredentialResolution,
 	resolveRefreshAwareKimchiAuth,
 } from "./refresh-aware-credential.js"
 import { rememberPreparedOAuthCredential } from "./short-lived-credential-handoff.js"
+
+/**
+ * True when the error chain contains the coordinated commit-refusal sentinel.
+ * The refusal is thrown inside the credential store's refresh callback, so it
+ * may surface wrapped in upstream `ModelsError` instances.
+ */
+function isCredentialCommitRefusal(error: unknown): boolean {
+	let current: unknown = error
+	while (current instanceof Error) {
+		if (current instanceof CredentialCommitRefusedError) return true
+		current = (current as Error & { cause?: unknown }).cause
+	}
+	return false
+}
+
+/**
+ * Narrow coordination hooks for callers that gate this preparation behind
+ * their own credential-mutation serialization (ACP's auth gate). Both are
+ * optional: uncoordinated surfaces (TUI) pass nothing and keep the
+ * historical behavior.
+ */
+export interface ActivePromptPreparationHooks {
+	/**
+	 * Synchronous validation at each durable-write boundary (the canonical
+	 * refresh and every fan-out write). Returning false aborts the preparation
+	 * before that write — used when the prompt was cancelled or its session's
+	 * credential epoch went stale while the preparation was queued or running.
+	 */
+	shouldContinue?: () => boolean
+	/**
+	 * Invoked at most once, after the first durable credential write completed
+	 * (a persisted canonical rotation or a successful fan-out), so the caller
+	 * can advance its credential epoch and re-stamp live runtimes with the
+	 * same per-success semantics as a login. A no-op cache hit never reports
+	 * a mutation.
+	 */
+	onDurableCredentialMutation?: () => void
+}
+
+export type ActivePromptPreparationStatus =
+	| "ready"
+	| "oauth_revoked"
+	| "oauth_refresh_failed"
+	| "credential_sync_failed"
+	/** Durable work was refused by `shouldContinue` before a write boundary. */
+	| "preparation_aborted"
 
 /**
  * Refresh canonical Kimchi OAuth state before an active TUI/ACP user prompt.
@@ -36,7 +84,17 @@ export async function prepareActivePromptKimchiCredential(
 	installOAuth: (runtime: ModelRuntime, owner?: object) => void,
 	activeProviderId = KIMCHI_PROVIDER_ID,
 	owner?: object,
-): Promise<"ready" | "oauth_revoked" | "oauth_refresh_failed" | "credential_sync_failed"> {
+	hooks: ActivePromptPreparationHooks = {},
+): Promise<ActivePromptPreparationStatus> {
+	// Pre-write validation at every durable boundary, plus one-shot reporting
+	// of the first completed durable write. Both stay inert without hooks.
+	const mayWriteDurableCredentials = (): boolean => hooks.shouldContinue?.() ?? true
+	let reportedDurableMutation = false
+	const reportDurableCredentialMutation = (): void => {
+		if (reportedDurableMutation) return
+		reportedDurableMutation = true
+		hooks.onDurableCredentialMutation?.()
+	}
 	if (activeProviderId !== undefined && !isKimchiProvider(activeProviderId)) return "ready"
 	try {
 		const storedCredential = readStoredCredential(KIMCHI_PROVIDER_ID, paths.authPath)
@@ -80,23 +138,42 @@ export async function prepareActivePromptKimchiCredential(
 			storedTokenRejected &&
 			activeCredentialBeforeCanonical?.type === "oauth" &&
 			activeCredentialBeforeCanonical.access === storedCredential.access
-		const resolution = await resolveRefreshAwareKimchiAuth(paths, installOAuth, owner, getAuthOverrides).catch(
-			(error) => {
-				// An inaccessible canonical grant must not block an independently
-				// authenticated active provider that needs no refresh itself.
-				if (
-					activeCredentialBeforeCanonical?.type === "api_key" ||
-					(activeCredentialBeforeCanonical?.type === "oauth" &&
-						!activeSharesRejectedStoredToken &&
-						Date.now() + KIMCHI_OAUTH_MINIMUM_VALIDITY_MS <
-							effectiveStoredOAuthExpiryMs(activeCredentialBeforeCanonical))
-				) {
-					return undefined
-				}
+		// Pre-write boundary for the canonical refresh: a caller whose prompt was
+		// cancelled or whose session went stale while queued must not rotate or
+		// fan out credentials at all.
+		if (!mayWriteDurableCredentials()) return "preparation_aborted"
+		let resolution: RefreshAwareCredentialResolution | undefined
+		try {
+			// The commit guard runs synchronously immediately before ModelRuntime's
+			// canonical persist-before-use write: a cancellation (or staleness)
+			// that lands while the refresh token exchange is in flight discards the
+			// rotated credential without committing it to the credential store.
+			resolution = await resolveRefreshAwareKimchiAuth(paths, installOAuth, owner, getAuthOverrides, {
+				shouldCommit: mayWriteDurableCredentials,
+			})
+		} catch (error) {
+			// A refusal at the commit boundary is a coordinated abort, not a
+			// refresh failure: exit without any durable write, even when an
+			// independently usable active provider would otherwise mask the error.
+			if (isCredentialCommitRefusal(error)) return "preparation_aborted"
+			// An inaccessible canonical grant must not block an independently
+			// authenticated active provider that needs no refresh itself.
+			if (
+				activeCredentialBeforeCanonical?.type === "api_key" ||
+				(activeCredentialBeforeCanonical?.type === "oauth" &&
+					!activeSharesRejectedStoredToken &&
+					Date.now() + KIMCHI_OAUTH_MINIMUM_VALIDITY_MS < effectiveStoredOAuthExpiryMs(activeCredentialBeforeCanonical))
+			) {
+				resolution = undefined
+			} else {
 				throw error
-			},
-		)
+			}
+		}
 		if (resolution === undefined) return "ready"
+		// The canonical rotation, if any, is already durable once the resolution
+		// settles: report it before the fan-out so an aborted fan-out still lets
+		// the caller advance its credential epoch for the persisted replacement.
+		if (resolution.refreshed) reportDurableCredentialMutation()
 		const credential = readStoredCredential(KIMCHI_PROVIDER_ID, paths.authPath)
 		if (credential?.type !== "oauth" || !resolution.auth?.auth.apiKey) return "ready"
 		const activeCredential =
@@ -139,6 +216,9 @@ export async function prepareActivePromptKimchiCredential(
 			!activeStillSharesRejectedStoredToken
 				? activeProviderId
 				: undefined
+		// Pre-write boundary for the fan-out: the same validation as above, at the
+		// actual durable write rather than only before the preparation started.
+		if (!mayWriteDurableCredentials()) return "preparation_aborted"
 		try {
 			await syncOAuthCredentialToKimchiProviders(
 				paths.authPath,
@@ -150,6 +230,7 @@ export async function prepareActivePromptKimchiCredential(
 			// Canonical refresh is already durable. A sub-provider left with the
 			// retired grant must not consume it because a store write was transient.
 			console.error({ event: "kimchi.oauth.refresh", outcome: "sync_retry" })
+			if (!mayWriteDurableCredentials()) return "preparation_aborted"
 			try {
 				await syncOAuthCredentialToKimchiProviders(
 					paths.authPath,
@@ -163,6 +244,9 @@ export async function prepareActivePromptKimchiCredential(
 				return "credential_sync_failed"
 			}
 		}
+		// A successful fan-out is itself a durable credential mutation (it may
+		// be the only one, when a coalesced peer persisted the canonical entry).
+		reportDurableCredentialMutation()
 		if (resolution.refreshed) {
 			clearRefreshedCredentialStale(resolution.previousAccessToken, resolution.auth.auth.apiKey, KIMCHI_PROVIDER_ID)
 		}

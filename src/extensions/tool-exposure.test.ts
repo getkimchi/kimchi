@@ -327,12 +327,7 @@ const UPSTREAM_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"
 const EXPECTED_SESSION_START_VISIBLE = new Set<string>([
 	...UPSTREAM_BUILTINS,
 	// todos
-	"create_todos",
-	"update_todos",
-	"mark_todo",
-	"add_todo",
-	"clear_todos",
-	"confirm_todos",
+	"todos",
 	// web-search / web-fetch / questionnaire — web_fetch is part of the
 	// static surface (cache-stable tool surface: a mid-session reveal
 	// invalidates the prompt cache for everything after the tools block).
@@ -446,13 +441,13 @@ describe("tool exposure at session start", () => {
 		workerState.isWorker = false
 	})
 
-	it("advertises exactly the documented 20-tool surface and hides the 24 deferred tools", async () => {
+	it("advertises exactly the documented 15-tool surface and hides the 24 deferred tools", async () => {
 		const harness = createExposureHarness()
 		await instantiateAllExtensions(harness)
 
 		const visible = new Set(harness.active)
 		expect(visible).toEqual(EXPECTED_SESSION_START_VISIBLE)
-		expect(visible.size).toBe(20)
+		expect(visible.size).toBe(15)
 
 		// Deferred tools are still REGISTERED (availability preserved)…
 		for (const name of EXPECTED_DEFERRED_BY_DESIGN) {
@@ -483,19 +478,17 @@ describe("tool exposure at session start", () => {
 			)
 			const visible = new Set(harness.active)
 			expect(visible).toEqual(expectedVisible)
-			expect(visible.size).toBe(17)
+			expect(visible.size).toBe(12)
 			for (const name of EXPECTED_DEFERRED_BY_DESIGN) {
 				expect(harness.registered.has(name), `${name} must stay registered in --print`).toBe(true)
 			}
 		})
 	})
 
-	it("print + ferment-oneshot keeps submit_plan registered (planning catalog)", async () => {
-		await withPrintGate({ print: true, fermentOneshot: true }, async () => {
-			const harness = createExposureHarness()
-			await instantiateAllExtensions(harness)
-			expect(harness.registered.has("submit_plan"), "submit_plan must register in ferment-oneshot --print").toBe(true)
-		})
+	it("ordinary planning keeps submit_plan registered", async () => {
+		const harness = createExposureHarness()
+		await instantiateAllExtensions(harness)
+		expect(harness.registered.has("submit_plan"), "submit_plan must register for ordinary planning").toBe(true)
 	})
 
 	it("drift guard: every registered tool is either visible or explicitly deferred, and vice versa", async () => {

@@ -6,10 +6,10 @@
 // (stray text lands on the input editor), so every test also asserts the raw
 // console stays silent.
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../../project-scope-trust.js"
+import { testTempDir } from "../../temp-dir.test-utils.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import {
@@ -101,7 +101,7 @@ const INIT_FAILURE =
 	"LSP error: Request initialize failed with message: Could not find a valid TypeScript installation."
 
 function makeSession(files?: string[]) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kimchi-lsp-fail-"))
+	const dir = testTempDir("kimchi-lsp-fail-")
 	for (const name of files ?? []) {
 		fs.writeFileSync(path.join(dir, name), "{}\n")
 	}

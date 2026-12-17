@@ -2,11 +2,14 @@ import { basename, dirname } from "node:path"
 import {
 	type AgentSession,
 	DefaultResourceLoader,
+	type ExtensionFactory,
+	type InlineExtension,
 	type ResourceDiagnostic,
 	type ResourceLoader,
 	type SettingsManager,
 	type Skill,
 } from "@earendil-works/pi-coding-agent"
+import { perfSubmitConfirmer } from "../../extensions/telemetry/perf/submit-mark.js"
 import {
 	buildSkillListBlock,
 	cachedSkillListBlock,
@@ -24,6 +27,20 @@ type SkillLoaderOptions = Pick<
 
 /** Upstream reload options — derived from the interface so it cannot drift. */
 type LoaderReloadOptions = Parameters<ResourceLoader["reload"]>[0]
+
+/** Composes one ACP session's inline extensions with the submit confirmer after every input handler. */
+export function composeAcpExtensionFactories(
+	extensionFactories: readonly InlineExtension[],
+	mcpExtension: ExtensionFactory | undefined,
+	subagentExtension: InlineExtension | undefined,
+): InlineExtension[] {
+	return [
+		...extensionFactories,
+		...(mcpExtension ? [mcpExtension] : []),
+		...(subagentExtension ? [subagentExtension] : []),
+		perfSubmitConfirmer,
+	]
+}
 
 /**
  * Stable session loader adapter for ACP: fronts the real (main) loader while

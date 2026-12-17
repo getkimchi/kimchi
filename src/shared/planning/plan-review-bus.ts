@@ -12,8 +12,7 @@
  *
  * Context (plan text, path, slug, etc.) is stored when the request is
  * emitted and consumed by the decision handler. Only one plan review is
- * active at a time — adhoc plan mode and ferment scoping are mutually
- * exclusive.
+ * active at a time.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
@@ -21,7 +20,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 export const PLAN_REVIEW_REQUEST_CHANNEL = "kimchi:plan-review-request"
 export const PLAN_REVIEW_DECISION_CHANNEL = "kimchi:plan-review-decision"
 
-export type PlanReviewSource = "adhoc" | "ferment"
+export type PlanReviewSource = "adhoc"
 export type PlanReviewDecision = "execute" | "start_ferment" | "start_cloud" | "rework" | "feedback"
 export type PlanReviewDecisionSource = "kimchi-tui" | "plannotator"
 
@@ -29,7 +28,6 @@ export interface PlanReviewRequestPayload {
 	readonly planContent: string
 	readonly planFilePath?: string
 	readonly source: PlanReviewSource
-	readonly fermentId?: string
 }
 
 export interface PlanReviewDecisionPayload {
@@ -37,19 +35,15 @@ export interface PlanReviewDecisionPayload {
 	readonly feedback?: string
 	readonly source: PlanReviewDecisionSource
 	readonly planReviewSource: PlanReviewSource
-	readonly fermentId?: string
-	/** Ferment-only: user picked "start in auto mode" — run all stages without stopping. */
-	readonly auto?: boolean
 }
 
 export interface PlanReviewContext {
 	readonly ctx: ExtensionContext
 	readonly planPath?: string
 	readonly planText: string
-	/** Raw assistant message text (before marker stripping) — used by ferment creation. */
+	/** Raw assistant message text (before marker stripping) — used by V3 run creation. */
 	readonly rawText?: string
 	readonly activePlanSlug?: string
-	readonly fermentId?: string
 }
 
 // ── Internal state ────────────────────────────────────────────────────

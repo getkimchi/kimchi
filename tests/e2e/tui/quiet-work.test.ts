@@ -1,10 +1,24 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import {
+	fullText,
+	STREAM_TIMEOUT_MS,
+	viewText,
+	waitForRequest,
+	waitForText,
+	waitForTurnToSettle,
+} from "./support/assertions.js"
 import { COOKING_PHRASE } from "./support/collapse-work-scenario.js"
-import type { FakeModel } from "./support/fake-openai-server.js"
-import { runKimchiSession, setCollapseWorkMode, setQuietWork, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { type FakeModel, latestAgentChatRequest } from "./support/fake-openai-server.js"
+import {
+	type KimchiFixture,
+	runKimchiSession,
+	setCollapseWorkMode,
+	setCompaction,
+	setQuietWork,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -16,6 +30,7 @@ const NOTE = "QUIET_NOTE_MARKER"
 const INTERIM = "QUIET_INTERIM_MARKER"
 const FINAL = "QUIET_WORK_COMPLETE"
 const SECRET = "SECRET_THINKING_WORD"
+const BEFORE_CLOSURE_ANSWER = "BEFORE_CLOSURE_ANSWER_STAYS_VISIBLE"
 
 const REASONING_MODELS: FakeModel[] = [
 	{
@@ -38,6 +53,31 @@ const read = (id: string, index: number, path: string) => ({
 function seedFiles(workDir: string): void {
 	writeFileSync(join(workDir, "a.txt"), `${ALPHA}\n`)
 	writeFileSync(join(workDir, "b.txt"), `${BETA}\n`)
+}
+
+/**
+ * Waits for the request the scripted `<done></done>` answers (the first one
+ * carrying `toolCallId`'s result), lets the turn settle, and checks that no
+ * agent request followed it.
+ */
+async function settleAfterDoneMarker(fixture: KimchiFixture, toolCallId: string): Promise<void> {
+	const markerRequest = await waitForRequest(
+		fixture.fake.requests,
+		(request) =>
+			request.method === "POST" &&
+			request.url.endsWith("/chat/completions") &&
+			JSON.stringify(request.body).includes(toolCallId),
+		`the request answered by the done marker (after ${toolCallId})`,
+	)
+	await waitForTurnToSettle(fixture.fake.requests)
+	// A re-nudge would add a later agent request.
+	expect(latestAgentChatRequest(fixture.fake.requests)).toBe(markerRequest)
+}
+
+/** Neither half of a done marker reached the terminal. */
+function expectNoDoneMarker(text: string): void {
+	expect(text).not.toContain("<done>")
+	expect(text).not.toContain("</done>")
 }
 
 /** Finished rows only: the bottom line's "✻ Worked for" does not count. */
@@ -232,6 +272,59 @@ test("quiet work all: Esc during a command keeps one row and the last note under
 	)
 })
 
+test("quiet work all: the answer before an agent-started completion run stays visible", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-run-end-answer",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_todos_create",
+							function: {
+								name: "todos",
+								arguments: JSON.stringify({
+									scope: { kind: "global" },
+									todos: [{ content: "Keep this item open", status: "pending" }],
+								}),
+							},
+						},
+					],
+				},
+				{ stream: ["One pending item recorded."] },
+				{ stream: [BEFORE_CLOSURE_ANSWER] },
+				// The unfinished global list starts a completion run. Its tool
+				// work must not swallow the preceding run's distinct answer.
+				{ toolCalls: [read("read-a", 0, "a.txt")] },
+				{ stream: ["Completion run finished."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Create one pending global todo")
+			await waitForText(terminal, "One pending item recorded.")
+			await waitForTurnToSettle(fixture.fake.requests)
+			trace.step("an unfinished global todo is ready")
+
+			terminal.submit("any blockers?")
+			await waitForText(terminal, "Completion run finished.", { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForTurnToSettle(fixture.fake.requests)
+			await waitForText(terminal, "read 1 file", { full: false })
+			expect(viewText(terminal)).toContain(BEFORE_CLOSURE_ANSWER)
+			trace.step("the response remains visible after the completion run settles")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Read a.txt", { full: false })
+			expect(viewText(terminal)).toContain(BEFORE_CLOSURE_ANSWER)
+			trace.step("ctrl+o expands the row without hiding the response")
+		},
+	)
+})
+
 test("quiet work tools: thinking folds into rows, the notes between them stay", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
@@ -394,6 +487,125 @@ test("quiet work: think, one tool, answer is one row", async ({ terminal }) => {
 			expect(view).not.toContain("Read a.txt")
 			expect(view).not.toContain("Thought for")
 			trace.step("one row, no classic tool block, no Thought line")
+		},
+	)
+})
+
+test("quiet work: a single operation expands to its result before and after compaction", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-single-operation-result",
+			seedHome(homeDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				setCompaction(homeDir, { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 })
+			},
+			responses: [
+				{
+					toolCalls: [
+						{
+							id: "call_todos_confirm",
+							function: {
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{
+					stream: ["The todo list is confirmed. Let me know if you want anything else."],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{
+					match: (request) => JSON.stringify(request.body).includes("context summarization assistant"),
+					stream: ["POST_COMPRESSION_SUMMARY"],
+				},
+				{
+					toolCalls: [
+						{
+							id: "call_todos_confirm_after_compaction",
+							function: {
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 2 }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{ stream: ["<done></done>"], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Confirm the empty todo list")
+			await waitForText(terminal, "ran 1 operation", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("Confirmed 0 todos in global")
+			trace.step("the generic operation folds into one row")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "for full output", { full: false })
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Confirmed 0 todos in global", { full: false })
+			trace.step("ordinary Ctrl+O full output includes the operation result")
+
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "to expand)", { full: false })
+			terminal.submit("/compact")
+			await waitForText(terminal, "Compacted from", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("the ordinary row folds again and real compaction completes")
+
+			terminal.submit("Confirm the empty todo list after compaction")
+			await waitForText(
+				terminal,
+				(text) => (text.match(/(?:Worked for|Done)[^\n]*ran 1 operation/g) ?? []).length === 2,
+				{ full: false, timeoutMs: STREAM_TIMEOUT_MS },
+			)
+			await settleAfterDoneMarker(fixture, "call_todos_confirm_after_compaction")
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "for full output", { full: false })
+			terminal.keyPress("o", { ctrl: true })
+			await waitForText(terminal, "Confirmed 0 todos in global", { full: false })
+			expectNoDoneMarker(fullText(terminal))
+			trace.step("post-compaction full output includes the result and hides the done marker")
+		},
+	)
+})
+
+test("quiet work all: a suppressed done marker preserves the final explanation", async ({ terminal }) => {
+	const explanation = "Instead, I made a premature comparison."
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "quiet-work-done-preserves-explanation",
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "all")
+				seedFiles(workDir)
+			},
+			responses: [
+				{ toolCalls: [read("read-before-answer", 0, "a.txt")], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+				{
+					stream: [explanation],
+					toolCalls: [
+						{
+							id: "confirm-after-explanation",
+							function: {
+								name: "todos",
+								arguments: JSON.stringify({ confirm: 1 }),
+							},
+						},
+					],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				},
+				{ stream: ["<done></done>"], usage: { prompt_tokens: 100, completion_tokens: 20 } },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Give me the final explanation")
+			await waitForText(terminal, "read 1 file, ran 1 operation", { full: false, timeoutMs: STREAM_TIMEOUT_MS })
+			await settleAfterDoneMarker(fixture, "confirm-after-explanation")
+			expect(viewText(terminal)).toContain(explanation)
+			expectNoDoneMarker(fullText(terminal))
+			trace.step("the final explanation stays visible instead of the protocol marker")
 		},
 	)
 })

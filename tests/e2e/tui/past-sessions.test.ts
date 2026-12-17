@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
-import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { PROMPT_PREFIX, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { chatRequests } from "./support/wire-requests.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -128,6 +128,47 @@ test("still offers closed sessions above files in @ autocomplete when session-me
 				{ timeoutMs: INPUT_TIMEOUT_MS, full: false },
 			)
 			trace.step("closed session shown above matching file with session-messages disabled")
+
+			terminal.keyDown()
+			// Tab in the same burst accepts the selected file before the debounced refresh.
+			terminal.write("-n\t")
+			await waitForText(terminal, `${PROMPT_PREFIX}@billing-notes.md`, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("accepted file replaces the entire typed reference")
+		},
+	)
+})
+
+test("puts files above closed sessions for path queries and Tab inserts the file", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "past-sessions-tui-path-files-first",
+			seedHome: (homeDir, workDir) => {
+				mkdirSync(join(workDir, "internal", "migration"), { recursive: true })
+				writeFileSync(join(workDir, "internal", "migration", "001_init.sql"), "select 1;\n", "utf8")
+				seedClosedSession(homeDir, workDir, "Fix internal/migration/ rollback", "Fixed rollback handling.")
+			},
+			responses: [],
+		},
+		async (_fixture, trace) => {
+			await typeKeys(terminal, "@migration/")
+			await waitForText(
+				terminal,
+				(text) => {
+					const file = text.indexOf("001_init.sql")
+					const session = text.indexOf("@fix-internal-migration")
+					return file >= 0 && session >= 0 && file < session
+				},
+				{ timeoutMs: INPUT_TIMEOUT_MS, full: false },
+			)
+			trace.step("path file shown above closed session")
+
+			terminal.keyPress(Key.Tab)
+			await waitForText(terminal, `${PROMPT_PREFIX}@internal/migration/001_init.sql`, {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("Tab inserted path file")
 		},
 	)
 })

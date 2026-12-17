@@ -42,6 +42,7 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 	builtin_safe: "config",
 	bundled_skill_cli: "config",
 	bundled_skill_dir_deny: "config",
+	bridge_bundle_dir_deny: "config",
 	readonly: "config",
 	mcp_gateway_readonly: "config",
 	mcp_readonly_annotation: "config",
@@ -68,6 +69,12 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 }
 
 const MODE_CHANGE_REASON_SET = new Set<string>(MODE_CHANGE_REASON_VALUES)
+const CLASSIFIER_SOURCE_DETAILS = new Set<PermissionDecisionSourceDetail>([
+	"classifier",
+	"user_approval",
+	"classifier_no_ui",
+])
+const RISK_SCORE_SET = new Set<string>(["low", "medium", "high"])
 
 /** Single exhaustive adapter from classifier taxonomy to analytics outcomes.
  * An added source code breaks compilation until semantics are considered.
@@ -146,6 +153,25 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 		}
 	}
 
+	// Classifier answer behind a classifier-driven decision. Each value is
+	// exported only when it is a known enum value; an accept whose verdict is
+	// "requires-confirmation" ran on a low risk score.
+	let classifierAttrs: Record<string, string> = {}
+	const classifier = payload.classifier
+	if (
+		classifier &&
+		CLASSIFIER_SOURCE_DETAILS.has(payload.sourceDetail) &&
+		typeof classifier.verdict === "string" &&
+		VERDICTS.has(classifier.verdict)
+	) {
+		classifierAttrs = {
+			classifier_verdict: classifier.verdict,
+			...(typeof classifier.riskScore === "string" && RISK_SCORE_SET.has(classifier.riskScore)
+				? { classifier_risk_score: classifier.riskScore }
+				: {}),
+		}
+	}
+
 	// Nested-call attribution: present when the gated call was issued by another
 	// tool (e.g. a codemode script) — the auto-mode permission-friction signal.
 	const nestedAttrs = nestedAttrsFor(payload.parentToolCallId)
@@ -163,6 +189,7 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 				? { classifier_failure_code: decisionFailureCode(payload.classifierFailureCode) }
 				: {}),
 			...modeFlapAttrs,
+			...classifierAttrs,
 			...nestedAttrs,
 		},
 		undefined, // no ExtensionContext — this fires from the pi.events bus

@@ -2,10 +2,9 @@
  * Prompt builder for remote plan execution.
  *
  * Constructs the prompt sent to the remote agent when the user picks
- * "Execute the plan in a remote workspace" from either the plan-mode or ferment review
- * dialog. The prompt includes:
- *
- * 1. Origin-specific instructions (plain execution vs ferment execution)
+ * "Execute the plan in a remote workspace" from the Plan review dialog. The prompt
+ * includes execution instructions, a remote environment handoff, optional git
+ * discipline, and the approved plan text.
  * 2. A condensed environment handoff note (informs the agent it's on a
  *    remote Linux sandbox, repo was cloned, changes synced, devkit for
  *    missing tools — inspired by teleport's `buildHandoffNote()`)
@@ -18,13 +17,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { promptForRemoteBranch, type RemoteGitWorkflow, slugifyPlanBranch } from "./git-workflow.js"
 
-export type RemotePlanOrigin = "plan-mode" | "ferment"
-
 export interface RemotePlanPromptOptions {
-	/** The origin of the plan — determines execution instructions. */
-	origin: RemotePlanOrigin
-	/**
-	 * Git intent captured at dispatch (PR-first flow). When set, the prompt
+	/** Git intent captured at dispatch (PR-first flow). When set, the prompt
 	 * carries commit discipline: the agent commits on the branch, never
 	 * pushes, and leaves the worktree clean. Absent = plain run.
 	 */
@@ -32,10 +26,10 @@ export interface RemotePlanPromptOptions {
 }
 
 /** Builds the prompt string for remote plan execution. */
-export function buildRemotePlanPrompt(planText: string, opts: RemotePlanPromptOptions): string {
-	const { origin, gitWorkflow } = opts
+export function buildRemotePlanPrompt(planText: string, opts: RemotePlanPromptOptions = {}): string {
+	const { gitWorkflow } = opts
 
-	const executionInstructions = buildExecutionInstructions(origin)
+	const executionInstructions = buildExecutionInstructions()
 	const handoffNote = buildHandoffNote()
 	const parts = [executionInstructions, handoffNote]
 	if (gitWorkflow) parts.push(buildGitWorkflowSection(gitWorkflow))
@@ -64,27 +58,19 @@ function buildGitWorkflowSection(gitWorkflow: RemoteGitWorkflow): string {
 /**
  * Captures git intent (branch name via promptForRemoteBranch) and composes
  * the remote plan prompt in one step — the shared entry point for both cloud
- * dispatch paths (plan-mode approval and ferment plan review). Escape at the
+ * dispatch path (Plan approval). Escape at the
  * picker, an empty custom-name submit, invalid custom names, or
  * non-interactive modes yield a plain-run prompt with no intent.
  */
 export async function buildRemotePlanPromptWithIntent(
 	ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "mode" | "ui">,
 	planText: string,
-	opts: Omit<RemotePlanPromptOptions, "gitWorkflow">,
 ): Promise<{ prompt: string; gitWorkflow: RemoteGitWorkflow | undefined }> {
 	const gitWorkflow = await promptForRemoteBranch(ctx, slugifyPlanBranch(planText))
-	return { prompt: buildRemotePlanPrompt(planText, { ...opts, gitWorkflow }), gitWorkflow }
+	return { prompt: buildRemotePlanPrompt(planText, { gitWorkflow }), gitWorkflow }
 }
 
-function buildExecutionInstructions(origin: RemotePlanOrigin): string {
-	if (origin === "ferment") {
-		return [
-			"The user approved the following plan and wants it executed as a ferment.",
-			"Start a ferment with this plan and execute it — scope it using the plan's structure (goal, constraints, chunks), activate the first phase, and work through every step.",
-			"The plan text below follows the shared plan format with ## Goal, ## Constraints, and ## Chunks sections.",
-		].join(" ")
-	}
+function buildExecutionInstructions(): string {
 	return "The user approved the following plan. Execute it now — work through every chunk and verify your work."
 }
 

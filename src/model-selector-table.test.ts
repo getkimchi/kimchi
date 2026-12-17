@@ -302,6 +302,7 @@ describe("/model selector capability table (installed patch)", () => {
 	type PatchedProcess = NodeJS.Process & {
 		__kimchiModelDescriptions?: Map<string, string>
 		__kimchiModelThinkingLevels?: Map<string, string[]>
+		__kimchiThinkingEngageable?: Map<string, boolean>
 	}
 	const patchedProcess = process as PatchedProcess
 
@@ -324,6 +325,45 @@ describe("/model selector capability table (installed patch)", () => {
 			patchedProcess.__kimchiModelThinkingLevels = undefined
 		}
 	}
+
+	/** Sets both the thinking-levels and the engageability registries. */
+	function withEngageable(
+		entries: Record<string, string[]>,
+		engageable: Record<string, boolean>,
+		body: () => void,
+	): void {
+		patchedProcess.__kimchiModelThinkingLevels = new Map(Object.entries(entries))
+		patchedProcess.__kimchiThinkingEngageable = new Map(Object.entries(engageable))
+		try {
+			body()
+		} finally {
+			patchedProcess.__kimchiModelThinkingLevels = undefined
+			patchedProcess.__kimchiThinkingEngageable = undefined
+		}
+	}
+
+	it("should render off for a curated-none reasoning model whose thinking cannot be engaged", () => {
+		// The platform-managed KT shape: reasoning is inherent, no level map on
+		// the config — /thinking is inert, so the THINKING cell must not claim
+		// "on". The engageable sibling keeps the curated-none "on".
+		const inherent = makeModel({ id: "kimi-k3", reasoning: true })
+		const engageable = makeModel({ id: "no-levels", reasoning: true })
+		withEngageable(
+			{
+				"kimchi-dev/kimi-k3": [],
+				"kimchi-dev/no-levels": [],
+			},
+			{ "kimchi-dev/kimi-k3": false, "kimchi-dev/no-levels": true },
+			() => {
+				const { renderPlain } = makeSelector({ models: [inherent, engageable] })
+				const lines = renderPlain(160)
+				const inherentRow = lines.find((l) => l.includes("kimi-k3"))
+				const engageableRow = lines.find((l) => l.includes("no-levels"))
+				expect(inherentRow).toMatch(/off\s+✓/)
+				expect(engageableRow).toMatch(/on\s+✓/)
+			},
+		)
+	})
 
 	it("truncates the description column first on narrow terminals", () => {
 		withDescriptions(

@@ -241,7 +241,7 @@ describe("SubagentResourceLoader — single-load contract", () => {
 				defineTool({
 					name: "test_extension_tool",
 					label: "Test Extension Tool",
-					description: "Extension-registered tool (worker-report shape).",
+					description: "Extension-registered tool.",
 					parameters: Type.Object({ value: Type.String() }),
 					execute: async (_toolCallId, params) => textResult(`received ${params.value}`),
 				}),
@@ -279,7 +279,7 @@ describe("SubagentResourceLoader — single-load contract", () => {
 			},
 		})
 
-		// Mirrors the worker-report re-add: the extension tool stays active
+		// The extension tool stays active
 		// when the final tool list is applied without reloading the loader.
 		expect(session.getToolDefinition("test_extension_tool")).toBeDefined()
 		const active = new Set(session.getActiveToolNames())

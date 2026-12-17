@@ -1,5 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { randomUUID } from "node:crypto"
+import {
+	closeSync,
+	existsSync,
+	fchmodSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs"
+import { basename, dirname, join } from "node:path"
 import type {
 	AnthropicMessagesCompat,
 	CredentialStore,
@@ -11,10 +24,12 @@ import type {
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import { lock } from "proper-lockfile"
+import { loginAuthPath } from "./auth/gateway-credentials.js"
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "./cli-auth/oauth.js"
-import { resolveEndpoints } from "./config.js"
+import { getEnvironmentApiKey, loadConfig, resolveEndpoints } from "./config.js"
 import {
 	clearCredentialStale,
 	clearRefreshedCredentialStale,
@@ -626,6 +641,24 @@ export function getModelThinkingLevels(key: string): ModelThinkingLevel[] | unde
 	return modelThinkingLevelsRegistry().get(key)
 }
 
+type ThinkingEngageableRegistry = Map<string, boolean>
+
+function modelThinkingEngageableRegistry(): ThinkingEngageableRegistry {
+	const globals = process as typeof process & { __kimchiThinkingEngageable?: ThinkingEngageableRegistry }
+	if (!(globals.__kimchiThinkingEngageable instanceof Map)) {
+		globals.__kimchiThinkingEngageable = new Map()
+	}
+	return globals.__kimchiThinkingEngageable
+}
+
+/** Whether the /thinking control can do anything for a model: the persisted
+ * config carries a thinking level map, so a level selection maps onto the
+ * wire. Reasoning-inherent models without one (KT) reason but take no
+ * thinking parameter — the control is inert for them. */
+export function getModelThinkingEngageable(key: string): boolean | undefined {
+	return modelThinkingEngageableRegistry().get(key)
+}
+
 /** @internal — test hook clearing the process-global registry. */
 export function __clearModelThinkingLevelsForTest(): void {
 	modelThinkingLevelsRegistry().clear()
@@ -645,10 +678,20 @@ export function getModelLabel(key: string): string | undefined {
 	return modelLabelRegistry().get(key)
 }
 
+/** Managed (platform-key) provider types: these blocks serve on Kimchi's own
+ * key — the label states the vendor and the operator, so whose key serves
+ * (and what it bills) is visible on every managed row. */
+const MANAGED_PROVIDER_LABELS: Record<string, string> = {
+	kt_cloud: "KT — Kimchi-managed",
+}
+
 /** A model offered by several provider blocks gets one entry per block labelled
- *  with the provider instance name (block id when the feed names none); the
- *  ChatGPT-subscription block adds "subscription". Rebuilt from the full
- *  provider set on every registration. */
+ *  with the provider instance name (block id when the feed names none) — those
+ *  names exist to tell own registrations apart, so they apply only when a
+ *  sibling row needs telling apart. Managed (platform-key) blocks carry their
+ *  fixed label on EVERY row (single-block ones too — provenance is not
+ *  conditional on a sibling existing); the ChatGPT-subscription block adds
+ *  "subscription". Rebuilt from the full provider set on every registration. */
 function registerModelLabels(
 	providers: Record<string, { models?: Array<{ id: string; providerName?: string }> } | undefined>,
 ): void {
@@ -662,10 +705,12 @@ function registerModelLabels(
 		}
 	}
 	for (const [id, blocks] of blocksById) {
-		if (blocks.length < 2) continue
 		for (const block of blocks) {
 			const model = providers[block]?.models?.find((candidate) => candidate.id === id)
-			const instance = model?.providerName ?? block
+			const subProvider = block.startsWith("kimchi-dev/") ? block.slice("kimchi-dev/".length) : block
+			const managed = MANAGED_PROVIDER_LABELS[subProvider]
+			if (!managed && blocks.length < 2) continue
+			const instance = managed ?? model?.providerName ?? block
 			const subscription = block === CODEX_PROVIDER_ID ? ", subscription" : ""
 			labels.set(`${block}/${id}`, `${id} (${instance}${subscription})`)
 		}
@@ -685,6 +730,7 @@ export function registerModelInfoFromProviders(
 				id: string
 				description?: string
 				thinkingLevels?: ModelThinkingLevel[]
+				thinkingLevelMap?: unknown
 				providerName?: string
 				virtual?: "other"
 			}>
@@ -702,6 +748,7 @@ export function registerModelInfoFromProviders(
 			// is absent (uncurated).
 			if (Array.isArray(model.thinkingLevels)) registerModelThinkingLevels(key, model.thinkingLevels)
 			else modelThinkingLevelsRegistry().delete(key)
+			modelThinkingEngageableRegistry().set(key, model.thinkingLevelMap !== undefined)
 			if (model.virtual !== undefined) modelVirtualRegistry.set(key, model.virtual)
 			else modelVirtualRegistry.delete(key)
 		}
@@ -896,7 +943,11 @@ export function applyOrganizationHeader(modelsJsonPath: string, organizationId: 
 	if (changed) writeFileSync(modelsJsonPath, JSON.stringify(config, null, "\t"), "utf-8")
 }
 
-export function injectExperimentalProvider(modelsJsonPath: string, apiKey: string): void {
+/** Indirection placeholder persisted as the experimental provider's API key:
+ *  resolved from $KIMCHI_API_KEY at request time, never a raw secret. */
+export const EXPERIMENTAL_API_KEY_PLACEHOLDER = "$KIMCHI_API_KEY"
+
+export function injectExperimentalProvider(modelsJsonPath: string, _apiKey: string): void {
 	if (!existsSync(modelsJsonPath)) return
 	let config: { providers?: Record<string, unknown> }
 	try {
@@ -909,10 +960,95 @@ export function injectExperimentalProvider(modelsJsonPath: string, apiKey: strin
 	const experimental = {
 		...(kimchiDev as Record<string, unknown>),
 		baseUrl: resolveEndpoints().experimentalOpenAiBaseUrl,
-		apiKey,
+		// Indirection only: the raw config/auth key never lands in models.json.
+		// Authentication flows through the credential store fan-out and runtime
+		// overlays, exactly like every other kimchi-dev block.
+		apiKey: EXPERIMENTAL_API_KEY_PLACEHOLDER,
 	}
 	config.providers = { ...config.providers, "kimchi-experimental": experimental }
 	writeFileSync(modelsJsonPath, JSON.stringify(config, null, "\t"), "utf-8")
+}
+
+/**
+ * Fixed, secret-free error for a models.json that is not a JSON object: a
+ * parse failure or a null/array/string/number/boolean top-level value.
+ * Malformed stores must fail closed — spreading a primitive would silently
+ * produce an empty store and mask the corruption behind a rewrite.
+ */
+export const MODELS_STORE_MALFORMED_MESSAGE = "Kimchi models store is malformed"
+
+function readModelsStoreOrThrow(modelsJsonPath: string): Record<string, unknown> {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(readFileSync(modelsJsonPath, "utf-8"))
+	} catch {
+		throw new Error(MODELS_STORE_MALFORMED_MESSAGE)
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(MODELS_STORE_MALFORMED_MESSAGE)
+	}
+	return parsed as Record<string, unknown>
+}
+
+/** Atomically write `content` to `path` (same-dir tmp, fsync, rename) so a
+ *  lock-free reader never observes a partial document. `mode` (when given)
+ *  is transferred to the replacement file via fchmod so a restricted store
+ *  (e.g. 0600) does not loosen to the umask-derived default on rename. */
+function writeModelsAtomicSync(path: string, content: string, mode?: number): void {
+	const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
+	try {
+		const fd = openSync(tmp, "w")
+		try {
+			// fchmod (not openSync's mode option) so umask cannot mask the
+			// caller-preserved permission bits.
+			if (mode !== undefined) fchmodSync(fd, mode)
+			writeFileSync(fd, content, { encoding: "utf-8" })
+			fsyncSync(fd)
+		} finally {
+			closeSync(fd)
+		}
+		renameSync(tmp, path)
+	} catch (error) {
+		rmSync(tmp, { force: true })
+		throw error
+	}
+}
+
+/**
+ * Scrub a legacy raw API key from the `kimchi-experimental` provider in
+ * models.json, replacing it with the `$KIMCHI_API_KEY` indirection
+ * placeholder. Only that one field changes: every other provider, key, and
+ * config field is preserved byte-for-value. A missing file, an empty file, an
+ * absent (or non-object) experimental block, or a block already carrying the
+ * placeholder is a no-op. A malformed store fails closed with the fixed
+ * secret-free error and is never rewritten. Runs inside one proper-lockfile
+ * transaction with an atomic rename, mirroring the shared-store write
+ * conventions used for auth.json.
+ */
+export async function clearExperimentalApiKey(modelsJsonPath: string): Promise<void> {
+	if (!existsSync(modelsJsonPath)) return
+	const release = await lock(modelsJsonPath, { realpath: false, retries: 10 })
+	try {
+		if (!existsSync(modelsJsonPath)) return
+		const raw = readFileSync(modelsJsonPath, "utf-8")
+		// An empty document has nothing to scrub and is not corruption.
+		if (raw.trim() === "") return
+		const config = readModelsStoreOrThrow(modelsJsonPath)
+		const providers = config.providers
+		if (typeof providers !== "object" || providers === null) return
+		const experimental = (providers as Record<string, unknown>)["kimchi-experimental"]
+		if (typeof experimental !== "object" || experimental === null) return
+		const entry = experimental as Record<string, unknown>
+		if (entry.apiKey === undefined || entry.apiKey === EXPERIMENTAL_API_KEY_PLACEHOLDER) return
+		entry.apiKey = EXPERIMENTAL_API_KEY_PLACEHOLDER
+		// Preserve the store's existing permission bits: the atomic replace must
+		// not loosen a caller-tightened models.json (e.g. 0600) to the umask
+		// default, which would expose every other stored provider key.
+		const preservedMode = statSync(modelsJsonPath).mode & 0o777
+		writeModelsAtomicSync(modelsJsonPath, JSON.stringify(config, null, "\t"), preservedMode)
+	} finally {
+		await release()
+	}
 }
 
 export function readExperimentalModels(modelsJsonPath: string): ModelMetadata[] {
@@ -956,6 +1092,87 @@ export async function updateModelsConfig(
 	return {
 		models: result.models,
 	}
+}
+
+/** Refresh the model config for a lookup the running session's registry
+ * cannot serve — the provider list may have changed since the session
+ * started (a newly entitled surface, a new registration). Re-runs the
+ * discovery against the API and reloads models.json into the caller's
+ * registry, so the caller can retry its lookup against fresh data.
+ * Covers every login class: API-key sessions discover with the stored
+ * key, OAuth sessions with the caller's installOAuth callback (the
+ * startup's own wiring). Returns false when no refresh is possible (an
+ * env-key session, no credential at all) or when it failed: callers keep
+ * their not-found error in that case.
+ *
+ * Login sessions only: env-key sessions install their providers as a
+ * startup overlay that survives registry refreshes, so a refresh here
+ * would update the file and the label registries but never the session's
+ * own model list — a half-refreshed state. Returning false keeps their
+ * not-found error clean.
+ *
+ * The DISCOVERY is shared — one network round-trip serves every
+ * concurrent miss — but each caller reloads its own registry from the
+ * written file afterwards. A caller inside the cooldown window still
+ * reloads (the file is local); the window only stops repeat
+ * discoveries: a second miss soon after is a typo or a retry loop, not
+ * new information. */
+const MODEL_CONFIG_REFRESH_COOLDOWN_MS = 30_000
+let modelConfigRefreshInFlight: Promise<boolean> | undefined
+let modelConfigRefreshLastAttemptAt = 0
+
+async function reloadCallerRegistry(registry: {
+	refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>
+}): Promise<boolean> {
+	try {
+		await registry.refresh({ allowNetwork: false })
+		return true
+	} catch {
+		return false
+	}
+}
+
+export async function refreshModelConfigForLookup(
+	modelsJsonPath: string,
+	registry: { refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown> },
+	installOAuth?: (runtime: ModelRuntime) => void,
+): Promise<boolean> {
+	if (getEnvironmentApiKey()) return false
+	if (!modelConfigRefreshInFlight && Date.now() - modelConfigRefreshLastAttemptAt >= MODEL_CONFIG_REFRESH_COOLDOWN_MS) {
+		modelConfigRefreshInFlight = (async () => {
+			try {
+				// Inside the try on purpose: a config that cannot be read (corrupted
+				// mid-session) must degrade to the not-found error, not throw.
+				const config = loadConfig()
+				const authPath = loginAuthPath(dirname(modelsJsonPath))
+				const oauthInstall = !config.apiKey ? installOAuth : undefined
+				const oauthCredential = oauthInstall ? readStoredCredential(KIMCHI_PROVIDER_ID, authPath) : undefined
+				const options: DiscoverModelsOptions =
+					oauthCredential?.type === "oauth" && oauthInstall
+						? { endpoint: config.customLlmEndpoint, refreshOAuth: { authPath, installOAuth: oauthInstall } }
+						: {}
+				if (!config.apiKey && !options.refreshOAuth) return false
+				await updateModelsConfig(modelsJsonPath, config.apiKey, options)
+				return true
+			} catch {
+				return false
+			} finally {
+				modelConfigRefreshLastAttemptAt = Date.now()
+				modelConfigRefreshInFlight = undefined
+			}
+		})()
+	}
+	const discovered = await modelConfigRefreshInFlight
+	if (discovered === false) return false
+	// The discovery wrote the file (or a recent attempt already did) — this
+	// caller's registry still needs its own reload before the retry.
+	return reloadCallerRegistry(registry)
+}
+
+/** @internal — test hook resetting the refresh coalescing state. */
+export function __resetModelConfigRefreshForTest(): void {
+	modelConfigRefreshInFlight = undefined
+	modelConfigRefreshLastAttemptAt = 0
 }
 
 export async function discoverModelsConfig(

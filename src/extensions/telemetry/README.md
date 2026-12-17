@@ -35,6 +35,7 @@ Every in-session payload includes:
 | `session.parent_id` | Spawning (parent) session's pi session id — present only on events emitted from inside a subagent run |
 | `client` | `"pi"` |
 | `source` | Where the event originated: `"cli"` (interactive TUI) or `"acp"` (JSON-RPC over stdio, driven by an ACP client) |
+| `session_location` | Where this kimchi runs: `"remote"` in a cloud workspace, `"local"` anywhere else (`isInSandboxCluster()`). It does not depend on how the user got there: `/remote-workspaces`, `/terminal`, Studio and remote agent runs are all `remote`; combine it with `source` to split them. Older kimchi versions do not send it, so a missing value means unknown. Also on metrics; not on pre-session or `perf.*` events |
 | `acp_client_name` | ACP client consuming the harness (e.g. `"kimchi-studio"`, `"kimchi-vscode"`, `"zed"`, `"acp-orchestrator"`), from the ACP `initialize` handshake; present once a client has initialized, regardless of `source` |
 | `acp_client_version` | ACP client version from the same handshake; present whenever `acp_client_name` is |
 | `mode` | `"coding"` or `"ferment"` |
@@ -134,7 +135,7 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `error` | Agent, tool, or transport error | `model`, `error_type` (`agent_error` / `tool_failure` / `transport_error`), `error_message` *(recognized families carry a canonical message; unrecognized are truncated to 300 chars)*, `request.trace_id` / `request.span_id` *(when a provider request context exists)*, `nested`¹. **Not** emitted for subagent bash timeouts killed by the budget clamp — that is expected containment, reported as `subagent.bash_clamped` |
 | `codemode.completed` | A `codemode` script finishes (success and failure alike) — one aggregate record per call. Calls rejected before the script runs (blocked / declined / model mistake) or aborted before execution emit no record; rejections appear as `tool_outcome` | `model`, `success`, `duration_ms`, `nested_call_count`, `nested_error_count`, `nested_cancelled_count`, `nested_tools` *(sorted unique normalized names, comma-joined: built-in tools and known `models.*` methods keep their ids, everything else — e.g. MCP tools — maps to `other`)*, `nested_models_cost_usd` *(sum of finite positive costs of nested `models.classify` / `models.generateImages` calls, 6 dp)*, `output_truncated` *(Pi's truncation warning in the first output text block; saved-spill warnings are cross-checked against `details.fullOutputPath`)* |
 | `agent.interrupted` | User aborts the agent mid-turn (Esc) | `phase` (`llm` for a cancelled provider stream, `tool` for a cancelled tool execution), `tool_name` *(present only when `phase` is `tool` — the errored, i.e. killed, tool's result)*, `is_subagent` (`true` when the aborted run belonged to an Agents subagent — deduplicate an Esc that cascades to parent and subagent runs via this flag and `session.parent_id`), `turn_index`, `ms_into_turn` *(wall-clock ms from the user prompt's `before_agent_start` until the abort)*, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id; `routed_model` *(present only under Auto routing)* — the router's concrete pick |
-| `claude_code.tool_decision` | Every gated permission decision, prompted or automatic | `tool_name`, `tool_use_id`, `decision` (`accept` / `reject`), `decision_source` (`config` / `hook` / `user_permanent` / `user_temporary` / `user_abort` / `user_reject`), `source_detail`, `permission_mode` (`default` / `plan` / `auto` / `yolo`), `nested`¹, optional `classifier_failure_code` *(the prompt decision followed a failed classifier; omitted on successful verdicts and unrelated prompts)*, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id |
+| `claude_code.tool_decision` | Every gated permission decision, prompted or automatic | `tool_name`, `tool_use_id`, `decision` (`accept` / `reject`), `decision_source` (`config` / `hook` / `user_permanent` / `user_temporary` / `user_abort` / `user_reject`), `source_detail`, `permission_mode` (`default` / `plan` / `auto` / `yolo`), `classifier_verdict` (`safe` / `requires-confirmation`) and `classifier_risk_score` (`low` / `medium` / `high`) on classifier-driven decisions, `nested`¹, optional `classifier_failure_code` *(the prompt decision followed a failed classifier; omitted on successful verdicts and unrelated prompts)*, `model` — the user-facing selection: `auto` when the Auto router is active, otherwise the concrete model id |
 | `subagent.spawned` | Sub-agent created | `model`, `agent_type`, `reason` |
 | `subagent.bash_clamped` | Subagent bash call had its timeout reduced by the wall-clock budget clamp | `model`, `agent_type`, `reason` (`budget_exhausted` / `budget_tail`), `requested_timeout_s`, `clamped_to_s`, `remaining_ms` |
 | `remote_execution.started` | Remote agent successfully spawned | `origin` |
@@ -146,14 +147,16 @@ Fired from `session-context.ts` via `ctx.emit()`. Batched (max 20) and flushed e
 | `remote_execution.viewed` | User chose "Review the remote agent's results in the local session" in the post-completion dropdown | `origin` |
 | `remote_execution.custom_action` | User chose "Describe what to do next" and confirmed a non-empty action | `origin` |
 | `ferment_v3.started` | `/ferment`, Plan review, or onboarding starts a V3 run | `run_id`, `trigger` (`command` / `plan_review` / `onboarding`), `switched_to_auto`, `replaced_previous` |
-| `ferment_v3.pr_opened` | The open PR at the checkout head is verified as this run's PR | `run_id`, `provider` (`github` / `gitlab`), `reused_existing` |
+| `ferment_v3.pr_opened` | The open PR at the checkout head is verified as this run's PR | `run_id`, `provider` (`github` / `gitlab`), `reused_existing`, `pr_url` (the provider's own PR URL; present only when the user's PR-reporting choice allows it) |
 | `ferment_v3.pr_watch_started` | V3 applies its exact-URL PR Watch grant | `run_id`, `ok` |
 | `ferment_v3.ended` | A V3 run verifies its PR, stops, is replaced, or ends with its session | `run_id`, `outcome` (`pr_opened` / `stopped` / `replaced` / `session_ended`), `duration_ms` |
 
 > **Privacy:** `remote_execution.*` events carry only the `origin` enum
-> (`"plan"` / `"plan-mode"` / `"ferment plan"`) plus numeric aggregates
+> (`"plan"` / `"plan-mode"`) plus numeric aggregates
 > (durations, counts, token totals). Plan text, prompts, results,
 > and file paths are never emitted.
+
+> **Privacy:** `ferment_v3.*` events carry IDs, enums, booleans and durations only. The one exception is `pr_url` on `ferment_v3.pr_opened`, which names the provider host (for self-hosted GitHub Enterprise or GitLab, the company's server name), the repository owner and the repository name. It follows the user's PR-reporting choice rather than telemetry consent alone: it is sent only when that choice is on, or follows telemetry while telemetry is enabled, and is omitted when the choice cannot be read.
 
 > **Document CLI privacy:** `document_operation.completed` recognizes the canonical `kimchi doc-cli` route and the documented single-command Node fallback. `document_type` identifies the CLI family, not a sniffed file extension. Commands, paths, document contents, result text, and raw errors are never exported on this event. `error_code` is present only for nonzero exits and contains a known `DocumentErrorCode` or `unclassified`. Join `tool_use_id` to `command_executed` for exit codes, configured timeouts, nested attribution, and request traces; blocked or declined calls remain in `tool_outcome`.
 
@@ -246,6 +249,26 @@ The side-chat extension publishes lifecycle facts on the `side-chat:*` pi.events
 
 > **Privacy / semantics:** side-chat events carry only booleans and counts — prompts, quoted text, side-chat titles, and file paths are never emitted. `message_index` counts only the side chat's own user messages (the first question is 1); the thread counts on `history_reopened` / `wrapped` cover the side thread alone, never the inherited main-session context. `wrapped` fires when the reviewed `/wrap` draft is enqueued to the main agent — the draft text itself is not exported. Join to chat_completions/routing via `(session.id, turn_index)`.
 
+## Remote Workspace Events
+
+`/remote-workspaces` publishes usage facts on the `remote-workspace:*` pi.events channels (`remote-workspace/telemetry-events.ts`). `handlers/remote-workspace.ts` translates them into `remote_workspace.*` records. They are PostHog-only usage analytics, and they always come from the local kimchi.
+
+| Event | When | Attributes |
+|---|---|---|
+| `remote_workspace.opened` | Once per `/remote-workspaces` run, when the list is ready or could not load | `success`, `workspace_count` *(on success; `0` goes straight to the create wizard)*, `reason` |
+| `remote_workspace.create_started` | The create wizard opens | `first_workspace` |
+| `remote_workspace.create_ended` | The create wizard ends | `result` (`created` / `cancelled` / `template_console`), `last_step` (`name` / `template` / `git` / `credentials` / `create`), `failed_attempts`, `ready` *(created only: it came up while the user waited)*, `reason`, `workspace_id` *(created only)* |
+| `remote_workspace.connect` | Just before ssh takes the terminal, or when that fails | `kind` (`new` / `resume` / `saved_chat` / `reattach` / `shell`), `after_create` *(picked right after creating the workspace)*, `success`, `reason`, `workspace_id` |
+
+`reason` is one of `quota`, `auth`, `not_ready`, `ssh`, `gone`, `aborted`, `other`.
+
+- `last_step` is the tab the user was on at the end, not the furthest one: `←` on the first tab goes to Create.
+- A failure of ssh after it took the terminal still counts as a successful connect.
+- A `create_started` without a `create_ended` means that kimchi was closed in the wizard.
+- `/terminal` used directly is not counted.
+
+> **Privacy:** only booleans, counts, fixed values and the workspace UUID. Workspace, session, template and repo names, paths and error text are never sent.
+
 ## Steer / Nudge Events
 
 Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:outcome` / `steer:aborted` pi.events channels (`steer-events.ts`); this handler (`handlers/steers.ts`) forwards them to OTLP on an attribute allowlist. Payload content, tool args, command text, file paths, and free text are never transmitted — payloads are structured fields only.
@@ -258,7 +281,7 @@ Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:
 
 `steer_id` is a random per-fire UUID generated at the emit site; outcome and aborted records carry the same id so a downstream join attributes them to the exact fire (replaces time-window joins). `turn_index` (1-based, session-scoped, strictly increasing — see the Turn indexing note below), `ms_into_turn`, and the 1-based `steer_ordinal` are stamped by the telemetry handler from `TelemetryContext` on the fire record, so emit sites stay state-free. `outcome` accepts `complied` (stopped / adopted), `repeated` (continued / ignored), or `expired` (the outcome window closed with no decision, e.g. session ended); not every emitting kind tracks all three yet. `steer.aborted` attribution is intentionally strict — a real (non-extension) user message clears the pending steer, so it only fires for the immediate post-steer turn; a separate, looser turn-based read lives on `agent.interrupted` via `last_steer_kind` / `last_steer_id` / `turns_since_last_steer` *(a true session-turn count even across prompts, since both indices are session-scoped)*.
 
-> **Tool decisions:** `decision_source` is the official Claude Code `source` attribute, renamed because `source` already holds the session origin (`cli` / `acp`). `source_detail` is a kimchi-specific refinement (see `PermissionDecisionSourceDetail` in `permissions/permissions-events.ts`). Acceptance rate = `accept / (accept + reject)`.
+> **Tool decisions:** `decision_source` is the official Claude Code `source` attribute, renamed because `source` already holds the session origin (`cli` / `acp`). `source_detail` is a kimchi-specific refinement (see `PermissionDecisionSourceDetail` in `permissions/permissions-events.ts`). Acceptance rate = `accept / (accept + reject)`. On decisions with `source_detail` `classifier`, `user_approval` or `classifier_no_ui`, `classifier_verdict` and `classifier_risk_score` hold what the classifier answered. An `accept` whose `classifier_verdict` is `requires-confirmation` ran because its risk score was low.
 >
 > **Interruptions:** `session.end{ended_by}` never observes mid-turn aborts — pi's `ended_by` vocabulary (`fork|manual|new|overflow|quit|reload|resume|startup`) is session-scoped. `agent.interrupted` is emitted once per aborted agent run instead, detected from the final assistant message's `stopReason === "aborted"`: an aborted message with streamed content means the cancel landed mid-LLM-stream (`phase: "llm"`); an empty aborted message preceded by an errored tool result means the cancel landed during that tool's execution (`phase: "tool"`). Follow-up prompts (steering) are intentionally NOT interruptions: they already produce a `user_message` record, so they are detectable by turn ordering downstream. Join interruptions to the turn's `user_message` / `tool_result` records via (`session.id`, `turn_index`).
 >
@@ -324,6 +347,10 @@ Normalize by `perf.duration_ms` (for example CPU per second). Data is approximat
 
 One record per agent run, sent at `agent_settled`. A run starts at its first `agent_start`: a user prompt, an extension-triggered turn (for example an agent wake), an extension `sendUserMessage`, or a prompt deferred while the previous run settled. A prompt sent while a run streams joins that run and is not a new run. The period runs from the first `agent_start` to `agent_settled`, so retries and continues are inside it. Work before the first `agent_start` (pre-prompt compaction, `before_agent_start` handlers) is not included. `perf.duration_ms` is mostly model wait. `perf.cpu_ms` is the part kimchi spends itself.
 
+For a run started by a submitted prompt, four optional attributes report the pre-run work. An observer registered before every other `input` handler takes a **submit mark** when the prompt enters pi's `input` hooks. Only inputs not sourced from an extension take a mark (TUI `interactive`, ACP `rpc`, print mode). The mark is confirmed only when the input reaches the dedicated perf confirmer's `input` handler, registered last in TUI, print and ACP — an input an earlier handler returns as `handled` never reaches it, so it leaves no mark. At `agent_start` a confirmed mark is consumed to calculate the input and setup phases. A new input replaces the session's previous mark, and a mark is discarded at `session_shutdown`. A message queued into a run that is already active, including one still in setup before `agent_start`, takes no mark and leaves the first prompt's mark unchanged. Extension-sourced input that isn't queued and extension-triggered wake runs discard any stale or abandoned mark.
+
+Total user wait for a submit-marked run is `pre_run_input_ms + pre_run_setup_ms + duration_ms`. The equivalent process CPU total is `pre_run_input_cpu_ms + pre_run_setup_cpu_ms + cpu_ms`.
+
 The perf extension observes runs in main sessions, ACP sessions and in-process subagent sessions. A run still open at `session_shutdown` is dropped without a record. Side-chat sessions load no kimchi extensions, so their runs are not observed.
 
 `session.parent_id` is sent only when the run happens inside an in-process worker (subagent). Other attributes beyond the common set:
@@ -335,12 +362,16 @@ The perf extension observes runs in main sessions, ACP sessions and in-process s
 | `perf.aborted` | bool | yes | `agent_settled.aborted` |
 | `perf.overlapped` | bool | yes | See [run_index](#run_index-and-overlapped) |
 | `perf.rss_end_bytes` | integer | yes | RSS at `agent_settled` |
+| `perf.pre_run_input_ms` | integer | submit-marked runs only | Wall time from the submit mark to the last `input` handler (the end of pi's `input` hooks) |
+| `perf.pre_run_input_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_input_ms` |
+| `perf.pre_run_setup_ms` | integer | submit-marked runs only | Wall time from the end of pi's `input` hooks to `agent_start` (pre-prompt compaction and `before_agent_start` handlers) |
+| `perf.pre_run_setup_cpu_ms` | integer | submit-marked runs only | Process CPU time over the same period as `perf.pre_run_setup_ms` |
 | `perf.child_cpu_ms` | integer | Linux only | CPU time of child processes. Assumes `CLK_TCK == 100` |
 | `perf.read_bytes`, `perf.write_bytes` | integer | Linux only | `rchar` / `wchar` delta over the run |
 
 ### `perf.load`
 
-One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, so it includes the `session_start` work of every other extension (the perf extension is registered last).
+One record per real session load. The period depends on the path. `perf.reason` equals `session_start.reason` for non-ACP switches. For non-ACP paths, the end point is the moment the perf extension's `session_start` handler runs, after every other extension with a `session_start` handler.
 
 | Path | `perf.reason` | Period start | Period end |
 |------|---------------|--------------|------------|
@@ -404,6 +435,10 @@ Records go to the logs endpoint through `sendLogBatch()` (its own retries). A ba
 
 ### Known limits
 
+- **Disk-loaded extension input hooks.** Input hooks of extensions loaded from disk (user-installed packages) run before the submit mark and are not included in `perf.pre_run_input_ms` or `perf.pre_run_input_cpu_ms`. Kimchi's own extensions, MCP included, are inline and are included.
+- **Concurrent pre-run prompts.** If two prompts go through pi's `input` hooks at the same time, before either starts a run, only the later submit mark survives.
+- **Duplicate ACP teardown.** A duplicate teardown can discard a live session's submit mark.
+- **Pre-run contention.** Pre-run work does not contribute to `perf.overlapped`.
 - **Prompts before the first `session_start`.** The startup skip detects only the setup wizard and the bare `--resume` picker. The `startup` period can still include the project trust prompt, pi's missing-cwd prompt, the "fork this session into the current directory?" confirm, and first-time setup. Use percentiles, not means.
 - **Compare loads within one group.** Load durations are comparable only within one `source`, one `reason`, and (for ACP) the same start boundary. TUI `/resume` ends at `session_start`, before the history renders. ACP `load` includes building and queuing the transcript replay, and `load`, `resume` and `fork` include recovered-subagent projection. An ACP `fork` starts at `forkSession()` entry (includes validation and the file copy), while ACP `load` and `resume` start at `loadSessionFresh()` entry.
 - **Switch during a run.** A non-ACP switch started during a run includes the abort of that run, and any turn pi runs while it waits for idle, in the load period.
@@ -423,7 +458,7 @@ Accumulated per process — the accumulator is keyed by the internal process
 telemetryId (see [ID scheme](#id-scheme)), so totals span every session in the
 process — and flushed every 30s to the **metrics endpoint**. Each flush's data
 points carry the flushing session's pi session id as `session.id`, plus the
-same process-level identity as log records (`source`, `acp_client_name`,
+same process-level identity as log records (`source`, `session_location`, `acp_client_name`,
 `acp_client_version`, `user.account_uuid`), so downstream aggregations can
 split metrics by harness path or ACP client the same way they split logs.
 
@@ -469,6 +504,7 @@ The fourth segment is the decision origin and is emitted as the
 
 - **File paths are hashed** (SHA-256, first 12 chars) before being sent as `file_hash`.
 - **No prompt content or file contents** are transmitted.
+- **PR URLs** (`pr_url` on `ferment_v3.pr_opened`) are sent only when the user's PR-reporting choice allows it; `/pr-reporting off` removes them.
 - Telemetry is on by default and controlled by `telemetry.enabled` in `~/.config/kimchi/config.json` (overridable via `$KIMCHI_TELEMETRY_ENABLED`).
 
 ## Upstream pi Telemetry

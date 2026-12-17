@@ -162,6 +162,16 @@ export interface AcpFixtureOptions {
 	 * take longer than 2s and then still runs when the turn ends.
 	 */
 	bashHandoffSeconds?: number
+	/**
+	 * Additional environment variables merged only into the spawned kimchi
+	 * child's environment (e.g. `KIMCHI_OAUTH_TOKEN_URL` pointing a
+	 * credential's loopback issuer at the test's fake OAuth server, which
+	 * `isTrustedKimchiTokenUrl` requires as an explicit override). Merged last,
+	 * so it also masks an inherited value. The runner's own `process.env` is
+	 * never mutated — ACP test files run in parallel and a global change
+	 * would leak into sibling fixtures.
+	 */
+	extraEnv?: Record<string, string>
 }
 
 export interface StartAcpFixtureOptions extends AcpFixtureOptions {
@@ -506,6 +516,10 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 				join(agentDir, "settings.json"),
 				JSON.stringify(
 					{
+						// A fresh install: first-run seeding writes this marker, so the
+						// permission-mode upgrade (and its one-time notice) never runs.
+						// Upgrade specs pass settings: { permissionModeMigration: undefined }.
+						permissionModeMigration: 1,
 						...(defaultModel === false
 							? {}
 							: {
@@ -547,6 +561,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			stdio: ["pipe", "pipe", "inherit"],
 			env: {
 				...process.env,
+				KIMCHI_BASE_URL: "",
 				HOME: homeDir,
 				PI_PACKAGE_DIR: PACKAGE_DIR,
 				// Hermetic against the launching harness: drop its parent-session
@@ -571,6 +586,8 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 				...(options.telemetry === undefined ? {} : { KIMCHI_TELEMETRY_ENABLED: String(options.telemetry) }),
 				...(mcp?.env ?? {}),
 				...(typeof options.env === "function" ? options.env(fake.baseUrl) : options.env),
+				// Child-only overrides win over every shared layer above.
+				...(options.extraEnv ?? {}),
 			},
 			cwd: options.processCwd ?? workDir,
 		})

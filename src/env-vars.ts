@@ -165,6 +165,9 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_WEB_APP_URL",
 	// sentinel set by the container orchestrator, not by users
 	"KIMCHI_SANDBOX",
+	// set by kimchi's own tmux in a remote workspace (remote-workspace/sessions)
+	"KIMCHI_TMUX",
+	"KIMCHI_WORKSPACE_NAME",
 	// debugging (set by kimchi itself when prompt debugging starts)
 	"KIMCHI_DEBUG_PROMPTS",
 	// internal binary / install plumbing
@@ -174,21 +177,17 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_TREE_SITTER_BASH_WASM_PATH",
 	"KIMCHI_BRIDGE_BIN_DIR",
 	"KIMCHI_BRIDGE_PREFIX",
+	// set on the reconciliation worker child so the binary runs the worker script
+	"BUN_BE_BUN",
 	"KIMCHI_LSP_IDLE_EVICT_MS",
 	"KIMCHI_MANAGES_MCP_PROJECT_TRUST",
 	"PI_PACKAGE_DIR",
 	"PI_CODING_AGENT_DIR",
 	"PI_SKIP_VERSION_CHECK",
 	// curator / ferment workflows
-	"KIMCHI_FERMENTS_DIR",
-	"KIMCHI_AUTO_GIT_INIT",
 	"KIMCHI_SESSION_REVIEW",
 	"KIMCHI_REVIEW_THRESHOLD",
 	"KIMCHI_REVIEW_LOG",
-	"KIMCHI_ACTIVE_FERMENT",
-	"KIMCHI_FERMENT_LOCK_DIR",
-	"KIMCHI_FERMENT_LOCK_MAX_AGE_MS",
-	"KIMCHI_FERMENT_DISABLE_PARALLEL",
 	"KIMCHI_CONTEXT_DATE",
 	// per-nudge/per-guard kill switches (src/extensions/steer-events.ts), read ad-hoc
 	"KIMCHI_DISABLE_NUDGE_TODO_EARLY",
@@ -278,6 +277,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_E2E_STATIC_TODO_SPINNER",
 	"KIMCHI_E2E_RECONCILIATION_INTERVAL_MS",
 	"KIMCHI_E2E_FIRST_TICK_DELAY_MS",
+	"KIMCHI_E2E_RECONCILE_INLINE",
 	// Read by the kimchi-bridge library through the HostPorts e2eSeam port
 	// (see BRIDGE_E2E_SEAMS in src/extensions/work-attribution/host-ports.ts).
 	"KIMCHI_E2E_COST_REPORT_REFRESH_MS",

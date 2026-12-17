@@ -21,7 +21,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { type AgentContext, RequestError } from "@agentclientprotocol/sdk/unstable"
 import type { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
 
-import { isProjectScopeAllowed } from "../../project-scope-trust.js"
+import {
+	clearProjectScopeTrust,
+	isProjectScopeAllowed,
+	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
+} from "../../project-scope-trust.js"
 import { AVAILABLE_EXT_NOTIFICATIONS } from "./capabilities.js"
 import { emitExtNotification } from "./ext-notifications.js"
 
@@ -235,4 +240,44 @@ export function isPathWithin(child: string, ancestor: string): boolean {
 	// different drive is by definition outside the ancestor.
 	if (isAbsolute(rel)) return false
 	return rel !== ".." && !rel.startsWith(`..${sep}`)
+}
+
+/**
+ * Re-mirror the in-memory gate pins of every session whose cwd is under `root`
+ * (inclusive) from `store`'s nearest-wins resolution.
+ *
+ * Pin mirroring is store-backed, not clear-on-grant: session start pins a
+ * fail-closed decision on the session cwd when the project is undecided,
+ * and that pin is NEARER in the ancestor walk than any decision later
+ * recorded on an ancestor — it would shadow a grant at or above the root
+ * (the in-memory analogue of why pi's "Trust parent folder" clears the
+ * cwd's store entry with `decision: null`). A blind clear on grant is
+ * equally wrong: a deeper stored grant must keep winning over a new
+ * ancestor revoke (the set_path_trust e2e caught exactly that stale-pin
+ * bug). Setting each pin to `store.getEntry(session.cwd)?.decision` — or
+ * clearing it when null, so the walk falls through to the new entry —
+ * makes the pins exactly mirror store inheritance. Sessions AT `root`
+ * itself are included.
+ *
+ * `inMemoryOverride` covers session-scoped decisions (trust_session/deny):
+ * they exist only in this in-memory map, the store has no entry for them,
+ * so the session whose cwd matches is pinned to the in-memory decision
+ * instead of a store lookup.
+ */
+export function repinTrustAffectedSessions(
+	sessions: Iterable<{ readonly cwd: string }>,
+	store: Pick<ProjectTrustStore, "getEntry">,
+	root: string,
+	inMemoryOverride?: { cwd: string; trusted: boolean },
+): void {
+	for (const { cwd } of sessions) {
+		if (!isPathWithin(cwd, root)) continue
+		const entry = inMemoryOverride?.cwd === cwd ? { decision: inMemoryOverride.trusted } : store.getEntry(cwd)
+		if (entry === null) {
+			clearProjectScopeTrust(cwd)
+			continue
+		}
+		setProjectScopeTrusted(cwd, entry.decision)
+		setProjectWorkspaceCodeAllowed(cwd, entry.decision)
+	}
 }

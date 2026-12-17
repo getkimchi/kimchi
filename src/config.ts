@@ -6,6 +6,7 @@ import type { RetrySettings } from "@earendil-works/pi-coding-agent"
 import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcile"
 import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { readJson, writeJson } from "./config/json.js"
+import { PERMISSION_MODE_MIGRATION_KEY, PERMISSION_MODE_MIGRATION_VERSION } from "./extensions/permissions/constants.js"
 import { COLLAPSE_WORK_MIGRATION_KEY, COLLAPSE_WORK_MIGRATION_VERSION } from "./extensions/work-collapse-settings.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
@@ -30,12 +31,22 @@ const KIMCHI_CONFIG_PATH = resolve(homedir(), ".config", "kimchi", "config.json"
 
 let startupApiKey: string | undefined
 
+// Process-local retirement mark for the launch CLI `--api-key`: set by
+// forgetRuntimeApiKey, cleared by a fresh explicit capture. Purely local —
+// no key material is stored here (see extractCliApiKey for the launch key).
+let runtimeApiKeyRetired = false
+
 /**
  * Retain the launch-time override privately, then strip it from process.env.
  * Bash tools and MCP servers inherit that environment; leaving the key there
  * can expose it through tool output. Do not persist it over the saved login.
+ *
+ * A newly supplied key is deliberate re-authentication: it clears the
+ * retirement mark a previous forgetRuntimeApiKey set, so the launch-key
+ * replay guard stops treating this process's key as detached.
  */
 export function captureApiKeyFromEnvironment(): string | undefined {
+	if (process.env.KIMCHI_API_KEY) runtimeApiKeyRetired = false
 	startupApiKey = process.env.KIMCHI_API_KEY || startupApiKey
 	delete process.env.KIMCHI_API_KEY
 	return startupApiKey
@@ -43,6 +54,50 @@ export function captureApiKeyFromEnvironment(): string | undefined {
 
 export function getEnvironmentApiKey(): string | undefined {
 	return startupApiKey || process.env.KIMCHI_API_KEY || undefined
+}
+
+/**
+ * True once forgetRuntimeApiKey detached this process's startup key and no
+ * fresh capture has re-supplied one. The runtime API-key guard consults this
+ * bit so a post-logout `/new` (or `/resume` / `/fork`) factory replay of the
+ * launch CLI `--api-key` cannot re-attach the detached key.
+ */
+export function isRuntimeApiKeyRetired(): boolean {
+	return runtimeApiKeyRetired
+}
+
+/**
+ * Forget the API key captured into this process at startup — the value taken
+ * from `--api-key`/`KIMCHI_API_KEY` by captureApiKeyFromEnvironment().
+ *
+ * This is local, in-process detachment only:
+ * - It does not delete the saved login from config.json (see clearApiKey
+ *   for that) and does not persist the captured key anywhere.
+ * - It does not centrally revoke the key on any server: the key may be
+ *   user-managed and shared across devices, and there is no authorized
+ *   revocation API for it.
+ * - The user's parent shell environment is not modified. Only this
+ *   process's own copies are dropped: the captured startup value and — for
+ *   an embedded/child process that inherited KIMCHI_API_KEY without ever
+ *   running captureApiKeyFromEnvironment() — the live process.env variable
+ *   itself, so a later getter call cannot rehydrate the stale key.
+ *
+ * A later process restart (or fresh capture) with an explicitly supplied key
+ * intentionally authenticates again; explicit re-authentication is a user
+ * action, not something logout is expected to prevent.
+ */
+export function forgetRuntimeApiKey(): void {
+	startupApiKey = undefined
+	// Mark the launch key retired so the runtime API-key guard suppresses any
+	// upstream factory replay of the launch CLI `--api-key` after logout.
+	runtimeApiKeyRetired = true
+	// Uncaptured inherited key defense: a caller that never ran
+	// captureApiKeyFromEnvironment() (an embedded runtime, a spawned child
+	// with KIMCHI_API_KEY in its environment) would otherwise keep reading
+	// the stale key straight from process.env. Delete this process's variable
+	// too; a later explicit captureApiKeyFromEnvironment() can still cache a
+	// newly supplied key.
+	delete process.env.KIMCHI_API_KEY
 }
 
 export type ApiKeySource = "environment" | "config"
@@ -176,8 +231,8 @@ export function upgradeLegacyRetrySettings(retry: unknown): RetrySettings | unde
  * exists these values are never rewritten (see the `ensure*` helpers below,
  * which only fill gaps for files predating a given key). `collapseWork` is
  * left unset on purpose, so it follows the reader default and a later change
- * of that default reaches the user. The migration marker means a brand-new
- * file is never touched by the collapseWork migration.
+ * of that default reaches the user. The migration markers mean a brand-new
+ * file is never touched by the collapseWork or permission-mode migration.
  */
 export function firstRunSettingsDefaults(): Record<string, unknown> {
 	return {
@@ -188,6 +243,7 @@ export function firstRunSettingsDefaults(): Record<string, unknown> {
 		retry: structuredClone(RETRY_DEFAULTS),
 		hideThinkingBlock: true,
 		[COLLAPSE_WORK_MIGRATION_KEY]: COLLAPSE_WORK_MIGRATION_VERSION,
+		[PERMISSION_MODE_MIGRATION_KEY]: PERMISSION_MODE_MIGRATION_VERSION,
 	}
 }
 

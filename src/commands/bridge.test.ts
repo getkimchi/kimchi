@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const spawnSync = vi.hoisted(() => vi.fn())
 const existsSync = vi.hoisted(() => vi.fn())
 const resolveAuxiliaryFilesDir = vi.hoisted(() => vi.fn(() => "/fake-share"))
+const platform = process.platform
 
 vi.mock("node:child_process", () => ({ spawnSync }))
 vi.mock("node:fs", async (importOriginal) => ({
@@ -22,6 +23,7 @@ describe("kimchi bridge command", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		Object.defineProperty(process, "platform", { value: platform })
 	})
 
 	it("setup invokes the bundled installer with the single 'both' client argument", async () => {
@@ -84,6 +86,56 @@ describe("kimchi bridge command", () => {
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("Usage: kimchi bridge setup|remove [claude|codex|both]"))
 	})
 
+	it.each([{ flags: [] }, { flags: ["--reauthorize"] }])("sets up Claude Desktop separately ($flags)", async ({
+		flags,
+	}) => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+
+		expect(await runBridge(["setup", "claude-desktop", ...flags])).toBe(0)
+		expect(spawnSync.mock.calls.map(([, argv]) => (argv[0].endsWith("install.sh") ? argv.slice(1) : argv))).toEqual([
+			["install-code", "both"],
+			["gateway", "setup-claude-desktop", ...flags],
+		])
+	})
+
+	it("forwards the shared mode and provider flags for Desktop-only setup", async () => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValue({ status: 0 })
+		const flags = ["--mode", "plan", "--provider", "subscription", "--reauthorize"]
+		expect(await runBridge(["setup", "claude-desktop", ...flags])).toBe(0)
+		expect(spawnSync.mock.calls.map(([, argv]) => (argv[0].endsWith("install.sh") ? argv.slice(1) : argv))).toEqual([
+			["install-code", "both"],
+			["gateway", "setup-claude-desktop", ...flags],
+		])
+	})
+
+	it("forwards the shared mode from full setup and surfaces failure", async () => {
+		existsSync.mockReturnValue(true)
+		spawnSync.mockImplementation((_file: string, args: string[]) => ({ status: args[0] === "gateway" ? 1 : 0 }))
+		expect(await runBridge(["setup", "--mode", "usage-based"])).toBe(1)
+		expect(spawnSync.mock.calls.at(-1)?.[1]).toEqual(["gateway", "setup", "--mode", "usage-based"])
+	})
+
+	it("returns a failed Desktop setup without running the all-client setup", async () => {
+		Object.defineProperty(process, "platform", { value: "darwin" })
+		existsSync.mockReturnValue(true)
+		spawnSync.mockReturnValueOnce({ status: 0 }).mockReturnValueOnce({ status: 1 })
+
+		expect(await runBridge(["setup", "claude-desktop", "--reauthorize"])).toBe(1)
+		expect(spawnSync).toHaveBeenCalledTimes(2)
+	})
+
+	it("rejects extra arguments before running setup", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		expect(await runBridge(["setup", "claude-desktop", "--unknown"])).toBe(1)
+		expect(await runBridge(["setup", "codex", "--reauthorize"])).toBe(1)
+		expect(spawnSync).not.toHaveBeenCalled()
+		expect(error).toHaveBeenCalledWith(expect.stringContaining("setup claude-desktop [--reauthorize]"))
+	})
+
 	it("setup links the plugins to a binary path that a Homebrew upgrade keeps", async () => {
 		existsSync.mockReturnValue(true)
 		spawnSync.mockReturnValue({ status: 0 })
@@ -111,7 +163,7 @@ describe("kimchi bridge command", () => {
 
 		await runBridge(["setup"])
 
-		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "enable"]])
+		expect(bridgeCliCalls()).toEqual([["enable"], ["gateway", "setup"]])
 	})
 
 	it("enable undoes disable: resumes recording and re-enables the gateway", async () => {

@@ -79,6 +79,7 @@ const REDACTED_SPAN_RE = /\[REDACTED-[A-Z0-9_]+\]|\[[A-Z][A-Z0-9_]{0,40}_\d+\]/
 import { heldLine } from "./questionnaire/constants.js"
 import { isGateBlockedToolCall } from "./todos/checkin-gate.js"
 import { TODO_WRITE_TOOL_NAMES } from "./todos/session.js"
+import { isTodoConfirmInput } from "./todos/tool.js"
 import { createTrackedEditTool, createTrackedWriteTool } from "./work-attribution/file-transitions.js"
 
 const RESET = "\x1b[0m"
@@ -103,9 +104,13 @@ let renderStyleGeneration = 0
 let themeChangeListenerRegistered = false
 const HIDDEN_TOOL_BLOCK_NAMES = new Set<string>([...TODO_WRITE_TOOL_NAMES, ...FERMENT_V2_TOOL_NAMES])
 
-/** Tools that render no block at all (todos, ferment v2 state). */
-export function isHiddenToolBlockName(name: string): boolean {
-	return HIDDEN_TOOL_BLOCK_NAMES.has(name.toLowerCase())
+/** Tools that render no block at all (todo writes, ferment v2 state).
+ *  Confirm calls share the todos name but match legacy confirm_todos:
+ *  they remain visible as ordinary operations. */
+export function isHiddenToolBlockName(name: string, args?: unknown): boolean {
+	const lowered = name.toLowerCase()
+	if (lowered === "todos" && isTodoConfirmInput(args)) return false
+	return HIDDEN_TOOL_BLOCK_NAMES.has(lowered)
 }
 const WRAP_MARK = "\uE000"
 const KITTY_IMAGE_PREFIX = "\x1b_G"
@@ -397,7 +402,7 @@ function patchGlobalToolBorders(): void {
 
 	const originalRender = proto.render
 	proto.render = function patchedContainerRender(width: number): string[] {
-		if (isToolExecutionLike(this) && isHiddenToolBlockName(this.toolName)) return []
+		if (isToolExecutionLike<{ args?: unknown }>(this) && isHiddenToolBlockName(this.toolName, this.args)) return []
 		if (isToolExecutionLike(this)) {
 			const cached = (this as any)[TOOL_RENDER_CACHE]
 			if (cached?.width === width && cached?.mode === toolBackgroundMode) {

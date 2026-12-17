@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../../project-scope-trust.js"
+import { testTempDir } from "../../../temp-dir.test-utils.js"
 import { renderBriefSkillBlock, sanitizeLine, scanBriefSkills } from "./brief-skill-loader.js"
 
 // The project-scope gate is module-global state; reset it after each test so
@@ -52,7 +52,7 @@ function writeSkill(base: string, name: string, content: string, usage?: object)
 }
 
 function makeTree(): { home: string; cwd: string } {
-	const base = mkdtempSync(join(tmpdir(), "kimchi-brief-"))
+	const base = testTempDir("kimchi-brief-")
 	const home = join(base, "home")
 	const cwd = join(base, "project")
 	mkdirSync(join(home, ".config", "kimchi", "harness", "skills"), { recursive: true })
@@ -72,6 +72,21 @@ const opts = (home: string, isResourceEnabled?: (id: string) => boolean) => ({
 })
 
 describe("scanBriefSkills", () => {
+	it("preserves the base directory for a loose trigger-matched skill", async () => {
+		const { home, cwd } = makeTree()
+		writeFileSync(
+			join(harnessSkills(home), "loose.md"),
+			skillMd(
+				"name: loose\ndescription: loose\ntriggers:\n  prompt:\n    keywords: [loose]",
+				"Read ./notes.md next to this file.",
+			),
+		)
+
+		const { matched } = await scanBriefSkills("use loose", cwd, opts(home))
+		expect(matched).toHaveLength(1)
+		expect(matched[0]?.content).toContain(`Skill file: ${join(harnessSkills(home), "loose.md")}`)
+	})
+
 	it("matches an extension trigger from a harness skill", async () => {
 		const { home, cwd } = makeTree()
 		writeSkill(

@@ -117,6 +117,10 @@ export function interceptShowError(
  * mutating message.errorMessage in the message_end extension handler BEFORE
  * the upstream renders it — extensions register before the mode's own handler.
  *
+ * Errors from `ctx.ui.notify` also end in showError. They are never hidden,
+ * because their text ("timed out", "fetch failed") can look like a retryable
+ * model error. A request error that no retry can fix is still sanitized.
+ *
  * Follows the same prototype-mutation pattern as paste-to-editor-patch.ts.
  */
 export function applyInteractiveErrorSurfacePatch(): void {
@@ -130,6 +134,22 @@ export function applyInteractiveErrorSurfacePatch(): void {
 		const result = interceptShowError(errorMessage, pendingBySession.get(sessionKey(this)))
 		if (result === undefined) return // suppress
 		originalShowError.call(this, result)
+	}
+
+	const originalNotify = imProto.showExtensionNotify
+	if (!originalNotify) return
+	imProto.showExtensionNotify = function patchedNotify(message: string, type?: string): void {
+		if (type !== "error") {
+			originalNotify.call(this, message, type)
+			return
+		}
+		// An extension's own error is not a model retry: hiding it would leave the user with nothing.
+		const classified = classifyLLMGatewayError(message)
+		const shown =
+			classified && !classified.retryable
+				? formatSanitizedErrorMessage(message, "interactive", { exhausted: true })
+				: message
+		originalShowError.call(this, shown)
 	}
 }
 

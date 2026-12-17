@@ -10,6 +10,7 @@ import { type FoldMode, type FoldOptions, type FoldPlan, type FoldUnit, planFold
 import { messagePartKind, thinkingPartInfo } from "./message-parts.js"
 
 interface ToolState {
+	args?: unknown
 	isPartial?: unknown
 	result?: { isError?: unknown; content?: unknown }
 }
@@ -23,19 +24,28 @@ interface ToolUi {
 }
 
 interface AssistantLike {
-	lastMessage?: { role?: unknown }
+	lastMessage?: { role?: unknown; stopReason?: unknown; content?: readonly { type?: unknown }[] }
 	contentContainer?: { children?: unknown }
 	/** Upstream sets it on message start and update, and clears it on message end. */
 	isStreaming?: unknown
 }
 
 /** Duck-typed so plain objects work in tests. */
-function assistantParts(child: object): { parts: readonly object[]; live: boolean } | undefined {
+function assistantParts(
+	child: object,
+): { parts: readonly object[]; live: boolean; stopReason?: unknown; hasToolCall: boolean } | undefined {
 	const c = child as AssistantLike
 	const isAssistant = child instanceof AssistantMessageComponent || c.lastMessage?.role === "assistant"
 	if (!isAssistant) return undefined
 	const children = c.contentContainer?.children
-	return Array.isArray(children) ? { parts: children, live: c.isStreaming === true } : undefined
+	return Array.isArray(children)
+		? {
+				parts: children,
+				live: c.isStreaming === true,
+				stopReason: c.lastMessage?.stopReason,
+				hasToolCall: c.lastMessage?.content?.some((part) => part.type === "toolCall") === true,
+			}
+		: undefined
 }
 
 /**
@@ -49,7 +59,7 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 		if (child instanceof Spacer) continue
 		if (isToolExecutionLike<ToolState>(child)) {
 			// Hidden blocks render nothing, so they must not count or split.
-			if (isHiddenToolBlockName(child.toolName)) continue
+			if (isHiddenToolBlockName(child.toolName, child.args)) continue
 			if (isUserDecisionTool(child.toolName)) {
 				units.push({ kind: "breaker", ref: child, decision: true })
 				continue
@@ -71,12 +81,21 @@ export function collectFoldUnits(children: readonly object[], agentIdle: boolean
 		}
 		const message = assistantParts(child)
 		if (message) {
+			let hasText = false
 			for (const part of message.parts) {
 				const kind = messagePartKind(part)
 				if (kind === "spacer") continue
 				if (kind === "status") units.push({ kind: "breaker", ref: part })
 				else if (kind === "thinking") units.push({ kind, ref: part, live: message.live, ...thinkingPartInfo(part) })
-				else units.push({ kind, ref: part, live: message.live })
+				else {
+					hasText = true
+					units.push({ kind, ref: part, live: message.live })
+				}
+			}
+			// Error, length, and aborted messages can render text without proving a clean run boundary.
+			// A stop with tool calls still runs those tools, so it is not a run end either.
+			if (!message.live && message.stopReason === "stop" && hasText && !message.hasToolCall) {
+				units.push({ kind: "breaker", ref: child })
 			}
 			continue
 		}

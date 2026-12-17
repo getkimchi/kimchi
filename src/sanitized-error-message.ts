@@ -1,12 +1,17 @@
-import { classifyLLMGatewayError, type LLMGatewayErrorReason, type ModelRetiredInfo } from "./llm-gateway-error.js"
+import {
+	CREDITS_EXHAUSTED_MESSAGE,
+	classifyLLMGatewayError,
+	type LLMGatewayErrorReason,
+	type ModelRetiredInfo,
+	PLATFORM_KEY_UNAVAILABLE_MESSAGE,
+} from "./llm-gateway-error.js"
 
 /**
  * Where the sanitized message is going to be shown. Each context gets a
  * different action tail: interactive sessions tell the user to retry their
- * request; ferment runs point at `/ferment resume`; one-shot / subagent
- * contexts have no user to hand control back to.
+ * request; one-shot / subagent contexts have no user to hand control back to.
  */
-export type ErrorSurfaceContext = "ferment" | "interactive" | "oneshot" | "subagent"
+export type ErrorSurfaceContext = "interactive" | "oneshot" | "subagent"
 
 export interface FormatSanitizedErrorOptions {
 	/**
@@ -66,6 +71,8 @@ const REASON_CATEGORY: Record<LLMGatewayErrorReason, ReasonCategory> = {
 	context_window_exceeded: { retryable: false, label: "context window exceeded" },
 	invalid_request_payload: { retryable: false, label: "invalid request payload" },
 	model_retired: { retryable: false, label: "model retired" },
+	platform_key_unavailable: { retryable: false, label: "platform key unavailable" },
+	credits_exhausted: { retryable: false, label: "credits exhausted" },
 }
 
 // Auth/billing patterns mirror the classifier's NON_GATEWAY_PROVIDER_VERDICT_RE
@@ -74,7 +81,7 @@ const REASON_CATEGORY: Record<LLMGatewayErrorReason, ReasonCategory> = {
 // error was deliberately left unclassified as a non-gateway provider verdict.
 const AUTH_RE = /unauthorized|authentication[_\s]?(?:error|failed)|invalid api key|\b401\b|\b403\b|permission denied/i
 const BILLING_RE =
-	/quota|billing|insufficient_quota|out of budget|usage limit|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b/i
+	/quota|billing|insufficient_quota|out of budget|exhausted (?:its |your )?credits|out of credits|usage limit|account.{0,40}\b(?:terminated|suspended|deactivated|disabled)\b/i
 
 /**
  * User-facing hint composed from a retired-model verdict's replacement
@@ -131,7 +138,6 @@ function resolveReasonInfo(
 }
 
 const CONTEXT_TAIL: Record<ErrorSurfaceContext, string> = {
-	ferment: ". Run /ferment resume to continue.",
 	interactive: ". Please retry your request.",
 	oneshot: ".",
 	subagent: ".",
@@ -153,6 +159,9 @@ export function formatSanitizedErrorMessage(
 	context: ErrorSurfaceContext,
 	opts: FormatSanitizedErrorOptions,
 ): string {
+	// Never echo the raw error — the reasons why live on the message consts.
+	if (classifyLLMGatewayError(rawError)?.reason === "platform_key_unavailable") return PLATFORM_KEY_UNAVAILABLE_MESSAGE
+	if (classifyLLMGatewayError(rawError)?.reason === "credits_exhausted") return CREDITS_EXHAUSTED_MESSAGE
 	const { category, retiredHint } = resolveReasonInfo(rawError, context)
 	const retryable = opts.retryable ?? category.retryable
 	// Non-retryable errors surface immediately — "exhausted" is meaningless.

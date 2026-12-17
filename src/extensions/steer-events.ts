@@ -86,7 +86,7 @@ export interface SteerOutcomePayload {
 	 *  todo check-in gate to distinguish reconciliation by write vs confirm
 	 *  and failed confirmation attempts (wrong expected set, stale input
 	 *  revision). Closed vocabulary — no free text. */
-	method?: "write" | "confirm" | "mismatch" | "stale_revision"
+	method?: "write" | "confirm" | "stale_revision"
 	/** steer_id of the fire this outcome belongs to. Emitters that track the
 	 *  fire pass it explicitly (the watcher-based kinds); everyone else is
 	 *  attributed automatically to the most recent fire of the same kind in
@@ -328,8 +328,7 @@ export function sendSteer(
  * Flag naming: steers use `KIMCHI_DISABLE_NUDGE_<KIND>`, guards use
  * `KIMCHI_DISABLE_GUARD_<KIND>` — mirroring the existing
  * `bash_tool_guard` / `loop_guard` names so the flag is discoverable from
- * the feature name. Flags are read ad-hoc (repo precedent:
- * `src/ferment/types.ts:218`) and default to OFF (unset = current
+ * the feature name. Flags are read ad-hoc and default to OFF (unset = current
  * behaviour, bit-identical prompts).
  */
 const STEER_DISABLE_FLAGS: Record<SteerKind, string> = {

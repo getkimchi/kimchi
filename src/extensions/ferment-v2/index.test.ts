@@ -31,7 +31,14 @@ import { markHarnessSteer } from "../steer-marker.js"
 import { registerTodosCommand } from "../todos/command.js"
 import { TODO_CUSTOM_ENTRY_TYPE } from "../todos/constants.js"
 import { __resetTodoStore, applyWriteTodos, GLOBAL_TODO_SCOPE, getTodosForScope } from "../todos/store.js"
-import { MARK_TODO_TOOL_NAME, TODO_TOOL_NAMES, UPDATE_TODOS_TOOL_NAME } from "../todos/tool.js"
+
+// Historical-shape transcript fixtures: these retired names no longer
+// register (the single todos tool replaced them) but still appear in older
+// transcripts, whose entries the completion reader must interpret.
+const MARK_TODO_TOOL_NAME = "mark_todo"
+const UPDATE_TODOS_TOOL_NAME = "update_todos"
+
+import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { TODO_TOOL_RESULT_SCHEMA_VERSION, type TodoItem } from "../todos/types.js"
 import {
 	FERMENT_V2_CONTEXT_MESSAGE_TYPE,
@@ -54,7 +61,7 @@ import {
 	type FermentV2JournalEntry,
 	type SessionFermentV2,
 } from "./types.js"
-import { snapshotWorkspace } from "./workspace.js"
+import { pruneStaleBaselineWorktrees, snapshotWorkspace } from "./workspace.js"
 
 vi.mock("./evaluator.js", () => ({ evaluateFermentV2: vi.fn() }))
 vi.mock("./settings.js", async (importOriginal) => {
@@ -65,12 +72,18 @@ vi.mock("./workspace.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./workspace.js")>()
 	// Only the baseline snapshot is controllable; every other export stays
 	// real so baseline capture and worktree pruning behave as in production.
-	return { ...actual, snapshotWorkspace: vi.fn(actual.snapshotWorkspace) }
+	// The session-start prune is only observed, so teardown can wait for it.
+	return {
+		...actual,
+		snapshotWorkspace: vi.fn(actual.snapshotWorkspace),
+		pruneStaleBaselineWorktrees: vi.fn(actual.pruneStaleBaselineWorktrees),
+	}
 })
 
 const evaluateFermentV2Mock = vi.mocked(evaluateFermentV2)
 const fermentV2SettingsMock = vi.mocked(getFermentV2Settings)
 const snapshotWorkspaceMock = vi.mocked(snapshotWorkspace)
+const pruneStaleBaselineWorktreesMock = vi.mocked(pruneStaleBaselineWorktrees)
 const TEST_SESSION_ID = "session-a"
 const EVALUATOR_USAGE = {
 	input: 10,
@@ -136,6 +149,11 @@ describe("Ferment V2 extension", () => {
 	afterEach(async () => {
 		resetProjectScopeTrustForTests()
 		await harness.fire("session_shutdown", { type: "session_shutdown" })
+		// session_start prunes stale baseline worktrees in the background, running
+		// git in cwd; removing cwd before that git starts strands it in getcwd()
+		// past the end of the run. Let every prune settle before cleanup.
+		await Promise.allSettled(pruneStaleBaselineWorktreesMock.mock.results.map((result) => result.value))
+		pruneStaleBaselineWorktreesMock.mockClear()
 		clearPermissionModeEnv(TEST_SESSION_ID)
 		unregisterSessionPermissionFlagController(TEST_SESSION_ID)
 		__resetTodoStore()
@@ -4330,8 +4348,8 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ status: "complete", completionConfidence: "tested" })
 	})
 
-	it("does not start when only part of the Todo toolset is visible", async () => {
-		harness.setActiveTools([...FERMENT_V2_TOOL_NAMES, TODO_TOOL_NAMES[0]])
+	it("does not start when the todos tool is not visible", async () => {
+		harness.setActiveTools([...FERMENT_V2_TOOL_NAMES])
 		await harness.command("keep going")
 
 		expect(harness.sendMessage).not.toHaveBeenCalled()

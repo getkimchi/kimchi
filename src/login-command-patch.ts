@@ -1,3 +1,5 @@
+import { join } from "node:path"
+
 /**
  * Patches the upstream pi SDK's `/login` slash command to offer Kimchi browser
  * authentication first, while preserving upstream subscription login.
@@ -14,12 +16,15 @@ import {
 	OAuthSelectorComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Spacer, Text } from "@earendil-works/pi-tui"
+import { defaultAgentDir } from "./agent-dir.js"
+import { performKimchiLogout } from "./auth/logout.js"
 import {
 	ensureOrgPolicyCurrent,
 	refreshOrgPolicyAfterLogin,
 	withOrgPolicySignInTransition,
 } from "./auth/org-policy-lifecycle.js"
-import { clearApiKey, endpointsForRegion, loadConfig } from "./config.js"
+import { endpointsForRegion, loadConfig } from "./config.js"
+import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
 import {
@@ -27,6 +32,7 @@ import {
 	createLoginChoiceSelector,
 	createRegionSelector,
 	formatBrowserLoginMessage,
+	getKimchiAuthPath,
 	performKimchiApiKeyLogin,
 	performKimchiBrowserLogin,
 	prePopulateSubscriptionModels,
@@ -647,10 +653,40 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 
 				try {
 					if (isKimchiProvider(providerOption.id)) {
+						// Shared logout coordinator (also used by ACP): captures the saved
+						// OAuth refresh tokens before mutation, detaches local/process
+						// credentials, revokes the tokens at the identity provider, and
+						// reports the outcome honestly. An unconfirmed revocation is not a
+						// local failure: cleanup succeeded, only the provider could not
+						// confirm the revocation, so it is reported as a warning.
+						// The login store is resolved once and reused for runtime sync:
+						// after the local clear a fresh loginAuthPath lookup could fall
+						// back to the default harness store and clear that instead.
+						// The runtime's Kimchi API-key overlays are removed and awaited
+						// before the registry sync: a surviving overlay would keep
+						// authenticating after logout and fail the sync below.
+						// The coordinator runs inside the upstream login-transition
+						// wrapper: while the session is busy it refuses with a warning
+						// instead of claiming success, and the org policy refresh
+						// follows the coordinator in a finally.
+						const logoutAuthPath = getKimchiAuthPath()
+						// Canonical startup-discovery models path (cli.ts's exact
+						// KIMCHI_CODING_AGENT_DIR resolution), never the login auth
+						// path: an explicit-dir login may resolve the auth store to
+						// the default-home fallback.
+						const logoutModelsPath = join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "models.json")
+						let revocation: Awaited<ReturnType<typeof performKimchiLogout>>["revocation"] | undefined
 						const loggedOut = await runTuiLogin(im, async () => {
-							clearApiKey()
 							try {
-								await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "")
+								const result = await performKimchiLogout({
+									authPath: logoutAuthPath,
+									modelsPath: logoutModelsPath,
+									invalidateRuntime: async () => {
+										await removeKimchiRuntimeApiKeys(modeLike.session.modelRuntime)
+										await syncKimchiAuth(asLoginRegistry(modeLike.session.modelRuntime), "", logoutAuthPath)
+									},
+								})
+								revocation = result.revocation
 							} finally {
 								await refreshOrgPolicyAfterLogin()
 							}
@@ -659,6 +695,11 @@ async function showLogoutSelector(im: InteractiveMode): Promise<void> {
 						void refreshBillingStatusFromConfig({ mode: "forced" })
 						await modeLike.updateAvailableProviderCount?.()
 						modeLike.showStatus?.("Logged out of Kimchi")
+						if (revocation?.status === "unconfirmed") {
+							modeLike.showStatus?.(
+								"Signed out locally; the identity provider could not confirm refresh-token revocation.",
+							)
+						}
 						return
 					}
 

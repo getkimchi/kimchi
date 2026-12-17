@@ -1,9 +1,11 @@
 import { lstat, realpath } from "node:fs/promises"
-import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
+import { resolveAuxiliaryFilesDir } from "../../auxiliary-files/resolver.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { onOrgPolicyChange } from "../../org-policy.js"
@@ -41,21 +43,9 @@ import {
 	isAgentWorker,
 	runOutsideWorkerContext,
 } from "../agent-worker-context.js"
-import { WORKER_REPORT_TOOL_NAME } from "../agents/worker-report.js"
 import { resolveToolPath } from "../artifacts/paths.js"
 import { BASH_CONTROL_TOOL_NAME } from "../bash-background/bash-control-tool.js"
 import { readE2eSeam } from "../e2e-seam.js"
-import { clearFermentGateDecision, getFermentGateDecision } from "../ferment/elevation-gate.js"
-import { CLOUD_DECISION_OPTION, EXECUTE_LOCAL_DECISION_OPTION } from "../ferment/plan-review.js"
-import { safeSendMessage } from "../ferment/safe-send.js"
-import {
-	getActive,
-	getActiveId,
-	hasActiveFerment,
-	notifyFermentActive,
-	onActiveFermentChange,
-} from "../ferment/state.js"
-import { isFermentToolName, isUserFacingFermentToolName } from "../ferment/tool-names.js"
 import { FERMENT_V2_RESOURCE_ID, FERMENT_V2_TOOL_NAMES } from "../ferment-v2/constants.js"
 import { buildApprovedPlanObjective, getFermentV2PlanExecutor } from "../ferment-v2/plan-executor.js"
 import { startFermentRun } from "../ferment-v3/command.js"
@@ -64,7 +54,7 @@ import { createBlockedDialogActivity, withBlocked } from "../herdr-events.js"
 import { isIdeConnected } from "../ide-adapter/index.js"
 import { isPathWithin } from "../lsp/utils.js"
 import { decideAutoMcpCall } from "../mcp/auto-policy.js"
-import { shouldSuppressFermentModeTools } from "../print-mode.js"
+import { shouldSuppressInteractiveTools } from "../print-mode.js"
 import { createSystemPromptBlocks } from "../prompt-construction/index.js"
 import type { SystemPromptBlock } from "../prompt-construction/system-prompt-blocks.js"
 import {
@@ -74,10 +64,12 @@ import {
 } from "../prompt-construction/tool-visibility.js"
 import { buildRemotePlanPromptWithIntent } from "../remote-run/prompt-builder.js"
 import { isRemoteRunEnabled, runCloudAgent } from "../remote-run/runner.js"
+import { getYoloWarning } from "../remote-workspace/promo.js"
+import { safeSendMessage } from "../safe-send.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
 import { markHarnessSteer } from "../steer-marker.js"
-import { CONFIRM_TODOS_TOOL_NAME, TODO_TOOL_NAMES } from "../todos/tool.js"
+import { TODO_TOOL_NAMES } from "../todos/tool.js"
 import { saveToolPlan } from "../work-attribution.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
@@ -92,7 +84,13 @@ import {
 } from "./classifier-health.js"
 import { resolveClassifierCandidates } from "./classifier-models.js"
 import { registerCommands } from "./commands.js"
-import { type LoadedConfig, loadConfig } from "./config.js"
+import {
+	type LoadedConfig,
+	loadConfig,
+	takeLegacyDefaultMigrationNotice,
+	whenConfigWritesSettled,
+	writeDefaultModeToUserConfig,
+} from "./config.js"
 import {
 	BUILTIN_DENY,
 	DANGEROUS_BYPASS_FLAG,
@@ -135,7 +133,6 @@ import {
 	clampMode,
 	getAllowedModes,
 	hasExecutableMode,
-	hasOrgPolicyRestrictions,
 	isFermentRunnable,
 	isModeAllowed,
 	releaseTargetForPlanApproval,
@@ -154,7 +151,9 @@ import planModeSupplement from "./prompts/plan-mode-supplement.js"
 import {
 	type ApprovalOutcome,
 	buildPermissionChoices,
+	CLOUD_DECISION_OPTION,
 	type CompoundApprovalOutcome,
+	EXECUTE_LOCAL_DECISION_OPTION,
 	promptForCompoundApproval,
 	terminalPrompter,
 	withWorkingHidden,
@@ -180,6 +179,7 @@ import {
 } from "./taxonomy.js"
 import { emitOutcomeDecision, emitToolDecision, ruleSourceDetail } from "./tool-decision-emitter.js"
 import type {
+	ClassifierResult,
 	ModeChangeReason,
 	PermissionMode,
 	PermissionModeState,
@@ -258,11 +258,7 @@ const BUILTIN_ALLOW_TOOL_NAMES = [
 	BASH_CONTROL_TOOL_NAME,
 	...FERMENT_V2_TOOL_NAMES,
 	...TODO_TOOL_NAMES,
-	CONFIRM_TODOS_TOOL_NAME,
-	WORKER_REPORT_TOOL_NAME,
 ]
-
-export { notifyFermentActive }
 
 /** Open or queued permission prompts per event bus (a session's own and its
  *  subagents'). The prompt queue shows them one at a time, so an escalated
@@ -300,6 +296,23 @@ function canPrompt(ctx: ExtensionContext, worker = false): boolean {
 /** Shared classifier fast path; consent-based acceptance has separate guards. */
 function canClassifierSafeVerdictSkipPrompt(mode: PermissionMode, promptAvailable: boolean): boolean {
 	return mode === "auto" || !promptAvailable
+}
+
+/**
+ * Whether a classifier answer lets the call run where a "safe" verdict would:
+ * a "safe" verdict, or a "requires-confirmation" verdict scored low. A medium
+ * or high score, an answer without a score and a failed classification still
+ * need a person.
+ */
+function classifierAnswerRunsUnprompted(verdict: ClassifierResult): boolean {
+	if (!verdict.ok) return false
+	return verdict.verdict === "safe" || verdict.riskScore === "low"
+}
+
+/** What a successful classification answered, for the decision event. Enums only. */
+function classifierDecisionFacts(verdict: ClassifierResult): PermissionToolDecisionPayload["classifier"] {
+	if (!verdict.ok) return undefined
+	return { verdict: verdict.verdict, ...(verdict.riskScore ? { riskScore: verdict.riskScore } : {}) }
 }
 
 function isWithinWorkerCwd(cwd: string, candidate: string): boolean {
@@ -851,10 +864,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	// the script, not the model); this root backs the write/edit denial that
 	// keeps the load path unplantable.
 	let bundledSkillCliRoot: string | null = null
+	let bridgeBundleRoot: string | null = null
 	let appliedPermissionMode: PermissionModeState | undefined
 	let applyingPermissionMode = false
-	let preFermentMode: PermissionModeState | undefined
-	let lastActiveFermentId: string | undefined
 	let cliMode: PermissionMode | undefined
 	// Session-held slug of the plan currently being drafted. Kept across rework
 	// turns so rewrites overwrite the same file even if the plan title changes;
@@ -945,6 +957,109 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		const mode = getRuntimePermissionMode()
 		if (mode.reason === "org_policy") return
 		persistPermissionModeIfChanged(ctx.sessionManager, pi.appendEntry, mode, reason)
+	}
+
+	/** Mode-change reasons that count as the user changing a setting. The sticky
+	 *  user-config write must not fire for lifecycle-driven moves — start-as-ferment
+	 *  revert, plan-approval release, org-policy clamps, questionnaire
+	 *  promotion, spawn-failure reverts — those are per-session state, not a
+	 *  preference the user wants every future session to start in.
+	 *
+	 *  A controller set (an ACP client's set_config_option) is not saved either:
+	 *  an ACP client keeps its own default mode and sends it with each new
+	 *  session (Kimchi Studio does, from its Chat/Code settings), so saving it
+	 *  would overwrite the mode the user picked in the TUI every time. */
+	const STICKY_USER_MODE_REASONS: ReadonlySet<ModeChangeReason> = new Set(["user_shift_tab", "command"])
+
+	/**
+	 * Persist a user-chosen mode as `defaultMode` in the user's global
+	 * permissions.json so it survives restarts and new sessions, and warn when
+	 * a higher-precedence source (KIMCHI_PERMISSIONS env, a trusted project or
+	 * local config, a --permissions-config override) will keep the saved choice
+	 * from being the effective mode of new sessions. Never throws: a refused or
+	 * failed write degrades to a warning and the session keeps its runtime mode.
+	 * The write runs in the background (it may wait for another process's
+	 * lock); saves queue in call order, and session shutdown waits for them.
+	 */
+	function persistStickyDefaultMode(ctx: ExtensionContext, mode: PermissionMode): void {
+		void writeDefaultModeToUserConfig(mode)
+			.then((result) => {
+				if (!result.written) {
+					warnStickyOnce(ctx, `permissions: could not save default mode: ${result.error}`)
+					return
+				}
+				const override = stickyDefaultOverrideFor(ctx, mode)
+				if (override) warnStickyOnce(ctx, `permissions: default mode saved, but ${override}`)
+			})
+			.catch(() => {
+				// The session may have ended before the save settled: nowhere to report.
+			})
+	}
+
+	/** Sticky-save warnings already shown in this session. Cycling with
+	 *  shift+tab saves on every step; the same override or failure is reported
+	 *  once instead of on every keypress. */
+	const shownStickyWarnings = new Set<string>()
+
+	function warnStickyOnce(ctx: ExtensionContext, message: string): void {
+		if (shownStickyWarnings.has(message)) return
+		shownStickyWarnings.add(message)
+		notifyUser(ctx, message, "warning")
+	}
+
+	/** Human-readable name of the higher-precedence source that wins new sessions
+	 *  over the saved user default, or undefined when the save takes effect.
+	 *  Exactly one warning names the single highest-precedence source that
+	 *  applies — a matching source is silent and masks every lower one, since
+	 *  the lower source cannot be effective anyway. */
+	function stickyDefaultOverrideFor(ctx: ExtensionContext, mode: PermissionMode): string | undefined {
+		const cliConfigPath = cliPermissionsConfigPath()
+		const { loaded } = loadConfig({ cwd: ctx.cwd, cliConfigPath })
+		// What a new session launched like this one starts in: the startup
+		// precedence, minus the runtime and resumed-session modes it won't have.
+		const next = resolveMode({
+			flag: cliMode,
+			env: process.env[PERMISSIONS_ENV_KEY],
+			config: loaded.config.defaultMode,
+		})
+		if (next.mode === mode) return undefined
+		if (next.source === "flag") {
+			const flagName =
+				next.mode === "plan" ? "--plan" : next.mode === "auto" ? "--auto" : "--yolo / --dangerously-skip-permissions"
+			return `the ${flagName} launch flag overrides it in sessions launched with that flag`
+		}
+		if (next.source === "env")
+			return `the KIMCHI_PERMISSIONS=${next.mode} environment variable overrides it in new sessions`
+		// A file that fails to load above every file setting a mode forces
+		// "default" (loadConfig), whatever the user's file says.
+		if (loaded.brokenModeFile)
+			return `${loaded.brokenModeFile} fails to load, so new sessions start in "default" until it is fixed`
+		// A --permissions-config file replaces the global choice entirely, even a
+		// sparse one with no defaultMode of its own: the session then falls back to
+		// the built-in default instead of the user's file.
+		if (cliConfigPath)
+			return `the --permissions-config file (${loaded.paths.cliOverride ?? cliConfigPath}) replaces the global choice in new sessions`
+		switch (loaded.defaultModeSource) {
+			case "local":
+				return `${loaded.paths.local} overrides it in new sessions`
+			case "project":
+				return `${loaded.paths.project} overrides it in new sessions`
+			default:
+				return undefined
+		}
+	}
+
+	/** A permissions CLI flag. A worker has no flags of its own registered, so
+	 *  it reads the parent process's parsed arguments. */
+	function readCliFlag(name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined {
+		if (!isWorker) return pi.getFlag(name)
+		const value = getParsedCliArgs().options[name]
+		return Array.isArray(value) ? value.join(",") : value
+	}
+
+	function cliPermissionsConfigPath(): string | undefined {
+		const value = readCliFlag("permissions-config")
+		return typeof value === "string" ? value : undefined
 	}
 
 	function allRules(): Rule[] {
@@ -1062,16 +1177,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// instead of the yolo-mode wording, which is only true without it.
 			// LENGTH CONSTRAINT: the yolo wording shares the TUI info line with
 			// the update-restart notice ("Update installed · Restart to update");
-			// the e2e test renders both at 160 columns, so keep this string short
-			// enough for the notice to fit beside it (see
+			// the e2e test renders both at 160 columns, so the yolo string must
+			// stay at 122 characters or less for the notice to fit beside it (see
 			// tests/e2e/tui/update-restart-notice.test.ts).
-			const dangerBypass = isDangerBypass()
-			ctx.ui.setStatus(
-				"permissions-warning",
-				dangerBypass
-					? "WARNING: ALL permission checks disabled, including your deny rules. Use only in throwaway/sandbox environments."
-					: "WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
-			)
+			ctx.ui.setStatus("permissions-warning", getYoloWarning(isDangerBypass(), ctx.mode))
 		} else if (!hasExecutableMode()) {
 			// Org policy is plan-only: no approved plan can ever proceed to
 			// execution and shift+tab has nowhere to go. Surface that from session
@@ -1118,10 +1227,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// which is why this survived a month of user reports before diagnosis.
 			// The regression test "leaving plan mode forgets the profile snapshot so
 			// keep-alive resyncs cannot re-impose the plan surface" fails without
-			// it. Only the planning profile is ours to clear: a ferment profile
-			// (e.g. applied mid-turn by activate_ferment_phase under an org-policy
-			// restriction) is owned by the ferment lifecycle and its own re-apply
-			// paths.
+			// Only the adhoc planning profile is ours to clear.
 			try {
 				if (ToolProfileManager.getCurrentProfile(pi) === "planning-adhoc") {
 					ToolProfileManager.clearCurrentProfile(pi)
@@ -1160,6 +1266,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		appliedPermissionMode = next
 		if (reason !== "session_start" && reason !== "org_policy" && next.initiatedBy === "user")
 			maybePersistPermissionMode(ctx, reason)
+		if (!isWorker && next.initiatedBy === "user" && STICKY_USER_MODE_REASONS.has(reason))
+			persistStickyDefaultMode(ctx, next.mode)
 		pi.events.emit(PERMISSION_EVENTS.MODE_CHANGED, { from, to: next, reason })
 	}
 
@@ -1195,94 +1303,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		return true
 	}
 
-	// Ferment calls notifyFermentActive() when a ferment is activated or cleared,
-	// so permissions can switch to/from the highest policy-allowed execution mode.
-	//
-	// FIXME: ferment isn't tracked per session ID, so we assume that active
-	// ferment change applies to the current session. This is fine for CLI usage,
-	// but incorrect for ACP use where a single process may have multiple sessions (and therefore ferments)
-	// running at the same time. Fix this when introducing ferment commands to ACP.
-	if (!isWorker)
-		onActiveFermentChange((hasActive) => {
-			// Scoped decision teardown runs before ANY early return (including the
-			// no-session and CLI-flag ones): a deactivation or an A→B active-ferment
-			// switch must drop the deactivated ferment's own decision and degraded
-			// marker — never another ferment's (ACP runs several per process).
-			if (!hasActive) {
-				if (lastActiveFermentId) clearFermentGateDecision(lastActiveFermentId)
-				lastActiveFermentId = undefined
-			} else {
-				const nextId = getActiveId()
-				// A→B switch: no deactivation event fires for A, so without this its
-				// decision would leak — it is never read again (only the active
-				// ferment's decision is) and never torn down.
-				if (lastActiveFermentId && lastActiveFermentId !== nextId) {
-					clearFermentGateDecision(lastActiveFermentId)
-				}
-				lastActiveFermentId = nextId
-			}
-			if (!currentCtx) return // No active session
-			const current = getRuntimePermissionMode()
-			if (current.source === "flag") return // explicit CLI flag always wins (post-clamp)
-			if (!hasActive) {
-				if (preFermentMode) {
-					const saved = preFermentMode
-					preFermentMode = undefined
-					// Only restore the pre-ferment mode while the session is still on the
-					// ferment elevation. If the user changed mode manually mid-ferment,
-					// their choice wins over the restore.
-					if (current.initiatedBy === "ferment") {
-						changeMode(currentCtx, current.mode, saved, "ferment_restore")
-					}
-				}
-				return
-			}
-			// Policy-aware elevation. Without a policy this preserves the historical
-			// behavior (activation → yolo). With a policy the elevation follows the
-			// gate decision recorded for this ferment (elevation-gate.ts); no decision
-			// (e.g. draft-scoping activation before the execution gate ran) means no
-			// mode change. A degraded decision drops plan → default once the ferment
-			// is actually executing (plan cannot run steps; default is policy-allowed).
-			const restricted = hasOrgPolicyRestrictions()
-			const decision = restricted ? getFermentGateDecision(lastActiveFermentId) : undefined
-			if (restricted && decision?.kind !== "elevated") {
-				const activeFerment = getActive()
-				const executing = activeFerment?.status === "running" || activeFerment?.status === "planned"
-				if (decision?.kind === "degraded" && executing && current.mode === "plan" && isModeAllowed("default")) {
-					if (current.initiatedBy === "user") preFermentMode = current
-					changeMode(
-						currentCtx,
-						current.mode,
-						{ mode: "default", source: "runtime", initiatedBy: "ferment" },
-						"ferment_elevation",
-					)
-				}
-				return
-			}
-			const target = restricted && decision?.kind === "elevated" ? decision.mode : "yolo"
-			if (current.initiatedBy === "user") preFermentMode = current
-			changeMode(
-				currentCtx,
-				current.mode,
-				{
-					mode: target,
-					source: "runtime",
-					initiatedBy: "ferment",
-				},
-				"ferment_elevation",
-			)
-		})
-
 	function doLoadConfig(ctx: ExtensionContext): { errors: string[] } {
-		const cliOptions = isWorker ? getParsedCliArgs().options : undefined
-		const readCliFlag = (name: "permissions-config" | "allow-tool" | "deny-tool"): string | boolean | undefined => {
-			if (!isWorker) return pi.getFlag(name)
-			const value = cliOptions?.[name]
-			return Array.isArray(value) ? value.join(",") : value
-		}
 		const { loaded: lc, errors } = loadConfig({
 			cwd: ctx.cwd,
-			cliConfigPath: readCliFlag("permissions-config") as string | undefined,
+			cliConfigPath: cliPermissionsConfigPath(),
 			cliAllow: splitFlag(readCliFlag("allow-tool")),
 			cliDeny: splitFlag(readCliFlag("deny-tool")),
 		})
@@ -1350,6 +1374,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	let unsubscribePolicy: (() => void) | undefined
 	pi.on("session_start", async (_event, ctx) => {
 		bundledSkillCliRoot = resolveBundledSkillsDir()
+		const bridgeDir = join(resolveAuxiliaryFilesDir(process.env, homedir(), process.execPath), "bridge")
+		bridgeBundleRoot = bridgeDir
 		if (isWorker) {
 			// Keep child approvals and the last parent snapshot across runs of the
 			// same child. Resume may follow fork adoption, when the old parent
@@ -1413,7 +1439,11 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current: PermissionModeState =
 			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
-		if (initial.requested !== current.mode) {
+		// The built-in default is not a request: when the org policy disallows
+		// it, the session starts in the nearest allowed mode without a warning
+		// every session — nobody asked for the mode that was refused.
+		const requestedBuiltinDefault = initial.state.source === "config" && loaded.defaultModeConfigured !== true
+		if (initial.requested !== current.mode && !requestedBuiltinDefault) {
 			// The org policy silently downgraded the requested startup mode (CLI
 			// flag, env, persisted entry, config default). Say so — the status line
 			// shows the effective mode, but nothing else explains the difference.
@@ -1422,45 +1452,30 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				`Allowed: ${[...getAllowedModes()].join(", ")}`
 			notifyUser(ctx, message, "warning")
 		}
-		let next = current
-		// Active ferment → elevate so scoping/lifecycle work can proceed without
-		// approval prompts. With a policy this follows the recorded gate decision;
-		// at session start there is none yet, so the session keeps its resolved
-		// mode and the resume gate (resumeFerment) asks before re-activation.
-		// Without a policy this preserves the historical yolo elevation. The
-		// elevation is persisted at the next before_agent_start as a ferment-owned
-		// entry; resume skips ferment-owned entries, so the session restores the
-		// previous user mode. Only applies when no explicit CLI mode flag was given.
-		const restricted = hasOrgPolicyRestrictions()
-		const gateDecision = restricted ? getFermentGateDecision(lastActiveFermentId) : undefined
-		if (current.source !== "flag" && hasActiveFerment() && (!restricted || gateDecision?.kind === "elevated")) {
-			if (current.initiatedBy === "user") preFermentMode = current
-			next = {
-				mode: restricted && gateDecision?.kind === "elevated" ? gateDecision.mode : "yolo",
-				initiatedBy: "ferment",
-				source: "runtime",
-			}
+		// UI-only: a print session's stdout is its answer. It stays pending for
+		// the next session with a UI in this process (ACP hosts many).
+		if (ctx.hasUI && takeLegacyDefaultMigrationNotice()) {
+			ctx.ui.notify(
+				"Permissions: Kimchi now starts in auto mode. Safe tool calls run without asking, while others still require approval.\n" +
+					"To change the mode, run /permissions or press Shift+Tab.",
+				"info",
+			)
 		}
+		changeMode(ctx, current.mode, current, "session_start")
 
-		changeMode(ctx, current.mode, next, "session_start")
-
-		// Self-heal stale plan/ferment profile recordings. A session that ENDED
-		// while still in plan mode (or during a ferment phase) leaves its profile
-		// recorded — and the plan case also leaves the restricted ACTIVE surface:
+		// Self-heal stale Plan profile recordings. A session that ENDED while
+		// still in plan mode leaves its profile recorded and its surface restricted:
 		// the clear in changeMode only runs on the mode-exit transition, which a
 		// session that dies in-plan never takes. If the scope survives in-process
 		// session reuse, the stale read-only profile would be re-imposed on this
-		// session by the MCP resyncs. Plan-mode entry above re-records fresh; a
-		// ferment resume re-applies its own profile; so dropping a planning
-		// recording that does not match this session's live state is always safe.
+		// session by the MCP resyncs. Plan-mode entry above re-records fresh, so
+		// dropping a recording that does not match the live state is safe.
 		try {
 			const recorded = ToolProfileManager.getCurrentProfile(pi)
 			if (recorded === "planning-adhoc" && getRuntimePermissionMode().mode !== "plan") {
 				// Mirror the exit transition: restore the pre-plan surface through
 				// the same vote mechanism, then forget the recording.
 				restoreToolsFromPlanMode()
-				ToolProfileManager.clearCurrentProfile(pi)
-			} else if (recorded === "planning-ferment" && !hasActiveFerment()) {
 				ToolProfileManager.clearCurrentProfile(pi)
 			}
 		} catch (error) {
@@ -1646,7 +1661,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		})
 	})
 
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		if (isWorker) {
 			// The run is over. A call that was allowed but whose result never
 			// arrived (the run was stopped first) did not complete.
@@ -1674,6 +1689,8 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		currentCtx = undefined
 		appliedPermissionMode = undefined
 		applyingPermissionMode = false
+		// A mode chosen just before quitting must still reach the user config.
+		await whenConfigWritesSettled()
 	})
 
 	if (!isWorker) {
@@ -1711,7 +1728,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		})
 	}
 
-	// Initial modes and temporary Ferment elevation are recorded when work starts.
+	// Initial modes are recorded when work starts.
 	// User-owned changes are also persisted immediately by their transition paths.
 	if (!isWorker)
 		pi.on("before_agent_start", (event, ctx) => {
@@ -1773,16 +1790,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			)
 		})
 
-	// submit_plan tool — the adhoc plan-mode completion signal.
-	// Visible in both adhoc plan mode and ferment planning phase (via the
-	// tool catalog). The model calls it when the plan is ready for review.
-	// For ferment, the model should call propose_ferment_scoping first (to
-	// populate the structured scope), then submit_plan to trigger the review.
-	// The review is a TUI flow, so the tool is dead surface in plain --print
-	// runs — suppress it there like the ferment-mode gate does for the ferment suite.
-	// ferment-oneshot print runs keep it (submit_plan is part of their
-	// planning catalog).
-	if (!isWorker && !shouldSuppressFermentModeTools()) {
+	// submit_plan tool — the adhoc plan-mode completion signal. The review is a
+	// TUI flow, so the tool is dead surface in --print runs.
+	if (!isWorker && !shouldSuppressInteractiveTools()) {
 		pi.registerTool({
 			name: SUBMIT_PLAN_TOOL_NAME,
 			label: "Submit Plan",
@@ -1868,10 +1878,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 					}, 1_000)
 				}
 
-				// Non-TUI / oneshot: no popup to show — end the turn. The emit above
+				// Non-TUI: no popup to show — end the turn. The emit above
 				// is a no-op today (adapter skips subscribing), but future integrations
 				// (logging, CI reviewers, alternative UIs) can hook in without changes.
-				if (!ctx.hasUI || pi.getFlag?.("ferment-oneshot") === true) {
+				if (!ctx.hasUI) {
 					return {
 						content: [{ type: "text", text: `Plan submitted.${retainedPlanNote}` }],
 						details: {
@@ -2021,9 +2031,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				pi.events.emit(PERMISSION_EVENTS.PLAN_APPROVED, { planPath })
 				const cloudDescription = `${planText.slice(0, 60)}${planText.length > 60 ? "..." : ""}`
 				try {
-					const { prompt: cloudPrompt, gitWorkflow } = await buildRemotePlanPromptWithIntent(ctx, planText, {
-						origin: "plan-mode",
-					})
+					const { prompt: cloudPrompt, gitWorkflow } = await buildRemotePlanPromptWithIntent(ctx, planText)
 					await runCloudAgent(pi, ctx, cloudPrompt, cloudDescription, { background: true, gitWorkflow })
 				} catch (err) {
 					// Spawn failed — otherwise the user is stranded in auto mode with
@@ -2200,6 +2208,25 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			}
 		}
 
+		// The reconciliation worker starts from this folder and receives the user's
+		// tokens, so the agent must never populate or overwrite it with file tools.
+		// Coverage is write/edit-only, like the skills tree above; shell writes stay
+		// behind the classifier.
+		if ((toolName === "write" || toolName === "edit") && bridgeBundleRoot !== null) {
+			const bundleRoot = bridgeBundleRoot
+			if (
+				writeEditTargetPaths(input).some((target) =>
+					isUnderBundledSkillsDir(target, bundleRoot, ctx.cwd, { allowMissingRoot: true }),
+				)
+			) {
+				emitToolDecision(pi, event, getRuntimePermissionMode().mode, "reject", "bridge_bundle_dir_deny")
+				return {
+					block: true,
+					reason: `Blocked: ${toolName} inside the bundled work-reporting directory is not allowed — Kimchi loads its reconciliation worker from it.`,
+				}
+			}
+		}
+
 		// Re-evaluation loop: when a permission prompt is dismissed because the user
 		// changed mode via shift+tab, we re-evaluate the tool call under the new mode.
 		// Cap iterations at MODES.length to prevent infinite loops.
@@ -2314,13 +2341,6 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// of per-file approval, so don't defer.
 				if (!isWorker && (toolName === "write" || toolName === "edit") && mode === "default" && isIdeConnected()) {
 					// Skip the terminal prompt so the user isn't asked twice.
-					return undefined
-				}
-
-				// Ferment tools are internal state-management operations; bypass user rules and classifier prompts.
-				// User-facing ferment tools (`ask_user`) are listed in USER_FACING_FERMENT_TOOL_NAMES and skip this bypass.
-				if (isFermentToolName(toolName) && !isUserFacingFermentToolName(toolName)) {
-					emitToolDecision(pi, event, mode, "accept", "ferment_internal")
 					return undefined
 				}
 
@@ -2535,13 +2555,12 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						return decision.kind === "block" ? { block: true, reason: decision.reason } : undefined
 					}
 
-					// `userApproved` says consent applied, not that the safe verdict relied on it.
+					// `userApproved` says consent applied, not that the answer relied on it.
 					// If deterministic consent did not accept the call, ask whether the identical
-					// call is safe without approvals before abandoning the ordinary safe fast path.
+					// call may run without approvals before abandoning the ordinary fast path.
 					if (
 						mode === "auto" &&
-						verdict.ok &&
-						verdict.verdict === "safe" &&
+						classifierAnswerRunsUnprompted(verdict) &&
 						consentRequested &&
 						!consentAccepted &&
 						canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)
@@ -2635,11 +2654,17 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 						return settledOutcome
 					}
+					// A low score runs like "safe": a medium or high score or an
+					// unscored answer needs a person. The answer check guards both
+					// paths. Consent acceptance was decided above on a "safe" verdict,
+					// which always passes it, so consent behaviour is unchanged.
 					if (
-						verdict.verdict === "safe" &&
+						classifierAnswerRunsUnprompted(verdict) &&
 						(consentAccepted || (!consentRequested && canClassifierSafeVerdictSkipPrompt(mode, promptAvailable)))
 					) {
-						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier")
+						emitToolDecision(pi, event, mode, "accept", consentAccepted ? "user_approval" : "classifier", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return undefined
 					}
 					if (!promptAvailable) {
@@ -2657,7 +2682,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							if (promptAbortedByModeChange(settledOutcome)) continue // mode changed, re-evaluate
 							return settledOutcome
 						}
-						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui")
+						emitToolDecision(pi, event, mode, "reject", "classifier_no_ui", {
+							classifier: classifierDecisionFacts(verdict),
+						})
 						return {
 							block: true,
 							reason: `Classifier: ${verdict.reason}${
@@ -2754,6 +2781,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			getSession: () => session,
 			getLoaded: () => loaded,
 			getPermissionMode: () => getRuntimePermissionMode().mode,
+			// Read fresh: a sticky save lands in the background, after the picker opened.
+			getSavedDefaultMode: (ctx) =>
+				clampMode(loadConfig({ cwd: ctx.cwd, cliConfigPath: cliPermissionsConfigPath() }).loaded.config.defaultMode),
 			setPermissionMode: (ctx, mode) =>
 				changeMode(ctx, getRuntimePermissionMode().mode, { mode, initiatedBy: "user", source: "runtime" }, "command"),
 			rebuildConfigRules,

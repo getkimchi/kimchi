@@ -43,6 +43,41 @@ describe("checkResponse", () => {
 		}
 	})
 
+	it.each([
+		[401, "Invalid API key - run 'kimchi setup' to authenticate: https://x"],
+		[403, "Forbidden - your API key does not have permission to use remote workspaces. https://x"],
+		[404, "Workspace not found or endpoint not available. https://x"],
+		[409, "Workspace conflict - another client may already own this workspace. https://x"],
+	])("keeps the %i message and carries the JSON body's message as serverMessage", async (status, message) => {
+		const resp = new Response('{"message":"workspace template is required"}', { status })
+		await expect(checkResponse(resp, "https://x")).rejects.toMatchObject({
+			name: "RemoteAuthError",
+			message,
+			statusCode: status,
+			serverMessage: "workspace template is required",
+		})
+	})
+
+	it.each([
+		["a non-JSON body", "forbidden"],
+		["an empty body", ""],
+		["JSON without a message", '{"code":7}'],
+		["an empty message", '{"message":""}'],
+		["a non-string message", '{"message":42}'],
+		["a JSON null", "null"],
+	])("leaves serverMessage undefined for %s", async (_label, body) => {
+		try {
+			await checkResponse(new Response(body, { status: 403 }), "https://x")
+			throw new Error("did not throw")
+		} catch (err) {
+			expect(err).toBeInstanceOf(RemoteAuthError)
+			expect((err as RemoteAuthError).serverMessage).toBeUndefined()
+			expect((err as RemoteAuthError).message).toBe(
+				"Forbidden - your API key does not have permission to use remote workspaces. https://x",
+			)
+		}
+	})
+
 	it("maps 500 to RemoteNetworkError including the body when present", async () => {
 		const resp = new Response("server boom", { status: 500 })
 		await expect(checkResponse(resp, "https://x")).rejects.toMatchObject({

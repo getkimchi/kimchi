@@ -11,6 +11,8 @@ export interface SessionInfo {
 	protocol?: number
 	name: string
 	ref: string
+	/** Saved session's ref when this live inbox needed a different one. */
+	sessionRef?: string
 	cwd: string
 	repository: string
 	branch?: string
@@ -30,6 +32,7 @@ function isInfo(value: unknown): value is SessionInfo {
 	const p = value as Partial<SessionInfo>
 	return (
 		isRef(p.ref) &&
+		(p.sessionRef === undefined || isRef(p.sessionRef)) &&
 		typeof p.name === "string" &&
 		typeof p.cwd === "string" &&
 		typeof p.repository === "string" &&

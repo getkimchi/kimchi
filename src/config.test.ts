@@ -1,9 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { setReportingEnabled } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir, prReportingConsentAgentDir } from "./agent-dir.js"
+import { seedLegacyReportingEnabled } from "./extensions/__mocks__/legacy-reporting-consent.js"
 import { reconcilePrReportingConsent } from "./extensions/pr-cost-reporting/consent-migration.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 import { migrateCollapseWorkDefault } from "./extensions/work-collapse-settings.js"
@@ -12,6 +12,7 @@ installKimchiHostPorts()
 
 import {
 	buildSkillPathOptions,
+	captureApiKeyFromEnvironment,
 	checkConfigFilePermissions,
 	clearApiKey,
 	ensureBuiltinCodemodeDisabled,
@@ -20,9 +21,12 @@ import {
 	ensureHideThinkingBlockDefault,
 	ensureQuietStartupDefault,
 	firstRunSettingsDefaults,
+	forgetRuntimeApiKey,
 	getApiKeyMismatchWarning,
 	getApiKeySource,
 	getConfiguredLegacyMcpKeys,
+	getEnvironmentApiKey,
+	isRuntimeApiKeyRetired,
 	loadConfig,
 	MAX_LANGUAGE_SETTING_LENGTH,
 	normalizeLanguageSetting,
@@ -1373,6 +1377,186 @@ describe("clearApiKey", () => {
 	})
 })
 
+describe("forgetRuntimeApiKey", () => {
+	let tempDir: string
+	let configPath: string
+
+	// startupApiKey is module-level state shared with every other test in this
+	// file: a key left captured would leak into unrelated loadConfig/telemetry
+	// assertions. Forget it before and after every case so a failing cleanup in
+	// one test cannot pollute the next.
+	beforeEach(() => {
+		forgetRuntimeApiKey()
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-test-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		forgetRuntimeApiKey()
+		// Set directly (not via vi.stubEnv) in some cases below; capture
+		// normally strips it, but a failing mid-test assertion would leave it
+		// behind for unrelated tests.
+		delete process.env.KIMCHI_API_KEY
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("forgets a startup-captured environment key without deleting the saved login", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key", region: "us" }))
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(getEnvironmentApiKey()).toBe("startup-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("startup-key")
+
+		forgetRuntimeApiKey()
+
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		// The captured key must not win over later config resolution: the
+		// saved login takes over again.
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+		// Detach-only semantics: the config file still holds its apiKey (and
+		// every other field) — deleting it is clearApiKey's job, not this one.
+		expect(readApiKeyFromConfigFile(configPath)).toBe("saved-key")
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw.apiKey).toBe("saved-key")
+		expect(raw.region).toBe("us")
+	})
+
+	it("leaves the parent shell environment untouched", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		// Capture strips the variable from this process; forgetting must not
+		// introduce any new environment state (no re-export, no other vars).
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+
+		forgetRuntimeApiKey()
+
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+	})
+
+	it("does not let the captured key win over later config resolution", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		process.env.KIMCHI_API_KEY = "startup-key"
+		captureApiKeyFromEnvironment()
+		forgetRuntimeApiKey()
+
+		const cfg = loadConfig({ configPath })
+		expect(cfg.apiKey).toBe("saved-key")
+		expect(getApiKeyMismatchWarning("saved-key")).toBeUndefined()
+		expect(readTelemetryConfig(configPath).headers.Authorization).toBe("Bearer saved-key")
+	})
+
+	it("intentionally reauthenticates when a key is supplied again after forgetting", () => {
+		process.env.KIMCHI_API_KEY = "first-key"
+		expect(captureApiKeyFromEnvironment()).toBe("first-key")
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+
+		// Restart-with-explicit-key semantics: a later explicit --api-key /
+		// KIMCHI_API_KEY run must be able to authenticate again.
+		process.env.KIMCHI_API_KEY = "second-key"
+		expect(captureApiKeyFromEnvironment()).toBe("second-key")
+		expect(getEnvironmentApiKey()).toBe("second-key")
+		expect(getApiKeySource()).toBe("environment")
+	})
+
+	it("detaches an uncaptured inherited environment key from this process", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		// Embedded/child-process shape: KIMCHI_API_KEY is present in
+		// process.env but captureApiKeyFromEnvironment() never ran, so only
+		// the live env variable holds the key.
+		process.env.KIMCHI_API_KEY = "inherited-key"
+		expect(getEnvironmentApiKey()).toBe("inherited-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("inherited-key")
+		// loadConfig is the env-consuming wrapper: without the forget-time env
+		// deletion it would re-read the stale variable on every later call.
+		expect(loadConfig({ configPath }).apiKey).toBe("inherited-key")
+
+		forgetRuntimeApiKey()
+
+		expect(process.env.KIMCHI_API_KEY).toBeUndefined()
+		expect(Object.hasOwn(process.env, "KIMCHI_API_KEY")).toBe(false)
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		// The env-wrapper consumers no longer rehydrate the stale key: config
+		// resolution and telemetry both fall back to the saved login.
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+		expect(readTelemetryConfig(configPath).headers.Authorization).toBe("Bearer saved-key")
+	})
+
+	it("still recaptures a newly supplied key after detaching an uncaptured one", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		process.env.KIMCHI_API_KEY = "inherited-key"
+		expect(getEnvironmentApiKey()).toBe("inherited-key")
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+
+		// Explicit re-authentication stays possible: a later run that supplies
+		// a key intentionally (restart with --api-key / KIMCHI_API_KEY) must be
+		// able to cache and use it again.
+		process.env.KIMCHI_API_KEY = "newly-supplied-key"
+		expect(captureApiKeyFromEnvironment()).toBe("newly-supplied-key")
+		expect(getEnvironmentApiKey()).toBe("newly-supplied-key")
+		expect(getApiKeySource()).toBe("environment")
+		expect(loadConfig({ configPath }).apiKey).toBe("newly-supplied-key")
+	})
+
+	it("is a safe no-op when nothing was captured", () => {
+		writeFileSync(configPath, JSON.stringify({ apiKey: "saved-key" }))
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		forgetRuntimeApiKey()
+		expect(getEnvironmentApiKey()).toBeUndefined()
+		expect(getApiKeySource()).toBe("config")
+		expect(loadConfig({ configPath }).apiKey).toBe("saved-key")
+	})
+
+	// Native state owner for the launch-key retirement bit: forget marks it,
+	// a fresh explicit capture clears it, and neither stores key material.
+	it("marks the startup key retired on forget regardless of prior capture", () => {
+		// beforeEach already ran forgetRuntimeApiKey(): retirement may already
+		// be marked before any capture in this process — the bit is sticky by
+		// design and only a fresh explicit capture clears it.
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(isRuntimeApiKeyRetired()).toBe(false)
+
+		forgetRuntimeApiKey()
+
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+		// Repeated forget keeps retirement: the launch CLI key detached by logout
+		// stays guarded even when no env capture ever ran.
+		forgetRuntimeApiKey()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+	})
+
+	it("clears retirement on a fresh explicit capture (deliberate re-authentication)", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		forgetRuntimeApiKey()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+
+		// Restart-with-explicit-key semantics: the same value re-supplied through
+		// the existing capture path is deliberate reauthentication — the user
+		// reentered the key, so replay must be allowed again.
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		expect(isRuntimeApiKeyRetired()).toBe(false)
+	})
+
+	it("keeps retirement when capture runs without a newly supplied key", () => {
+		process.env.KIMCHI_API_KEY = "startup-key"
+		expect(captureApiKeyFromEnvironment()).toBe("startup-key")
+		forgetRuntimeApiKey()
+		// A capture with no fresh env value is a re-read of retained state, not
+		// a deliberate re-supply: retirement survives.
+		expect(captureApiKeyFromEnvironment()).toBeUndefined()
+		expect(isRuntimeApiKeyRetired()).toBe(true)
+	})
+})
+
 describe("writeDeviceId", () => {
 	let tempDir: string
 	let configPath: string
@@ -2013,13 +2197,14 @@ describe("ensureHideThinkingBlockDefault", () => {
 })
 
 describe("firstRunSettingsDefaults", () => {
-	it("seeds the explicit new-user default set with the migration marker and no collapseWork", () => {
+	it("seeds the explicit new-user default set with the migration markers and no collapseWork", () => {
 		expect(firstRunSettingsDefaults()).toEqual({
 			quietStartup: true,
 			theme: "kimchi-minimal",
 			retry: RETRY_DEFAULTS,
 			hideThinkingBlock: true,
 			collapseWorkMigration: 1,
+			permissionModeMigration: 1,
 		})
 	})
 
@@ -2245,7 +2430,7 @@ describe("PR reporting consent", () => {
 	})
 
 	it("fails closed for an inherited preference that conflicts with legacy state", async () => {
-		await setReportingEnabled(tempDir, true)
+		await seedLegacyReportingEnabled(tempDir, true)
 		writeFileSync(
 			configPath,
 			JSON.stringify({

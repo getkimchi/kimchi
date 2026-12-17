@@ -26,9 +26,7 @@ export function parseModeString(s: string | undefined): PermissionMode | undefin
 }
 
 /**
- * The permission mode requested by CLI flags, if any. Shared by the session
- * mode resolution and the pre-main ferment-oneshot validation so the
- * flag→mode mapping lives in exactly one place.
+ * The permission mode requested by CLI flags, if any.
  */
 export function flagModeFromOptions(options: Record<string, unknown>): PermissionMode | undefined {
 	if (options.plan === true) return "plan"

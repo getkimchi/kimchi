@@ -124,6 +124,16 @@ describe("findResumableRemoteRuns", () => {
 		).toEqual([])
 	})
 
+	it("accepts a historical fermentId as inert extra record data", () => {
+		const legacy = Object.assign(makeState(), { fermentId: "historical-v1-run" })
+
+		const resumed = findResumableRemoteRuns({ getBranch: () => [entry(legacy)] })
+
+		expect(resumed).toHaveLength(1)
+		expect(resumed[0]?.id).toBe("agent-1")
+		expect(resumed[0]?.remoteSession).toEqual(META)
+	})
+
 	it("returns an empty list for a session without remote entries", () => {
 		expect(findResumableRemoteRuns({ getBranch: () => [] })).toEqual([])
 	})

@@ -94,8 +94,7 @@ export interface StateBlockPersistenceOptions {
 }
 
 /**
- * Persist-on-change delivery for hidden state blocks (`todo-state`,
- * `ferment-lifecycle`).
+ * Persist-on-change delivery for hidden state blocks (such as `todo-state`).
  *
  * Replaces transient `context`-event tail-injection, which permanently
  * poisoned the request-level cache breakpoint (every stored prefix ended at

@@ -9,8 +9,11 @@ import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
+	getProjectScopeTrustDecision,
+	isProjectWorkspaceCodeAllowed,
 	resetProjectScopeTrustForTests,
 	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
 	TRUST_REQUIRING_PROJECT_RESOURCES,
 } from "../../project-scope-trust.js"
 import {
@@ -22,6 +25,7 @@ import {
 	parentTrustPath,
 	parsePathTrustDecision,
 	parseProjectTrustDecision,
+	repinTrustAffectedSessions,
 	UNCLASSIFIED_TRUST_PATHS,
 } from "./trust-updates.js"
 
@@ -257,5 +261,68 @@ describe("CATEGORY_PATHS vs TRUST_REQUIRING_PROJECT_RESOURCES", () => {
 		for (const path of [...Object.values(CATEGORY_PATHS).flat(), ...UNCLASSIFIED_TRUST_PATHS]) {
 			expect(known.has(path), `${path} is not a gated resource — remove it`).toBe(true)
 		}
+	})
+})
+
+describe("repinTrustAffectedSessions", () => {
+	const root = "/work/repo"
+	const store = (entries: Record<string, boolean>) => ({
+		getEntry: (cwd: string) => (cwd in entries ? { path: cwd, decision: entries[cwd] } : null),
+	})
+
+	afterEach(() => resetProjectScopeTrustForTests())
+
+	it("pins both gates from the store entry for a session under the root", () => {
+		const cwd = "/work/repo/app"
+		repinTrustAffectedSessions([{ cwd }], store({ [cwd]: false }), root)
+		expect(getProjectScopeTrustDecision(cwd)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(cwd)).toBe(false)
+
+		repinTrustAffectedSessions([{ cwd }], store({ [cwd]: true }), root)
+		expect(getProjectScopeTrustDecision(cwd)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(cwd)).toBe(true)
+	})
+
+	it("includes a session at the root itself", () => {
+		repinTrustAffectedSessions([{ cwd: root }], store({ [root]: true }), root)
+		expect(getProjectScopeTrustDecision(root)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(root)).toBe(true)
+	})
+
+	it("clears both pins when the store has no entry, so the walk reaches the ancestor", () => {
+		const cwd = "/work/repo/app"
+		setProjectScopeTrusted(cwd, false)
+		setProjectWorkspaceCodeAllowed(cwd, false)
+		setProjectScopeTrusted(root, true)
+		setProjectWorkspaceCodeAllowed(root, true)
+
+		repinTrustAffectedSessions([{ cwd }], store({}), root)
+
+		expect(getProjectScopeTrustDecision(cwd)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(cwd)).toBe(true)
+	})
+
+	it("uses the in-memory override over the store for the matching cwd only", () => {
+		const own = "/work/repo/app"
+		const sibling = "/work/repo/lib"
+		repinTrustAffectedSessions([{ cwd: own }, { cwd: sibling }], store({ [own]: false, [sibling]: false }), root, {
+			cwd: own,
+			trusted: true,
+		})
+		expect(getProjectScopeTrustDecision(own)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(own)).toBe(true)
+		expect(getProjectScopeTrustDecision(sibling)).toBe(false)
+		expect(isProjectWorkspaceCodeAllowed(sibling)).toBe(false)
+	})
+
+	it("leaves sessions outside the root untouched", () => {
+		const outside = "/work/other"
+		setProjectScopeTrusted(outside, true)
+		setProjectWorkspaceCodeAllowed(outside, true)
+
+		repinTrustAffectedSessions([{ cwd: outside }], store({ [outside]: false }), root)
+
+		expect(getProjectScopeTrustDecision(outside)).toBe(true)
+		expect(isProjectWorkspaceCodeAllowed(outside)).toBe(true)
 	})
 })

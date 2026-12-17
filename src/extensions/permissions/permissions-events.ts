@@ -174,6 +174,7 @@ export type PermissionDecisionSourceDetail =
 	| "builtin_safe"
 	| "bundled_skill_cli"
 	| "bundled_skill_dir_deny"
+	| "bridge_bundle_dir_deny"
 	| "readonly"
 	| "mcp_gateway_readonly"
 	| "mcp_readonly_annotation"
@@ -239,6 +240,14 @@ export interface PermissionToolDecisionPayload {
 		modeChangeCount: number
 		/** Reason of each dismissal, in order. */
 		modeChangeSources: ModeChangeReason[]
+	}
+	/** Present on decisions that follow a successful classification: what the
+	 *  classifier answered. Enums only. An accept with verdict
+	 *  "requires-confirmation" ran because its risk score was low. */
+	classifier?: {
+		verdict: ClassifierVerdict
+		/** Absent when the classifier returned no valid score. */
+		riskScore?: RiskScore
 	}
 }
 
