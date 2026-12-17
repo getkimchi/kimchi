@@ -36,6 +36,7 @@ vi.mock("../preflight/rsync.js", () => ({
 	rsyncInstallHint: rsyncInstallHintMock,
 }))
 
+import { formatLocalPackagesWarning } from "../provisioning/local-packages.js"
 import type { TeleportContext } from "../types.js"
 import type { SyncArgs } from "./args.js"
 import { TeleportRefusal } from "./errors.js"
@@ -240,6 +241,76 @@ describe("harness config sync", () => {
 		)
 		expect(provisionHarnessConfigMock).toHaveBeenCalledOnce()
 		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("Could not sync harness config: boom"), "error")
+	})
+
+	describe("local package warning", () => {
+		const sources = ["./local-package", "/Users/me/other"]
+
+		it("shows one grouped warning after the success message", async () => {
+			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: true, omittedLocalPackages: sources })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)
+
+			const warning = formatLocalPackagesWarning(sources)
+			const calls = ui.notify.mock.calls
+			const warnings = calls.filter(([, level]) => level === "warning")
+			expect(warnings).toEqual([[warning, "warning"]])
+			const completeIdx = calls.findIndex(([msg]) => String(msg).startsWith("Sync complete"))
+			const warnIdx = calls.findIndex(([, level]) => level === "warning")
+			expect(completeIdx).toBeGreaterThanOrEqual(0)
+			expect(warnIdx).toBeGreaterThan(completeIdx)
+		})
+
+		it("uses the singular wording for one package", async () => {
+			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: true, omittedLocalPackages: ["./one"] })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)
+
+			expect(ui.notify).toHaveBeenCalledWith(formatLocalPackagesWarning(["./one"]), "warning")
+			expect(formatLocalPackagesWarning(["./one"])).toContain("Local package not copied")
+		})
+
+		it("shows no warning when nothing was omitted", async () => {
+			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: true, omittedLocalPackages: [] })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)
+
+			expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
+		})
+
+		it("shows only the fatal error when config sync fails", async () => {
+			provisionHarnessConfigMock.mockResolvedValueOnce({ ok: false, error: "boom" })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await expect(runSync("up --workspace my-ws --source file.txt --target /remote/path", ctx)).rejects.toBeInstanceOf(
+				TeleportRefusal,
+			)
+
+			expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
+		})
+
+		it("shows no warning for downloads", async () => {
+			provisionHarnessConfigMock.mockResolvedValue({ ok: true, omittedLocalPackages: ["./x"] })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await runSync("down --workspace my-ws --source /remote/path --target file.txt", ctx)
+
+			expect(provisionHarnessConfigMock).not.toHaveBeenCalled()
+			expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
+		})
+
+		it("shows no warning for dry runs", async () => {
+			provisionHarnessConfigMock.mockResolvedValue({ ok: true, omittedLocalPackages: ["./x"] })
+			const { ctx, ui } = makeCtx({ cwd: syncTempDir })
+
+			await runSync("up --workspace my-ws --source file.txt --target /remote/path --dry-run", ctx)
+
+			expect(provisionHarnessConfigMock).not.toHaveBeenCalled()
+			expect(ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
+		})
 	})
 })
 

@@ -6,12 +6,13 @@ import type { WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { rsyncInstallHint, whichRsync } from "../preflight/rsync.js"
 import { SANDBOX_HOME, SANDBOX_USER } from "../provisioning/constants.js"
 import { provisionHarnessConfig } from "../provisioning/harness-config.js"
+import { formatLocalPackagesWarning } from "../provisioning/local-packages.js"
 import { formatRsyncFailure, runRsync } from "../provisioning/rsync-runner.js"
 import type { TeleportContext } from "../types.js"
 import { formatBytes } from "../ui/format-bytes.js"
 import { SyncProgressRow } from "../ui/sync-progress-row.js"
 import { parseSyncArgs, type SyncArgs } from "./args.js"
-import { authFailureMessage, info, refuse } from "./errors.js"
+import { authFailureMessage, info, refuse, warn } from "./errors.js"
 import { resolveWorkspaceRef } from "./workspace-ref.js"
 
 export async function runSync(rawArgs: string, ctx: TeleportContext): Promise<void> {
@@ -101,6 +102,9 @@ export async function runSync(rawArgs: string, ctx: TeleportContext): Promise<vo
 			})
 			if (!configResult.ok) {
 				refuse(ctx, `Could not sync harness config: ${configResult.error}`)
+			}
+			if (configResult.omittedLocalPackages?.length) {
+				warn(ctx, formatLocalPackagesWarning(configResult.omittedLocalPackages))
 			}
 		}
 	} finally {
