@@ -1,10 +1,15 @@
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, open, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import type { PriceList } from "./prices.js"
 import { collectSubagentUsage, listSubagentRuns, MAX_SUBAGENT_DEPTH } from "./subagents.js"
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>()
+	return { ...actual, open: vi.fn(actual.open) }
+})
 
 const temporaryDirectories: string[] = []
 
@@ -15,6 +20,7 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 afterEach(async () => {
+	vi.mocked(open).mockClear()
 	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
@@ -96,6 +102,20 @@ describe("listSubagentRuns", () => {
 })
 
 describe("collectSubagentUsage", () => {
+	it("rejects an already cancelled read before opening a file", async () => {
+		const controller = new AbortController()
+		const reason = new Error("stop reading")
+		controller.abort(reason)
+
+		await expect(
+			collectSubagentUsage([record("a", join(tmpdir(), "unused.jsonl"))], {
+				baseDir: undefined,
+				signal: controller.signal,
+			}),
+		).rejects.toBe(reason)
+		expect(open).not.toHaveBeenCalled()
+	})
+
 	it("sums input-side, cache-read, and output tokens per run and overall", async () => {
 		const directory = await temporaryDirectory()
 		const first = join(directory, "first.jsonl")

@@ -87,3 +87,52 @@ describe("ACP usage command", () => {
 		)
 	})
 })
+
+describe("ACP usage report tool", () => {
+	let fixture: AcpFixture
+
+	beforeEach(async () => {
+		fixture = await startAcpFixture({
+			artifactName: "usage-report-tool",
+			responses: [
+				{ stream: ["First answer."], usage: { prompt_tokens: 1200, completion_tokens: 20 } },
+				{ toolCalls: [{ function: { name: "get_usage_report", arguments: "{}" } }] },
+				{ stream: ["Final answer."] },
+			],
+		})
+	}, STARTUP_TIMEOUT_MS)
+
+	afterEach(async () => {
+		await fixture.stop()
+	})
+
+	it("completes get_usage_report and returns its report to the model", async () => {
+		const sessionId = await newSession(fixture, fixture.workDir)
+		expect((await prompt(fixture, sessionId, "Start with a plain answer")).stopReason).toBe("end_turn")
+		const updateStart = fixture.client.sessionUpdates.length
+
+		expect((await prompt(fixture, sessionId, "Show the session usage")).stopReason).toBe("end_turn")
+
+		const updates = fixture.client.sessionUpdates.slice(updateStart)
+		const call = updates.find(
+			(entry) =>
+				entry.sessionId === sessionId &&
+				entry.update.sessionUpdate === "tool_call" &&
+				entry.update.title === "get_usage_report",
+		)
+		expect(call).toBeDefined()
+		if (call?.update.sessionUpdate !== "tool_call") throw new Error("Missing get_usage_report tool call")
+		expect(
+			updates.some(
+				(entry) =>
+					entry.sessionId === sessionId &&
+					entry.update.sessionUpdate === "tool_call_update" &&
+					entry.update.toolCallId === call.update.toolCallId &&
+					entry.update.status === "completed",
+			),
+		).toBe(true)
+		expect(
+			chatRequests(fixture).some((request) => JSON.stringify(request.body).includes("Estimated tokens by category")),
+		).toBe(true)
+	})
+})

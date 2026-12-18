@@ -103,9 +103,9 @@ export function gatewayBase(
 
 export async function fetchPriceList(
 	base: string | undefined,
-	options?: { now?: () => number; fetchImpl?: typeof fetch },
+	options?: { now?: () => number; fetchImpl?: typeof fetch; signal?: AbortSignal },
 ): Promise<PriceList | undefined> {
-	if (base === undefined) return undefined
+	if (base === undefined || options?.signal?.aborted) return undefined
 	const now = options?.now ?? Date.now
 	const fetchImpl = options?.fetchImpl ?? fetch
 	const cached = priceCache.get(base)
@@ -115,7 +115,10 @@ export async function fetchPriceList(
 
 	const request = (async (): Promise<PriceList | undefined> => {
 		try {
-			const signal = AbortSignal.timeout(PRICE_FETCH_TIMEOUT_MS)
+			const signal =
+				options?.signal === undefined
+					? AbortSignal.timeout(PRICE_FETCH_TIMEOUT_MS)
+					: AbortSignal.any([AbortSignal.timeout(PRICE_FETCH_TIMEOUT_MS), options.signal])
 			const response = await fetchImpl(`${base}/v1/model-prices`, {
 				headers: { Accept: "application/json" },
 				signal,
@@ -130,6 +133,7 @@ export async function fetchPriceList(
 			})
 			return prices
 		} catch {
+			if (options?.signal?.aborted) return undefined
 			priceCache.set(base, { expiresAt: now() + PRICE_FAILURE_CACHE_MS, prices: undefined })
 			return undefined
 		}

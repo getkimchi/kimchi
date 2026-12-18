@@ -662,6 +662,40 @@ describe("renderUsageDetails", () => {
 		expect(text).toContain("Session so far:")
 		expect(text).not.toContain("Output over the session")
 	})
+
+	it("uses agent-facing empty-state and billed-cost text when hints are disabled", () => {
+		const empty = renderUsageDetails(emptyView(), testTheme, 100, { hints: false }).map(stripAnsi).join("\n")
+		const earlier = renderUsageDetails(earlierCallsView(), testTheme, 100, { hints: false }).map(stripAnsi).join("\n")
+
+		expect(empty).toContain("No model calls recorded in this session yet.\n")
+		expect(empty).not.toContain("Send a prompt, then run /usage again.")
+		expect(earlier).toContain("No breakdown is recorded for this session's earlier model calls.\n")
+		expect(earlier).not.toContain("It starts with the next call.")
+		for (const text of [empty, earlier]) {
+			expect(text).toContain("The billed cost of the session is shown by the /session-costs command.")
+			expect(text).not.toContain("Billed cost of the session: /session-costs")
+		}
+	})
+
+	it("uses the agent-facing billed-cost pointer after the subagent sentence", () => {
+		const view = viewWithSubagents(emptyView(), [subagentRun("Helper", 10, 0, 2)])
+		const text = renderUsageDetails(view, testTheme, 200, { hints: false }).join("\n")
+
+		expect(text).toContain(
+			"Subagent tokens are not in the table above. The billed cost of the session is shown by the /session-costs command.",
+		)
+	})
+
+	it("keeps the prompt-facing empty-state and billed-cost text by default", () => {
+		const empty = renderUsageDetails(emptyView(), testTheme, 100).join("\n")
+		const earlier = renderUsageDetails(earlierCallsView(), testTheme, 100).join("\n")
+
+		expect(empty).toContain("No model calls recorded in this session yet. Send a prompt, then run /usage again.")
+		expect(earlier).toContain(
+			"No breakdown is recorded for this session's earlier model calls. It starts with the next call.",
+		)
+		for (const text of [empty, earlier]) expect(text).toContain("Billed cost of the session: /session-costs")
+	})
 })
 
 describe("shared empty and unknown-context states", () => {
@@ -733,6 +767,17 @@ describe("usage findings rendering", () => {
 		expect(fixable).toContain("Type /usage fix to ask the agent to act on 1 of 1.")
 		expect(nonFixable).toContain("Worth a look")
 		expect(nonFixable).not.toContain("Type /usage fix")
+	})
+
+	it("omits the fix hint and uses the agent-facing footer when hints are disabled", () => {
+		const view = fixableView()
+		const withHints = renderUsageDetails(view, testTheme, 100)
+		const withoutHints = renderUsageDetails(view, testTheme, 100, { hints: false }).join("\n")
+
+		expect(renderUsageDetails(view, testTheme, 100, { hints: true })).toEqual(withHints)
+		expect(withoutHints).not.toContain("Type /usage fix")
+		expect(withoutHints).toContain("The billed cost of the session is shown by the /session-costs command.")
+		expect(withoutHints).not.toContain("Billed cost of the session: /session-costs")
 	})
 
 	it.each([100, 20])("wraps finding lines within width %i", (width) => {

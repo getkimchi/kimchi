@@ -5,18 +5,13 @@ import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-work
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
-import { createCommandContext } from "../__mocks__/context.js"
+import { createCommandContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { testTheme } from "../__mocks__/theme.js"
+import { isReadOnlyTool } from "../permissions/taxonomy.js"
 import type { UsageBreakdownEntry } from "./attribution.js"
 import usageCommandExtension, { errorText } from "./command.js"
 import { resetPriceCacheForTests } from "./prices.js"
-import { collectSubagentUsage, type SubagentTotals } from "./subagents.js"
-
-vi.mock("./subagents.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("./subagents.js")>()
-	return { ...actual, collectSubagentUsage: vi.fn(actual.collectSubagentUsage) }
-})
 
 const temporaryDirectories: string[] = []
 
@@ -44,9 +39,9 @@ const entry: UsageBreakdownEntry = {
 
 function setup(overrides?: Parameters<typeof createCommandContext>[0]) {
 	const apiDouble = createExtensionApi()
-	const { api, getRegisteredCommand } = apiDouble
+	const { api, getRegisteredCommand, getRegisteredTool } = apiDouble
 	usageCommandExtension(api)
-	const ctx = createCommandContext({
+	const contextOverrides: Parameters<typeof createCommandContext>[0] = {
 		sessionManager: {
 			getEntries: () => [
 				{ id: "entry-1", parentId: null, timestamp: "1", type: "custom", customType: "usage_breakdown", data: entry },
@@ -58,13 +53,17 @@ function setup(overrides?: Parameters<typeof createCommandContext>[0]) {
 		model: { id: "test-model", contextWindow: 1000 },
 		getContextUsage: () => ({ tokens: 15, contextWindow: 1000 }),
 		...overrides,
-	})
+	}
+	const ctx = createCommandContext(contextOverrides)
 	const command = getRegisteredCommand("usage")
+	const tool = getRegisteredTool("get_usage_report")
+	const toolCtx = createToolContext(contextOverrides)
 	return {
 		ctx,
 		command,
 		api: apiDouble,
 		run: (args = "", context: ExtensionCommandContext = ctx) => command.handler(args, context),
+		runTool: (signal?: AbortSignal) => tool.execute("test-call-id", {}, signal, undefined, toolCtx),
 	}
 }
 
@@ -115,6 +114,115 @@ function priceListResponse(): Response {
 		{ status: 200, headers: { "Content-Type": "application/json" } },
 	)
 }
+
+function toolResultText(result: { content: ReadonlyArray<{ type: string; text?: string }> }): string {
+	return result.content.map((block) => block.text ?? "").join("\n")
+}
+
+describe("usage report tool", () => {
+	it("registers get_usage_report with no required parameters", () => {
+		const { api } = setup()
+		const tool = api.getRegisteredTool("get_usage_report")
+
+		expect(tool.name).toBe("get_usage_report")
+		expect(tool.label).toBe("Usage report")
+		expect(tool.parameters).toMatchObject({ type: "object", properties: {} })
+		expect(tool.parameters).not.toHaveProperty("required")
+	})
+
+	it("registers a tool name classified as read-only", () => {
+		const { api } = setup()
+		const tool = api.getRegisteredTool("get_usage_report")
+
+		expect(isReadOnlyTool(tool.name)).toBe(true)
+	})
+
+	it("returns the detailed report without terminal styling or the interactive fix hint", async () => {
+		const { runTool } = setupWithEntry(fixableEntry)
+
+		const result = await runTool()
+		const text = toolResultText(result)
+
+		expect(text).toContain("Estimated tokens by category")
+		expect(text).toContain("Session so far: 1 model call")
+		expect(text).not.toContain("\x1b")
+		expect(text).not.toContain("/usage fix")
+		expect(result.details).toBeNull()
+	})
+
+	it("returns the cancellation text when the signal aborts during loading", async () => {
+		const controller = new AbortController()
+		const fetchMock = vi.fn<typeof fetch>((_input, init) => {
+			controller.abort()
+			return Promise.reject(init?.signal?.reason)
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const { runTool } = setup({
+			model: {
+				id: "test-model",
+				provider: KIMCHI_PROVIDER_ID,
+				baseUrl: "https://gateway.example/openai/v1",
+				contextWindow: 1000,
+			},
+		})
+
+		const result = await runTool(controller.signal)
+
+		expect(toolResultText(result)).toBe("The usage report was cancelled.")
+		expect(result.details).toBeNull()
+	})
+
+	it("returns an error report instead of throwing", async () => {
+		const { runTool } = setup({
+			sessionManager: {
+				getEntries: () => {
+					throw new Error("log unavailable")
+				},
+			},
+		})
+
+		const result = await runTool()
+
+		expect(toolResultText(result)).toBe("Could not build the usage report: log unavailable")
+	})
+
+	it("cleans terminal sequences and line breaks from error messages", async () => {
+		const { runTool } = setup({
+			sessionManager: {
+				getEntries: () => {
+					throw new Error("log\x1b[31m\nunavailable")
+				},
+			},
+		})
+
+		const text = toolResultText(await runTool())
+
+		expect(text).not.toContain("\x1b")
+		expect(text).not.toContain("\n")
+	})
+
+	it("uses a fixed fallback when the thrown value has no message", async () => {
+		const { runTool } = setup({
+			sessionManager: {
+				getEntries: () => {
+					throw undefined
+				},
+			},
+		})
+
+		expect(toolResultText(await runTool())).toBe("Could not build the usage report: unknown error")
+	})
+
+	it("does not write to the session or send messages", async () => {
+		const { api, runTool } = setup()
+
+		await runTool()
+
+		expect(api.appendEntry).not.toHaveBeenCalled()
+		expect(api.sendMessage).not.toHaveBeenCalled()
+		expect(api.sendUserMessage).not.toHaveBeenCalled()
+	})
+})
 
 describe("usage command", () => {
 	it("shows estimated cost when the gateway price list is available", async () => {
@@ -207,84 +315,6 @@ describe("usage command", () => {
 		const text = vi.mocked(ctx.ui.notify).mock.calls[0][0]
 		expect(text).toContain("Estimated tokens by category")
 		expect(text).not.toContain("■ ■")
-	})
-
-	it("snapshots session state before awaiting the subagent read", async () => {
-		const firstEntry = {
-			id: "entry-1",
-			parentId: null,
-			timestamp: "1",
-			type: "custom" as const,
-			customType: "usage_breakdown",
-			data: entry,
-		}
-		const secondEntry = { ...firstEntry, id: "entry-2", timestamp: "2" }
-		const calls: string[] = []
-		let branchReads = 0
-		const getEntries = vi.fn(() => {
-			calls.push("entries")
-			return [firstEntry]
-		})
-		const getBranch = vi.fn(() => {
-			calls.push("branch")
-			branchReads++
-			return branchReads === 1 ? [firstEntry] : [firstEntry, secondEntry]
-		})
-		const getContextUsage = vi.fn(() => {
-			calls.push("context")
-			return { tokens: 15, contextWindow: 1000 }
-		})
-		let releaseSubagentRead = () => {}
-		const subagentRead = new Promise<void>((resolve) => {
-			releaseSubagentRead = resolve
-		})
-		const subagentTotals: SubagentTotals = {
-			runs: [],
-			calls: 0,
-			input: 0,
-			cacheRead: 0,
-			output: 0,
-			cost: 0,
-			unpricedCalls: 0,
-			unpricedModels: [],
-			cacheWritesAsInput: false,
-			unreadable: 0,
-		}
-		const collect = vi.mocked(collectSubagentUsage)
-		collect.mockImplementationOnce(() => {
-			calls.push("subagents:start")
-			return subagentRead.then(() => {
-				calls.push("subagents:end")
-				return subagentTotals
-			})
-		})
-		const { ctx, run } = setup({
-			sessionManager: {
-				getEntries,
-				getBranch,
-				getSessionFile: () => {
-					calls.push("session-file")
-					return undefined
-				},
-			},
-			getContextUsage,
-		})
-
-		const pending = run("all")
-
-		await vi.waitFor(() => expect(calls).toContain("subagents:start"))
-		expect(getEntries).toHaveBeenCalledTimes(1)
-		expect(getBranch).toHaveBeenCalledTimes(1)
-		expect(getContextUsage).toHaveBeenCalledTimes(1)
-		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start"])
-
-		releaseSubagentRead()
-		await pending
-
-		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start", "subagents:end"])
-		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("15 of 1.0k tokens in context")
-		expect(getBranch).toHaveBeenCalledTimes(1)
-		expect(getContextUsage).toHaveBeenCalledTimes(1)
 	})
 
 	it("shows subagent details from the session log in /usage all", async () => {

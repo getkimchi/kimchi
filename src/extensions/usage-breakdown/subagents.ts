@@ -84,6 +84,7 @@ interface ReadLogState {
 	maxTotalBytes: number
 	maxStreamTotalBytes: number
 	prices: PriceList | undefined
+	signal: AbortSignal | undefined
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -170,7 +171,12 @@ function subagentLogPath(sessionFile: string, containingFile: string): string {
 	return isAbsolute(sessionFile) ? resolve(sessionFile) : resolve(dirname(containingFile), sessionFile)
 }
 
+function throwIfCancelled(signal: AbortSignal | undefined): void {
+	if (signal?.aborted) throw signal.reason ?? new Error("cancelled")
+}
+
 async function readLog(file: string, state: ReadLogState, depth: number): Promise<LogTotals | undefined> {
+	throwIfCancelled(state.signal)
 	let path = resolve(file)
 	try {
 		path = await realpath(path)
@@ -191,6 +197,7 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 			state.outcomes.set(path, "failed")
 			return undefined
 		}
+		throwIfCancelled(state.signal)
 		const handle = await open(path, "r")
 		state.filesOpened++
 		state.outcomes.set(path, "read")
@@ -199,6 +206,7 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 		let streamLimitExceeded = false
 		try {
 			for await (const line of handle.readLines({ autoClose: false })) {
+				throwIfCancelled(state.signal)
 				const bytesRead = Buffer.byteLength(line) + 1
 				fileBytesRead += bytesRead
 				state.totalBytesRead += bytesRead
@@ -252,6 +260,7 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 		}
 		return totals
 	} catch {
+		throwIfCancelled(state.signal)
 		state.outcomes.set(path, "failed")
 		return undefined
 	}
@@ -266,9 +275,11 @@ export async function collectSubagentUsage(
 		maxStreamBytes?: number
 		maxTotalBytes?: number
 		maxStreamTotalBytes?: number
+		signal?: AbortSignal
 	},
 	prices: PriceList | undefined = undefined,
 ): Promise<SubagentTotals> {
+	throwIfCancelled(options.signal)
 	const totals: SubagentTotals = {
 		runs: [],
 		calls: 0,
@@ -293,8 +304,10 @@ export async function collectSubagentUsage(
 		maxTotalBytes,
 		maxStreamTotalBytes: options.maxStreamTotalBytes ?? maxTotalBytes,
 		prices,
+		signal: options.signal,
 	}
 	for (const run of listSubagentRuns(sessionEntries)) {
+		throwIfCancelled(options.signal)
 		const path =
 			run.sessionFile === undefined
 				? undefined
@@ -328,5 +341,6 @@ export async function collectSubagentUsage(
 		}
 		addTotals(totals, figures)
 	}
+	throwIfCancelled(options.signal)
 	return totals
 }

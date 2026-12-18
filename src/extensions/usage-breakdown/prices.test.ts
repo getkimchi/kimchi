@@ -291,6 +291,23 @@ describe("fetchPriceList", () => {
 		await expect(fetchPriceList(ORIGIN, { fetchImpl })).resolves.toBeUndefined()
 	})
 
+	it("returns undefined after caller cancellation without caching a failure", async () => {
+		const controller = new AbortController()
+		const fetchImpl = vi.fn<typeof fetch>().mockImplementationOnce((_input, init) => {
+			return new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+			})
+		})
+
+		const pending = fetchPriceList(ORIGIN, { fetchImpl, signal: controller.signal })
+		controller.abort()
+		await expect(pending).resolves.toBeUndefined()
+
+		fetchImpl.mockResolvedValueOnce(response())
+		await expect(fetchPriceList(ORIGIN, { fetchImpl })).resolves.toEqual(parsePriceList(body()))
+		expect(fetchImpl).toHaveBeenCalledTimes(2)
+	})
+
 	it("caches a successful list until the success cache expires", async () => {
 		let now = 0
 		const fetchImpl = vi.fn<typeof fetch>(async () => response())
