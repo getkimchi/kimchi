@@ -14,7 +14,11 @@ interface RecordedFactoryRequest {
 	body?: unknown
 }
 
-async function startFakeFactoriesApi() {
+/**
+ * `mine` lists the runs the caller owns. When it is set, the list honours `mine=true` and
+ * reports `totalCount`, as the scoped API does; without it, every request sees every run.
+ */
+async function startFakeFactoriesApi(options: { mine?: string[] } = {}) {
 	const orgId = "00000000-0000-4000-8000-000000000001"
 	const waitingRun = {
 		id: "test-run",
@@ -69,10 +73,17 @@ async function startFakeFactoriesApi() {
 
 			const prefix = `/application-automation/v1alpha/organizations/${orgId}`
 			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs`) {
-				const runs = url.searchParams.get("sort.field") === "status" ? [waitingRun, otherRun, ...finished] : recent
+				const sorted = url.searchParams.get("sort.field") === "status" ? [waitingRun, otherRun, ...finished] : recent
+				const { mine } = options
+				const runs =
+					mine && url.searchParams.get("mine") === "true" ? sorted.filter((run) => mine.includes(run.id)) : sorted
 				const start = Number(url.searchParams.get("page.cursor") ?? 0)
 				const end = start + Number(url.searchParams.get("page.limit"))
-				return reply(200, { items: runs.slice(start, end), nextPageCursor: end < runs.length ? String(end) : "" })
+				return reply(200, {
+					items: runs.slice(start, end),
+					nextPageCursor: end < runs.length ? String(end) : "",
+					...(mine ? { totalCount: runs.length } : {}),
+				})
 			}
 			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs/${waitingRun.id}`) {
 				return reply(200, {
@@ -254,6 +265,69 @@ test("switch factory workflows in place, review an approval and confirm a declin
 					decision: "FACTORY_APPROVAL_DECISION_DECLINE",
 					note: "fix tests",
 				})
+				expect(chatRequests(fixture)).toHaveLength(0)
+			},
+		)
+	} finally {
+		await api.stop()
+	}
+})
+
+test("narrow the factory runs to one's own, switch to everyone's and search them", async ({ terminal }) => {
+	const api = await startFakeFactoriesApi({ mine: ["test-run", "index-run"] })
+	try {
+		await runKimchiSession(
+			terminal,
+			{
+				artifactName: "factories-search",
+				providerId: "kimchi-dev/openai",
+				responses: [],
+				env: { KIMCHI_ENABLE_RESOURCES: "extensions.factories" },
+				seedHome: (homeDir) => {
+					seedExpiringOAuthCredential(homeDir, `${api.baseUrl}/token`)
+					return { env: { KIMCHI_REMOTE_ENDPOINT: api.baseUrl, KIMCHI_API_KEY: "" } }
+				},
+			},
+			async (fixture, trace) => {
+				const lists = () => api.calls.filter((c) => c.method === "GET" && c.path.includes("/factory-runs?"))
+				// A count asks for one row; a list page asks for a hundred.
+				const isCount = (path: string) => /[?&]page\.limit=1(&|$)/.test(path)
+				terminal.submit("/factories")
+				await waitForText(terminal, "Mine · 2 runs", { full: false })
+				await waitForText(terminal, "[s] Show everyone (102)", { full: false })
+				expect(viewText(terminal)).toContain("TASK-3")
+				expect(viewText(terminal)).not.toContain("TASK-100")
+				const mineLists = lists().filter((c) => !isCount(c.path))
+				expect(mineLists.length).toBeGreaterThan(0)
+				for (const call of mineLists) expect(call.path).toContain("mine=true")
+				trace.step("the panel opens on the caller's own runs and counts everyone's")
+
+				terminal.keyPress("s")
+				await waitForText(terminal, "[s] Show mine (2)", { full: false })
+				await waitForText(terminal, "TASK-100", { full: false })
+				expect(viewText(terminal)).toContain("Everyone ·")
+				const counts = lists().filter((c) => isCount(c.path))
+				expect(counts.some((c) => !c.path.includes("mine=true"))).toBe(true)
+				expect(counts.some((c) => c.path.includes("mine=true"))).toBe(true)
+				trace.step("s switches to everyone's runs and offers the way back with the count of one's own")
+
+				terminal.keyPress("/")
+				await waitForText(terminal, "task, flow, stage or status", { full: false })
+				terminal.write("release checklist")
+				// The leading space keeps "101 of 101" from matching before the query lands.
+				await waitForText(terminal, " 1 of 101 loaded runs", { full: false })
+				expect(viewText(terminal)).toContain("TASK-7")
+				expect(viewText(terminal)).not.toContain("TASK-100")
+				terminal.keyPress(Key.Enter)
+				await waitForText(terminal, 'matches "release checklist"', { full: false })
+				trace.step("every word matches the hidden title, and Enter keeps the filter")
+
+				terminal.keyEscape()
+				await waitForText(terminal, "TASK-100", { full: false })
+				expect(viewText(terminal)).not.toContain('"release checklist"')
+				terminal.keyEscape()
+				await waitForText(terminal, PROMPT_READY, { full: false })
+				trace.step("the first Esc clears the filter and the second closes the panel")
 				expect(chatRequests(fixture)).toHaveLength(0)
 			},
 		)
