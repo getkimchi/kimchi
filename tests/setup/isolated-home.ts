@@ -37,6 +37,11 @@ process.env.PI_CODING_AGENT_DIR = join(testHome, "agent-legacy")
 // CLAUDE.md from it before the HOME fallback. Tests run from inside Claude Code
 // would otherwise put the developer's real instructions into built prompts.
 delete process.env.CLAUDE_CONFIG_DIR
+// The web_fetch proxy hostname-CONNECT opt-in is exported by operators with
+// the proxy they run, so a shell that drives the feature would otherwise flip
+// the default-off expectations in the egress-policy tests. Per-test vi.stubEnv
+// still wins over this scrub.
+delete process.env.KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT
 // The enclosing harness exports git tracing hooks for commit attribution.
 // The GIT_TRACE_REFS debug ref backend crashes some git binaries (a plain
 // `git pack-refs --all` segfaults on broken builds), and traces from scratch

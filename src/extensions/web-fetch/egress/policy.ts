@@ -5,6 +5,8 @@ import type { EgressBlock } from "./errors.js"
 
 export interface EgressPolicy {
 	readonly allowPrivateNetworks: boolean
+	/** Upstream proxy CONNECT targets the validated hostname instead of the pinned numeric IP. */
+	readonly proxyHostnameConnect?: boolean
 }
 
 export type AddressVerdict = { allowed: true } | { allowed: false; reason: string; optInHelps: boolean }

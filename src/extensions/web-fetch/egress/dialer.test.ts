@@ -19,6 +19,7 @@ import type { EgressPolicy } from "./policy.js"
 
 const PUBLIC_ONLY: EgressPolicy = { allowPrivateNetworks: false }
 const PRIVATE_NETWORKS: EgressPolicy = { allowPrivateNetworks: true }
+const HOSTNAME_CONNECT: EgressPolicy = { ...PUBLIC_ONLY, proxyHostnameConnect: true }
 const NAME_RECORDS: Record<string, string> = {
 	localhost: "127.0.0.1",
 	"foo.localhost": "127.0.0.1",
@@ -997,6 +998,70 @@ describe("upstream proxy connect", () => {
 			}),
 		)
 		expect(error).toBe(thrown)
+	})
+})
+
+describe("upstream proxy hostname connect opt-in", () => {
+	it("uses the validated hostname for CONNECT when enabled", async () => {
+		const proxy = await startProxy()
+		proxy.route("secure.test", sink.port)
+		const { socket } = await dial(
+			httpsTarget("secure.test"),
+			proxyOptions({ httpsProxy: proxyUrl(proxy.port) }, { policy: HOSTNAME_CONNECT }),
+		)
+		socket.destroy()
+		expect(network.lookupCalls).toEqual(["secure.test"])
+		expect(proxy.connects).toEqual(["secure.test:443"])
+	})
+
+	it("uses the validated hostname for plain http CONNECT too", async () => {
+		const proxy = await startProxy()
+		proxy.route("plain.test", sink.port)
+		const { socket, forwardProxy } = await dial(
+			httpTarget("plain.test"),
+			proxyOptions({ httpProxy: proxyUrl(proxy.port) }, { policy: HOSTNAME_CONNECT }),
+		)
+		socket.destroy()
+		expect(forwardProxy).toBeUndefined()
+		expect(proxy.connects).toEqual(["plain.test:80"])
+	})
+
+	it("still blocks private and mixed DNS answers before contacting the proxy", async () => {
+		const proxy = await startProxy()
+		network.setRecords("mixed.test", ["93.184.215.14", "10.0.0.5"])
+		proxy.route("93.184.215.14", sink.port)
+		const error = await rejectionOf(
+			dial(httpsTarget("mixed.test"), proxyOptions({ httpsProxy: proxyUrl(proxy.port) }, { policy: HOSTNAME_CONNECT })),
+		)
+		expect(error).toBeInstanceOf(EgressBlockedError)
+		expect(network.lookupCalls).toEqual(["mixed.test"])
+		expect(proxy.connects).toEqual([])
+		expect(proxy.connections).toBe(0)
+	})
+
+	it("still fails closed when local DNS fails", async () => {
+		const proxy = await startProxy()
+		proxy.route("corp-only.test", sink.port)
+		const error = await rejectionOf(
+			dial(
+				httpsTarget("corp-only.test"),
+				proxyOptions({ httpsProxy: proxyUrl(proxy.port) }, { policy: HOSTNAME_CONNECT }),
+			),
+		)
+		expect(error).toMatchObject({ code: "ENOTFOUND" })
+		expect(proxy.connections).toBe(0)
+	})
+
+	it("keeps canonical numeric CONNECT for literal IP targets", async () => {
+		const proxy = await startProxy()
+		network.route("93.184.215.14", 443, sink.port)
+		proxy.route("93.184.215.14", sink.port)
+		const { socket } = await dial(
+			httpsTarget("93.184.215.14"),
+			proxyOptions({ httpsProxy: proxyUrl(proxy.port) }, { policy: HOSTNAME_CONNECT }),
+		)
+		socket.destroy()
+		expect(proxy.connects).toEqual(["93.184.215.14:443"])
 	})
 })
 
