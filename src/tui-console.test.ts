@@ -12,6 +12,17 @@ const getAgentDirProbe = vi.hoisted(() => ({
 	emits: undefined as string | undefined,
 	cap: 0,
 }))
+const acpModeProbe = vi.hoisted(() => ({ value: false }))
+
+vi.mock("./modes/acp/state.js", async (importOriginal) => {
+	const mod = await importOriginal<typeof import("./modes/acp/state.js")>()
+	return {
+		...mod,
+		get IS_ACP_MODE() {
+			return acpModeProbe.value
+		},
+	}
+})
 
 vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 	const mod = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()
@@ -36,6 +47,7 @@ describe("TUI console logging", () => {
 
 	beforeEach(() => {
 		originalConsole = globalThis.console
+		acpModeProbe.value = false
 		directory = mkdtempSync(join(tmpdir(), "kimchi-tui-console-"))
 		vi.stubEnv("PI_CODING_AGENT_DIR", directory)
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", directory)
@@ -216,5 +228,34 @@ describe("TUI console logging", () => {
 		logTuiNotice("headless diagnostic")
 
 		expect(warn).toHaveBeenCalledWith("kimchi: headless diagnostic")
+	})
+
+	it("writes ACP notices to acp.log and stderr without writing tui.log", () => {
+		restore?.()
+		restore = undefined
+		acpModeProbe.value = true
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		logTuiNotice("IDE diagnostic")
+
+		expect(warn).toHaveBeenCalledWith("kimchi: IDE diagnostic")
+		expect(readFileSync(join(directory, "logs", "acp.log"), "utf8")).toContain("kimchi: IDE diagnostic")
+		expect(existsSync(join(directory, "logs", "tui.log"))).toBe(false)
+	})
+
+	it("rotates acp.log past 1 MiB", () => {
+		restore?.()
+		restore = undefined
+		acpModeProbe.value = true
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		logTuiNotice("old ACP entry")
+		const path = join(directory, "logs", "acp.log")
+		writeFileSync(path, "x".repeat(1024 * 1024))
+
+		logTuiNotice("new ACP entry")
+
+		const log = readFileSync(path, "utf8")
+		expect(log).not.toContain("xxxx")
+		expect(log).toContain("kimchi: new ACP entry")
 	})
 })
