@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -90,4 +92,41 @@ test("theme selector enter confirms selection and returns to prompt", async ({ t
 			expect(terminal.getByText("Error")).not.toBeVisible()
 		},
 	)
+})
+
+test("theme selector selects green and persists it", async ({ terminal }) => {
+	await runKimchiSession(terminal, { artifactName: "theme-selector-green", responses: [] }, async (fixture, trace) => {
+		terminal.write("/theme")
+		await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("typed /theme")
+		terminal.submit("")
+		await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		trace.step("theme selector open")
+
+		let greenSelected = false
+		for (let step = 0; step < 50; step += 1) {
+			const selectedRow = viewText(terminal)
+				.split("\n")
+				.find((line) => line.includes("→") && line.includes("green"))
+			if (selectedRow) {
+				greenSelected = true
+				break
+			}
+			terminal.keyDown()
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		expect(greenSelected).toBe(true)
+		trace.step("green theme highlighted")
+
+		terminal.submit("")
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+		expect(terminal.getByText("Error")).not.toBeVisible()
+		trace.step("green selected — prompt restored without an error")
+
+		const settings = JSON.parse(readFileSync(join(fixture.agentDir, "settings.json"), "utf-8")) as {
+			theme?: string
+		}
+		expect(settings.theme).toBe("green")
+		trace.step("green persisted to isolated settings.json")
+	})
 })
