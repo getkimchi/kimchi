@@ -1145,7 +1145,8 @@ describe("Ferment V2 extension", () => {
 		warning.mockRestore()
 	})
 
-	it("informs when verifier workspace changes were reverted", async () => {
+	it("logs when verifier workspace changes were reverted", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		await harness.command("ship feature A")
 		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
 		const run = await holdEvaluation(harness)
@@ -1159,7 +1160,9 @@ describe("Ferment V2 extension", () => {
 		})
 		await run.settled
 
-		expect(harness.ui.notify).toHaveBeenCalledWith("Verifier workspace changes reverted: a.ts, z.ts.", "info")
+		expect(harness.ui.notify).not.toHaveBeenCalledWith("Verifier workspace changes reverted: a.ts, z.ts.", "info")
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: verifier workspace changes reverted: a.ts, z.ts.")
+		warning.mockRestore()
 	})
 
 	it("warns with the no-usable-independent-model cause when configured independent refs are unusable", async () => {
@@ -2424,10 +2427,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.sendMessage.mock.lastCall?.[0]?.details).toMatchObject({ source: "edit", revision: 2 })
 
 		expect(harness.currentFermentV2()).toMatchObject({ objective: "revised", revision: 2, status: "active" })
-		expect(harness.ui.notify).not.toHaveBeenCalledWith(
-			"Ferment V2 paused because the agent turn was cancelled.",
-			"info",
-		)
+		expect(harness.ui.notify).not.toHaveBeenCalledWith("Ferment V2 paused because the agent turn was cancelled", "info")
 	})
 
 	it("finishes and accounts a superseded turn without evaluating it as the edited revision", async () => {
@@ -4383,6 +4383,7 @@ describe("Ferment V2 extension", () => {
 	})
 
 	it("pauses accounting when an agent turn is cancelled", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const dateNow = vi.spyOn(Date, "now").mockReturnValue(1_000)
 		await harness.command("keep going")
 		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: 1_000 })
@@ -4392,7 +4393,8 @@ describe("Ferment V2 extension", () => {
 		await harness.fire("turn_end", terminalTurn("aborted"))
 
 		expect(harness.currentFermentV2()).toMatchObject({ status: "paused", timeUsedMs: 60_000 })
-		expect(harness.ui.notify).toHaveBeenCalledWith("Ferment V2 paused because the agent turn was cancelled.", "info")
+		expect(harness.ui.notify).not.toHaveBeenCalledWith("Ferment V2 paused because the agent turn was cancelled", "info")
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: Ferment V2 paused because the agent turn was cancelled")
 		expect(harness.events.emit).toHaveBeenLastCalledWith(
 			FERMENT_V2_EVENTS.PAUSED,
 			expect.objectContaining({ reason: "agent_aborted", status: "paused" }),
@@ -4400,6 +4402,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.sendMessage).not.toHaveBeenCalled()
 		dateNow.mockReturnValue(121_000)
 		expect((await harness.tool(GET_FERMENT_V2_TOOL_NAME, {})).details.fermentV2).toMatchObject({ timeUsedMs: 60_000 })
+		warning.mockRestore()
 	})
 
 	it("continues after failures and pauses after three consecutive failures", async () => {

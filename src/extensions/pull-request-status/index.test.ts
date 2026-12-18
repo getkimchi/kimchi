@@ -339,7 +339,8 @@ describe("PR status extension", () => {
 		expect(shown).not.toContain("Private roadmap")
 		expect(shown).not.toContain("octocat")
 	})
-	it("shows pending PRs, explains errors once, and clears the status when work changes", async () => {
+	it("shows pending PRs, logs errors once, and clears the status when work changes", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const api = createExtensionApi()
 		createWorkAttributionExtension()(api.api)
 		const status = createExtensionApi()
@@ -366,8 +367,8 @@ describe("PR status extension", () => {
 		update?.(failed)
 		await Promise.resolve()
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature · PR #7 open")
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: PR/MR lookup unavailable: Run gh auth login")
 		const linked = {
 			...commit,
 			prLookup: { status: "linked" as const, checkedAt: new Date().toISOString() },
@@ -398,7 +399,7 @@ describe("PR status extension", () => {
 		// Snapshot replay can still contain another contributor's older observation.
 		update?.(linked)
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature · PR #7 open")
-		const warningCount = vi.mocked(ctx.ui.notify).mock.calls.length
+		const warningCount = warning.mock.calls.length
 		const otherSha = "b".repeat(40)
 		update?.({
 			...failed,
@@ -412,13 +413,15 @@ describe("PR status extension", () => {
 			prLookup: { status: "linked", checkedAt },
 		})
 		await Promise.resolve()
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(warningCount)
+		expect(warning).toHaveBeenCalledTimes(warningCount)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		const commandCtx = textCommandContext()
 		await api.getRegisteredCommand("work").handler("", commandCtx)
 		expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining(linked.pullRequests[0].url), "info")
 		await api.getRegisteredCommand("work").handler("new", commandCtx)
 		update?.(linked)
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature · PR #7 open")
+		warning.mockRestore()
 	})
 	it("keeps a failure saved before this session quiet and drops it after a later success", async () => {
 		const api = createExtensionApi()
@@ -626,7 +629,8 @@ describe("PR status extension", () => {
 		expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining(`MR !7 open: ${mr.url}`), "info")
 	})
 
-	it("keeps a branch without a PR quiet and reports auth errors without suggesting an absent command", async () => {
+	it("keeps a branch without a PR quiet and logs auth errors without suggesting an absent command", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		vi.mocked(branches.lookupBranchPullRequest).mockResolvedValue({ branch: "feature" })
 		await startStandalone()
 		await vi.waitFor(() => expect(branches.lookupBranchPullRequest).toHaveBeenCalledOnce())
@@ -635,11 +639,13 @@ describe("PR status extension", () => {
 		vi.mocked(branches.lookupBranchPullRequest).mockRejectedValue(new Error("Run gh auth login"))
 		afterBranchRefresh()
 		await vi.advanceTimersByTimeAsync(30_000)
-		await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalled())
+		await vi.waitFor(() => expect(warning).toHaveBeenCalledWith("kimchi: PR/MR lookup unavailable: Run gh auth login"))
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature")
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: PR/MR lookup unavailable: Run gh auth login")
 		expect(JSON.stringify(vi.mocked(ctx.ui.setStatus).mock.calls)).not.toContain("/work")
 		expect(existsSync(join(directory, "work-attribution"))).toBe(false)
+		warning.mockRestore()
 	})
 
 	it("clears the previous branch link before waiting for its replacement and never overlaps polls", async () => {
@@ -999,6 +1005,7 @@ describe("expected lookup failures", () => {
 
 describe("hidden Branch / PR element", () => {
 	it("does not warn about a failed branch lookup while Branch / PR is hidden", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		vi.mocked(statusLine.isStatusLineElementHidden).mockReturnValue(true)
 		vi.mocked(branches.lookupBranchPullRequest).mockRejectedValue(new Error("Run gh auth login"))
 		await startStandalone()
@@ -1006,6 +1013,8 @@ describe("hidden Branch / PR element", () => {
 		await vi.waitFor(() => expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature"))
 		expect(statusLine.isStatusLineElementHidden).toHaveBeenCalledWith("work-pr")
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).not.toHaveBeenCalled()
+		warning.mockRestore()
 	})
 	it("does not warn about a failed commit lookup while hidden but still lists it in /work", async () => {
 		vi.mocked(statusLine.isStatusLineElementHidden).mockReturnValue(true)
@@ -1028,7 +1037,8 @@ describe("hidden Branch / PR element", () => {
 		expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining(`PR/MR lookup: ${error}`), "info")
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
 	})
-	it("informs about a failure skipped while hidden once Branch / PR is shown again", async () => {
+	it("logs a failure skipped while hidden once Branch / PR is shown again", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		vi.mocked(statusLine.isStatusLineElementHidden).mockReturnValue(true)
 		const api = createExtensionApi()
 		createWorkAttributionExtension()(api.api)
@@ -1044,11 +1054,13 @@ describe("hidden Branch / PR element", () => {
 		})
 		await Promise.resolve()
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).not.toHaveBeenCalled()
 		vi.mocked(statusLine.isStatusLineElementHidden).mockReturnValue(false)
 		const checkedAt = new Date(Date.now() + 1000).toISOString()
 		update({ ...failed, prLookup: { status: "error", checkedAt, error: "Run gh auth login" } })
 		await Promise.resolve()
-		expect(ctx.ui.notify).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: PR/MR lookup unavailable: Run gh auth login")
+		warning.mockRestore()
 	})
 })

@@ -604,9 +604,8 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		}
 		if (result.integrity?.violated && result.verdict !== "unavailable") {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
-			ctx.ui.notify(
-				`Verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
-				"info",
+			console.warn(
+				`kimchi: verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
 			)
 		}
 	}
@@ -2140,7 +2139,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 				if (aborted) {
 					emitFermentV2Lifecycle(FERMENT_V2_EVENTS.PAUSED, next, { reason: "agent_aborted" })
 					invalidateContinuation()
-					ctx.ui.notify(`${displayName(next)} paused because the agent turn was cancelled.`, "info")
+					console.warn(`kimchi: ${displayName(next)} paused because the agent turn was cancelled`)
 				} else if (reachedBudget) {
 					pendingBudgetLimitedOutput = {
 						sessionId,
