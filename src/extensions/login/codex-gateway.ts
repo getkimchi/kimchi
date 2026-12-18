@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import type { StreamOptions } from "@earendil-works/pi-ai"
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy"
 import { registerApiProvider } from "@earendil-works/pi-ai/compat"
@@ -17,26 +15,14 @@ type CodexProvider = ReturnType<typeof openaiCodexProvider>
 export const KIMCHI_KEY_HEADER = "X-API-Key"
 
 /**
- * True when the model feed listed chatgpt rows (persisted by the models
- * refresh as the `kimchi-dev/openai-codex` block) and the session uses a Kimchi API key.
- * The ChatGPT login takes `Authorization`, and the gateway reads `X-API-Key`
- * only as an API key, so SSO sessions cannot reach it.
+ * True whenever the session has a usable Kimchi gateway credential — an API
+ * key or an SSO/OAuth login. The model feed is not consulted: whether chatgpt
+ * rows arrived must not decide if the option is offered, or SSO sessions (which
+ * never receive those rows) see an empty subscription list.
  * Gates the "OpenAI Codex" entry under "Use a subscription".
  */
 export function isCodexGatewayAvailable(): boolean {
-	if (resolveGatewayCredentials(loadConfig()).source !== "api-key") return false
-	const agentDir = process.env.KIMCHI_CODING_AGENT_DIR
-	if (!agentDir) return false
-	const modelsPath = resolve(agentDir, "models.json")
-	if (!existsSync(modelsPath)) return false
-	try {
-		const parsed = JSON.parse(readFileSync(modelsPath, "utf-8")) as {
-			providers?: Record<string, { models?: unknown[] }>
-		}
-		return (parsed.providers?.[CODEX_PROVIDER_ID]?.models?.length ?? 0) > 0
-	} catch {
-		return false
-	}
+	return resolveGatewayCredentials(loadConfig()).source !== "none"
 }
 
 /**
