@@ -454,7 +454,7 @@ async function resolvePrReviewContext(
 		try {
 			result = await collect()
 		} catch (firstErr) {
-			ctx.ui.notify(`Diff collection stalled (${errMessage(firstErr)}) — retrying once…`, "info")
+			console.warn(`kimchi: diff collection stalled (${errMessage(firstErr)}) — retrying once…`)
 			result = await collect()
 		}
 		connection = result[0]

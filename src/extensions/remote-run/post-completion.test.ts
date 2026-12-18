@@ -673,16 +673,18 @@ describe("handleRemoteCompletion — PR intent", () => {
 		mockCollectCompletionDiff.mockRejectedValueOnce(abort).mockResolvedValueOnce({ ...STAT })
 		const pi = makePi()
 		const ctx = makeCtx()
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		;(ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue("Done")
 
 		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
 
-		// Retry surfaced as an info line with the honest timeout wording --
-		// never Node's raw "The operation was aborted".
-		expect(ctx.ui.notify).toHaveBeenCalledWith(
+		// Retry logs the honest timeout wording without spending a conversation line.
+		expect(warning).toHaveBeenCalledWith("kimchi: diff collection stalled (connection timed out) — retrying once…")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
 			"Diff collection stalled (connection timed out) — retrying once…",
 			"info",
 		)
+		warning.mockRestore()
 		// The retry landed in the PR dropdown, not the degraded menu.
 		const [, options] = (ctx.ui.select as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string[]]
 		expect(options).toContain("Push remote changes, pull and continue locally")

@@ -106,7 +106,7 @@ describe("provider command trust", () => {
 		)
 	})
 
-	it("announces and stops without a run when a fork trust prompt is cancelled", async () => {
+	it("stops silently without a run when a fork trust prompt is cancelled", async () => {
 		const { ctx, dependencies, executions, root } = commandContext()
 		ctx.ui.select = vi.fn(async () => REVIEW_TRUST_CHOICES[3])
 		const { api } = createExtensionApi()
@@ -114,7 +114,7 @@ describe("provider command trust", () => {
 		await runReviewCommand(FORK_URL, ctx, api, { dependencies })
 
 		expect(executions).toEqual([])
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(existsSync(join(root, ".kimchi", "review-output", "runs"))).toBe(false)
 	})
 

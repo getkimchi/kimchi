@@ -233,7 +233,6 @@ const BUG_COMMAND_CONFIG = {
 
 		const url = `${GITHUB_ISSUES_BASE}?${params.toString()}`
 		if (ctx.hasUI) {
-			ctx.ui.notify("Opening GitHub issues page for bug report...", "info")
 			try {
 				await deliveryDeps.openUrl(url)
 			} catch {

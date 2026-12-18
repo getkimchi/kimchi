@@ -221,7 +221,7 @@ describe("review command widget lifecycle", () => {
 		finishCleanup()
 		await pending
 		expect(runPanel).not.toHaveBeenCalled()
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("clears startup feedback on a target-resolution error and preserves the error", async () => {

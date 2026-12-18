@@ -1876,10 +1876,11 @@ describe("classifier outage escalation to the parent session", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
 		const started = worker.fire("tool_call", event, workerCtx)
 		await vi.waitFor(() =>
-			expect(parentCtx.ui.notify).toHaveBeenCalledWith(
-				"Subagent explorer — find the config files is waiting for permission. Its prompt will open when the input is empty and no question is open.",
-				"info",
-			),
+			expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("permission-subagent-wait", expect.any(String)),
+		)
+		expect(parentCtx.ui.notify).not.toHaveBeenCalledWith(
+			"Subagent explorer — find the config files is waiting for permission. Its prompt will open when the input is empty and no question is open.",
+			"info",
 		)
 		expect(parentCtx.ui.select).not.toHaveBeenCalled()
 		expect(parentCtx.ui.getEditorText()).toBe("Continue the user's draft")
@@ -2130,8 +2131,12 @@ describe("classifier outage escalation to the parent session", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
 		const started = worker.fire("tool_call", event, workerCtx)
 		await vi.waitFor(() =>
-			expect(parentCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("waiting for permission"), "info"),
+			expect(parentCtx.ui.setStatus).toHaveBeenCalledWith(
+				"permission-subagent-wait",
+				expect.stringContaining("waiting for permission"),
+			),
 		)
+		expect(parentCtx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("waiting for permission"), "info")
 		expect(parentCtx.ui.select).not.toHaveBeenCalled()
 		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith(
 			"permission-subagent-wait",

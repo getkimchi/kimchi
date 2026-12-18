@@ -590,17 +590,17 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		verifyingModelRef = undefined
 	}
 
-	/** Toast the verifier verdict: model, duration, tokens; plus the guard-violation recovery note when the verifier touched the working tree. */
-	function notifyVerifierVerdict(ctx: ExtensionContext, result: FermentV2EvaluationResult): void {
+	/** Log the verifier verdict: model, duration, tokens; plus the guard-violation recovery note when the verifier touched the working tree. */
+	function notifyVerifierVerdict(_ctx: ExtensionContext, result: FermentV2EvaluationResult): void {
 		const parts = [
 			result.model,
 			formatDuration(result.diagnostics.durationMs),
 			result.usage ? `${formatCount(result.usage.totalTokens)} tokens` : undefined,
 		].filter(Boolean)
 		if (result.verdict === "met") {
-			ctx.ui.notify(`Ferment V2 verifier accepted the completion (${parts.join(" · ")}).`, "info")
+			console.warn(`kimchi: ferment V2 verifier accepted the completion (${parts.join(" · ")}).`)
 		} else if (result.verdict === "continue") {
-			ctx.ui.notify(`Ferment V2 verifier: continue (${parts.join(" · ")}).`, "info")
+			console.warn(`kimchi: ferment V2 verifier: continue (${parts.join(" · ")}).`)
 		}
 		if (result.integrity?.violated && result.verdict !== "unavailable") {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
@@ -1234,10 +1234,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 					? `Replace current run revision ${captured.revision}? This starts the approved plan.`
 					: `Replace Ferment V2 revision ${captured.revision}? This starts a new Ferment V2.`,
 			)
-			if (!confirmed) {
-				ctx.ui.notify(approvedPlan ? "Current run kept." : `Ferment V2 kept: ${captured.objective}`, "info")
-				return "kept-existing"
-			}
+			if (!confirmed) return "kept-existing"
 		}
 
 		await serializeUserMutation(

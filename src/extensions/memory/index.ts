@@ -761,7 +761,7 @@ export function createMemoryExtension(deps: MemoryExtensionDeps = {}): (pi: Exte
 			ctx.ui.setStatus(MEMORY_STATUS_KEY, deliveredFacts.length > 0 ? String(deliveredFacts.length) : undefined)
 			if (!recallNotified && deliveredFacts.length > 0) {
 				recallNotified = true
-				ctx.ui.notify(`Recalled ${memoryCountText(deliveredFacts.length)}`, "info")
+				console.warn(`kimchi: recalled ${memoryCountText(deliveredFacts.length)}`)
 			}
 		}
 

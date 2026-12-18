@@ -310,6 +310,17 @@ describe("interactive review trust resolution", () => {
 })
 
 describe("static review notices", () => {
+	it("stays silent for a cancelled review in interactive and print modes", () => {
+		const ctx = createCommandContext()
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+
+		for (const printMode of [false, true])
+			announceReviewTrust(ctx, { execution: "cancelled", basis: "prompt-cancelled" }, printMode)
+
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(error).not.toHaveBeenCalled()
+	})
+
 	it.each([
 		{
 			basis: "plan",

@@ -270,12 +270,16 @@ describe("generic request length recovery", () => {
 	})
 
 	it("sets queued only after the enqueue returns and shutdown cancellation restores preference", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const entryId = setup()
 		pi.sendMessage.mockImplementationOnce(() => {
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Queued"), "info")
+			expect(warning).not.toHaveBeenCalled()
 		})
 		await finish(message, entryId)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Queued"), "info")
+		expect(warning).toHaveBeenCalledExactlyOnceWith(
+			"kimchi: response reached the output limit. Queued one medium continuation.",
+		)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Queued"), "info")
 		await pi.emit("session_shutdown", {}, ctx)
 		expect(pi.getThinkingLevel()).toBe("high")
 	})
@@ -406,7 +410,7 @@ describe("generic request length recovery", () => {
 		expect(pi.getThinkingLevel()).toBe("medium")
 	})
 
-	it("suppresses normal notices for UI-less child sessions", async () => {
+	it("logs recovery without normal notices for UI-less child sessions", async () => {
 		pi = createExtensionApi()
 		createResponseRecoveryExtension({ headlessNotices: "suppress" })(pi.api)
 		const entryId = setup()
@@ -418,16 +422,19 @@ describe("generic request length recovery", () => {
 		const second = assistant("length")
 		await finish(second, owner.appendMessage(second))
 		expect(log).not.toHaveBeenCalled()
-		expect(warning).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledWith("kimchi: response reached the output limit. Queued one medium continuation.")
 		expect(error).not.toHaveBeenCalled()
 	})
 
-	it("keeps the default headless console fallback", async () => {
+	it("logs the queued continuation without a UI notice", async () => {
 		const entryId = setup()
-		Object.assign(ctx, { hasUI: false })
-		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const notify = vi.spyOn(ctx.ui, "notify")
 		await finish(message, entryId)
-		expect(log).toHaveBeenCalledWith(expect.stringContaining("Queued one medium continuation"))
+		expect(warning).toHaveBeenCalledExactlyOnceWith(
+			"kimchi: response reached the output limit. Queued one medium continuation.",
+		)
+		expect(notify).not.toHaveBeenCalled()
 	})
 
 	it("delivers a fresh continuation for an independent later attempt", async () => {

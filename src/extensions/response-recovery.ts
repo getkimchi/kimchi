@@ -158,7 +158,7 @@ function enqueueRecovery(
 			return
 		// agent.followUp synchronously admits the custom message to the native queue.
 		state.queued = true
-		notify(ctx, `Response reached the output limit. Queued one ${state.fallbackThinking} continuation.`, "info")
+		console.warn(`kimchi: response reached the output limit. Queued one ${state.fallbackThinking} continuation.`)
 	} catch (error) {
 		console.error("response-recovery: could not enqueue lower-effort continuation:", errorMessage(error))
 		restore(pi, ctx, state)

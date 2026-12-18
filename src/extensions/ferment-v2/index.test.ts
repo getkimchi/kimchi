@@ -561,7 +561,7 @@ describe("Ferment V2 extension", () => {
 			"Replace current run?",
 			"Replace current run revision 1? This starts the approved plan.",
 		)
-		expect(harness.ui.notify).toHaveBeenLastCalledWith("Current run kept.", "info")
+		expect(harness.ui.notify).not.toHaveBeenCalledWith("Current run kept.", "info")
 		expect(JSON.stringify(harness.ui.notify.mock.calls.slice(1))).not.toMatch(/ferment[- ]v2/i)
 		expect(JSON.stringify(harness.ui.confirm.mock.calls)).not.toMatch(/ferment[- ]v2/i)
 
@@ -1078,6 +1078,28 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()?.evaluationCount).toBeUndefined()
 	})
 
+	it.each(["met", "continue"] as const)("logs the verifier's %s verdict without a UI notice", async (verdict) => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		await harness.command("ship feature A")
+		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
+		const run = await holdEvaluation(harness)
+		run.release({
+			verdict,
+			reason: verdict === "met" ? "All requirements are evidenced." : "More work is required.",
+			model: "test/evaluator",
+			usage: EVALUATOR_USAGE,
+			diagnostics: EVALUATOR_DIAGNOSTICS,
+		})
+		await run.settled
+
+		expect(warning).toHaveBeenCalledWith(
+			verdict === "met"
+				? "kimchi: ferment V2 verifier accepted the completion (test/evaluator · 123ms · 18 tokens)."
+				: "kimchi: ferment V2 verifier: continue (test/evaluator · 123ms · 18 tokens).",
+		)
+		expect(harness.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Ferment V2 verifier"), "info")
+	})
+
 	it("warns once per ferment when the evaluator model is the implementer's own", async () => {
 		fermentV2SettingsMock.mockReturnValue({ ...DEFAULT_FERMENT_V2_SETTINGS, evaluatorModels: ["test/session"] })
 		await harness.command("ship feature A")
@@ -1139,9 +1161,13 @@ describe("Ferment V2 extension", () => {
 			String(message).includes("ran without the integrity guard"),
 		)
 		expect(notices).toEqual([])
-		expect(warning).toHaveBeenCalledExactlyOnceWith(
-			"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
-		)
+		expect(
+			warning.mock.calls.filter(
+				([message]) =>
+					message ===
+					"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
+			),
+		).toHaveLength(1)
 		warning.mockRestore()
 	})
 
@@ -1161,7 +1187,9 @@ describe("Ferment V2 extension", () => {
 		await run.settled
 
 		expect(harness.ui.notify).not.toHaveBeenCalledWith("Verifier workspace changes reverted: a.ts, z.ts.", "info")
-		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: verifier workspace changes reverted: a.ts, z.ts.")
+		expect(
+			warning.mock.calls.filter(([message]) => message === "kimchi: verifier workspace changes reverted: a.ts, z.ts."),
+		).toHaveLength(1)
 		warning.mockRestore()
 	})
 
