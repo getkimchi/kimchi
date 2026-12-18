@@ -1,11 +1,12 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { testTheme } from "../__mocks__/theme.js"
 import type { UsageBreakdownEntry } from "./attribution.js"
 import usageCommandExtension, { errorText } from "./command.js"
 import { resetPriceCacheForTests } from "./prices.js"
@@ -64,6 +65,39 @@ function setup(overrides?: Parameters<typeof createCommandContext>[0]) {
 		api: apiDouble,
 		run: (args = "", context: ExtensionCommandContext = ctx) => command.handler(args, context),
 	}
+}
+
+const fixableEntry: UsageBreakdownEntry = {
+	...entry,
+	usage: { input: 10_000, output: 5, cacheRead: 0, cacheWrite: 0 },
+	input: [{ category: "rules", name: "projectGuidelines", chars: 40_000, input: 10_000 }],
+}
+
+function setupWithEntry(
+	data: UsageBreakdownEntry,
+	overrides?: Parameters<typeof createCommandContext>[0],
+): ReturnType<typeof setup> {
+	const wrapped = {
+		id: "entry-1",
+		parentId: null,
+		timestamp: "1",
+		type: "custom" as const,
+		customType: "usage_breakdown" as const,
+		data,
+	}
+	return setup({
+		sessionManager: { getEntries: () => [wrapped], getBranch: () => [wrapped] },
+		...overrides,
+	})
+}
+
+function customPanelKey(key: string): ExtensionUIContext["custom"] {
+	return (factory) =>
+		new Promise((resolve, reject) => {
+			void Promise.resolve(factory(undefined as never, testTheme, undefined as never, resolve)).then((component) => {
+				component.handleInput?.(key)
+			}, reject)
+		})
 }
 
 function priceListResponse(): Response {
@@ -315,7 +349,7 @@ describe("usage command", () => {
 
 		await run("everything")
 
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Usage: /usage or /usage all", "warning")
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Usage: /usage, /usage all or /usage fix", "warning")
 	})
 
 	it.each(["", "all"])("does not write to the session or send messages for /usage %j", async (argument) => {
@@ -347,7 +381,7 @@ describe("usage command", () => {
 
 		expect(ctx.ui.custom).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Usage: /usage or /usage all", "warning")
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Usage: /usage, /usage all or /usage fix", "warning")
 	})
 
 	it("reports failures instead of throwing", async () => {
@@ -378,14 +412,71 @@ describe("usage command", () => {
 	})
 
 	it.each([
-		{ prefix: "", offered: true },
-		{ prefix: "a", offered: true },
-		{ prefix: " A", offered: true },
-		{ prefix: "x", offered: false },
-	])("completes the all argument for $prefix", ({ prefix, offered }) => {
+		{ prefix: "", values: ["all", "fix"] },
+		{ prefix: "a", values: ["all"] },
+		{ prefix: " A", values: ["all"] },
+		{ prefix: "f", values: ["fix"] },
+		{ prefix: " FIX", values: ["fix"] },
+		{ prefix: "x", values: [] },
+	])("completes command arguments for $prefix", async ({ prefix, values }) => {
 		const { command } = setup()
-		const completions = command.getArgumentCompletions?.(prefix) ?? []
+		const completions = (await command.getArgumentCompletions?.(prefix)) ?? []
 
-		expect(completions).toEqual(offered ? [{ value: "all", label: "all", description: "/usage all" }] : [])
+		expect(completions.map((completion) => completion.value)).toEqual(values)
+	})
+
+	it("starts an idle fix turn when the panel resolves to fix", async () => {
+		const { api, run } = setupWithEntry(fixableEntry, {
+			isIdle: vi.fn(() => true),
+			ui: { custom: customPanelKey("f") },
+		})
+
+		await run()
+
+		expect(api.sendUserMessage).toHaveBeenCalledOnce()
+		expect(api.sendUserMessage).toHaveBeenCalledWith(
+			expect.stringContaining("1. The rules files are large."),
+			undefined,
+		)
+	})
+
+	it("queues the fix turn behind a running turn", async () => {
+		const { api, run } = setupWithEntry(fixableEntry, {
+			isIdle: vi.fn(() => false),
+			ui: { custom: customPanelKey("f") },
+		})
+
+		await run()
+
+		expect(api.sendUserMessage).toHaveBeenCalledWith(expect.any(String), { deliverAs: "followUp" })
+	})
+
+	it("does not send a fix prompt when the panel closes without fix", async () => {
+		const { api, run } = setupWithEntry(fixableEntry, {
+			ui: { custom: customPanelKey("x") },
+		})
+
+		await run()
+
+		expect(api.sendUserMessage).not.toHaveBeenCalled()
+	})
+
+	it.each(["tui", "rpc"] as const)("starts /usage fix without a panel in %s mode", async (mode) => {
+		const { api, ctx, run } = setupWithEntry(fixableEntry, { mode, isIdle: vi.fn(() => true) })
+
+		await run("fix")
+
+		expect(ctx.ui.custom).not.toHaveBeenCalled()
+		expect(api.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The /usage report"), undefined)
+	})
+
+	it("reports when /usage fix has nothing fixable", async () => {
+		const { api, ctx, run } = setup()
+
+		await run("fix")
+
+		expect(ctx.ui.custom).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Nothing in /usage for the agent to fix.", "info")
+		expect(api.sendUserMessage).not.toHaveBeenCalled()
 	})
 })

@@ -1,6 +1,16 @@
 import type { ContextUsage } from "@earendil-works/pi-coding-agent"
 import type { UsageBreakdownEntry } from "./attribution.js"
 import { readUsageBreakdownEntries, recordedUsage } from "./attribution.js"
+import type { UsageFinding } from "./findings.js"
+import { findUsageIssues } from "./findings.js"
+import {
+	LOADED_SKILLS_LABEL,
+	OTHER_LABEL,
+	PROJECT_GUIDELINES_LABEL,
+	SKILL_LIST_LABEL,
+	TOOL_CALLS_LABEL,
+	TOOL_RESULTS_LABEL,
+} from "./labels.js"
 import {
 	applyContextAssembly,
 	cleanName,
@@ -75,6 +85,7 @@ export interface UsageView {
 	priceListRequested: boolean
 	/** Subagent tokens, shown separately because each run has its own context window. */
 	subagents: SubagentTotals | undefined
+	findings: UsageFinding[]
 }
 
 export interface BuildUsageViewInput {
@@ -117,8 +128,8 @@ const MESSAGE_CHILD_ORDER = [
 	"User prompts",
 	"Assistant text",
 	"Assistant thinking",
-	"Tool calls",
-	"Tool results",
+	TOOL_CALLS_LABEL,
+	TOOL_RESULTS_LABEL,
 	"Guidance",
 	"Summaries",
 	"Shell commands",
@@ -129,8 +140,8 @@ const MESSAGE_CATEGORY_LABELS: Record<string, (typeof MESSAGE_CHILD_ORDER)[numbe
 	userPrompt: "User prompts",
 	assistantText: "Assistant text",
 	assistantThinking: "Assistant thinking",
-	assistantToolCall: "Tool calls",
-	toolResult: "Tool results",
+	assistantToolCall: TOOL_CALLS_LABEL,
+	toolResult: TOOL_RESULTS_LABEL,
 	guidance: "Guidance",
 	compactionSummary: "Summaries",
 	branchSummary: "Summaries",
@@ -176,22 +187,22 @@ function inputSide(row: Record<string, unknown>): number {
 }
 
 function namedLabel(name: unknown): string {
-	if (typeof name !== "string") return "Other"
+	if (typeof name !== "string") return OTHER_LABEL
 	const cleaned = cleanName(name)
-	if (!cleaned) return "Other"
-	return cleaned === "Other" ? '"Other"' : cleaned
+	if (!cleaned) return OTHER_LABEL
+	return cleaned === OTHER_LABEL ? `"${OTHER_LABEL}"` : cleaned
 }
 
 function rulesLabel(name: unknown): string {
-	if (name === "projectGuidelines") return "Project guidelines"
+	if (name === "projectGuidelines") return PROJECT_GUIDELINES_LABEL
 	if (name === "agents-rule") return "Agent rules"
 	if (name === "behaviour") return "Behaviours"
 	return namedLabel(name)
 }
 
 function skillsLabel(name: unknown): string {
-	if (name === "catalogue") return "Skill list"
-	if (name === "skill_autoload") return "Loaded skills"
+	if (name === "catalogue") return SKILL_LIST_LABEL
+	if (name === "skill_autoload") return LOADED_SKILLS_LABEL
 	return namedLabel(name)
 }
 
@@ -396,7 +407,7 @@ function addNowEntry(
 				now: tokens,
 			})
 		} else if (row.kind === "toolCall") {
-			const toolCalls = ensureChild(messages, "Tool calls")
+			const toolCalls = ensureChild(messages, TOOL_CALLS_LABEL)
 			addFigures(ensureChild(toolCalls, namedLabel(row.name)), { now: tokens })
 		}
 	}
@@ -412,8 +423,8 @@ function sumChildren(node: UsageViewNode): void {
 }
 
 function bySessionThenLabel(a: UsageViewNode, b: UsageViewNode): number {
-	if (a.label === "Other" && b.label !== "Other") return 1
-	if (b.label === "Other" && a.label !== "Other") return -1
+	if (a.label === OTHER_LABEL && b.label !== OTHER_LABEL) return 1
+	if (b.label === OTHER_LABEL && a.label !== OTHER_LABEL) return -1
 	return b.session - a.session || a.label.localeCompare(b.label)
 }
 
@@ -457,7 +468,7 @@ function walkUsage(
 
 function applyUnsplitFigures(unsplit: UnsplitFigures): void {
 	for (const [node, figures] of unsplit) {
-		const target = node.children.length === 0 ? node : ensureChild(node, "Other")
+		const target = node.children.length === 0 ? node : ensureChild(node, OTHER_LABEL)
 		addFigures(target, figures)
 		target.cost += figures.cost
 	}
@@ -570,7 +581,7 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 
 	const model = typeof input.model === "string" && input.model.length > 0 ? cleanName(input.model) : ""
 
-	return {
+	const view: UsageView = {
 		hasData: session.calls > 0,
 		model: model || undefined,
 		contextWindow,
@@ -594,5 +605,8 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 					},
 		priceListRequested: input.priceListRequested ?? false,
 		subagents: input.subagents,
+		findings: [],
 	}
+	view.findings = findUsageIssues(view)
+	return view
 }
