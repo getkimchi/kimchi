@@ -25,6 +25,7 @@ import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.mode
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { type ModelRuntime, type ProviderConfig, readStoredCredential } from "@earendil-works/pi-coding-agent"
 import { lock } from "proper-lockfile"
+import { z } from "zod"
 import { loginAuthPath } from "./auth/gateway-credentials.js"
 import type { StartupOAuthPolicyPreflight } from "./auth/org-policy-lifecycle.js"
 import { oauthCredentialFingerprint, resolveRefreshAwareKimchiAuth } from "./auth/refresh-aware-credential.js"
@@ -821,12 +822,56 @@ export function registerAutoDescriptionFallback(): void {
 	if (!getModelDescription(autoKey)) registerModelDescription(autoKey, AUTO_MODEL_DESCRIPTION)
 }
 
-function extractModelsFromProviders(providers: Record<string, { models?: PiModelConfig[] }>): ModelMetadata[] {
+/** A user-added model in models.json that Kimchi cannot use. Not a
+ * ModelsFetchError, so startup reports it instead of falling back. */
+export class ModelsJsonValidationError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = "ModelsJsonValidationError"
+	}
+}
+
+/** The fields Kimchi's own read path depends on in a user-added model. `name`
+ * is optional there and defaults to `id`, as in upstream pi. Upstream
+ * validates the whole file on its own load; other fields pass through. */
+const UserModelSchema = z.looseObject({
+	id: z.string().min(1),
+	name: z.string().optional(),
+})
+
+function describeModelIssue(issue: z.core.$ZodIssue, model: unknown): string {
+	if (issue.path.length === 0) return `must be an object: ${issue.message}`
+	const field = issue.path.map(String).join(".")
+	const value = issue.path.reduce<unknown>((node, key) => (node as Record<PropertyKey, unknown>)?.[key], model)
+	if (value === undefined) return `missing required field "${field}"`
+	return `field "${field}": ${issue.message}`
+}
+
+function extractModelsFromProviders(
+	providers: Record<string, { models?: PiModelConfig[] }>,
+	modelsJsonPath: string,
+): ModelMetadata[] {
 	const result: ModelMetadata[] = []
-	for (const [, provider] of Object.entries(providers)) {
-		if (provider && typeof provider === "object" && Array.isArray(provider.models)) {
-			result.push(...provider.models.map(modelToMetadata))
-		}
+	const problems: string[] = []
+	for (const [providerId, provider] of Object.entries(providers)) {
+		if (!provider || typeof provider !== "object" || !Array.isArray(provider.models)) continue
+		provider.models.forEach((model, index) => {
+			const parsed = UserModelSchema.safeParse(model)
+			if (parsed.success) {
+				result.push(modelToMetadata({ ...model, name: parsed.data.name ?? parsed.data.id }))
+				return
+			}
+			const id = (model as { id?: unknown } | null)?.id
+			const label = typeof id === "string" && id ? `model "${id}" (#${index + 1})` : `model #${index + 1}`
+			for (const issue of parsed.error.issues) {
+				problems.push(`  - provider "${providerId}", ${label}: ${describeModelIssue(issue, model)}`)
+			}
+		})
+	}
+	if (problems.length > 0) {
+		throw new ModelsJsonValidationError(
+			`Invalid custom model in models.json:\n${problems.join("\n")}\n\nFile: ${modelsJsonPath}`,
+		)
 	}
 	return result
 }
@@ -1181,7 +1226,10 @@ export async function discoverModelsConfig(
 	options: DiscoverModelsOptions = {},
 ): Promise<DiscoveredModelsConfig & { refreshed: boolean }> {
 	const otherProviders = readExistingProviders(modelsJsonPath)
-	const otherModels = extractModelsFromProviders(otherProviders as Record<string, { models?: PiModelConfig[] }>)
+	const otherModels = extractModelsFromProviders(
+		otherProviders as Record<string, { models?: PiModelConfig[] }>,
+		modelsJsonPath,
+	)
 
 	const cachedResult = () => {
 		const cached = readCachedMetadata(modelsJsonPath) ?? []

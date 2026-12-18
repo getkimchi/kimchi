@@ -10,6 +10,7 @@ import { oauthCredentialFingerprint } from "./auth/refresh-aware-credential.js"
 import { OAuthTokenError } from "./cli-auth/oauth.js"
 import { isCredentialStale, markCredentialStale, resetCredentialStalenessForTests } from "./credential-staleness.js"
 import { AUTO_MODEL_DESCRIPTION } from "./extensions/auto-model/constants.js"
+import { ModelRegistry } from "./extensions/orchestration/model-registry/model-registry.js"
 import { modelDeprecationsPath, readModelDeprecations } from "./model-deprecation.js"
 import {
 	__clearModelDescriptionsForTest,
@@ -28,6 +29,7 @@ import {
 	isTransientModelsError,
 	MODELS_STORE_MALFORMED_MESSAGE,
 	ModelsFetchError,
+	ModelsJsonValidationError,
 	readExperimentalModels,
 	refreshModelConfigForLookup,
 	registerAutoDescriptionFallback,
@@ -942,6 +944,55 @@ describe("updateModelsConfig", () => {
 		expect(result.models.map((model) => model.slug)).toContain("custom-model")
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining("401 Unauthorized"))
 		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(original)
+	})
+
+	describe("user-added models in models.json", () => {
+		const writeCustomModels = (providers: Record<string, unknown[]>) => {
+			const blocks = Object.fromEntries(
+				Object.entries(providers).map(([id, models]) => [
+					id,
+					{ baseUrl: "http://localhost:1234/v1", api: "openai-completions", apiKey: "unused", models },
+				]),
+			)
+			writeFileSync(modelsJsonPath, JSON.stringify({ providers: blocks }))
+		}
+
+		it("uses the id as the name when a custom model has no name", async () => {
+			writeCustomModels({ "my-local": [{ id: "my-model" }] })
+
+			const result = await updateModelsConfig(modelsJsonPath, "")
+
+			expect(result.models).toEqual([expect.objectContaining({ slug: "my-model", display_name: "my-model" })])
+			// The orchestration registry is where a nameless model used to crash startup.
+			expect(() => new ModelRegistry(result.models)).not.toThrow()
+		})
+
+		it("names the file, provider, model and field when a custom model has no id", async () => {
+			writeCustomModels({ "my-local": [{ name: "No Id" }] })
+
+			const error = await updateModelsConfig(modelsJsonPath, "").catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(ModelsJsonValidationError)
+			expect((error as Error).message).toBe(
+				`Invalid custom model in models.json:\n  - provider "my-local", model #1: missing required field "id"\n\nFile: ${modelsJsonPath}`,
+			)
+		})
+
+		it("reports every invalid custom model before any network call", async () => {
+			writeCustomModels({
+				"my-local": [{ id: "ok" }, { id: 42 }],
+				other: [{ id: "named", name: 5 }],
+			})
+
+			const error = await updateModelsConfig(modelsJsonPath, "test-key").catch((err: unknown) => err)
+
+			expect(error).toBeInstanceOf(ModelsJsonValidationError)
+			const message = (error as Error).message
+			expect(message).toContain('provider "my-local", model #2: field "id":')
+			expect(message).toContain('provider "other", model "named" (#1): field "name":')
+			expect(message).not.toContain('model "ok"')
+			expect(fetch).not.toHaveBeenCalled()
+		})
 	})
 
 	it("rejects invalid credentials during strict discovery even when custom providers exist", async () => {
