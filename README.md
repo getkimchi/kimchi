@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kimchi-banner-dark.svg">
-    <img alt="Kimchi — AI coding agent in your terminal" src=".github/assets/kimchi-banner-light.svg" width="960">
+    <img alt="Kimchi — terminal coding agent" src=".github/assets/kimchi-banner-light.svg" width="472">
   </picture>
 </p>
 
