@@ -6,6 +6,9 @@ function assertNoMissingReason<_T extends never>(): void {}
 assertNoMissingReason<Exclude<LLMGatewayErrorReason, ReasonOf<"model_request">>>()
 
 const validReason: ReasonOf<"model_request"> = "bad_request"
+const validExtensionValues: ValuesOf<"extension_error"> = { extension: "third_party", event: "message_end" }
+// @ts-expect-error extension names are strings, not arbitrary primitives
+const invalidExtensionValue: ValuesOf<"extension_load"> = { extension: 42 }
 const validValues: ValuesOf<"model_request"> = {
 	httpStatusCode: 400,
 	retryable: false,
@@ -24,12 +27,33 @@ const invalidReason: ReasonOf<"model_request"> = "other_reason"
 const invalidValueKey: ValuesOf<"model_request"> = { userProvider: "custom" }
 // @ts-expect-error declared values retain their primitive type
 const invalidValueType: ValuesOf<"model_request"> = { attempts: "1" }
-void [validReason, validValues, invalidSite, invalidReason, invalidValueKey, invalidValueType]
+void [
+	validReason,
+	validValues,
+	validExtensionValues,
+	invalidExtensionValue,
+	invalidSite,
+	invalidReason,
+	invalidValueKey,
+	invalidValueType,
+]
 
 describe("report site registry", () => {
 	it("contains every gateway reason and the fallback", () => {
 		expect(SITES.model_request.reasons).toHaveLength(14)
 		expect(SITES.model_request.reasons.at(-1)).toBe("unclassified")
+	})
+
+	it("declares the crash, startup, and extension sites with their distinct keys", () => {
+		expect(SITES.crash).toEqual({
+			reasons: ["uncaught_exception", "unhandled_rejection", "session_start_failed"],
+			values: {},
+			distinctBy: [],
+		})
+		expect(SITES.startup).toEqual({ reasons: ["failed"], values: {}, distinctBy: [] })
+		expect(SITES.extension_load.distinctBy).toEqual(["extension"])
+		expect(SITES.extension_error.distinctBy).toEqual(["extension", "event"])
+		expect(isReason("extension_error", "handler_failed")).toBe(true)
 	})
 
 	it("validates sites and reasons without using inherited properties", () => {
@@ -78,6 +102,28 @@ describe("sanitizeValues", () => {
 		expect(sanitizeValues("model_request", { provider: "catalog/model:1.0" }).values.provider).toBe("catalog/model:1.0")
 		for (const provider of ["has..dots", "has//slashes", "https://example.com", "/Users/a/model", "a".repeat(81)]) {
 			expect(sanitizeValues("model_request", { provider }).values.provider).toBeUndefined()
+		}
+	})
+
+	it("accepts only bounded extension and event names that survive scrubbing", () => {
+		expect(sanitizeValues("extension_error", { extension: "third_party", event: "message_end" })).toEqual({
+			values: { extension: "third_party", event: "message_end" },
+			dropped: 0,
+		})
+		for (const extension of [
+			"Third_party",
+			"third party",
+			"/tmp/extension",
+			"a".repeat(61),
+			"extensionname1234567890abc",
+		]) {
+			expect(sanitizeValues("extension_load", { extension })).toEqual({ values: {}, dropped: 1 })
+		}
+		for (const event of ["message-end", "Message_end", "event bus", "a".repeat(41), "eventname1234567890abcdef"]) {
+			expect(sanitizeValues("extension_error", { extension: "third_party", event })).toEqual({
+				values: { extension: "third_party" },
+				dropped: 1,
+			})
 		}
 	})
 

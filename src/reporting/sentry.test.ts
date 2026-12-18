@@ -581,6 +581,25 @@ describe("Sentry content boundaries", () => {
 		).toEqual({ sdk: SENTRY_SDK, contexts: {} })
 	})
 
+	it("rechecks extension and event names in event tags and log attributes", () => {
+		expect(
+			scrubEvent({ tags: { extension: "third_party", event: "message_end" } } as Parameters<typeof scrubEvent>[0]),
+		).toEqual({ sdk: SENTRY_SDK, tags: { extension: "third_party", event: "message_end" } })
+		for (const tags of [
+			{ extension: "/Users/private/extension" },
+			{ extension: "PrivateExtension" },
+			{ event: "handler failed" },
+			{ event: "message-end" },
+		]) {
+			expect(scrubEvent({ tags } as Parameters<typeof scrubEvent>[0])).toEqual({ sdk: SENTRY_SDK, tags: {} })
+			expect(scrubLog({ level: "warn", message: "extension_error: handler_failed", attributes: tags })).toEqual({
+				level: "warn",
+				message: "extension_error: handler_failed",
+				attributes: {},
+			})
+		}
+	})
+
 	it("allowlists log attributes and fails closed on hostile inputs", () => {
 		const log = {
 			level: "warn",

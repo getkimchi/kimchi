@@ -2,12 +2,14 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { installCrashHooks } from "./crash-hooks.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { disableReporting, initReporting, type ReportingOptions } from "./report.js"
 import { createSentryDestination } from "./sentry.js"
 import { startReporting } from "./start.js"
 
+vi.mock("./crash-hooks.js", () => ({ installCrashHooks: vi.fn() }))
 vi.mock("./gate.js", () => ({ createReportingGate: vi.fn() }))
 vi.mock("./report.js", () => ({ disableReporting: vi.fn(), initReporting: vi.fn() }))
 vi.mock("./sentry.js", () => ({ createSentryDestination: vi.fn() }))
@@ -53,6 +55,7 @@ describe("reporting startup", () => {
 		startReporting(options("1.2.3"))
 		expect(initReportingMock).not.toHaveBeenCalled()
 		expect(vi.mocked(disableReporting)).toHaveBeenCalled()
+		expect(vi.mocked(installCrashHooks)).toHaveBeenCalledWith({ interactiveMode: undefined })
 	})
 
 	it("ignores a DSN supplied through the run-time environment", async () => {
@@ -88,6 +91,17 @@ describe("reporting startup", () => {
 		expect(createSentryDestinationMock).toHaveBeenCalledWith(
 			expect.objectContaining({ dsn: "http://public@localhost/1", environment: "dev", sinkPath }),
 		)
+		expect(vi.mocked(installCrashHooks)).toHaveBeenCalledWith({ interactiveMode: undefined })
+	})
+
+	it("passes the interactive class to the crash hooks", () => {
+		vi.stubEnv("KIMCHI_TEST_HARNESS", "1")
+		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", join(temporaryDirectory(), "reports.ndjson"))
+		class FakeInteractiveMode {}
+
+		startReporting({ ...options("dev"), interactiveMode: FakeInteractiveMode })
+
+		expect(vi.mocked(installCrashHooks)).toHaveBeenCalledWith({ interactiveMode: FakeInteractiveMode })
 	})
 
 	it("creates no pending directory in a dark build", () => {
