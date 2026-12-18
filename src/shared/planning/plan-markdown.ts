@@ -20,6 +20,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { isWorkId } from "@getkimchi/kimchi-bridge/ledger"
 import { debugWorkAttribution } from "@getkimchi/kimchi-bridge/reconcile"
 import { writeFileAtomic } from "../../config/json.js"
+import { logTuiNotice } from "../../tui-console.js"
 
 /** Canonical directory (relative to the project cwd) for plan markdown files. */
 export const PLAN_DIR = ".kimchi/plans"
@@ -109,14 +110,10 @@ export interface SavePlanMarkdownOptions {
 	readonly workId?: string
 }
 
-/** Shown after {@link savePlanMarkdown} kept an attributed plan without its retained copy. */
-export const UNRETAINED_PLAN_NOTICE =
-	"plan saved without its retained copy; naming or pasting it later will not continue its work, but /work <plan path> still selects it"
-
 /**
  * Write (or overwrite in place) a plan markdown file under
  * `<cwd>/.kimchi/plans/<slug(name)>.md` and retain its version when attributed.
- * Local save errors propagate; a failed retained copy warns without blocking review.
+ * Local save errors propagate; a failed retained copy is logged without blocking review.
  */
 export function savePlanMarkdown(opts: SavePlanMarkdownOptions): {
 	path: string
@@ -145,8 +142,11 @@ export function savePlanMarkdown(opts: SavePlanMarkdownOptions): {
 			writeFileAtomic(snapshotPath, content)
 			return { path: filePath, snapshotPath, contentHash: hash }
 		} catch (error) {
-			// Callers show their own notice; terminal output would corrupt the TUI.
+			// The local plan was saved; log the retained-copy failure without blocking review.
 			debugWorkAttribution("Could not retain plan version:", error)
+			logTuiNotice(
+				`plan saved to ${filePath} but its retained copy failed: ${error instanceof Error ? error.message : String(error)}; naming this plan later will not continue its work`,
+			)
 		}
 	}
 	return { path: filePath }

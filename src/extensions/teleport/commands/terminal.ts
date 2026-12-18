@@ -159,7 +159,9 @@ export async function runTerminal(
 	// The closing line replaces "Connecting to …" as the last line on screen.
 	if (code === 0 || code === 130 || code === 143) {
 		info(ctx, `Left ${label}.`)
-	} else {
+	} else if (code === 255) {
 		warn(ctx, `ssh exited with code ${code}.`)
+	} else {
+		info(ctx, `Left ${label} (exit ${code}).`)
 	}
 }

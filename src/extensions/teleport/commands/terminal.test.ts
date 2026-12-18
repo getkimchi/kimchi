@@ -244,14 +244,24 @@ describe("runTerminal", () => {
 		expect(messages.filter((m) => m === "Left QA Ssh 1.")).toHaveLength(1)
 	})
 
-	it.each([255, 128])("keeps only the warning when ssh exits with %i", async (code) => {
+	it("keeps only the warning when ssh itself exits with 255", async () => {
 		const { ctx, ui } = makeCtx()
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
-			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(code),
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(255),
 			workspaceName: "QA Ssh 1",
 		})
-		expect(ui.notify).toHaveBeenCalledWith(`ssh exited with code ${code}.`, "warning")
-		expect(ui.notify).not.toHaveBeenCalledWith("Left QA Ssh 1.", "info")
+		expect(ui.notify).toHaveBeenCalledWith("ssh exited with code 255.", "warning")
+		expect(ui.notify).not.toHaveBeenCalledWith("Left QA Ssh 1 (exit 255).", "info")
+	})
+
+	it("reports another non-zero exit as an informational closing line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(128),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Left QA Ssh 1 (exit 128).", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("ssh exited with code 128.", "warning")
 	})
 
 	it("builds the expected ssh argv and env, returning on exit 0", async () => {
@@ -491,13 +501,13 @@ describe("runTerminal", () => {
 		expect(runChild).toHaveBeenCalledOnce()
 	})
 
-	it("warns when ssh exits non-zero but does not throw", async () => {
+	it("informs when a remote command exits non-zero but ssh does not throw", async () => {
 		const { ctx, ui } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(42)
 
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 
-		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("42"), "warning")
+		expect(ui.notify).toHaveBeenCalledWith("Left 33333333 (exit 42).", "info")
 	})
 
 	it("treats exit codes 130 (SIGINT) and 143 (SIGTERM) as a normal exit", async () => {

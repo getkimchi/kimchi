@@ -736,11 +736,10 @@ export class AgentManager {
 						} catch (err) {
 							const isSshLayer = err instanceof SandboxGitError && err.exitCode === 255
 							if (isSshLayer && attempt === 0) continue
-							// Was console.warn — invisible. This degrades the PR review at
-							// completion (no deterministic range), so tell the user now.
-							const message = `Pre-run snapshot failed: ${err instanceof Error ? err.message : err}. This is a one-time HEAD snapshot taken before the agent commits — diff review at completion will recover via merge-base instead.`
-							remoteUi.notify?.(message, "warning")
-							console.warn(`[agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`)
+							// Not shown here: the completion step tells the user when the review falls back to merge-base (remote-run/post-completion.ts).
+							console.warn(
+								`kimchi: [agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`,
+							)
 							break
 						}
 					}

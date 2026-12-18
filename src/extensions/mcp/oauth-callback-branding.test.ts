@@ -205,6 +205,23 @@ describe("MCP OAuth callback branding", () => {
 		expect(notify).toHaveBeenNthCalledWith(2, "MCP: Failed to connect to Linear: unavailable", "error")
 	})
 
+	it("logs only the suppressed notices added for unusable tools and direct-tool advice", () => {
+		const notify = vi.fn()
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const branded = createBrandedMcpContext(createContext({ ui: { notify } }))
+		const skipped = "MCP: github - 3 tools skipped (skipped tools: a, b, c)"
+		const resolved = "MCP: 80 direct tools resolved. Each direct tool adds prompt context; consider limits."
+
+		branded.ui.notify(skipped, "info")
+		branded.ui.notify(resolved, "info")
+		branded.ui.notify("MCP: direct tools refreshed (+4, ~0, -0)", "info")
+
+		expect(notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledTimes(2)
+		expect(warning).toHaveBeenNthCalledWith(1, `kimchi: ${skipped}`)
+		expect(warning).toHaveBeenNthCalledWith(2, `kimchi: ${resolved}`)
+	})
+
 	it("decorates an adapter response after it has sent its HTTP headers", async () => {
 		installMcpOAuthCallbackBranding()
 		const server = createServer((_request, response) => {

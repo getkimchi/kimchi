@@ -16,6 +16,14 @@ const DO_NOT_TRUST = "Do not trust"
 export const MCP_PROJECT_TRUST_WARNING =
 	"Project MCP configuration is not trusted. Kimchi did not start project-defined MCP servers; user-level MCP configuration remains available. Use /trust and restart Kimchi to change this decision."
 
+export function hasStoredMcpTrustDecline(cwd: string, agentDir: string = getAgentDir()): boolean {
+	try {
+		return new ProjectTrustStore(agentDir).get(cwd) === false
+	} catch {
+		return false
+	}
+}
+
 interface McpProjectTrustOptions {
 	projectConfig: McpConfig
 	userConfig: McpConfig

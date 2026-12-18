@@ -1,8 +1,8 @@
 // ACP integration — response rating (`_kimchi.dev/feedback`; contract:
 // docs/acp-feedback.md).
 //
-// Mirrors the TUI's rating flow over the wire: after a response settles
-// (prompt resolves end_turn → agent_settled arms the rating window), the
+// After a response settles (prompt resolves end_turn → agent_settled arms
+// the rating window), the
 // client submits exactly one rating; an in-progress prompt, a cancel, or a
 // terminal error leaves nothing to rate. The reason is stored as a custom
 // transcript entry and telemetry — it must never reach the model.

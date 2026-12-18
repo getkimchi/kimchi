@@ -10,11 +10,6 @@ import { withExperimentalFeatures } from "./experimental.js"
 import helpExtension from "./help.js"
 import { SLASH_COMMANDS } from "./slash-commands.js"
 
-const keyboardCapabilityMock = vi.hoisted(() => ({ kittySupport: undefined as boolean | undefined }))
-vi.mock("./terminal-compat/keyboard-capability.js", () => ({
-	getKittyKeyboardSupport: () => keyboardCapabilityMock.kittySupport,
-}))
-
 type OverlayFactory = (
 	tui: { requestRender: () => void; terminal: { rows: number; cols: number } },
 	theme: Theme,
@@ -22,8 +17,7 @@ type OverlayFactory = (
 	done: () => void,
 ) => Component
 
-// Identity theme: the assertions below match on plain text (`Ctrl+1\s+Rate…`),
-// which ANSI colour codes from the shared testTheme would split.
+// Identity theme keeps plain-text assertions independent of ANSI colour codes.
 function plainTheme(): Theme {
 	return {
 		fg: (_color: string, text: string) => text,
@@ -80,31 +74,14 @@ describe("help overlay — narrow terminals", () => {
 	}
 })
 
-describe("help — rating shortcuts", () => {
-	async function renderHelp(): Promise<string> {
+describe("help — response-rating shortcuts", () => {
+	it("does not list response-rating shortcuts", async () => {
 		const component = await mountHelpOverlay()
-		return component.render(80).join("\n")
-	}
-
-	it("lists Ctrl+1/Ctrl+2 when the terminal supports the Kitty keyboard protocol", async () => {
-		keyboardCapabilityMock.kittySupport = true
-		onTestFinished(() => {
-			keyboardCapabilityMock.kittySupport = undefined
-		})
-		const text = await renderHelp()
-		expect(text).toMatch(/Ctrl\+1\s+Rate response as Good/)
-		expect(text).toMatch(/Ctrl\+2\s+Rate response as Bad/)
-	})
-
-	it("lists the Ctrl+R rating picker when the terminal lacks the Kitty keyboard protocol", async () => {
-		keyboardCapabilityMock.kittySupport = false
-		onTestFinished(() => {
-			keyboardCapabilityMock.kittySupport = undefined
-		})
-		const text = await renderHelp()
-		expect(text).toMatch(/Ctrl\+R\s+Rate response \(Good\/Bad picker\)/)
+		const text = component.render(80).join("\n")
+		expect(text).not.toContain("Rate response")
 		expect(text).not.toContain("Ctrl+1")
 		expect(text).not.toContain("Ctrl+2")
+		expect(text).not.toContain("Good/Bad picker")
 	})
 })
 

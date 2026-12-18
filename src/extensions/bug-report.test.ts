@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "./__mocks__/context.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
 import type { BugReportBundle } from "./bug-report.js"
 
 const {
@@ -53,6 +55,18 @@ describe("bug-report kimchi destination", () => {
 		expect(shouldRegisterBugCommand(["kimchi", "-p", "hi"])).toBe(true)
 		expect(shouldRegisterBugCommand(["kimchi", "--mode", "acp"])).toBe(true)
 		expect(shouldRegisterBugCommand(["kimchi", "--mode=rpc"])).toBe(true)
+	})
+
+	it("opens the issue form without a progress notice", async () => {
+		const openUrl = vi.spyOn(deliveryDeps, "openUrl").mockResolvedValue(undefined as unknown)
+		const harness = createExtensionApi()
+		bugReportDestinationExtension(harness.api, ["--mode", "acp"])
+		const ctx = createCommandContext({ ui: { confirm: vi.fn(async () => false) } })
+
+		await harness.getRegisteredCommand("bug").handler("report details", ctx)
+
+		expect(openUrl).toHaveBeenCalledOnce()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("scrubs PII/secrets across every bundle field", async () => {

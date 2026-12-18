@@ -32,7 +32,6 @@ import { resetProjectScopeTrustForTests, setProjectScopeTrusted } from "../../pr
 import { isResourceEnabled } from "../../resources/store.js"
 import { isInCommandReplyScope } from "../../shared/command-reply-scope.js"
 import { registerMcpCallLookup } from "../../shared/mcp-call-lookup.js"
-import { UNRETAINED_PLAN_NOTICE } from "../../shared/planning/plan-markdown.js"
 import {
 	emitPlanReviewDecision,
 	PLAN_REVIEW_DECISION_CHANNEL,
@@ -1110,6 +1109,41 @@ describe("classifier health reporting", () => {
 		)
 	})
 
+	it.each([
+		"timeout",
+		"provider_error",
+		"invalid_output",
+	] as const)("reports non-actionable %s health to ACP while prompting", async (failureCode) => {
+		registerAcpPrompter(TEST_SESSION_ID, { request: async () => ({ kind: "allow-once" }) })
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "rpc", hasUI: true } as unknown as ExtensionContext
+		const emissions = vi.fn()
+		harness.pi.events.on(PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE, emissions)
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(ctx.ui.notify).mockClear()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...unavailable, failureCode })
+
+		expect(await harness.fire("tool_call", event, ctx)).toBeUndefined()
+
+		expect(emissions).toHaveBeenCalledWith({ failureCode, missingRefs: [] })
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
+			"warning",
+		)
+	})
+
+	it("keeps a TUI timeout out of toast notifications when a prompt is available", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "tui", hasUI: true } as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(ctx.ui.notify).mockClear()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...unavailable, failureCode: "timeout" })
+
+		await harness.fire("tool_call", event, ctx)
+
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
 	it("points a blocked subagent's model at the main agent", async () => {
 		const harness = createWorkerHarness(["bash"], { parentSessionId: "missing-parent", persona: "Explore" })
 		const ctx = createClassifierContext()
@@ -1857,10 +1891,11 @@ describe("classifier outage escalation to the parent session", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
 		const started = worker.fire("tool_call", event, workerCtx)
 		await vi.waitFor(() =>
-			expect(parentCtx.ui.notify).toHaveBeenCalledWith(
-				"Subagent explorer — find the config files is waiting for permission. Its prompt will open when the input is empty and no question is open.",
-				"info",
-			),
+			expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("permission-subagent-wait", expect.any(String)),
+		)
+		expect(parentCtx.ui.notify).not.toHaveBeenCalledWith(
+			"Subagent explorer — find the config files is waiting for permission. Its prompt will open when the input is empty and no question is open.",
+			"info",
 		)
 		expect(parentCtx.ui.select).not.toHaveBeenCalled()
 		expect(parentCtx.ui.getEditorText()).toBe("Continue the user's draft")
@@ -2111,8 +2146,12 @@ describe("classifier outage escalation to the parent session", () => {
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(failed)
 		const started = worker.fire("tool_call", event, workerCtx)
 		await vi.waitFor(() =>
-			expect(parentCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("waiting for permission"), "info"),
+			expect(parentCtx.ui.setStatus).toHaveBeenCalledWith(
+				"permission-subagent-wait",
+				expect.stringContaining("waiting for permission"),
+			),
 		)
+		expect(parentCtx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("waiting for permission"), "info")
 		expect(parentCtx.ui.select).not.toHaveBeenCalled()
 		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith(
 			"permission-subagent-wait",
@@ -2873,6 +2912,25 @@ describe("permissions plan-mode tool visibility", () => {
 		expect(harness.activeTools().sort()).toEqual(["bash", "grep", "read", "write"])
 	})
 
+	it("logs a self-heal failure without notifying", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const getProfile = vi.spyOn(ToolProfileManager, "getCurrentProfile").mockImplementation(() => {
+			throw new Error("profile unavailable")
+		})
+		try {
+			const harness = createPermissionsHarness(["read", "bash", "write", "grep"])
+			const ctx = createMockContext([])
+			await harness.fire("session_start", {}, ctx)
+			expect(warning).toHaveBeenCalledWith(
+				"kimchi: permissions: failed to self-heal a stale tool profile at session start (profile unavailable)",
+			)
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("failed to self-heal"), "warning")
+		} finally {
+			getProfile.mockRestore()
+			warning.mockRestore()
+		}
+	})
+
 	it("session_start keeps the plan recording for a session that legitimately starts in plan mode", async () => {
 		const harness = createPermissionsHarness(["read", "bash", "write", "grep"], { plan: true })
 		await harness.fire("session_start", {}, createMockContext([]))
@@ -3416,7 +3474,7 @@ describe("plan mode assumption detection", () => {
 			)
 		})
 
-		it.each(["saved", "blocked"])("warns only when the plan's retained copy cannot be saved (%s)", async (outcome) => {
+		it.each(["saved", "blocked"])("does not notify about the plan's retained copy (%s)", async (outcome) => {
 			const harness = createPermissionsHarness(["read", "bash"], { plan: true })
 			await harness.fire("session_start", {}, createMockContext([]))
 			const tmpDir = mkdtempSync(join(tmpdir(), "plan-save-"))
@@ -3431,9 +3489,7 @@ describe("plan mode assumption detection", () => {
 				ctx.cwd = tmpDir
 				await submitPlan(harness, PLAN_V1, ctx)
 				expect(readdirSync(join(tmpDir, ".kimchi", "plans"))).toEqual(["plan-cache-layer.md"])
-				const notice = [`permissions: ${UNRETAINED_PLAN_NOTICE}`, "warning"]
-				if (outcome === "blocked") expect(ctx.ui.notify).toHaveBeenCalledWith(...notice)
-				else expect(ctx.ui.notify).not.toHaveBeenCalledWith(...notice)
+				expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("retained copy"), "warning")
 			} finally {
 				warn.mockRestore()
 				rmSync(tmpDir, { recursive: true, force: true })
@@ -6863,6 +6919,31 @@ describe("permission mode sticky user-config persistence", () => {
 			expect(await userConfig()).toEqual({ defaultMode: "auto" })
 			const warnings = notificationsWith(ctx, "overrides it in new sessions")
 			expect(warnings[0]).toContain(join(projectCwd, ".kimchi", "permissions.json"))
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("overrides it in new sessions"), "info")
+		} finally {
+			rmSync(projectCwd, { recursive: true, force: true })
+			resetProjectScopeTrustForTests()
+		}
+	})
+
+	it("keeps sticky override notices on stderr without a UI", async () => {
+		const projectCwd = mkdtempSync(join(tmpdir(), "kimchi-sticky-headless-"))
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		try {
+			mkdirSync(join(projectCwd, ".kimchi"), { recursive: true })
+			writeFileSync(join(projectCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+			setProjectScopeTrusted(projectCwd, true)
+			const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
+			Object.assign(ctx, { cwd: projectCwd, hasUI: false, mode: "print" })
+			const harness = createPermissionsHarness(["read", "bash", "write"])
+			await harness.fire("session_start", {}, ctx)
+
+			await harness.commands.get("permissions")?.handler("mode auto", ctx)
+
+			expect(await userConfig()).toEqual({ defaultMode: "auto" })
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("overrides it in new sessions"))
+			expect(log).not.toHaveBeenCalled()
 		} finally {
 			rmSync(projectCwd, { recursive: true, force: true })
 			resetProjectScopeTrustForTests()
@@ -7460,16 +7541,17 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 
-	it("warns when the bundled skills dir does not resolve (deny inactive)", async () => {
+	it("logs when the bundled skills dir does not resolve without notifying (deny inactive)", async () => {
 		bundledSkillsDirState.dir = ""
-		// hasUI: false → severity-matched headless fallback: a warning prints at
-		// console.warn level (notifyUser), not the historical drifted console.error.
 		const spy = vi.spyOn(console, "warn").mockImplementation(() => {})
 		try {
 			const harness = createPermissionsHarness(["bash"], { auto: true })
-			const ctx = createClassifierContext() // hasUI: false → console.warn
+			const ctx = { ...createClassifierContext(), hasUI: true }
 			await harness.fire("session_start", {}, ctx)
-			expect(spy).toHaveBeenCalledWith(expect.stringContaining("bundled skills dir not found"))
+			expect(spy).toHaveBeenCalledWith(
+				"kimchi: permissions: bundled skills dir not found — the doc-cli write deny is inactive this session",
+			)
+			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("bundled skills dir not found"), "warning")
 		} finally {
 			spy.mockRestore()
 			bundledSkillsDirState.dir = bundledDir
@@ -9799,7 +9881,7 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 					expect.anything(),
 				)
 			})
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("only allows plan mode"), "warning")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("only allows plan mode"), "info")
 			expect(harness.pi.sendMessage).not.toHaveBeenCalledWith(
 				expect.objectContaining({ customType: "plan-execute" }),
 				expect.anything(),
@@ -9926,7 +10008,7 @@ describe("adhoc submit_plan org-policy dead-ends", () => {
 			await vi.waitFor(() => expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN))
 			expect(ctx.ui.notify).toHaveBeenCalledWith(
 				"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
-				"warning",
+				"info",
 			)
 			expect(harness.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(PLAN)
 			expect(getPermissionMode(TEST_SESSION_ID)?.mode).toBe("default")
