@@ -52,6 +52,7 @@ import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
+import usageBreakdownExtension from "../../usage-breakdown/index.js"
 import {
 	createWorkAttributionExtension,
 	getWorkId,
@@ -1263,6 +1264,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
 			: []),
 		requestTimingExtension,
+		usageBreakdownExtension,
 		...autoExtensionFactories,
 		createResponseRecoveryExtension({ headlessNotices: "suppress" }),
 		bashExtension,
