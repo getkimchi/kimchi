@@ -734,6 +734,14 @@ describe("usage findings rendering", () => {
 		expect(nonFixable).not.toContain("Type /usage fix")
 	})
 
+	it("omits only the fix hint when hints are disabled", () => {
+		const view = fixableView()
+		const withHints = renderUsageDetails(view, testTheme, 100)
+
+		expect(renderUsageDetails(view, testTheme, 100, { hints: true })).toEqual(withHints)
+		expect(renderUsageDetails(view, testTheme, 100, { hints: false })).toEqual(withHints.slice(0, -1))
+	})
+
 	it.each([100, 20])("wraps finding lines within width %i", (width) => {
 		const lines = [
 			...renderUsageSummary(fixableView(), testTheme, width, { grid: true }),

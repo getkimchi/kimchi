@@ -406,7 +406,12 @@ function subagentDetailsSection(view: UsageView, theme: Theme, showCost: boolean
 	return [`${heading}${" ".repeat(Math.max(2, 38 - visibleWidth(heading)))}${heads}`, ...lines]
 }
 
-export function renderUsageDetails(view: UsageView, theme: Theme, width: number): string[] {
+export function renderUsageDetails(
+	view: UsageView,
+	theme: Theme,
+	width: number,
+	options: { hints: boolean } = { hints: true },
+): string[] {
 	const safeWidth = Math.max(1, width)
 	const lines = [...wrapTextWithAnsi(headerLine(view, theme), safeWidth), ""]
 	if (!view.hasData) {
@@ -429,7 +434,7 @@ export function renderUsageDetails(view: UsageView, theme: Theme, width: number)
 	for (const line of sessionFooter(view, theme, true)) lines.push(...wrapTextWithAnsi(line, safeWidth))
 	lines.push(...findingsSection(view, theme, safeWidth))
 	const fixable = view.findings.filter((finding) => finding.fixable).length
-	if (fixable > 0) {
+	if (options.hints && fixable > 0) {
 		lines.push(
 			...wrapTextWithAnsi(
 				theme.fg("muted", `Type /usage fix to ask the agent to act on ${fixable} of ${view.findings.length}.`),
