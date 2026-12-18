@@ -82,7 +82,7 @@ export function emitToolOutcome(
  *  with stable ids plus the known models.* methods scripts can reach. Names of
  *  registered extension/MCP tools are NOT assumed privacy-safe — every other
  *  name maps to `other`, keeping the attribute's cardinality bounded. */
-const NESTED_TOOL_ALLOWLIST = new Set([
+export const TOOL_NAME_ALLOWLIST = new Set([
 	// Core pi tools.
 	"read",
 	"write",
@@ -218,7 +218,7 @@ function emitCodemodeCompleted(
 			nested_call_count: calls.length,
 			nested_error_count: calls.filter((call) => call.status === "error").length,
 			nested_cancelled_count: calls.filter((call) => call.status === "cancelled").length,
-			nested_tools: [...new Set(calls.map((call) => (NESTED_TOOL_ALLOWLIST.has(call.name) ? call.name : "other")))]
+			nested_tools: [...new Set(calls.map((call) => (TOOL_NAME_ALLOWLIST.has(call.name) ? call.name : "other")))]
 				.sort()
 				.join(","),
 			nested_models_cost_usd: nestedModelsCostUsd,

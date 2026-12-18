@@ -14,6 +14,10 @@ const keyboardCapabilityMock = vi.hoisted(() => ({ kittySupport: undefined as bo
 vi.mock("./terminal-compat/keyboard-capability.js", () => ({
 	getKittyKeyboardSupport: () => keyboardCapabilityMock.kittySupport,
 }))
+const reportingMock = vi.hoisted(() => ({ configured: false }))
+vi.mock("../reporting/report.js", () => ({
+	isReportingConfigured: () => reportingMock.configured,
+}))
 
 type OverlayFactory = (
 	tui: { requestRender: () => void; terminal: { rows: number; cols: number } },
@@ -109,6 +113,21 @@ describe("help — rating shortcuts", () => {
 })
 
 describe("help — slash command list", () => {
+	it("lists /report only in a configured terminal build", async () => {
+		reportingMock.configured = false
+		onTestFinished(() => {
+			reportingMock.configured = false
+		})
+		expect((await mountHelpOverlay()).render(80).join("\n")).not.toContain("/report")
+		reportingMock.configured = true
+		const configured = await mountHelpOverlay()
+		for (let index = 0; index < 4; index++) configured.handleInput?.("\x1b[6~")
+		expect(configured.render(80).join("\n")).toContain("/report")
+		const ctx = createCommandContext()
+		await registerHelp()("", { ...ctx, mode: "rpc" })
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).not.toContain("/report")
+	})
+
 	it("lists /factories in terminal help only when extensions.factories is enabled", async () => {
 		const prev = process.env.KIMCHI_ENABLE_RESOURCES
 		onTestFinished(() => {

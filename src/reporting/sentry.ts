@@ -12,8 +12,9 @@ import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } from "./error-facts.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
 import type { ReportDestination } from "./report.js"
-import { scrubText } from "./scrub.js"
+import { scrubSecrets, scrubText } from "./scrub.js"
 import { isCatalogId, SITES } from "./sites.js"
+import type { DiagnosticValue, UserReport } from "./user-report.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
@@ -38,7 +39,11 @@ const KNOWN_ATTRIBUTES = new Set([
 	"scope",
 	"errorCode",
 	"sessionId",
+	"previousSessionId",
 	"traceId",
+	"reportSource",
+	"trigger",
+	"sessionLogsIncluded",
 	"runMode",
 	"os",
 	"arch",
@@ -101,6 +106,38 @@ export function toEvent(record: ProblemRecord): Event {
 	}
 }
 
+function diagnosticValues(report: UserReport): Record<string, DiagnosticValue> {
+	return Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value]))
+}
+
+export function toFeedback(report: UserReport): Event {
+	const diagnostics = diagnosticValues(report)
+	const tags: Record<string, string> = {
+		reportSource: report.source,
+		sessionLogsIncluded: "false",
+	}
+	if (report.sessionId !== undefined) tags.sessionId = report.sessionId
+	if (report.previousSessionId !== undefined) tags.previousSessionId = report.previousSessionId
+	if (report.trigger !== undefined) tags.trigger = report.trigger
+	const facts = {
+		runMode: diagnostics.runMode ?? "tui",
+		os: diagnostics.os,
+		arch: diagnostics.arch,
+		harnessVersion: diagnostics.version,
+	}
+	for (const [key, value] of Object.entries(facts)) {
+		if (value !== undefined) tags[key] = String(value)
+	}
+	return {
+		type: "feedback",
+		level: "info",
+		platform: "node",
+		timestamp: Date.parse(report.at) / 1000,
+		contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+		tags,
+	}
+}
+
 export function toLog(record: ProblemRecord): {
 	level: "warn" | "error"
 	message: string
@@ -133,7 +170,7 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 }
 
 function cleanTag(name: string, value: unknown): string | undefined {
-	if (name === "sessionId") return cleanSessionId(value)
+	if (name === "sessionId" || name === "previousSessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
@@ -235,6 +272,36 @@ export function scrubEvent(event: Event): Event | null {
 			}
 			cleaned.contexts = contexts
 		}
+		if (event.tags !== undefined) {
+			const tags: NonNullable<Event["tags"]> = {}
+			for (const [name, value] of Object.entries(event.tags)) {
+				if (!KNOWN_ATTRIBUTES.has(name)) continue
+				const tag = cleanTag(name, value)
+				if (tag !== undefined) tags[name] = tag
+			}
+			cleaned.tags = tags
+		}
+		return cleaned
+	} catch {
+		return null
+	}
+}
+
+export function scrubFeedback(event: Event): Event | null {
+	try {
+		const message = event.contexts?.feedback?.message
+		if (typeof message !== "string" || scrubSecrets(message) !== message) return null
+		const cleaned: Event = {
+			type: "feedback",
+			sdk: { ...SENTRY_SDK, settings: { ...SENTRY_SDK.settings } },
+			contexts: { feedback: { message, source: "kimchi-report" } },
+		}
+		if (typeof event.event_id === "string") cleaned.event_id = event.event_id
+		if (typeof event.timestamp === "number" && Number.isFinite(event.timestamp)) cleaned.timestamp = event.timestamp
+		if (typeof event.platform === "string") cleaned.platform = event.platform
+		if (event.level !== undefined) cleaned.level = event.level
+		if (typeof event.release === "string") cleaned.release = event.release
+		if (typeof event.environment === "string") cleaned.environment = event.environment
 		if (event.tags !== undefined) {
 			const tags: NonNullable<Event["tags"]> = {}
 			for (const [name, value] of Object.entries(event.tags)) {
@@ -388,6 +455,49 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					// A failed capture is lost without affecting the observed run.
 				}
 			},
+			async sendFeedback(report, timeoutMs) {
+				let removeListener: (() => void) | undefined
+				let timer: NodeJS.Timeout | undefined
+				try {
+					const event = scrubFeedback(toFeedback(report))
+					if (event === null) return false
+					const attachments = [
+						{
+							filename: "diagnostics.json",
+							contentType: "application/json",
+							data: JSON.stringify(diagnosticValues(report)),
+						},
+					]
+					return await new Promise<boolean>((resolve) => {
+						let eventId: string | undefined
+						const finish = (sent: boolean) => {
+							removeListener?.()
+							removeListener = undefined
+							if (timer !== undefined) clearTimeout(timer)
+							timer = undefined
+							resolve(sent)
+						}
+						removeListener = client.on("afterSendEvent", (sentEvent, response) => {
+							if (eventId === undefined || sentEvent.event_id !== eventId) return
+							const status = response.statusCode
+							finish(typeof status === "number" && status >= 200 && status < 300)
+						})
+						timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
+						timer.unref()
+						try {
+							// Feedback skips beforeSend in the SDK, so the explicit scrub above is required.
+							eventId = client.captureEvent(event, { attachments }, scope)
+						} catch {
+							finish(false)
+						}
+					})
+				} catch {
+					return false
+				} finally {
+					removeListener?.()
+					if (timer !== undefined) clearTimeout(timer)
+				}
+			},
 			async flush(timeoutMs) {
 				const budget = Math.max(0, timeoutMs)
 				flushDeadline = Date.now() + budget
@@ -421,6 +531,6 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			},
 		}
 	} catch {
-		return { send() {}, flush: async () => false, inFlightRequests: () => 0 }
+		return { send() {}, sendFeedback: async () => false, flush: async () => false, inFlightRequests: () => 0 }
 	}
 }

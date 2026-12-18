@@ -173,6 +173,7 @@ import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import remoteWorkspaceExtension from "./extensions/remote-workspace/index.js"
+import reportExtension from "./extensions/report/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -982,6 +983,7 @@ async function cliMain(): Promise<void> {
 						terminalColorsExtension,
 						kimchiMinimalTintsExtension,
 						uiExtension,
+						reportExtension,
 						...policyManagedExtensionFactories([
 							{ id: FACTORIES_RESOURCE_ID, factory: factoriesExtension },
 						] satisfies ManagedExtensionFactory[]),

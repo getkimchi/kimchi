@@ -1,6 +1,6 @@
 import { initTheme } from "@earendil-works/pi-coding-agent"
 import { beforeAll, describe, expect, it } from "vitest"
-import { contentLineRange, isBorderLine, isScrollBorderLine, stripCursorMarker } from "./editor.js"
+import { contentLineRange, isBorderLine, isScrollBorderLine, stripCursorMarker } from "./inline-editor.js"
 
 beforeAll(() => {
 	initTheme("default")
