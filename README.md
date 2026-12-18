@@ -23,6 +23,10 @@
 
 **[Kimchi](https://kimchi.dev/) is an AI coding agent in your terminal**, built on [pi-mono](https://github.com/badlogic/pi-mono). Run interactive or headless sessions on Kimchi's multi-model infrastructure with built-in LSP intelligence, objective-to-PR `/ferment` runs, subagents, MCP tools, remote workspaces, and per-PR cost attribution.
 
+<p align="center">
+  <img alt="Kimchi terminal session" src=".github/assets/kimchi-demo.svg" width="880">
+</p>
+
 | Capability | What it does | Entry point |
 | --- | --- | --- |
 | **Interactive & headless CLI** | Terminal UI, IDE ACP client support, model switching, and scripted runs | `kimchi`, `/model`, [headless guide](docs/non-interactive-runs.md) |
@@ -30,8 +34,6 @@
 | **Built-in LSP & tools** | Zero-config type-aware navigation plus shell, subagents, skills, hooks, and MCP | Loaded by default, [MCP connectors](docs/mcp-gateway-connectors.md) |
 | **Remote workspaces & factories** | Spin up cloud workspaces (`kimchi_workspace.yaml`) and manage organization factories | `/remote-workspaces`, [factories panel](docs/extensions/factories.md) |
 | **Tags & PR cost tracking** | Tag requests and attribute agent cost per pull request across Kimchi, Claude Code, Codex, and OMP | `/tags`, [cost reporting](docs/pr-cost-reporting.md) |
-
-![Kimchi terminal session](.github/assets/kimchi-demo.svg)
 
 ## Quick start
 
