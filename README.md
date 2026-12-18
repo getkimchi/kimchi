@@ -31,7 +31,7 @@
 | **Remote workspaces & factories** | Spin up cloud workspaces (`kimchi_workspace.yaml`) and manage organization factories | `/remote-workspaces`, [factories panel](docs/extensions/factories.md) |
 | **Tags & PR cost tracking** | Tag requests and attribute agent cost per pull request across Kimchi, Claude Code, Codex, and OMP | `/tags`, [cost reporting](docs/pr-cost-reporting.md) |
 
-![kimchi](./kimchi.png)
+![Kimchi terminal session](.github/assets/kimchi-demo.svg)
 
 ## Quick start
 
