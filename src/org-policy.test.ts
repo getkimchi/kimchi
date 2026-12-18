@@ -1,18 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { type AllowedPermissionModes, fetchOrgPolicy, type OrgPolicy } from "./api/org-settings.js"
 import { getOrgPolicy, getOrgPolicyOrgId, initOrgPolicy, resetOrgPolicyForTests } from "./org-policy.js"
+import { testTempDir } from "./temp-dir.test-utils.js"
 
 const endpoint = "https://api.test"
 const cacheScope = { version: 1, credentialKind: "api-key", endpoint }
 const offline = { kind: "unavailable", stage: "verify", reason: "network" } as const
 
 function cachePathFor(test: { cachePath?: string }): string {
-	if (!test.cachePath) test.cachePath = join(mkdtempSync(join(tmpdir(), "org-policy-")), "org-policy.json")
+	if (!test.cachePath) test.cachePath = join(testTempDir("org-policy-"), "org-policy.json")
 	return test.cachePath
 }
 
@@ -314,7 +314,7 @@ describe("initOrgPolicy", () => {
 
 describe("cache file cleanup", () => {
 	it("tolerates a missing cache directory", async () => {
-		const dir = join(mkdtempSync(join(tmpdir(), "org-policy-")), "does", "not", "exist")
+		const dir = join(testTempDir("org-policy-"), "does", "not", "exist")
 		const cachePath = join(dir, "org-policy.json")
 		resolveWithPolicy("org-1", undefined)
 
@@ -323,8 +323,6 @@ describe("cache file cleanup", () => {
 			orgId: "org-1",
 		})
 		expect(getOrgPolicy()).toBeUndefined()
-
-		rmSync(dir, { recursive: true, force: true })
 	})
 })
 

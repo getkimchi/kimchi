@@ -5,12 +5,14 @@ const MAX_LOGICAL_PIECE_CHARS = 1000
 interface ReaderPosition {
 	entry: number
 	line: number
+	piece: number
 	wrap: number
 }
 
 interface EntryLines {
 	logical: string[]
-	wrapped: Map<number, string[]>
+	pieces: Map<number, string[]>
+	wrapped: Map<string, string[]>
 }
 
 /** Render actual newlines for JSON's `\n`, while preserving `\\n` and every other escape. */
@@ -30,11 +32,16 @@ function renderJsonEscapes(text: string): string {
 			index++
 		}
 	}
-	return output.replace(
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: raw controls and bidi formatting must never drive the terminal
-		/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
-		(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
-	)
+	return output
+		.replace(
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: raw controls and bidi formatting must never drive the terminal
+			/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+			(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
+		)
+		.replace(/[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu, (char) => {
+			const codePoint = char.codePointAt(0) ?? 0
+			return `\\u{${codePoint.toString(16).toUpperCase().padStart(2, "0")}}`
+		})
 }
 
 function prettyEntry(raw: string): string[] {
@@ -42,16 +49,21 @@ function prettyEntry(raw: string): string[] {
 	return renderJsonEscapes(JSON.stringify(parsed, null, 2)).split("\n")
 }
 
+function samePosition(left: ReaderPosition, right: ReaderPosition): boolean {
+	return (
+		left.entry === right.entry && left.line === right.line && left.piece === right.piece && left.wrap === right.wrap
+	)
+}
+
 /**
- * A virtual, entry-addressable reader. Entries and their wrappings are parsed
- * only when reached; opening or paging a large JSONL file never materializes a
- * second full, wrapped transcript.
+ * A virtual, entry-addressable reader. Entries are parsed only when reached,
+ * and each 1,000-character logical-line piece is wrapped independently.
  */
 export class ConversationReader {
 	private readonly rawEntries: readonly string[]
 	private readonly cache = new Map<number, EntryLines>()
 	private width = 1
-	private position: ReaderPosition = { entry: 0, line: 0, wrap: 0 }
+	private position: ReaderPosition = { entry: 0, line: 0, piece: 0, wrap: 0 }
 
 	constructor(text: string) {
 		this.rawEntries = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n")
@@ -76,14 +88,18 @@ export class ConversationReader {
 	private lines(entry: number): EntryLines {
 		const existing = this.cache.get(entry)
 		if (existing) return existing
-		const created: EntryLines = { logical: prettyEntry(this.rawEntries[entry] ?? "{}"), wrapped: new Map() }
+		const created: EntryLines = {
+			logical: prettyEntry(this.rawEntries[entry] ?? "{}"),
+			pieces: new Map(),
+			wrapped: new Map(),
+		}
 		this.cache.set(entry, created)
 		return created
 	}
 
-	private wrapped(position: ReaderPosition): string[] {
+	private pieces(position: ReaderPosition): string[] {
 		const entry = this.lines(position.entry)
-		const existing = entry.wrapped.get(position.line)
+		const existing = entry.pieces.get(position.line)
 		if (existing) return existing
 		const logical = entry.logical[position.line] ?? ""
 		const pieces: string[] = []
@@ -94,13 +110,19 @@ export class ConversationReader {
 			start = end
 		}
 		if (pieces.length === 0) pieces.push("")
-		const rows = pieces.flatMap((piece) => wrapTextWithAnsi(piece, this.width))
-		entry.wrapped.set(position.line, rows)
-		return rows
+		entry.pieces.set(position.line, pieces)
+		return pieces
 	}
 
-	private samePosition(): ReaderPosition {
-		return { ...this.position }
+	private wrapped(position: ReaderPosition): string[] {
+		const entry = this.lines(position.entry)
+		const key = `${position.line}:${position.piece}`
+		const existing = entry.wrapped.get(key)
+		if (existing) return existing
+		const piece = this.pieces(position)[position.piece] ?? ""
+		const rows = wrapTextWithAnsi(piece, this.width)
+		entry.wrapped.set(key, rows)
+		return rows
 	}
 
 	private advance(position: ReaderPosition, delta: number): ReaderPosition {
@@ -109,22 +131,32 @@ export class ConversationReader {
 		for (let count = Math.abs(delta); count > 0; count--) {
 			if (direction > 0) {
 				if (next.wrap + 1 < this.wrapped(next).length) next.wrap++
-				else if (next.line + 1 < this.lines(next.entry).logical.length) {
+				else if (next.piece + 1 < this.pieces(next).length) {
+					next.piece++
+					next.wrap = 0
+				} else if (next.line + 1 < this.lines(next.entry).logical.length) {
 					next.line++
+					next.piece = 0
 					next.wrap = 0
 				} else if (next.entry + 1 < this.rawEntries.length) {
 					next.entry++
 					next.line = 0
+					next.piece = 0
 					next.wrap = 0
 				} else break
 			} else {
 				if (next.wrap > 0) next.wrap--
-				else if (next.line > 0) {
+				else if (next.piece > 0) {
+					next.piece--
+					next.wrap = Math.max(0, this.wrapped(next).length - 1)
+				} else if (next.line > 0) {
 					next.line--
+					next.piece = Math.max(0, this.pieces(next).length - 1)
 					next.wrap = Math.max(0, this.wrapped(next).length - 1)
 				} else if (next.entry > 0) {
 					next.entry--
 					next.line = Math.max(0, this.lines(next.entry).logical.length - 1)
+					next.piece = Math.max(0, this.pieces(next).length - 1)
 					next.wrap = Math.max(0, this.wrapped(next).length - 1)
 				} else break
 			}
@@ -141,13 +173,14 @@ export class ConversationReader {
 	}
 
 	home(): void {
-		this.position = { entry: 0, line: 0, wrap: 0 }
+		this.position = { entry: 0, line: 0, piece: 0, wrap: 0 }
 	}
 
 	end(): void {
 		const entry = Math.max(0, this.rawEntries.length - 1)
 		const line = Math.max(0, this.lines(entry).logical.length - 1)
-		this.position = { entry, line, wrap: 0 }
+		this.position = { entry, line, piece: 0, wrap: 0 }
+		this.position.piece = Math.max(0, this.pieces(this.position).length - 1)
 		this.position.wrap = Math.max(0, this.wrapped(this.position).length - 1)
 	}
 
@@ -161,16 +194,15 @@ export class ConversationReader {
 			const wrapped = this.wrapped(cursor)
 			rows.push(wrapped[cursor.wrap] ?? "")
 			const next = this.advance(cursor, 1)
-			if (next.entry === cursor.entry && next.line === cursor.line && next.wrap === cursor.wrap) break
-			cursor.entry = next.entry
-			cursor.line = next.line
-			cursor.wrap = next.wrap
+			if (samePosition(next, cursor)) break
+			Object.assign(cursor, next)
 		}
-		const atEnd =
-			cursor.entry === this.rawEntries.length - 1 &&
-			cursor.line === this.lines(cursor.entry).logical.length - 1 &&
-			cursor.wrap === this.wrapped(cursor).length - 1
-		return { rows, cursor, atEnd }
+		const lastEntry = this.rawEntries.length - 1
+		const lastLine = Math.max(0, this.lines(lastEntry).logical.length - 1)
+		const lastPosition: ReaderPosition = { entry: lastEntry, line: lastLine, piece: 0, wrap: 0 }
+		lastPosition.piece = Math.max(0, this.pieces(lastPosition).length - 1)
+		lastPosition.wrap = Math.max(0, this.wrapped(lastPosition).length - 1)
+		return { rows, cursor, atEnd: samePosition(cursor, lastPosition) }
 	}
 
 	visibleRows(height: number): { rows: string[]; before: boolean; after: boolean } {
@@ -180,14 +212,14 @@ export class ConversationReader {
 			this.position = this.advance(this.position, -(visibleHeight - view.rows.length))
 			view = this.collectRows(this.samePosition(), visibleHeight)
 		}
-		const beforePosition = this.advance(this.position, -1)
 		return {
 			rows: view.rows,
-			before:
-				beforePosition.entry !== this.position.entry ||
-				beforePosition.line !== this.position.line ||
-				beforePosition.wrap !== this.position.wrap,
+			before: !samePosition(this.advance(this.position, -1), this.position),
 			after: !view.atEnd,
 		}
+	}
+
+	private samePosition(): ReaderPosition {
+		return { ...this.position }
 	}
 }

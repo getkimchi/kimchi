@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process"
 import { homedir, hostname, userInfo } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
@@ -18,7 +19,7 @@ import { registerReportCardController } from "./card-controller.js"
 import { showReportCardPicker } from "./card-picker.js"
 import { collectDiagnostics } from "./diagnostics.js"
 import { deleteReportDraft, findReportDraft, writeReportDraft } from "./drafts.js"
-import { type ReportScreenDeps, showReportScreen, UNCHECKED_SAVE_WARNING } from "./screen.js"
+import { type ReportScreenDeps, type ReportScreenOptions, showReportScreen, UNCHECKED_SAVE_WARNING } from "./screen.js"
 import { registerToolFailureOffers } from "./tool-failures.js"
 
 export default function reportExtension(pi: ExtensionAPI): void {
@@ -48,8 +49,43 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		}
 		return collectDiagnostics(ctx, { mcp, tools })
 	}
+	const reportIdentities = new WeakMap<ExtensionContext, { gitUserName?: Promise<string> }>()
+	const gitUserName = (ctx: ExtensionContext): Promise<string> => {
+		let identity = reportIdentities.get(ctx)
+		if (!identity) {
+			identity = {}
+			reportIdentities.set(ctx, identity)
+		}
+		identity.gitUserName ??= new Promise((resolve) => {
+			try {
+				execFile("git", ["config", "user.name"], { cwd: ctx.cwd, timeout: 1000 }, (error, stdout) => {
+					resolve(error ? "" : stdout.trim())
+				})
+			} catch {
+				resolve("")
+			}
+		})
+		return identity.gitUserName
+	}
+	const openScreen = (ctx: ExtensionContext, options: ReportScreenOptions) => {
+		reportIdentities.set(ctx, {})
+		return showReportScreen(ctx, options)
+	}
 	const screenDeps: ReportScreenDeps = {
-		prepareNote,
+		prepareNote: async (text, ctx) => {
+			let userName = ""
+			try {
+				userName = userInfo().username
+			} catch {
+				// Path-segment replacement still applies when the account name is unavailable.
+			}
+			return prepareNote(text, undefined, {
+				homeDir: homedir(),
+				userName,
+				hostName: hostname(),
+				gitUserName: await gitUserName(ctx),
+			})
+		},
 		collect,
 		buildConversation: async (ctx, signal) => {
 			const { buildConversation, readSessionCrashes } = await import("./conversation.js")
@@ -67,12 +103,12 @@ export default function reportExtension(pi: ExtensionAPI): void {
 					entries: ctx.sessionManager.getBranch(),
 					crashes: readSessionCrashes(agentDir(), sessionFile),
 				},
-				{ homeDir: homedir(), userName, hostName: hostname(), signal },
+				{ homeDir: homedir(), userName, hostName: hostname(), gitUserName: await gitUserName(ctx), signal },
 			)
 		},
 		send: (report) => sendUserReport(report),
 		save: (report, unchecked) =>
-			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : []),
+			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : [], unchecked),
 		gateState: userReportGateState,
 		now: Date.now,
 	}
@@ -84,7 +120,7 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		prepareNote,
 		writeDraft: writeReportDraft,
 		deleteDraft: deleteReportDraft,
-		showScreen: showReportScreen,
+		showScreen: openScreen,
 		screenOptions: { deps: screenDeps },
 		showPicker: showReportCardPicker,
 	})
@@ -120,7 +156,7 @@ export default function reportExtension(pi: ExtensionAPI): void {
 					args.length === 0
 						? (cardController.openDraft(ctx) ?? findReportDraft(draftsDir, ctx.sessionManager.getSessionId()))
 						: undefined
-				const result = await showReportScreen(ctx, {
+				const result = await openScreen(ctx, {
 					initialNote: args.length > 0 ? args : (draft?.message ?? ""),
 					source: "command",
 					trigger: draft?.kind,

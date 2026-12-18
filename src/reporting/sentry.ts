@@ -10,9 +10,10 @@ import {
 	type TransportMakeRequestResponse,
 } from "@sentry/core"
 import { ServerRuntimeClient } from "@sentry/core/server"
+import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } from "./error-facts.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
 import type { ReportDestination } from "./report.js"
-import { scrubSecrets, scrubText, toBasename } from "./scrub.js"
+import { scrubSecrets, scrubText } from "./scrub.js"
 import { isCatalogId, SITES } from "./sites.js"
 import type { DiagnosticValue, UserReport } from "./user-report.js"
 
@@ -55,6 +56,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"eventType",
 	"repeatCount",
 	"release",
+	"occurredAt",
 	...Object.values(SITES).flatMap((site) => Object.keys(site.values)),
 ])
 
@@ -90,7 +92,7 @@ export function toEvent(record: ProblemRecord): Event {
 						values: [
 							{
 								type: error.type,
-								value: error.message ?? error.code ?? "",
+								value: error.code ?? "",
 								...(error.frames !== undefined
 									? {
 											stacktrace: {
@@ -146,6 +148,7 @@ export function toLog(record: ProblemRecord): {
 } {
 	const status = record.values.httpStatusCode
 	const attributes = recordAttributes(record)
+	attributes.occurredAt = record.at
 	if (record.facts?.version !== undefined) attributes.harnessVersion = record.facts.version
 	if (record.repeatCount !== undefined) {
 		attributes.eventType = "repeat"
@@ -246,24 +249,18 @@ export function scrubEvent(event: Event): Event | null {
 		if (typeof event.message === "string") cleaned.message = scrubText(event.message)
 		if (event.exception !== undefined) {
 			cleaned.exception = {
-				values: (event.exception.values ?? []).map((exception) => ({
-					...(typeof exception.type === "string" ? { type: exception.type } : {}),
-					...(typeof exception.value === "string" ? { value: scrubText(exception.value) } : {}),
-					...(exception.stacktrace !== undefined
-						? {
-								stacktrace: {
-									frames: (exception.stacktrace.frames ?? []).slice(0, 50).map((frame) => ({
-										...(typeof frame.filename === "string" ? { filename: toBasename(frame.filename) } : {}),
-										...(typeof frame.function === "string" ? { function: frame.function } : {}),
-										...(typeof frame.lineno === "number" && Number.isFinite(frame.lineno)
-											? { lineno: frame.lineno }
-											: {}),
-										...(typeof frame.colno === "number" && Number.isFinite(frame.colno) ? { colno: frame.colno } : {}),
-									})),
-								},
-							}
-						: {}),
-				})),
+				values: (event.exception.values ?? []).map((exception) => {
+					const type = cleanErrorType(exception.type, true)
+					const frames = exception.stacktrace?.frames
+						?.slice(0, 50)
+						.map(cleanReportFrame)
+						.filter((frame): frame is ReportFrame => frame !== undefined)
+					return {
+						...(type !== undefined ? { type } : {}),
+						value: cleanErrorCode(exception.value) ?? "",
+						...(frames !== undefined ? { stacktrace: { frames } } : {}),
+					}
+				}),
 			}
 		}
 		if (event.contexts !== undefined) {
@@ -353,8 +350,64 @@ function attachmentRefused(headers: Record<string, string | null | undefined> | 
 	return false
 }
 
-export function createSentryDestination(options: SentryDestinationOptions): ReportDestination {
+export interface SentryDestination extends ReportDestination {
+	/** Test-visible proof that no network request remains after a bounded flush. */
+	inFlightRequests(): number
+}
+
+interface RequestOutcome {
+	complete: boolean
+	succeeded: boolean
+}
+
+interface InFlightRequest {
+	controller: AbortController
+	deadline: number
+	timer?: NodeJS.Timeout
+	done: Promise<void>
+	finish(): void
+}
+
+const REQUEST_TIMEOUT_MS = 30_000
+const FEEDBACK_REQUEST_TIMEOUT_MS = 5_000
+const CONVERSATION_REQUEST_TIMEOUT_MS = 60_000
+
+export function createSentryDestination(options: SentryDestinationOptions): SentryDestination {
+	let outcomes: RequestOutcome[] = []
+	const inFlight = new Set<InFlightRequest>()
+	let flushDeadline: number | undefined
+
+	function armRequest(request: InFlightRequest): void {
+		if (request.timer !== undefined) clearTimeout(request.timer)
+		const deadline = flushDeadline === undefined ? request.deadline : Math.min(request.deadline, flushDeadline)
+		request.timer = setTimeout(() => request.controller.abort(), Math.max(0, deadline - Date.now()))
+		request.timer.unref()
+	}
+
+	function beginRequest(timeoutMs: number): InFlightRequest {
+		const controller = new AbortController()
+		let finish!: () => void
+		const done = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		const request: InFlightRequest = { controller, deadline: Date.now() + timeoutMs, done, finish }
+		inFlight.add(request)
+		armRequest(request)
+		return request
+	}
+
+	function endRequest(request: InFlightRequest): void {
+		if (request.timer !== undefined) clearTimeout(request.timer)
+		inFlight.delete(request)
+		request.finish()
+	}
+
+	function abortInFlight(): void {
+		for (const request of inFlight) request.controller.abort()
+	}
+
 	try {
+		let activeFeedback = 0
 		let activeConversationFeedback = 0
 		const client = new ServerRuntimeClient({
 			dsn: options.dsn,
@@ -374,14 +427,23 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 			stackParser: () => [],
 			transport: (transportOptions) =>
 				createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
+					const outcome: RequestOutcome = { complete: false, succeeded: false }
+					outcomes.push(outcome)
+					const hasConversation = activeConversationFeedback > 0
+					const requestTimeout = hasConversation
+						? CONVERSATION_REQUEST_TIMEOUT_MS
+						: activeFeedback > 0
+							? FEEDBACK_REQUEST_TIMEOUT_MS
+							: REQUEST_TIMEOUT_MS
+					const active = beginRequest(requestTimeout)
 					try {
 						if (!options.canSend()) return {}
 						const plainBody = Buffer.from(request.body)
-						const hasConversation = activeConversationFeedback > 0
 						if (options.sinkPath !== undefined) {
 							appendFileSync(options.sinkPath, `${JSON.stringify({ body: plainBody.toString("utf8") })}\n`, {
 								mode: 0o600,
 							})
+							outcome.succeeded = true
 							return { statusCode: 200 }
 						}
 						const compressed = plainBody.length > 32 * 1024
@@ -392,8 +454,9 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 								...(compressed ? { "content-encoding": "gzip" } : {}),
 							},
 							body: compressed ? gzipSync(plainBody) : plainBody,
-							signal: AbortSignal.timeout(hasConversation ? 60_000 : 5000),
+							signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(requestTimeout)]),
 						})
+						outcome.succeeded = response.status >= 200 && response.status < 300
 						return {
 							statusCode: response.status,
 							headers: {
@@ -403,6 +466,9 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 						}
 					} catch {
 						return {}
+					} finally {
+						outcome.complete = true
+						endRequest(active)
 					}
 				}),
 		})
@@ -447,8 +513,13 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 					]
 					return await new Promise<"sent" | "sent_conversation_unsure" | "failed">((resolve) => {
 						let eventId: string | undefined
+						let countsAsFeedback = true
 						let countsAsConversation = report.conversation !== undefined
 						const finish = (result: "sent" | "sent_conversation_unsure" | "failed") => {
+							if (countsAsFeedback) {
+								activeFeedback = Math.max(0, activeFeedback - 1)
+								countsAsFeedback = false
+							}
 							if (countsAsConversation) {
 								activeConversationFeedback = Math.max(0, activeConversationFeedback - 1)
 								countsAsConversation = false
@@ -475,6 +546,7 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 						timer.unref()
 						try {
 							// Only the timeout, not envelope content, distinguishes conversation feedback.
+							activeFeedback++
 							if (countsAsConversation) activeConversationFeedback++
 							// Feedback skips beforeSend in the SDK, so the explicit scrub above is required.
 							eventId = client.captureEvent(event, { attachments }, scope)
@@ -490,14 +562,43 @@ export function createSentryDestination(options: SentryDestinationOptions): Repo
 				}
 			},
 			async flush(timeoutMs) {
+				const budget = Math.max(0, timeoutMs)
+				flushDeadline = Date.now() + budget
+				for (const request of inFlight) armRequest(request)
+				let timer: NodeJS.Timeout | undefined
+				const expired = new Promise<false>((resolve) => {
+					timer = setTimeout(() => {
+						abortInFlight()
+						resolve(false)
+					}, budget)
+					timer.unref()
+				})
 				try {
-					return await client.flush(timeoutMs)
+					const flushed = await Promise.race([Promise.resolve(client.flush(budget)).catch(() => false), expired])
+					if (!flushed || inFlight.size > 0) abortInFlight()
+					if (inFlight.size > 0) {
+						await Promise.race([Promise.allSettled([...inFlight].map((request) => request.done)), expired])
+					}
+					return flushed && outcomes.every((outcome) => outcome.complete && outcome.succeeded) && inFlight.size === 0
 				} catch {
+					abortInFlight()
 					return false
+				} finally {
+					if (timer !== undefined) clearTimeout(timer)
+					flushDeadline = undefined
+					outcomes = []
 				}
+			},
+			inFlightRequests() {
+				return inFlight.size
 			},
 		}
 	} catch {
-		return { send() {}, sendFeedback: async () => "failed", flush: async () => false }
+		return {
+			send() {},
+			sendFeedback: async () => "failed",
+			flush: async () => false,
+			inFlightRequests: () => 0,
+		}
 	}
 }

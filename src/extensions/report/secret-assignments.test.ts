@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto"
 import { describe, expect, it } from "vitest"
-import { scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
+import { scrubKeyMaterial, scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
 
 const MARKER = "[REDACTED-SECRET_FIELD]"
 const PRIVATE_KEY_MARKER = "[REDACTED-PRIVATE_KEY]"
@@ -52,7 +52,6 @@ describe("scrubSecretAssignments", () => {
 			"token=getToken()",
 			"password=",
 			'password=""',
-			"password: hunter",
 			"function f(token: string, password: string) { return token }",
 		].join("\n")
 		expect(scrubSecretAssignments(unchanged)).toBe(unchanged)
@@ -107,6 +106,36 @@ describe("scrubSecretAssignments", () => {
 		expect(scrubSecretAssignments("password = hunter")).toBe("password = hunter")
 	})
 
+	it("redacts unquoted colon and upper-case spaced assignments while preserving types", () => {
+		const redacted = [
+			["password: swordfish", `password: ${MARKER}`],
+			["X-Api-Key: swordfishxyz", `X-Api-Key: ${MARKER}`],
+			["{password: swordfish}", `{password: ${MARKER}}`],
+			["PASSWORD = swordfish", `PASSWORD = ${MARKER}`],
+		] as const
+		for (const [input, expected] of redacted) expect(scrubSecretAssignments(input)).toBe(expected)
+		const types = "function f(token: string, password: Secret, key: Map<string>, old: None, ok: true)"
+		expect(scrubSecretAssignments(types)).toBe(types)
+	})
+
+	it("limits reference exclusions to whole quoted placeholders", () => {
+		expect(scrubSecretAssignments('{"password":"$ecret123"}')).toBe(`{"password":"${MARKER}"}`)
+		for (const value of ["$NAME", "${NAME}", "$(NAME)", "<NAME>", "{{NAME}}"]) {
+			const input = `{"password":"${value}"}`
+			expect(scrubSecretAssignments(input)).toBe(input)
+		}
+	})
+
+	it("ends direct assignments at whitespace or quotes rather than commas", () => {
+		expect(scrubSecretAssignments("DB_PASSWORD=hunter2,def NEXT=ok")).toBe(`DB_PASSWORD=${MARKER} NEXT=ok`)
+	})
+
+	it("looks for user credential colons only inside the value", () => {
+		expect(scrubSecretAssignments("curl -u alice:secret https://example.com:8443")).toBe(
+			`curl -u alice:${MARKER} https://example.com:8443`,
+		)
+	})
+
 	it("runs in linear time on pathological input", () => {
 		for (const sample of ["token-", '"', "\\", "a=", "password"]) {
 			const input = sample.repeat(Math.ceil(200_000 / sample.length)).slice(0, 200_000)
@@ -114,6 +143,55 @@ describe("scrubSecretAssignments", () => {
 			scrubSecretAssignments(input)
 			expect(Date.now() - started, sample).toBeLessThan(1000)
 		}
+	})
+})
+
+describe("scrubKeyMaterial", () => {
+	it("removes the middle of a generated RSA key without its first or last lines", () => {
+		const key = generateKeyPairSync("rsa", {
+			modulusLength: 2048,
+			publicKeyEncoding: { type: "spki", format: "pem" },
+			privateKeyEncoding: { type: "pkcs8", format: "pem" },
+		}).privateKey
+		const keyLines = key.trimEnd().split("\n")
+		const fragment = keyLines.slice(2, -2).join("\n")
+		const cleaned = scrubKeyMaterial(`before\n${fragment}\nafter`)
+		expect(cleaned).toBe("before\n[REDACTED-KEY_MATERIAL]\nafter")
+		for (const line of fragment.split("\n")) expect(cleaned).not.toContain(line)
+		expect(scrubKeyMaterial(fragment.replaceAll("\n", "\\n"))).toBe("[REDACTED-KEY_MATERIAL]")
+	})
+
+	it("removes six generated key lines in plain, numbered, JSON, and twice-stringified text", () => {
+		const key = generateKeyPairSync("rsa", {
+			modulusLength: 2048,
+			publicKeyEncoding: { type: "spki", format: "pem" },
+			privateKeyEncoding: { type: "pkcs8", format: "pem" },
+		}).privateKey
+		const body = privateKeyBodyLines(key).slice(0, 6)
+		expect(body).toHaveLength(6)
+		const plain = body.join("\n")
+		const variants = [
+			plain,
+			body.map((line, index) => `${index + 1}: ${line}`).join("\n"),
+			JSON.stringify({ k: plain }),
+			JSON.stringify(JSON.stringify({ k: plain })),
+		]
+		for (const input of variants) {
+			const cleaned = scrubKeyMaterial(input)
+			expect(cleaned).toContain("[REDACTED-KEY_MATERIAL]")
+			for (const line of body) expect(cleaned).not.toContain(line)
+		}
+	})
+
+	it("accepts line-number, tab, and diff prefixes and stays linear", () => {
+		const body = ["A".repeat(64), "B".repeat(64), "C".repeat(32)].join("\n")
+		for (const input of [`1: ${body.split("\n").join("\n2: ")}`, `+${body.split("\n").join("\n+")}`]) {
+			expect(scrubKeyMaterial(input)).toBe("[REDACTED-KEY_MATERIAL]")
+		}
+		const pathological = "A".repeat(200_000)
+		const started = Date.now()
+		scrubKeyMaterial(pathological)
+		expect(Date.now() - started).toBeLessThan(1000)
 	})
 })
 

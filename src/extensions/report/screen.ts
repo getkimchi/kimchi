@@ -1,6 +1,6 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
-import { Container, isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { Container, isKeyRelease, isKeyRepeat, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { InlineEditor } from "../../components/inline-editor.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
 import type { GateState } from "../../reporting/gate.js"
@@ -8,8 +8,9 @@ import {
 	buildUserReport,
 	type DiagnosticLine,
 	formatUserReport,
+	type NotePreparation,
 	type OfferKind,
-	type prepareNote,
+	preparedNoteText,
 	type ReportConversation,
 	type ReportSource,
 	type SendResult,
@@ -17,15 +18,29 @@ import {
 } from "../../reporting/user-report.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import { withRawInputCapture } from "../shared-input.js"
+import { ConversationError, type ConversationFailureReason } from "./conversation.js"
 import { ConversationReader } from "./conversation-reader.js"
 
 const MAX_HEIGHT_PCT = 0.85
 const CONVERSATION_EXPLANATION =
-	"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some, so read it before you send. Images and project instructions are not included."
+	"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instructions, memories and subagent results are not included."
+const SEND_TIMEOUT_MS = 8_000
+const CONVERSATION_SEND_TIMEOUT_MS = 65_000
 export const UNCHECKED_SAVE_WARNING = "Not checked for secrets. Read it before sharing."
 
+const CONVERSATION_FAILURE_EXPLANATIONS: Record<ConversationFailureReason, string> = {
+	image: "an image could not be removed",
+	home: "a home directory could not be removed",
+	user: "a user name could not be removed",
+	size: "the conversation is too large",
+	time: "checking took too long",
+	cancelled: "checking was cancelled",
+	redaction: "secret checking failed",
+	other: "an unexpected error",
+}
+
 export interface ReportScreenDeps {
-	prepareNote: typeof prepareNote
+	prepareNote: (text: string, ctx: ExtensionContext) => Promise<NotePreparation>
 	collect: (ctx: ExtensionContext) => DiagnosticLine[]
 	buildConversation: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ReportConversation>
 	send: (report: UserReport) => Promise<SendResult>
@@ -84,6 +99,7 @@ export class ReportScreenComponent extends Container {
 	private scrollOffset = 0
 	private error: string | undefined
 	private redactionFailed = false
+	private noteTruncated = false
 	private reviewShownAt = 0
 	private includeConversation = false
 	private preparingConversation = false
@@ -265,14 +281,15 @@ export class ReportScreenComponent extends Container {
 				this.selectChoice("include")
 				this.reviewShownAt = this.options.deps.now()
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (this.completed || generation !== this.preparationGeneration || !this.includeConversation) return
 				this.preparingConversation = false
 				this.preparationController = undefined
 				this.includeConversation = false
 				this.preparedConversation = undefined
 				this.rebuildReport()
-				this.error = "Kimchi could not check the conversation for secrets, so it can't be included."
+				const reason = error instanceof ConversationError ? error.reason : "other"
+				this.error = `Kimchi could not check the conversation for secrets, so it can't be included (${CONVERSATION_FAILURE_EXPLANATIONS[reason]}).`
 			})
 			.finally(() => {
 				if (generation === this.preparationGeneration && !this.completed) {
@@ -297,7 +314,7 @@ export class ReportScreenComponent extends Container {
 
 	private continueToReview(): void {
 		if (this.busy) return
-		const typed = this.editor.getText()
+		const typed = this.editor.getExpandedText()
 		if (typed.trim().length === 0) {
 			this.error = "Write a few words first."
 			this.requestRender()
@@ -306,11 +323,13 @@ export class ReportScreenComponent extends Container {
 		this.busy = true
 		this.error = undefined
 		this.redactionFailed = false
+		this.noteTruncated = false
 		void this.options.deps
-			.prepareNote(typed)
-			.then((message) => {
+			.prepareNote(typed, this.ctx)
+			.then((prepared) => {
 				if (this.completed) return
-				this.report = this.makeReport(message)
+				this.noteTruncated = typeof prepared === "string" ? false : prepared.truncated
+				this.report = this.makeReport(preparedNoteText(prepared))
 				this.gate = this.readGate()
 				this.selectedChoice = this.gate === "allowed" ? "send" : "include"
 				this.scrollOffset = 0
@@ -338,7 +357,7 @@ export class ReportScreenComponent extends Container {
 			previousSessionId: this.options.previousSessionId,
 			source: this.options.source,
 			trigger: this.options.trigger,
-			message: this.editor.getText(),
+			message: this.editor.getExpandedText(),
 			diagnostics: (() => {
 				try {
 					return this.options.deps.collect(this.ctx)
@@ -360,6 +379,20 @@ export class ReportScreenComponent extends Container {
 		this.phase = "write"
 		this.error = undefined
 		this.requestRender()
+	}
+
+	private sendWithTimeout(report: UserReport): Promise<SendResult> {
+		let timer: NodeJS.Timeout | undefined
+		const timeout = new Promise<SendResult>((resolve) => {
+			timer = setTimeout(
+				() => resolve("failed"),
+				report.conversation === undefined ? SEND_TIMEOUT_MS : CONVERSATION_SEND_TIMEOUT_MS,
+			)
+			timer.unref()
+		})
+		return Promise.race([Promise.resolve().then(() => this.options.deps.send(report)), timeout]).finally(() => {
+			if (timer !== undefined) clearTimeout(timer)
+		})
 	}
 
 	private activateChoice(): void {
@@ -396,8 +429,7 @@ export class ReportScreenComponent extends Container {
 		this.error = undefined
 		this.requestRender()
 		const report = this.report
-		void this.options.deps
-			.send(report)
+		void this.sendWithTimeout(report)
 			.then((result) => {
 				if (result === "sent" || result === "sent_conversation_unsure") {
 					this.finish("sent")
@@ -460,6 +492,9 @@ export class ReportScreenComponent extends Container {
 			for (const row of wrapTextWithAnsi(this.error, contentWidth))
 				footer.push(measuredRow(this.theme.fg("error", row)))
 		}
+		if (this.noteTruncated) {
+			footer.push(measuredRow(this.theme.fg("warning", "Note shortened to 4,000 characters.")))
+		}
 		const choices = this.choices(sendFits)
 		const selectedChoice = this.currentChoice(choices)
 		for (const choice of choices) {
@@ -497,7 +532,7 @@ export class ReportScreenComponent extends Container {
 	}
 
 	private reviewLayout(contentWidth: number, measuredRow: (text: string) => string, emptyRow: string) {
-		let sendFits = this.gate === "allowed"
+		let sendFits = this.gate === "allowed" && (!this.includeConversation || this.conversationViewport() > 0)
 		let layout = this.reviewLines(measuredRow, emptyRow, contentWidth, sendFits)
 		if (layout.viewport === 0 && sendFits) {
 			sendFits = false
@@ -526,7 +561,7 @@ export class ReportScreenComponent extends Container {
 			...(this.busy ? [measuredRow(this.theme.fg("muted", "Checking the note for secrets…"))] : []),
 			emptyRow,
 			measuredRow(this.theme.fg("dim", hint)),
-			...(this.redactionFailed ? [measuredRow(this.theme.fg("dim", "[Ctrl+S] Save to a file as typed"))] : []),
+			...(this.redactionFailed ? [measuredRow(this.theme.fg("dim", "[Ctrl+S] Save only the note, as typed"))] : []),
 			emptyRow,
 			bottomBorder,
 		]
@@ -551,14 +586,19 @@ export class ReportScreenComponent extends Container {
 			lines.push(measuredRow(this.theme.fg("dim", `↓ ${remaining} more`)))
 		}
 		lines.push(emptyRow)
-		if (viewport === 0)
-			lines.push(measuredRow(this.theme.fg("warning", "Make the terminal larger to check the report.")))
+		if (viewport === 0 || (this.includeConversation && this.conversationViewport() === 0)) {
+			const warning =
+				this.includeConversation && this.conversationViewport() === 0
+					? "Make the terminal larger to read the conversation."
+					: "Make the terminal larger to check the report."
+			lines.push(measuredRow(this.theme.fg("warning", warning)))
+		}
 		lines.push(...footer, bottomBorder)
 		return truncateLinesToWidth(lines, this.lastWidth)
 	}
 
 	private conversationViewport(): number {
-		return Math.max(0, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT) - 7)
+		return Math.max(0, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT) - 8)
 	}
 
 	private renderConversation(): string[] {
@@ -571,6 +611,15 @@ export class ReportScreenComponent extends Container {
 		const viewport = this.conversationViewport()
 		const visible = this.reader.visibleRows(viewport)
 		const lines = [topBorder("The conversation that will be sent")]
+		if (viewport === 0) {
+			lines.push(
+				measuredRow(this.theme.fg("warning", "Make the terminal larger to read the conversation.")),
+				emptyRow,
+				measuredRow(this.theme.fg("dim", "[Esc/Enter] Back")),
+				bottomBorder,
+			)
+			return truncateLinesToWidth(lines, this.lastWidth)
+		}
 		if (visible.before) lines.push(measuredRow(this.theme.fg("dim", "↑ more")))
 		for (const row of visible.rows) lines.push(row.length === 0 ? emptyRow : measuredRow(this.theme.fg("text", row)))
 		if (visible.after) lines.push(measuredRow(this.theme.fg("dim", "↓ more")))
@@ -603,9 +652,7 @@ export class ReportScreenComponent extends Container {
 					[
 						topBorder("Report a problem"),
 						emptyRow,
-						measuredRow(this.theme.fg("text", "Sending…")),
-						emptyRow,
-						measuredRow(this.theme.fg("dim", "[Esc] Close")),
+						measuredRow(this.theme.fg("text", "Sending… this can take a few seconds.")),
 						emptyRow,
 						bottomBorder,
 					],
@@ -625,6 +672,7 @@ export class ReportScreenComponent extends Container {
 		if (matchesKey(data, Key.escape) || matchesKey(data, Key.enter)) {
 			this.phase = "check"
 			this.reader = undefined
+			this.selectChoice(this.gate === "allowed" ? "send" : "include")
 			this.reviewShownAt = this.options.deps.now()
 			this.requestRender()
 		} else if (matchesKey(data, Key.up)) this.reader.moveLines(-1)
@@ -637,11 +685,8 @@ export class ReportScreenComponent extends Container {
 
 	handleInput(data: string): void {
 		try {
-			if (isKeyRelease(data)) return
-			if (this.phase === "sending") {
-				if (matchesKey(data, Key.escape)) this.finish("cancelled")
-				return
-			}
+			if (isKeyRelease(data) || isKeyRepeat(data)) return
+			if (this.phase === "sending") return
 			if (this.phase === "conversation") {
 				this.handleConversationInput(data)
 				return
@@ -663,6 +708,9 @@ export class ReportScreenComponent extends Container {
 				return
 			}
 
+			const choiceBeforeGate = this.selectedChoice
+			this.updateGate(this.readGate())
+			if (matchesKey(data, Key.enter) && choiceBeforeGate === "send" && this.gate !== "allowed") return
 			if (matchesKey(data, Key.escape)) {
 				this.backToNote()
 				return
@@ -695,9 +743,10 @@ export class ReportScreenComponent extends Container {
 				return
 			}
 			if (matchesKey(data, Key.enter)) {
+				const choice = this.currentChoice(choices)
 				const now = this.options.deps.now()
-				if (now - this.reviewShownAt < 300) {
-					// A held Enter keeps repeating; require a quiet interval before selecting.
+				if ((choice === "send" || choice === "save") && now - this.reviewShownAt < 1_000) {
+					// Terminals without repeat events need a quiet interval before a consequential choice.
 					this.reviewShownAt = now
 					return
 				}

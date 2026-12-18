@@ -11,6 +11,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
+import { sanitizeTerminalDisplayText } from "../../../utils/terminal-text.js"
 import { getLifetimeTotal, getSessionContextPercent } from "../manager/usage.js"
 import type { AgentRecord } from "../personas/types.js"
 import { extractText } from "../prompt/context.js"
@@ -127,7 +128,7 @@ export class ConversationViewer implements Component {
 
 		lines.push(
 			row(
-				`${statusIcon} ${th.bold(name)}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${th.fg("dim", headerParts.join(" · "))}`,
+				`${statusIcon} ${th.bold(name)}  ${th.fg("muted", sanitizeTerminalDisplayText(this.record.description))} ${th.fg("dim", "·")} ${th.fg("dim", headerParts.join(" · "))}`,
 			),
 		)
 		lines.push(hrMid)

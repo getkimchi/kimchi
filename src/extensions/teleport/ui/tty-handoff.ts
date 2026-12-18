@@ -1,5 +1,6 @@
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
-import type { TUI } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui"
+import { getSideChatHost } from "../../side-chat/harness.js"
 
 export type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
@@ -11,6 +12,11 @@ export interface RunChildOptions {
 	env?: NodeJS.ProcessEnv
 	signal?: AbortSignal
 	tui: HandoffTui
+	/**
+	 * One line shown on the child's screen until the child draws. ssh can take
+	 * seconds to connect, and the screen would stay blank meanwhile.
+	 */
+	banner?: string
 	_spawn?: SpawnLike
 }
 
@@ -49,6 +55,9 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 	}
 	try {
 		process.stdout.write(ENTER_CHILD_SCREEN)
+		// The banner may hold remote names, and a control sequence there would drive the terminal.
+		const banner = opts.banner && stripTerminalSequences(opts.banner).replace(/\p{Cc}/gu, "")
+		if (banner) process.stdout.write(`${banner}\r\n`)
 	} catch {
 		// best-effort
 	}
@@ -99,6 +108,12 @@ export async function runChildWithTTYHandoff(opts: RunChildOptions): Promise<num
 			// best-effort
 		}
 		resumeTui(opts.tui)
+		// The child may have set the terminal title, and nothing else resets it.
+		try {
+			getSideChatHost()?.restoreTerminalTitle()
+		} catch {
+			// best-effort
+		}
 	}
 }
 

@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
+import { isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import type { GateState } from "../../reporting/gate.js"
 import { onReportOffer, type ReportOffer } from "../../reporting/report-offers.js"
+import type { NotePreparation } from "../../reporting/user-report.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
@@ -32,7 +33,7 @@ export function reportCardHistoryCountForTests(sessionId: string): number {
 export interface ReportCardControllerDeps {
 	draftsDir: string
 	gateState: () => GateState
-	prepareNote: (text: string) => Promise<string>
+	prepareNote: (text: string) => Promise<NotePreparation>
 	writeDraft: (dir: string, prepared: PreparedReportDraft) => ReportDraft | undefined
 	deleteDraft: (dir: string, id: string) => void
 	showScreen: (ctx: ExtensionContext, options: ReportScreenOptions) => Promise<ReportScreenResult>
@@ -48,12 +49,15 @@ export interface ReportCardController {
 }
 
 export function renderReportCard(message: string, width: number): string[] {
+	const safeWidth = Math.max(1, width)
+	const messageRows = message
+		.split(/\r?\n/)
+		.flatMap((line, index) =>
+			wrapTextWithAnsi(index === 0 ? `● Something went wrong: ${line}` : `  ${line}`, safeWidth),
+		)
 	return truncateLinesToWidth(
-		[
-			`● Something went wrong: ${message}`,
-			"  Ctrl+N to review, send or dismiss a report. Nothing is sent unless you choose to.",
-		],
-		Math.max(1, width),
+		[...messageRows, "  Ctrl+N to review, send or dismiss a report. Nothing is sent unless you choose to."],
+		safeWidth,
 	)
 }
 
@@ -143,8 +147,8 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 				WIDGET_KEY,
 				(_tui, theme) => ({
 					render: (width: number) =>
-						renderReportCard(draft.message, width).map((line, index) =>
-							index === 0 ? theme.fg("warning", line) : theme.fg("muted", line),
+						renderReportCard(draft.message, width).map((line, index, rows) =>
+							index < rows.length - 1 ? theme.fg("warning", line) : theme.fg("muted", line),
 						),
 					invalidate: () => {},
 				}),
@@ -164,7 +168,6 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 					return undefined
 				}
 			})
-			pending.clear()
 			return true
 		} catch {
 			clearCard()
@@ -192,11 +195,12 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 		if (result !== "cancelled") {
 			if (active?.draft.id === draftId) clearCard()
 			deleteDraft(draftId)
-			return
+		} else {
+			// Escape leaves both the draft and its card available when the session
+			// can still display it. Stored command drafts have no card to restore.
+			if (previous && !active && sameLiveSession(previous.ctx)) mount(previous.ctx, previous.draft)
 		}
-		// Escape leaves both the draft and its card available when the session
-		// can still display it. Stored command drafts have no card to restore.
-		if (previous && !active && sameLiveSession(previous.ctx)) mount(previous.ctx, previous.draft)
+		if (currentCtx) schedule(currentCtx)
 	}
 
 	const openScreen = async (ctx: ExtensionContext, draft: ReportDraft, startAt: "write" | "check"): Promise<void> => {
@@ -254,14 +258,21 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 			if (sequence !== generation || active || !canShow(ctx)) return
 			const sessionId = sessionIdFor(ctx)
 			if (!sessionId) return
-			const offers = [...pending.values()]
-				.filter((offer) => offer.kind === "crash" || offer.sessionId === sessionId)
-				.sort((a, b) => PRIORITY[a.kind] - PRIORITY[b.kind])
-			pending.clear()
-			const offer = offers[0]
-			if (!offer) return
+			for (const [kind, offer] of pending) {
+				if (offer.kind !== "crash" && offer.sessionId !== sessionId) pending.delete(kind)
+			}
+			const offers = [...pending.values()].sort((a, b) => PRIORITY[a.kind] - PRIORITY[b.kind])
 			const history = historyFor(sessionId)
-			if (history.count >= 3 || history.kinds.has(offer.kind)) return
+			if (history.count >= 3) {
+				pending.clear()
+				return
+			}
+			const offer = offers.find((candidate) => !history.kinds.has(candidate.kind))
+			if (!offer) {
+				pending.clear()
+				return
+			}
+			pending.delete(offer.kind)
 			const prepared = await prepareReportDraft(offer, sessionId, deps.prepareNote)
 			if (
 				!prepared ||
@@ -338,8 +349,11 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 		try {
 			reset(false)
 			currentCtx = ctx
-			// Only a startup crash can precede the terminal. Other old-session
-			// offers are filtered by their session id at reveal time.
+			const id = sessionIdFor(ctx)
+			for (const [kind, offer] of pending) {
+				if (offer.kind !== "crash" && offer.sessionId !== id) pending.delete(kind)
+			}
+			// Only a startup crash can precede the terminal.
 			schedule(ctx)
 		} catch {
 			// The command remains available without card support.

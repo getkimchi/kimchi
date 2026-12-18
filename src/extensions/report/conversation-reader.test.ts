@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest"
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConversationReader } from "./conversation-reader.js"
+
+vi.mock("@earendil-works/pi-tui", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-tui")>()
+	return { ...actual, wrapTextWithAnsi: vi.fn(actual.wrapTextWithAnsi) }
+})
+
+beforeEach(() => {
+	vi.mocked(wrapTextWithAnsi).mockClear()
+})
 
 function sessionText(entries: unknown[]): string {
 	return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
@@ -78,7 +88,21 @@ describe("ConversationReader", () => {
 		expect(reader.visibleRows(12).after).toBe(false)
 	})
 
-	it("opens, reaches End, and pages a 200,000-character logical line quickly", () => {
+	it("renders remaining invisible characters as explicit Unicode escapes", () => {
+		const reader = new ConversationReader(
+			sessionText([
+				{ type: "session", version: 3 },
+				{ type: "message", message: { role: "user", content: "a\u200bb\u2060c\ufeffd\u00ade\u{E0001}f" } },
+			]),
+		)
+		reader.setWidth(120)
+		const text = reader.visibleRows(100).rows.join("\n")
+		for (const unicodeEscape of ["\\u{200B}", "\\u{2060}", "\\u{FEFF}", "\\u{AD}", "\\u{E0001}"]) {
+			expect(text).toContain(unicodeEscape)
+		}
+	})
+
+	it("opens, reaches End, and pages a long line by wrapping only page-sized pieces", () => {
 		const reader = new ConversationReader(
 			sessionText([
 				{ type: "session", version: 3 },
@@ -86,18 +110,17 @@ describe("ConversationReader", () => {
 			]),
 		)
 		reader.setWidth(80)
-		const opened = Date.now()
 		reader.visibleRows(20)
-		expect(Date.now() - opened).toBeLessThan(100)
-		const ended = Date.now()
+		expect(vi.mocked(wrapTextWithAnsi).mock.calls.length).toBeLessThanOrEqual(40)
+		vi.mocked(wrapTextWithAnsi).mockClear()
 		reader.end()
 		const endPage = reader.visibleRows(20)
-		expect(Date.now() - ended).toBeLessThan(100)
+		expect(vi.mocked(wrapTextWithAnsi).mock.calls.length).toBeLessThanOrEqual(40)
 		expect(endPage.rows).toHaveLength(20)
 		expect(endPage.after).toBe(false)
-		const paged = Date.now()
+		vi.mocked(wrapTextWithAnsi).mockClear()
 		reader.movePages(-20)
 		reader.visibleRows(20)
-		expect(Date.now() - paged).toBeLessThan(100)
+		expect(vi.mocked(wrapTextWithAnsi).mock.calls.length).toBeLessThanOrEqual(40)
 	})
 })

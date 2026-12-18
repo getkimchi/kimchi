@@ -1,34 +1,177 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { CURRENT_SESSION_VERSION, type SessionEntry } from "@earendil-works/pi-coding-agent"
+import {
+	containsGitUserName,
+	containsUserName,
+	homeDirectoryVariants,
+	type PersonalIdentity,
+	replacePersonalData,
+} from "../../reporting/personal.js"
 import type { ReportConversation } from "../../reporting/user-report.js"
 import { redactObjectStringsMostPrivate } from "../pii-redaction/redactor.js"
-import { scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
+import { scrubKeyMaterial, scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
 
 const MAX_BYTES = 10 * 1024 * 1024
 const MAX_STRING_CHARS = 200_000
 const HALF_STRING_CHARS = 100_000
 const HASH_RE = /^[0-9a-f]{7,64}$/
 const TRACE_RE = /^[0-9a-f]{32}$/
-const ARGUMENT_KEY_RE = /^[A-Za-z_$][\w$.-]{0,23}$/
-const DATA_URL_RE = /data:[^;,\s]+;base64,[A-Za-z0-9+/=]{200,}/g
-const FINAL_BASE64_RE = /;base64,[A-Za-z0-9+/=]{200,}/
+const FINAL_BASE64_RE = /;base64,[A-Za-z0-9+/=]{16}/
 const REDACTION_MARKER_RE = /\[REDACTED-[^\]\r\n]+\]/g
-const GENERIC_NAMES = new Set([
-	"admin",
-	"administrator",
-	"root",
-	"ubuntu",
-	"runner",
-	"vscode",
-	"developer",
-	"user",
-	"node",
-	"localhost",
-	"macbook",
+const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu
+const IMAGE_DATA_URL_RE = /data:image\/[^;,\s]+;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
+const OTHER_DATA_URL_RE = /data:(?!image\/)[^;,\s]*;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
+
+export const ALLOWED_CUSTOM_MESSAGE_CONTENT = [
+	"prompt-summary",
+	"todo-state",
+	"todo-checkin",
+	"todo-closure",
+	"todo-staleness",
+	"kimchi.todos",
+	"nudge",
+	"loop-guard-steer",
+	"exploration-guard-steer",
+	"plan-mode-stop-nudge",
+	"plan-execute",
+	"bash-timeout-guidance",
+	"bash-background-exit",
+	"bash-background-concurrency",
+	"ide-adapter-edit-steer",
+	"language_hint",
+	"lsp_activation",
+	"lsp_diagnostics",
+] as const
+const ALLOWED_CUSTOM_MESSAGE_CONTENT_SET: ReadonlySet<string> = new Set(ALLOWED_CUSTOM_MESSAGE_CONTENT)
+
+export const DECLARED_CUSTOM_MESSAGE_TYPES = new Set([
+	...ALLOWED_CUSTOM_MESSAGE_CONTENT,
+	"memory-recall",
+	"subagent-notification",
+	"subagent-foreground-join-guard",
+	"kimchi-claude-code-hook-context",
+	"kimchi-native-hook-context",
+	"kimchi-plugin-package-hook-context",
+	"hook_stop_reason",
+	"behaviour",
+	"request-length-continuation",
+	"mcp-oauth-status",
+	"plannotator-feedback",
+	"plan-review-blocked",
+	"cloud_agent_started",
+	"cloud_agent_steered",
+	"remote_plan_failed",
+	"remote_plan_result",
+	"background-wake",
+	"remote_run:state",
+	"pr_autofix",
+	"text",
+	"config_changed",
+	"subagents:record",
+	"bash-background-completion",
+	"bash-background-guard-resolution",
+	"bash-tool-guard-steer",
+	"kimchi-session-branch",
+	"model-switch-feedback",
+	"feedback-summary",
+	"kimchi_ferment_v2_state",
+	"kimchi_ferment_v2_context",
+	"kimchi_ferment_v2_control",
+	"review-result",
+	"cross-session-message",
+	"thinking-steps.mode",
+	"bash-background-settle",
+])
+
+export const WITHHELD_TOOL_NAMES = new Set([
+	"memory",
+	"memory_search",
+	"save_memory",
+	"Agent",
+	"subagent",
+	"get_subagent_result",
+	"resume_subagent",
+	"steer_subagent",
+	"list_agents",
+	"message_agent",
+	"read_session",
+	"list_past_sessions",
+	"watch_session",
 ])
 
 type RecordValue = Record<string, unknown>
+
+export type ConversationFailureReason =
+	| "image"
+	| "home"
+	| "user"
+	| "size"
+	| "time"
+	| "cancelled"
+	| "redaction"
+	| "other"
+
+export class ConversationError extends Error {
+	readonly reason: ConversationFailureReason
+
+	constructor(reason: ConversationFailureReason) {
+		super("The conversation could not be prepared safely")
+		this.name = "ConversationError"
+		this.reason = reason
+	}
+}
+
+function base64Character(char: string | undefined): boolean {
+	if (char === undefined || char.length === 0) return false
+	const code = char.charCodeAt(0)
+	return (
+		(code >= 65 && code <= 90) ||
+		(code >= 97 && code <= 122) ||
+		(code >= 48 && code <= 57) ||
+		code === 43 ||
+		code === 47 ||
+		code === 61
+	)
+}
+
+function lineBreakLength(text: string, index: number): number {
+	if (text[index] === "\r" || text[index] === "\n") return 1
+	if (text[index] !== "\\") return 0
+	let cursor = index
+	while (text[cursor] === "\\") cursor++
+	return text[cursor] === "r" || text[cursor] === "n" ? cursor - index + 1 : 0
+}
+
+function base64ImageEnd(text: string, start: number): number | undefined {
+	let cursor = start
+	let characters = 0
+	while (cursor < text.length) {
+		if (base64Character(text[cursor])) {
+			characters++
+			cursor++
+			continue
+		}
+		const lineBreak = lineBreakLength(text, cursor)
+		if (lineBreak === 0) break
+		cursor += lineBreak
+	}
+	return characters >= 60 ? cursor : undefined
+}
+
+function removeBase64Images(text: string): string {
+	const signatures = /iVBORw0KGgo|\/9j\/4|R0lGOD|UklGR/g
+	let copied = 0
+	let result = ""
+	for (let match = signatures.exec(text); match; match = signatures.exec(text)) {
+		const end = base64ImageEnd(text, match.index + match[0].length)
+		if (end === undefined) continue
+		result += `${text.slice(copied, match.index)}[image removed]`
+		copied = end
+		signatures.lastIndex = end
+	}
+	return copied === 0 ? text : result + text.slice(copied)
+}
 
 export interface CrashRecord {
 	timestamp?: string
@@ -51,6 +194,7 @@ export interface ConversationDeps {
 	homeDir: string
 	userName: string
 	hostName: string
+	gitUserName?: string
 	yieldToUi?: () => Promise<void>
 	signal?: AbortSignal
 }
@@ -72,6 +216,7 @@ interface BuildState {
 	callMap: Map<string, string>
 	nextCall: number
 	leftOut: number
+	withheld: number
 }
 
 function object(value: unknown): RecordValue | undefined {
@@ -90,15 +235,27 @@ function booleanField(target: RecordValue, source: RecordValue, key: string): vo
 	if (typeof source[key] === "boolean") target[key] = source[key]
 }
 
-function numberedFields(source: unknown): RecordValue | undefined {
+function numberedFields(source: unknown, fields: readonly string[]): RecordValue | undefined {
 	const record = object(source)
 	if (!record) return undefined
 	const result: RecordValue = {}
-	for (const [key, value] of Object.entries(record)) {
+	for (const key of fields) {
+		const value = record[key]
 		if (typeof value === "number" && Number.isFinite(value)) result[key] = value
 	}
 	return result
 }
+
+const USAGE_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning"] as const
+const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "total"] as const
+const CUMULATIVE_FIELDS = [
+	"inputTokens",
+	"outputTokens",
+	"cacheReadTokens",
+	"cacheWriteTokens",
+	"costDollars",
+	"messages",
+] as const
 
 function validEntryTimestamp(value: unknown): value is string {
 	return typeof value === "string" && !Number.isNaN(Date.parse(value))
@@ -153,7 +310,9 @@ function buildContent(value: unknown, state: BuildState): string | RecordValue[]
 				const built: RecordValue = { type: "toolCall" }
 				if (typeof part.id === "string") built.id = callId(state, part.id)
 				stringField(built, part, "name")
-				if (object(part.arguments)) built.arguments = part.arguments
+				if (object(part.arguments)) {
+					built.arguments = part.name === "memory" || part.name === "message_agent" ? {} : part.arguments
+				}
 				content.push(built)
 				break
 			}
@@ -168,11 +327,11 @@ function buildContent(value: unknown, state: BuildState): string | RecordValue[]
 }
 
 function buildUsage(value: unknown): RecordValue | undefined {
-	const usage = numberedFields(value)
+	const usage = numberedFields(value, USAGE_FIELDS)
 	if (!usage) return undefined
 	const source = object(value)
 	if (source) {
-		const cost = numberedFields(source.cost)
+		const cost = numberedFields(source.cost, COST_FIELDS)
 		if (cost) usage.cost = cost
 	}
 	return usage
@@ -244,6 +403,10 @@ function buildMessageEntry(
 		case "toolResult": {
 			if (typeof message.toolCallId === "string") built.toolCallId = callId(state, message.toolCallId)
 			stringField(built, message, "toolName")
+			if (typeof message.toolName === "string" && WITHHELD_TOOL_NAMES.has(message.toolName)) {
+				built.content = [{ type: "text", text: `[result of ${message.toolName} not included]` }]
+				state.withheld++
+			}
 			booleanField(built, message, "isError")
 			numberField(built, message, "durationMs")
 			break
@@ -297,7 +460,7 @@ function buildCustomData(customType: string, value: unknown): RecordValue | unde
 	const data: RecordValue = {}
 	for (const key of fields) {
 		if (key === "cumulative") {
-			const cumulative = numberedFields(source.cumulative)
+			const cumulative = numberedFields(source.cumulative, CUMULATIVE_FIELDS)
 			if (cumulative) data.cumulative = cumulative
 		} else if (key === "tools") {
 			if (Array.isArray(source.tools)) data.tools = toolNames(source.tools)
@@ -352,12 +515,12 @@ function buildEntry(sourceEntry: SessionEntry, state: BuildState, sourceIndex: n
 			break
 		}
 		case "context_edit": {
-			if (typeof source.targetId !== "string" || !state.idMap.has(source.targetId)) {
+			if (typeof source.targetId !== "string") {
 				state.leftOut++
 				break
 			}
 			targetSourceId = source.targetId
-			base.targetId = state.idMap.get(targetSourceId)
+			base.targetId = state.idMap.get(targetSourceId) ?? source.targetId
 			if (source.replacement === null) base.replacement = null
 			else {
 				const replacement = object(source.replacement)
@@ -383,13 +546,21 @@ function buildEntry(sourceEntry: SessionEntry, state: BuildState, sourceIndex: n
 			value = base
 			break
 		case "custom_message": {
-			if (source.customType === "memory-recall") {
-				state.leftOut++
-				break
+			const originalType = source.customType
+			const allowedContent = typeof originalType === "string" && ALLOWED_CUSTOM_MESSAGE_CONTENT_SET.has(originalType)
+			const declaredType =
+				typeof originalType === "string" &&
+				/^[a-z][a-z0-9_.:-]{0,49}$/.test(originalType) &&
+				DECLARED_CUSTOM_MESSAGE_TYPES.has(originalType)
+			base.customType = declaredType ? originalType : "other"
+			if (allowedContent) {
+				const content = buildContent(source.content, state)
+				if (content !== undefined) base.content = content
+			} else {
+				const content = typeof source.content === "string" ? source.content : (JSON.stringify(source.content) ?? "")
+				base.content = `[not included, ${content.length} characters]`
+				state.withheld++
 			}
-			stringField(base, source, "customType")
-			const content = buildContent(source.content, state)
-			if (content !== undefined) base.content = content
 			booleanField(base, source, "display")
 			value = base
 			break
@@ -428,44 +599,23 @@ function buildEntry(sourceEntry: SessionEntry, state: BuildState, sourceIndex: n
 	return built
 }
 
-function escapeRegExp(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-}
-
 function truncateString(value: string): string {
 	if (value.length <= MAX_STRING_CHARS) return value
 	let firstEnd = HALF_STRING_CHARS
 	let lastStart = value.length - HALF_STRING_CHARS
+	for (let count = 0; count < 500 && firstEnd > 0 && !/\s/.test(value[firstEnd - 1] ?? ""); count++) firstEnd--
+	for (let count = 0; count < 500 && lastStart < value.length && !/\s/.test(value[lastStart] ?? ""); count++) {
+		lastStart++
+	}
+	if (/\s/.test(value[lastStart] ?? "")) lastStart++
 	if (/[\uD800-\uDBFF]/.test(value[firstEnd - 1] ?? "")) firstEnd--
 	if (/[\uDC00-\uDFFF]/.test(value[lastStart] ?? "")) lastStart++
 	const removed = lastStart - firstEnd
 	return `${value.slice(0, firstEnd)}\n[${removed} characters removed]\n${value.slice(lastStart)}`
 }
 
-function safeHomeDirectory(homeDir: string): boolean {
-	return homeDir !== "" && homeDir !== "/" && !/^[A-Za-z]:[\\/]?$/.test(homeDir)
-}
-
-function personalReplacement(
-	value: string,
-	deps: Required<Pick<ConversationDeps, "homeDir" | "userName" | "hostName">>,
-): string {
-	let result = value
-	if (safeHomeDirectory(deps.homeDir)) result = result.split(deps.homeDir).join("~")
-	result = result.replace(/(\/Users\/|\/home\/)([^\s/\\"'`<>|:*?,;()[\]{}]+)/g, "$1<user>")
-	result = result.replace(/([A-Za-z]:[\\/]+Users[\\/]+)([^\s/\\"'`<>|:*?,;()[\]{}]+)/g, "$1<user>")
-	const replaceName = (text: string, name: string, replacement: string): string => {
-		if (name.length < 5 || GENERIC_NAMES.has(name.toLowerCase())) return text
-		return text.replace(new RegExp(escapeRegExp(name), "gi"), replacement)
-	}
-	result = replaceName(result, deps.userName, "<user>")
-	const hosts = new Set<string>()
-	if (deps.hostName.length > 0) {
-		hosts.add(deps.hostName)
-		hosts.add(deps.hostName.split(".")[0] ?? deps.hostName)
-	}
-	for (const host of hosts) result = replaceName(result, host, "<host>")
-	return truncateString(result)
+function personalReplacement(value: string, deps: PersonalIdentity): string {
+	return truncateString(replacePersonalData(value, deps))
 }
 
 function transformStrings(value: unknown, transform: (text: string) => string, depth = 0): unknown {
@@ -482,8 +632,33 @@ function transformStrings(value: unknown, transform: (text: string) => string, d
 	return value
 }
 
-function removeDataUrls(value: unknown): unknown {
-	return transformStrings(value, (text) => text.replace(DATA_URL_RE, "[data removed]"))
+function prepareStrings(value: unknown): unknown {
+	const visit = (item: unknown, depth: number): unknown => {
+		if (depth > 100) throw new Error("The conversation is nested too deeply")
+		if (typeof item === "string") {
+			const cleaned = item
+				.replace(INVISIBLE_RE, "")
+				.replace(IMAGE_DATA_URL_RE, "[image removed]")
+				.replace(OTHER_DATA_URL_RE, "[data removed]")
+			return truncateString(scrubKeyMaterial(scrubPrivateKeys(removeBase64Images(cleaned))))
+		}
+		if (Array.isArray(item)) return item.map((child) => visit(child, depth + 1))
+		const source = object(item)
+		if (!source) return item
+		if (
+			source.type === "image" ||
+			(typeof source.data === "string" &&
+				[source.mimeType, source.media_type].some((mime) => typeof mime === "string" && mime.startsWith("image/")))
+		) {
+			return "[image removed]"
+		}
+		const result: RecordValue = {}
+		for (const [key, child] of Object.entries(source)) {
+			if (typeof child !== "function" && child !== undefined) result[key] = visit(child, depth + 1)
+		}
+		return result
+	}
+	return visit(value, 0)
 }
 
 function assertBuildable(value: unknown, ancestors = new WeakSet<object>(), depth = 0): void {
@@ -504,7 +679,9 @@ function restoreStructure(built: BuiltEntry): void {
 	current.id = original.id
 	current.parentId = original.parentId
 	if (original.timestamp !== undefined) current.timestamp = original.timestamp
-	if (original.type === "custom" && typeof original.customType === "string") current.customType = original.customType
+	if ((original.type === "custom" || original.type === "custom_message") && typeof original.customType === "string") {
+		current.customType = original.customType
+	}
 	if (original.firstKeptEntryId !== undefined) current.firstKeptEntryId = original.firstKeptEntryId
 	if (original.targetId !== undefined) current.targetId = original.targetId
 	if (original.fromId !== undefined) current.fromId = original.fromId
@@ -544,13 +721,14 @@ function restoreStructure(built: BuiltEntry): void {
 async function redactArgumentKeys(
 	value: unknown,
 	redact: <T>(input: T) => Promise<T>,
-	deps: Required<Pick<ConversationDeps, "homeDir" | "userName" | "hostName">>,
+	deps: PersonalIdentity,
+	cache = new Map<string, Promise<string>>(),
 	depth = 0,
 ): Promise<unknown> {
 	if (depth > 100) throw new Error("The conversation is nested too deeply")
 	if (Array.isArray(value)) {
 		const result: unknown[] = []
-		for (const item of value) result.push(await redactArgumentKeys(item, redact, deps, depth + 1))
+		for (const item of value) result.push(await redactArgumentKeys(item, redact, deps, cache, depth + 1))
 		return result
 	}
 	const source = object(value)
@@ -558,15 +736,19 @@ async function redactArgumentKeys(
 	const result: RecordValue = {}
 	const used = new Set<string>()
 	for (const [originalKey, item] of Object.entries(source)) {
-		let key = originalKey
-		if (!ARGUMENT_KEY_RE.test(key)) {
-			key = personalReplacement(scrubSecretAssignments(await redact(scrubPrivateKeys(key))), deps)
-			const base = key
-			for (let suffix = 2; used.has(key); suffix++) key = `${base} (${suffix})`
+		let pending = cache.get(originalKey)
+		if (!pending) {
+			pending = Promise.resolve()
+				.then(() => redact(prepareStrings(originalKey) as string))
+				.then((key) => personalReplacement(scrubSecretAssignments(key), deps))
+			cache.set(originalKey, pending)
 		}
+		let key = await pending
+		const base = key
+		for (let suffix = 2; used.has(key); suffix++) key = `${base} (${suffix})`
 		used.add(key)
 		if (typeof item !== "function" && item !== undefined)
-			result[key] = await redactArgumentKeys(item, redact, deps, depth + 1)
+			result[key] = await redactArgumentKeys(item, redact, deps, cache, depth + 1)
 	}
 	return result
 }
@@ -574,14 +756,56 @@ async function redactArgumentKeys(
 async function cleanArgumentKeys(
 	entry: RecordValue,
 	redact: <T>(input: T) => Promise<T>,
-	deps: Required<Pick<ConversationDeps, "homeDir" | "userName" | "hostName">>,
+	deps: PersonalIdentity,
 ): Promise<void> {
-	const message = object(entry.message)
-	if (!message || !Array.isArray(message.content)) return
-	for (const item of message.content) {
-		const part = object(item)
-		if (part?.type === "toolCall" && object(part.arguments)) {
-			part.arguments = await redactArgumentKeys(part.arguments, redact, deps)
+	const cache = new Map<string, Promise<string>>()
+	const visit = async (value: unknown, depth: number): Promise<void> => {
+		if (depth > 100) throw new Error("The conversation is nested too deeply")
+		if (Array.isArray(value)) {
+			for (const item of value) await visit(item, depth + 1)
+			return
+		}
+		const source = object(value)
+		if (!source) return
+		for (const [key, child] of Object.entries(source)) {
+			if (key === "arguments" && source.type === "toolCall" && object(child)) {
+				source.arguments = await redactArgumentKeys(child, redact, deps, cache, depth + 1)
+			} else {
+				await visit(child, depth + 1)
+			}
+		}
+	}
+	await visit(entry, 0)
+}
+
+function removeInvalidTraceValues(value: unknown, depth = 0): unknown {
+	if (depth > 100) throw new Error("The conversation is nested too deeply")
+	if (Array.isArray(value)) return value.map((item) => removeInvalidTraceValues(item, depth + 1))
+	const source = object(value)
+	if (!source) return value
+	const result: RecordValue = {}
+	for (const [key, child] of Object.entries(source)) {
+		if (key === "traceId") result[key] = typeof child === "string" && TRACE_RE.test(child) ? child : "[removed]"
+		else if (key === "traceIds" && Array.isArray(child)) {
+			result[key] = child.map((id) => (typeof id === "string" && TRACE_RE.test(id) ? id : "[removed]"))
+		} else result[key] = removeInvalidTraceValues(child, depth + 1)
+	}
+	return result
+}
+
+function cleanMessageTraceValues(entry: RecordValue, depth = 0): void {
+	if (depth > 100) throw new Error("The conversation is nested too deeply")
+	for (const [key, child] of Object.entries(entry)) {
+		if (key === "content" || key === "arguments") entry[key] = removeInvalidTraceValues(child, depth + 1)
+		else {
+			const nested = object(child)
+			if (nested) cleanMessageTraceValues(nested, depth + 1)
+			else if (Array.isArray(child)) {
+				for (const item of child) {
+					const itemObject = object(item)
+					if (itemObject) cleanMessageTraceValues(itemObject, depth + 1)
+				}
+			}
 		}
 	}
 }
@@ -589,9 +813,10 @@ async function cleanArgumentKeys(
 async function cleanEntry(
 	built: BuiltEntry,
 	redact: <T>(input: T) => Promise<T>,
-	deps: Required<Pick<ConversationDeps, "homeDir" | "userName" | "hostName">>,
+	deps: PersonalIdentity,
 ): Promise<RecordValue> {
-	const prepared = removeDataUrls(transformStrings(built.value, scrubPrivateKeys)) as RecordValue
+	const prepared = prepareStrings(built.value) as RecordValue
+	cleanMessageTraceValues(prepared)
 	assertBuildable(prepared)
 	built.cleaned = prepared
 	let cleaned = await redact(prepared)
@@ -615,6 +840,7 @@ function serializeEntries(header: RecordValue, entries: readonly BuiltEntry[], c
 				type: "custom",
 				id: "00000001",
 				parentId: null,
+				timestamp: new Date().toISOString(),
 				customType: "kimchi_report_cut",
 				data: { entriesRemoved: cut },
 			}),
@@ -713,9 +939,21 @@ async function buildConversationUnchecked(
 	input: ConversationInput,
 	deps: ConversationDeps,
 ): Promise<ReportConversation> {
-	const redact = deps.redact ?? redactObjectStringsMostPrivate
+	const dependencyRedact = deps.redact ?? redactObjectStringsMostPrivate
+	const redact = async <T>(value: T): Promise<T> => {
+		try {
+			return await dependencyRedact(value)
+		} catch {
+			throw new ConversationError("redaction")
+		}
+	}
 	const yieldToUi = deps.yieldToUi ?? (() => new Promise<void>((resolve) => setImmediate(resolve)))
-	const names = { homeDir: deps.homeDir, userName: deps.userName, hostName: deps.hostName }
+	const names: PersonalIdentity = {
+		homeDir: deps.homeDir,
+		userName: deps.userName,
+		hostName: deps.hostName,
+		gitUserName: deps.gitUserName,
+	}
 	const entriesSnapshot = [...input.entries]
 	const crashesSnapshot = input.crashes.map((crash) => ({ ...crash }))
 	const sourceIndexes = new Map<string, number>()
@@ -723,61 +961,23 @@ async function buildConversationUnchecked(
 		const id = object(entry)?.id
 		if (typeof id === "string") sourceIndexes.set(id, index)
 	}
-	const state: BuildState = { entries: [], idMap: new Map(), callMap: new Map(), nextCall: 1, leftOut: 0 }
+	const state: BuildState = { entries: [], idMap: new Map(), callMap: new Map(), nextCall: 1, leftOut: 0, withheld: 0 }
 	let lastYield = Date.now()
 	const checkpoint = async (): Promise<void> => {
-		if (deps.signal?.aborted) throw new Error("Conversation preparation was cancelled")
+		if (deps.signal?.aborted) throw new ConversationError("cancelled")
 		if (Date.now() - lastYield >= 50) {
 			await yieldToUi()
 			lastYield = Date.now()
-			if (deps.signal?.aborted) throw new Error("Conversation preparation was cancelled")
+			if (deps.signal?.aborted) throw new ConversationError("cancelled")
 		}
 	}
-	for (const [index, entry] of entriesSnapshot.entries()) {
-		await checkpoint()
-		buildEntry(entry, state, index)
-		await checkpoint()
-	}
-	if (crashesSnapshot.length > 0) {
-		const id = nextId(state)
-		const parentId = state.entries.length === 0 ? null : (state.entries[state.entries.length - 1]?.value.id as string)
-		const crashes = crashesSnapshot.map((source) => {
-			const crash: RecordValue = {}
-			for (const key of ["timestamp", "version", "kind", "message", "stack"] as const) stringField(crash, source, key)
-			return crash
-		})
-		state.entries.push({
-			value: {
-				type: "custom",
-				id,
-				parentId,
-				customType: "kimchi_report_crashes",
-				data: { crashes },
-			},
-			crash: true,
-		})
-	}
-	const cleaned: BuiltEntry[] = []
-	for (const entry of state.entries) {
-		await checkpoint()
-		await cleanEntry(entry, redact, names)
-		cleaned.push(entry)
-		await checkpoint()
-	}
-	let finalized = finalizeEntries(cleaned, sourceIndexes)
-	state.leftOut += finalized.unresolvableContexts
-	let header = removeDataUrls(
-		transformStrings(
-			{
-				type: "session",
-				version: CURRENT_SESSION_VERSION,
-				id: input.sessionId,
-				timestamp: new Date().toISOString(),
-				cwd: input.cwd,
-			},
-			scrubPrivateKeys,
-		),
-	) as RecordValue
+	let header = prepareStrings({
+		type: "session",
+		version: CURRENT_SESSION_VERSION,
+		id: input.sessionId,
+		timestamp: new Date().toISOString(),
+		cwd: input.cwd,
+	}) as RecordValue
 	assertBuildable(header)
 	header = await redact(header)
 	header.type = "session"
@@ -791,57 +991,79 @@ async function buildConversationUnchecked(
 	header.type = "session"
 	header.version = CURRENT_SESSION_VERSION
 	header.id = input.sessionId
-	let text = serializeEntries(header, finalized.entries)
+	let crashEntry: BuiltEntry | undefined
+	if (crashesSnapshot.length > 0) {
+		const id = nextId(state)
+		const crashes = crashesSnapshot.map((source) => {
+			const crash: RecordValue = {}
+			for (const key of ["timestamp", "version", "kind", "message", "stack"] as const) stringField(crash, source, key)
+			return crash
+		})
+		crashEntry = {
+			value: {
+				type: "custom",
+				id,
+				parentId: null,
+				timestamp: new Date().toISOString(),
+				customType: "kimchi_report_crashes",
+				data: { crashes },
+			},
+			crash: true,
+		}
+		state.entries.push(crashEntry)
+		await cleanEntry(crashEntry, redact, names)
+	}
+	const headerBytes = Buffer.byteLength(JSON.stringify(header), "utf8") + 1
+	const crashBytes = crashEntry ? Buffer.byteLength(JSON.stringify(crashEntry.cleaned), "utf8") + 1 : 0
+	let usedBytes = headerBytes + crashBytes
+	const cleanedNewest: BuiltEntry[] = []
+	let dropping = false
 	let tooOld = 0
-	if (Buffer.byteLength(text, "utf8") > MAX_BYTES) {
-		const crash = finalized.entries.filter((entry) => entry.crash)
-		const droppable = finalized.entries.filter((entry) => !entry.crash)
-		const lineSizes = new Map<BuiltEntry, number>()
-		let estimatedBytes = Buffer.byteLength(JSON.stringify(header), "utf8") + 1
-		for (const entry of finalized.entries) {
-			const size = Buffer.byteLength(JSON.stringify(entry.cleaned ?? entry.value), "utf8") + 1
-			lineSizes.set(entry, size)
-			estimatedBytes += size
-			await checkpoint()
+	for (let index = entriesSnapshot.length - 1; index >= 0; index--) {
+		await checkpoint()
+		const built = buildEntry(entriesSnapshot[index] as SessionEntry, state, index)
+		if (!built) continue
+		if (dropping) {
+			tooOld++
+			continue
 		}
-		let removeCount = 0
-		let cutSize = 0
-		while (estimatedBytes > MAX_BYTES && removeCount < droppable.length) {
-			const dropped = droppable[removeCount]
-			if (dropped) estimatedBytes -= lineSizes.get(dropped) ?? 0
-			removeCount++
-			const nextCutSize =
-				Buffer.byteLength(
-					JSON.stringify({
-						type: "custom",
-						id: "00000001",
-						parentId: null,
-						customType: "kimchi_report_cut",
-						data: { entriesRemoved: removeCount },
-					}),
-					"utf8",
-				) + 1
-			estimatedBytes += nextCutSize - cutSize
-			cutSize = nextCutSize
-			await checkpoint()
+		await cleanEntry(built, redact, names)
+		const entryBytes = Buffer.byteLength(JSON.stringify(built.cleaned), "utf8") + 1
+		const cutBytes =
+			Buffer.byteLength(
+				JSON.stringify({
+					type: "custom",
+					id: "00000001",
+					parentId: null,
+					timestamp: new Date().toISOString(),
+					customType: "kimchi_report_cut",
+					data: { entriesRemoved: tooOld + 1 },
+				}),
+				"utf8",
+			) + 1
+		if (usedBytes + entryBytes + cutBytes > MAX_BYTES) {
+			dropping = true
+			tooOld++
+			continue
 		}
-		for (let attempt = 0; attempt < 5; attempt++) {
-			finalized = finalizeEntries([...droppable.slice(removeCount), ...crash], sourceIndexes, true)
-			tooOld = removeCount + finalized.unresolvableContexts
-			text = serializeEntries(header, finalized.entries, tooOld)
-			if (Buffer.byteLength(text, "utf8") <= MAX_BYTES || removeCount >= droppable.length) break
-			removeCount++
-			await checkpoint()
-		}
-		if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new Error("The conversation exceeds the size limit")
+		cleanedNewest.push(built)
+		usedBytes += entryBytes
+		await checkpoint()
 	}
-	const jsonHome = JSON.stringify(names.homeDir).slice(1, -1)
-	const homeLeaked =
-		safeHomeDirectory(names.homeDir) &&
-		(text.includes(names.homeDir) || (jsonHome.length > 0 && text.includes(jsonHome)))
-	if (homeLeaked || FINAL_BASE64_RE.test(text)) {
-		throw new Error("The conversation failed its final privacy check")
+	const chronological = [...cleanedNewest].reverse()
+	if (crashEntry) chronological.push(crashEntry)
+	const finalized = finalizeEntries(chronological, sourceIndexes, tooOld > 0)
+	if (tooOld > 0) tooOld += finalized.unresolvableContexts
+	else state.leftOut += finalized.unresolvableContexts
+	const text = serializeEntries(header, finalized.entries, tooOld)
+	if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new ConversationError("size")
+	const jsonHomes = homeDirectoryVariants(names.homeDir).map((home) => JSON.stringify(home).slice(1, -1))
+	const homeLeaked = jsonHomes.some((home) => home.length > 0 && text.toLowerCase().includes(home.toLowerCase()))
+	if (homeLeaked) throw new ConversationError("home")
+	if (containsUserName(text, names.userName) || containsGitUserName(text, names.gitUserName)) {
+		throw new ConversationError("user")
 	}
+	if (FINAL_BASE64_RE.test(text) || removeBase64Images(text) !== text) throw new ConversationError("image")
 	const finalEntries = finalized.entries
 	return Object.freeze({
 		text,
@@ -850,15 +1072,23 @@ async function buildConversationUnchecked(
 		leftOut: state.leftOut,
 		tooOld,
 		redactions: text.match(REDACTION_MARKER_RE)?.length ?? 0,
+		withheld: state.withheld,
 	})
 }
 
 export async function buildConversation(input: ConversationInput, deps: ConversationDeps): Promise<ReportConversation> {
+	let timer: NodeJS.Timeout | undefined
+	const deadline = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(new ConversationError("time")), 60_000)
+		timer.unref()
+	})
 	try {
-		return await buildConversationUnchecked(input, deps)
-	} catch {
+		return await Promise.race([buildConversationUnchecked(input, deps), deadline])
+	} catch (error) {
 		// Internal and dependency errors can quote conversation values. Never
 		// propagate such an error into the running session or its logs.
-		throw new Error("The conversation could not be prepared safely")
+		throw error instanceof ConversationError ? error : new ConversationError("other")
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
 	}
 }

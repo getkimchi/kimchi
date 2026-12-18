@@ -2,11 +2,15 @@
 
 PR cost reporting follows the SaaS telemetry setting by default. When SaaS uploads are on, Kimchi reports existing work automatically, including requests made before a PR exists. An explicit `/pr-reporting on` or `off` overrides that default and survives restart. Existing saved choices are preserved.
 
+The organization's **Cost to PR attribution** resource policy supersedes that choice only while it is locked: **Force on** enables detailed PR-cost reporting, and **Force off** disables it. Agent telemetry is a separate channel, so telemetry **Force off** does not suppress PR reporting that is independently forced on. A locked choice leaves the saved preference unchanged; relaxing the lock restores it, even after ordinary queue writes advanced the legacy version or another build rewrote the preference while the lock was active. Enforcement state is reconciled at startup even when the resource is disabled, so a released lock restores the legacy reporting state and clears its record. For a posture that must keep PR/request metadata local, Cost to PR attribution must also be disabled.
+
 The first interactive main session shows one notice that PR costs are reported, with `/pr-reporting off` to disable it. Studio shows it as a notification after the first turn, because notifications sent before a session is registered are dropped. The notice is saved per installation and does not repeat after restart. It is skipped when reporting is off or the user already made an explicit choice.
 
 - `/pr-reporting on` enables uploads for the verified account and requests an immediate update. It resets retry scheduling for event batches and retained legacy snapshots.
 - `/pr-reporting status` shows the saved choice, whether this session uploads, queued and acknowledged events, frozen batches, retry time and last event acknowledgement. Legacy repository counts and limits remain separate. Delivery problems come first and make the message a warning, including saved event failures after capture resumes successfully. Incomplete history alone is informational. Counts cover the local queues across accounts; sending still requires verification of their original account. Status does not freeze or send batches. It reads consent the way the upload path does: a saved choice that has not been applied to the legacy state yet shows as `Paused (saved choice "on" not applied yet)`, and a legacy state changed by another build shows as `Paused (choice changed outside this session)`, not as enabled. Lines fit a 60-column terminal.
 - `/pr-reporting off` cancels delivery and retains pending payloads locally for a later retry. Local work history and revision counters remain. Reports already accepted by the server remain there.
+
+While Cost to PR attribution is locked on, `/pr-reporting status` shows `Enabled (enforced by organization)` and `/pr-reporting off` leaves both preference files unchanged. `/pr-reporting on` remains available to request an immediate reconciliation without changing saved consent. Activation can deliver retained pending events, not only new events.
 
 Typing `/pr-reporting ` suggests `on`, `off` and `status`.
 
@@ -69,7 +73,9 @@ Copying conversation history between machines does not transfer the local accoun
 
 ## Consent ownership and mixed-version upgrades
 
-`prReporting` remains the public choice: `on`, `off`, or `follow-telemetry`. The optional local `prReportingSync` object stores only a small synchronization record—a protocol version, its state (`synchronized`, `pending`, or `conflict`), the config and legacy choices, and the legacy version from `state.version`. It contains no credentials, account bodies, prompts, file contents, or report contents.
+`prReporting` remains the public choice: `on`, `off`, or `follow-telemetry`. The optional local `prReportingSync` object stores only a small synchronization record—a protocol version, its state (`synchronized`, `pending`, or `conflict`), the config and legacy choices, and the legacy version from `state.version`. The separate optional `prReportingPolicy` object records a temporary Cost to PR enforcement value and the choice to restore afterward; it does not replace either preference record. Neither object contains credentials, account bodies, prompts, file contents, or report contents.
+
+Reconciliation, explicit choices, and organization activation/restoration share a per-agent-directory lock. An in-flight forced mirror cannot be restored or adopted as a new user choice. A failed or overtaken forced mirror write is retried without changing `prReporting` or `prReportingSync`.
 
 The consent record in `config.json` tracks the legacy state of the default agent directory (`~/.config/kimchi/harness`), which is also the one older builds and the plugins read. A session started with another `KIMCHI_CODING_AGENT_DIR` reads and writes consent there too, creating the default directory if it is missing; its own directory's legacy state only receives the resulting answer. Judging the one record by each directory's own state would make every switch of directory look like a stale write and pause reporting everywhere.
 

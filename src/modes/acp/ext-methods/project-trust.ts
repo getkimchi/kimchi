@@ -5,7 +5,7 @@
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { setProjectScopeTrusted } from "../../../project-scope-trust.js"
+import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../../../project-scope-trust.js"
 import type { SessionRecord } from "../session-record.js"
 import { buildProjectTrustUpdate, parentTrustPath, parseProjectTrustDecision } from "../trust-updates.js"
 
@@ -31,7 +31,7 @@ export interface ProjectTrustHost {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
-	) => void
+	) => Promise<void>
 }
 
 /**
@@ -99,13 +99,16 @@ export async function handleSetProjectTrust(
 			{ path: cwd, decision: null },
 		])
 		setProjectScopeTrusted(parent, true)
+		setProjectWorkspaceCodeAllowed(parent, true)
 		affectedRoot = parent
 	} else if (decision === "trust") {
 		new ProjectTrustStore(host.agentDir).set(cwd, true)
 		setProjectScopeTrusted(cwd, true)
+		setProjectWorkspaceCodeAllowed(cwd, true)
 	} else if (decision === "deny_persist") {
 		new ProjectTrustStore(host.agentDir).set(cwd, false)
 		setProjectScopeTrusted(cwd, false)
+		setProjectWorkspaceCodeAllowed(cwd, false)
 	} else {
 		// "trust_session" / "deny": in-memory only, nothing persisted. Scope
 		// caveat: the gate pin is keyed by cwd in the process-wide map
@@ -115,6 +118,7 @@ export async function handleSetProjectTrust(
 		// prior trust_session grant. Session-granular pins are a known v1
 		// limitation; only different-cwd sessions are isolated.
 		setProjectScopeTrusted(cwd, trusted)
+		setProjectWorkspaceCodeAllowed(cwd, trusted)
 	}
 
 	// Session start pins a fail-closed decision on the session cwd when the
@@ -129,7 +133,7 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
-	host.refreshAffectedSessions(
+	await host.refreshAffectedSessions(
 		new ProjectTrustStore(host.agentDir),
 		affectedRoot,
 		trusted,

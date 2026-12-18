@@ -73,7 +73,25 @@ describe("most-private report redaction", () => {
 		expect(() => getMostPrivateRedaction()).toThrow(/unknown entity/)
 	})
 
-	it("skips a locked local file while retaining managed custom entities", async () => {
+	it("reads local custom entities under a resource lock while ignoring local states", async () => {
+		writeSettings({
+			categories: { credentials: "off" },
+			customEntities: [{ name: "LOCAL_MARKER", category: "identity_documents", pattern: "LOCAL\\d{4}" }],
+		})
+		await setOrgPolicyForTests({
+			resources: { [PII_REDACTION_RESOURCE_ID]: "FORCE_OFF" },
+			redaction: {
+				customEntities: [{ name: "ACME_MARKER", category: "identity_documents", pattern: "ACME\\d{4}" }],
+			},
+		})
+		const names = getMostPrivateRedaction().customPatterns.map((entity) => entity.name)
+		expect(names).toEqual(expect.arrayContaining(["LOCAL_MARKER", "ACME_MARKER"]))
+		expect(await redactObjectStringsMostPrivate("LOCAL1234 ACME5678 alice@example.com")).toBe(
+			"[REDACTED-LOCAL_MARKER] [REDACTED-ACME_MARKER] [REDACTED-EMAIL_ADDRESS]",
+		)
+	})
+
+	it("uses only managed custom entities when a locked local file is invalid", async () => {
 		writeSettings({ entities: { NOT_A_REAL_ENTITY: "off" } })
 		await setOrgPolicyForTests({
 			resources: { [PII_REDACTION_RESOURCE_ID]: "FORCE_OFF" },
@@ -81,7 +99,7 @@ describe("most-private report redaction", () => {
 				customEntities: [{ name: "ACME_MARKER", category: "identity_documents", pattern: "ACME\\d{4}" }],
 			},
 		})
-		expect(getMostPrivateRedaction().customPatterns.map((entity) => entity.name)).toContain("ACME_MARKER")
-		expect(await redactObjectStringsMostPrivate("ACME1234")).toBe("[REDACTED-ACME_MARKER]")
+		expect(() => getMostPrivateRedaction()).not.toThrow()
+		expect(getMostPrivateRedaction().customPatterns.map((entity) => entity.name)).toEqual(["ACME_MARKER"])
 	})
 })

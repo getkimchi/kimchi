@@ -3,10 +3,16 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { formatUserReport, type UserReport } from "./user-report.js"
 
-export function saveReport(dir: string, report: UserReport, leadingLines: readonly string[] = []): string {
+export function saveReport(
+	dir: string,
+	report: UserReport,
+	leadingLines: readonly string[] = [],
+	noteOnly = false,
+): string {
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	const timestamp = report.at.replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
-	const contents = [...leadingLines, ...formatUserReport(report)].join("\n")
+	const reportLines = noteOnly ? report.message.split(/\r?\n/) : formatUserReport(report)
+	const contents = [...leadingLines, ...reportLines].join("\n")
 	for (let attempt = 0; attempt < 20; attempt++) {
 		const path = join(dir, `kimchi-report-${timestamp}-${randomBytes(2).toString("hex")}.txt`)
 		try {

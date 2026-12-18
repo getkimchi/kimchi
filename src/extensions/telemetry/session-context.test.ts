@@ -852,6 +852,35 @@ describe("SessionContext", () => {
 		}
 	})
 
+	it.each([
+		["", "local"],
+		["1", "remote"],
+	])("stamps session_location on logs and metrics (KIMCHI_SANDBOX=%j → %s)", async (sandbox, location) => {
+		vi.stubEnv("KIMCHI_SANDBOX", sandbox)
+		const ctx = new TelemetryContext(makeConfig())
+		vi.unstubAllEnvs()
+		ctx.cumulative.tokensByModel.m1 = { input: 100, output: 200, cacheRead: 0, cacheWrite: 0 }
+		ctx.emit("test.event", {})
+		ctx.emitWithIds("ferment.started", { ferment_id: "f-1" })
+		// The next emit also sends session.type_changed.
+		ctx.lastSessionType = "ferment"
+		ctx.emit("test.event", {})
+		ctx.flushLogBuffer()
+		ctx.flushMetrics()
+		await Promise.allSettled([...ctx.inFlight])
+
+		const bodies = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.map(([, init]) => JSON.parse(init.body))
+		const logs = bodies.flatMap((b) => b.resourceLogs?.[0].scopeLogs[0].logRecords ?? [])
+		const metrics = bodies.flatMap((b) => b.resourceMetrics?.[0].scopeMetrics[0].metrics ?? [])
+		expect(logs.map((l) => l.eventName)).toContain("session.type_changed")
+		expect(logs).toHaveLength(4)
+		expect(metrics.length).toBeGreaterThan(0)
+		const points = [...logs, ...metrics.map((metric) => (metric.sum ?? metric.gauge).dataPoints[0])]
+		for (const { attributes } of points) {
+			expect(attributes).toContainEqual({ key: "session_location", value: { stringValue: location } })
+		}
+	})
+
 	it("flushMetrics stamps source and ACP client identity on metric data points", async () => {
 		setAcpClientInfo({ name: "kimchi-vscode", version: "0.0.1" })
 		const ctx = new TelemetryContext(makeConfig())

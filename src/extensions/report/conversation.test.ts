@@ -185,7 +185,7 @@ describe("buildConversation — allowlisted session shape", () => {
 			.trimEnd()
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>)
-		expect(result.leftOut).toBe(4)
+		expect(result.leftOut).toBe(3)
 		expect(result.text).not.toContain("real-call")
 		for (const id of entries.map((item) => item.id)) expect(result.text).not.toContain(id)
 		for (const marker of [
@@ -215,6 +215,7 @@ describe("buildConversation — allowlisted session shape", () => {
 		expect(result.text).toContain("[provider_specific removed]")
 		expect(result.text).toContain("kimchi_report_system")
 		expect(result.text).toContain("kimchi_report_crashes")
+		expect(Number.isNaN(Date.parse(lines.at(-1)?.timestamp as string))).toBe(false)
 		expect(result.text).not.toContain("invalid")
 		const messages = lines.filter((line) => line.type === "message")
 		expect(messages.map((line) => (line.message as { role: string }).role)).toEqual([
@@ -403,7 +404,7 @@ describe("buildConversation — privacy and failure guarantees", () => {
 		expect(result.text).toContain("[REDACTED-PRIVATE_KEY]")
 	})
 
-	it("normalizes parseable timestamps and keeps cleaned custom message types", async () => {
+	it("normalizes parseable timestamps and restores declared custom message types", async () => {
 		const result = await buildConversation(
 			{
 				sessionId: "s",
@@ -411,7 +412,7 @@ describe("buildConversation — privacy and failure guarantees", () => {
 				crashes: [],
 				entries: [
 					entry("custom_message", "notice", {
-						customType: "notice",
+						customType: "todo-state",
 						content: "safe",
 						display: true,
 						timestamp: "2026-01-08",
@@ -422,7 +423,7 @@ describe("buildConversation — privacy and failure guarantees", () => {
 				...baseDeps,
 				redact: async <T>(value: T): Promise<T> => {
 					const walk = (item: unknown): unknown => {
-						if (typeof item === "string") return item === "notice" ? "[REDACTED-CUSTOM]" : item
+						if (typeof item === "string") return item === "todo-state" ? "[REDACTED-CUSTOM]" : item
 						if (Array.isArray(item)) return item.map(walk)
 						if (item !== null && typeof item === "object") {
 							return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, walk(child)]))
@@ -434,8 +435,8 @@ describe("buildConversation — privacy and failure guarantees", () => {
 			},
 		)
 		expect(result.text).toContain('"timestamp":"2026-01-08T00:00:00.000Z"')
-		expect(result.text).not.toContain('"customType":"notice"')
-		expect(result.text).toContain('"customType":"[REDACTED-CUSTOM]"')
+		expect(result.text).toContain('"customType":"todo-state"')
+		expect(result.text).not.toContain('"customType":"[REDACTED-CUSTOM]"')
 		const odd = await buildConversation(
 			{
 				sessionId: "s",
@@ -547,6 +548,31 @@ describe("buildConversation — size bounds", () => {
 		const file = join(tempDirectory(), "session.jsonl")
 		writeFileSync(file, result.text)
 		expect(SessionManager.open(file).getEntries()).toHaveLength(lines.length - 1)
+	})
+
+	it("cleans newest to oldest and never cleans entries dropped by the cap", async () => {
+		const seen: number[] = []
+		const redact = async <T>(value: T): Promise<T> => {
+			const record = value as { message?: { content?: unknown } }
+			if (typeof record.message?.content === "string" && /^\d+:/.test(record.message.content)) {
+				seen.push(Number.parseInt(record.message.content, 10))
+			}
+			return value
+		}
+		const entries = Array.from({ length: 60 }, (_, index) =>
+			message(`message-${index}`, "user", { content: `${index}:${"x".repeat(190_000)}` }),
+		)
+		const result = await buildConversation({ sessionId: "s", cwd: "", entries, crashes: [] }, { ...baseDeps, redact })
+		expect(seen.length).toBeGreaterThan(0)
+		expect(seen.length).toBeLessThan(entries.length)
+		expect(seen).toEqual([...seen].sort((left, right) => right - left))
+		expect(result.tooOld).toBe(entries.length - result.entries)
+		const cut = result.text
+			.trimEnd()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.find((line) => line.customType === "kimchi_report_cut")
+		expect(Number.isNaN(Date.parse(cut.timestamp))).toBe(false)
 	})
 
 	it("finds the size-cap prefix without repeatedly serializing every entry", async () => {

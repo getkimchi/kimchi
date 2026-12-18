@@ -6,6 +6,7 @@ import { isAcpSessionHost } from "../../modes/acp/state.js"
 import { getOrgReportingRevision } from "../../org-policy.js"
 import { captureTelemetryPolicyGate, readEffectiveTelemetryConfig } from "../../telemetry-policy.js"
 import { getOsMetadata } from "../../utils/os-metadata.js"
+import { isInSandboxCluster } from "../../utils/sandbox.js"
 import { getDetectedVersion } from "../../utils.js"
 import { getAgentWorkerParentSessionId, isAgentWorker } from "../agent-worker-context.js"
 import { type CumulativeState, collectMetrics, createCumulativeState } from "./accumulator.js"
@@ -173,6 +174,8 @@ export class TelemetryContext {
 	lastSteer: { kind: string; steerId: string; turnIndex: number } | undefined
 	/** Cached OS metadata — computed once per SessionContext instance. */
 	private osMetadata: ReturnType<typeof getOsMetadata>
+	/** Where this kimchi runs: on the user's machine or in a cloud workspace. */
+	private readonly sessionLocation: "local" | "remote"
 
 	/** Cached user email from /v1/me — populated once in the background. */
 	userEmail: string | undefined
@@ -185,6 +188,7 @@ export class TelemetryContext {
 	constructor(config: TelemetryConfig) {
 		this.config = config
 		this.osMetadata = getOsMetadata()
+		this.sessionLocation = isInSandboxCluster() ? "remote" : "local"
 		const revision = getOrgReportingRevision()
 		if (accumulatorRevision !== revision) {
 			_resetSharedAccumulators()
@@ -344,6 +348,7 @@ export class TelemetryContext {
 				session_type,
 				previous_session_type: this.lastSessionType,
 				source,
+				session_location: this.sessionLocation,
 				...fermentTelemetryAttributes(fermentV2),
 				"telemetry.cli_version": getDetectedVersion(),
 				...(parentAttr ?? {}),
@@ -395,6 +400,7 @@ export class TelemetryContext {
 		return {
 			source: isAcpSessionHost() ? "acp" : "cli",
 			session_type: getSessionType(this.fermentV2Context, this.piSessionId),
+			session_location: this.sessionLocation,
 			model: this.currentModel,
 			"telemetry.cli_version": getDetectedVersion(),
 			...getAcpAttributes(),
@@ -465,6 +471,7 @@ export class TelemetryContext {
 									// common attributes so metric aggregations can split by
 									// harness path (cli) or ACP client (acp_client_name).
 									source: isAcpSessionHost() ? "acp" : "cli",
+									session_location: this.sessionLocation,
 									...getAcpAttributes(),
 									...(m.scope === "aggregate" ? {} : { "user.account_uuid": this.userId ?? "" }),
 								},

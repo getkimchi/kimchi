@@ -95,7 +95,7 @@ test("User reviews and sends a prepared failure report without sending conversat
 			await waitForText(terminal, "bad_request")
 			trace.step("review screen showed the edited note and failure diagnostics")
 
-			await new Promise((resolve) => setTimeout(resolve, 350))
+			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r") // Send
 			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("confirmed feedback accepted by the local sink")
@@ -192,7 +192,7 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 			await waitForText(terminal, "This is everything that will be sent")
 			terminal.write("\x1b[A")
 			terminal.write("\x1b[A")
-			await new Promise((resolve) => setTimeout(resolve, 350))
+			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r")
 			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
 			const items = await waitForSink(sinkPath)
@@ -250,7 +250,7 @@ test("Typing /report hides its card and sends the prepared draft only once", asy
 
 			terminal.write("\r") // Continue
 			await waitForText(terminal, "This is everything that will be sent")
-			await new Promise((resolve) => setTimeout(resolve, 350))
+			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r") // Send
 			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("prepared draft sent from the typed command")

@@ -174,6 +174,7 @@ export type PermissionDecisionSourceDetail =
 	| "builtin_safe"
 	| "bundled_skill_cli"
 	| "bundled_skill_dir_deny"
+	| "bridge_bundle_dir_deny"
 	| "readonly"
 	| "mcp_gateway_readonly"
 	| "mcp_readonly_annotation"
@@ -274,6 +275,7 @@ export const MODE_CHANGE_REASON_VALUES = [
 	"cloud_spawn_failed",
 	"command",
 	"session_start",
+	"foreign_session_downgrade",
 	"org_policy",
 	"controller",
 ] as const satisfies readonly ModeChangeReason[]

@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { MAX_NOTE_CHARS } from "../../reporting/user-report.js"
 import {
 	deleteReportDraft,
 	findReportDraft,
@@ -87,6 +88,14 @@ describe("report draft storage", () => {
 		expect(listReportDrafts(dir)).toEqual([])
 		expect(readdirSync(dir)).toEqual([])
 		expect(draft).toBeDefined()
+	})
+
+	it("removes a draft whose message exceeds the note limit", async () => {
+		const draft = await prepared()
+		draft.message = "x".repeat(MAX_NOTE_CHARS + 1)
+		writeReportDraft(dir, draft)
+		expect(listReportDrafts(dir)).toEqual([])
+		expect(readdirSync(dir)).toEqual([])
 	})
 
 	it("never throws when the folder is unavailable", () => {

@@ -157,11 +157,21 @@ export function getManagedRedactionPolicy(): RedactionPolicy | undefined {
  * The most private executable policy, independent of resource enablement and
  * every local or managed OFF state. Reports use this view: all registry
  * categories are ON and custom detectors from both policy layers remain live.
- * Local validation errors propagate so callers can fail closed.
+ * Local validation errors propagate so callers can fail closed, except under
+ * a resource lock, where an invalid local file falls back to managed entities.
  */
 export function getMostPrivateRedaction(): ResolvedRedaction {
 	const managed = getManagedRedactionPolicy()
-	const local = isResourceLocked(PII_REDACTION_RESOURCE_ID) ? undefined : readLocalRedactionInput(managed)
+	let local: LocalRedactionInput | undefined
+	if (isResourceLocked(PII_REDACTION_RESOURCE_ID)) {
+		try {
+			local = readLocalRedactionInput(managed)
+		} catch {
+			// A locked resource must not let a broken local file suppress managed patterns.
+		}
+	} else {
+		local = readLocalRedactionInput(managed)
+	}
 	const localCustom = local !== undefined && !("legacyExcluded" in local) ? (local.customEntities ?? []) : []
 	const categories = Object.fromEntries(
 		REDACTION_CATEGORIES.map((category) => [category, "on" satisfies RedactionState]),

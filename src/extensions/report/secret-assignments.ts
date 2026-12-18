@@ -4,8 +4,33 @@ const SECRET_KEY_RE = /password|passwd|passphrase|secret|token|api[_-]?key|acces
 const PRIVATE_KEY_LABEL_RE = /^[A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*$/
 const REDACTION_MARKERS_RE = /\[REDACTED-[^\]\r\n]+\]/g
 const TYPE_NAME_RE = /^(?:[Uu]?[Ii]nt|[Ff]loat|[Bb]ig[Uu]?[Ii]nt)\d+\w*$/
+const GENERAL_TYPE_NAME_RE = /^[A-Z][A-Za-z0-9<>[\]|]*$/
 const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
-const LITERALS = new Set(["true", "false", "null", "undefined", "none"])
+const TYPE_WORDS = new Set([
+	"string",
+	"number",
+	"boolean",
+	"bigint",
+	"any",
+	"unknown",
+	"never",
+	"void",
+	"null",
+	"undefined",
+	"object",
+	"symbol",
+	"str",
+	"int",
+	"float",
+	"bool",
+	"bytes",
+	"dict",
+	"list",
+	"none",
+	"true",
+	"false",
+])
+const WHOLE_REFERENCE_RE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^}\r\n]+\}|\$\([^()\r\n]+\)|<[^<>\r\n]+>|\{\{[^{}\r\n]+\}\})$/
 const USER_FLAGS = ["--proxy-user", "--user", "-u"] as const
 
 interface Quote {
@@ -40,13 +65,15 @@ function onlyRedactionMarkers(value: string): boolean {
 	return value.includes("[REDACTED-") && value.replace(REDACTION_MARKERS_RE, "").trim().length === 0
 }
 
-function excludedValue(value: string, key: string, unquoted: boolean): boolean {
-	if (value.length === 0 || value.includes("(")) return true
+function excludedValue(value: string, key: string, unquoted: boolean, colon = false): boolean {
+	if (value.length === 0) return true
 	if (onlyRedactionMarkers(value)) return true
-	if (value.startsWith("$") || value.startsWith("<") || value.startsWith("(") || value.startsWith("{")) return true
-	if (LITERALS.has(value.toLowerCase())) return true
+	const reference = value.startsWith("$") || value.startsWith("<") || value.startsWith("(") || value.startsWith("{")
+	if (unquoted ? reference : reference && WHOLE_REFERENCE_RE.test(value)) return true
+	if (value.includes("(")) return true
+	if (TYPE_WORDS.has(value.toLowerCase())) return true
 	if (/(?:token|tokens)$/i.test(key) && NUMBER_RE.test(value)) return true
-	return unquoted && TYPE_NAME_RE.test(value)
+	return unquoted && (TYPE_NAME_RE.test(value) || (colon && GENERAL_TYPE_NAME_RE.test(value)))
 }
 
 function applyReplacements(text: string, replacements: Array<{ start: number; end: number }>): string {
@@ -58,6 +85,68 @@ function applyReplacements(text: string, replacements: Array<{ start: number; en
 		copied = replacement.end
 	}
 	return result + text.slice(copied)
+}
+
+interface KeyLineMatch {
+	start: number
+	end: number
+}
+
+/** Replace runs of base64 lines left when both private-key boundaries were cut off. */
+export function scrubKeyMaterial(text: string): string {
+	const parts = text.split(/(\r\n|\n|\r|\\+n)/)
+	const keyLine = (line: string, finalLine: boolean, firstLine = false): KeyLineMatch | undefined => {
+		const prefixLength = /^(?:\d+(?::\s*|\s+)|\t|[+-]\s?)/.exec(line)?.[0].length ?? 0
+		const value = line.slice(prefixLength)
+		const minimum = finalLine ? 8 : 60
+		const head = new RegExp(`^([A-Za-z0-9+/]{${minimum},76}={0,2})`).exec(value)?.[0]
+		if (head !== undefined && (finalLine || head.length === value.length)) {
+			return { start: 0, end: prefixLength + head.length }
+		}
+		if (firstLine) {
+			const tail = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{60,76}={0,2}$/.exec(line)
+			if (tail) return { start: tail.index, end: line.length }
+		}
+		return undefined
+	}
+	let result = ""
+	let index = 0
+	while (index < parts.length) {
+		const first = keyLine(parts[index] ?? "", false, true)
+		if (!first) {
+			result += (parts[index] ?? "") + (parts[index + 1] ?? "")
+			index += 2
+			continue
+		}
+		let end = index + 2
+		let count = 1
+		let last = first
+		while (end < parts.length) {
+			const middle = keyLine(parts[end] ?? "", false)
+			if (!middle) break
+			last = middle
+			count++
+			end += 2
+		}
+		if (end < parts.length) {
+			const final = keyLine(parts[end] ?? "", true)
+			if (final) {
+				last = final
+				count++
+				end += 2
+			}
+		}
+		if (count >= 3) {
+			const lastLine = parts[end - 2] ?? ""
+			result +=
+				(parts[index] ?? "").slice(0, first.start) +
+				"[REDACTED-KEY_MATERIAL]" +
+				lastLine.slice(last.end) +
+				(parts[end - 1] ?? "")
+		} else result += parts.slice(index, end).join("")
+		index = end
+	}
+	return result
 }
 
 /** Replace complete PEM private-key blocks and fragments missing either boundary. */
@@ -140,7 +229,14 @@ export function scrubSecretAssignments(text: string): string {
 	return applyReplacements(text, replacements)
 }
 
-function matchSecretValue(text: string, valueStart: number, key: string, direct: boolean, flag = false): Match {
+function matchSecretValue(
+	text: string,
+	valueStart: number,
+	key: string,
+	direct: boolean,
+	flag = false,
+	colon = false,
+): Match {
 	let cursor = valueStart
 	const openingValueQuote = quoteAt(text, valueStart)
 	if (openingValueQuote) {
@@ -164,12 +260,24 @@ function matchSecretValue(text: string, valueStart: number, key: string, direct:
 		return { end: cursor }
 	}
 	if (flag && text[cursor] === "-") return { end: cursor }
-	while (cursor < text.length && !/[\s;,&'"]/.test(text[cursor] ?? "")) cursor++
-	const value = text.slice(valueStart, cursor)
-	const allowed = direct || (/[A-Za-z]/.test(value) && /\d/.test(value))
+	while (
+		cursor < text.length &&
+		(direct ? !/[\s'"]/.test(text[cursor] ?? "") : !/[\s;,&'"}]/.test(text[cursor] ?? ""))
+	) {
+		cursor++
+	}
+	const spacedUpperCase = !direct && text[valueStart - 1] === " " && /^[A-Z0-9_.-]+$/.test(key)
+	let end = cursor
+	let value = text.slice(valueStart, end)
+	if (!direct && !spacedUpperCase && /[);,]$/.test(value)) {
+		end--
+		value = text.slice(valueStart, end)
+	}
+	const allowed = direct || colon || spacedUpperCase || (/[A-Za-z]/.test(value) && /\d/.test(value))
+	const excluded = excludedValue(value, key, true, colon)
 	return {
-		end: cursor,
-		...(allowed && !excludedValue(value, key, true) ? { start: valueStart, valueEnd: cursor } : {}),
+		end: Math.max(cursor, end),
+		...(allowed && !excluded ? { start: valueStart, valueEnd: end } : {}),
 	}
 }
 
@@ -201,7 +309,7 @@ function matchAssignment(text: string, start: number): Match | undefined {
 		text[cursor] !== " " &&
 		text[cursor] !== "\t"
 	while (text[cursor] === " " || text[cursor] === "\t") cursor++
-	return matchSecretValue(text, cursor, key, direct)
+	return matchSecretValue(text, cursor, key, direct, false, separator === ":")
 }
 
 function matchUserCredential(text: string, start: number): Match | undefined {

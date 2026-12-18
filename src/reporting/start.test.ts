@@ -30,6 +30,7 @@ beforeEach(() => {
 		userReportState: () => "allowed",
 		revision: () => 1,
 		account: () => "AccountA",
+		policyKnown: () => true,
 		onChange: () => () => {},
 		dispose: () => {},
 	})
@@ -37,6 +38,7 @@ beforeEach(() => {
 		send() {},
 		sendFeedback: async () => "sent" as const,
 		flush: async () => true,
+		inFlightRequests: () => 0,
 	})
 })
 

@@ -12,7 +12,8 @@
  */
 
 import { realpathSync } from "node:fs"
-import { dirname, isAbsolute, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { resolveToolPath } from "../artifacts/paths.js"
 import { DOC_CLI_READ_ONLY_COMMANDS, DOC_CLI_SKILLS, type DocCliSkill } from "../documents/doc-cli-skills.js"
 import { isHardBlockedBash, parseCommandSegments, splitLeadingEnv, stripTrailingOutputFilters } from "./taxonomy.js"
 
@@ -104,6 +105,16 @@ export function isReadOnlyDocCliCommand(command: string): boolean {
 	return !tokens.slice(4).some((t) => t === "--out" || t.startsWith("--out="))
 }
 
+/** Options for isUnderBundledSkillsDir. */
+export interface BundledDirCheckOptions {
+	/** Test seam for realpath. */
+	realpath?: (path: string) => string | null
+	/** Guard the root even when it does not exist yet. */
+	allowMissingRoot?: boolean
+	/** Test seam for the platform; defaults to process.platform. */
+	platform?: NodeJS.Platform
+}
+
 /**
  * True when `path` (absolute or cwd-relative) is a write target that would
  * land inside the bundled skills root — used to deny write/edit calls that
@@ -117,23 +128,50 @@ export function isReadOnlyDocCliCommand(command: string): boolean {
  * the existing prefix IS the root — creation under it; otherwise the prefix
  * must be strictly inside). A prefix that realpaths OUTSIDE the root (e.g.
  * through a symlinked intermediate) is not under the root and falls
- * through to the classifier like any other write.
+ * through to the classifier like any other write. The target is resolved
+ * with the same rules as the file tools (`resolveToolPath`). For a missing
+ * root, the comparison ignores case on macOS and Windows.
  */
 export function isUnderBundledSkillsDir(
 	path: string,
 	bundledSkillsDir: string | null,
 	cwd: string,
-	realpath?: (path: string) => string | null,
+	options: BundledDirCheckOptions = {},
 ): boolean {
 	if (!path.trim() || !bundledSkillsDir) return false
-	const real = realpath ?? safeRealpath
-	const target = resolve(cwd, path)
-	const root = real(bundledSkillsDir)
+	let target: string
+	try {
+		target = resolveToolPath(path, cwd)
+	} catch {
+		// The tools resolve with the same rules, so a path they cannot resolve is never written.
+		// Deny it anyway: a guard must not allow what it cannot judge.
+		return true
+	}
+	const real = options.realpath ?? safeRealpath
+	const allowMissingRoot = options.allowMissingRoot ?? false
+	const resolvedRoot = real(bundledSkillsDir)
+	const root = resolvedRoot ?? (allowMissingRoot ? realpathWithMissingSuffix(resolve(bundledSkillsDir), real) : null)
 	if (!root) return false
-	const existing = realpathOfExistingPrefix(target, real)
+	const existing =
+		resolvedRoot === null ? realpathWithMissingSuffix(target, real) : realpathOfExistingPrefix(target, real)
 	if (!existing) return false
-	const rel = relative(root, existing)
-	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+	const platform = options.platform ?? process.platform
+	const foldCase = resolvedRoot === null && (platform === "darwin" || platform === "win32")
+	const comparableRoot = normalizeWindowsAliases(root, platform)
+	const comparableTarget = normalizeWindowsAliases(existing, platform)
+	const rel = foldCase
+		? relative(comparableRoot.toLowerCase(), comparableTarget.toLowerCase())
+		: relative(comparableRoot, comparableTarget)
+	return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+}
+
+/** Windows strips trailing dots and spaces from path components when resolving aliases. */
+function normalizeWindowsAliases(path: string, platform: NodeJS.Platform): string {
+	if (platform !== "win32") return path
+	return path
+		.split(/[\\/]+/)
+		.map((component) => component.replace(/[. ]+$/g, ""))
+		.join(sep)
 }
 
 function safeRealpath(path: string): string | null {
@@ -141,6 +179,20 @@ function safeRealpath(path: string): string | null {
 		return realpathSync(path)
 	} catch {
 		return null
+	}
+}
+
+/** Realpath the deepest existing ancestor, then append the missing path suffix lexically. */
+function realpathWithMissingSuffix(path: string, realpath: (path: string) => string | null): string | null {
+	let current = path
+	const suffix: string[] = []
+	while (true) {
+		const resolved = realpath(current)
+		if (resolved !== null) return resolve(resolved, ...suffix.reverse())
+		const parent = dirname(current)
+		if (parent === current) return null
+		suffix.push(basename(current))
+		current = parent
 	}
 }
 

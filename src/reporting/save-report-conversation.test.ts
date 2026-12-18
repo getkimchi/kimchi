@@ -22,7 +22,15 @@ function report() {
 		source: "command",
 		message: "reviewed",
 		diagnostics: [],
-		conversation: { text, bytes: Buffer.byteLength(text), entries: 0, leftOut: 0, tooOld: 0, redactions: 0 },
+		conversation: {
+			text,
+			bytes: Buffer.byteLength(text),
+			entries: 0,
+			leftOut: 0,
+			tooOld: 0,
+			redactions: 0,
+			withheld: 0,
+		},
 	})
 }
 

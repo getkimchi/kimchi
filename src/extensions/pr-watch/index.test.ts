@@ -5,6 +5,7 @@ import { isAcpSessionHost } from "../../modes/acp/state.js"
 import { createCommandContext, createToolContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
+import { WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import prWatchExtension, { getPRWatcher } from "./index.js"
 import { discoverMyOpenPRs, readPRSnapshot } from "./providers.js"
 import { setPRMonitoringPermitted } from "./session-policy.js"
@@ -137,5 +138,23 @@ describe("PR watch extension", () => {
 	it("refuses a tool call from a session without a watcher", async () => {
 		const other = createCommandContext()
 		await expect(tool({ url }, other)).rejects.toThrow("unavailable")
+	})
+
+	it("offers a once-only durable PR after the busy session settles", async () => {
+		vi.mocked(ctx.ui.confirm).mockResolvedValue(false)
+		vi.mocked(ctx.isIdle).mockReturnValue(false)
+		ctx.ui.getEditorText = vi.fn(() => "draft")
+		extension.api.events.emit(WORK_PR_OBSERVED_EVENT, {
+			sessionId: ctx.sessionManager.getSessionId(),
+			worktree: "/work/other",
+			recordedAt: new Date().toISOString(),
+			pullRequests: [snapshot],
+		})
+		expect(ctx.ui.confirm).not.toHaveBeenCalled()
+		vi.mocked(ctx.isIdle).mockReturnValue(true)
+		ctx.ui.getEditorText = vi.fn(() => "")
+		await extension.emit("agent_settled", { aborted: false }, ctx)
+		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
+		expect(writePRWatchPreference).toHaveBeenCalledWith(false)
 	})
 })
