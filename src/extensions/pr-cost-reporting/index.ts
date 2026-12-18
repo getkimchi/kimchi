@@ -35,8 +35,13 @@ const ARGUMENT_COMPLETIONS = [
 
 const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
-const ACTIVATION_WARNING =
-	"PR reporting activation is waiting for valid local enforcement state. Existing pending events are being held."
+let activationWarningLogged = false
+
+function logActivationWarning(migration: ConsentMigrationOutcome): void {
+	if (activationWarningLogged) return
+	activationWarningLogged = true
+	console.warn(`kimchi: PR reporting is holding pending events; local enforcement state is not valid (${migration})`)
+}
 
 /**
  * True while the live consent read answers "off" only because it cannot vouch for the stored
@@ -59,6 +64,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	/** CI, print, JSON and benchmark runs keep local attribution but never upload. */
 	let skipReason: string | undefined
 	let started = false
+	let conflictNoticeShown = false
 	let activeKey = ""
 	let stop: (() => Promise<void>) | undefined
 	let draining = Promise.resolve()
@@ -79,7 +85,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 				}
 			const due = dueLimitNotices(state)
 			if (ctx?.hasUI && (due.repositories.length || due.pauses.length))
-				for (const text of limitNoticeTexts(await takeLimitNotices(getAgentDir()))) ctx.ui.notify(text, "warning")
+				for (const text of limitNoticeTexts(await takeLimitNotices(getAgentDir()))) ctx.ui.notify(text, "info")
 			return state.enabled
 		} catch (error) {
 			console.error(
@@ -114,6 +120,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 	pi.events.on(WORK_CHANGED_EVENT, () => synchronize())
 
 	pi.on("session_start", async (event, ctx) => {
+		conflictNoticeShown = false
 		consentMigration ??= migrateReportingConsent()
 		const pending = consentMigration
 		const migration = await pending
@@ -125,15 +132,17 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			event.reason !== "resume" &&
 			ctx.hasUI
 		) {
-			ctx.ui.notify(ACTIVATION_WARNING, "warning")
+			logActivationWarning(migration)
 		}
 		if (
 			(migration === "conflict" || migration === "blocked") &&
 			!prReportingEnforcement() &&
 			event.reason !== "resume" &&
 			ctx.hasUI
-		)
+		) {
 			ctx.ui.notify(CONFLICT_WARNING, "warning")
+			conflictNoticeShown = true
+		}
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
 		synchronize(ctx)
@@ -154,8 +163,11 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 				consentHeld() &&
 				ctx.hasUI
 			)
-				ctx.ui.notify(ACTIVATION_WARNING, "warning")
-			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI) ctx.ui.notify(CONFLICT_WARNING, "warning")
+				logActivationWarning(migration)
+			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI && !conflictNoticeShown) {
+				ctx.ui.notify(CONFLICT_WARNING, "warning")
+				conflictNoticeShown = true
+			}
 			if (stop && (await reportingEnabled())) requestWorkReconciliation()
 		})
 	})

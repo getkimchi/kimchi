@@ -367,7 +367,7 @@ describe("PR status extension", () => {
 		await Promise.resolve()
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature · PR #7 open")
 		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "warning")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
 		const linked = {
 			...commit,
 			prLookup: { status: "linked" as const, checkedAt: new Date().toISOString() },
@@ -637,7 +637,7 @@ describe("PR status extension", () => {
 		await vi.advanceTimersByTimeAsync(30_000)
 		await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalled())
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("work-pr", "feature")
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "warning")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
 		expect(JSON.stringify(vi.mocked(ctx.ui.setStatus).mock.calls)).not.toContain("/work")
 		expect(existsSync(join(directory, "work-attribution"))).toBe(false)
 	})
@@ -1028,7 +1028,7 @@ describe("hidden Branch / PR element", () => {
 		expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining(`PR/MR lookup: ${error}`), "info")
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning")
 	})
-	it("warns about a failure skipped while hidden once Branch / PR is shown again", async () => {
+	it("informs about a failure skipped while hidden once Branch / PR is shown again", async () => {
 		vi.mocked(statusLine.isStatusLineElementHidden).mockReturnValue(true)
 		const api = createExtensionApi()
 		createWorkAttributionExtension()(api.api)
@@ -1049,6 +1049,6 @@ describe("hidden Branch / PR element", () => {
 		update({ ...failed, prLookup: { status: "error", checkedAt, error: "Run gh auth login" } })
 		await Promise.resolve()
 		expect(ctx.ui.notify).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "warning")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("gh auth login"), "info")
 	})
 })

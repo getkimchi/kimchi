@@ -876,6 +876,35 @@ describe("handleRemoteCompletion — PR intent", () => {
 		expect(mockDeleteRemoteSession).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		{ choice: "Pull the changes to my machine and finish", sync: true },
+		{ choice: "Done", sync: false },
+	])("logs remote deletion failure without notifying ($choice)", async ({ choice, sync }) => {
+		if (sync) {
+			vi.mocked(authenticateWorkspace).mockResolvedValue({
+				connectToken: "fresh-token",
+				expiresAt: "",
+				wsUrl: "wss://worker.example.com",
+				host: "worker.example.com",
+			})
+			vi.mocked(runRsync).mockResolvedValue({ fileCount: 1, totalBytes: 10, durationMs: 5 })
+		}
+		mockDeleteRemoteSession.mockRejectedValueOnce(new Error("delete unavailable"))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const pi = makePi()
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue(choice)
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
+
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
+			expect.stringContaining("remote session could not be deleted"),
+			"warning",
+		)
+		expect(warning).toHaveBeenCalledWith("kimchi: remote session could not be deleted: delete unavailable")
+		warning.mockRestore()
+	})
+
 	it("declining push consent invokes neither the sandbox push nor the local fallback", async () => {
 		mockStreamRemotePatch.mockImplementation((opts: { onChunk: (v: 1, chunk: string) => void }) => {
 			opts.onChunk(1, "diff --git a/a.ts b/a.ts\n+x\n")

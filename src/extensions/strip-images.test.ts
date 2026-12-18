@@ -339,7 +339,8 @@ describe("strip-images extension", () => {
 			expect(completeMock.mock.calls[0]?.[0]).toMatchObject({ id: "vision-model" })
 		})
 
-		it.each(["identity", "request"])("describes images when %s persistence fails", async (stage) => {
+		it.each(["identity", "request"])("describes images and only logs when %s persistence fails", async (stage) => {
+			const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 			vi.mocked(getLatestMessages).mockReturnValue([
 				{ role: "user", content: [{ type: "image", data: "image-data", mimeType: "image/png" }] },
 			] as never)
@@ -365,7 +366,9 @@ describe("strip-images extension", () => {
 			expect(completeMock).toHaveBeenCalledOnce()
 			expect(completeMock.mock.calls[0][2].headers).toEqual({ "X-Test": "preserved" })
 			expect(storeImageDescription).toHaveBeenCalledWith("test-hash", "saved description")
-			expect(mockNotify).toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+			expect(mockNotify).not.toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+			expect(warning).toHaveBeenCalledWith("kimchi: work attribution unavailable: attribution storage unavailable")
+			warning.mockRestore()
 		})
 
 		it("preserves the explicit image-analysis token limit", async () => {

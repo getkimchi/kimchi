@@ -109,10 +109,6 @@ export interface SavePlanMarkdownOptions {
 	readonly workId?: string
 }
 
-/** Shown after {@link savePlanMarkdown} kept an attributed plan without its retained copy. */
-export const UNRETAINED_PLAN_NOTICE =
-	"plan saved without its retained copy; naming or pasting it later will not continue its work, but /work <plan path> still selects it"
-
 /**
  * Write (or overwrite in place) a plan markdown file under
  * `<cwd>/.kimchi/plans/<slug(name)>.md` and retain its version when attributed.
@@ -145,7 +141,7 @@ export function savePlanMarkdown(opts: SavePlanMarkdownOptions): {
 			writeFileAtomic(snapshotPath, content)
 			return { path: filePath, snapshotPath, contentHash: hash }
 		} catch (error) {
-			// Callers show their own notice; terminal output would corrupt the TUI.
+			// The local plan was saved; log the retained-copy failure without blocking review.
 			debugWorkAttribution("Could not retain plan version:", error)
 		}
 	}

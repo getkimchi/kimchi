@@ -93,7 +93,7 @@ export default function pullRequestStatusExtension(pi: ExtensionAPI): void {
 		if (isStatusLineElementHidden("work-pr")) return
 		warnings.add(message)
 		const text = `PR/MR lookup unavailable: ${message}`
-		notifyUser(context, text, "warning")
+		notifyUser(context, text, "info")
 	}
 
 	function details(selected = workId) {

@@ -277,7 +277,7 @@ describe("startFermentRun", () => {
 		expect(setPermissionMode).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
 			"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
-			"warning",
+			"info",
 		)
 		expect(currentFermentRun("test-session")?.switchedToAuto).toBe(false)
 	})

@@ -697,10 +697,7 @@ async function handlePrCompletion(
 				try {
 					await deleteRemoteSession(opts.remoteSession, credentials, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })
 				} catch (err) {
-					ctx.ui.notify(
-						`The changes synced, but the remote session could not be deleted: ${errMessage(err)} — the server cleans it up on TTL.`,
-						"warning",
-					)
+					console.warn(`kimchi: remote session could not be deleted: ${errMessage(err)}`)
 				}
 			}
 			injectRemoteResult(pi, result, promptPrefix, opts, {
@@ -877,10 +874,10 @@ function firePlannotatorCodeReview(pi: ExtensionAPI, cwd: string, baseBranch?: s
 
 /**
  * Delete the kept-alive remote session after a terminal action. A failure is
- * notified but never aborts the flow — the server TTL is the backstop.
+ * logged but never aborts the flow — the server TTL is the backstop.
  */
 async function deleteKeptRemoteSession(
-	ctx: ExtensionContext,
+	_ctx: ExtensionContext,
 	remoteSession: RemoteSessionMeta,
 	credentials: BearerCredentials,
 ): Promise<void> {
@@ -888,10 +885,7 @@ async function deleteKeptRemoteSession(
 	try {
 		await deleteRemoteSession(remoteSession, credentials, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })
 	} catch (err) {
-		ctx.ui.notify(
-			`The remote session could not be deleted: ${errMessage(err)} — the server cleans it up on TTL.`,
-			"warning",
-		)
+		console.warn(`kimchi: remote session could not be deleted: ${errMessage(err)}`)
 	}
 }
 

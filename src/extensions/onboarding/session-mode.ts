@@ -103,9 +103,8 @@ export default function sessionModeOnboardingExtension(options: SessionModeOnboa
 				try {
 					markSessionModeWizardSeen({ configPath: options.configPath, now: options.now })
 				} catch (err) {
-					ctx.ui.notify(
-						`Could not save session mode onboarding state: ${err instanceof Error ? err.message : String(err)}`,
-						"warning",
+					console.warn(
+						`kimchi: could not save session mode onboarding state: ${err instanceof Error ? err.message : String(err)}`,
 					)
 				}
 				cleanupActiveWizard = showSessionModeWizard(pi, ctx, options, () => {

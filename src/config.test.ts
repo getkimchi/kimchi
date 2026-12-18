@@ -40,6 +40,7 @@ import {
 	readPrReportingConsent,
 	readStudioOnboardingSeenAt,
 	readTelemetryConfig,
+	readTmuxKeyboardWarningSeenAt,
 	readWebFetchAllowPrivateNetworks,
 	readWebFetchAllowPrivateNetworksSetting,
 	resetInvalidLlmBaseUrlWarningForTests,
@@ -57,6 +58,7 @@ import {
 	writeSessionModeWizardSeenAt,
 	writeStudioOnboardingSeenAt,
 	writeTelemetryEnabled,
+	writeTmuxKeyboardWarningSeenAt,
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
@@ -633,6 +635,7 @@ describe("loadConfig", () => {
 			JSON.stringify({
 				onboarding: {
 					sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
+					tmuxKeyboardWarningSeenAt: "2026-06-19T09:30:00.000Z",
 					hideSessionModeDialog: true,
 				},
 			}),
@@ -641,6 +644,7 @@ describe("loadConfig", () => {
 		const config = loadConfig({ configPath })
 
 		expect(config.onboarding.sessionModeWizardSeenAt).toBe("2026-05-19T09:30:00.000Z")
+		expect(config.onboarding.tmuxKeyboardWarningSeenAt).toBe("2026-06-19T09:30:00.000Z")
 		expect(config.onboarding.hideSessionModeDialog).toBe(true)
 	})
 
@@ -1761,6 +1765,52 @@ describe("writeSessionModeWizardSeenAt", () => {
 			onboarding: {
 				otherWizardSeenAt: "2026-05-18T10:00:00.000Z",
 				sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
+			},
+		})
+	})
+})
+
+describe("readTmuxKeyboardWarningSeenAt / writeTmuxKeyboardWarningSeenAt", () => {
+	let tempDir: string
+	let configPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-test-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("round-trips onboarding.tmuxKeyboardWarningSeenAt", () => {
+		expect(readTmuxKeyboardWarningSeenAt(configPath)).toBeUndefined()
+
+		writeTmuxKeyboardWarningSeenAt("2026-06-19T09:30:00.000Z", configPath)
+
+		expect(readTmuxKeyboardWarningSeenAt(configPath)).toBe("2026-06-19T09:30:00.000Z")
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw.onboarding.tmuxKeyboardWarningSeenAt).toBe("2026-06-19T09:30:00.000Z")
+	})
+
+	it("preserves unrelated fields and existing onboarding fields", () => {
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				apiKey: "key",
+				onboarding: { sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z", otherMarker: true },
+			}),
+		)
+
+		writeTmuxKeyboardWarningSeenAt("2026-06-19T09:30:00.000Z", configPath)
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+
+		expect(raw).toEqual({
+			apiKey: "key",
+			onboarding: {
+				sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
+				otherMarker: true,
+				tmuxKeyboardWarningSeenAt: "2026-06-19T09:30:00.000Z",
 			},
 		})
 	})

@@ -606,7 +606,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
 			ctx.ui.notify(
 				`Verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
-				"warning",
+				"info",
 			)
 		}
 	}
@@ -2140,7 +2140,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 				if (aborted) {
 					emitFermentV2Lifecycle(FERMENT_V2_EVENTS.PAUSED, next, { reason: "agent_aborted" })
 					invalidateContinuation()
-					ctx.ui.notify(`${displayName(next)} paused because the agent turn was cancelled.`, "warning")
+					ctx.ui.notify(`${displayName(next)} paused because the agent turn was cancelled.`, "info")
 				} else if (reachedBudget) {
 					pendingBudgetLimitedOutput = {
 						sessionId,
@@ -2329,9 +2329,8 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			notifyVerifierVerdict(ctx, result)
 			if (result.integrity?.unenforced && !integrityUnenforcedNotified.has(fermentV2.id)) {
 				integrityUnenforcedNotified.add(fermentV2.id)
-				ctx.ui.notify(
-					"Ferment V2 could not snapshot the working tree, so the verifier ran without the integrity guard: files it changes are not reverted.",
-					"warning",
+				console.warn(
+					"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
 				)
 			}
 			// One-time-per-ferment warning when the evaluator runs on the implementer's own model.

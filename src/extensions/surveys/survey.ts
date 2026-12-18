@@ -74,7 +74,7 @@ export async function showInitialSurvey(ctx: ExtensionContext, options: ShowInit
 		try {
 			markInitialSurveySeen({ configPath: options.configPath, now: options.now })
 		} catch (err) {
-			ctx.ui.notify(`Could not save survey state: ${err instanceof Error ? err.message : String(err)}`, "warning")
+			console.warn(`kimchi: could not save survey state: ${err instanceof Error ? err.message : String(err)}`)
 		}
 		options.onShown?.(options.trigger)
 	}

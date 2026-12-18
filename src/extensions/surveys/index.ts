@@ -67,7 +67,7 @@ export default function surveysExtension(options: SurveysExtensionOptions = {}) 
 					),
 			})
 				.catch((err: unknown) => {
-					ctx.ui.notify(`Survey failed: ${err instanceof Error ? err.message : String(err)}`, "warning")
+					console.warn(`kimchi: survey failed: ${err instanceof Error ? err.message : String(err)}`)
 				})
 				.then((shown) => {
 					if (shown) {

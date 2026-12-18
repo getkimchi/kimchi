@@ -84,7 +84,7 @@ async function readRestoredModePreference(
 	try {
 		return await readThinkingStepsModePreference(scope, ctx.cwd)
 	} catch (error) {
-		reportPersistenceError(ctx, error)
+		console.warn(`kimchi: thinking steps persistence error: ${error instanceof Error ? error.message : String(error)}`)
 		return undefined
 	}
 }
@@ -221,8 +221,8 @@ function reportPersistenceError(ctx: ExtensionContext, error: unknown): void {
 	)
 }
 
-function reportPatchError(ctx: ExtensionContext, error: unknown): void {
-	notifyUser(ctx, `Thinking steps patch error: ${error instanceof Error ? error.message : String(error)}`, "warning")
+function reportPatchError(_ctx: ExtensionContext, error: unknown): void {
+	console.warn(`kimchi: thinking steps patch error: ${error instanceof Error ? error.message : String(error)}`)
 }
 
 export default function thinkingStepsExtension(pi: ExtensionAPI): void {
@@ -334,7 +334,6 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 		} catch (error) {
 			markSessionDegraded(activeScopeKey, true)
 			reportPatchError(ctx, error)
-			notifyUser(ctx, degradedSessionMessage(), "warning")
 			return
 		}
 

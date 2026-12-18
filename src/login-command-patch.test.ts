@@ -1758,6 +1758,86 @@ it("reports when there are no stored credentials to remove", async () => {
 	expect(fakeIm.showSelector).not.toHaveBeenCalled()
 })
 
+describe("filtered upstream warnings", () => {
+	const warningStub = vi.fn()
+	let savedWarning: typeof warningDelegate.original
+	let fakeIm: FakeIm
+
+	beforeEach(() => {
+		savedWarning = warningDelegate.original
+		warningStub.mockClear()
+		warningDelegate.original = warningStub
+		fakeIm = makeFakeInteractiveMode(makeFakeModelRegistry())
+	})
+
+	afterEach(() => {
+		warningDelegate.original = savedWarning
+	})
+
+	function showWarning(message: string): void {
+		// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+		const patched = (InteractiveMode.prototype as any).showWarning
+		patched.call(fakeIm, message)
+	}
+
+	it("logs credential migration warnings without showing them", () => {
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const warning = "Migrated credentials to auth.json: OAuth credentials"
+
+		showWarning(warning)
+
+		expect(warningStub).not.toHaveBeenCalled()
+		expect(consoleWarn).toHaveBeenCalledWith(`kimchi: ${warning}`)
+	})
+
+	it("shows the tmux extended-keys warning once, then only logs it", () => {
+		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenAt")
+			.mockReturnValueOnce(undefined)
+			.mockReturnValueOnce("2026-06-19T09:30:00.000Z")
+		const writeSeenAt = vi.spyOn(configModule, "writeTmuxKeyboardWarningSeenAt").mockImplementation(() => {})
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const warning = "tmux extended-keys support is unavailable; keyboard input may be limited"
+
+		showWarning(warning)
+		showWarning(warning)
+
+		expect(warningStub).toHaveBeenCalledOnce()
+		expect(warningStub).toHaveBeenCalledWith(warning)
+		expect(writeSeenAt).toHaveBeenCalledOnce()
+		expect(writeSeenAt).toHaveBeenCalledWith(expect.any(String))
+		expect(consoleWarn).toHaveBeenCalledOnce()
+		expect(consoleWarn).toHaveBeenCalledWith(`kimchi: ${warning}`)
+	})
+
+	it("keeps showing the tmux warning when its seen timestamp cannot be saved", () => {
+		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenAt").mockReturnValue(undefined)
+		const writeSeenAt = vi.spyOn(configModule, "writeTmuxKeyboardWarningSeenAt").mockImplementation(() => {
+			throw new Error("config is read-only")
+		})
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const warning = "tmux extended-keys support is unavailable; keyboard input may be limited"
+
+		expect(() => {
+			showWarning(warning)
+			showWarning(warning)
+		}).not.toThrow()
+
+		expect(warningStub).toHaveBeenCalledTimes(2)
+		expect(writeSeenAt).toHaveBeenCalledTimes(2)
+		expect(consoleWarn).not.toHaveBeenCalled()
+	})
+
+	it("still shows unrelated warnings", () => {
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const warning = "An unrelated upstream warning"
+
+		showWarning(warning)
+
+		expect(warningStub).toHaveBeenCalledWith(warning)
+		expect(consoleWarn).not.toHaveBeenCalled()
+	})
+})
+
 it("suppresses stale startup no-model warning after startup auth selected a model", () => {
 	const stub = vi.fn()
 	const saved = warningDelegate.original

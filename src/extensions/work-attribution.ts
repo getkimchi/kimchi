@@ -19,7 +19,7 @@ import { writeConfigSetting } from "../config/settings.js"
 import type { ModelRequestMetadata } from "../http/instrument-fetch.js"
 import { isResourceEnabled } from "../resources/store.js"
 import { isDefaultToolEnabled } from "../settings-watcher.js"
-import { readPlanWorkId, savePlanMarkdown, UNRETAINED_PLAN_NOTICE } from "../shared/planning/plan-markdown.js"
+import { readPlanWorkId, savePlanMarkdown } from "../shared/planning/plan-markdown.js"
 import { notifyUser } from "../utils/notify-user.js"
 import { getVersion } from "../utils.js"
 import { derefToolArgsForExecution } from "./pii-redaction/vault.js"
@@ -550,9 +550,9 @@ function hasWorkOutput(ctx: ExtensionContext, workId: string): boolean {
 	}
 	return ledgerHasWorkOutput(getAgentDir(), workId)
 }
-/** Visible, non-fatal warning shared by every attribution caller. */
-export function warnWorkAttribution(ctx: Pick<ExtensionContext, "hasUI" | "ui">, error: unknown): void {
-	notifyUser(ctx, `Work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`, "warning")
+/** Non-fatal diagnostic shared by every attribution caller. */
+export function warnWorkAttribution(_ctx: Pick<ExtensionContext, "hasUI" | "ui">, error: unknown): void {
+	console.warn(`kimchi: work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`)
 }
 /** A null identity denotes a child whose parent attribution was unavailable. */
 export function createWorkAttributionExtension(
@@ -1229,7 +1229,7 @@ export function createWorkAttributionExtension(
 					if (stopped) details.lines.push(stopped)
 					// The terminal browses recent works; other modes and every subcommand print text.
 					if (!value && ctx.mode === "tui") {
-						if (staleWarning) notifyUser(ctx, staleWarning, "warning")
+						if (staleWarning) notifyUser(ctx, staleWarning, "info")
 						// The browser lists works, so say here that matching stopped.
 						if (stopped) notifyUser(ctx, stopped, "info")
 						const browser = await readWorkBrowser(getAgentDir(), details)
@@ -1246,10 +1246,14 @@ export function createWorkAttributionExtension(
 						[...(staleWarning ? [staleWarning] : []), ...notice, `Work ID: ${details.workId}`, ...details.lines].join(
 							"\n",
 						),
-						staleWarning ? "warning" : "info",
+						"info",
 					)
 				} catch (error) {
-					warnWorkAttribution(ctx, error)
+					notifyUser(
+						ctx,
+						`Work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`,
+						"warning",
+					)
 				}
 			},
 		})
@@ -1284,8 +1288,6 @@ export function saveToolPlan(
 	const workId = tryWorkAttribution(() => origin?.workId ?? getWorkId(work))
 	try {
 		const saved = savePlanMarkdown({ cwd: work.cwd, ...plan, workId })
-		// The log has the cause; a missing retained copy also changes how the plan can continue.
-		if (workId && !saved.snapshotPath && ctx.hasUI) ctx.ui.notify(`${label}: ${UNRETAINED_PLAN_NOTICE}`, "warning")
 		if (workId)
 			tryWorkAttribution(() =>
 				appendWorkRecord(work, { type: "plan", ...saved, ...(origin && { requestId: origin.requestId }) }, workId),

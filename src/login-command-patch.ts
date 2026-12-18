@@ -23,7 +23,12 @@ import {
 	refreshOrgPolicyAfterLogin,
 	withOrgPolicySignInTransition,
 } from "./auth/org-policy-lifecycle.js"
-import { endpointsForRegion, loadConfig } from "./config.js"
+import {
+	endpointsForRegion,
+	loadConfig,
+	readTmuxKeyboardWarningSeenAt,
+	writeTmuxKeyboardWarningSeenAt,
+} from "./config.js"
 import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
@@ -743,6 +748,21 @@ async function patchedHandleLoginCommand(this: InteractiveMode, providerRef?: st
 }
 
 function patchedShowWarning(this: InteractiveMode, warningMessage: string): void {
+	if (warningMessage.startsWith("Migrated credentials to auth.json:")) {
+		console.warn(`kimchi: ${warningMessage}`)
+		return
+	}
+	if (warningMessage.startsWith("tmux extended-keys")) {
+		if (readTmuxKeyboardWarningSeenAt()) {
+			console.warn(`kimchi: ${warningMessage}`)
+			return
+		}
+		try {
+			writeTmuxKeyboardWarningSeenAt(new Date().toISOString())
+		} catch {
+			// If the config cannot be written, keep showing the warning on later launches.
+		}
+	}
 	if (warningMessage.startsWith("No models available.") && hasModelsAfterStartupAuth(this)) {
 		return
 	}

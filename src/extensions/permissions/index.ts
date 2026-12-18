@@ -74,7 +74,6 @@ import { saveToolPlan } from "../work-attribution.js"
 import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } from "./bundled-skill-cli.js"
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
-	CLASSIFIER_RECOVERED_NOTICE,
 	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
 	CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
 	classifierBlockedNotice,
@@ -736,7 +735,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		}
 	}
 
-	/** Emit health for a real classifier call, plus recovery and prompt notices. */
+	/** Emit health for a real classifier call, plus actionable setup notices. */
 	function reportClassifierHealth(
 		ctx: ExtensionContext,
 		outcome: BreakerOutcome,
@@ -744,7 +743,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		missingRefs: string[],
 		promptAvailable: boolean,
 	): void {
-		const { result, tripped, recovered, fromBreaker } = outcome
+		const { result, fromBreaker } = outcome
 		// Health events describe real classifier calls; a stored breaker failure
 		// is a cache hit, not a new failure.
 		if (!fromBreaker) {
@@ -755,23 +754,17 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// missing) is an event only: the call was classified and the user
 				// can do nothing about it, so nothing is shown.
 				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE && promptAvailable) {
-					// The health line is for the prompt path only: without a
-					// prompt the call is blocked below, and that notice names the
-					// cause — sending both would warn twice for one call. A trip
-					// warns every time; failures the breaker ignores (bad output,
-					// no candidates, no API key) warn once per session.
-					if (tripped) {
-						reportClassifierNotice(ctx, health.message, "warning")
-					} else if (!classifierWarnings.has(health.notifyKey)) {
+					// The prompt already explains other outages; only missing setup
+					// gets a separate notice, once per session, even on a breaker trip.
+					if (
+						(health.payload.failureCode === "no_api_key" || health.payload.failureCode === "no_candidates") &&
+						!classifierWarnings.has(health.notifyKey)
+					) {
 						classifierWarnings.add(health.notifyKey)
 						reportClassifierNotice(ctx, health.message, "warning")
 					}
 				}
 			}
-		}
-		if (recovered) {
-			// A probe succeeded and closed the breaker — say so once.
-			reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
 		}
 	}
 
@@ -1017,7 +1010,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	function warnStickyOnce(ctx: ExtensionContext, message: string): void {
 		if (shownStickyWarnings.has(message)) return
 		shownStickyWarnings.add(message)
-		notifyUser(ctx, message, "warning")
+		notifyUser(ctx, message, "info")
 	}
 
 	/** Human-readable name of the higher-precedence source that wins new sessions
@@ -1407,9 +1400,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		if (bundledSkillCliRoot === null) {
 			// Fail-open visibility: without the root the write/edit deny over the
 			// doc-cli load path is inactive. Should only happen on a broken
-			// install (staged dir missing) — say so instead of degrading silently.
+			// install (staged dir missing) — log it instead of degrading silently.
 			const msg = "permissions: bundled skills dir not found — the doc-cli write deny is inactive this session"
-			notifyUser(ctx, msg, "warning")
+			console.warn(`kimchi: ${msg}`)
 		}
 
 		for (const err of errors) {
@@ -1552,8 +1545,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// A failed self-heal leaves the stale recording in place — surfaced
 			// rather than degrading silently into the resync bug.
 			const message = `permissions: failed to self-heal a stale tool profile at session start (${error instanceof Error ? error.message : String(error)})`
-			if (ctx.hasUI) ctx.ui.notify(message, "warning")
-			else console.error(message)
+			console.warn(`kimchi: ${message}`)
 		}
 
 		unregisterMainPolicy?.()
@@ -1989,7 +1981,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				} else {
 					ctx.ui.notify(
 						`Plan saved${planPath ? ` to ${planPath}` : ""}. Your organization's policy only allows plan mode — execution isn't available here.`,
-						"warning",
+						"info",
 					)
 				}
 				options.push(DECLINE)

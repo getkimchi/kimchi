@@ -947,10 +947,8 @@ async function runLocal(
 				try {
 					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
 				} catch (error) {
-					surfaceNotice(
-						ctx,
-						`Repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
-						true,
+					console.warn(
+						`kimchi: repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
 					)
 				}
 			}

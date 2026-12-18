@@ -11,6 +11,12 @@ const INCLUDE_END = "# <<< kimchi managed include <<<"
 export interface SyncOptions {
 	env?: NodeJS.ProcessEnv
 	now?: Date
+	quiet?: boolean
+}
+
+function reportSyncFailure(ctx: TeleportContext, quiet: boolean | undefined, message: string): void {
+	if (quiet) console.warn(`kimchi: ${message.charAt(0).toLowerCase()}${message.slice(1)}`)
+	else warn(ctx, message)
 }
 
 /**
@@ -31,7 +37,7 @@ export async function syncSshConfig(
 		await writeFile(tmp, body, { mode: 0o600 })
 		await rename(tmp, paths.managedFile)
 	} catch (err) {
-		warn(ctx, `Could not sync ssh_config: ${err instanceof Error ? err.message : String(err)}`)
+		reportSyncFailure(ctx, opts.quiet, `Could not sync ssh_config: ${err instanceof Error ? err.message : String(err)}`)
 	}
 }
 
@@ -61,7 +67,11 @@ export async function ensureIncludeDirective(ctx: TeleportContext, opts: SyncOpt
 		await writeFile(tmp, next, { mode: 0o600 })
 		await rename(tmp, paths.userConfigFile)
 	} catch (err) {
-		warn(ctx, `Could not update ~/.ssh/config: ${err instanceof Error ? err.message : String(err)}`)
+		reportSyncFailure(
+			ctx,
+			opts.quiet,
+			`Could not update ~/.ssh/config: ${err instanceof Error ? err.message : String(err)}`,
+		)
 	}
 }
 

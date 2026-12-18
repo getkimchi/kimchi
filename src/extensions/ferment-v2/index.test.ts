@@ -1117,7 +1117,8 @@ describe("Ferment V2 extension", () => {
 		expect(modelWarnings).toHaveLength(1)
 	})
 
-	it("notifies once per ferment when the verifier ran without the integrity guard", async () => {
+	it("logs once per ferment when the verifier ran without the integrity guard", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const unenforced = { violated: false, restored: [], removed: [], headMoved: false, unenforced: true }
 		await harness.command("ship feature A")
 		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
@@ -1137,7 +1138,28 @@ describe("Ferment V2 extension", () => {
 		const notices = harness.ui.notify.mock.calls.filter(([message]) =>
 			String(message).includes("ran without the integrity guard"),
 		)
-		expect(notices).toEqual([[expect.stringContaining("files it changes are not reverted"), "warning"]])
+		expect(notices).toEqual([])
+		expect(warning).toHaveBeenCalledExactlyOnceWith(
+			"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
+		)
+		warning.mockRestore()
+	})
+
+	it("informs when verifier workspace changes were reverted", async () => {
+		await harness.command("ship feature A")
+		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
+		const run = await holdEvaluation(harness)
+		run.release({
+			verdict: "continue",
+			reason: "More work is required.",
+			model: "test/evaluator",
+			usage: EVALUATOR_USAGE,
+			diagnostics: EVALUATOR_DIAGNOSTICS,
+			integrity: { violated: true, restored: ["z.ts"], removed: ["a.ts"], headMoved: false },
+		})
+		await run.settled
+
+		expect(harness.ui.notify).toHaveBeenCalledWith("Verifier workspace changes reverted: a.ts, z.ts.", "info")
 	})
 
 	it("warns with the no-usable-independent-model cause when configured independent refs are unusable", async () => {
@@ -2404,7 +2426,7 @@ describe("Ferment V2 extension", () => {
 		expect(harness.currentFermentV2()).toMatchObject({ objective: "revised", revision: 2, status: "active" })
 		expect(harness.ui.notify).not.toHaveBeenCalledWith(
 			"Ferment V2 paused because the agent turn was cancelled.",
-			"warning",
+			"info",
 		)
 	})
 
@@ -4370,6 +4392,7 @@ describe("Ferment V2 extension", () => {
 		await harness.fire("turn_end", terminalTurn("aborted"))
 
 		expect(harness.currentFermentV2()).toMatchObject({ status: "paused", timeUsedMs: 60_000 })
+		expect(harness.ui.notify).toHaveBeenCalledWith("Ferment V2 paused because the agent turn was cancelled.", "info")
 		expect(harness.events.emit).toHaveBeenLastCalledWith(
 			FERMENT_V2_EVENTS.PAUSED,
 			expect.objectContaining({ reason: "agent_aborted", status: "paused" }),

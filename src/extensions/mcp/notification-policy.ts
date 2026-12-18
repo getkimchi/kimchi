@@ -12,6 +12,10 @@ const SUPPRESSED_MCP_NOTICES: readonly RegExp[] = [
 	/^MCP: All \d+ server\(s\) are disabled$/,
 	// One-time notice that points at a `pi config` command Kimchi does not have.
 	/^Turned off Pi's built-in MCP so it doesn't run next to pi-mcp-adapter\./,
+	// Tools a third-party server describes with schemas we cannot use; the user cannot fix them.
+	/^MCP: .+ - \d+ tools skipped/,
+	// Advisory that points at an adapter setting Kimchi users do not edit.
+	/^MCP: \d+ direct tools resolved\. /,
 ]
 
 export function shouldSuppressMcpNotification(message: string): boolean {

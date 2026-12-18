@@ -192,40 +192,47 @@ describe("optional PR reporting", () => {
 		if (choice !== "explicit-on") expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
 	})
-	it("warns when forced activation cannot be saved", async () => {
+	it("logs a forced activation failure once per process without notifying", async () => {
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
 		const configPath = join(homedir(), ".config/kimchi/config.json")
 		writeFileSync(configPath, JSON.stringify({ prReportingPolicy: { protocol: 1, enforcement: "on" } }))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = createContext()
 		const api = trackedApi(() => ctx)
 		reportingExtension(api.api)
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("activation"), "warning")
-		vi.mocked(ctx.ui.notify).mockClear()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledWith(
+			"kimchi: PR reporting is holding pending events; local enforcement state is not valid (error)",
+		)
 		await api.getHandler("agent_end")({}, ctx)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("activation"), "warning")
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
+		expect(warning).toHaveBeenCalledTimes(1)
 
-		vi.mocked(ctx.ui.notify).mockClear()
 		Object.assign(ctx, { hasUI: false })
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
 		await api.getHandler("agent_end")({}, ctx)
 		await api.getHandler("session_shutdown")({}, ctx)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledTimes(1)
+		warning.mockRestore()
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 	})
-	it("warns about a stored conflict at each new startup", async () => {
+	it("shows one conflict warning per session, including a new session in the same process", async () => {
 		await setReportingEnabled(directory, false)
 		writePrReportingConsent("on")
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
 		for (let startup = 0; startup < 2; startup++) {
-			const ctx = createContext()
-			const api = trackedApi(() => ctx)
-			reportingExtension(api.api)
 			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+			await api.getHandler("agent_end")({}, ctx)
 			await api.getHandler("session_shutdown")({}, ctx)
+			const conflicts = vi
+				.mocked(ctx.ui.notify)
+				.mock.calls.filter(([message]) => String(message).includes("consent choices conflict"))
+			expect(conflicts).toHaveLength(startup + 1)
 		}
 	})
 	it("retries a failed consent migration with an explicit session-start result", async () => {
@@ -401,7 +408,7 @@ describe("optional PR reporting", () => {
 		expect(await values(" st")).toEqual([["status", "status"]])
 		expect(await values("x")).toEqual([])
 	})
-	it.each([false, true])("warns once that a repository is partially reported (Studio=%s)", async (acp) => {
+	it.each([false, true])("informs once that a repository is partially reported (Studio=%s)", async (acp) => {
 		mode.acp = acp
 		try {
 			await setReportingEnabled(directory, true)
@@ -438,9 +445,7 @@ describe("optional PR reporting", () => {
 				await api.getHandler("agent_end")({}, ctx)
 				await api.getHandler("session_shutdown")({}, ctx)
 			}
-			expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([, level]) => level === "warning")).toEqual([
-				[text, "warning"],
-			])
+			expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([, level]) => level === "info")).toEqual([[text, "info"]])
 		} finally {
 			mode.acp = false
 		}
