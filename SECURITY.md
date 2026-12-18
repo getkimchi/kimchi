@@ -24,9 +24,9 @@ We are committed to responding within the timelines below.
 
 To reduce your exposure to security risks when using Kimchi:
 
-- **Keep the CLI updated.** Run `pnpm update -g @kimchi-dev/cli`, or reinstall from official sources regularly.
-- **Verify binary checksums.** When downloading pre-built binaries from GitHub Releases, compare the published SHA-256 checksum (found in the corresponding GitHub Release notes) with the file you downloaded.
-- **Install only from official sources.** Use [GitHub Releases](https://github.com/castai/kimchi/releases) or the official npm registry (`@kimchi-dev/cli`). Avoid unofficial mirrors or distribution channels.
+- **Keep the CLI updated.** Run `kimchi update` (or `brew upgrade kimchi` if you installed with Homebrew), or reinstall from official sources regularly.
+- **Verify binary checksums.** When downloading pre-built binaries from GitHub Releases, compare the SHA-256 checksums in the release's `checksums.txt` asset with your downloaded files.
+- **Install only from official sources.** Install with Homebrew (`brew install getkimchi/tap/kimchi`), use the official install script ([`install.sh`](https://github.com/getkimchi/kimchi/releases/latest/download/install.sh) for macOS/Linux or [`install.ps1`](https://github.com/getkimchi/kimchi/releases/latest/download/install.ps1) for Windows), or download from [GitHub Releases](https://github.com/getkimchi/kimchi/releases). Avoid unofficial mirrors or distribution channels.
 - **Review `.envrc` and local configuration.** As with any CLI that reads environment or configuration files, audit the contents before running Kimchi in your environment.
 
 ## Acknowledgments
