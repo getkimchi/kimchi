@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kimchi-logo-dark.svg">
-    <img alt="kimchi" src=".github/assets/kimchi-logo.svg" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kimchi-banner-dark.svg">
+    <img alt="Kimchi Harness — Terminal Coding Agent CLI" src=".github/assets/kimchi-banner-light.svg" width="960">
   </picture>
 </p>
 
