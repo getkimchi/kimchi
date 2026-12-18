@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs"
+import { gzipSync } from "node:zlib"
 import {
 	createTransport,
 	type Event,
@@ -34,6 +35,7 @@ const CATALOG_VALUE_KEYS = new Set(
 )
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
+const CONVERSATION_FILENAME = "session.jsonl"
 
 const KNOWN_ATTRIBUTES = new Set([
 	"scope",
@@ -114,7 +116,8 @@ export function toFeedback(report: UserReport): Event {
 	const diagnostics = diagnosticValues(report)
 	const tags: Record<string, string> = {
 		reportSource: report.source,
-		sessionLogsIncluded: "false",
+		// Only an explicitly reviewed report can carry ReportConversation.
+		sessionLogsIncluded: report.conversation === undefined ? "false" : "true",
 	}
 	if (report.sessionId !== undefined) tags.sessionId = report.sessionId
 	if (report.previousSessionId !== undefined) tags.previousSessionId = report.previousSessionId
@@ -332,6 +335,21 @@ export function scrubLog(log: Log): Log | null {
 	}
 }
 
+function attachmentRefused(headers: Record<string, string | null | undefined> | undefined): boolean {
+	const value = headers?.["x-sentry-rate-limits"]
+	if (typeof value !== "string") return false
+	for (const entry of value.split(",")) {
+		const categories = entry.split(":")[1]
+		if (categories === undefined) continue
+		const names = categories
+			.split(";")
+			.map((category) => category.trim())
+			.filter(Boolean)
+		if (names.length === 0 || names.includes("attachment")) return true
+	}
+	return false
+}
+
 export interface SentryDestination extends ReportDestination {
 	/** Test-visible proof that no network request remains after a bounded flush. */
 	inFlightRequests(): number
@@ -351,6 +369,8 @@ interface InFlightRequest {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000
+const FEEDBACK_REQUEST_TIMEOUT_MS = 5_000
+const CONVERSATION_REQUEST_TIMEOUT_MS = 60_000
 
 export function createSentryDestination(options: SentryDestinationOptions): SentryDestination {
 	let outcomes: RequestOutcome[] = []
@@ -364,13 +384,13 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		request.timer.unref()
 	}
 
-	function beginRequest(): InFlightRequest {
+	function beginRequest(timeoutMs: number): InFlightRequest {
 		const controller = new AbortController()
 		let finish!: () => void
 		const done = new Promise<void>((resolve) => {
 			finish = resolve
 		})
-		const request: InFlightRequest = { controller, deadline: Date.now() + REQUEST_TIMEOUT_MS, done, finish }
+		const request: InFlightRequest = { controller, deadline: Date.now() + timeoutMs, done, finish }
 		inFlight.add(request)
 		armRequest(request)
 		return request
@@ -387,6 +407,8 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 	}
 
 	try {
+		let activeFeedback = 0
+		let activeConversationFeedback = 0
 		const client = new ServerRuntimeClient({
 			dsn: options.dsn,
 			release: options.release,
@@ -407,20 +429,32 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 				createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
 					const outcome: RequestOutcome = { complete: false, succeeded: false }
 					outcomes.push(outcome)
-					const active = beginRequest()
+					const hasConversation = activeConversationFeedback > 0
+					const requestTimeout = hasConversation
+						? CONVERSATION_REQUEST_TIMEOUT_MS
+						: activeFeedback > 0
+							? FEEDBACK_REQUEST_TIMEOUT_MS
+							: REQUEST_TIMEOUT_MS
+					const active = beginRequest(requestTimeout)
 					try {
 						if (!options.canSend()) return {}
+						const plainBody = Buffer.from(request.body)
 						if (options.sinkPath !== undefined) {
-							const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
-							appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
+							appendFileSync(options.sinkPath, `${JSON.stringify({ body: plainBody.toString("utf8") })}\n`, {
+								mode: 0o600,
+							})
 							outcome.succeeded = true
 							return { statusCode: 200 }
 						}
+						const compressed = plainBody.length > 32 * 1024
 						const response = await globalThis.fetch(transportOptions.url, {
 							method: "POST",
-							headers: transportOptions.headers,
-							body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
-							signal: active.controller.signal,
+							headers: {
+								...transportOptions.headers,
+								...(compressed ? { "content-encoding": "gzip" } : {}),
+							},
+							body: compressed ? gzipSync(plainBody) : plainBody,
+							signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(requestTimeout)]),
 						})
 						outcome.succeeded = response.status >= 200 && response.status < 300
 						return {
@@ -460,39 +494,68 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 				let timer: NodeJS.Timeout | undefined
 				try {
 					const event = scrubFeedback(toFeedback(report))
-					if (event === null) return false
+					if (event === null) return "failed"
 					const attachments = [
 						{
 							filename: "diagnostics.json",
 							contentType: "application/json",
 							data: JSON.stringify(diagnosticValues(report)),
 						},
+						...(report.conversation === undefined
+							? []
+							: [
+									{
+										filename: CONVERSATION_FILENAME,
+										contentType: "application/x-ndjson",
+										data: report.conversation.text,
+									},
+								]),
 					]
-					return await new Promise<boolean>((resolve) => {
+					return await new Promise<"sent" | "sent_conversation_unsure" | "failed">((resolve) => {
 						let eventId: string | undefined
-						const finish = (sent: boolean) => {
+						let countsAsFeedback = true
+						let countsAsConversation = report.conversation !== undefined
+						const finish = (result: "sent" | "sent_conversation_unsure" | "failed") => {
+							if (countsAsFeedback) {
+								activeFeedback = Math.max(0, activeFeedback - 1)
+								countsAsFeedback = false
+							}
+							if (countsAsConversation) {
+								activeConversationFeedback = Math.max(0, activeConversationFeedback - 1)
+								countsAsConversation = false
+							}
 							removeListener?.()
 							removeListener = undefined
 							if (timer !== undefined) clearTimeout(timer)
 							timer = undefined
-							resolve(sent)
+							resolve(result)
 						}
 						removeListener = client.on("afterSendEvent", (sentEvent, response) => {
 							if (eventId === undefined || sentEvent.event_id !== eventId) return
 							const status = response.statusCode
-							finish(typeof status === "number" && status >= 200 && status < 300)
+							const sent = typeof status === "number" && status >= 200 && status < 300
+							finish(
+								sent
+									? report.conversation !== undefined && attachmentRefused(response.headers)
+										? "sent_conversation_unsure"
+										: "sent"
+									: "failed",
+							)
 						})
-						timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
+						timer = setTimeout(() => finish("failed"), Math.max(0, timeoutMs))
 						timer.unref()
 						try {
+							// Only the timeout, not envelope content, distinguishes conversation feedback.
+							activeFeedback++
+							if (countsAsConversation) activeConversationFeedback++
 							// Feedback skips beforeSend in the SDK, so the explicit scrub above is required.
 							eventId = client.captureEvent(event, { attachments }, scope)
 						} catch {
-							finish(false)
+							finish("failed")
 						}
 					})
 				} catch {
-					return false
+					return "failed"
 				} finally {
 					removeListener?.()
 					if (timer !== undefined) clearTimeout(timer)
@@ -531,6 +594,11 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			},
 		}
 	} catch {
-		return { send() {}, sendFeedback: async () => false, flush: async () => false, inFlightRequests: () => 0 }
+		return {
+			send() {},
+			sendFeedback: async () => "failed",
+			flush: async () => false,
+			inFlightRequests: () => 0,
+		}
 	}
 }

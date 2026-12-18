@@ -55,12 +55,14 @@
 import { readJsonCached } from "../../config/json.js"
 import { getOrgPolicy } from "../../org-policy.js"
 import { getResourceSettingsPath, isResourceEnabled, isResourceLocked } from "../../resources/store.js"
+import { REDACTION_CATEGORIES } from "./entity-tiers.js"
 import {
 	type LocalRedactionInput,
 	parseLegacyExcludedEntities,
 	parseLocalPolicy,
 	parseManagedPolicy,
 	type RedactionPolicy,
+	type RedactionState,
 	type ResolvedRedaction,
 	resolveRedactionPolicy,
 } from "./policy.js"
@@ -149,6 +151,35 @@ export function getManagedRedactionPolicy(): RedactionPolicy | undefined {
 	})
 	managedParseMemo.set(raw, parsed)
 	return parsed
+}
+
+/**
+ * The most private executable policy, independent of resource enablement and
+ * every local or managed OFF state. Reports use this view: all registry
+ * categories are ON and custom detectors from both policy layers remain live.
+ * Local validation errors propagate so callers can fail closed, except under
+ * a resource lock, where an invalid local file falls back to managed entities.
+ */
+export function getMostPrivateRedaction(): ResolvedRedaction {
+	const managed = getManagedRedactionPolicy()
+	let local: LocalRedactionInput | undefined
+	if (isResourceLocked(PII_REDACTION_RESOURCE_ID)) {
+		try {
+			local = readLocalRedactionInput(managed)
+		} catch {
+			// A locked resource must not let a broken local file suppress managed patterns.
+		}
+	} else {
+		local = readLocalRedactionInput(managed)
+	}
+	const localCustom = local !== undefined && !("legacyExcluded" in local) ? (local.customEntities ?? []) : []
+	const categories = Object.fromEntries(
+		REDACTION_CATEGORIES.map((category) => [category, "on" satisfies RedactionState]),
+	) as Record<(typeof REDACTION_CATEGORIES)[number], RedactionState>
+	return resolveRedactionPolicy({
+		categories,
+		customEntities: [...localCustom, ...(managed?.customEntities ?? [])],
+	})
 }
 
 /** Read the current config: resources-system enablement + resolved policy + render mode. */

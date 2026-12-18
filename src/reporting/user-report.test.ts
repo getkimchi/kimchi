@@ -99,6 +99,31 @@ describe("prepareNote", () => {
 		}
 	})
 
+	it("removes home, short user names, and host names after redaction", async () => {
+		const { message } = await prepareNote(
+			"joe joey /users/joe/acme \\/Users\\/joe %2fusers%2fjoe buildserver",
+			async (text) => text,
+			{ homeDir: "/Users/joe", userName: "joe", hostName: "buildserver" },
+		)
+		expect(message).not.toMatch(/\bjoe\b/i)
+		expect(message).toContain("joey")
+		expect(message).not.toContain("buildserver")
+		expect(message).toContain("<host>")
+	})
+
+	it("redacts a git author full name and words, case-insensitively and on whole words", async () => {
+		const { message } = await prepareNote(
+			"Commit Author; commit; AUTHOR; Committer; Authoritative; admin",
+			async (text) => text,
+			{ homeDir: "", userName: "", hostName: "", gitUserName: "Commit Author" },
+		)
+		expect(message).not.toMatch(/\b(?:Commit Author|commit|author)\b/i)
+		expect(message).toContain("Committer")
+		expect(message).toContain("Authoritative")
+		expect(message).toContain("admin")
+		expect(message).toContain("<user>")
+	})
+
 	it("rejects when the strict redactor fails", async () => {
 		await expect(
 			prepareNote("private note", async () => {
@@ -137,6 +162,25 @@ describe("user reports", () => {
 			"Kimchi version: 1.2.3",
 			"Context used: 42",
 			"Extended keyboard: false",
+			"",
+			"Conversation: not included",
+		])
+	})
+
+	it("formats and freezes an included conversation with singular, plural, and size details", () => {
+		const text = "{}\n"
+		const subject = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			conversation: { text, bytes: 1024 * 1024, entries: 1, leftOut: 1, tooOld: 2, redactions: 1, withheld: 4 },
+		})
+		expect(Object.isFrozen(subject.conversation)).toBe(true)
+		expect(formatUserReport(subject).slice(-4)).toEqual([
+			"",
+			"Conversation: included, 1 entry, 1.0 MB, 1 value redacted",
+			"Left out: 1 internal record, 2 oldest entries over the size limit",
+			"Not included: 4 hidden instructions or results",
 		])
 	})
 

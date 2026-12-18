@@ -149,7 +149,9 @@ describe("scrubText", () => {
 	})
 
 	it("removes sensitive assignment values", () => {
-		expect(scrubText("password=hunter2 api_key: abcdef123")).toBe("password=<secret> api_key: <secret>")
+		expect(scrubText("password=hunter2 api_key: abcdef123 passphrase=abc private_key=def")).toBe(
+			"password=<secret> api_key: <secret> passphrase=<secret> private_key=<secret>",
+		)
 		expect(scrubText('"credential": "private value"')).toBe('"credential": <secret>')
 	})
 

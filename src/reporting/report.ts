@@ -15,7 +15,7 @@ import type { DiagnosticValue, SendResult, UserReport } from "./user-report.js"
 
 export interface ReportDestination {
 	send(record: ProblemRecord): void
-	sendFeedback(report: UserReport, timeoutMs: number): Promise<boolean>
+	sendFeedback(report: UserReport, timeoutMs: number): Promise<"sent" | "sent_conversation_unsure" | "failed">
 	flush(timeoutMs: number): Promise<boolean>
 }
 
@@ -143,7 +143,7 @@ function deniedUserReportResult(state: GateState): SendResult {
 	return state === "unknown" ? "policy_unknown" : "denied"
 }
 
-export async function sendUserReport(report: UserReport, timeoutMs = 8000): Promise<SendResult> {
+export async function sendUserReport(report: UserReport, timeoutMs?: number): Promise<SendResult> {
 	const active = runtime
 	if (disabled || !active) return "unavailable"
 	try {
@@ -167,7 +167,7 @@ export async function sendUserReport(report: UserReport, timeoutMs = 8000): Prom
 			const state = userReportGateState()
 			return state === "allowed" ? "failed" : deniedUserReportResult(state)
 		}
-		return (await destination.sendFeedback(report, timeoutMs)) ? "sent" : "failed"
+		return await destination.sendFeedback(report, timeoutMs ?? (report.conversation === undefined ? 8000 : 65_000))
 	} catch {
 		return "failed"
 	}

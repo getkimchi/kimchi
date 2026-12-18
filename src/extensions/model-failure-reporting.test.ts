@@ -67,7 +67,7 @@ beforeEach(() => {
 		pendingDir: "/tmp/kimchi-model-failure-reporting-test-pending",
 		loadDestination: async () => ({
 			send: (record) => sent.push(record),
-			sendFeedback: async () => true,
+			sendFeedback: async () => "sent" as const,
 			flush: async () => true,
 		}),
 	})
