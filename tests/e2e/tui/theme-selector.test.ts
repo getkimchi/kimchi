@@ -1,6 +1,14 @@
+import { readFileSync } from "node:fs"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	createKimchiFixture,
+	createKimchiSessionController,
+	harnessSettingsPath,
+	PROMPT_READY,
+	runKimchiSession,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -90,4 +98,46 @@ test("theme selector enter confirms selection and returns to prompt", async ({ t
 			expect(terminal.getByText("Error")).not.toBeVisible()
 		},
 	)
+})
+
+test("theme selector selects galaxy and reloads it after restart", async ({ terminal }) => {
+	const fixture = await createKimchiFixture({ responses: [] })
+	const session = createKimchiSessionController(terminal, fixture)
+	const readTheme = () =>
+		(JSON.parse(readFileSync(harnessSettingsPath(fixture.homeDir), "utf-8")) as { theme?: string }).theme
+
+	try {
+		await session.start()
+		terminal.write("/theme")
+		await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		terminal.submit("")
+		await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+
+		// Themes are alphabetical after the initially selected system theme:
+		// catppuccin-macchiato, dark, dracula, then galaxy.
+		for (let index = 0; index < 4; index++) terminal.keyDown()
+		await expect(terminal.getByText("galaxy")).toBeVisible()
+		terminal.submit("")
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+		await expect(terminal.getByText("Error")).not.toBeVisible()
+		expect(readTheme()).toBe("galaxy")
+
+		await session.restart()
+		await expect(terminal.getByText("Error")).not.toBeVisible()
+
+		// Confirm the pre-highlighted theme without navigating. If Galaxy failed to
+		// reload, this would persist the fallback theme instead of leaving it intact.
+		terminal.write("/theme")
+		await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		terminal.submit("")
+		await waitForText(terminal, "Theme", { timeoutMs: INPUT_TIMEOUT_MS })
+		await expect(terminal.getByText("galaxy")).toBeVisible()
+		terminal.submit("")
+		await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS })
+		await expect(terminal.getByText("Error")).not.toBeVisible()
+		expect(readTheme()).toBe("galaxy")
+	} finally {
+		await session.quit().catch(() => {})
+		await fixture.stop()
+	}
 })
