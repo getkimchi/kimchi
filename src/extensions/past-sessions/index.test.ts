@@ -220,6 +220,72 @@ function makeBaseProvider(
 	}
 }
 
+async function makeStackedAtList(options: {
+	ws: ReturnType<typeof makeWorkspace>
+	enabled?: boolean
+	liveName?: string
+	base?: AutocompleteProvider
+}): Promise<AutocompleteProvider> {
+	const { ws } = options
+	const prefFile = join(ws.root, "session-messages.json")
+	writeFileSync(prefFile, JSON.stringify({ enabled: options.enabled ?? true }))
+
+	if (options.liveName !== undefined) {
+		const peerApi = createExtensionApi()
+		const peerCtx = createContext({
+			mode: "tui",
+			cwd: ws.repoA,
+			isIdle: vi.fn(() => true),
+			sessionManager: { getSessionId: vi.fn(() => ID_2) },
+		})
+		peerApi.api.getSessionName = vi.fn(() => options.liveName)
+		createSessionMessagesExtension({ dir: ws.liveDir, preferenceFile: prefFile })(peerApi.api)
+		await peerApi.emit("session_start", {}, peerCtx)
+		closeables.push(async () => {
+			await peerApi.emit("session_shutdown", {}, peerCtx)
+		})
+	}
+
+	// Past sessions register before session messages, as in src/cli.ts.
+	const { harness, ctx, wrappers } = setupExtension(
+		{
+			sessionsDir: ws.sessionsDir,
+			liveDir: ws.liveDir,
+			isAcpMode: () => false,
+			workRepository: async (cwd) => cwd,
+		},
+		{ cwd: ws.repoA },
+	)
+	harness.api.getSessionName = vi.fn(() => "Main")
+	createSessionMessagesExtension({ dir: ws.liveDir, preferenceFile: prefFile })(harness.api)
+	await harness.emit("session_start", {}, ctx)
+
+	const base = options.base ?? makeBaseProvider()
+	return wrappers.reduce<AutocompleteProvider>((provider, wrap) => wrap(provider), base)
+}
+
+async function labelsFor(provider: AutocompleteProvider, line: string): Promise<string[]> {
+	const result = await provider.getSuggestions([line], 0, line.length, {
+		signal: new AbortController().signal,
+		force: false,
+	})
+	return result?.items.map((item) => item.label) ?? []
+}
+
+function seedAtListSession(ws: ReturnType<typeof makeWorkspace>, name: string): void {
+	writeSessionFile(ws.sessionsDir, {
+		id: ID_1,
+		cwd: ws.repoA,
+		entries: simpleConversation("Closed work", "Finished", { name }),
+	})
+}
+
+const pathFile = {
+	value: "@internal/migration/",
+	label: "migration/",
+	description: "internal/migration",
+}
+
 describe("past-sessions extension", () => {
 	describe("mode gating & lifecycle", () => {
 		it("registers tools and autocomplete in TUI, and never registers an input handler", async () => {
@@ -1195,6 +1261,85 @@ describe("past-sessions extension", () => {
 			const inputResults = await mainApi.emit("input", { text: "@checkout-fix summarize what changed" }, mainCtx)
 			expect(inputResults.every((r) => r === undefined)).toBe(true)
 			expect(confirmSpy).not.toHaveBeenCalled()
+		})
+
+		it("puts files before live and closed sessions for a path query", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Fix internal/migration/ rollback")
+			const provider = await makeStackedAtList({ ws, liveName: "migration-api", base: makeBaseProvider([pathFile]) })
+
+			expect(await labelsFor(provider, "@migration/")).toEqual([
+				"migration/",
+				"@migration-api",
+				"@fix-internal-migration-rollback",
+			])
+		})
+
+		it("restores normal order when the slash is removed", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Fix internal/migration/ rollback")
+			const provider = await makeStackedAtList({ ws, liveName: "migration-api", base: makeBaseProvider([pathFile]) })
+
+			expect(await labelsFor(provider, "@migration/")).toEqual([
+				"migration/",
+				"@migration-api",
+				"@fix-internal-migration-rollback",
+			])
+			for (const line of ["@migration", "@"]) {
+				expect(await labelsFor(provider, line)).toEqual([
+					"@migration-api",
+					"@fix-internal-migration-rollback",
+					"migration/",
+				])
+			}
+		})
+
+		it("puts files before closed sessions for a path query when session messages are disabled", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Fix internal/migration/ rollback")
+			const provider = await makeStackedAtList({ ws, enabled: false, base: makeBaseProvider([pathFile]) })
+
+			expect(await labelsFor(provider, "@migration/")).toEqual(["migration/", "@fix-internal-migration-rollback"])
+		})
+
+		it("offers a matching closed session for a path query with no files", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "feat/fix-auth")
+			const provider = await makeStackedAtList({ ws })
+
+			expect(await labelsFor(provider, "@feat/fix-auth")).toEqual(["@feat-fix-auth"])
+		})
+
+		it("leaves files alone when no session matches a path query", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Other work")
+			const provider = await makeStackedAtList({ ws, base: makeBaseProvider([pathFile]) })
+
+			expect(await labelsFor(provider, "@migration/")).toEqual(["migration/"])
+		})
+
+		it("ignores a slash elsewhere in the prompt", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Fix internal/migration/ rollback")
+			const provider = await makeStackedAtList({ ws, liveName: "migration-api", base: makeBaseProvider([pathFile]) })
+
+			expect(await labelsFor(provider, "see src/a.ts and @migration")).toEqual([
+				"@migration-api",
+				"@fix-internal-migration-rollback",
+				"migration/",
+			])
+		})
+
+		it("still offers sessions for a path query when file search throws", async () => {
+			const ws = makeWorkspace()
+			seedAtListSession(ws, "Fix internal/migration/ rollback")
+			const base = makeBaseProvider()
+			base.getSuggestions = vi.fn(async () => {
+				throw new Error("file search failed")
+			})
+			const provider = await makeStackedAtList({ ws, liveName: "migration-api", base })
+
+			expect(await labelsFor(provider, "@migration/")).toEqual(["@migration-api", "@fix-internal-migration-rollback"])
 		})
 
 		it("supports wrapper boundaries, hyphen/case-folded matching, dedup of already-tagged sessions, max 5 limit, duplicate slugs, abort, and throwing base provider", async () => {

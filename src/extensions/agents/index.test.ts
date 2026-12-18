@@ -228,7 +228,13 @@ vi.mock("./personas/custom-agents.js", async (importOriginal) => {
 	return { ...actual, loadCustomAgents: loadCustomAgentsMock }
 })
 
-import type { CustomEntry, EntryRenderer, ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent"
+import type {
+	CustomEntry,
+	EntryRenderer,
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { listBackgroundWork, stopBackgroundWork } from "../../shared/background-work.js"
 import { createContext, createLiveContext, createToolContext } from "../__mocks__/context.js"
@@ -573,6 +579,12 @@ function getRegisteredAgentTool(pi: ReturnType<typeof makeMockPi>): {
 	}
 }
 
+/** Marks styled text, so tests can tell Kimchi's own codes from injected ones. */
+const markerTheme: Theme = {
+	fg: (_color, text) => `\x1b[35m${text}\x1b[39m`,
+	bold: (text) => text,
+}
+
 describe("Agent tool renderer", () => {
 	it("hides the bare Agent header until the streamed agent type is known", () => {
 		const pi = makeMockPi()
@@ -593,6 +605,102 @@ describe("Agent tool renderer", () => {
 		expect(tool.renderCall({ subagent_type: "unknown" }, theme, { argsComplete: true }).render(80)[0]?.trimEnd()).toBe(
 			"▸ unknown",
 		)
+	})
+
+	it("removes terminal controls from the header and keeps its own styling", () => {
+		const pi = makeMockPi()
+		agentsExtension(pi)
+		const tool = getRegisteredAgentTool(pi)
+		const attack = "\x1b]0;agent-title\x07\x1b]52;c;YWdlbnQ=\x1b\\\x1b[31m\x9b32m"
+		const header = (args: Record<string, unknown>) =>
+			tool.renderCall(args, markerTheme, { argsComplete: true }).render(80).join("\n").trimEnd()
+
+		expect(header({ subagent_type: "Explore", description: `find${attack} files` })).toBe(
+			"▸ \x1b[35mExplore\x1b[39m  \x1b[35mfind files\x1b[39m",
+		)
+		expect(header({ subagent_type: `un${attack}known` })).toBe("▸ \x1b[35munknown\x1b[39m")
+		// Nothing readable is left: no empty title and no empty description.
+		expect(header({ subagent_type: attack, description: attack })).toBe("▸ \x1b[35mAgent\x1b[39m")
+	})
+})
+
+describe("agent description in other renderers", () => {
+	const ATTACK = "\x1b]0;agent-title\x07\x1b]52;c;YWdlbnQ=\x1b\\\x1b[31m"
+
+	it("removes terminal controls from completion notices, also for grouped agents", () => {
+		const pi = makeMockPi()
+		agentsExtension(pi)
+		const renderer = vi
+			.mocked(pi.registerMessageRenderer)
+			.mock.calls.find(([type]) => type === "subagent-notification")?.[1] as unknown as (
+			message: unknown,
+			options: { expanded: boolean },
+			theme: Theme,
+		) => Component
+		const item = (description: string) => ({
+			id: "a",
+			description,
+			status: "completed",
+			toolUses: 0,
+			turnCount: 0,
+			totalTokens: 0,
+			durationMs: 0,
+			resultPreview: "done",
+		})
+		const details = { ...item(`find${ATTACK} files`), others: [item(`read${ATTACK} docs`)] }
+
+		const rendered = renderer({ details }, { expanded: false }, markerTheme).render(80).join("\n")
+
+		expect(rendered).toContain("find files \x1b[35mcompleted\x1b[39m")
+		expect(rendered).toContain("read docs \x1b[35mcompleted\x1b[39m")
+		expect(rendered).not.toContain("\x1b]")
+		expect(rendered).not.toContain("\x1b[31m")
+	})
+
+	it("removes terminal controls from the get_subagent_result header", () => {
+		const pi = makeMockPi()
+		agentsExtension(pi)
+		const tool = getRegisteredTool(pi, "get_subagent_result") as unknown as {
+			renderResult: (result: unknown, options: unknown, theme: Theme, context: unknown) => Component
+		}
+		const details = { description: `find${ATTACK} files`, status: "completed", toolUses: 0, tokens: "", bodyText: "" }
+
+		const rendered = tool
+			.renderResult({ content: [], details }, { expanded: false, isPartial: false }, markerTheme, undefined)
+			.render(80)
+			.join("\n")
+
+		expect(rendered).toContain("\x1b[35mfind files\x1b[39m")
+		expect(rendered).not.toContain("\x1b]")
+		expect(rendered).not.toContain("\x1b[31m")
+	})
+
+	it("removes terminal controls from the running agents menu and still opens the chosen agent", async () => {
+		const harness = createExtensionApi()
+		agentsExtension(harness.api)
+		const manager = latestManagerInstance()
+		manager._records.set("a", makeRunningRecord({ id: "a", description: "read docs", status: "completed" }))
+		const queued = makeRunningRecord({ id: "b", description: `find${ATTACK} files`, status: "queued" })
+		manager._records.set("b", queued)
+		let menu: string[] = []
+		const select = vi
+			.fn()
+			.mockImplementationOnce(async (_title: string, options: string[]) => options[0])
+			.mockImplementationOnce(async (_title: string, options: string[]) => {
+				menu = options
+				return options[1]
+			})
+			.mockResolvedValue(undefined)
+		const notify = vi.fn()
+		const ctx = createContext({ ui: { select, notify } }) as ExtensionCommandContext
+
+		await harness.getRegisteredCommand("agents").handler("", ctx)
+
+		expect(menu[1]).toContain("(find files)")
+		expect(menu.join("")).not.toContain("\x1b")
+		// Only the second agent is queued, so this message proves the choice opened the right one.
+		expect(notify).toHaveBeenCalledWith("Agent is queued - no session available.", "info")
+		expect(queued.description).toBe(`find${ATTACK} files`)
 	})
 })
 

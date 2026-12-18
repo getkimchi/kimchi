@@ -10,6 +10,7 @@ import { createModelFailureReportingExtension, modelFailureClass } from "./model
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 let sent: ProblemRecord[]
+let gateRevision = 1
 
 function harness(options: { subagent?: boolean } = {}) {
 	const api = createExtensionApi()
@@ -51,11 +52,13 @@ function harness(options: { subagent?: boolean } = {}) {
 
 beforeEach(() => {
 	sent = []
+	gateRevision = 1
 	initReporting({
 		gate: {
 			state: () => "allowed",
-			revision: () => 1,
+			revision: () => gateRevision,
 			account: () => "AccountA",
+			policyKnown: () => true,
 			onChange: () => () => {},
 			dispose: () => {},
 		},
@@ -110,6 +113,16 @@ describe("model failure reporting", () => {
 			class: "handled",
 			repeatCount: 2,
 		})
+	})
+
+	it("drops a run that settles after the reporting epoch changes", async () => {
+		const subject = harness()
+		await subject.beforeHeaders()
+		await subject.messageEnd("400 Bad Request")
+		gateRevision = 2
+		await subject.settled()
+		await flushReporting()
+		expect(sent).toEqual([])
 	})
 
 	it("drops two retryable failures followed by success", async () => {

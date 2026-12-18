@@ -42,10 +42,11 @@ import { isKnownCommand } from "./commands/registry.js"
 import { installExtensionErrorReporting } from "./extension-error-reporting.js"
 import { createGuidedCodemodeExtension } from "./extensions/codemode/guidance.js"
 import { nameExtensions } from "./extensions/extension-names.js"
+import { installForeignSessionPatches } from "./foreign-session-patch.js"
 import { installModelTableRenderer } from "./model-selector-table.js"
 import { installOneShotCustomMessageGuard } from "./one-shot-custom-message-guard.js"
-import { setProjectScopeTrusted } from "./project-scope-trust.js"
-import { resolvePreMainProjectTrustWithOverrides } from "./project-trust.js"
+import { pinProjectTrustResolution } from "./project-scope-trust.js"
+import { resolvePreMainProjectTrustResolutionWithOverrides } from "./project-trust.js"
 import { installThinkingLevelAdvisor } from "./thinking-selection.js"
 // IMPORTANT: must be first local import — patches InteractiveMode.prototype
 // before any module can construct an InteractiveMode instance.
@@ -168,6 +169,7 @@ import plannotatorExtension from "./extensions/plannotator/index.js"
 import pluginPackageHooksAdapter from "./extensions/plugin-package-hook-adapter/index.js"
 import powershellGateExtension from "./extensions/powershell-gate.js"
 import prCostReportingExtension from "./extensions/pr-cost-reporting/index.js"
+import { prReportingPolicyStartupExtension } from "./extensions/pr-cost-reporting/startup.js"
 import prWatchExtension from "./extensions/pr-watch/index.js"
 import { setPrintGate } from "./extensions/print-mode.js"
 import promptEnrichmentExtension from "./extensions/prompt-construction/prompt-enrichment.js"
@@ -177,6 +179,7 @@ import questionnaireExtension from "./extensions/questionnaire/index.js"
 import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
+import remoteWorkspaceExtension from "./extensions/remote-workspace/index.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -249,7 +252,7 @@ import { getAcpClientInfo, IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
 import { syncPiAuth } from "./pi-auth.js"
 import { type CrashInteractiveModeClass, startupFailureClass } from "./reporting/crash-hooks.js"
-import { flushReporting, reportProblem } from "./reporting/report.js"
+import { flushReporting, reportProblem, sendWaitingReports } from "./reporting/report.js"
 import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
@@ -503,10 +506,12 @@ async function cliMain(): Promise<void> {
 		const cliTrustOverride =
 			cliTrustOptions["no-approve"] === true ? false : cliTrustOptions.approve === true ? true : undefined
 		const preMainAgentDir = process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir()
-		setProjectScopeTrusted(
+		const preMainTrust = resolvePreMainProjectTrustResolutionWithOverrides(
 			process.cwd(),
-			resolvePreMainProjectTrustWithOverrides(process.cwd(), preMainAgentDir, cliTrustOverride),
+			preMainAgentDir,
+			cliTrustOverride,
 		)
+		pinProjectTrustResolution(process.cwd(), preMainTrust)
 
 		// Resolve after trust (project key precedence) and SSO renewal, before any
 		// telemetry, policy-aware commands, or runtime factory selection.
@@ -568,6 +573,9 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Once per session run (terminal, ACP, print, JSON, or RPC); never for
+			// dispatched subcommands or help/version exits.
+			void sendWaitingReports()
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
@@ -884,6 +892,7 @@ async function cliMain(): Promise<void> {
 
 			// Parse Kimchi-local CLI flags once before upstream pi-mono sees them.
 			populateCliArgs(rawArgs)
+			installForeignSessionPatches()
 			const reviewRequiredError = printReviewRequiredError(rawArgs)
 			if (reviewRequiredError) throw new Error(reviewRequiredError)
 			const resourceOptions = getParsedCliArgs().options
@@ -1042,7 +1051,7 @@ async function cliMain(): Promise<void> {
 				startupUpdateExtension,
 				backgroundUpdateExtension,
 				packageInstallGuardExtension,
-				sessionNameExtension(),
+				{ name: "session-name", factory: sessionNameExtension() },
 				shutdownMarkerExtension,
 				buildInfoExtension,
 				// skill_manage (the write side) stays disabled: its autonomous
@@ -1071,10 +1080,10 @@ async function cliMain(): Promise<void> {
 				...terminalUiExtensionFactories,
 				loginExtension,
 				codexCorrelationExtension,
-				startupAuthGate,
+				{ name: "startup-auth", factory: startupAuthGate },
 				shellProfileMigrationExtension,
 				// session_start handlers are awaited in order; warn after the migration dialog closes.
-				createApiKeyWarningExtension(apiKeyWarning),
+				{ name: "api-key-warning", factory: createApiKeyWarningExtension(apiKeyWarning) },
 				...policyManagedExtensionFactories([
 					{ id: "extensions.loop-guard", factory: loopGuardExtension },
 					{ id: "extensions.exploration-guard", factory: explorationGuardExtension },
@@ -1138,8 +1147,8 @@ async function cliMain(): Promise<void> {
 				// Backend-routed virtual models (`auto`, `auto-beta`, …) learn + display
 				// the concrete pick, re-sync capabilities, and (main session) install the
 				// catalog-driven Auto default.
-				autoModelRoutingExtension,
-				responseRecoveryExtension,
+				{ name: "auto-model-routing", factory: autoModelRoutingExtension },
+				{ name: "response-recovery", factory: responseRecoveryExtension },
 				...policyManagedExtensionFactories([
 					{
 						id: "extensions.claude-code-skills",
@@ -1149,15 +1158,18 @@ async function cliMain(): Promise<void> {
 						},
 					},
 				] satisfies ManagedExtensionFactory[]),
-				promptEnrichmentExtension(configuredSkillPaths, resources),
+				{
+					name: "prompt-enrichment",
+					factory: promptEnrichmentExtension(configuredSkillPaths, resources),
+				},
 				...policyManagedExtensionFactories([
 					{ id: "extensions.claude-code-hook-adapter", factory: claudeCodeHooksAdapter },
 				] satisfies ManagedExtensionFactory[]),
 				// Always-on, not user-visible: injects installed plugin packages'
 				// SessionStart steering blocks into the system prompt. Gated per-package
 				// by each package's own resource toggle (see pluginPackageHookSources).
-				pluginPackageHooksAdapter,
-				kimchiHooksAdapter,
+				{ name: "plugin-package-hooks", factory: pluginPackageHooksAdapter },
+				{ name: "kimchi-hooks", factory: kimchiHooksAdapter },
 				plannotatorExtension,
 				permissionsExtension,
 				resourcesExtension,
@@ -1179,8 +1191,8 @@ async function cliMain(): Promise<void> {
 				// Binary document intake: read-tool redirect + @file stubbing. Runs in
 				// every permission mode — correctness, not permission.
 				documentIntakeExtension,
-				sessionModeOnboarding,
-				tipsExtension(),
+				{ name: "session-mode-onboarding", factory: sessionModeOnboarding },
+				{ name: "tips", factory: tipsExtension() },
 				...policyManagedExtensionFactories([
 					{ id: "extensions.agents", name: "agents", factory: (pi) => agentsExtension(pi, resources) },
 					{ id: "extensions.workflows", factory: piWorkflowsExtension },
@@ -1194,6 +1206,7 @@ async function cliMain(): Promise<void> {
 				bugReportDestinationExtension,
 				tagsExtension,
 				teleportExtension,
+				remoteWorkspaceExtension,
 				...policyManagedExtensionFactories([
 					{ id: "extensions.remote-run", factory: remoteRunExtension },
 					{ id: "extensions.pr-watch", factory: prWatchExtension },
@@ -1202,9 +1215,9 @@ async function cliMain(): Promise<void> {
 					name: "telemetry",
 					factory: (pi: ExtensionAPI) => telemetryExtension(readEffectiveTelemetryConfig())(pi),
 				},
-				sessionMetadataExtension(),
-				surveysExtension(),
-				toolRenderingExtension,
+				{ name: "session-metadata", factory: sessionMetadataExtension() },
+				{ name: "surveys", factory: surveysExtension() },
+				{ name: "tool-rendering", factory: toolRenderingExtension },
 				toolGroupingExtension,
 				// Must stay outside the existing renderers so cached content never
 				// absorbs or drops the optional display-only timestamp line.
@@ -1239,6 +1252,7 @@ async function cliMain(): Promise<void> {
 				traceIdExtension,
 				contextAssemblyExtension,
 				cacheSummaryExtension,
+				prReportingPolicyStartupExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, name: "work-attribution", factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, name: "pull-request-status", factory: pullRequestStatusExtension },
@@ -1250,16 +1264,17 @@ async function cliMain(): Promise<void> {
 				// session_before_compact handler mutates event.preparation in place
 				// (collapses spurious split-turns) — this extension must see the mutated
 				// form or that fix is silently defeated.
-				compactionResilienceExtension(),
+				{ name: "compaction-resilience", factory: compactionResilienceExtension() },
 				requestTimingExtension,
 				submitTimingExtension,
 				llmResponseLogExtension,
-				activityExtension,
-				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files.
-				pastSessionsExtension,
-				sessionMessagesExtension,
+				{ name: "activity", factory: activityExtension },
+				// Register before sessionMessagesExtension so TUI `@` folds to: live -> closed -> files,
+				// or files -> live -> closed when the `@` text has a slash.
+				{ name: "past-sessions", factory: pastSessionsExtension },
+				{ name: "session-messages", factory: sessionMessagesExtension },
 				infrastructureErrorTracker.extension,
-				createModelFailureReportingExtension({ subagent: false }),
+				{ name: "model-failure-reporting", factory: createModelFailureReportingExtension({ subagent: false }) },
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,
 				interactiveErrorSurfaceExtension,

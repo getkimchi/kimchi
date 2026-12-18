@@ -698,8 +698,8 @@ describe("runAgent — telemetry extension", () => {
 		const autoFactories = mockDefaultResourceLoader.mock.calls[1]?.[0]?.extensionFactories ?? []
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledOnce()
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
-		expect(inlineNames(concreteFactories)).not.toContain(inferredInlineName(autoRoutingExtension))
-		expect(inlineNames(autoFactories)).toContain(inferredInlineName(autoRoutingExtension))
+		expect(inlineNames(concreteFactories)).not.toContain("auto-model-routing")
+		expect(inlineNames(autoFactories)).toContain("auto-model-routing")
 	})
 
 	it("adds the dap extension when the persona requests debug tools", async () => {
@@ -3717,14 +3717,14 @@ describe("buildInlineExtensionFactories", () => {
 		)
 
 		expect(inlineNames(factories)).toEqual([
-			"mock",
-			"mock-2",
+			"telemetry",
+			"work-attribution",
 			"request-timing",
-			expect.any(String), // model-failure reporting
-			"mock-3",
+			"model-failure-reporting",
+			"auto-model-routing",
 			"auto-system-prompt",
-			expect.any(String), // response recovery
-			"mock-4",
+			"response-recovery",
+			"mock",
 			"infrastructure-breaker",
 			"codex-correlation",
 			inferredInlineName(dapExtension),
@@ -3788,13 +3788,13 @@ describe("buildInlineExtensionFactories", () => {
 
 		const routed = buildInlineExtensionFactories(makeDeps({ model: AUTO_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
-		expect(inlineNames(routed)).toContain(inferredInlineName(autoRoutingFactory))
+		expect(inlineNames(routed)).toContain("auto-model-routing")
 		expect(routed).toHaveLength(12)
 
 		mockCreateAutoModelRoutingExtension.mockClear()
 		const concrete = buildInlineExtensionFactories(makeDeps({ model: CONCRETE_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).not.toHaveBeenCalled()
-		expect(inlineNames(concrete)).not.toContain(inferredInlineName(autoRoutingFactory))
+		expect(inlineNames(concrete)).not.toContain("auto-model-routing")
 		expect(concrete).toHaveLength(10)
 	})
 

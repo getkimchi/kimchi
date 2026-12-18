@@ -1,7 +1,7 @@
 import type { BeforeProviderHeadersEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { isKimchiGatewayBlock } from "../kimchi-provider.js"
 import { classifyLLMGatewayError } from "../llm-gateway-error.js"
-import { endReportingSession, flushReporting, reportProblem } from "../reporting/report.js"
+import { endReportingSession, flushReporting, reportingEpoch, reportProblem } from "../reporting/report.js"
 import type { ReasonOf, ReportClass } from "../reporting/sites.js"
 import { getRawErrorMessage } from "./error-preservation.js"
 
@@ -13,6 +13,7 @@ interface Failure {
 	model: string
 	routedModel?: string
 	traceId?: string
+	epoch?: number
 	attempts: number
 }
 
@@ -50,10 +51,12 @@ function traceIdFromHeaders(headers: BeforeProviderHeadersEvent["headers"] | und
 export function createModelFailureReportingExtension(options: { subagent: boolean }): (pi: ExtensionAPI) => void {
 	return (pi) => {
 		let headers: BeforeProviderHeadersEvent["headers"] | undefined
+		let requestEpoch: number | undefined
 		let failure: Failure | undefined
 
 		pi.on("before_provider_headers", (event) => {
 			try {
+				requestEpoch = reportingEpoch()
 				// Telemetry adds traceparent to this shared object after this handler.
 				headers = event.headers
 			} catch {
@@ -89,6 +92,7 @@ export function createModelFailureReportingExtension(options: { subagent: boolea
 					...(status !== undefined ? { httpStatusCode: status } : {}),
 					...(routedModel !== undefined ? { routedModel } : {}),
 					...(traceId !== undefined ? { traceId } : {}),
+					...(requestEpoch !== undefined ? { epoch: requestEpoch } : {}),
 				}
 			} catch {
 				failure = undefined
@@ -107,6 +111,7 @@ export function createModelFailureReportingExtension(options: { subagent: boolea
 					reason: current.reason,
 					class: modelFailureClass(current.reason, thirdPartyProvider),
 					...(current.traceId !== undefined ? { traceId: current.traceId } : {}),
+					...(current.epoch !== undefined ? { epoch: current.epoch } : {}),
 					values: {
 						...(current.httpStatusCode !== undefined ? { httpStatusCode: current.httpStatusCode } : {}),
 						retryable: current.retryable,

@@ -12,6 +12,7 @@ export interface ReportingGate {
 	state(): GateState
 	revision(): number
 	account(): string
+	policyKnown(): boolean
 	onChange(listener: () => void): () => void
 	dispose(): void
 }
@@ -51,6 +52,16 @@ export function createReportingGate(options: {
 		}
 	})
 
+	function policyKnown(): boolean {
+		try {
+			const kind = getOrgPolicyStatus().kind
+			const known = kind === "fresh" || kind === "cached" || kind === "no-credential"
+			return known && rememberedRevision === getOrgReportingRevision()
+		} catch {
+			return false
+		}
+	}
+
 	return {
 		state(): GateState {
 			try {
@@ -58,9 +69,7 @@ export function createReportingGate(options: {
 				if (clientName !== undefined && disabledClients.has(clientName)) return "denied"
 
 				const userEnabled = userAllowsErrorReporting(env)
-				const kind = getOrgPolicyStatus().kind
-				const known = kind === "fresh" || kind === "cached" || kind === "no-credential"
-				if (!known || rememberedRevision !== getOrgReportingRevision()) return userEnabled ? "unknown" : "denied"
+				if (!policyKnown()) return userEnabled ? "unknown" : "denied"
 				// A user-level opt-out must not override enforced company policy.
 				return enforceTelemetryEnabled(userEnabled) ? "allowed" : "denied"
 			} catch {
@@ -81,6 +90,7 @@ export function createReportingGate(options: {
 				return ""
 			}
 		},
+		policyKnown,
 		onChange(listener: () => void): () => void {
 			listeners.add(listener)
 			return () => listeners.delete(listener)

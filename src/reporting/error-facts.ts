@@ -1,4 +1,4 @@
-import { scrubText, toBasename } from "./scrub.js"
+import { toBasename } from "./scrub.js"
 
 export interface ReportFrame {
 	function?: string
@@ -10,136 +10,142 @@ export interface ReportFrame {
 export interface ErrorFacts {
 	type: string
 	code?: string
-	message?: string
 	frames?: ReportFrame[]
 }
 
-/** Classes thrown by our own code whose message is fixed text, or built only from values we chose. */
-export const OWN_FIXED_MESSAGE_ERRORS: ReadonlySet<string> = new Set()
+const ERROR_TYPE = /^[A-Z][A-Za-z0-9]{0,63}$/
+const ERROR_CODE = /^(?:E[A-Z0-9]{2,20}|ERR_[A-Z0-9_]{2,60})$/
+const FRAME_FUNCTION = /^(?:async |new )?[A-Za-z_$][\w$.<>]{0,98}$/
+const FRAME_FILENAME = /^[\w.$-]{1,80}$/
 
-const ERROR_TYPE = /^[A-Za-z_$][\w$]{0,63}$/
-const STACK_ERROR_TYPE = /^([A-Za-z_$][\w$]{0,63}): /
-const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,39}$/
-const FRAME_FUNCTION = /^[\w$.<>[\] #]{1,100}$/
-const MESSAGE_PREFIX = /^[A-Za-z][A-Za-z0-9_]{1,39}: /
-const ERROR_CODE_PREFIX = /^E[A-Z0-9]{2,}$/
-const CONSTANT_PREFIX = /^[A-Z0-9]+(?:_[A-Z0-9]+)+$/
-const PATH_TOKEN = /\S*[\\/]\S*/g
-const HOSTNAME = /\b(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*\b/gi
-
-function cleanType(error: Error): string {
-	const name = error.name || error.constructor?.name
-	return typeof name === "string" && ERROR_TYPE.test(name) ? name : "Error"
+interface ParsedFrame {
+	path: string
+	function?: string
+	lineno: number
+	colno: number
 }
 
-function cleanCode(code: unknown): string | undefined {
-	if (typeof code === "string") return ERROR_CODE.test(code) ? code : undefined
-	if (typeof code === "number" && Number.isFinite(code) && Number.isInteger(code)) return String(code)
-	return undefined
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function isQuote(value: string, index: number): boolean {
-	const character = value[index]
-	if (character === '"' || character === "`" || character === "“" || character === "”") return true
-	if (character !== "'" && character !== "‘" && character !== "’") return false
-	return !(/[A-Za-z]/.test(value[index - 1] ?? "") && /[A-Za-z]/.test(value[index + 1] ?? ""))
+export function isOwnFramePath(path: string): boolean {
+	return path.startsWith("/$bunfs/root/") || path.startsWith("B:\\~BUN\\root\\") || path.startsWith("B:/~BUN/root/")
 }
 
-/** Quoted spans often contain user files or prompts, including nested quotes. */
-function removeQuotedText(value: string): string {
-	const quotes: number[] = []
-	for (let index = 0; index < value.length; index++) {
-		if (isQuote(value, index)) quotes.push(index)
+export function cleanErrorCode(code: unknown): string | undefined {
+	return typeof code === "string" && ERROR_CODE.test(code) ? code : undefined
+}
+
+export function cleanErrorType(type: unknown, allowNonError = false): string | undefined {
+	if (allowNonError && type === "NonError") return "NonError"
+	return typeof type === "string" && ERROR_TYPE.test(type) ? type : undefined
+}
+
+/** Apply the frame allowlist shared by live errors, stored records, and Sentry events. */
+export function cleanReportFrame(value: unknown): ReportFrame | undefined {
+	if (!isObject(value) || typeof value.filename !== "string") return undefined
+	if (typeof value.lineno !== "number" || !Number.isFinite(value.lineno) || !Number.isInteger(value.lineno))
+		return undefined
+	if (typeof value.colno !== "number" || !Number.isFinite(value.colno) || !Number.isInteger(value.colno))
+		return undefined
+	const basename = toBasename(value.filename.replace(/[?#].*$/, ""))
+	return {
+		...(typeof value.function === "string" && FRAME_FUNCTION.test(value.function) ? { function: value.function } : {}),
+		filename: FRAME_FILENAME.test(basename) ? basename : "kimchi",
+		lineno: value.lineno,
+		colno: value.colno,
 	}
-	if (quotes.length === 0) return value
-	const first = quotes[0]
-	const last = quotes.length === 1 ? value.length - 1 : quotes[quotes.length - 1]
-	return `${value.slice(0, first)}<text>${value.slice(last + 1)}`
 }
 
-/** Apply the content rules shared by live errors and records loaded from disk. */
-export function scrubErrorMessage(value: string): string {
-	return scrubText(value).replace(PATH_TOKEN, "<path>").replace(HOSTNAME, "<host>")
-}
-
-function cleanMessage(message: string, own: boolean): string {
-	const firstLine = message.split(/\r?\n/, 1)[0]
-	if (own) return scrubText(firstLine).slice(0, 200)
-
-	let value = removeQuotedText(firstLine.trim().slice(0, 1000))
-	value = scrubErrorMessage(value)
-
-	let prefix = ""
-	let rest = value
-	const match = MESSAGE_PREFIX.exec(value)
-	const word = match?.[0].slice(0, -2)
-	if (
-		match &&
-		word &&
-		(/(?:Error|Exception)$/.test(word) || ERROR_CODE_PREFIX.test(word) || CONSTANT_PREFIX.test(word))
-	) {
-		prefix = match[0]
-		rest = value.slice(prefix.length)
+/** Rebuild persisted facts without retaining legacy exception messages. */
+export function parseErrorFacts(value: unknown): ErrorFacts | undefined {
+	if (!isObject(value)) return undefined
+	const type = cleanErrorType(value.type, true)
+	if (type === undefined) return undefined
+	const code = cleanErrorCode(value.code)
+	const error: ErrorFacts = { type, ...(code !== undefined ? { code } : {}) }
+	if (Array.isArray(value.frames)) {
+		error.frames = value.frames
+			.slice(0, 50)
+			.map(cleanReportFrame)
+			.filter((frame): frame is ReportFrame => frame !== undefined)
 	}
-	const cut = rest.search(/:| \(/)
-	if (cut >= 0) rest = rest.slice(0, cut)
-	return `${prefix}${rest.trimEnd()}`.replace(/\d+/g, "<n>").slice(0, 200)
+	return error
 }
 
-function parseFrames(stack: string): ReportFrame[] {
-	const frames: ReportFrame[] = []
-	for (const line of stack.slice(0, 64_000).split(/\r?\n/)) {
-		if (frames.length >= 50) break
-		if (line.length > 1000) continue
-		const withFunction = /^\s*at\s+(?:async\s+)?(.+?)\s+\((.+):(\d+):(\d+)\)\s*$/.exec(line)
-		const withoutFunction = /^\s*at\s+(.+):(\d+):(\d+)\s*$/.exec(line)
-		const filename = withFunction?.[2] ?? withoutFunction?.[1]
-		const lineText = withFunction?.[3] ?? withoutFunction?.[2]
-		const columnText = withFunction?.[4] ?? withoutFunction?.[3]
-		if (!filename || !lineText || !columnText) continue
-		const lineno = Number(lineText)
-		const colno = Number(columnText)
-		if (!Number.isFinite(lineno) || !Number.isFinite(colno)) continue
-		const functionName = withFunction?.[1]?.trim()
-		frames.push({
-			...(functionName && FRAME_FUNCTION.test(functionName) ? { function: functionName } : {}),
-			filename: toBasename(filename.replace(/[?#].*$/, "")),
-			lineno,
-			colno,
-		})
+function parseFrameLine(line: string): ParsedFrame | undefined {
+	if (line.length > 1000) return undefined
+	const withFunction = /^\s*at\s+(.+?)\s+\((.+):(\d+):(\d+)\)\s*$/.exec(line)
+	const withoutFunction = /^\s*at\s+(.+):(\d+):(\d+)\s*$/.exec(line)
+	const path = withFunction?.[2] ?? withoutFunction?.[1]
+	const lineText = withFunction?.[3] ?? withoutFunction?.[2]
+	const columnText = withFunction?.[4] ?? withoutFunction?.[3]
+	if (!path || !lineText || !columnText) return undefined
+	const lineno = Number(lineText)
+	const colno = Number(columnText)
+	if (!Number.isFinite(lineno) || !Number.isFinite(colno)) return undefined
+	const functionName = withFunction?.[1]?.trim()
+	return {
+		path,
+		...(functionName !== undefined ? { function: functionName } : {}),
+		lineno,
+		colno,
 	}
-	return frames
 }
 
-function describeErrorParts(type: string, message: unknown, stack: unknown, own: boolean, code?: string): ErrorFacts {
-	const facts: ErrorFacts = {
-		type,
-		...(code !== undefined ? { code } : {}),
+function stackFacts(
+	stack: string,
+	isOwnFrame: (path: string) => boolean,
+): { firstFrameOwn: boolean; frames: ReportFrame[] } {
+	if (stack.length > 64_000) return { firstFrameOwn: false, frames: [] }
+	const lines = stack.split(/\r?\n/)
+	while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop()
+	const parsed: ParsedFrame[] = []
+	for (let index = lines.length - 1; index >= 0; index--) {
+		const frame = parseFrameLine(lines[index])
+		if (frame === undefined) break
+		parsed.unshift(frame)
 	}
-	if (typeof message === "string") facts.message = cleanMessage(message, own)
-	if (typeof stack === "string") {
-		const frames = parseFrames(stack)
-		if (frames.length > 0) facts.frames = frames
+	const frames = parsed
+		.filter((frame) => isOwnFrame(frame.path))
+		.slice(0, 50)
+		.map((frame) =>
+			cleanReportFrame({
+				function: frame.function,
+				filename: frame.path,
+				lineno: frame.lineno,
+				colno: frame.colno,
+			}),
+		)
+		.filter((frame): frame is ReportFrame => frame !== undefined)
+	return {
+		firstFrameOwn: parsed.length > 0 && isOwnFrame(parsed[0].path),
+		frames,
 	}
-	return facts
 }
 
-export function describeErrorText(message: unknown, stack: unknown): ErrorFacts {
+export function describeErrorText(stack: string, isOwnFrame: (path: string) => boolean = isOwnFramePath): ErrorFacts {
 	try {
-		const firstLine = typeof stack === "string" ? stack.split(/\r?\n/, 1)[0] : ""
-		const type = STACK_ERROR_TYPE.exec(firstLine)?.[1] ?? "Error"
-		return describeErrorParts(type, message, stack, false)
+		const parsed = stackFacts(stack, isOwnFrame)
+		return { type: "Error", ...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}) }
 	} catch {
 		return { type: "Error" }
 	}
 }
 
-export function describeError(error: unknown, ownErrors: ReadonlySet<string> = OWN_FIXED_MESSAGE_ERRORS): ErrorFacts {
+export function describeError(error: unknown, isOwnFrame: (path: string) => boolean = isOwnFramePath): ErrorFacts {
 	try {
 		if (!(error instanceof Error)) return { type: "NonError" }
-		const type = cleanType(error)
-		const code = cleanCode((error as Error & { code?: unknown }).code)
-		return describeErrorParts(type, error.message, error.stack, ownErrors.has(type), code)
+		const code = cleanErrorCode((error as Error & { code?: unknown }).code)
+		if (typeof error.stack !== "string") return { type: "Error", ...(code !== undefined ? { code } : {}) }
+		const parsed = stackFacts(error.stack, isOwnFrame)
+		const type = parsed.firstFrameOwn ? (cleanErrorType(error.name) ?? "Error") : "Error"
+		return {
+			type,
+			...(code !== undefined ? { code } : {}),
+			...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}),
+		}
 	} catch {
 		return { type: "Error" }
 	}

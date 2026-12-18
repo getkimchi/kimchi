@@ -42,7 +42,7 @@ function extensionError(overrides: Partial<ExtensionError> = {}): ExtensionError
 }
 
 describe("installExtensionErrorReporting", () => {
-	it("reports scrubbed string facts before calling the original listener with the same error", async () => {
+	it("reports stack-only string facts before calling the original listener with the same error", async () => {
 		const original = vi.fn()
 		const { listener } = await boundListener(original)
 		const error = extensionError()
@@ -54,7 +54,7 @@ describe("installExtensionErrorReporting", () => {
 			reason: "handler_failed",
 			class: "issue",
 			sessionId: SESSION_ID,
-			errorText: { message: error.error, stack: error.stack },
+			errorText: { stack: error.stack },
 			values: { extension: "example", event: "message_end" },
 		})
 		expect(original).toHaveBeenCalledExactlyOnceWith(error)

@@ -1,11 +1,16 @@
 import type { InlineExtension } from "@earendil-works/pi-coding-agent"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { composeAcpExtensionFactories } from "../modes/acp/session-resource-loader.js"
 import { reportProblem } from "../reporting/report.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
-import { nameExtensions } from "./extension-names.js"
+import { createInteractiveTimeBudget } from "./agents/interactive-time-budget.js"
+import { buildInlineExtensionFactories } from "./agents/manager/agent-runner.js"
+import { nameExtensions, unstableExtensionNames } from "./extension-names.js"
 import mcpAdapterExtension from "./mcp/index.js"
 
 vi.mock("../reporting/report.js", () => ({ reportProblem: vi.fn() }))
+// The policy wrapper supplies this factory's name; avoid Vitest parsing its Markdown behaviour bodies.
+vi.mock("./behaviours/index.js", () => ({ default: function behavioursExtension() {} }))
 
 const reportProblemMock = vi.mocked(reportProblem)
 
@@ -46,7 +51,7 @@ describe("nameExtensions", () => {
 		expect(reportProblemMock).not.toHaveBeenCalled()
 	})
 
-	it("names object entries with empty or blank names and preserves other given names", () => {
+	it("tracks positional names for entries without a usable name and preserves given names", () => {
 		const entries = nameExtensions([
 			{ name: "", factory: () => {} },
 			{ name: " \t\n", factory: () => {} },
@@ -54,6 +59,7 @@ describe("nameExtensions", () => {
 		])
 
 		expect(entries).toMatchObject([{ name: "unnamed-1" }, { name: "unnamed-2" }, { name: " fixed " }])
+		expect(unstableExtensionNames()).toEqual(expect.arrayContaining(["unnamed-1", "unnamed-2"]))
 	})
 
 	it("deduplicates every source of the same name", () => {
@@ -118,16 +124,13 @@ describe("nameExtensions", () => {
 		if (typeof entry === "function") throw new Error("expected a named extension")
 
 		await expect(entry.factory(createExtensionApi().api)).rejects.toBe(error)
-		expect(reportProblemMock).toHaveBeenCalledExactlyOnceWith(
-			{
-				site: "extension_load",
-				reason: "failed",
-				class: "issue",
-				values: { extension: "broken_extension" },
-				error,
-			},
-			{ persist: true },
-		)
+		expect(reportProblemMock).toHaveBeenCalledExactlyOnceWith({
+			site: "extension_load",
+			reason: "failed",
+			class: "issue",
+			values: { extension: "broken_extension" },
+			error,
+		})
 	})
 
 	it("reports and rethrows the same asynchronous factory error", async () => {
@@ -145,7 +148,54 @@ describe("nameExtensions", () => {
 		await expect(entry.factory(createExtensionApi().api)).rejects.toBe(error)
 		expect(reportProblemMock).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ values: { extension: "async-broken" }, error }),
-			{ persist: true },
 		)
+	})
+
+	it("gives every real subagent and ACP extension a stable explicit name", () => {
+		const scenarios = new Map<string, InlineExtension[]>()
+		function workerPermissionsExtension() {}
+		const acpBase: InlineExtension[] = [{ name: "acp-base", factory: workerPermissionsExtension }]
+
+		for (const optional of [false, true]) {
+			const timeBudget = { budget: createInteractiveTimeBudget(900, Date.now()) }
+			try {
+				scenarios.set(
+					`subagent optional=${optional}`,
+					buildInlineExtensionFactories({
+						effectiveMaxDuration: optional ? 60 : 0,
+						timeBudget,
+						type: "General-Purpose",
+						workerPermissionsExtension,
+						parentSessionId: "parent-session",
+						model: undefined,
+						toolNames: optional ? ["read", "debug_state_at"] : ["read", "bash"],
+						costPerPrEnabled: optional,
+						mcpAppsEnabled: optional,
+						effectiveExtensions: optional,
+						effectiveCwd: "/workspace",
+						buildSystemPrompt: () => "System prompt",
+					}),
+				)
+			} finally {
+				timeBudget.budget.dispose()
+			}
+
+			const mcpExtension = optional ? mcpAdapterExtension : undefined
+			const subagentExtension: InlineExtension | undefined = optional
+				? { name: "subagent", factory: workerPermissionsExtension }
+				: undefined
+			scenarios.set(`acp optional=${optional}`, composeAcpExtensionFactories(acpBase, mcpExtension, subagentExtension))
+		}
+
+		const invalid = [...scenarios].flatMap(([scenario, extensions]) =>
+			extensions.flatMap((extension, index) => {
+				if (typeof extension === "function") return [`${scenario}: unnamed function at ${index}`]
+				const { name } = extension
+				return name === "default" || name.endsWith("_default") || name.startsWith("unnamed-")
+					? [`${scenario}: ${name} at ${index}`]
+					: []
+			}),
+		)
+		expect(invalid).toEqual([])
 	})
 })

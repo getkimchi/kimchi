@@ -1,9 +1,11 @@
 import { lstat, realpath } from "node:fs/promises"
-import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { ExtensionAPI, ExtensionContext, InlineExtension, ToolCallEvent } from "@earendil-works/pi-coding-agent"
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { RST_FG, resolvedSemanticFg } from "../../ansi.js"
+import { resolveAuxiliaryFilesDir } from "../../auxiliary-files/resolver.js"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { isExistingDirectory } from "../../fs-paths.js"
 import { onOrgPolicyChange } from "../../org-policy.js"
@@ -62,6 +64,7 @@ import {
 } from "../prompt-construction/tool-visibility.js"
 import { buildRemotePlanPromptWithIntent } from "../remote-run/prompt-builder.js"
 import { isRemoteRunEnabled, runCloudAgent } from "../remote-run/runner.js"
+import { getYoloWarning } from "../remote-workspace/promo.js"
 import { safeSendMessage } from "../safe-send.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { isStaleCtxError } from "../stale-ctx.js"
@@ -98,10 +101,14 @@ import {
 	PERMISSIONS_ENV_KEY,
 } from "./constants.js"
 import { createEscalatedTerminalInteraction, type EscalatedPromptResult } from "./escalated-interaction.js"
+import { takeForeignForkSanitizationCount } from "./foreign-session-log.js"
 import { flagModeFromOptions, resolveMode } from "./mode.js"
 import {
+	bindPermissionModeToFile,
 	clearInitialPermissionMode,
+	dropPermissionModeOfOtherFile,
 	getPermissionMode,
+	getPersistedPermissionMode,
 	type InitialPermissionModeRegistration,
 	persistPermissionModeIfChanged,
 	recordInitialPermissionMode,
@@ -159,6 +166,15 @@ import { routeApproval, routeQuestionnaire } from "./requester-registry.js"
 import { evaluateRules, parseRules, stringifyRule } from "./rules.js"
 import { SessionMemory } from "./session-memory.js"
 import { canPromptThroughSession, resolveSessionPermissionPrompter } from "./session-prompter-registry.js"
+import {
+	finishSessionLaunch,
+	getLaunchSessionRestoreOrigin,
+	isCleanedCopy,
+	isForeignSession,
+	isManagedSessionFile,
+	isSessionImportActive,
+	markForeignSession,
+} from "./session-restore-origin.js"
 import {
 	executableName,
 	hasHiddenShellEffects,
@@ -861,6 +877,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	// the script, not the model); this root backs the write/edit denial that
 	// keeps the load path unplantable.
 	let bundledSkillCliRoot: string | null = null
+	let bridgeBundleRoot: string | null = null
 	let appliedPermissionMode: PermissionModeState | undefined
 	let applyingPermissionMode = false
 	let cliMode: PermissionMode | undefined
@@ -1173,16 +1190,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// instead of the yolo-mode wording, which is only true without it.
 			// LENGTH CONSTRAINT: the yolo wording shares the TUI info line with
 			// the update-restart notice ("Update installed · Restart to update");
-			// the e2e test renders both at 160 columns, so keep this string short
-			// enough for the notice to fit beside it (see
+			// the e2e test renders both at 160 columns, so the yolo string must
+			// stay at 122 characters or less for the notice to fit beside it (see
 			// tests/e2e/tui/update-restart-notice.test.ts).
-			const dangerBypass = isDangerBypass()
-			ctx.ui.setStatus(
-				"permissions-warning",
-				dangerBypass
-					? "WARNING: ALL permission checks disabled, including your deny rules. Use only in throwaway/sandbox environments."
-					: "WARNING: prompts and classifier disabled in yolo mode. Your deny rules still apply. For sandbox use only.",
-			)
+			ctx.ui.setStatus("permissions-warning", getYoloWarning(isDangerBypass(), ctx.mode))
 		} else if (!hasExecutableMode()) {
 			// Org policy is plan-only: no approved plan can ever proceed to
 			// execution and shift+tab has nowhere to go. Surface that from session
@@ -1374,8 +1385,10 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	}
 
 	let unsubscribePolicy: (() => void) | undefined
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		bundledSkillCliRoot = resolveBundledSkillsDir()
+		const bridgeDir = join(resolveAuxiliaryFilesDir(process.env, homedir(), process.execPath), "bridge")
+		bridgeBundleRoot = bridgeDir
 		if (isWorker) {
 			// Keep child approvals and the last parent snapshot across runs of the
 			// same child. Resume may follow fork adoption, when the old parent
@@ -1429,13 +1442,33 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		session.addMany(parseRules(loaded.denyBySource.cli, "deny", "cli"))
 
 		// YOLO mode: --yolo and --dangerously-skip-permissions both set yolo mode (no classifier, auto-approve all)
-		cliMode = flagModeFromOptions(getParsedCliArgs().options)
+		const cliOptions = getParsedCliArgs().options
+		cliMode = flagModeFromOptions(cliOptions)
+		const isImport = event.reason === "resume" && isSessionImportActive()
+		const isLaunch = event.reason === undefined || event.reason === "startup"
+		const isForeignLaunch =
+			isLaunch && getLaunchSessionRestoreOrigin(cliOptions) === "foreign" && !isCleanedCopy(ctx.sessionManager)
+		// After a foreign open, the session selector lists the files next to it.
+		const sessionFile = ctx.sessionManager.getSessionFile()
+		const isForeignResume = event.reason === "resume" && sessionFile !== undefined && !isManagedSessionFile(sessionFile)
+		if (isImport || isForeignLaunch || isForeignResume) {
+			markForeignSession(ctx.sessionManager)
+		}
+		if (isLaunch) finishSessionLaunch(ctx.sessionManager)
 
-		const initial = resolveInitialPermissionModeDetailed(ctx.sessionManager, permissionsEnvFlag, cliMode, loaded)
+		const sessionId = ctx.sessionManager.getSessionId()
+		// Consent to yolo in one file must not cover another file with the same ID.
+		dropPermissionModeOfOtherFile(sessionId, sessionFile)
+		const initial = resolveInitialPermissionModeDetailed(
+			ctx.sessionManager,
+			permissionsEnvFlag,
+			cliMode,
+			loaded,
+			isForeignSession(ctx.sessionManager) ? "foreign" : "kimchi-owned",
+		)
 		if (initialPermissionModeRegistration) {
 			clearInitialPermissionMode(initialPermissionModeRegistration.sessionId, initialPermissionModeRegistration)
 		}
-		const sessionId = ctx.sessionManager.getSessionId()
 		initialPermissionModeRegistration = recordInitialPermissionMode(sessionId, initial)
 		const current: PermissionModeState =
 			initial.requested === initial.state.mode ? initial.state : { ...initial.state, reason: "org_policy" }
@@ -1462,6 +1495,43 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			)
 		}
 		changeMode(ctx, current.mode, current, "session_start")
+		bindPermissionModeToFile(sessionId, sessionFile)
+
+		if (initial.foreignYoloDowngraded) {
+			notifyUser(
+				ctx,
+				`mode "yolo" from this foreign session was not restored; starting in "${current.mode}". Use a launch flag, KIMCHI_PERMISSIONS=yolo, or an explicit mode change to opt in.`,
+				"warning",
+			)
+		}
+		// A file imported in place is a managed session from now on. Record the safe
+		// mode even when a launch flag wins, or a later resume would restore the yolo.
+		const safeMode = clampMode(loaded.config.defaultMode)
+		const importKeepsYolo =
+			isImport &&
+			safeMode !== "yolo" &&
+			getPersistedPermissionMode(ctx.sessionManager, (state) => state.initiatedBy === "user")?.mode === "yolo"
+		if (initial.foreignYoloDowngraded || importKeepsYolo) {
+			try {
+				persistPermissionModeIfChanged(
+					ctx.sessionManager,
+					pi.appendEntry,
+					{ mode: safeMode, source: "runtime", initiatedBy: "user" },
+					"foreign_session_downgrade",
+				)
+			} catch {
+				notifyUser(
+					ctx,
+					isImport
+						? 'permissions: could not record a safe mode in the imported session; resuming it later may start in "yolo".'
+						: "permissions: could not record the foreign-session downgrade; it will be checked again on the next open.",
+					"warning",
+				)
+			}
+		}
+		if (takeForeignForkSanitizationCount(sessionId) > 0) {
+			notifyUser(ctx, 'Saved "yolo" permission entries from the foreign session were not imported.', "warning")
+		}
 
 		// Self-heal stale Plan profile recordings. A session that ENDED while
 		// still in plan mode leaves its profile recorded and its surface restricted:
@@ -2204,6 +2274,25 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				return {
 					block: true,
 					reason: `Blocked: ${toolName} inside the bundled skills directory is not allowed — it is the trust anchor for auto-allowed skill commands.`,
+				}
+			}
+		}
+
+		// The reconciliation worker starts from this folder and receives the user's
+		// tokens, so the agent must never populate or overwrite it with file tools.
+		// Coverage is write/edit-only, like the skills tree above; shell writes stay
+		// behind the classifier.
+		if ((toolName === "write" || toolName === "edit") && bridgeBundleRoot !== null) {
+			const bundleRoot = bridgeBundleRoot
+			if (
+				writeEditTargetPaths(input).some((target) =>
+					isUnderBundledSkillsDir(target, bundleRoot, ctx.cwd, { allowMissingRoot: true }),
+				)
+			) {
+				emitToolDecision(pi, event, getRuntimePermissionMode().mode, "reject", "bridge_bundle_dir_deny")
+				return {
+					block: true,
+					reason: `Blocked: ${toolName} inside the bundled work-reporting directory is not allowed — Kimchi loads its reconciliation worker from it.`,
 				}
 			}
 		}

@@ -56,16 +56,31 @@ describe("startup failure classification", () => {
 		expect(startupFailureClass(Object.assign(new Error("stopped"), { name }))).toBe("handled")
 	})
 
+	it.each([
+		"TypeError",
+		"ReferenceError",
+		"RangeError",
+		"AssertionError",
+	])("treats programming error %s as an issue", (name) => {
+		expect(startupFailureClass(Object.assign(new Error("bug"), { name }))).toBe("issue")
+	})
+
+	it("finds a programming error in the cause chain", () => {
+		const failure = new TypeError("bug")
+		const wrapped = new Error("wrapper", { cause: failure })
+		expect(startupFailureClass(wrapped)).toBe("issue")
+	})
+
 	it("checks five errors in the cause chain", () => {
 		const failure = Object.assign(new Error("network"), { code: "ECONNREFUSED" })
 		let wrapped: Error = failure
 		for (let depth = 0; depth < 4; depth++) wrapped = new Error("wrapper", { cause: wrapped })
 		expect(startupFailureClass(wrapped)).toBe("handled")
-		expect(startupFailureClass(new Error("outside the chain", { cause: wrapped }))).toBe("issue")
+		expect(startupFailureClass(new Error("outside the chain", { cause: wrapped }))).toBe("handled")
 	})
 
-	it("keeps unexpected and hostile failures as issues", () => {
-		expect(startupFailureClass(new Error("bug"))).toBe("issue")
+	it("treats non-programming and hostile failures as handled", () => {
+		expect(startupFailureClass(new Error("user input"))).toBe("handled")
 		expect(
 			startupFailureClass(
 				new Proxy(
@@ -77,7 +92,7 @@ describe("startup failure classification", () => {
 					},
 				),
 			),
-		).toBe("issue")
+		).toBe("handled")
 	})
 })
 
@@ -198,6 +213,19 @@ describe("process crash reporting", () => {
 		expect(reject).toHaveBeenCalledWith(error)
 	})
 
+	it.each(["EPIPE", "ECONNRESET"])("does not report a swallowed %s rejection as a crash", (code) => {
+		const crashProcess = new FakeProcess()
+		const reject = vi.fn()
+		installCrashHooks({ process: crashProcess, reject })
+		const error = Object.assign(new Error("reader closed"), { code })
+
+		crashProcess.emit("unhandledRejection", error)
+
+		expect(reportProblemMock).not.toHaveBeenCalled()
+		expect(reject).toHaveBeenCalledExactlyOnceWith(error)
+		expect(crashProcess.listenerCount("unhandledRejection")).toBe(0)
+	})
+
 	it("reports a rejection only once when rejecting again reaches the monitor", () => {
 		const crashProcess = new FakeProcess()
 		const reject = vi.fn((reason: unknown) => crashProcess.emit("uncaughtExceptionMonitor", reason))
@@ -234,7 +262,7 @@ describe("process crash reporting", () => {
 		expect(reject).not.toHaveBeenCalled()
 	})
 
-	it("only reports when another unhandledRejection listener owns the outcome", () => {
+	it("does not report when another unhandledRejection listener owns the outcome", () => {
 		const crashProcess = new FakeProcess()
 		crashProcess.on("unhandledRejection", () => {})
 		crashProcess.on("uncaughtException", () => {})
@@ -243,10 +271,7 @@ describe("process crash reporting", () => {
 
 		expect(() => crashProcess.emit("unhandledRejection", "not an error")).not.toThrow()
 
-		expect(reportProblemMock).toHaveBeenCalledWith(
-			{ site: "crash", reason: "unhandled_rejection", class: "issue", error: "not an error" },
-			{ persist: true },
-		)
+		expect(reportProblemMock).not.toHaveBeenCalled()
 		expect(crashProcess.listenerCount("unhandledRejection")).toBe(2)
 		expect(reject).not.toHaveBeenCalled()
 	})

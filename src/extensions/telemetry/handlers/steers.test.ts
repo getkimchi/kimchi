@@ -31,6 +31,7 @@ const AMBIENT_BARE_KEYS = new Set([
 	"client",
 	"source",
 	"session_type",
+	"session_location",
 	"session_type_changed",
 	"previous_session_type",
 	"ferment_id",

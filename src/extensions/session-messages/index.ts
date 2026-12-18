@@ -68,6 +68,7 @@ import {
 } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { readJsonCached } from "../../config/json.js"
+import { mergeSessions } from "../../shared/at-list-order.js"
 import { refreshGitBranch } from "../../utils.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { listSubagents, messageSubagent } from "../agents/index.js"
@@ -471,7 +472,7 @@ function typedTag(before: string): string | undefined {
 }
 
 /** A session's ref: the last six hex digits of its id (Pi ids are UUIDv7, so the first ones are a timestamp). */
-const refOf = (sessionId: string) => sessionId.slice(-6)
+export const refOf = (sessionId: string) => sessionId.slice(-6)
 
 /** ACP's @ list runs outside the extension and must exclude this instance's actual inbox. */
 const inboxRefs = new WeakMap<ExtensionContext["sessionManager"], string>()
@@ -1326,7 +1327,7 @@ export function createSessionMessagesExtension(
 			)
 		}
 
-		/** Live sessions head the @ list, each with its branch, state and folder. */
+		/** Live sessions head the @ list unless the active token contains a slash. */
 		const withSessions = (current: AutocompleteProvider): AutocompleteProvider => ({
 			triggerCharacters: current.triggerCharacters,
 			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
@@ -1376,7 +1377,7 @@ export function createSessionMessagesExtension(
 						},
 					]
 				})
-				return sessions.length > 0 ? { prefix, items: [...sessions, ...(files?.items ?? [])] } : files
+				return sessions.length > 0 ? { prefix, items: mergeSessions(prefix, sessions, files?.items ?? []) } : files
 			},
 		})
 

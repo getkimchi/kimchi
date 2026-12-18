@@ -1,5 +1,8 @@
+import { isBrokenPipeError } from "../broken-pipe.js"
 import { reportProblem } from "./report.js"
 import type { ReportClass } from "./sites.js"
+
+const PROGRAMMING_ERROR_TYPES = new Set(["TypeError", "ReferenceError", "RangeError", "AssertionError"])
 
 const EXPECTED_STARTUP_CODES = new Set([
 	"ECONNREFUSED",
@@ -12,7 +15,7 @@ const EXPECTED_STARTUP_CODES = new Set([
 	"UND_ERR_CONNECT_TIMEOUT",
 ])
 
-/** Expected connectivity failures are handled signals rather than product issues. */
+/** Only programmer errors are product issues; user and operational failures are handled. */
 export function startupFailureClass(error: unknown): ReportClass {
 	let current = error
 	for (let depth = 0; depth < 5; depth++) {
@@ -20,6 +23,7 @@ export function startupFailureClass(error: unknown): ReportClass {
 		try {
 			const code = (current as { code?: unknown }).code
 			const name = (current as { name?: unknown }).name
+			if (typeof name === "string" && PROGRAMMING_ERROR_TYPES.has(name)) return "issue"
 			if (
 				(typeof code === "string" &&
 					(EXPECTED_STARTUP_CODES.has(code) || code.startsWith("CERT_") || code.startsWith("ERR_TLS_"))) ||
@@ -33,7 +37,7 @@ export function startupFailureClass(error: unknown): ReportClass {
 			break
 		}
 	}
-	return "issue"
+	return "handled"
 }
 
 type CrashKind = "uncaught_exception" | "fatal_error"
@@ -115,8 +119,9 @@ function installProcessHooks(crashProcess: CrashProcess, reject: (reason: unknow
 
 	const onUnhandledRejection = (error: unknown): void => {
 		try {
-			reportCrash("unhandled_rejection", error)
-			if (crashProcess.listenerCount("unhandledRejection") > 1) return
+			const ownedByAnotherListener = crashProcess.listenerCount("unhandledRejection") > 1
+			if (!isBrokenPipeError(error) && !ownedByAnotherListener) reportCrash("unhandled_rejection", error)
+			if (ownedByAnotherListener) return
 			if (crashProcess.listenerCount("uncaughtException") > 0) {
 				rethrownRejection = { reason: error }
 				throw error

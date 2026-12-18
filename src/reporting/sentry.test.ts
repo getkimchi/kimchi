@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -97,6 +98,7 @@ function attribute(log: Record<string, unknown>, name: string): unknown {
 
 afterEach(() => {
 	resetReportingForTests()
+	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
@@ -142,6 +144,7 @@ describe("Sentry destination", () => {
 		})
 		expect(logs[0]).toMatchObject({ body: "model_request: provider_5xx", level: "error" })
 		expect(attribute(logs[0], "harnessVersion")).toBe("1.2.3")
+		expect(attribute(logs[0], "occurredAt")).toBe(NOW)
 	})
 
 	it("marks repeat summaries and retains the repeat count", async () => {
@@ -161,7 +164,6 @@ describe("Sentry destination", () => {
 				error: {
 					type: "Error",
 					code: "ENOENT",
-					message: "Command failed",
 					frames: [
 						{ function: "inner", filename: "inner.ts", lineno: 1, colno: 2 },
 						{ function: "outer", filename: "outer.ts", lineno: 3, colno: 4 },
@@ -176,7 +178,7 @@ describe("Sentry destination", () => {
 				values: [
 					{
 						type: "Error",
-						value: "Command failed",
+						value: "ENOENT",
 						stacktrace: {
 							frames: [
 								{ function: "outer", filename: "outer.ts", lineno: 3, colno: 4 },
@@ -194,7 +196,7 @@ describe("Sentry destination", () => {
 		const subject = fixture(() => false)
 		subject.destination.send(record())
 		subject.destination.send(record({ class: "handled" }))
-		await subject.destination.flush(1000)
+		await expect(subject.destination.flush(1000)).resolves.toBe(false)
 		expect(subject.sinkPath && existsSync(subject.sinkPath)).toBe(false)
 	})
 
@@ -217,6 +219,7 @@ describe("Sentry destination", () => {
 				state: () => "allowed",
 				revision: () => revision,
 				account: () => accountHash,
+				policyKnown: () => true,
 				onChange: () => () => {},
 				dispose: () => {},
 			},
@@ -277,11 +280,75 @@ describe("Sentry destination", () => {
 		vi.stubGlobal("fetch", fetchMock)
 		const subject = fixture(() => true, false)
 		subject.destination.send(record())
-		await expect(subject.destination.flush(1000)).resolves.toBe(true)
+		await expect(subject.destination.flush(1000)).resolves.toBe(false)
 		expect(fetchMock).toHaveBeenCalledWith(
 			expect.stringContaining("localhost"),
 			expect.objectContaining({ method: "POST" }),
 		)
+	})
+
+	it("confirms delivery only for 2xx responses and resets outcomes after each flush", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(null, { status: 500 }))
+			.mockResolvedValueOnce(new Response(null, { status: 204 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await expect(subject.destination.flush(1000)).resolves.toBe(false)
+		subject.destination.send(record())
+		await expect(subject.destination.flush(1000)).resolves.toBe(true)
+	})
+
+	it("aborts a request after 30 seconds without a flush", async () => {
+		vi.useFakeTimers()
+		let requestSignal: AbortSignal | undefined
+		let requestStartedAt = 0
+		const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			requestStartedAt = Date.now()
+			requestSignal = init?.signal ?? undefined
+			return new Promise<Response>((_resolve, reject) => {
+				requestSignal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true })
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+		expect(subject.destination.inFlightRequests()).toBe(1)
+
+		await vi.advanceTimersByTimeAsync(Math.max(0, requestStartedAt + 29_999 - Date.now()))
+		expect(requestSignal?.aborted).toBe(false)
+		expect(subject.destination.inFlightRequests()).toBe(1)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(requestSignal?.aborted).toBe(true)
+		expect(subject.destination.inFlightRequests()).toBe(0)
+	})
+
+	it("aborts every in-flight request when the flush budget expires", async () => {
+		const server = createServer((_request, _response) => {
+			// Deliberately never answer; the destination must abort this request.
+		})
+		try {
+			await new Promise<void>((resolve, reject) => {
+				server.once("error", reject)
+				server.listen(0, "127.0.0.1", () => resolve())
+			})
+			const address = server.address()
+			if (address === null || typeof address === "string") throw new Error("missing test server address")
+			const destination = createSentryDestination({
+				dsn: `http://public@127.0.0.1:${address.port}/1`,
+				release: "1.2.3",
+				environment: "test",
+				canSend: () => true,
+			})
+			destination.send(record())
+			await expect(destination.flush(25)).resolves.toBe(false)
+			expect(destination.inFlightRequests()).toBe(0)
+		} finally {
+			server.closeAllConnections()
+			await new Promise<void>((resolve) => server.close(() => resolve()))
+		}
 	})
 
 	it("does not serialize user or network identity data", async () => {
@@ -329,6 +396,7 @@ describe("Sentry content boundaries", () => {
 				state: () => "allowed",
 				revision: () => 1,
 				account: () => "AccountA",
+				policyKnown: () => true,
 				onChange: () => () => {},
 				dispose: () => {},
 			},
@@ -352,6 +420,44 @@ describe("Sentry content boundaries", () => {
 		const raw = readFileSync(subject.sinkPath, "utf-8")
 		for (const { seed } of seeds) expect(raw).not.toContain(seed)
 		expect(raw).not.toContain("/Users/privateStackSeed")
+	})
+
+	it("omits multiline message text and frame-looking message filenames from the sink", async () => {
+		const subject = fixture()
+		resetReportingForTests()
+		initReporting({
+			gate: {
+				state: () => "allowed",
+				revision: () => 1,
+				account: () => "AccountA",
+				policyKnown: () => true,
+				onChange: () => () => {},
+				dispose: () => {},
+			},
+			facts,
+			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			loadDestination: async () => subject.destination,
+		})
+		const error = new Error("unused")
+		error.stack = [
+			"Error privatePlainMessageToken904",
+			"    at messageFrame (/$bunfs/root/privateTokenFilename831.js:1:2)",
+			"last line privateMultilineToken227",
+			"    at run (/$bunfs/root/safe.js:3:4)",
+		].join("\n")
+		reportProblem({
+			sessionId: SESSION_ID,
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			error,
+		})
+		await flushReporting()
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const raw = readFileSync(subject.sinkPath, "utf8")
+		for (const token of ["privatePlainMessageToken904", "privateTokenFilename831.js", "privateMultilineToken227"])
+			expect(raw).not.toContain(token)
+		expect(raw).toContain("safe.js")
 	})
 
 	it("rebuilds a stuffed event from allowed and scrubbed fields only", () => {
@@ -436,7 +542,7 @@ describe("Sentry content boundaries", () => {
 				values: [
 					{
 						type: "Error",
-						value: "<path>",
+						value: "",
 						stacktrace: { frames: [{ filename: "file.ts", function: "run", lineno: 1, colno: 2 }] },
 					},
 				],
@@ -506,6 +612,7 @@ describe("Sentry content boundaries", () => {
 				unknown: "private",
 				"sentry.release": "1.2.3",
 				"sentry.message.template": "privateSeed@example.com",
+				occurredAt: NOW,
 			},
 			severityNumber: 13,
 			extra: "private",
@@ -519,6 +626,7 @@ describe("Sentry content boundaries", () => {
 				attempts: 2,
 				"sentry.release": "1.2.3",
 				"sentry.message.template": "<email>",
+				occurredAt: NOW,
 			},
 			severityNumber: 13,
 		})

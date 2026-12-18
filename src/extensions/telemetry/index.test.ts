@@ -418,6 +418,7 @@ describe("telemetryExtension integration", () => {
 			pi_session_id: "test-session",
 			reason: "find files",
 			"session.id": expect.any(String),
+			session_location: "local",
 			session_type: "coding",
 			source: "cli",
 			"telemetry.arch": expect.any(String),

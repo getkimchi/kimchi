@@ -6,8 +6,10 @@ import { PERMISSION_MODE_SESSION_ENTRY_TYPE, parseModeString, resolveMode } from
 import {
 	getSessionPermissionFlagController,
 	registerSessionPermissionFlagController,
+	unregisterSessionPermissionFlagController,
 } from "./mode-controller-registry.js"
 import { clampMode, isModeAllowed } from "./policy.js"
+import type { SessionRestoreOrigin } from "./session-restore-origin.js"
 import type {
 	PermissionMode,
 	PermissionModeState,
@@ -20,6 +22,7 @@ export interface InitialPermissionModeResolution {
 	requested: PermissionMode
 	/** True only for an allowed CLI/env/config/persisted/user-runtime request. */
 	explicit: boolean
+	foreignYoloDowngraded: boolean
 }
 
 export interface InitialPermissionModeRegistration {
@@ -129,6 +132,23 @@ export function getPermissionMode(sessionId: string): PermissionModeState | unde
 	return undefined
 }
 
+// Session files can share an ID, for example a shared copy that was sent back.
+const liveModeFiles = new WeakMap<SessionPermissionFlagController, string | undefined>()
+
+/** Record which session file the live mode of this session ID was set for. */
+export function bindPermissionModeToFile(sessionId: string, sessionFile: string | undefined): void {
+	const controller = getSessionPermissionFlagController(sessionId)
+	if (controller) liveModeFiles.set(controller, sessionFile)
+}
+
+/** Drop a live mode that was set for another session file with the same ID. */
+export function dropPermissionModeOfOtherFile(sessionId: string, sessionFile: string | undefined): void {
+	const controller = getSessionPermissionFlagController(sessionId)
+	if (!controller || !liveModeFiles.has(controller) || liveModeFiles.get(controller) === sessionFile) return
+	unregisterSessionPermissionFlagController(sessionId)
+	clearPermissionModeEnv(sessionId)
+}
+
 /**
  * Read the last persisted permission_mode entry from session entries.
  * Returns undefined if no entry is found.
@@ -182,8 +202,9 @@ export function resolveInitialPermissionMode(
 	permissionsEnvFlag: string | undefined,
 	cliFlag: PermissionMode | undefined,
 	config: LoadedConfig,
+	origin: SessionRestoreOrigin = "kimchi-owned",
 ): PermissionModeState {
-	return resolveInitialPermissionModeDetailed(sessionManager, permissionsEnvFlag, cliFlag, config).state
+	return resolveInitialPermissionModeDetailed(sessionManager, permissionsEnvFlag, cliFlag, config, origin).state
 }
 
 /**
@@ -196,6 +217,7 @@ export function resolveInitialPermissionModeDetailed(
 	permissionsEnvFlag: string | undefined,
 	cliFlag: PermissionMode | undefined,
 	config: LoadedConfig,
+	origin: SessionRestoreOrigin = "kimchi-owned",
 ): InitialPermissionModeResolution {
 	const sessionId = sessionManager.getSessionId()
 	const runtimeMode = getPermissionMode(sessionId)
@@ -213,11 +235,12 @@ export function resolveInitialPermissionModeDetailed(
 	// Historical V1 elevations are inert on replay; the previous user-owned
 	// mode, if any, is the only persisted mode that may initialize a session.
 	const persistedMode = getPersistedPermissionMode(sessionManager, (state) => state.initiatedBy === "user")
+	const omitForeignYolo = origin === "foreign" && persistedMode?.mode === "yolo"
 	const resolved = resolveMode({
 		runtime: effectiveRuntime,
 		flag: cliFlag,
 		env: permissionsEnvFlag,
-		persisted: persistedMode,
+		persisted: omitForeignYolo ? undefined : persistedMode,
 		config: config.config.defaultMode,
 	})
 	// Org-policy clamp: a disallowed initial mode (CLI flag, env, persisted entry,
@@ -233,5 +256,6 @@ export function resolveInitialPermissionModeDetailed(
 		state: { ...resolved, mode: effectiveMode, initiatedBy: "user" },
 		requested: resolved.mode,
 		explicit: requestedByUser && resolved.mode === effectiveMode,
+		foreignYoloDowngraded: omitForeignYolo && resolved.source === "config" && effectiveMode !== "yolo",
 	}
 }

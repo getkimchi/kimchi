@@ -444,6 +444,23 @@ describe("populateCliArgs / getParsedCliArgs", () => {
 	})
 })
 
+describe("normalized cached session provenance", () => {
+	it("caches session values after resume aliases are normalized, plus explicit fork values", () => {
+		try {
+			const rawArgs = normalizeResumeIdArgs(["--resume", "./foreign.jsonl"])
+			expect(rawArgs).toEqual(["--session", "./foreign.jsonl"])
+			populateCliArgs(rawArgs)
+			expect(getParsedCliArgs().options.session).toBe("./foreign.jsonl")
+
+			populateCliArgs(["--fork", "../other.jsonl"])
+			expect(getParsedCliArgs().options.fork).toBe("../other.jsonl")
+			expect(getParsedCliArgs().options.session).toBeUndefined()
+		} finally {
+			populateCliArgs([])
+		}
+	})
+})
+
 describe("resolveBashProcessLimitSeconds", () => {
 	it("parses --bash-process-limit as a positive integer", () => {
 		populateCliArgs(["--bash-process-limit", "900"])

@@ -25,7 +25,6 @@ function validRecord(): ProblemRecord {
 		error: {
 			type: "Error",
 			code: "ERR_BAD_REQUEST",
-			message: "Unexpected token <text>",
 			frames: [{ function: "run", filename: "runner.ts", lineno: 10, colno: 20 }],
 		},
 		facts: {
@@ -108,33 +107,34 @@ describe("ProblemRecord", () => {
 		expect(record?.traceId).toBeUndefined()
 	})
 
-	it("rechecks message text, codes, and frames", () => {
+	it("ignores old messages and rechecks codes and frames", () => {
 		const record = parseRecord({
 			...validRecord(),
 			error: {
 				type: "Error",
 				code: "not-safe",
-				message: `https://example.com/private ${"x".repeat(250)}`,
+				message: "privateStoredMessageToken749",
 				frames: [
-					{ function: "safe", filename: "/Users/alice/private.ts?x=secret", lineno: 1, colno: 2 },
+					{ function: "safe", filename: "/Users/alice/private.ts", lineno: 1, colno: 2 },
 					{ function: "unsafe()", filename: "file.ts", lineno: 1, colno: 2 },
+					{ function: "droppedPath", filename: "../secret private.ts", lineno: 2, colno: 3 },
 				],
 			},
 		})
 		expect(record?.error?.code).toBeUndefined()
-		expect(record?.error?.message).toBe(`<url> ${"x".repeat(194)}`)
+		expect(record?.error).not.toHaveProperty("message")
+		expect(JSON.stringify(record)).not.toContain("privateStoredMessageToken749")
 		expect(record?.error?.frames).toEqual([
 			{ function: "safe", filename: "private.ts", lineno: 1, colno: 2 },
 			{ filename: "file.ts", lineno: 1, colno: 2 },
+			{ function: "droppedPath", filename: "kimchi", lineno: 2, colno: 3 },
 		])
 	})
 
-	it("applies path and hostname redaction to stored messages", () => {
-		const record = parseRecord({
-			...validRecord(),
-			error: { type: "Error", message: "open ../secret/a.ts at db.internal.acme.corp" },
-		})
-		expect(record?.error?.message).toBe("open <path> at <host>")
+	it("rejects unsafe stored type names and numeric codes", () => {
+		expect(parseRecord({ ...validRecord(), error: { type: "private-type", code: "ENOENT" } })?.error).toBeUndefined()
+		expect(parseRecord({ ...validRecord(), error: { type: "Error", code: 503 } })?.error?.code).toBeUndefined()
+		expect(parseRecord({ ...validRecord(), error: { type: "NonError" } })?.error?.type).toBe("NonError")
 	})
 
 	it("drops the complete facts object when any fact is invalid", () => {

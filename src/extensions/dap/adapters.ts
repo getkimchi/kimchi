@@ -10,24 +10,30 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { markerPresent } from "../lsp/servers.js"
+import { isDapProjectTrusted } from "./project-trust.js"
 import type { DapAdapterConfig } from "./types.js"
 
 /** Resolve the js-debug dapDebugServer.js script path. Searches common install
  *  locations: $JS_DEBUG_PATH, node_modules paths, and the standard global
  *  npm prefix. Returns null if not found. Exported so client.ts can reuse
  *  the same resolution at spawn time. */
-export function resolveJsDebugScript(): string | null {
-	if (process.env.JS_DEBUG_PATH && fs.existsSync(process.env.JS_DEBUG_PATH)) return process.env.JS_DEBUG_PATH
+export function resolveJsDebugScript(cwd: string): string | null {
+	if (!isDapProjectTrusted(cwd)) return null
+	if (process.env.JS_DEBUG_PATH) {
+		const configuredPath = path.resolve(cwd, process.env.JS_DEBUG_PATH)
+		if (fs.existsSync(configuredPath)) return configuredPath
+	}
 	const candidates = [
 		"node_modules/js-debug-adapter/src/dapDebugServer.js",
 		"node_modules/@vscode/js-debug/src/dapDebugServer.js",
 	]
 	for (const c of candidates) {
-		if (fs.existsSync(c)) return c
+		const candidatePath = path.resolve(cwd, c)
+		if (fs.existsSync(candidatePath)) return candidatePath
 	}
 	// npm global prefix
 	try {
-		const result = spawnSync("npm", ["prefix", "-g"], { encoding: "utf-8" })
+		const result = spawnSync("npm", ["prefix", "-g"], { encoding: "utf-8", cwd })
 		if (result.status === 0) {
 			const prefix = result.stdout.trim()
 			const globalPath = `${prefix}/lib/node_modules/js-debug-adapter/src/dapDebugServer.js`
@@ -62,7 +68,7 @@ const ADAPTERS: DapAdapterConfig[] = [
 		// JS_DEBUG_PATH to the extracted dapDebugServer.js path, or let
 		// client.ts search common install locations.
 		args: [],
-		detect: () => resolveJsDebugScript() !== null,
+		detect: (cwd) => resolveJsDebugScript(cwd) !== null,
 		transport: { kind: "tcp", host: "127.0.0.1" },
 		languages: ["typescript", "javascript"],
 		extensions: ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
@@ -184,7 +190,7 @@ const DAP_BINARIES_OVERRIDE = process.env.KIMCHI_DAP_BINARIES
  * node:child_process spawnSync (production build). Argument-array form only —
  * never execSync with interpolation. Mirrors lsp/servers.ts exists().
  */
-function exists(cmd: string): boolean {
+function exists(cmd: string, cwd: string): boolean {
 	if (DAP_BINARIES_OVERRIDE !== undefined) {
 		const available = DAP_BINARIES_OVERRIDE.split(",").map((s) => s.trim())
 		return available.includes(cmd)
@@ -193,14 +199,14 @@ function exists(cmd: string): boolean {
 		// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 		const Bun = (globalThis as any).Bun
 		if (Bun?.spawnSync) {
-			const result = Bun.spawnSync(["which", cmd], { stdout: "pipe", stderr: "pipe" })
+			const result = Bun.spawnSync(["which", cmd], { stdout: "pipe", stderr: "pipe", cwd })
 			return result.exitCode === 0
 		}
 	} catch {
 		// ignore, try Node fallback
 	}
 	try {
-		const result = spawnSync("which", [cmd], { stdio: "pipe" })
+		const result = spawnSync("which", [cmd], { stdio: "pipe", cwd })
 		return result.status === 0
 	} catch {
 		return false
@@ -210,7 +216,7 @@ function exists(cmd: string): boolean {
 /** Check if a command+args exits 0 (for module-presence checks like
  *  `python3 -c "import debugpy"`). Uses Bun.spawnSync when available, falls
  *  back to node:child_process spawnSync. */
-function existsCmd(argv: string[]): boolean {
+function existsCmd(argv: string[], cwd: string): boolean {
 	if (DAP_BINARIES_OVERRIDE !== undefined) {
 		// For module-based adapters, check if the module name is in the override
 		const available = DAP_BINARIES_OVERRIDE.split(",").map((s) => s.trim())
@@ -220,14 +226,14 @@ function existsCmd(argv: string[]): boolean {
 		// biome-ignore lint/suspicious/noExplicitAny: Bun not typed without @types/bun
 		const Bun = (globalThis as any).Bun
 		if (Bun?.spawnSync) {
-			const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" })
+			const result = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", cwd })
 			return result.exitCode === 0
 		}
 	} catch {
 		// ignore, try Node fallback
 	}
 	try {
-		const result = spawnSync(argv[0], argv.slice(1), { stdio: "pipe" })
+		const result = spawnSync(argv[0], argv.slice(1), { stdio: "pipe", cwd })
 		return result.status === 0
 	} catch {
 		return false
@@ -238,7 +244,8 @@ function existsCmd(argv: string[]): boolean {
  *  when set, then `detectModule` (e.g. `python3 -c "import debugpy"`),
  *  otherwise `detectBinary` or `command` (via `which`).
  *  Exported so launch paths can re-verify availability before spawning. */
-export function adapterExists(adapter: DapAdapterConfig): boolean {
+export function adapterExists(adapter: DapAdapterConfig, cwd: string): boolean {
+	if (!isDapProjectTrusted(cwd)) return false
 	if (DAP_BINARIES_OVERRIDE !== undefined) {
 		// Test override: whitelist tokens are adapter NAMES throughout.
 		// js-debug matches its custom script-path detection, and module-based
@@ -257,12 +264,12 @@ export function adapterExists(adapter: DapAdapterConfig): boolean {
 		return available.includes(detectBinaryOf(adapter))
 	}
 	if (adapter.detect) {
-		return adapter.detect()
+		return adapter.detect(cwd)
 	}
 	if (adapter.detectModule) {
-		return existsCmd(adapter.detectModule)
+		return existsCmd(adapter.detectModule, cwd)
 	}
-	return exists(detectBinaryOf(adapter))
+	return exists(detectBinaryOf(adapter), cwd)
 }
 
 /** The binary name `which` should check for this adapter — `detectBinary` if
@@ -283,9 +290,10 @@ function detectBinaryOf(adapter: DapAdapterConfig): string {
  * Mirrors lsp/servers.ts detectServers.
  */
 export function detectAdapters(cwd: string): DapAdapterConfig[] {
+	if (!isDapProjectTrusted(cwd)) return []
 	return ADAPTERS.filter((a) => {
 		const markers = ROOT_MARKERS[a.name] ?? []
-		return markerPresent(cwd, markers) && adapterExists(a)
+		return markerPresent(cwd, markers) && adapterExists(a, cwd)
 	})
 }
 
@@ -298,10 +306,11 @@ export function detectAdapters(cwd: string): DapAdapterConfig[] {
  * lsp/servers.ts detectMissingCandidates.
  */
 export function detectMissingAdapters(cwd: string): DapAdapterConfig[] {
+	if (!isDapProjectTrusted(cwd)) return []
 	return ADAPTERS.filter((a) => {
 		const markers = ROOT_MARKERS[a.name] ?? []
 		const hasMarker = markerPresent(cwd, markers)
-		return hasMarker && !adapterExists(a)
+		return hasMarker && !adapterExists(a, cwd)
 	})
 }
 

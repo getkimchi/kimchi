@@ -255,8 +255,8 @@ function copyFile(src: string, dst: string): void {
 }
 
 /**
- * The release carries the work-reporting plugins for official Claude Code
- * and Codex in share/kimchi/bridge (scripts/bundle-bridge.sh), and
+ * The release carries the work-reporting plugins for official Claude Code,
+ * Codex and OMP in share/kimchi/bridge (scripts/bundle-bridge.sh), and
  * install.sh adds them to the clients it finds. Their code runs on this
  * binary. After an update that brings new plugin code, rerun the bundled
  * installer for the added clients: it relinks the code, and registers the
@@ -274,8 +274,8 @@ export function bridgeRefreshLogPath(prefix = defaultBridgePrefix()): string {
 }
 
 /**
- * The release carries the work-reporting plugins for official Claude Code
- * and Codex in share/kimchi/bridge (scripts/bundle-bridge.sh), and
+ * The release carries the work-reporting plugins for official Claude Code,
+ * Codex and OMP in share/kimchi/bridge (scripts/bundle-bridge.sh), and
  * install.sh adds them to the clients it finds. Their code runs on this
  * binary. After an update that brings new plugin code, rerun the bundled
  * installer for the added clients: it relinks the code, and registers the
@@ -294,7 +294,7 @@ export function refreshBridge(shareDir: string, kimchiBin: string, prefix = defa
 	}
 	const bundled = read(join(shareDir, "bridge", "VERSION"))
 	// Clients without a receipt were never added, or were removed with kimchi-bridge uninstall.
-	const clients = ["claude", "codex"].filter((client) => read(join(prefix, "installed", client)) !== undefined)
+	const clients = ["claude", "codex", "omp"].filter((client) => read(join(prefix, "installed", client)) !== undefined)
 	// Also relink current plugins whose runtime link broke, as when `brew upgrade` removed the version it named.
 	const current = read(join(prefix, "installed", "code")) === bundled && existsSync(join(prefix, "runtime"))
 	if (!bundled || clients.length === 0 || current) return []

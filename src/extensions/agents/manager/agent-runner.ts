@@ -1243,7 +1243,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	// equals the requested id).
 	const autoExtensionFactories: InlineExtension[] = isAutoRoutedModel(deps.model)
 		? [
-				createAutoModelRoutingExtension(),
+				{ name: "auto-model-routing", factory: createAutoModelRoutingExtension() },
 				{
 					name: "auto-system-prompt",
 					factory: (pi) => {
@@ -1258,7 +1258,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			]
 		: []
 	const extensionFactories: InlineExtension[] = [
-		telemetryExtension(readEffectiveTelemetryConfig()),
+		{ name: "telemetry", factory: telemetryExtension(readEffectiveTelemetryConfig()) },
 		...(deps.memoryOverrideSessionManager &&
 		(Array.isArray(deps.effectiveExtensions) ? deps.effectiveExtensions.length > 0 : deps.effectiveExtensions) &&
 		memoryProcessEnabled() &&
@@ -1266,12 +1266,17 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			? [createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })]
 			: []),
 		...(deps.costPerPrEnabled
-			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
+			? [
+					{
+						name: "work-attribution",
+						factory: createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment),
+					},
+				]
 			: []),
 		requestTimingExtension,
-		createModelFailureReportingExtension({ subagent: true }),
+		{ name: "model-failure-reporting", factory: createModelFailureReportingExtension({ subagent: true }) },
 		...autoExtensionFactories,
-		createResponseRecoveryExtension({ headlessNotices: "suppress" }),
+		{ name: "response-recovery", factory: createResponseRecoveryExtension({ headlessNotices: "suppress" }) },
 		bashExtension,
 		infrastructureBreakerExtension,
 		codexCorrelationExtension,

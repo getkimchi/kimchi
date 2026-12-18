@@ -9,10 +9,28 @@ import {
 	type ServerLimit,
 } from "@getkimchi/kimchi-bridge/reconcile"
 import type { PrReportingConsent } from "../../config.js"
+import {
+	formatReconciliationDuration,
+	type ReconciliationInlineReason,
+	type ReconciliationStatus,
+	reconciliationStaleWarning,
+} from "../work-attribution/reconcile-status.js"
 
 const name = (repository: ReportingRepository) => repository.name ?? `${repository.host} repository ${repository.id}`
 const formatCount = (count: number) => count.toLocaleString("en-US")
 const plural = (count: number, noun: string) => `${formatCount(count)} ${noun}${count === 1 ? "" : "s"}`
+
+const inlineReasonTexts: Record<ReconciliationInlineReason, string> = {
+	seam: "test setting",
+	"source-run": "not a packaged build",
+	unpinned: "development build of the bridge library",
+	"no-worker-file": "this install has no worker file",
+	"build-mismatch": "the worker file belongs to another version (an update may be in progress)",
+	"no-epoch": "the ledger could not grant a writer epoch",
+	spawn: "the worker could not start",
+	handshake: "the worker refused to start",
+	crashes: "the worker crashed repeatedly",
+}
 
 function inAbout(ms: number): string {
 	if (ms <= 0) return "at the next upload"
@@ -76,6 +94,25 @@ export interface ReportingConsentView {
 	 * legacy state has not landed, `mismatch` when that state was changed outside this session.
 	 */
 	paused?: { stored: PrReportingConsent; hold: "pending" | "mismatch" }
+	/** Mandatory Cost to PR policy state, independent of the saved choice and ordinary telemetry. */
+	enforcement?: "on" | "off"
+	/** A recognized enforcement policy whose activation is not reflected by the upload gate. */
+	enforcementError?: string
+}
+
+function consentLabel(state: ReportingState, consent: ReportingConsentView | undefined): string {
+	if (consent?.enforcementError && consent.value === "off") return "Blocked (enforcement state invalid)"
+	if (!consent)
+		return `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
+	if (consent.enforcement) return `${consent.enforcement === "on" ? "Enabled" : "Disabled"} (enforced by organization)`
+	if (consent.paused) {
+		return consent.paused.hold === "pending"
+			? `Paused (saved choice "${consent.paused.stored}" not applied yet)`
+			: "Paused (choice changed outside this session)"
+	}
+	if (consent.value === "on") return "Enabled (from config)"
+	if (consent.value === "off") return "Disabled (from config)"
+	return `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`
 }
 
 /**
@@ -90,6 +127,12 @@ export function statusText(
 	now = Date.now(),
 	outbox: ReturnType<typeof readOutboxStatus> = [],
 	consent?: ReportingConsentView,
+	reconciliation?: {
+		status?: ReconciliationStatus
+		stale: boolean
+		staleForMs?: number
+		running: boolean
+	},
 ): { text: string; warning: boolean } {
 	const events = outbox.reduce(
 		(total, status) => ({
@@ -109,7 +152,25 @@ export function statusText(
 	const pending = entries.filter((entry) => entry.pending || entry.pendingId)
 	const waiting = pending.filter((entry) => inUploadWindow(entry, now)).length
 	const acknowledged = entries.filter((entry) => entry.lastAcknowledgedAt).length
+	const reconciliationValues = () => {
+		const status = reconciliation?.status
+		if (!status) return ["Starting"]
+		let value =
+			status.mode === "worker"
+				? `Background worker${status.worker ? ` (pid ${status.worker.pid})` : ""}`
+				: status.mode === "deferred"
+					? `Waiting for the background worker${status.deferredReason ? `: ${inlineReasonTexts[status.deferredReason]}` : ""}`
+					: `In this session${status.inlineReason ? `: ${inlineReasonTexts[status.inlineReason]}` : ""}`
+		if (status.pid !== process.pid) value += ` · run by another Kimchi session (pid ${status.pid})`
+		return [
+			value,
+			...(status.lastPassAt === undefined
+				? []
+				: [`Last pass ${formatReconciliationDuration(now - status.lastPassAt)} ago`]),
+		]
+	}
 	const problems = [
+		...(consent?.enforcementError ? [consent.enforcementError] : []),
 		// The advice is long, so the retry time keeps a line of its own.
 		...Object.values(state.paused ?? {}).map(
 			(pause) =>
@@ -137,25 +198,14 @@ export function statusText(
 			].filter((value): value is string => value !== undefined),
 		),
 		...(events.blocked ? [`${plural(events.blocked, "event")} blocked; retained locally.`] : []),
+		...(reconciliation?.stale ? [reconciliationStaleWarning(reconciliation.staleForMs)] : []),
 	]
 	const sections = [
 		...(problems.length ? [["Delivery problems", ...problems.flatMap((problem) => wrap(problem, "- "))]] : []),
 		[
-			...row(
-				"PR reporting",
-				!consent
-					? `${state.enabled ? "Enabled" : "Disabled"} (${state.followsTelemetry ? "SaaS default" : "explicit choice"})`
-					: consent.paused
-						? consent.paused.hold === "pending"
-							? `Paused (saved choice "${consent.paused.stored}" not applied yet)`
-							: "Paused (choice changed outside this session)"
-						: consent.value === "on"
-							? "Enabled (from config)"
-							: consent.value === "off"
-								? "Disabled (from config)"
-								: `${consent.telemetryEnabled ? "Enabled" : "Disabled"} (from config, follows telemetry)`,
-			),
+			...row("PR reporting", consentLabel(state, consent)),
 			...(skipReason ? row("This session", "No uploads; local attribution continues", `Reason: ${skipReason}`) : []),
+			...(reconciliation?.running ? row("Reconciliation", ...reconciliationValues()) : []),
 			...row(
 				"Repositories",
 				`${formatCount(pending.length)} queued · ${formatCount(acknowledged)} acknowledged`,

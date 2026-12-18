@@ -10,6 +10,20 @@ import { normalizeWsUri } from "./uri.js"
 const LIST_WORKSPACES_PAGE_LIMIT = 200
 const LIST_WORKSPACES_PAGE_HARD_CAP = 10
 
+/**
+ * The statuses of the console's main workspace list. ARCHIVED is left out: it
+ * means deleted, and the console shows it only under "Recently deleted".
+ */
+export const LIVE_WORKSPACE_STATUSES: readonly string[] = [
+	"INITIALIZING",
+	"ACTIVE",
+	"SUSPENDED",
+	"DELETING",
+	"UNKNOWN",
+	"TERMINATED",
+	"FAILED",
+]
+
 export async function listWorkspaces(
 	credentials: BearerCredentials,
 	options?: ListWorkspacesOptions,
@@ -19,7 +33,7 @@ export async function listWorkspaces(
 	const signal = options?.signal
 
 	try {
-		// Callers that already verified the key (e.g. /remote-sessions, which
+		// Callers that already verified the key (e.g. /remote-workspace, which
 		// caches both ids for its refresh loop) pass them through to skip the
 		// duplicate verifyKey round-trip. The pair is atomic: partial ids are
 		// discarded and a fresh verify supplies both from the same key.
@@ -47,6 +61,7 @@ export async function listWorkspaces(
 			params.set("clientType", HARNESS_CLIENT_TYPE)
 			// Own workspaces only: filter server-side by the key owner's id.
 			params.set("creatorId", userId)
+			for (const status of options?.statuses ?? []) params.append("statuses", status)
 			if (cursor) params.set("page.cursor", cursor)
 
 			const url = `${endpoint}/ai-optimizer/v1beta/organizations/${encodeURIComponent(orgId)}/workspaces?${params.toString()}`
@@ -193,14 +208,19 @@ function mapWorkspace(raw: unknown, endpoint: string): Workspace {
 function mapWorkspaceStatus(raw: unknown): WorkspaceStatus {
 	switch (raw) {
 		case "ACTIVE":
-		case "INITIALIZING":
 			return "active"
+		case "INITIALIZING":
+			return "starting"
 		case "SUSPENDED":
 			return "hibernated"
 		case "ARCHIVED":
 			return "archived"
 		case "DELETING":
-			return "completed"
+			return "deleting"
+		case "TERMINATED":
+			return "terminated"
+		case "FAILED":
+			return "failed"
 		default:
 			return "idle"
 	}
