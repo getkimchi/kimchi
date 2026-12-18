@@ -6,6 +6,7 @@ import {
 	type ContextAssemblyToolSurface,
 } from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownOutputRow, UsageBreakdownRow, UsageCategory } from "./attribution.js"
+import type { SubagentTotals } from "./subagents.js"
 import {
 	type BuildUsageViewInput,
 	buildUsageView,
@@ -412,6 +413,56 @@ describe("buildUsageView", () => {
 		expect(toolCalls?.children.map((child) => child.label)).toEqual(["a-equal", "z-equal", "middle"])
 	})
 
+	it("keeps Other last when it has more session tokens than every named skill", () => {
+		const first = wrapped(makeEntry({ input: [{ ...row("skills", 30, "catalogue"), chars: 100 }] }))
+		const context = wrappedContextAssembly(
+			compositionEntry({
+				components: [
+					{ kind: "skill", name: "alpha", chars: 50, tokensEstimated: 12 },
+					{ kind: "skill", name: "beta", chars: 50, tokensEstimated: 13 },
+				],
+			}),
+		)
+		const second = wrapped(makeEntry({ input: [{ ...row("skills", 20, "catalogue"), chars: 100 }] }))
+
+		const view = build([first, context, second], {}, [context, second])
+		const skills = child(group(view.rows, "skills"), "Skill list").children
+
+		expect(skills.map((node) => node.label)).toEqual(["alpha", "beta", "Other"])
+		expect(skills.map((node) => node.session)).toEqual([10, 10, 30])
+	})
+
+	it("passes subagent totals through without including them in session figures", () => {
+		const entry = wrapped(makeEntry({ input: [row("systemPrompt", 10)] }))
+		const withoutSubagents = build([entry])
+		const subagents: SubagentTotals = {
+			runs: [
+				{
+					id: "a",
+					label: "Reviewer",
+					description: undefined,
+					status: "completed",
+					readable: true,
+					nestedUnreadable: 0,
+					calls: 2,
+					input: 500,
+					cacheRead: 100,
+					output: 50,
+				},
+			],
+			calls: 2,
+			input: 500,
+			cacheRead: 100,
+			output: 50,
+			unreadable: 0,
+		}
+
+		const view = build([entry], { subagents })
+
+		expect(view.subagents).toBe(subagents)
+		expect({ ...view, subagents: undefined }).toEqual(withoutSubagents)
+	})
+
 	it("omits a messages child whose current and session figures are both zero", () => {
 		const entry = makeEntry({ output: [output("text", 0)] })
 		const messages = group(build([wrapped(entry)]).rows, "messages")
@@ -459,7 +510,7 @@ describe("buildUsageView", () => {
 		expect(mcpTools.children.map((node) => node.label)).toEqual(["github"])
 		expect(mcpTools.children[0].children.map((node) => node.label)).toEqual(["create_issue", "list_issues"])
 		const projectGuidelines = child(group(namedView.rows, "rules"), "Project guidelines")
-		expect(projectGuidelines.children.map((node) => node.label)).toEqual(["Other", "repo/AGENTS.md"])
+		expect(projectGuidelines.children.map((node) => node.label)).toEqual(["repo/AGENTS.md", "Other"])
 		const skillList = child(group(namedView.rows, "skills"), "Skill list")
 		expect(skillList.children.map((node) => node.label)).toEqual(["beta", "alpha"])
 

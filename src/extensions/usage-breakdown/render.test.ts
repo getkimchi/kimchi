@@ -9,6 +9,7 @@ import {
 } from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownRow } from "./attribution.js"
 import { formatTokenCount, gridCells, renderUsageDetails, renderUsageSummary } from "./render.js"
+import type { SubagentUsage } from "./subagents.js"
 import { type BuildUsageViewInput, buildUsageView, type UsageView } from "./view-model.js"
 
 function stripAnsi(text: string): string {
@@ -112,6 +113,36 @@ function unknownContextView(model: string | undefined): UsageView {
 		model,
 		modelContextWindow: 1000,
 	})
+}
+
+function subagentRun(id: string, input: number, cacheRead: number, output: number): SubagentUsage {
+	return {
+		id,
+		label: id,
+		description: undefined,
+		status: "completed",
+		readable: true,
+		nestedUnreadable: 0,
+		calls: 1,
+		input,
+		cacheRead,
+		output,
+	}
+}
+
+function viewWithSubagents(view: UsageView, runs: readonly SubagentUsage[]): UsageView {
+	const readable = runs.filter((run) => run.readable)
+	return {
+		...view,
+		subagents: {
+			runs: [...runs],
+			calls: readable.reduce((sum, run) => sum + run.calls, 0),
+			input: readable.reduce((sum, run) => sum + run.input, 0),
+			cacheRead: readable.reduce((sum, run) => sum + run.cacheRead, 0),
+			output: readable.reduce((sum, run) => sum + run.output, 0),
+			unreadable: runs.length - readable.length + runs.reduce((sum, run) => sum + run.nestedUnreadable, 0),
+		},
+	}
 }
 
 describe("formatTokenCount", () => {
@@ -357,6 +388,36 @@ describe("renderUsageSummary", () => {
 		}
 	})
 
+	it("ends with the billed-cost line and no subagent note when there are no runs", () => {
+		const lines = renderUsageSummary(emptyView(), testTheme, 100, { grid: false }).map(stripAnsi)
+
+		expect(lines[lines.length - 1]).toBe("Billed cost of the session: /session-costs")
+		expect(lines.join("\n")).not.toContain("Subagents")
+	})
+
+	it("summarizes subagent runs, cache share, output, and unreadable logs", () => {
+		const twoRuns = viewWithSubagents(emptyView(), [
+			subagentRun("First", 10_000, 5_000, 1_000),
+			subagentRun("Second", 2_400, 84, 100),
+		])
+		const summary = renderUsageSummary(twoRuns, testTheme, 200, { grid: false }).map(stripAnsi).join("\n")
+
+		expect(summary).toContain("Subagents: 2 runs")
+		expect(summary).toContain("12.4k input tokens")
+		expect(summary).toContain("41% read from cache")
+		expect(summary).toContain("1.1k output tokens")
+		expect(summary).toContain("Subagent tokens are not in the table above.")
+
+		const oneRun = viewWithSubagents(emptyView(), [subagentRun("Only", 10, 0, 2)])
+		expect(renderUsageSummary(oneRun, testTheme, 200, { grid: false }).join("\n")).toContain("Subagents: 1 run")
+		const unreadable = viewWithSubagents(emptyView(), [
+			{ ...subagentRun("Missing", 0, 0, 0), readable: false, calls: 0 },
+		])
+		expect(renderUsageSummary(unreadable, testTheme, 200, { grid: false }).join("\n")).toContain(
+			" · 1 without a readable log",
+		)
+	})
+
 	it("renders empty, stale, coverage, and singular-call notes", () => {
 		const empty = renderUsageSummary(emptyView(), testTheme, 100, { grid: false }).join("\n")
 		const stale = renderUsageSummary(
@@ -500,6 +561,66 @@ describe("renderUsageDetails", () => {
 		expect(label).not.toBe("")
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(45)
 		expect(stripAnsi(label)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+	})
+
+	it("lists subagent runs with aligned figures, descriptions, unreadable logs, and totals", () => {
+		const reviewer = { ...subagentRun("Reviewer", 12_000, 5_000, 1_000), description: "Check changes" }
+		const helper = { ...subagentRun("Helper", 400, 84, 100), description: "Gather context" }
+		const missing = { ...subagentRun("Missing", 0, 0, 0), readable: false, calls: 0 }
+		const view = viewWithSubagents(emptyView(), [missing, helper, reviewer])
+		const lines = renderUsageDetails(view, testTheme, 100).map(stripAnsi)
+		const text = lines.join("\n")
+		const heading = lines.findIndex((line) => line.includes("Subagents") && line.includes("input"))
+
+		expect(heading).toBeGreaterThanOrEqual(0)
+		expect(lines[heading + 1]).toContain("Reviewer · Check changes")
+		expect(lines[heading + 2]).toContain("Helper · Gather context")
+		expect(lines[heading + 3]).toContain("Missing")
+		expect(lines[heading + 3]).toContain("no readable log")
+		expect(lines[heading + 4]).toContain("Total")
+		expect(text).toContain("No model calls recorded in this session yet.")
+		const total = lines[heading + 4]
+		expect(total.indexOf("12.4k") + "12.4k".length).toBe(lines[heading].indexOf("input") + "input".length)
+	})
+
+	it.each([
+		{ count: 1, message: "1 subagent log could not be read; its tokens are not included." },
+		{ count: 2, message: "2 subagent logs could not be read; their tokens are not included." },
+	])("prints the unreadable-log explanation for $count logs after Total", ({ count, message }) => {
+		const runs = Array.from({ length: count }, (_, index) => ({
+			...subagentRun(`Missing-${index}`, 0, 0, 0),
+			readable: false,
+			calls: 0,
+		}))
+		const lines = renderUsageDetails(viewWithSubagents(emptyView(), runs), testTheme, 200).map(stripAnsi)
+		const total = lines.findIndex((line) => line.startsWith("Total"))
+
+		expect(total).toBeGreaterThanOrEqual(0)
+		expect(lines[total + 1]).toBe(message)
+	})
+
+	it("limits subagent details to ten runs and combines the remainder", () => {
+		const runs = Array.from({ length: 12 }, (_, index) =>
+			subagentRun(`Agent-${index.toString().padStart(2, "0")}`, (12 - index) * 100, 0, index),
+		)
+		const lines = renderUsageDetails(viewWithSubagents(emptyView(), runs), testTheme, 100).map(stripAnsi)
+
+		expect(lines.filter((line) => /^Agent-\d{2} /.test(line))).toHaveLength(10)
+		expect(lines.some((line) => line.startsWith("2 more"))).toBe(true)
+	})
+
+	it.each([100, 20])("keeps subagent summary and detail lines within width %i", (width) => {
+		const run = {
+			...subagentRun("A long subagent label", 12_400, 5_084, 1_100),
+			description: "A description that must be fitted to the available table columns",
+		}
+		const view = viewWithSubagents(emptyView(100), [run])
+		const lines = [
+			...renderUsageSummary(view, testTheme, width, { grid: true }),
+			...renderUsageDetails(view, testTheme, width),
+		]
+
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 	})
 
 	it("shows the session footer but no output section after the empty-state message", () => {

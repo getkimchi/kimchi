@@ -9,6 +9,7 @@ import {
 	type PrefixNames,
 	splitTokens,
 } from "./names.js"
+import type { SubagentTotals } from "./subagents.js"
 
 export type UsageGroup = "systemPrompt" | "systemTools" | "mcpTools" | "rules" | "skills" | "messages" | "unattributed"
 
@@ -52,6 +53,8 @@ export interface UsageView {
 	}
 	/** Output tokens over the session, by kind. */
 	output: Array<{ label: string; tokens: number }>
+	/** Subagent tokens, shown separately because each run has its own context window. */
+	subagents: SubagentTotals | undefined
 }
 
 export interface BuildUsageViewInput {
@@ -65,6 +68,7 @@ export interface BuildUsageViewInput {
 	model: string | undefined
 	/** `ctx.model?.contextWindow` */
 	modelContextWindow: number | undefined
+	subagents?: SubagentTotals
 }
 
 export const USAGE_GROUP_ORDER: readonly UsageGroup[] = [
@@ -345,6 +349,8 @@ function sumChildren(node: UsageViewNode): void {
 }
 
 function bySessionThenLabel(a: UsageViewNode, b: UsageViewNode): number {
+	if (a.label === "Other" && b.label !== "Other") return 1
+	if (b.label === "Other" && a.label !== "Other") return -1
 	return b.session - a.session || a.label.localeCompare(b.label)
 }
 
@@ -489,5 +495,6 @@ export function buildUsageView(input: BuildUsageViewInput): UsageView {
 		rows,
 		session,
 		output,
+		subagents: input.subagents,
 	}
 }
