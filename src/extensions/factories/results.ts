@@ -7,6 +7,7 @@ export function cleanLine(value: unknown): string {
 
 export function statusLabel(status: string, count = 1): string {
 	if (status === "waiting-for-approval") return count === 1 ? "needs approval" : "need approval"
+	if (status === "needs-answer") return count === 1 ? "needs answer" : "need answer"
 	return status.replaceAll("-", " ")
 }
 

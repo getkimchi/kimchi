@@ -1,4 +1,4 @@
-import type { Detail } from "../factories/client.js"
+import type { Detail, FactoryCatalog, RuntimeConfig } from "../factories/client.js"
 
 export function factoryRuns(now = new Date()): Detail[] {
 	const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
@@ -106,4 +106,149 @@ export function factoryRuns(now = new Date()): Detail[] {
 	const running = run(3, "Build the navigation index", "build", "running", 0)
 	const queued = run(6, "Prepare the sample report", "", "queued", 2)
 	return [waiting, restarted, ended, failed, parent, running, queued, succeeded]
+}
+
+export function coordinationFactoryRuns(now = new Date()): Detail[] {
+	const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
+	const coordinator: Detail = {
+		id: "00000010-0000-4000-8000-000000000010",
+		task: "ENG-42",
+		title: "Coordinate multi-repo schema update",
+		flow: "triage",
+		stage: "",
+		status: "running",
+		status_enum: "FACTORY_RUN_STATUS_RUNNING",
+		update_time: ago(2),
+		factory_alias: "platform",
+		coordinator_role: "org-coordinator",
+		tracker: "linear",
+		ticket_url: "https://linear.app/testorg/issue/ENG-42",
+		need: "",
+		allowed_actions: [],
+		child_runs: [
+			{
+				id: "00000011-0000-4000-8000-000000000011",
+				task: "ENG-42",
+				flow: "ship",
+				stage: "verify",
+				status: "waiting",
+				status_enum: "FACTORY_RUN_STATUS_WAITING",
+				parent_run_id: "00000010-0000-4000-8000-000000000010",
+				parent_factory_alias: "platform",
+				repository: "api",
+				attention: {
+					action: "answer",
+					reason: "api asked to add web-app.",
+					run_id: "00000011-0000-4000-8000-000000000011",
+				},
+			},
+			{
+				id: "00000012-0000-4000-8000-000000000012",
+				task: "ENG-42",
+				flow: "ship",
+				stage: "implement",
+				status: "running",
+				status_enum: "FACTORY_RUN_STATUS_RUNNING",
+				parent_run_id: "00000010-0000-4000-8000-000000000010",
+				parent_factory_alias: "platform",
+				repository: "worker",
+			},
+		],
+		requests: [
+			{
+				id: "00000099-0000-4000-8000-000000000099",
+				requesting_run_id: "00000011-0000-4000-8000-000000000011",
+				repository: "web-app",
+				operation: "add",
+				reason: "Shared UI schema types live in web-app.",
+				request_time: ago(15),
+				allowed_responses: ["approve", "decline"],
+			},
+		],
+		coordination_events: [
+			{
+				sequence: "1",
+				occur_time: ago(18),
+				actor: "coordinator",
+				kind: "route-ticket",
+				mentions: ["api", "worker"],
+				summary: "Dispatched api and worker flows.",
+			},
+			{
+				sequence: "2",
+				occur_time: ago(15),
+				actor: "api",
+				kind: "request-repo",
+				mentions: ["web-app"],
+				summary: "Needs shared UI schema in web-app.",
+			},
+		],
+	}
+	const childFlow: Detail = {
+		id: "00000011-0000-4000-8000-000000000011",
+		task: "ENG-42",
+		title: "Coordinate multi-repo schema update",
+		flow: "ship",
+		stage: "verify",
+		status: "waiting",
+		status_enum: "FACTORY_RUN_STATUS_WAITING",
+		update_time: ago(2),
+		factory_alias: "platform",
+		parent_run_id: coordinator.id,
+		parent_factory_alias: "platform",
+		coordinator_role: "flow-run",
+		repository: "api",
+		tracker: "linear",
+		ticket_url: "https://linear.app/testorg/issue/ENG-42",
+		retries_remaining: 2,
+		supervisor: { mode: "watching", status: "Waiting for repo request decision.", checks_remaining: 3 },
+		pull_request: {
+			uri: "https://example.test/requests/42",
+			number: 42,
+			repository: "api",
+			state: "open",
+			checks: { state: "passed", passed: 4, total: 4 },
+		},
+		attention: { action: "answer", reason: "Approve or decline adding web-app." },
+		requests: coordinator.requests,
+		coordination_events: coordinator.coordination_events,
+		need: "Approve or decline adding web-app.",
+		allowed_actions: [],
+	}
+	return [coordinator, childFlow]
+}
+
+export function factoryCatalogFixture(now = new Date()): FactoryCatalog {
+	const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
+	return {
+		available: true,
+		revision: "rev-catalog-1",
+		stale: false,
+		factories: [
+			{
+				alias: "platform",
+				name: "Platform Delivery",
+				description: "Multi-repo triage and implementation flows.",
+				sources: ["Linear ENG", "Jira TASK"],
+				repositories: ["api", "web-app", "worker"],
+				pipelines: ["ship", "hotfix"],
+				counts: { needs_attention: 1, running: 2, waiting: 1, done: 9 },
+				latest_activity_time: ago(2),
+			},
+		],
+	}
+}
+
+export function runtimeConfigFixture(): RuntimeConfig {
+	return {
+		available: true,
+		revision: "3",
+		repository_scope: "organization",
+		coordinator_model: "default-coordinator",
+		watchdog_model: "default-watchdog",
+		write_to_tickets: true,
+		ticket_writes_permitted: true,
+		tracker_credentials_configured: true,
+		documentation_sources: [{ id: "doc-1", name: "Engineering Docs" }],
+	}
 }
