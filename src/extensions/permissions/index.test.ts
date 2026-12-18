@@ -1113,7 +1113,7 @@ describe("classifier health reporting", () => {
 		"timeout",
 		"provider_error",
 		"invalid_output",
-	] as const)("keeps non-actionable %s health out of notifications while prompting", async (failureCode) => {
+	] as const)("reports non-actionable %s health to ACP while prompting", async (failureCode) => {
 		registerAcpPrompter(TEST_SESSION_ID, { request: async () => ({ kind: "allow-once" }) })
 		const harness = createPermissionsHarness(["bash"], { auto: true })
 		const ctx = { ...createClassifierContext(), mode: "rpc", hasUI: true } as unknown as ExtensionContext
@@ -1126,6 +1126,21 @@ describe("classifier health reporting", () => {
 		expect(await harness.fire("tool_call", event, ctx)).toBeUndefined()
 
 		expect(emissions).toHaveBeenCalledWith({ failureCode, missingRefs: [] })
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
+			"warning",
+		)
+	})
+
+	it("keeps a TUI timeout out of toast notifications when a prompt is available", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "tui", hasUI: true } as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(ctx.ui.notify).mockClear()
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...unavailable, failureCode: "timeout" })
+
+		await harness.fire("tool_call", event, ctx)
+
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
@@ -6905,6 +6920,30 @@ describe("permission mode sticky user-config persistence", () => {
 			const warnings = notificationsWith(ctx, "overrides it in new sessions")
 			expect(warnings[0]).toContain(join(projectCwd, ".kimchi", "permissions.json"))
 			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("overrides it in new sessions"), "info")
+		} finally {
+			rmSync(projectCwd, { recursive: true, force: true })
+			resetProjectScopeTrustForTests()
+		}
+	})
+
+	it("keeps sticky override notices on stderr without a UI", async () => {
+		const projectCwd = mkdtempSync(join(tmpdir(), "kimchi-sticky-headless-"))
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+		try {
+			mkdirSync(join(projectCwd, ".kimchi"), { recursive: true })
+			writeFileSync(join(projectCwd, ".kimchi", "permissions.json"), JSON.stringify({ defaultMode: "plan" }))
+			setProjectScopeTrusted(projectCwd, true)
+			const ctx = createMockContext([], TEST_SESSION_ID, { sessionEntries: [] })
+			Object.assign(ctx, { cwd: projectCwd, hasUI: false, mode: "print" })
+			const harness = createPermissionsHarness(["read", "bash", "write"])
+			await harness.fire("session_start", {}, ctx)
+
+			await harness.commands.get("permissions")?.handler("mode auto", ctx)
+
+			expect(await userConfig()).toEqual({ defaultMode: "auto" })
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("overrides it in new sessions"))
+			expect(log).not.toHaveBeenCalled()
 		} finally {
 			rmSync(projectCwd, { recursive: true, force: true })
 			resetProjectScopeTrustForTests()

@@ -79,7 +79,11 @@ export async function activateFermentObjective(
 		setPermissionMode(sessionId, { mode: "auto", initiatedBy: "system", source: "runtime" })
 		switchedToAuto = true
 	} else if (permission?.mode === "default") {
-		notifyUser(ctx, "Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.", "info")
+		notifyUser(
+			ctx,
+			"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
+			ctx.hasUI ? "info" : "warning",
+		)
 	}
 	const run: FermentRun = {
 		id: pending.id,

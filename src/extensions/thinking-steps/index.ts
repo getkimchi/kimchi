@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import type { AutocompleteItem } from "@earendil-works/pi-tui"
 import { Key } from "@earendil-works/pi-tui"
+import { logTuiNotice } from "../../tui-console.js"
 import { retainThinkingStepsPatch } from "./internal-patch.js"
 import { parseThinkingMode } from "./parse.js"
 import {
@@ -84,7 +85,7 @@ async function readRestoredModePreference(
 	try {
 		return await readThinkingStepsModePreference(scope, ctx.cwd)
 	} catch (error) {
-		console.warn(`kimchi: thinking steps persistence error: ${error instanceof Error ? error.message : String(error)}`)
+		logTuiNotice(`thinking steps persistence error: ${error instanceof Error ? error.message : String(error)}`)
 		return undefined
 	}
 }
@@ -222,7 +223,7 @@ function reportPersistenceError(ctx: ExtensionContext, error: unknown): void {
 }
 
 function reportPatchError(_ctx: ExtensionContext, error: unknown): void {
-	console.warn(`kimchi: thinking steps patch error: ${error instanceof Error ? error.message : String(error)}`)
+	logTuiNotice(`thinking steps patch error: ${error instanceof Error ? error.message : String(error)}`)
 }
 
 export default function thinkingStepsExtension(pi: ExtensionAPI): void {

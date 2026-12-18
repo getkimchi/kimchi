@@ -1630,7 +1630,10 @@ describe("modelSwitchExtension", () => {
 			const { setModel, notify } = await runRestoredVisionSwitch("Strip images and switch")
 
 			expect(notifyStripSessionImagesResult).toHaveBeenCalledOnce()
-			expect(notify).not.toHaveBeenCalled()
+			expect(notify).toHaveBeenCalledExactlyOnceWith(
+				"Model switch cancelled; the previous model remains active.",
+				"info",
+			)
 			expect(setModel).toHaveBeenCalledOnce()
 			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: "kimi-k2.6" }))
 		})

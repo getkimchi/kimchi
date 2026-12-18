@@ -907,6 +907,22 @@ describe("handleRemoteCompletion — PR intent", () => {
 		warning.mockRestore()
 	})
 
+	it("honestly reports Done when the remote session cannot be deleted", async () => {
+		mockDeleteRemoteSession.mockRejectedValueOnce(new Error("delete unavailable"))
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		const pi = makePi()
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
+
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("was deleted"), "info")
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Done. The remote session could not be deleted; it expires on its own. Unpushed work on kimchi/fix-login is discarded when the workspace expires.",
+			"info",
+		)
+	})
+
 	it("declining push consent invokes neither the sandbox push nor the local fallback", async () => {
 		mockStreamRemotePatch.mockImplementation((opts: { onChunk: (v: 1, chunk: string) => void }) => {
 			opts.onChunk(1, "diff --git a/a.ts b/a.ts\n+x\n")

@@ -2103,6 +2103,23 @@ describe("upstream MCP adapter facade", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith("project MCP config is not trusted", "warning")
 	})
 
+	it("suppresses only the replayed trust warning after a later stored decline", async () => {
+		projectTrust.trusted = false
+		oauthMigration.warnings = ["legacy OAuth warning"]
+		const harness = createExtensionApi()
+		createKimchiMcpAdapterExtension({ cwd: "/workspace" })(harness.api)
+		const first = await start(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
+
+		expect(first.ui.notify).toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+		expect(first.ui.notify).toHaveBeenCalledWith("legacy OAuth warning", "warning")
+
+		projectTrust.storedDecline = true
+		const later = await restart(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
+
+		expect(later.ui.notify).not.toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+		expect(later.ui.notify).toHaveBeenCalledWith("legacy OAuth warning", "warning")
+	})
+
 	it("removes impossible mcpScript guidance and Pi product wording from the gateway", async () => {
 		configState.config = { mcpServers: { docs: { command: "docs" } } }
 		const harness = createExtensionApi()

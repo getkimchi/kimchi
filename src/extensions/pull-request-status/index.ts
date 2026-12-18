@@ -8,6 +8,7 @@ import {
 } from "@getkimchi/kimchi-bridge/reconcile"
 import { isStatusLineElementHidden } from "../../config/status-line-config.js"
 import { setActiveAnchor } from "../../shared/active-anchor.js"
+import { notifyUser } from "../../utils/notify-user.js"
 import {
 	RECONCILIATION_INTERVAL_MS,
 	subscribePullRequestReconciliation,
@@ -88,11 +89,11 @@ export default function pullRequestStatusExtension(pi: ExtensionAPI): void {
 	function warnOnce(error: unknown): void {
 		const message = error instanceof Error ? error.message : String(error)
 		if (!started || !context || warnings.has(message)) return
-		// /work still lists lookup failures.
+		// Hiding Branch / PR opts out of its notifications too; /work still lists lookup failures.
 		if (isStatusLineElementHidden("work-pr")) return
 		warnings.add(message)
 		const text = `PR/MR lookup unavailable: ${message}`
-		console.warn(`kimchi: ${text}`)
+		notifyUser(context, text, "warning")
 	}
 
 	function details(selected = workId) {

@@ -799,6 +799,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 
 		for (const warning of warnings) {
 			if (options.suppressWarnings) continue
+			if (warning === MCP_PROJECT_TRUST_WARNING && hasStoredMcpTrustDecline(ctx.cwd)) continue
 			notifyUser(ctx, warning, "warning")
 		}
 		for (const handler of upstreamHandlers.session_start) await handler(event, ctx)

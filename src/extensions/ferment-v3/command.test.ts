@@ -282,6 +282,21 @@ describe("startFermentRun", () => {
 		expect(currentFermentRun("test-session")?.switchedToAuto).toBe(false)
 	})
 
+	it("keeps the auto-policy notice off stdout without a UI", async () => {
+		mocks.autoAllowed = false
+		const { api } = createExtensionApi()
+		const ctx = createCommandContext({ cwd, mode: "rpc", hasUI: false })
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const log = vi.spyOn(console, "log").mockImplementation(() => {})
+
+		await startFermentRun(api, ctx, "Do work", "command")
+
+		expect(warning).toHaveBeenCalledWith(
+			"Your organization's policy doesn't allow auto mode; /ferment will ask before pushing.",
+		)
+		expect(log).not.toHaveBeenCalled()
+	})
+
 	it.each(["auto", "yolo"] as const)("leaves %s mode unchanged", async (mode) => {
 		mocks.permission = { mode, initiatedBy: "user", source: "runtime" }
 		const { api } = createExtensionApi()

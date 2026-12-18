@@ -344,6 +344,7 @@ export default function modelSwitchExtension(
 			if (stale()) return
 			if (result.status !== "stripped") {
 				notifyStripSessionImagesResult(ctx, result)
+				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
 				return
 			}
 			if (!(await switchToValidatedTarget())) return

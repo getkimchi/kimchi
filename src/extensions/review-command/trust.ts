@@ -172,13 +172,16 @@ export function announceReviewNotice(
 	else notifyUser(ctx, message, "info")
 }
 
-/** Announce static decisions; a printed trust prompt is never interactive. */
+/** Announce static and cancelled decisions; a printed trust prompt is never interactive. */
 export function announceReviewTrust(
-	ctx: Pick<ExtensionCommandContext, "hasUI" | "ui">,
+	ctx: Pick<ExtensionCommandContext, "hasUI" | "mode" | "ui">,
 	trust: Pick<ResolvedReviewTrust, "execution" | "basis">,
 	printMode: boolean,
 ): void {
-	if (trust.execution === "cancelled") return
+	if (trust.execution === "cancelled") {
+		if (ctx.mode !== "tui" && !printMode) notifyUser(ctx, "Review cancelled.", "info")
+		return
+	}
 	if (trust.execution !== "static") return
 	const message = STATIC_REVIEW_NOTICES[trust.basis]
 	if (!message) return

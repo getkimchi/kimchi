@@ -618,8 +618,12 @@ export default function uiExtension(pi: ExtensionAPI) {
 								if (skipped.length > 0) {
 									const lines = skipped.map((s) => `  • ${s.model.id}: ${s.reason}`)
 									const notice = `Skipped ${skipped.length} model${skipped.length > 1 ? "s" : ""}:\n${lines.join("\n")}\n\nUse /compact to unlock models blocked by context size, or /strip-images for models without vision support.`
-									if (!shownSkipNotices.has(notice)) {
-										shownSkipNotices.add(notice)
+									const noticeKey = skipped
+										.map(({ model }) => model.id)
+										.sort()
+										.join(",")
+									if (!shownSkipNotices.has(noticeKey)) {
+										shownSkipNotices.add(noticeKey)
 										ctx.ui.notify(notice, "info")
 									}
 								}

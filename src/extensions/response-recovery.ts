@@ -10,6 +10,7 @@ import type {
 import { isAcpSessionHost } from "../modes/acp/state.js"
 import { CANONICAL_THINKING_LEVELS } from "../thinking-levels.js"
 import { thinkingSelection } from "../thinking-selection.js"
+import { logTuiNotice } from "../tui-console.js"
 import { notifyUser } from "../utils/notify-user.js"
 import { isAutoRoutedModel } from "./auto-model/constants.js"
 import { getEffectiveModel } from "./auto-model/state.js"
@@ -158,7 +159,7 @@ function enqueueRecovery(
 			return
 		// agent.followUp synchronously admits the custom message to the native queue.
 		state.queued = true
-		console.warn(`kimchi: response reached the output limit. Queued one ${state.fallbackThinking} continuation.`)
+		logTuiNotice(`response reached the output limit. Queued one ${state.fallbackThinking} continuation.`)
 	} catch (error) {
 		console.error("response-recovery: could not enqueue lower-effort continuation:", errorMessage(error))
 		restore(pi, ctx, state)

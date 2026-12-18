@@ -343,6 +343,27 @@ describe("model-cycle skip notices", () => {
 		sendTerminalInput(ctx, "\x10")
 		expect(notices()).toHaveLength(2)
 	})
+
+	it("dedupes the same skipped models when the context token count changes", async () => {
+		const harness = createExtensionApi()
+		uiExtension(harness.api)
+		const models = [makeModel("current", 100_000), makeModel("small", 10_000), makeModel("big", 100_000)]
+		let tokens = 50_000
+		const ctx = createContext({
+			model: models[0],
+			modelRegistry: { getAvailable: () => models },
+			getContextUsage: () => ({ tokens }),
+			ui: { setHeader: vi.fn(), setFooter: vi.fn(), setEditorComponent: vi.fn() },
+		})
+		await harness.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+
+		sendTerminalInput(ctx, "\x10")
+		tokens = 60_000
+		sendTerminalInput(ctx, "\x10")
+
+		const notices = vi.mocked(ctx.ui.notify).mock.calls.filter(([text]) => String(text).startsWith("Skipped "))
+		expect(notices).toHaveLength(1)
+	})
 })
 
 describe("findNextCompatibleModel", () => {

@@ -10,6 +10,7 @@ import {
 import { hasPrReportingConflict, inspectPrReportingConsent } from "../../config.js"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isTelemetryEnabled } from "../../telemetry-policy.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { readReconciliationStatus, reconciliationHealth } from "../work-attribution/reconcile-status.js"
 import {
 	reconciliationStartedAt,
@@ -35,12 +36,16 @@ const ARGUMENT_COMPLETIONS = [
 
 const CONFLICT_WARNING =
 	"Stored PR-reporting consent choices conflict. Reporting is paused. Run /pr-reporting on|off to choose explicitly."
-let activationWarningLogged = false
+const activationWarningsLogged = new Set<string>()
+
+export function __resetPrReportingActivationWarningsForTest(): void {
+	activationWarningsLogged.clear()
+}
 
 function logActivationWarning(migration: ConsentMigrationOutcome): void {
-	if (activationWarningLogged) return
-	activationWarningLogged = true
-	console.warn(`kimchi: PR reporting is holding pending events; local enforcement state is not valid (${migration})`)
+	if (activationWarningsLogged.has(migration)) return
+	activationWarningsLogged.add(migration)
+	logTuiNotice(`PR reporting is holding pending events; local enforcement state is not valid (${migration})`)
 }
 
 /**
@@ -84,8 +89,10 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 					else pi.appendEntry("pr-cost-reporting-notice", text)
 				}
 			const due = dueLimitNotices(state)
-			if (ctx?.hasUI && (due.repositories.length || due.pauses.length))
-				for (const text of limitNoticeTexts(await takeLimitNotices(getAgentDir()))) ctx.ui.notify(text, "info")
+			if (ctx?.hasUI && (due.repositories.length || due.pauses.length)) {
+				const texts = limitNoticeTexts(await takeLimitNotices(getAgentDir()))
+				if (texts.length > 0) ctx.ui.notify(texts.join("\n"), "info")
+			}
 			return state.enabled
 		} catch (error) {
 			console.error(
@@ -141,7 +148,7 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 			ctx.hasUI
 		) {
 			ctx.ui.notify(CONFLICT_WARNING, "warning")
-			conflictNoticeShown = true
+			if (!IS_ACP_MODE) conflictNoticeShown = true
 		}
 		started = true
 		skipReason = uploadSkipReason(ctx.mode)
@@ -164,7 +171,12 @@ export default function prCostReportingExtension(pi: ExtensionAPI): void {
 				ctx.hasUI
 			)
 				logActivationWarning(migration)
-			if (migration === "conflict" && !prReportingEnforcement() && ctx.hasUI && !conflictNoticeShown) {
+			if (
+				(migration === "conflict" || (IS_ACP_MODE && hasPrReportingConflict())) &&
+				!prReportingEnforcement() &&
+				ctx.hasUI &&
+				!conflictNoticeShown
+			) {
 				ctx.ui.notify(CONFLICT_WARNING, "warning")
 				conflictNoticeShown = true
 			}

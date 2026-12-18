@@ -117,6 +117,9 @@ export function classifierBlockedNotice(toolName: string, failureCode: Classifie
 	)
 }
 
+/** Info notice shown once when a breaker probe succeeds and the classifier recovers. */
+export const CLASSIFIER_RECOVERED_NOTICE = "Permission classifier is back."
+
 /** Keep free-form model/provider diagnostics out of health events and notifications. */
 export function classifierHealth(
 	result: ClassifierResult,

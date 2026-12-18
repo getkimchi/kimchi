@@ -1745,7 +1745,7 @@ describe("issue selection", () => {
 
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
 			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
-			"info",
+			"warning",
 		)
 	})
 

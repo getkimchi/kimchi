@@ -40,6 +40,19 @@ function writeDiagnostic(chunk: Buffer): void {
 	}
 }
 
+/** Log a Kimchi notice without drawing over a suspended or stopped terminal. */
+export function logTuiNotice(message: string): void {
+	try {
+		if (uninstall) {
+			writeDiagnostic(Buffer.from(`kimchi: ${message}\n`))
+			return
+		}
+		console.warn(`kimchi: ${message}`)
+	} catch {
+		// Notices are diagnostic only and must never interrupt their caller.
+	}
+}
+
 /** Keep third-party console output off the screen only while Pi owns the terminal. */
 export function installTuiConsoleLogging(): () => void {
 	if (uninstall) return uninstall

@@ -1139,8 +1139,7 @@ describe("Ferment V2 extension", () => {
 		expect(modelWarnings).toHaveLength(1)
 	})
 
-	it("logs once per ferment when the verifier ran without the integrity guard", async () => {
-		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+	it("warns once per ferment when the verifier ran without the integrity guard", async () => {
 		const unenforced = { violated: false, restored: [], removed: [], headMoved: false, unenforced: true }
 		await harness.command("ship feature A")
 		await harness.fire("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() })
@@ -1160,15 +1159,12 @@ describe("Ferment V2 extension", () => {
 		const notices = harness.ui.notify.mock.calls.filter(([message]) =>
 			String(message).includes("ran without the integrity guard"),
 		)
-		expect(notices).toEqual([])
-		expect(
-			warning.mock.calls.filter(
-				([message]) =>
-					message ===
-					"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
-			),
-		).toHaveLength(1)
-		warning.mockRestore()
+		expect(notices).toEqual([
+			[
+				"Ferment V2 could not snapshot the working tree, so the verifier ran without the integrity guard: files it changes are not reverted.",
+				"warning",
+			],
+		])
 	})
 
 	it("logs when verifier workspace changes were reverted", async () => {

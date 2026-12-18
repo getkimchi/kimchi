@@ -20,6 +20,7 @@ import type { ModelRequestMetadata } from "../http/instrument-fetch.js"
 import { isResourceEnabled } from "../resources/store.js"
 import { isDefaultToolEnabled } from "../settings-watcher.js"
 import { readPlanWorkId, savePlanMarkdown } from "../shared/planning/plan-markdown.js"
+import { logTuiNotice } from "../tui-console.js"
 import { notifyUser } from "../utils/notify-user.js"
 import { getVersion } from "../utils.js"
 import { derefToolArgsForExecution } from "./pii-redaction/vault.js"
@@ -552,7 +553,7 @@ function hasWorkOutput(ctx: ExtensionContext, workId: string): boolean {
 }
 /** Non-fatal diagnostic shared by every attribution caller. */
 export function warnWorkAttribution(_ctx: Pick<ExtensionContext, "hasUI" | "ui">, error: unknown): void {
-	console.warn(`kimchi: work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`)
+	logTuiNotice(`work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`)
 }
 /** A null identity denotes a child whose parent attribution was unavailable. */
 export function createWorkAttributionExtension(
@@ -1229,7 +1230,7 @@ export function createWorkAttributionExtension(
 					if (stopped) details.lines.push(stopped)
 					// The terminal browses recent works; other modes and every subcommand print text.
 					if (!value && ctx.mode === "tui") {
-						if (staleWarning) notifyUser(ctx, staleWarning, "info")
+						if (staleWarning) notifyUser(ctx, staleWarning, "warning")
 						// The browser lists works, so say here that matching stopped.
 						if (stopped) notifyUser(ctx, stopped, "info")
 						const browser = await readWorkBrowser(getAgentDir(), details)

@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import type { Workspace } from "../../../sandbox/cloud/types.js"
+import { logTuiNotice } from "../../../tui-console.js"
 import { warn } from "../commands/errors.js"
 import type { TeleportContext } from "../types.js"
 import { resolveSshConfigPaths } from "./paths.js"
@@ -15,7 +16,7 @@ export interface SyncOptions {
 }
 
 function reportSyncFailure(ctx: TeleportContext, quiet: boolean | undefined, message: string): void {
-	if (quiet) console.warn(`kimchi: ${message.charAt(0).toLowerCase()}${message.slice(1)}`)
+	if (quiet) logTuiNotice(`${message.charAt(0).toLowerCase()}${message.slice(1)}`)
 	else warn(ctx, message)
 }
 

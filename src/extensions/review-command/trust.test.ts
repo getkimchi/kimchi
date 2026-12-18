@@ -321,6 +321,15 @@ describe("static review notices", () => {
 		expect(error).not.toHaveBeenCalled()
 	})
 
+	it("announces a cancelled review to ACP clients", () => {
+		const ctx = createCommandContext()
+		ctx.mode = "rpc"
+
+		announceReviewTrust(ctx, { execution: "cancelled", basis: "prompt-cancelled" }, false)
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Review cancelled.", "info")
+	})
+
 	it.each([
 		{
 			basis: "plan",

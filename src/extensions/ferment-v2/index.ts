@@ -9,6 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { buildSessionContext } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
+import { logTuiNotice } from "../../tui-console.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { formatCount, formatDuration } from "../format.js"
 import { ASSISTANT_OUTPUT_WITHHELD } from "../orchestration/continuation-nudge.js"
@@ -598,9 +599,9 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			result.usage ? `${formatCount(result.usage.totalTokens)} tokens` : undefined,
 		].filter(Boolean)
 		if (result.verdict === "met") {
-			console.warn(`kimchi: ferment V2 verifier accepted the completion (${parts.join(" · ")}).`)
+			logTuiNotice(`ferment V2 verifier accepted the completion (${parts.join(" · ")}).`)
 		} else if (result.verdict === "continue") {
-			console.warn(`kimchi: ferment V2 verifier: continue (${parts.join(" · ")}).`)
+			logTuiNotice(`ferment V2 verifier: continue (${parts.join(" · ")}).`)
 		}
 		if (result.integrity?.violated && result.verdict !== "unavailable") {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
@@ -2136,7 +2137,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 				if (aborted) {
 					emitFermentV2Lifecycle(FERMENT_V2_EVENTS.PAUSED, next, { reason: "agent_aborted" })
 					invalidateContinuation()
-					console.warn(`kimchi: ${displayName(next)} paused because the agent turn was cancelled`)
+					logTuiNotice(`${displayName(next)} paused because the agent turn was cancelled`)
 				} else if (reachedBudget) {
 					pendingBudgetLimitedOutput = {
 						sessionId,
@@ -2325,8 +2326,9 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			notifyVerifierVerdict(ctx, result)
 			if (result.integrity?.unenforced && !integrityUnenforcedNotified.has(fermentV2.id)) {
 				integrityUnenforcedNotified.add(fermentV2.id)
-				console.warn(
-					"kimchi: ferment v2 could not snapshot the working tree; the verifier ran without the integrity guard",
+				ctx.ui.notify(
+					"Ferment V2 could not snapshot the working tree, so the verifier ran without the integrity guard: files it changes are not reverted.",
+					"warning",
 				)
 			}
 			// One-time-per-ferment warning when the evaluator runs on the implementer's own model.

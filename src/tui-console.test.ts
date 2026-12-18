@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
-import { installTuiConsoleLogging } from "./tui-console.js"
+import { installTuiConsoleLogging, logTuiNotice } from "./tui-console.js"
 
 const getAgentDirProbe = vi.hoisted(() => ({
 	calls: 0,
@@ -194,5 +194,27 @@ describe("TUI console logging", () => {
 		console.log(`${"x".repeat(2 * 1024 * 1024)} final marker`)
 		expect(statSync(path).size).toBeLessThanOrEqual(1024 * 1024)
 		expect(readFileSync(path, "utf8")).toContain("final marker")
+	})
+
+	it("writes notices to the log while installed with the terminal stopped", () => {
+		const terminal = new ProcessTerminal()
+		terminal.start(vi.fn(), vi.fn())
+		terminal.stop()
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		logTuiNotice("editor remains unobstructed")
+
+		expect(warn).not.toHaveBeenCalled()
+		expect(readFileSync(join(directory, "logs", "tui.log"), "utf8")).toContain("kimchi: editor remains unobstructed")
+	})
+
+	it("uses console.warn with the kimchi prefix when not installed", () => {
+		restore?.()
+		restore = undefined
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		logTuiNotice("headless diagnostic")
+
+		expect(warn).toHaveBeenCalledWith("kimchi: headless diagnostic")
 	})
 })

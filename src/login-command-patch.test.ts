@@ -1791,9 +1791,9 @@ describe("filtered upstream warnings", () => {
 	})
 
 	it("shows the tmux extended-keys warning once, then only logs it", () => {
-		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenAt")
+		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenText")
 			.mockReturnValueOnce(undefined)
-			.mockReturnValueOnce("2026-06-19T09:30:00.000Z")
+			.mockReturnValueOnce("tmux extended-keys support is unavailable; keyboard input may be limited")
 		const writeSeenAt = vi.spyOn(configModule, "writeTmuxKeyboardWarningSeenAt").mockImplementation(() => {})
 		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const warning = "tmux extended-keys support is unavailable; keyboard input may be limited"
@@ -1804,13 +1804,13 @@ describe("filtered upstream warnings", () => {
 		expect(warningStub).toHaveBeenCalledOnce()
 		expect(warningStub).toHaveBeenCalledWith(warning)
 		expect(writeSeenAt).toHaveBeenCalledOnce()
-		expect(writeSeenAt).toHaveBeenCalledWith(expect.any(String))
+		expect(writeSeenAt).toHaveBeenCalledWith(expect.any(String), warning)
 		expect(consoleWarn).toHaveBeenCalledOnce()
 		expect(consoleWarn).toHaveBeenCalledWith(`kimchi: ${warning}`)
 	})
 
 	it("keeps showing the tmux warning when its seen timestamp cannot be saved", () => {
-		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenAt").mockReturnValue(undefined)
+		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenText").mockReturnValue(undefined)
 		const writeSeenAt = vi.spyOn(configModule, "writeTmuxKeyboardWarningSeenAt").mockImplementation(() => {
 			throw new Error("config is read-only")
 		})
@@ -1825,6 +1825,22 @@ describe("filtered upstream warnings", () => {
 		expect(warningStub).toHaveBeenCalledTimes(2)
 		expect(writeSeenAt).toHaveBeenCalledTimes(2)
 		expect(consoleWarn).not.toHaveBeenCalled()
+	})
+
+	it("shows a new tmux warning text once and replaces the stored text", () => {
+		const first = "tmux extended-keys is off. Keyboard input may be limited."
+		const second = "tmux extended-keys-format is xterm. Keyboard input may be limited."
+		vi.spyOn(configModule, "readTmuxKeyboardWarningSeenText").mockReturnValueOnce(first).mockReturnValueOnce(second)
+		const writeSeenAt = vi.spyOn(configModule, "writeTmuxKeyboardWarningSeenAt").mockImplementation(() => {})
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		showWarning(second)
+		showWarning(second)
+
+		expect(warningStub).toHaveBeenCalledOnce()
+		expect(warningStub).toHaveBeenCalledWith(second)
+		expect(writeSeenAt).toHaveBeenCalledExactlyOnceWith(expect.any(String), second)
+		expect(consoleWarn).toHaveBeenCalledExactlyOnceWith(`kimchi: ${second}`)
 	})
 
 	it("still shows unrelated warnings", () => {

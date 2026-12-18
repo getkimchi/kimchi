@@ -26,7 +26,7 @@ import {
 import {
 	endpointsForRegion,
 	loadConfig,
-	readTmuxKeyboardWarningSeenAt,
+	readTmuxKeyboardWarningSeenText,
 	writeTmuxKeyboardWarningSeenAt,
 } from "./config.js"
 import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
@@ -48,6 +48,7 @@ import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "./kimchi-provider.js"
 import { setPendingOAuthRegion, ssoAvailableRegions } from "./oauth-config.js"
 import type { RegionId, SelfHostedEndpoints } from "./regions.js"
 import { needsOrgPolicyRebind } from "./resources/filter.js"
+import { logTuiNotice } from "./tui-console.js"
 
 // ---------------------------------------------------------------------------
 // Intercept the upstream login flow to add the Kimchi browser auth choice
@@ -749,16 +750,16 @@ async function patchedHandleLoginCommand(this: InteractiveMode, providerRef?: st
 
 function patchedShowWarning(this: InteractiveMode, warningMessage: string): void {
 	if (warningMessage.startsWith("Migrated credentials to auth.json:")) {
-		console.warn(`kimchi: ${warningMessage}`)
+		logTuiNotice(warningMessage)
 		return
 	}
 	if (warningMessage.startsWith("tmux extended-keys")) {
-		if (readTmuxKeyboardWarningSeenAt()) {
-			console.warn(`kimchi: ${warningMessage}`)
+		if (readTmuxKeyboardWarningSeenText() === warningMessage) {
+			logTuiNotice(warningMessage)
 			return
 		}
 		try {
-			writeTmuxKeyboardWarningSeenAt(new Date().toISOString())
+			writeTmuxKeyboardWarningSeenAt(new Date().toISOString(), warningMessage)
 		} catch {
 			// If the config cannot be written, keep showing the warning on later launches.
 		}
