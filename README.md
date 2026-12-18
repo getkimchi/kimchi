@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kimchi-banner-dark.svg">
-    <img alt="Kimchi Harness — Terminal Coding Agent CLI" src=".github/assets/kimchi-banner-light.svg" width="960">
+    <img alt="Kimchi — AI coding agent in your terminal" src=".github/assets/kimchi-banner-light.svg" width="960">
   </picture>
 </p>
 
@@ -11,7 +11,25 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/getkimchi/kimchi?style=for-the-badge"></a>
 </p>
 
-A coding agent CLI powered by [kimchi](https://kimchi.dev/). Built on the [pi-mono](https://github.com/badlogic/pi-mono) coding agent SDK, kimchi gives you an AI-powered development assistant in your terminal that connects to kimchi's LLM infrastructure.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#models">Models</a> ·
+  <a href="#ferment--from-objective-to-watched-pr">Ferment</a> ·
+  <a href="#lsp-integration">LSP</a> ·
+  <a href="#remote-execution">Remote workspaces</a> ·
+  <a href="docs/extensions/factories.md">Factories</a> ·
+  <a href="#configuration">Configuration</a>
+</p>
+
+**[Kimchi](https://kimchi.dev/) is an AI coding agent in your terminal**, built on [pi-mono](https://github.com/badlogic/pi-mono). Run interactive or headless sessions on Kimchi's multi-model infrastructure with built-in LSP intelligence, objective-to-PR `/ferment` runs, subagents, MCP tools, remote workspaces, and per-PR cost attribution.
+
+| Capability | What it does | Entry point |
+| --- | --- | --- |
+| **Interactive & headless CLI** | Terminal UI, IDE ACP client support, model switching, and scripted runs | `kimchi`, `/model`, [headless guide](docs/non-interactive-runs.md) |
+| **Ferment** | Research, implement, self-review, open a PR/MR, and auto-repair CI & review threads | `/ferment`, `/ferment-v2`, [guide](docs/ferment.md) |
+| **Built-in LSP & tools** | Zero-config type-aware navigation plus shell, subagents, skills, hooks, and MCP | Loaded by default, [MCP connectors](docs/mcp-gateway-connectors.md) |
+| **Remote workspaces & factories** | Spin up cloud workspaces (`kimchi_workspace.yaml`) and manage organization factories | `/remote-workspaces`, [factories panel](docs/extensions/factories.md) |
+| **Tags & PR cost tracking** | Tag requests and attribute agent cost per pull request across Kimchi, Claude Code, Codex, and OMP | `/tags`, [cost reporting](docs/pr-cost-reporting.md) |
 
 ![kimchi](./kimchi.png)
 
