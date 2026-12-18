@@ -12,7 +12,11 @@ import {
 	type ReviewFindingRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import { checkpointReviewPanelFallback, finalizeReviewPanel } from "./finalize.js"
+import {
+	checkpointReviewPanelFallback,
+	finalizeReviewPanel as finalizeReviewPanelWithPinnedHead,
+	readReconciliationHistory,
+} from "./finalize.js"
 import { type ReviewLensId, resolveReviewPanel } from "./lenses.js"
 import {
 	REVIEW_ORCHESTRATION_STATE_VERSION,
@@ -23,6 +27,7 @@ import {
 import {
 	buildFallbackCheckpoint,
 	buildFinalFallback,
+	candidateInputDigest,
 	capFinalReviewFindings,
 	readFinalFindings,
 	readFindingWriter,
@@ -32,8 +37,11 @@ import {
 import {
 	parseSemanticReconciliation,
 	ReconciliationInvocationError,
+	type ReviewChangedPathSet,
 	reconciliationSummaryTriage,
-	validateSemanticReconciliation,
+	reviewChangedPathsAtPinnedComparison,
+	reviewPathLookupAtHead,
+	validateSemanticReconciliation as validateSemanticReconciliationWithPinnedHead,
 } from "./reconciliation.js"
 import { assertReviewPanelIdentity, coverageFor, createInitialPanelState, ReviewPanelStateStore } from "./state.js"
 import {
@@ -42,9 +50,45 @@ import {
 	type ReviewPanelCandidate,
 	type SemanticReconciliation,
 } from "./types.js"
+import { computeReviewVerdict } from "./verdict.js"
 
 const SHA_A = "a".repeat(40)
 const SHA_B = "b".repeat(40)
+
+function fixtureChangedPaths(contextDir: string): ReviewChangedPathSet {
+	const raw = JSON.parse(readFileSync(join(contextDir, "commentable-lines.json"), "utf8")) as {
+		files_cap_reached?: boolean
+		files: Record<string, unknown>
+	}
+	return { complete: raw.files_cap_reached !== true, paths: new Set(Object.keys(raw.files)) }
+}
+
+const finalizeReviewPanel: typeof finalizeReviewPanelWithPinnedHead = (options) =>
+	finalizeReviewPanelWithPinnedHead({
+		headPathExists: async () => true,
+		pinnedChangedPaths: async () => fixtureChangedPaths(options.store.state.contextDir),
+		...options,
+	})
+
+const validateSemanticReconciliation: typeof validateSemanticReconciliationWithPinnedHead = (
+	value,
+	candidates,
+	context,
+	options,
+) =>
+	validateSemanticReconciliationWithPinnedHead(value, candidates, context, {
+		headPathExists: async () => true,
+		pinnedChangedPaths: async () => fixtureChangedPaths(context.contextDir),
+		...options,
+	})
+
+function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", ["-C", cwd, ...args], {
+		encoding: "utf8",
+		env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" },
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim()
+}
 
 function candidate(
 	lens: ReviewLensId,
@@ -117,7 +161,7 @@ function reconciledFinding(
 			origin: "introduced",
 			origin_evidence: "The pinned base lacks the changed path.",
 			trigger: "occasional",
-			trigger_note: "Ordinary callers reach this on every affected operation.",
+			trigger_note: "callers.ts:20 invokes this path on every affected operation.",
 			deliberate: false,
 			deliberate_evidence: "",
 			safety_boundary: false,
@@ -442,7 +486,7 @@ describe("review panel reconciliation and fallback", () => {
 			origin: "introduced" as const,
 			origin_evidence: "The pinned base does not contain this path.",
 			trigger: "occasional" as const,
-			trigger_note: "An ordinary user reaches this on every affected request.",
+			trigger_note: "callers.ts:20 invokes this path on every affected request.",
 			deliberate: false,
 			deliberate_evidence: "",
 			safety_boundary: false,
@@ -488,6 +532,567 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0].explanation).toContain(
 			`Trigger: ${trigger === "attacker_controlled" ? "attacker-controlled" : trigger}`,
 		)
+	})
+
+	it.each([
+		{ trigger: "common", priority: "P1", verdict: "Blocking issues found" },
+		{ trigger: "occasional", priority: "P2", verdict: "Issues worth fixing found" },
+	] as const)("keeps a $trigger $priority finding with a pinned-head citation", async ({
+		trigger,
+		priority,
+		verdict,
+	}) => {
+		const source = candidate("spec", 1, { priority })
+		const trigger_note =
+			"Not verified: install/config.yaml:18 enables this caller in the default distributed configuration."
+		const output = semantic([reconciledFinding(source, { triage: triage({ trigger, trigger_note }) })], [source])
+		const citedPaths: string[] = []
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					return path === "install/config.yaml"
+				},
+			},
+		)
+		expect(citedPaths).toEqual(["Not", "verified:", "verified", "install/config.yaml:18", "install/config.yaml"])
+		expect(validated.findings[0].priority).toBe(priority)
+		expect(validated.findings[0].explanation).toContain(`Trigger: ${trigger} — ${trigger_note}`)
+		expect(computeReviewVerdict({ findings: validated.findings }).text).toBe(verdict)
+	})
+
+	it.each([
+		{ name: "no citation", note: "Verified: every upgrade through the optional distribution reaches this path." },
+		{ name: "negated wording without a citation", note: "Not verified or observed; every upgrade reaches it." },
+		{ name: "a nonexistent cited path", note: "Verified caller: missing.ts:12 invokes this path." },
+		{ name: "a malformed line citation", note: "Verified caller: callers.ts:not-a-line invokes this path." },
+		{ name: "an empty note", note: "" },
+	])("normalizes common and occasional to rare with $name", async ({ note }) => {
+		for (const trigger of ["common", "occasional"] as const) {
+			const source = candidate("spec", 1, { priority: "P1" })
+			const output = semantic(
+				[reconciledFinding(source, { triage: triage({ trigger, trigger_note: note }) })],
+				[source],
+			)
+			const validated = await validateSemanticReconciliation(
+				output,
+				[source],
+				{ writer: "final", contextDir, outputDir },
+				{ headPathExists: async (path) => path === "callers.ts" },
+			)
+			expect(validated.findings[0].priority).toBe("P3")
+			expect(validated.semantic.findings[0].triage?.trigger).toBe("rare")
+			expect(validated.findings[0].explanation).toContain("Trigger: rare")
+			expect(computeReviewVerdict({ findings: validated.findings }).text).toBe("Only minor issues found")
+		}
+	})
+
+	it.each([
+		"This may affect supported callers; callers.ts:20 ships the invocation used by those calls.",
+		"Not verified: callers.ts invokes the affected path on ordinary calls.",
+	])("ignores modal or negated wording beside a valid citation", async (trigger_note) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ trigger: "occasional", trigger_note }) })],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{ headPathExists: async (path) => path === "callers.ts" },
+		)
+		expect(validated.semantic.findings[0].triage?.trigger).toBe("occasional")
+		expect(computeReviewVerdict({ findings: validated.findings }).text).toBe("Blocking issues found")
+	})
+
+	it("accepts a changed-but-existing path as trigger evidence", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const trigger_note = "stack.ts:10 ships the caller used by the affected operation."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ trigger: "occasional", trigger_note }) })],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P1")
+		expect(computeReviewVerdict({ findings: validated.findings }).text).toBe("Blocking issues found")
+	})
+
+	it.each(
+		[
+			{
+				name: "leading dot and trailing period",
+				citation: ".gitignore.",
+				rawToken: ".gitignore.",
+				acceptedPath: ".gitignore",
+				expectedCandidates: [".gitignore.", ".gitignore"],
+			},
+			{
+				name: "wrapped hidden path",
+				citation: "(.github/workflows/ci.yml)",
+				rawToken: "(.github/workflows/ci.yml)",
+				acceptedPath: ".github/workflows/ci.yml",
+			},
+			{
+				name: "route group with trailing comma",
+				citation: "(group)/page.tsx,",
+				rawToken: "(group)/page.tsx,",
+				acceptedPath: "(group)/page.tsx",
+				expectedCandidates: ["(group)/page.tsx,", "(group)/page.tsx"],
+			},
+			{
+				name: "dynamic route with trailing period",
+				citation: "[id].tsx.",
+				rawToken: "[id].tsx.",
+				acceptedPath: "[id].tsx",
+				expectedCandidates: ["[id].tsx.", "[id].tsx"],
+			},
+			{
+				name: "backticked line citation with trailing comma",
+				citation: "`src/a.ts:12`,",
+				rawToken: "src/a.ts:12",
+				acceptedPath: "src/a.ts",
+				expectedCandidates: ["src/a.ts:12", "src/a.ts"],
+			},
+			{
+				name: "line range followed by closing punctuation",
+				citation: "src/a.ts:1-2).",
+				rawToken: "src/a.ts:1-2).",
+				acceptedPath: "src/a.ts",
+				expectedCandidates: ["src/a.ts:1-2).", "src/a.ts:1-2)", "src/a.ts:1-2", "src/a.ts"],
+			},
+			{
+				name: "three numeric components",
+				citation: "a.ts:1:2:3",
+				rawToken: "a.ts:1:2:3",
+				acceptedPath: undefined,
+				otherPresentPaths: ["a.ts"],
+				expectedCandidates: ["a.ts:1:2:3", "a.ts:1"],
+			},
+			{
+				name: "unwrapped nonexistent word",
+				citation: "missing",
+				rawToken: "missing",
+				acceptedPath: undefined,
+				expectedCandidates: ["missing"],
+			},
+			{
+				name: "suffix outside brackets",
+				citation: "(src/a.ts):12",
+				rawToken: "(src/a.ts):12",
+				acceptedPath: "src/a.ts",
+			},
+			{
+				name: "raw bracketed filename",
+				citation: "(generated.ts)",
+				rawToken: "(generated.ts)",
+				acceptedPath: "(generated.ts)",
+				expectedCandidates: ["(generated.ts)"],
+			},
+			{
+				name: "raw suffix filename",
+				citation: "raw.ts:12",
+				rawToken: "raw.ts:12",
+				acceptedPath: "raw.ts:12",
+				expectedCandidates: ["raw.ts:12"],
+			},
+		].flatMap((testCase) => (["trigger", "root-cause"] as const).map((kind) => ({ ...testCase, kind }))),
+	)("resolves $kind citation candidates: $name", async ({
+		citation,
+		rawToken,
+		acceptedPath,
+		otherPresentPaths,
+		expectedCandidates,
+		kind,
+	}) => {
+		const source = candidate("spec", 1, { path: "added.ts", priority: "P1" })
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: { "added.ts": { ranges: [{ start_line: 10, end_line: 50 }] } },
+			}),
+		)
+		const presentPaths = new Set([
+			"legacy.ts",
+			...(acceptedPath === undefined ? [] : [acceptedPath]),
+			...(otherPresentPaths ?? []),
+		])
+		const lookups: string[] = []
+		const options = {
+			headPathExists: async (path: string) => {
+				lookups.push(path)
+				return presentPaths.has(path)
+			},
+			pinnedChangedPaths: async () => ({ complete: true, paths: new Set(["added.ts"]) }),
+			preExistingPathExists: async () => true,
+		}
+		if (kind === "trigger") {
+			const output = semantic(
+				[reconciledFinding(source, { triage: triage({ trigger: "occasional", trigger_note: citation }) })],
+				[source],
+			)
+			const validated = await validateSemanticReconciliation(
+				output,
+				[source],
+				{ writer: "final", contextDir, outputDir },
+				options,
+			)
+			expect(lookups[0]).toBe(rawToken)
+			expect(lookups.at(-1)).toBe(expectedCandidates?.at(-1) ?? acceptedPath ?? rawToken)
+			if (expectedCandidates) expect(lookups).toEqual(expectedCandidates)
+			expect(validated.semantic.findings[0].triage?.trigger).toBe(acceptedPath === undefined ? "rare" : "occasional")
+			return
+		}
+
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence: `Earlier instance: legacy.ts; unchanged root cause: ${citation}`,
+						trigger: "rare",
+						trigger_note: "A narrow setup is required.",
+					}),
+				}),
+			],
+			[source],
+		)
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				...options,
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		const rootLookups = lookups.slice(lookups.indexOf("legacy.ts") + 1)
+		expect(rootLookups[0]).toBe(rawToken)
+		expect(rootLookups.at(-1)).toBe(expectedCandidates?.at(-1) ?? acceptedPath ?? rawToken)
+		if (expectedCandidates) expect(rootLookups).toEqual(expectedCandidates)
+		expect(baseChecks).toBe(acceptedPath === undefined ? 1 : 0)
+		expect(validated.validatedRootCausePatternIds).toEqual(acceptedPath === undefined ? [] : ["spec-1-reconciled"])
+	})
+
+	it.each(["callers.ts:20-25", "callers.ts:20:5"])("accepts the citation %s", async (citation) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const finding = reconciledFinding(source, {
+			triage: triage({ trigger: "occasional", trigger_note: `Every call reaches this path: ${citation}` }),
+		})
+		const validated = await validateSemanticReconciliation(
+			semantic([finding], [source]),
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{ headPathExists: async (path) => path === "callers.ts" },
+		)
+		expect(validated.findings[0].priority).toBe("P1")
+	})
+
+	it.each([
+		{ citation: "Makefile", path: "Makefile" },
+		{ citation: "Makefile:12", path: "Makefile" },
+		{ citation: "LICENSE", path: "LICENSE" },
+		{ citation: "Dockerfile", path: "Dockerfile" },
+	])("accepts the extensionless root citation $citation when it exists at head", async ({ citation, path }) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ trigger: "occasional", trigger_note: citation }) })],
+			[source],
+		)
+		const citedPaths: string[] = []
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (candidatePath) => {
+					citedPaths.push(candidatePath)
+					return candidatePath === path
+				},
+			},
+		)
+		expect(citedPaths.at(-1)).toBe(path)
+		expect(validated.semantic.findings[0].triage?.trigger).toBe("occasional")
+		expect(validated.findings[0].priority).toBe("P1")
+	})
+
+	it.each([
+		{ name: "Unicode", citation: "src/naïve-😀.ts", path: "src/naïve-😀.ts" },
+		{ name: "a hash", citation: "config/#default.yaml", path: "config/#default.yaml" },
+		{ name: "spaces", citation: "`config files/optional mode.yaml`", path: "config files/optional mode.yaml" },
+		{
+			name: "spaces and a line",
+			citation: "`config files/optional mode.yaml:27`",
+			path: "config files/optional mode.yaml",
+		},
+		{
+			name: "a literal colon before an unambiguous line",
+			citation: "`config:generated/file.ts:31`",
+			path: "config:generated/file.ts",
+		},
+	])("accepts $name in a pinned-head citation", async ({ citation, path }) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ trigger: "occasional", trigger_note: citation }) })],
+			[source],
+		)
+		const citedPaths: string[] = []
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (candidatePath) => {
+					citedPaths.push(candidatePath)
+					return candidatePath === path
+				},
+			},
+		)
+		expect(citedPaths.at(-1)).toBe(path)
+		expect(validated.semantic.findings[0].triage?.trigger).toBe("occasional")
+	})
+
+	it("accepts backtick-wrapped Unicode, hash, and space paths in root-cause evidence", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: `old fixtures/previous file.ts:12`; unchanged root cause: `config/既定#deploy.yaml:8`."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const citedPaths: string[] = []
+		await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					return new Set(["callers.ts", "old fixtures/previous file.ts", "config/既定#deploy.yaml"]).has(path)
+				},
+				preExistingPathExists: async () => {
+					throw new Error("Validated root-cause evidence must not require the base check.")
+				},
+			},
+		)
+		expect(citedPaths).toEqual([
+			"callers.ts:20",
+			"callers.ts",
+			"old fixtures/previous file.ts:12",
+			"old fixtures/previous file.ts",
+			"config/既定#deploy.yaml:8",
+			"config/既定#deploy.yaml",
+		])
+	})
+
+	it.each(
+		[
+			{ name: "end", bare: "deploy.ts", backticked: "`deploy.ts`", path: "deploy.ts", valid: true },
+			{
+				name: "whitespace",
+				bare: "deploy.ts further prose",
+				backticked: "`deploy.ts` further prose",
+				path: "deploy.ts",
+				valid: true,
+			},
+			{ name: "trailing period", bare: "deploy.ts.", backticked: "`deploy.ts`.", path: "deploy.ts", valid: true },
+			{ name: "trailing comma", bare: "deploy.ts,", backticked: "`deploy.ts`,", path: "deploy.ts", valid: true },
+			{
+				name: "trailing semicolon",
+				bare: "deploy.ts;",
+				backticked: "`deploy.ts`;",
+				path: "deploy.ts",
+				valid: true,
+			},
+			{
+				name: "trailing closing parenthesis",
+				bare: "deploy.ts)",
+				backticked: "`deploy.ts`)",
+				path: "deploy.ts",
+				valid: true,
+			},
+			{
+				name: "glued suffix",
+				bare: "deploy.ts,not-a-boundary",
+				backticked: "`deploy.ts`,not-a-boundary",
+				path: "deploy.ts",
+				barePath: "deploy.ts,not-a-boundary",
+				valid: false,
+			},
+			{
+				name: "multi-dot basename",
+				bare: "foo.test.ts",
+				backticked: "`foo.test.ts`",
+				path: "foo.test.ts",
+				valid: true,
+			},
+			{
+				name: "multi-dot basename with line",
+				bare: "foo.spec.ts:5",
+				backticked: "`foo.spec.ts:5`",
+				path: "foo.spec.ts",
+				valid: true,
+			},
+			{
+				name: "hash",
+				bare: "config/#deploy.yaml",
+				backticked: "`config/#deploy.yaml`",
+				path: "config/#deploy.yaml",
+				valid: true,
+			},
+			{
+				name: "Unicode",
+				bare: "src/naïve-😀.test.ts",
+				backticked: "`src/naïve-😀.test.ts`",
+				path: "src/naïve-😀.test.ts",
+				valid: true,
+			},
+		].flatMap((boundary) =>
+			(["bare", "backticked"] as const).map((form) => ({
+				...boundary,
+				form,
+				citation: boundary[form],
+				citationPath: form === "bare" && boundary.barePath !== undefined ? boundary.barePath : boundary.path,
+				accepted: boundary.valid || form === "backticked",
+				name: `${form} ${boundary.name}`,
+			})),
+		),
+	)("uses maximal tokens and pinned-head validation for trigger and root-cause evidence: $name", async ({
+		citation,
+		citationPath,
+		accepted,
+	}) => {
+		const source = candidate("spec", 1, { path: "added.ts", priority: "P1" })
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: { "added.ts": { ranges: [{ start_line: 10, end_line: 50 }] } },
+			}),
+		)
+		const triggerOutput = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ trigger: "occasional", trigger_note: citation }),
+				}),
+			],
+			[source],
+		)
+		const triggerPaths: string[] = []
+		const triggerValidated = await validateSemanticReconciliation(
+			triggerOutput,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					triggerPaths.push(path)
+					return accepted && path === citationPath
+				},
+			},
+		)
+		expect(triggerPaths.at(-1)).toBe(citationPath)
+		expect(triggerValidated.semantic.findings[0].triage?.trigger).toBe(accepted ? "occasional" : "rare")
+
+		const origin_evidence = `Earlier instance: legacy.ts:5; unchanged root cause: ${citation}`
+		const originOutput = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence,
+						trigger: "rare",
+						trigger_note: "A narrow setup is required.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const originPaths: string[] = []
+		let baseChecks = 0
+		const originValidated = await validateSemanticReconciliation(
+			originOutput,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					originPaths.push(path)
+					return path === "legacy.ts" || (accepted && path === citationPath)
+				},
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(originPaths).toContain("legacy.ts")
+		expect(originPaths.at(-1)).toBe(citationPath)
+		expect(baseChecks).toBe(accepted ? 0 : 1)
+		expect(originValidated.validatedRootCausePatternIds).toEqual(accepted ? ["spec-1-reconciled"] : [])
+	})
+
+	it("treats a missing frequent-trigger note as rare instead of trusting the label", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const finding = reconciledFinding(source, { triage: triage({ trigger: "occasional" }) })
+		Reflect.deleteProperty(finding.triage ?? {}, "trigger_note")
+		const validated = await validateSemanticReconciliation(semantic([finding], [source]), [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		expect(validated.findings[0].priority).toBe("P3")
+		expect(validated.semantic.findings[0].triage).toMatchObject({
+			trigger: "rare",
+			trigger_note: "No concrete trigger evidence supplied; treated as rare.",
+		})
+		expect(computeReviewVerdict({ findings: validated.findings }).text).toBe("Only minor issues found")
+	})
+
+	it.each([
+		"P0",
+		"P1",
+	] as const)("floors an uncited %s security finding at P2 instead of dropping it from the worth-fixing verdict", async (priority) => {
+		const source = candidate("spec", 1, { priority, type: "security" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						trigger: "common",
+						trigger_note: "Every ordinary installation reaches this path without a source citation.",
+						safety_boundary_harm:
+							"Data integrity: the reachable path permits an unauthorized write that corrupts protected records.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async () => false,
+			reconcile: async () => output,
+		})
+		expect(result.findings[0]).toMatchObject({ priority: "P2", type: "security" })
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.trigger).toBe("rare")
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
 	})
 
 	it("caps a deliberate non-safety P2 finding at P3 and forces design", async () => {
@@ -716,6 +1321,58 @@ describe("review panel reconciliation and fallback", () => {
 		expect(validated.findings[0].explanation).toContain("Origin: unknown — The pinned base object is unavailable")
 	})
 
+	it.each(["P0", "P1"] as const)("caps an unknown-origin %s finding at P2 so it does not block", async (priority) => {
+		const source = candidate("spec", 1, { priority })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "unknown",
+						origin_evidence:
+							"Earlier instances may have been removed and the available history is too shallow to tell.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.findings[0]).toMatchObject({ priority: "P2", origin: "unknown" })
+		expect(result.summary.body.startsWith("Verdict: Issues worth fixing found\n")).toBe(true)
+	})
+
+	it("keeps an unknown-origin P1 security finding with reachable harm blocking", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "unknown",
+						origin_evidence: "The available history cannot establish whether this security boundary existed before.",
+						safety_boundary_harm: "Authorization: the caller can read protected tenant data without approval.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		expect(result.findings[0]).toMatchObject({ priority: "P1", type: "security", origin: "unknown" })
+		expect(result.summary.body.startsWith("Verdict: Blocking issues found\n")).toBe(true)
+	})
+
 	it("moves pre-existing P2 findings to summary-only sections outside counts and verdict", async () => {
 		const source = candidate("spec", 1)
 		const output = semantic(
@@ -749,7 +1406,7 @@ describe("review panel reconciliation and fallback", () => {
 		expect(result.summary.body).toContain(
 			"- Concrete defect — stack.ts:10 — A concrete defect with an observed consequence.",
 		)
-		expect(result.summary.body).toContain("Base check: The same branch exists in the pinned base.")
+		expect(result.summary.body).toContain("Origin evidence: The same branch exists in the pinned base.")
 		expect(result.summary.body).toContain("- Older parser limit — legacy.ts — Large legacy inputs can still fail.")
 		expect(result.summary.body).toContain(
 			"Edge cases considered: A manually interrupted retry was checked and accepted as a known limit.",
@@ -760,7 +1417,7 @@ describe("review panel reconciliation and fallback", () => {
 				title: "Concrete defect",
 				path: "stack.ts",
 				line: 10,
-				note: "A concrete defect with an observed consequence. Base check: The same branch exists in the pinned base.",
+				note: "A concrete defect with an observed consequence. Origin evidence: The same branch exists in the pinned base.",
 			},
 		])
 		expect(published).not.toHaveProperty("outside_scope")
@@ -805,6 +1462,1286 @@ describe("review panel reconciliation and fallback", () => {
 			"- Concrete defect — stack.ts:10 — A concrete defect with an observed consequence.",
 		)
 		expect(result.summary.coverage).toMatchObject({ final_finding_count: 0 })
+	})
+
+	it("moves an added-file finding with root-cause pattern evidence into pre-existing summary output", async () => {
+		const source = candidate("spec", 1, { path: "changes/002_add_value.sql", priority: "P2" })
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: { "changes/002_add_value.sql": { ranges: [{ start_line: 10, end_line: 50 }] } },
+			}),
+		)
+		const originEvidence =
+			"Earlier instance: changes/001_add_name.sql:8; unchanged root cause: deploy/rollout.yaml:31. Both have the same rollout exposure."
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ origin: "pre_existing", origin_evidence: originEvidence }),
+				}),
+			],
+			[source],
+		)
+		const currentPaths = new Set(["changes/001_add_name.sql", "deploy/rollout.yaml"])
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			preExistingPathExists: async () => {
+				throw new Error("Pattern evidence must not require base history.")
+			},
+			headPathExists: async (path) => currentPaths.has(path),
+			reconcile: async () => output,
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.findings).toEqual([])
+		expect(result.summary.body.startsWith("Verdict: No issues found\n")).toBe(true)
+		expect(result.summary.body).toContain(
+			"Pre-existing excluded from verdict: 0 published findings; 1 summary-only issue.",
+		)
+		expect(result.summary.body).toContain(originEvidence)
+	})
+
+	it("notes the added pattern instance and keeps a high-priority root-cause finding out of the verdict", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence:
+							"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same ordering exposure.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async () => true,
+			reconcile: async () => output,
+		})
+		expect(result.findings[0]).toMatchObject({ priority: "P1", origin: "pre_existing" })
+		expect(result.findings[0].explanation).toContain(
+			"Pre-existing: This change adds another instance of an established pattern with its root cause in unchanged code.",
+		)
+		expect(result.summary.body.startsWith("Verdict: No issues introduced by this change (1 pre-existing)\n")).toBe(true)
+	})
+
+	it.each([
+		{ name: "validated strong", submitted: "strong", validated: true, expected: "strong" },
+		{ name: "validated weak", submitted: "weak", validated: true, expected: "strong" },
+		{ name: "unvalidated strong", submitted: "strong", validated: false, expected: "weak" },
+		{ name: "unvalidated weak", submitted: "weak", validated: false, expected: "weak" },
+	] as const)("canonicalizes a $name submitted explanation prefix", async ({ submitted, validated, expected }) => {
+		const strong =
+			"Pre-existing: This change adds another instance of an established pattern with its root cause in unchanged code. "
+		const weak = "Pre-existing: "
+		const explanation = "Direct inspection confirms the unchanged mechanism and shared exposure."
+		const source = candidate("spec", 1, {
+			priority: "P1",
+			explanation: `${submitted === "strong" ? strong : weak}${explanation}`,
+		})
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence: "Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12.",
+						trigger: "attacker_controlled",
+						trigger_note: "Repository-controlled input reaches this path.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async () => validated,
+			preExistingPathExists: async () => true,
+			reconcile: async () => output,
+		})
+		expect(result.findings[0].explanation.startsWith(`${expected === "strong" ? strong : weak}${explanation}`)).toBe(
+			true,
+		)
+		expect(result.findings[0].explanation.match(/Pre-existing:/g)).toHaveLength(1)
+	})
+
+	it("uses normalized non-symlink blobs at the pinned head instead of the working tree", async () => {
+		const repository = join(sandbox, "head-object-repository")
+		mkdirSync(join(repository, "src"), { recursive: true })
+		git(repository, "init")
+		git(repository, "config", "user.email", "review@example.invalid")
+		git(repository, "config", "user.name", "Review Fixture")
+		writeFileSync(join(repository, "src", "internal.ts"), "export const internal = true\n")
+		symlinkSync("internal.ts", join(repository, "src", "link.ts"))
+		writeFileSync(join(repository, "pinned-only.ts"), "present at the pinned head\n")
+		git(repository, "add", "src/internal.ts", "src/link.ts", "pinned-only.ts")
+		git(repository, "commit", "-m", "head")
+		const headSha = git(repository, "rev-parse", "HEAD")
+
+		rmSync(join(repository, "pinned-only.ts"))
+		writeFileSync(join(repository, "unpinned.ts"), "only in the working tree\n")
+
+		expect(await reviewPathLookupAtHead(repository, headSha, "src/internal.ts")).toBe("present")
+		expect(await reviewPathLookupAtHead(repository, headSha, "./src//nested/../internal.ts")).toBe("present")
+		expect(await reviewPathLookupAtHead(repository, headSha, "pinned-only.ts")).toBe("present")
+		expect(await reviewPathLookupAtHead(repository, headSha, "unpinned.ts")).toBe("absent")
+		expect(await reviewPathLookupAtHead(repository, headSha, "src/link.ts")).toBe("absent")
+		expect(await reviewPathLookupAtHead(repository, headSha, "src")).toBe("absent")
+		for (const path of ["./", "..", "../outside.ts", "src/../../outside.ts", join(repository, "src/internal.ts")]) {
+			expect(await reviewPathLookupAtHead(repository, headSha, path)).toBe("absent")
+		}
+	})
+
+	it.each([
+		{
+			kind: "earlier instance",
+			earlier: "./modified.ts",
+			rootCause: "legacy.ts",
+		},
+		{
+			kind: "root cause",
+			earlier: "legacy.ts",
+			rootCause: "old/../modified.ts",
+		},
+	])("uses the ordinary base check for an existing-but-modified $kind in pattern evidence", async ({
+		earlier,
+		rootCause,
+	}) => {
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: {
+					"stack.ts": { ranges: [{ start_line: 10, end_line: 50 }] },
+					"modified.ts": { ranges: [{ start_line: 1, end_line: 5 }] },
+				},
+			}),
+		)
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = `Earlier instance: ${earlier}; unchanged root cause: ${rootCause}. Both paths exist.`
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => path === "modified.ts" || path === "legacy.ts" || path === "callers.ts",
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+		expect(validated.validatedRootCausePatternIds).toEqual([])
+		expect(validated.findings[0].explanation).not.toContain(
+			"This change adds another instance of an established pattern",
+		)
+	})
+
+	it("accepts extensionless root files in exact root-cause evidence", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: Makefile:12; unchanged root cause: Dockerfile. Both preserve the same installation behavior."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const citedPaths: string[] = []
+		await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					return new Set(["callers.ts", "Makefile", "Dockerfile"]).has(path)
+				},
+				pinnedChangedPaths: async () => ({ complete: true, paths: new Set(["stack.ts"]) }),
+				preExistingPathExists: async () => {
+					throw new Error("Validated root-cause evidence must not require the base check.")
+				},
+			},
+		)
+		expect(citedPaths).toEqual([
+			"callers.ts:20",
+			"callers.ts",
+			"Makefile:12;",
+			"Makefile:12",
+			"Makefile",
+			"Dockerfile.",
+			"Dockerfile",
+		])
+	})
+
+	it.each([
+		{
+			name: "a negated label",
+			evidence: "No earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "a missing root-cause part",
+			evidence: "Earlier instance: legacy.ts:5",
+		},
+		{
+			name: "a zero line",
+			evidence: "Earlier instance: legacy.ts:0; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "a negative line",
+			evidence: "Earlier instance: legacy.ts:-2; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "a non-numeric line",
+			evidence: "Earlier instance: legacy.ts:line; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "junk glued to a line",
+			evidence: "Earlier instance: legacy.ts:5junk; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "an inexact label",
+			evidence: "earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "a boundary before the separator",
+			evidence: "Earlier instance: legacy.ts:5 ; unchanged root cause: deploy.ts:12",
+		},
+		{
+			name: "an extra label token",
+			evidence: "Earlier instance: legacy.ts:5; unchanged root cause location: deploy.ts:12",
+		},
+	])("uses the ordinary base check for $name", async ({ evidence }) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence: evidence,
+						trigger: "rare",
+						trigger_note: "A narrow setup is required.",
+					}),
+				}),
+			],
+			[source],
+		)
+		let baseChecks = 0
+		await expect(
+			validateSemanticReconciliation(
+				output,
+				[source],
+				{ writer: "final", contextDir, outputDir },
+				{
+					headPathExists: async (path) => path === "legacy.ts" || path === "deploy.ts",
+					preExistingPathExists: async () => {
+						baseChecks += 1
+						return false
+					},
+				},
+			),
+		).rejects.toThrow("does not exist at the pinned base")
+		expect(baseChecks).toBe(1)
+	})
+
+	it.each([
+		"./stack.ts",
+		"nested/../stack.ts",
+	])("uses the ordinary base check for a finding's own file through the %s alias", async (alias) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = `Earlier instance: ${alias}; unchanged root cause: legacy.ts.`
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => path === "stack.ts" || path === "legacy.ts" || path === "callers.ts",
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+		expect(validated.validatedRootCausePatternIds).toEqual([])
+		expect(validated.findings[0].explanation).not.toContain(
+			"This change adds another instance of an established pattern",
+		)
+	})
+
+	it.each([
+		"../outside.ts",
+		"nested/../../outside.ts",
+		"./",
+		"..",
+	])("rejects an out-of-repository or empty normalized evidence path: %s", async (path) => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = `Earlier instance: ${path}; unchanged root cause: legacy.ts.`
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		await expect(
+			validateSemanticReconciliation(
+				output,
+				[source],
+				{ writer: "final", contextDir, outputDir },
+				{ headPathExists: async () => false, preExistingPathExists: async () => false },
+			),
+		).rejects.toThrow("does not exist at the pinned base")
+	})
+
+	it("uses the ordinary base check for changed evidence omitted from the provider map using the local pinned diff", async () => {
+		const repository = join(sandbox, "local-diff-repository")
+		mkdirSync(repository, { recursive: true })
+		git(repository, "init")
+		git(repository, "config", "user.email", "review@example.invalid")
+		git(repository, "config", "user.name", "Review Fixture")
+		for (const path of ["stack.ts", "callers.ts", "legacy.ts", "deploy.ts"]) {
+			writeFileSync(join(repository, path), `first ${path}\n`)
+		}
+		git(repository, "add", "stack.ts", "callers.ts", "legacy.ts", "deploy.ts")
+		git(repository, "commit", "-m", "base")
+		const baseSha = git(repository, "rev-parse", "HEAD")
+		writeFileSync(join(repository, "legacy.ts"), "changed legacy.ts\n")
+		git(repository, "add", "legacy.ts")
+		git(repository, "commit", "-m", "head")
+		const headSha = git(repository, "rev-parse", "HEAD")
+		// The provider-shaped artifact intentionally omits the changed evidence path.
+		const providerPaths = [...fixtureChangedPaths(contextDir).paths]
+		expect(providerPaths).toEqual(["stack.ts"])
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliationWithPinnedHead(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: (path, options) => reviewPathLookupAtHead(repository, headSha, path, options),
+				pinnedChangedPaths: (options) => reviewChangedPathsAtPinnedComparison(repository, baseSha, headSha, options),
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+		expect(validated.validatedRootCausePatternIds).toEqual([])
+		expect(validated.findings[0].explanation).not.toContain(
+			"This change adds another instance of an established pattern",
+		)
+	})
+
+	it("uses the ordinary base check when the changed-path set is capped", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		const citedPaths: string[] = []
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					return path === "callers.ts"
+				},
+				pinnedChangedPaths: async () => ({ complete: false, paths: new Set(["stack.ts"]) }),
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+		expect(citedPaths).toEqual(["callers.ts:20", "callers.ts"])
+		expect(validated.findings[0].explanation).not.toContain("This change adds another instance")
+	})
+
+	it("runs the ordinary base check when the pinned changed-path diff fails", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				pinnedChangedPaths: async () => {
+					throw new Error("The pinned diff is unavailable.")
+				},
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+	})
+
+	it("uses the ordinary base check for an accepted self-citation", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = "Earlier instance: `./stack.ts:10`; unchanged root cause: legacy.ts:5."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let diffLookups = 0
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => path === "stack.ts" || path === "legacy.ts" || path === "callers.ts",
+				pinnedChangedPaths: async () => {
+					diffLookups += 1
+					return { complete: true, paths: new Set(["stack.ts"]) }
+				},
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(diffLookups).toBe(1)
+		expect(baseChecks).toBe(1)
+		expect(validated.validatedRootCausePatternIds).toEqual([])
+		expect(validated.findings[0].explanation).not.toContain(
+			"This change adds another instance of an established pattern",
+		)
+	})
+
+	it("checks only the accepted raw candidate for self and changed paths", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = "Earlier instance: `legacy.ts:5`; unchanged root cause: `stack.ts:10`"
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence,
+						trigger: "rare",
+						trigger_note: "A narrow setup is required.",
+					}),
+				}),
+			],
+			[source],
+		)
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => path === "legacy.ts:5" || path === "stack.ts:10",
+				pinnedChangedPaths: async () => ({ complete: true, paths: new Set(["legacy.ts", "stack.ts"]) }),
+				preExistingPathExists: async () => {
+					throw new Error("Raw citations accepted at head must not require the base check.")
+				},
+			},
+		)
+		expect(validated.validatedRootCausePatternIds).toEqual(["spec-1-reconciled"])
+	})
+
+	it.each([
+		{ name: "LF", character: "\n" },
+		{ name: "CR", character: "\r" },
+	])("treats a changed filename containing $name as an incomplete set and runs the base check", async ({
+		character,
+	}) => {
+		const repository = join(sandbox, character === "\n" ? "lf-path-repository" : "cr-path-repository")
+		mkdirSync(repository, { recursive: true })
+		git(repository, "init")
+		git(repository, "config", "user.email", "review@example.invalid")
+		git(repository, "config", "user.name", "Review Fixture")
+		writeFileSync(join(repository, "stack.ts"), "base\n")
+		git(repository, "add", "stack.ts")
+		git(repository, "commit", "-m", "base")
+		const baseSha = git(repository, "rev-parse", "HEAD")
+		const unsafePath = `line${character}break.ts`
+		writeFileSync(join(repository, unsafePath), "changed\n")
+		git(repository, "add", "--", unsafePath)
+		git(repository, "commit", "-m", "head")
+		const headSha = git(repository, "rev-parse", "HEAD")
+		expect(await reviewChangedPathsAtPinnedComparison(repository, baseSha, headSha)).toEqual({
+			complete: false,
+			paths: new Set(),
+		})
+
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		await validateSemanticReconciliationWithPinnedHead(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				pinnedChangedPaths: (options) => reviewChangedPathsAtPinnedComparison(repository, baseSha, headSha, options),
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+	})
+
+	it("treats a non-UTF-8 added path as incomplete and runs the ordinary base check", async () => {
+		const repository = join(sandbox, "non-utf8-path-repository")
+		mkdirSync(repository, { recursive: true })
+		git(repository, "init")
+		git(repository, "config", "user.email", "review@example.invalid")
+		git(repository, "config", "user.name", "Review Fixture")
+		writeFileSync(join(repository, "stack.ts"), "base\n")
+		git(repository, "add", "stack.ts")
+		git(repository, "commit", "-m", "base")
+		const baseSha = git(repository, "rev-parse", "HEAD")
+		const blobSha = execFileSync("git", ["-C", repository, "hash-object", "-w", "--stdin"], {
+			input: Buffer.from("added\n"),
+			encoding: "utf8",
+		}).trim()
+		const baseTree = execFileSync("git", ["-C", repository, "ls-tree", "-z", baseSha], { encoding: "buffer" })
+		const invalidEntry = Buffer.concat([
+			Buffer.from(`100644 blob ${blobSha}\tz-`),
+			Buffer.from([0xff]),
+			Buffer.from(".ts\0"),
+		])
+		const treeSha = execFileSync("git", ["-C", repository, "mktree", "-z"], {
+			input: Buffer.concat([baseTree, invalidEntry]),
+			encoding: "utf8",
+		}).trim()
+		const headSha = git(repository, "commit-tree", treeSha, "-p", baseSha, "-m", "head")
+
+		expect(await reviewChangedPathsAtPinnedComparison(repository, baseSha, headSha)).toEqual({
+			complete: false,
+			paths: new Set(),
+		})
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({
+						origin: "pre_existing",
+						origin_evidence: "Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12.",
+					}),
+				}),
+			],
+			[source],
+		)
+		let baseChecks = 0
+		await validateSemanticReconciliationWithPinnedHead(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				pinnedChangedPaths: (options) => reviewChangedPathsAtPinnedComparison(repository, baseSha, headSha, options),
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+	})
+
+	it("normalizes internal evidence aliases before the pinned-head lookup", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: ./legacy.ts; unchanged root cause: deploy//rollout/../rollout.yaml. Both share the exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const citedPaths: string[] = []
+		await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => {
+					citedPaths.push(path)
+					return path === "callers.ts" || path === "legacy.ts" || path === "deploy/rollout.yaml"
+				},
+			},
+		)
+		expect(citedPaths).toEqual([
+			"callers.ts:20",
+			"callers.ts",
+			"legacy.ts;",
+			"legacy.ts",
+			"deploy/rollout.yaml.",
+			"deploy/rollout.yaml",
+		])
+	})
+
+	it("finalizes against pinned blobs even when those files disappear from the checkout", async () => {
+		const repository = join(sandbox, "pinned-finalization-repository")
+		mkdirSync(repository, { recursive: true })
+		git(repository, "init")
+		git(repository, "config", "user.email", "review@example.invalid")
+		git(repository, "config", "user.name", "Review Fixture")
+		for (const path of ["stack.ts", "callers.ts", "legacy.ts", "deploy.ts"]) {
+			writeFileSync(join(repository, path), `// ${path}\n`)
+		}
+		git(repository, "add", "stack.ts", "callers.ts", "legacy.ts", "deploy.ts")
+		git(repository, "commit", "-m", "head")
+		const headSha = git(repository, "rev-parse", "HEAD")
+		for (const path of ["callers.ts", "legacy.ts", "deploy.ts"]) rmSync(join(repository, path))
+
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same ordering exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		await store.update((state) => {
+			state.scope.checkoutPath = repository
+			state.scope.pinned.baseSha = headSha
+			state.scope.pinned.headSha = headSha
+		})
+		const result = await finalizeReviewPanelWithPinnedHead({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			preExistingPathExists: async () => {
+				throw new Error("Pattern evidence must not require base history.")
+			},
+			reconcile: async () => output,
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.findings[0].triage).toMatchObject({
+			origin: "pre_existing",
+			trigger: "occasional",
+		})
+	})
+
+	it("accepts unhydrated citations in a blob-filtered partial clone", async () => {
+		const remote = join(sandbox, "partial-clone-remote")
+		mkdirSync(remote, { recursive: true })
+		git(remote, "init")
+		git(remote, "config", "user.email", "review@example.invalid")
+		git(remote, "config", "user.name", "Review Fixture")
+		git(remote, "config", "uploadpack.allowFilter", "true")
+		for (const path of ["stack.ts", "callers.ts", "legacy.ts", "deploy.ts", "rename-source.ts"]) {
+			writeFileSync(join(remote, path), `base ${path}\n`)
+		}
+		git(remote, "add", "stack.ts", "callers.ts", "legacy.ts", "deploy.ts", "rename-source.ts")
+		git(remote, "commit", "-m", "base")
+		const baseSha = git(remote, "rev-parse", "HEAD")
+		writeFileSync(join(remote, "stack.ts"), "changed stack.ts\n")
+		git(remote, "add", "stack.ts")
+		git(remote, "mv", "rename-source.ts", "rename-target.ts")
+		git(remote, "commit", "-m", "head")
+		const headSha = git(remote, "rev-parse", "HEAD")
+		const legacyBlob = git(remote, "rev-parse", `${headSha}:legacy.ts`)
+		const renamedBlob = git(remote, "rev-parse", `${baseSha}:rename-source.ts`)
+		const checkout = join(sandbox, "partial-clone-checkout")
+		git(sandbox, "clone", "--filter=blob:none", "--no-checkout", `file://${remote}`, checkout)
+		const blobIsHydrated = (blob = legacyBlob) => {
+			try {
+				execFileSync("git", ["-C", checkout, "cat-file", "-e", blob], {
+					env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+					stdio: "ignore",
+				})
+				return true
+			} catch {
+				return false
+			}
+		}
+		expect(blobIsHydrated()).toBe(false)
+		expect(blobIsHydrated(renamedBlob)).toBe(false)
+		expect(await reviewPathLookupAtHead(checkout, headSha, "legacy.ts")).toBe("present")
+		expect(blobIsHydrated()).toBe(false)
+		expect(await reviewChangedPathsAtPinnedComparison(checkout, baseSha, headSha)).toMatchObject({
+			complete: true,
+			paths: new Set(["stack.ts", "rename-source.ts", "rename-target.ts"]),
+		})
+		expect(blobIsHydrated(renamedBlob)).toBe(false)
+
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		await store.update((state) => {
+			state.scope.checkoutPath = checkout
+			state.scope.pinned.baseSha = baseSha
+			state.scope.pinned.headSha = headSha
+		})
+		const result = await finalizeReviewPanelWithPinnedHead({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			preExistingPathExists: async () => {
+				throw new Error("Validated root-cause evidence must not require the base check.")
+			},
+			reconcile: async () => output,
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.summary.environment_gaps?.filter((gap) => gap.kind === "evidence_validation")).toEqual([])
+		expect(blobIsHydrated()).toBe(false)
+		expect(blobIsHydrated(renamedBlob)).toBe(false)
+	})
+
+	it("preserves origin on a transient head lookup failure and records an environment note", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async (path) => {
+				if (path === "legacy.ts") throw new Error("temporary Git failure")
+				return path === "callers.ts" || path === "deploy.ts"
+			},
+			preExistingPathExists: async () => {
+				throw new Error("A transient head lookup must not fall back to a base demotion.")
+			},
+			reconcile: async () => output,
+		})
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.findings[0].triage).toMatchObject({
+			origin: "pre_existing",
+			trigger: "occasional",
+		})
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "evidence_validation",
+			name: "Pinned evidence lookup",
+			note: expect.stringContaining("submitted trigger and origin were preserved"),
+		})
+	})
+
+	it("does not invent an established-pattern claim after an unverifiable first validation", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		const first = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async (path) => {
+				if (path === "legacy.ts") return "unverifiable"
+				return path === "callers.ts" || path === "deploy.ts"
+			},
+			preExistingPathExists: async () => {
+				throw new Error("An unverifiable head lookup must not select the base check.")
+			},
+			reconcile: async () => output,
+		})
+		expect(first.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		const findingsBefore = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+
+		const second = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			headPathExists: async () => {
+				throw new Error("Unavailable-head cached recovery must not revalidate evidence.")
+			},
+		})
+
+		expect(second.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		expect(second.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+		expect(second.state.reconciliation.validatedRootCausePatternIds).toEqual([])
+
+		const third = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			headIsAvailable: async () => true,
+			headPathExists: async () => true,
+		})
+		expect(third.findings[0].explanation.startsWith("Pre-existing: ")).toBe(true)
+		expect(third.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+		expect(third.state.reconciliation.validatedRootCausePatternIds).toEqual([])
+	})
+
+	it("keeps the weaker prefix for older caches without root-cause validation metadata", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			reconcile: async () => output,
+		})
+		const validatedFindings = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+		const recovered = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(recovered.findings[0].explanation).toContain("adds another instance of an established pattern")
+		expect(recovered.state.reconciliation.validatedRootCausePatternIds).toEqual(["spec-1-reconciled"])
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(validatedFindings)
+
+		await store.update((state) => {
+			Reflect.deleteProperty(state.reconciliation, "validatedRootCausePatternIds")
+		})
+
+		const second = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(second.findings[0].explanation.startsWith("Pre-existing: Static inspection")).toBe(true)
+		expect(second.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		expect(second.state.reconciliation.validatedRootCausePatternIds).toEqual([])
+		const findingsBefore = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+
+		const third = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(third.findings[0].explanation).toBe(second.findings[0].explanation)
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+	})
+
+	it("keeps base-valid invalid pattern evidence during cached recovery", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence = "Earlier instance: legacy.ts:5; unchanged root cause: stack.ts:10."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		let baseChecks = 0
+		const first = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async (path) => new Set(["callers.ts", "legacy.ts", "stack.ts"]).has(path),
+			preExistingPathExists: async () => {
+				baseChecks += 1
+				return true
+			},
+			reconcile: async () => output,
+		})
+		expect(first.state.reconciliation.status, first.state.reconciliation.reason).toBe("reconciled")
+		expect(first.state.reconciliation.validatedRootCausePatternIds).toEqual([])
+		expect(first.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		expect(baseChecks).toBe(1)
+		const findingsBefore = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+
+		const recovered = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			headIsAvailable: async () => true,
+			headPathExists: async (path) => new Set(["callers.ts", "legacy.ts", "stack.ts"]).has(path),
+			preExistingPathExists: async () => {
+				baseChecks += 1
+				return true
+			},
+		})
+
+		expect(recovered.state.reconciliation.status, recovered.state.reconciliation.reason).toBe("reconciled")
+		expect(recovered.state.reconciliation.validatedRootCausePatternIds).toEqual([])
+		expect(recovered.findings[0].explanation).not.toContain("adds another instance of an established pattern")
+		expect(baseChecks).toBe(2)
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+	})
+
+	it("keeps a persisted validated added-file pattern when cached diff loading fails", async () => {
+		const origin_evidence = "Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12."
+		const source = candidate("spec", 1, { path: "added.ts", priority: "P1" })
+		writeFileSync(
+			join(contextDir, "commentable-lines.json"),
+			JSON.stringify({
+				schema_version: "commentable-lines/v1",
+				commit_sha: SHA_B,
+				merge_base_sha: SHA_A,
+				files: { "added.ts": { ranges: [{ start_line: 10, end_line: 50 }] } },
+			}),
+		)
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		const store = await makeStore([source])
+		await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists: async () => true,
+			reconcile: async () => output,
+		})
+		expect(store.state.reconciliation.validatedRootCausePatternIds).toEqual(["spec-1-reconciled"])
+		const findingsBefore = readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")
+
+		const recovered = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: false,
+			headIsAvailable: async () => true,
+			headPathExists: async () => true,
+			pinnedChangedPaths: async () => {
+				throw new Error("Temporary diff failure")
+			},
+			preExistingPathExists: async () => {
+				throw new Error("An added path has no pinned-base entry.")
+			},
+		})
+
+		expect(recovered.state.reconciliation.status, recovered.state.reconciliation.reason).toBe("reconciled")
+		expect(recovered.state.reconciliation.validatedRootCausePatternIds).toEqual(["spec-1-reconciled"])
+		expect(recovered.findings[0].explanation).toContain("adds another instance of an established pattern")
+		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
+	})
+
+	it("stops between citations after abort without downgrading the submitted trigger", async () => {
+		const controller = new AbortController()
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ trigger: "occasional", trigger_note: "missing.ts Makefile" }),
+				}),
+			],
+			[source],
+		)
+		const citedPaths: string[] = []
+		const store = await makeStore([source])
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			signal: controller.signal,
+			headPathExists: async (path) => {
+				citedPaths.push(path)
+				controller.abort()
+				return false
+			},
+			reconcile: async () => output,
+		})
+		expect(citedPaths).toEqual(["missing.ts"])
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.trigger).toBe("occasional")
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "evidence_validation",
+			name: "Pinned evidence lookup",
+			note: expect.stringContaining("remaining citations were left unverified"),
+		})
+	})
+
+	it("bounds total evidence lookup time and preserves triage on timeout", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic([reconciledFinding(source)], [source])
+		const store = await makeStore([source])
+		const started = Date.now()
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			evidenceLookupTimeoutMs: 10,
+			finalWriteDeadline: started + 5_000,
+			headPathExists: async () => new Promise<boolean>(() => {}),
+			reconcile: async () => output,
+		})
+		expect(Date.now() - started).toBeLessThan(2_000)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.findings[0].triage).toMatchObject({
+			origin: "introduced",
+			trigger: "occasional",
+		})
+		expect(result.summary.environment_gaps).toContainEqual({
+			kind: "evidence_validation",
+			name: "Pinned evidence lookup",
+			note: expect.stringContaining("submitted trigger and origin were preserved"),
+		})
+	})
+
+	it("revalidates when an accepted submission changes before publication", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic([reconciledFinding(source)], [source])
+		const submissionJson = JSON.stringify(output)
+		let lookups = 0
+		const headPathExists = async () => {
+			lookups += 1
+			return true
+		}
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{ headPathExists },
+		)
+		const history = await readReconciliationHistory(outputDir, contextDir)
+		const store = await makeStore([source])
+		output.findings[0].title = "Changed after submission validation"
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			headPathExists,
+			prevalidatedReconciliation: {
+				submissionJson,
+				pinnedHeadSha: store.state.scope.pinned.headSha,
+				inputDigest: candidateInputDigest(store.state.candidates),
+				threadHistoryDigest: history.threadHistoryDigest,
+				contextHistoryDigest: history.contextHistoryDigest,
+				validated,
+			},
+			reconcile: async () => output,
+		})
+		expect(lookups).toBe(2)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.findings[0].title).toBe("Changed after submission validation")
+	})
+
+	it("revalidates accepted replies when a thread resolves before publication", async () => {
+		const comments = (resolved: boolean) =>
+			JSON.stringify({
+				schema_version: "review-comments/v1",
+				threads: [{ thread_id: "open-thread", is_ours: true, mentions_bot: false, resolved }],
+			})
+		writeFileSync(join(contextDir, "comments.json"), comments(false))
+		const reply = {
+			thread_id: "open-thread",
+			body: "The guard is present at the current head and the former failing path is covered.",
+			verdict: "fixed",
+			evidence_kind: "code_reference",
+			evidence: "Compared the previous revision with the pinned head.",
+		} as const
+		const output = semantic([], [], [{ ...reply, action: "resolve" }])
+		const validated = await validateSemanticReconciliation(output, [], { writer: "final", contextDir, outputDir })
+		const history = await readReconciliationHistory(outputDir, contextDir)
+		const store = await makeStore([])
+		writeFileSync(join(contextDir, "comments.json"), comments(true))
+		let reconcileCalls = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			prevalidatedReconciliation: {
+				submissionJson: JSON.stringify(output),
+				pinnedHeadSha: store.state.scope.pinned.headSha,
+				inputDigest: candidateInputDigest(store.state.candidates),
+				threadHistoryDigest: history.threadHistoryDigest,
+				contextHistoryDigest: history.contextHistoryDigest,
+				validated,
+			},
+			reconcile: async (validationErrors) => {
+				reconcileCalls += 1
+				return validationErrors === undefined ? output : semantic([], [], [{ ...reply, action: "none" }])
+			},
+		})
+		expect(reconcileCalls).toBe(2)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.threads[0]?.action).toBe("none")
+		expect(result.state.reconciliation.threadHistoryDigest).not.toBe(history.threadHistoryDigest)
+		const replies = JSON.parse(readFileSync(reviewPanelPaths(outputDir).repliesPath, "utf8").trim()) as {
+			action: string
+		}
+		expect(replies.action).toBe("none")
+	})
+
+	it("revalidates accepted scope evidence when context changes before publication", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic([scopedFinding(source, "non_goal")], [source])
+		const validated = await validateSemanticReconciliation(output, [source], {
+			writer: "final",
+			contextDir,
+			outputDir,
+		})
+		const history = await readReconciliationHistory(outputDir, contextDir)
+		const store = await makeStore([source])
+		writeFileSync(
+			join(contextDir, "intent.md"),
+			"UNTRUSTED user-supplied context\n\n## intent\n\nThe accepted scope quote is no longer present.\n",
+		)
+		let reconcileCalls = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			prevalidatedReconciliation: {
+				submissionJson: JSON.stringify(output),
+				pinnedHeadSha: store.state.scope.pinned.headSha,
+				inputDigest: candidateInputDigest(store.state.candidates),
+				threadHistoryDigest: history.threadHistoryDigest,
+				contextHistoryDigest: history.contextHistoryDigest,
+				validated,
+			},
+			reconcile: async (validationErrors) => {
+				reconcileCalls += 1
+				return validationErrors === undefined ? output : semantic([reconciledFinding(source)], [source])
+			},
+		})
+		expect(reconcileCalls).toBe(2)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.contextHistoryDigest).not.toBe(history.contextHistoryDigest)
+		expect(result.state.reconciliation.semantic?.findings[0]?.triage?.stated_scope).toBeUndefined()
+		expect(result.findings).toHaveLength(1)
+	})
+
+	it("starts the lookup budget after slow reconciliation I/O rather than during pre-validation", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const output = semantic([reconciledFinding(source)], [source])
+		const store = await makeStore([source])
+		let lookups = 0
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			evidenceLookupTimeoutMs: 10,
+			finalWriteDeadline: Date.now() + 5_000,
+			headPathExists: async () => {
+				lookups += 1
+				return true
+			},
+			reconcile: async () => {
+				await new Promise((resolve) => setTimeout(resolve, 30))
+				return output
+			},
+		})
+		expect(lookups).toBe(1)
+		expect(result.findings[0].priority).toBe("P1")
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.trigger).toBe("occasional")
+	})
+
+	it("shares one evidence budget between an invalid attempt and its repair", async () => {
+		const source = candidate("spec", 1, { priority: "P1", type: "security" })
+		const harm = "Data integrity: an unauthorized write can corrupt protected records."
+		const invalid = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ trigger: "common", trigger_note: "invalid-attempt.ts" }),
+				}),
+			],
+			[source],
+		)
+		const repaired = semantic(
+			[
+				reconciledFinding(source, {
+					triage: triage({ trigger: "common", trigger_note: "repair-attempt.ts", safety_boundary_harm: harm }),
+				}),
+			],
+			[source],
+		)
+		const store = await makeStore([source])
+		const lookups: string[] = []
+		const started = Date.now()
+		const result = await finalizeReviewPanel({
+			store,
+			outputDir,
+			contextDir,
+			hasVerifier: true,
+			evidenceLookupTimeoutMs: 10,
+			finalWriteDeadline: started + 5_000,
+			headPathExists: async (path) => {
+				lookups.push(path)
+				return new Promise<boolean>(() => {})
+			},
+			reconcile: async (errors) => (errors === undefined ? invalid : repaired),
+		})
+
+		expect(lookups).toEqual(["invalid-attempt.ts"])
+		expect(Date.now() - started).toBeLessThan(2_000)
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.state.reconciliation.semantic?.findings[0].triage?.trigger).toBe("common")
+	})
+
+	it("runs the ordinary base check when a root-cause path cannot be resolved", async () => {
+		const source = candidate("spec", 1, { priority: "P1" })
+		const origin_evidence =
+			"Earlier instance: legacy.ts:5; unchanged root cause: deploy.ts:12. Both share the same exposure."
+		const output = semantic(
+			[reconciledFinding(source, { triage: triage({ origin: "pre_existing", origin_evidence }) })],
+			[source],
+		)
+		let baseChecks = 0
+		const validated = await validateSemanticReconciliation(
+			output,
+			[source],
+			{ writer: "final", contextDir, outputDir },
+			{
+				headPathExists: async (path) => path === "callers.ts" || path === "deploy.ts",
+				preExistingPathExists: async () => {
+					baseChecks += 1
+					return true
+				},
+			},
+		)
+		expect(baseChecks).toBe(1)
+		expect(validated.validatedRootCausePatternIds).toEqual([])
 	})
 
 	it("rejects a pre-existing origin when its cited path is absent from the pinned base", async () => {
@@ -1145,7 +3082,7 @@ describe("review panel reconciliation and fallback", () => {
 			title: "Failure in <checkout>",
 			description: "Run <scratch>/probe",
 			explanation:
-				"Output in ~/fixture-report\nOrigin: introduced — The pinned base lacks the changed path.\nTrigger: occasional — Ordinary callers reach this on every affected operation.",
+				"Output in ~/fixture-report\nOrigin: introduced — The pinned base lacks the changed path.\nTrigger: occasional — callers.ts:20 invokes this path on every affected operation.",
 			suggestion: "Apply <review>/patch",
 		})
 		expect(result.summary.body).toContain("Reviewed <checkout> and <review>; report in ~/fixture-report.")
@@ -3068,10 +5005,19 @@ describe("review panel reconciliation and fallback", () => {
 		const repliesBefore = readFileSync(repliesPath, "utf8")
 		const second = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
 		expect(second.findings).toEqual([])
+		expect(second.summary.environment_gaps).toContainEqual({
+			kind: "evidence_validation",
+			name: "Pinned evidence lookup",
+			note: expect.stringContaining("pinned head is unavailable"),
+		})
 		expect(readFileSync(reviewPanelPaths(outputDir).findingsPath, "utf8")).toBe(findingsBefore)
-		expect(readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")).toBe(summaryBefore)
+		expect(readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")).not.toBe(summaryBefore)
 		expect(readFileSync(repliesPath, "utf8")).toBe(repliesBefore)
 		expect(readFileSync(repliesPath, "utf8")).toBe(replies)
+		const recoveredSummary = readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")
+		const third = await finalizeReviewPanel({ store, outputDir, contextDir, hasVerifier: false })
+		expect(third.summary.environment_gaps).toEqual(second.summary.environment_gaps)
+		expect(readFileSync(reviewPanelPaths(outputDir).summaryPath, "utf8")).toBe(recoveredSummary)
 	})
 
 	it("enforces verdict and action compatibility during semantic validation", async () => {

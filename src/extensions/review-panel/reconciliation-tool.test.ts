@@ -35,6 +35,14 @@ describe("submit_reconciliation", () => {
 									"safety_boundary_harm",
 								],
 								properties: {
+									origin_evidence: {
+										minLength: 1,
+										description: expect.stringContaining("Earlier instance: <path>[:line]"),
+									},
+									trigger_note: {
+										minLength: 1,
+										description: expect.stringContaining("Without a validated citation"),
+									},
 									safety_boundary_harm: {
 										maxLength: 2000,
 										description: expect.stringContaining(

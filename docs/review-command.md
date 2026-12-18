@@ -328,9 +328,12 @@ with no submitted reviewers. The existing complete/partial/error glyphs remain
 unchanged. Findings are grouped
 under counted, severity-colored priority headings (`Critical`, `Blocking`,
 `Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
-found** for any introduced P0/P1 or explicitly attributed failure of the
-change's own committed tests, **Issues worth fixing found** for introduced P2,
-**Only minor issues found** for P3/P4 only, and **No issues found** otherwise,
+found** for any introduced P0/P1, an unknown-origin P0/P1 security finding
+with explicit reachable harm, or explicitly attributed failure of the change's
+own committed tests. Other unknown-origin P0/P1 findings are capped at P2.
+**Issues worth fixing found** covers introduced P2 and those capped unknown-origin
+findings; **Only minor issues found** covers P3/P4 only, and **No issues found**
+applies otherwise,
 with no verification qualifier. Visible pre-existing and deferred findings
 never contribute to Verdict. The applicable Verdict gains an **(N pre-existing)**,
 **(M deferred)**, or **(N pre-existing, M deferred)** suffix for the published
@@ -339,6 +342,45 @@ pre-existing exclusions produce **No issues introduced by this change (N
 pre-existing)**, while any deferred exclusion produces **Only deferred issues
 found (…)** with the same suffix rules. The summary body states how many
 published and summary-only pre-existing items were excluded.
+Origin triage follows the root cause, not just whether the exact failure occurs
+at base. A change that adds another instance of an established pattern is
+pre-existing when the root cause is unchanged and other unchanged tree locations
+share the exposure. The reviewer must cite an earlier instance and the unchanged
+root-cause path using exact labels in `origin_evidence`.
+Both citations must normalize to other repository-relative paths, remain unchanged
+by the locally computed pinned diff, and resolve through `git ls-tree` to
+non-symlink blobs at the pinned head without hydrating partial-clone blobs.
+Provider anchor coverage alone cannot establish that the diff is complete; capped
+or unavailable sets cannot authorize the pattern shortcut. The diff listing uses
+NUL-delimited `git diff --name-only -z --no-renames` output, so rename detection
+never needs blob contents and unusual filenames cannot be split on newlines. An
+unsafe or incomplete path set, or a diff failure, selects the ordinary base check.
+Git history is optional; the mutable working tree cannot substitute for those
+pinned objects. Trigger and root-cause citations use maximal bare runs of non-whitespace, non-backtick characters or the text inside paired backticks. The coordinator tries de-duplicated candidates with 0–3 leading opening-bracket, straight-quote, or backtick characters and 0–3 trailing closing-bracket, straight-quote, backtick, period, comma, semicolon, colon, exclamation-mark, or question-mark characters removed, each with at most one final positive :N, :N-M, or :N:C suffix removed; a leading dot is never removed, candidates prefer fewer removed characters and then no suffix removal, and lookup stops at the first non-symlink blob at the pinned head, with root-cause self-citation and changed-path checks using that accepted path. Invalid root-cause evidence does not use the pattern shortcut and instead runs the ordinary base check.
+Likewise, P0–P2 `common` and `occasional` triggers require `trigger_note` to cite
+at least one repository-relative `path` or `path:line`, including extensionless
+root files, that exists as a non-symlink blob at the pinned head and shows the
+shipped caller, configuration, mode, or distribution channel. Paths accept
+non-control Unicode and `#`. Trigger and root-cause citations use maximal bare runs of non-whitespace, non-backtick characters or the text inside paired backticks. The coordinator tries de-duplicated candidates with 0–3 leading opening-bracket, straight-quote, or backtick characters and 0–3 trailing closing-bracket, straight-quote, backtick, period, comma, semicolon, colon, exclamation-mark, or question-mark characters removed, each with at most one final positive :N, :N-M, or :N:C suffix removed; a leading dot is never removed, candidates prefer fewer removed characters and then no suffix removal, and lookup stops at the first non-symlink blob at the pinned head, with root-cause self-citation and changed-path checks using that accepted path. Affirmative, negated, and modal wording does not
+affect the decision. Without such a citation the trigger becomes `rare`: ordinary
+findings cap at P3, while P0/P1 security findings with explicit reachable harm
+floor at P2 and remain in the worth-fixing verdict. Transient lookup failure,
+abort, or timeout preserves submitted trigger/origin and records an environment
+note; only a definitive missing path rejects the evidence. Each submission attempt gets its own bounded evidence-lookup budget, started when that attempt's lookups begin rather than during unrelated pre-validation I/O. Every budget remains bounded by the remaining final-write deadline and cancellation, and stops between citations after cancellation.
+An otherwise identical accepted submission is reused at publication without
+repeating Git lookups only when its thread-history and scope-context digests also
+match. A change to either input repeats semantic, reply, and scope validation.
+Cached recovery with an unavailable pinned head reuses previously accepted
+evidence only as a compatibility limit and emits the same environment diagnostic.
+Only finding IDs persisted as fully validated restore the established-pattern
+explanation. Initially unverifiable patterns keep the weaker `Pre-existing: ` prefix
+and republish identical finding bytes even if a later recovery can read the head.
+Older caches without that metadata also use
+the weaker prefix rather than inferring a validated claim from citation shape.
+Submitted strong or weak prefixes are stripped before the coordinator adds this
+validation-gated prefix. If a cached pinned-diff lookup fails while the candidate
+and pinned inputs still match, a persisted validated added-file pattern remains
+validated instead of attempting an impossible ordinary base check.
 The only completion-wording exception is partial/unfinished coverage with zero
 submitted reviewers and no findings: Verdict is **Review not completed** there,
 including in Markdown and the summary body. If findings remain, their severity

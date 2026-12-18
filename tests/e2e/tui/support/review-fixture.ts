@@ -18,7 +18,9 @@ export function seedReviewRepository(workDir: string): { baseSha: string; headSh
 	git(workDir, "config", "user.name", "Review E2E")
 	git(workDir, "config", "user.email", "review@example.invalid")
 	writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\n")
-	git(workDir, "add", REVIEW_VALUE_FILE)
+	writeFileSync(join(workDir, "consumers.ts"), "export const consumer = true\n")
+	writeFileSync(join(workDir, "routes.ts"), "export const route = true\n")
+	git(workDir, "add", REVIEW_VALUE_FILE, "consumers.ts", "routes.ts")
 	git(workDir, "commit", "-m", "base")
 	writeFileSync(join(workDir, REVIEW_VALUE_FILE), "export const value = 1\nexport const changed = true\n")
 	git(workDir, "add", REVIEW_VALUE_FILE)
@@ -255,7 +257,7 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 		origin: "introduced",
 		origin_evidence: "The pinned base lacks the changed export.",
 		trigger: "occasional",
-		trigger_note: "Every consumer of the changed export reaches this behavior.",
+		trigger_note: "Verified: consumers.ts:12 invokes the changed export on every ordinary call.",
 		deliberate: false,
 		deliberate_evidence: "",
 		safety_boundary: false,
@@ -288,7 +290,7 @@ function reconciliation(withFinding: boolean, withCritical = false, outsideScope
 		candidate_ids: ["spec-2"],
 		triage: {
 			...triage,
-			trigger_note: "Every unauthenticated caller reaches the privileged path.",
+			trigger_note: "Verified: routes.ts:18 exposes the privileged path to every unauthenticated caller.",
 			safety_boundary_harm:
 				"Authorization: an unauthenticated caller can enter the privileged path and access protected data.",
 		},

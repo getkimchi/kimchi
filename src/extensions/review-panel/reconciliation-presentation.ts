@@ -31,10 +31,19 @@ export function triagePresentation(finding: PresentationFinding) {
 	const cappedForTrigger =
 		(triage?.trigger === "rare" || triage?.trigger === "contrived") && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority)
 	const deliberateDesign = triage?.deliberate === true && !triage.safety_boundary && !isHighPrioritySecurity(finding)
+	const cappedForUnknownOrigin =
+		triage?.origin === "unknown" &&
+		(finding.priority === "P0" || finding.priority === "P1") &&
+		!isHighPrioritySecurity(finding)
+	// Reachable high-severity security/data-integrity harm never becomes minor solely from trigger triage.
+	const cappedSecurityPriority = cappedForTrigger && isHighPrioritySecurity(finding) ? ("P2" as const) : undefined
 	const priority =
-		cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority))
+		cappedSecurityPriority ??
+		(cappedForTrigger || (deliberateDesign && TRIAGE_REQUIRED_PRIORITIES.has(finding.priority))
 			? ("P3" as const)
-			: finding.priority
+			: cappedForUnknownOrigin
+				? ("P2" as const)
+				: finding.priority)
 	const type = deliberateDesign ? ("design" as const) : finding.type
 	return { priority: capReviewFindingPriority(priority, type), type }
 }
@@ -92,7 +101,7 @@ export function reconciliationSummaryTriage(semantic: SemanticReconciliation | u
 			title: finding.title,
 			path: finding.path ?? "",
 			...(finding.line === undefined ? {} : { line: finding.line }),
-			note: compactSummaryNote(`${finding.description ?? ""} Base check: ${finding.triage.origin_evidence}`),
+			note: compactSummaryNote(`${finding.description ?? ""} Origin evidence: ${finding.triage.origin_evidence}`),
 		})
 	}
 	return {

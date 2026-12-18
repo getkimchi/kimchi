@@ -41,14 +41,22 @@ import {
 import { replaceReviewPaths } from "./path-placeholders.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
+	createReviewEvidenceBudget,
+	type PrevalidatedReconciliation,
 	parseSemanticReconciliation,
-	preExistingPathExistsAtBase,
+	preExistingPathLookupAtBase,
 	ReconciliationInvocationError,
 	type ReconciliationSummaryTriage,
+	type ReviewChangedPathSet,
+	type ReviewEvidenceGitOptions,
+	type ReviewPathLookupResult,
 	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
+	reviewChangedPathsAtPinnedComparison,
+	reviewHeadIsAvailable,
+	reviewPathLookupAtHead,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
@@ -70,6 +78,35 @@ async function fileExists(path: string): Promise<boolean> {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
 		throw error
+	}
+}
+
+async function readOptionalText(path: string): Promise<string | undefined> {
+	try {
+		return await readFile(path, "utf8")
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+		throw error
+	}
+}
+
+/** Read the exact reply and scope inputs whose digests guard cached and accepted reconciliation reuse. */
+export async function readReconciliationHistory(outputDir: string, contextDir: string) {
+	const [orchestrationContext, prText, intentText, commentsText] = await Promise.all([
+		readReviewOrchestrationState(outputDir),
+		readOptionalText(join(contextDir, "pr.md")),
+		readOptionalText(join(contextDir, "intent.md")),
+		readOptionalText(join(contextDir, "comments.json")),
+	])
+	return {
+		orchestrationContext,
+		commentsText,
+		hasThreads: commentsText !== undefined,
+		threadHistoryDigest:
+			commentsText === undefined ? undefined : createHash("sha256").update(commentsText).digest("hex"),
+		contextHistoryDigest: createHash("sha256")
+			.update(JSON.stringify([prText ?? null, intentText ?? null, orchestrationContext?.changeBrief ?? null]))
+			.digest("hex"),
 	}
 }
 
@@ -244,6 +281,10 @@ async function prepareReplyBatch(
 
 export function environmentGapId(writer: string, index: number): string {
 	return `${writer}:${index + 1}`
+}
+
+export function evidenceLookupEnvironmentGaps(notes: readonly string[] = []): EnvironmentGap[] {
+	return notes.map((note) => ({ kind: "evidence_validation", name: "Pinned evidence lookup", note }))
 }
 
 interface CollectedEnvironmentGaps {
@@ -598,8 +639,20 @@ export interface FinalizeReviewPanelOptions {
 	worktreeRoot?: string
 	/** Initial result, or a repaired result after receiving validation errors. */
 	reconcile?: (validationErrors?: string) => Promise<unknown>
+	/** Runtime-only submission result accepted immediately before publication. */
+	prevalidatedReconciliation?: PrevalidatedReconciliation
 	/** Test override; production checks each cited path at the pinned base with Git. */
-	preExistingPathExists?: (path: string) => Promise<boolean>
+	preExistingPathExists?: (path: string, options: ReviewEvidenceGitOptions) => Promise<boolean | ReviewPathLookupResult>
+	/** Test override; production validates evidence as non-symlink blobs at the pinned head. */
+	headPathExists?: (path: string, options: ReviewEvidenceGitOptions) => Promise<boolean | ReviewPathLookupResult>
+	/** Test override; production computes changed paths from the local pinned comparison. */
+	pinnedChangedPaths?: (options: ReviewEvidenceGitOptions) => Promise<ReviewChangedPathSet>
+	/** @internal Test override for cached recovery against an available pinned head. */
+	headIsAvailable?: (options: ReviewEvidenceGitOptions) => Promise<boolean>
+	signal?: AbortSignal
+	finalWriteDeadline?: number
+	/** @internal Test override for the shared evidence-lookup budget. */
+	evidenceLookupTimeoutMs?: number
 	hasVerifier: boolean
 	/** Synchronize source writers immediately before replacing any final artifact. */
 	beforePublish?: () => Promise<void>
@@ -661,6 +714,7 @@ async function publishValidatedReconciliation(
 			contextHistoryDigest,
 			provenance: published.provenance,
 			provenanceTruncatedCount: published.provenanceTruncatedCount,
+			validatedRootCausePatternIds: [...validated.validatedRootCausePatternIds],
 			semantic: validated.semantic,
 		}
 		state.coverage = coverageFor(state, published.records)
@@ -685,8 +739,30 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const digest = candidateInputDigest(candidates)
 	const preExistingPathExists =
 		options.preExistingPathExists ??
-		((path: string) =>
-			preExistingPathExistsAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path))
+		((path: string, gitOptions: ReviewEvidenceGitOptions) =>
+			preExistingPathLookupAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path, gitOptions))
+	const headPathExists =
+		options.headPathExists ??
+		((path: string, gitOptions: ReviewEvidenceGitOptions) =>
+			reviewPathLookupAtHead(store.state.scope.checkoutPath, store.state.scope.pinned.headSha, path, gitOptions))
+	const pinnedChangedPaths =
+		options.pinnedChangedPaths ??
+		((gitOptions: ReviewEvidenceGitOptions) =>
+			reviewChangedPathsAtPinnedComparison(
+				store.state.scope.checkoutPath,
+				store.state.scope.pinned.baseSha,
+				store.state.scope.pinned.headSha,
+				gitOptions,
+			))
+	const evidenceValidationOptions = {
+		preExistingPathExists,
+		headPathExists,
+		pinnedChangedPaths,
+		evidenceBudget: createReviewEvidenceBudget(options),
+		...(options.signal ? { signal: options.signal } : {}),
+		finalWriteDeadline: options.finalWriteDeadline,
+		evidenceLookupTimeoutMs: options.evidenceLookupTimeoutMs,
+	}
 	if (store.state.reconciliation.inputDigest !== digest || !(await fileExists(paths.findingsPath))) {
 		await checkpointReviewPanelFallback(store, paths.findingsPath, presentationPaths)
 	}
@@ -697,22 +773,8 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const sameInput = store.state.reconciliation.inputDigest === digest
 	const awaiting =
 		store.state.reconciliation.reason === AWAITING_RECONCILIATION || store.state.reconciliation.status === "pending"
-	const readOptionalText = async (path: string) => {
-		try {
-			return await readFile(path, "utf8")
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
-			throw error
-		}
-	}
-	const [orchestrationContext, prText, intentText] = await Promise.all([
-		readReviewOrchestrationState(outputDir),
-		readOptionalText(join(contextDir, "pr.md")),
-		readOptionalText(join(contextDir, "intent.md")),
-	])
-	const contextHistoryDigest = createHash("sha256")
-		.update(JSON.stringify([prText ?? null, intentText ?? null, orchestrationContext?.changeBrief ?? null]))
-		.digest("hex")
+	const { orchestrationContext, commentsText, hasThreads, contextHistoryDigest, threadHistoryDigest } =
+		await readReconciliationHistory(outputDir, contextDir)
 	const sameContextHistory = store.state.reconciliation.contextHistoryDigest === contextHistoryDigest
 	const legacyUnscopedContext =
 		store.state.reconciliation.contextHistoryDigest === undefined &&
@@ -720,10 +782,6 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			(finding) => finding.triage?.stated_scope === undefined || finding.triage.stated_scope === "within",
 		) ??
 			false)
-	const hasThreads = await fileExists(join(contextDir, "comments.json"))
-	const commentsText = hasThreads ? await readFile(join(contextDir, "comments.json"), "utf8") : undefined
-	const threadHistoryDigest =
-		commentsText === undefined ? undefined : createHash("sha256").update(commentsText).digest("hex")
 	const sameThreadHistory = store.state.reconciliation.threadHistoryDigest === threadHistoryDigest
 
 	if (
@@ -743,7 +801,17 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					contextDir,
 					outputDir,
 				},
-				{ allowLegacyMissingTriage: true, allowLegacyReplyRecovery: true, preExistingPathExists },
+				{
+					allowLegacyMissingTriage: true,
+					allowLegacyReplyRecovery: true,
+					...evidenceValidationOptions,
+					trustCachedEvidenceForUnavailableHead: true,
+					cachedValidatedRootCausePatternIds: store.state.reconciliation.validatedRootCausePatternIds,
+					headIsAvailable:
+						options.headIsAvailable ??
+						((gitOptions) =>
+							reviewHeadIsAvailable(store.state.scope.checkoutPath, store.state.scope.pinned.headSha, gitOptions)),
+				},
 			)
 			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads, presentationPaths, true)
 		} catch (error) {
@@ -813,11 +881,22 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			}),
 		)
 		const validate = async (response: unknown) => {
+			const prevalidated = options.prevalidatedReconciliation
+			if (
+				prevalidated &&
+				prevalidated.submissionJson === JSON.stringify(response) &&
+				prevalidated.pinnedHeadSha === store.state.scope.pinned.headSha &&
+				prevalidated.inputDigest === digest &&
+				prevalidated.threadHistoryDigest === threadHistoryDigest &&
+				prevalidated.contextHistoryDigest === contextHistoryDigest
+			) {
+				return prevalidated.validated
+			}
 			return validateSemanticReconciliation(
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,
 				candidates,
 				{ writer: "final", contextDir, outputDir },
-				{ preExistingPathExists },
+				evidenceValidationOptions,
 			)
 		}
 		const fallback = async (reason: string) => {
@@ -890,7 +969,10 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	await store.update((state) => {
 		state.coverage = coverage
 	})
-	const environmentGaps = await collectEnvironmentGaps(store, outputDir, options.environmentGaps)
+	const environmentGaps = await collectEnvironmentGaps(store, outputDir, [
+		...(options.environmentGaps ?? []),
+		...evidenceLookupEnvironmentGaps(validated?.evidenceLookupNotes),
+	])
 	await writeReviewCoverageArtifact(outputDir, coverage, environmentGaps.unresolved, environmentGaps.encountered)
 	const [orchestration, setup] = await Promise.all([
 		readReviewOrchestrationState(outputDir),

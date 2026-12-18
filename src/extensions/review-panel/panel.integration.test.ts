@@ -285,7 +285,7 @@ function reconciliationArguments(
 				origin: "introduced",
 				origin_evidence: "The pinned base does not contain the changed code path.",
 				trigger: "occasional",
-				trigger_note: "An ordinary caller reaches this on every affected operation.",
+				trigger_note: "Verified: callers.ts:20 invokes this path on every affected operation.",
 				deliberate: false,
 				deliberate_evidence: "",
 				safety_boundary: false,
@@ -442,7 +442,12 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		git(repo, "config", "user.name", "Panel Test")
 		git(repo, "config", "user.email", "panel@localhost")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\n")
-		git(repo, "add", "value.ts")
+		mkdirSync(join(repo, "install"))
+		writeFileSync(join(repo, "callers.ts"), "export const shippedCaller = true\n")
+		writeFileSync(join(repo, "install", "config.yaml"), "mode: supported\n")
+		writeFileSync(join(repo, "cancellation.ts"), "export const cancellation = true\n")
+		writeFileSync(join(repo, "operations.ts"), "export const operations = true\n")
+		git(repo, "add", "value.ts", "callers.ts", "install/config.yaml", "cancellation.ts", "operations.ts")
 		git(repo, "commit", "-m", "base")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\nexport const risky = true\n")
 		git(repo, "add", "value.ts")
@@ -806,6 +811,25 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		}
 	})
 
+	it("reuses accepted evidence validation at publication without duplicate Git lookups", async () => {
+		const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+		const wrapperDir = join(sandbox, "evidence-count-git")
+		const gitLog = join(sandbox, "evidence-count-git.log")
+		mkdirSync(wrapperDir)
+		writeFileSync(gitLog, "")
+		writeFileSync(join(wrapperDir, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${gitLog}"\nexec "${realGit}" "$@"\n`)
+		execFileSync("chmod", ["+x", join(wrapperDir, "git")])
+		vi.stubEnv("PATH", `${wrapperDir}:${process.env.PATH ?? ""}`)
+		const { ctx } = await scriptedContext(defaultScript)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		const commands = readFileSync(gitLog, "utf8").trim().split("\n")
+		expect(
+			commands.filter((command) => command.includes(" ls-tree ") && command.endsWith("-- callers.ts")),
+		).toHaveLength(1)
+	})
+
 	it("publishes a mixed triage submission with enforced findings and summary sections", async () => {
 		const script: PanelScript = (call) => {
 			if (call.agent !== "orchestrator") return defaultScript(call)
@@ -822,7 +846,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						origin: "introduced",
 						origin_evidence: "The pinned base lacks the changed branch.",
 						trigger: "occasional",
-						trigger_note: "A realistic subset of normal cancellations reaches this path.",
+						trigger_note: "Verified: cancellation.ts:40 registers this path for normal cancellation requests.",
 						deliberate: true,
 						deliberate_evidence: "The change description explicitly documents best-effort cancellation.",
 						safety_boundary: false,
@@ -832,7 +856,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						origin: "pre_existing",
 						origin_evidence: "The pinned base contains the same incorrect branch.",
 						trigger: "occasional",
-						trigger_note: "An ordinary operator reaches this during each affected run.",
+						trigger_note: "Verified: operations.ts:30 invokes this path during each affected run.",
 						deliberate: false,
 						deliberate_evidence: "",
 						safety_boundary: false,
@@ -843,7 +867,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 						origin: "pre_existing",
 						origin_evidence: "The pinned base contains the same security-sensitive branch.",
 						trigger: "occasional",
-						trigger_note: "Every normal invocation reaches the existing failure.",
+						trigger_note: "Verified: callers.ts:20 reaches the existing failure on every normal invocation.",
 						deliberate: false,
 						deliberate_evidence: "",
 						safety_boundary: false,
@@ -882,7 +906,7 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.summary.body).not.toContain('["operational-1"]')
 		expect(result.summary.body).toContain("Pre-existing issues:\n- Existing parser limit — legacy.ts —")
 		expect(result.summary.body).toContain("- Scripted review finding — value.ts:2 —")
-		expect(result.summary.body).toContain("Base check: The pinned base contains the same incorrect branch.")
+		expect(result.summary.body).toContain("Origin evidence: The pinned base contains the same incorrect branch.")
 		expect(result.summary.body.split("Edge cases considered: ")).toHaveLength(2)
 		expect(result.summary.body).toContain("A synthetic double cancellation was checked and not raised.")
 		for (const finding of result.findings) expect(finding).not.toHaveProperty("triage")
@@ -2422,6 +2446,37 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
 		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
 		expect((await readReviewAgentMetrics(outputDir)).filter((metric) => metric.role === "orchestrator")).toHaveLength(1)
+	})
+
+	it("rejects a false pre_existing claim again when the repair is slow", async () => {
+		writeFileSync(join(repo, "added.ts"), "export const added = true\n")
+		git(repo, "add", "added.ts")
+		git(repo, "commit", "--amend", "--no-edit")
+		let rejections = 0
+		const { ctx } = await scriptedContext((call) => {
+			if (call.agent !== "orchestrator") {
+				if (call.turn > 1) return defaultScript(call)
+				const finding = { ...panelFinding("A regression."), path: "added.ts", line: 1, priority: "P1" }
+				return { toolCalls: [{ name: "submit_finding", arguments: finding }] }
+			}
+			return nextOrchestratorStep(call, {
+				beforeFinal: ({ context }, candidates) => {
+					rejections = context.messages.filter(
+						(message) => message.role === "toolResult" && message.toolName === "submit_reconciliation",
+					).length
+					if (rejections === 2) return undefined // give up, submit the honest "introduced" origin
+					const args = reconciliationArguments(candidates)
+					args.findings[0].triage.origin = "pre_existing"
+					return {
+						toolCalls: [{ name: "submit_reconciliation", arguments: args }],
+						delayMs: rejections === 1 ? 10_500 : 0,
+					}
+				},
+			})
+		})
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec"] }))
+		expect(rejections).toBe(2)
+		expect(result.summary.body).toContain("Verdict: Blocking issues found")
 	})
 
 	it("still runs lenses when the orchestrator stops before start_lenses", async () => {
