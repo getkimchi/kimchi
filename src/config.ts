@@ -7,6 +7,12 @@ import type { ReportingConsentSnapshot } from "@getkimchi/kimchi-bridge/reconcil
 import { defaultAgentDir, HARNESS_SKILLS_REL } from "./agent-dir.js"
 import { readJson, writeJson } from "./config/json.js"
 import { PERMISSION_MODE_MIGRATION_KEY, PERMISSION_MODE_MIGRATION_VERSION } from "./extensions/permissions/constants.js"
+import {
+	type CustomReviewLensConfigEntry,
+	type CustomReviewLensSource,
+	parseCustomReviewLensConfigEntry,
+} from "./extensions/review-panel/custom-lenses.js"
+import { REVIEW_LENSES } from "./extensions/review-panel/lenses.js"
 import { COLLAPSE_WORK_MIGRATION_KEY, COLLAPSE_WORK_MIGRATION_VERSION } from "./extensions/work-collapse-settings.js"
 import { isProjectScopeAllowed } from "./project-scope-trust.js"
 import {
@@ -353,6 +359,13 @@ export function normalizeTuiTimezone(value: unknown): string | undefined {
 	}
 }
 
+export interface ReviewConfig {
+	/** Config-keyed custom lenses; invalid entries retain their validation error for --lens selection. */
+	lenses: Record<string, CustomReviewLensConfigEntry>
+	/** Structural errors that cannot be attributed to one lens key. */
+	errors: string[]
+}
+
 export interface KimchiConfig {
 	apiKey: string
 	agentConfigDir: string
@@ -399,6 +412,8 @@ export interface KimchiConfig {
 	 * the user's language (see src/extensions/prompt-construction/system-prompt.ts).
 	 */
 	language?: string
+	/** Custom review lenses from global and trusted project config. Project entries win by key. */
+	review?: ReviewConfig
 }
 
 /** Longest accepted `language` value — a name or code, never a paragraph of instructions. */
@@ -484,7 +499,34 @@ export function readApiKeyFromConfigFile(configPath: string = KIMCHI_CONFIG_PATH
 	}
 }
 
-function readConfigExtras(configPath: string): {
+function parseReviewConfig(value: unknown, source: CustomReviewLensSource): ReviewConfig | undefined {
+	if (value === undefined) return undefined
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		return { lenses: {}, errors: [`${source} config review must be an object.`] }
+	}
+	const raw = value as Record<string, unknown>
+	const errors = Object.keys(raw)
+		.filter((field) => field !== "lenses")
+		.map((field) => `${source} config review has unknown field ${JSON.stringify(field)}.`)
+	if (raw.lenses === undefined) return errors.length ? { lenses: {}, errors } : undefined
+	if (raw.lenses === null || typeof raw.lenses !== "object" || Array.isArray(raw.lenses)) {
+		errors.push(`${source} config review.lenses must be an object keyed by lens ID.`)
+		return { lenses: {}, errors }
+	}
+	const reservedIds = REVIEW_LENSES.map((lens) => lens.id)
+	const lenses = Object.fromEntries(
+		Object.entries(raw.lenses).map(([id, entry]) => [
+			id,
+			parseCustomReviewLensConfigEntry(id, entry, source, reservedIds),
+		]),
+	)
+	return { lenses, errors }
+}
+
+function readConfigExtras(
+	configPath: string,
+	source: CustomReviewLensSource = "global",
+): {
 	apiKey?: string
 	llmEndpoint?: string
 	region?: RegionId
@@ -501,6 +543,7 @@ function readConfigExtras(configPath: string): {
 	memoryExtraction?: { model?: string }
 	tui?: TuiConfig
 	language?: string
+	review?: ReviewConfig
 } {
 	try {
 		const raw = readFileSync(configPath, "utf-8")
@@ -626,6 +669,7 @@ function readConfigExtras(configPath: string): {
 		// Pinned reply language. Invalid values (non-string, empty, multi-line,
 		// over-long) are ignored so the prompt falls back to mirroring the user.
 		const language = normalizeLanguageSetting(parsed.language)
+		const review = parseReviewConfig(parsed.review, source)
 
 		return {
 			apiKey,
@@ -644,6 +688,7 @@ function readConfigExtras(configPath: string): {
 			memoryExtraction,
 			tui,
 			language,
+			review,
 		}
 	} catch {
 		return {}
@@ -830,7 +875,7 @@ export function readTelemetryConfig(configPath?: string): TelemetryConfig {
 function readProjectConfigExtras(projectPath: string): ReturnType<typeof readConfigExtras> {
 	const projectPermWarning = checkConfigFilePermissions(projectPath)
 	if (projectPermWarning) console.warn(projectPermWarning)
-	return readConfigExtras(projectPath)
+	return readConfigExtras(projectPath, "project")
 }
 
 /**
@@ -848,15 +893,17 @@ function readProjectConfigExtras(projectPath: string): ReturnType<typeof readCon
  * The project tier is gated on project trust (src/project-scope-trust.ts):
  * while the session cwd is untrusted, .kimchi/config.json is not read at
  * all, so a cloned repo cannot set the LLM endpoint, API key, skill paths,
- * or search behavior until the folder is trusted.
+ * search behavior, or custom review lenses until the folder is trusted.
+ * Passing includeProject: false skips that tier even when trusted; manifest
+ * reviews use it so only global custom lenses are eligible.
  *
  * For mcpSearch, a shallow merge is performed: project config overrides
- * individual keys, but global fills in any missing keys.
- * For all other fields, project config completely replaces global.
+ * individual keys, but global fills in any missing keys. Custom review lenses
+ * merge by config key. For all other fields, project config completely replaces global.
  *
  * Returns `apiKey: ""` when no API key is present in the environment or config.
  */
-export function loadConfig(options?: { configPath?: string; cwd?: string }): KimchiConfig {
+export function loadConfig(options?: { configPath?: string; cwd?: string; includeProject?: boolean }): KimchiConfig {
 	// Read global config
 	const globalConfigPath = options?.configPath ?? KIMCHI_CONFIG_PATH
 	const globalPermWarning = checkConfigFilePermissions(globalConfigPath)
@@ -868,9 +915,10 @@ export function loadConfig(options?: { configPath?: string; cwd?: string }): Kim
 	// anything else the harness acts on.
 	const projectCwd = options?.cwd ?? process.cwd()
 	const projectPath = resolve(projectCwd, ".kimchi", "config.json")
-	const projectExtras = isProjectScopeAllowed(projectCwd) ? readProjectConfigExtras(projectPath) : {}
+	const projectExtras =
+		options?.includeProject !== false && isProjectScopeAllowed(projectCwd) ? readProjectConfigExtras(projectPath) : {}
 
-	// Merge: project wins for scalars; shallow merge for mcpSearch.
+	// Merge: project wins for scalars and same-key review lenses; shallow merge for mcpSearch.
 	const extras = {
 		apiKey: projectExtras.apiKey ?? globalExtras.apiKey,
 		llmEndpoint: projectExtras.llmEndpoint ?? globalExtras.llmEndpoint,
@@ -885,6 +933,13 @@ export function loadConfig(options?: { configPath?: string; cwd?: string }): Kim
 		memoryExtraction: projectExtras.memoryExtraction ?? globalExtras.memoryExtraction,
 		tui: projectExtras.tui ?? globalExtras.tui,
 		language: resolvePinnedLanguage(projectExtras.language, globalExtras.language),
+		review:
+			globalExtras.review === undefined && projectExtras.review === undefined
+				? undefined
+				: {
+						lenses: { ...globalExtras.review?.lenses, ...projectExtras.review?.lenses },
+						errors: [...(globalExtras.review?.errors ?? []), ...(projectExtras.review?.errors ?? [])],
+					},
 	}
 
 	// Region is account-level, so only the global config may set it.
@@ -918,6 +973,7 @@ export function loadConfig(options?: { configPath?: string; cwd?: string }): Kim
 		memoryExtraction: extras.memoryExtraction,
 		tui: extras.tui,
 		language: extras.language,
+		review: extras.review,
 	}
 }
 

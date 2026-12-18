@@ -31,6 +31,29 @@ parse normally.
 /review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
 
+## Custom review lenses
+
+Define custom lenses once under `review.lenses` in `~/.config/kimchi/config.json` or, for a trusted project, `.kimchi/config.json`:
+
+```json
+{
+  "review": {
+    "lenses": {
+      "db-migrations": { "name": "DB Migrations", "focus": "Review migration idempotency and rollback safety." },
+      "api-compat": { "name": "API Compatibility", "focus": "Review all existing callers for contract breakage." }
+    }
+  }
+}
+```
+
+The object key is both the lens ID and its `--lens` value. Keys match `^[a-z][a-z0-9-]{0,31}$` (1–32 characters) and cannot reuse a built-in ID or an internal writer ID (`orchestrator`, `final`, or `follow-up-<n>`). Config and persisted-definition validation reject these collisions before any reviewer worktree is created. `focus` is required and trimmed to 1–1000 characters. `name` is optional, defaults to the key, and is trimmed to 1–40 characters; it must have positive visible width after terminal-control sanitization and cannot contain `/`, `:` (reserved for environment-gap references), or Unicode format (general category Cf) characters. Entries reject unknown fields. Invalid entries retain a clear config error without breaking unrelated settings; selecting one fails with `invalid_arguments`. Duplicate display names are disambiguated for display, while writer names and structured progress events use the config keys.
+
+Global config is always eligible. Project config is read only through the existing project-trust gate, and a project entry wins over the same global key. Each selected definition records its tier in run state, and reviewer/report headers identify it as `global config` or `project config`. In `--manifest` mode only global config is read: even a trusted reviewed project cannot provide reviewer instructions.
+
+Custom lenses run only when explicitly named with `--lens`. Repeat the option or use comma-separated IDs, including mixed selections such as `--lens spec,db-migrations`. Any explicit selection replaces the default panel; with no selection, the default panel is unchanged. `--all` runs only built-in lenses and remains incompatible with explicit `--lens`. At most 8 custom lenses may be selected per run. An unknown ID fails with `invalid_arguments` and lists the built-in and valid configured custom IDs after terminal sanitization. Built-ins run in registry order, then selected custom lenses follow their first occurrence on `--lens`. Concurrency and memory budgeting count all selected lenses.
+
+A custom focus occupies the built-in focus slot in a labelled, delimited block. The fixed generated-files rule, tool rules, and finding contract follow it and cannot be overridden by focus text. Resume and wrap-up use validated definitions persisted in `panel.json`, never rereading config. Human-facing findings/reporting, summaries, and TUI progress use custom names where available; structured print progress retains IDs. All custom lenses share the `custom` child-usage bucket, without names or focus text in metric labels.
+
 Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare target selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
@@ -522,8 +545,8 @@ Lens, orchestrator, and follow-up sessions are saved like other subagent
 sessions in the parent session's directory and link back to that parent. They
 are not saved when the parent uses `--no-session`.
 
-`--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
-`--manifest`; local target options and `--context` do not. Manifest directories must exactly
+`--lens` (repeated or comma-separated), `--all`, and `--concurrency` compose with
+`--manifest`; local target options and `--context` do not. Manifest runs load custom definitions only from global config, never project config even when trusted, and wrap-up restores the persisted definitions without rereading config. Manifest directories must exactly
 match the context/output flag directories and the writer must be `final`. Fresh
 runs persist a caller-owned manifest trust decision. The staged submit tools
 must already appear in the initial system message. The coordinator launches no
@@ -623,7 +646,7 @@ as:
 ```
 
 Events are delta usage aggregated per child writer and actual provider/model.
-The final orchestrator uses writer `orchestrator`. Normal flushes occur at reserve,
+The final orchestrator uses writer `orchestrator`; every custom lens uses the single writer bucket `custom`. Normal flushes occur at reserve,
 finalization, and cleanup; signal-driven cancellation also triggers reserve/final
 flushes. Subscriptions and flushed ledgers prevent double counting. A callback
 at the deadline that cannot be synchronously enqueued is dropped and reported

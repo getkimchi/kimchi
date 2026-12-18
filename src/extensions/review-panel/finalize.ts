@@ -19,6 +19,7 @@ import {
 } from "../review-submit/store.js"
 import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
 import { boundedText } from "./excerpt.js"
+import { reviewLensDisplayName } from "./lenses.js"
 import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,
@@ -126,9 +127,14 @@ export function reconciliationRequest(
 	return {
 		schema_version: REVIEW_RECONCILIATION_REQUEST_VERSION,
 		scope: state.scope,
-		candidates: orderedCandidates(state.candidates),
+		candidates: orderedCandidates(
+			state.candidates,
+			state.lenses.map((lens) => lens.id),
+		),
 		lenses: state.lenses.map((lens) => ({
 			id: lens.id,
+			...(lens.name === undefined ? {} : { name: lens.name }),
+			...(lens.source === undefined ? {} : { source: lens.source }),
 			status: lens.status,
 			worktree_path: lens.worktreePath,
 		})),
@@ -150,7 +156,10 @@ export async function checkpointReviewPanelFallback(
 	findingsPath: string,
 	presentationPaths?: ReviewPresentationPaths,
 ): Promise<ReviewFindingRecord[]> {
-	const candidates = orderedCandidates(store.state.candidates)
+	const candidates = orderedCandidates(
+		store.state.candidates,
+		store.state.lenses.map((lens) => lens.id),
+	)
 	const digest = candidateInputDigest(candidates)
 	const packed = buildFallbackCheckpoint(candidates)
 	await writePresentedFinalFindings(findingsPath, packed.records, presentationPaths)
@@ -391,13 +400,24 @@ export async function collectEnvironmentGaps(
 	return { coordinator: sortedCoordinator, encountered, unresolved }
 }
 
-function formatEncounteredGapReference(gap: ReviewEncounteredEnvironmentGap): string {
-	const sources = gap.sources.map((source) => source.id).join(", ")
+function formatEncounteredGapReference(
+	gap: ReviewEncounteredEnvironmentGap,
+	lensNames: ReadonlyMap<string, string>,
+): string {
+	const sources = gap.sources
+		.map((source) => {
+			const name = lensNames
+				.get(source.writer)
+				?.replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+				.trim()
+			return name ? `${name}${source.id.slice(source.writer.length)}` : source.id
+		})
+		.join(", ")
 	return `${sources} ${gap.kind}/${gap.name}`
 }
 
-function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
-	return `${formatEncounteredGapReference(gap)}: ${gap.note}`
+function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap, lensNames: ReadonlyMap<string, string>): string {
+	return `${formatEncounteredGapReference(gap, lensNames)}: ${gap.note}`
 }
 
 const SUMMARY_TRUNCATION_NOTICE =
@@ -495,6 +515,16 @@ async function summaryBody(
 	presentationPaths: ReviewPresentationPaths,
 ): Promise<string> {
 	const coverage = coverageFor(store.state, finalFindings)
+	const lensNames = new Map(
+		store.state.lenses.flatMap((lens) =>
+			lens.name === undefined ? [] : [[lens.writer, reviewLensDisplayName(lens, store.state.lenses)] as const],
+		),
+	)
+	const displayLens = (id: string) =>
+		lensNames
+			.get(id)
+			?.replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+			.trim() || id
 	const findingCount = finalFindings.length
 	const findings = `${findingCount} final finding${findingCount === 1 ? "" : "s"} from ${coverage.candidate_count} accepted candidate${coverage.candidate_count === 1 ? "" : "s"}.`
 	const priorities = Object.entries(coverage.findings_by_priority)
@@ -505,7 +535,7 @@ async function summaryBody(
 	const base =
 		coverage.status === "complete"
 			? `Coverage: complete. All ${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
-			: `Coverage: partial. Unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
+			: `Coverage: partial. Unfinished reviewers: ${coverage.unfinished_lenses.map(displayLens).join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
 	const [setup, orchestration] = await Promise.all([
 		readReviewSetupState(store.state.outputDir),
 		readReviewOrchestrationState(store.state.outputDir),
@@ -552,24 +582,24 @@ async function summaryBody(
 	const setupFailures = reviewSetupFailures(lensSetup).filter((entry) => entry.status !== "unavailable")
 	if (setupFailures.length) {
 		parts.push(
-			`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+			`Setup failures: ${setupFailures.map((entry) => `${displayLens(entry.worktree)}: ${entry.reason ?? entry.note}`).join("; ")}`,
 		)
 	}
 	const setupUnavailable = lensSetup.filter((entry) => entry.status === "unavailable")
 	if (setupUnavailable.length) {
 		parts.push(
-			`Setup unavailable: ${setupUnavailable.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+			`Setup unavailable: ${setupUnavailable.map((entry) => `${displayLens(entry.worktree)}: ${entry.reason ?? entry.note}`).join("; ")}`,
 		)
 	}
 	const setupStatusUnknown = lensSetup.filter((entry) => entry.status === "not_reported")
 	if (setupStatusUnknown.length) {
 		parts.push(
-			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`,
+			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${displayLens(entry.worktree)}: ${entry.note}`).join("; ")}`,
 		)
 	}
 	const merged = new Map<string, { text: string; resolved: boolean }>()
 	for (const gap of environmentGaps.encountered) {
-		merged.set(gapKey(gap), { text: formatEncounteredGap(gap), resolved: gap.resolved })
+		merged.set(gapKey(gap), { text: formatEncounteredGap(gap, lensNames), resolved: gap.resolved })
 	}
 	for (const gap of environmentGaps.coordinator) {
 		const key = gapKey(gap)
@@ -735,7 +765,10 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const contextDir = store.state.contextDir
 	const paths = reviewPanelPaths(outputDir)
 	const presentationPaths = await finalizationPresentationPaths(outputDir, options.worktreeRoot)
-	const candidates = orderedCandidates(store.state.candidates)
+	const candidates = orderedCandidates(
+		store.state.candidates,
+		store.state.lenses.map((lens) => lens.id),
+	)
 	const digest = candidateInputDigest(candidates)
 	const preExistingPathExists =
 		options.preExistingPathExists ??
@@ -1041,6 +1074,8 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			phase: "complete",
 			lenses: state.lenses.map((lens) => ({
 				id: lens.id,
+				...(lens.name === undefined ? {} : { name: lens.name }),
+				...(lens.source === undefined ? {} : { source: lens.source }),
 				writer: lens.writer,
 				status: lens.status,
 				reasons: [...lens.reasons],
