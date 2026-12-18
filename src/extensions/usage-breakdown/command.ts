@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { cleanName } from "./names.js"
 import { createUsagePanelComponent } from "./panel.js"
 import { renderUsageDetails, renderUsageSummary } from "./render.js"
-import { buildUsageView, cleanName } from "./view-model.js"
+import { buildUsageView } from "./view-model.js"
 
 /** An error's message, cleaned for display; a fixed text when there is none. */
 export function errorText(err: unknown): string {

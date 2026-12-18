@@ -1,6 +1,12 @@
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { describe, expect, it } from "vitest"
 import { testTheme } from "../__mocks__/theme.js"
+import {
+	CONTEXT_ASSEMBLY_ENTRY_TYPE,
+	CONTEXT_ASSEMBLY_SCHEMA_VERSION,
+	type ContextAssemblyEntry,
+	type ContextAssemblyToolSurface,
+} from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownRow } from "./attribution.js"
 import { formatTokenCount, gridCells, renderUsageDetails, renderUsageSummary } from "./render.js"
 import { type BuildUsageViewInput, buildUsageView, type UsageView } from "./view-model.js"
@@ -28,6 +34,38 @@ function makeEntry(overrides?: Partial<UsageBreakdownEntry>): UsageBreakdownEntr
 
 function wrapped(entry: UsageBreakdownEntry): unknown {
 	return { type: "custom", customType: "usage_breakdown", data: entry }
+}
+
+function wrappedContextAssembly(data: ContextAssemblyEntry): unknown {
+	return { type: "custom", customType: CONTEXT_ASSEMBLY_ENTRY_TYPE, data }
+}
+
+function toolSurface(name: string): ContextAssemblyToolSurface {
+	return { name, descriptionChars: 10, schemaChars: 20, tokensEstimated: Math.ceil((name.length + 30) / 4) }
+}
+
+function prefixChangeEntry(tools: ContextAssemblyToolSurface[]): ContextAssemblyEntry {
+	return {
+		schemaVersion: CONTEXT_ASSEMBLY_SCHEMA_VERSION,
+		reason: "prefix-change",
+		promptHash: "prompt",
+		prefixHash: "prefix",
+		systemPrompt: { chars: 0, tokensEstimated: 0 },
+		tools,
+	}
+}
+
+function namedToolsView(count: number): UsageView {
+	const tools = Array.from({ length: count }, (_, index) => toolSurface(`tool-${index.toString().padStart(2, "0")}`))
+	const chars = tools.reduce((sum, tool) => sum + tool.name.length + tool.descriptionChars + tool.schemaChars, 0)
+	const usage = wrapped(makeEntry({ input: [{ category: "toolDefinitions", chars, input: count * 10 }] }))
+	return buildUsageView({
+		sessionEntries: [wrappedContextAssembly(prefixChangeEntry(tools)), usage],
+		branchEntries: [wrappedContextAssembly(prefixChangeEntry(tools)), usage],
+		contextUsage: undefined,
+		model: "test-model",
+		modelContextWindow: 100_000,
+	})
 }
 
 function viewWith(
@@ -355,7 +393,7 @@ describe("renderUsageSummary", () => {
 
 describe("renderUsageDetails", () => {
 	it("indents children, combines extra grandchildren, and shows cached and output figures", () => {
-		const toolRows: UsageBreakdownRow[] = Array.from({ length: 9 }, (_, index) => ({
+		const toolRows: UsageBreakdownRow[] = Array.from({ length: 11 }, (_, index) => ({
 			category: "assistantToolCall",
 			name: `tool-${index}`,
 			chars: 40,
@@ -401,8 +439,8 @@ describe("renderUsageDetails", () => {
 	})
 
 	it.each([
-		{ count: 8, more: undefined },
-		{ count: 9, more: "1 more" },
+		{ count: 10, more: undefined },
+		{ count: 11, more: "1 more" },
 	])("renders exactly $count grandchildren with the correct overflow line", ({ count, more }) => {
 		const rows: UsageBreakdownRow[] = Array.from({ length: count }, (_, index) => ({
 			category: "assistantToolCall",
@@ -414,6 +452,44 @@ describe("renderUsageDetails", () => {
 
 		if (more === undefined) expect(text).not.toContain(" more")
 		else expect(text).toContain(more)
+	})
+
+	it.each([
+		{ count: 10, more: undefined },
+		{ count: 12, more: "2 more" },
+	])("limits named group children to ten at a total of $count", ({ count, more }) => {
+		const lines = renderUsageDetails(namedToolsView(count), testTheme, 100).map(stripAnsi)
+		const toolLines = lines.filter((line) => /^ {4}tool-\d{2} /.test(line))
+
+		expect(toolLines).toHaveLength(Math.min(count, 10))
+		const moreLine = lines.find((line) => line.includes(" more"))
+		if (more === undefined) expect(moreLine).toBeUndefined()
+		else expect(moreLine).toMatch(/2 more\s+20\s+20/)
+	})
+
+	it("indents named MCP tools under their server", () => {
+		const tools = [toolSurface("mcp__github__create_issue"), toolSurface("mcp__github__list_issues")]
+		const chars = tools.reduce((sum, tool) => sum + tool.name.length + tool.descriptionChars + tool.schemaChars, 0)
+		const usage = wrapped(makeEntry({ input: [{ category: "mcpTools", chars, input: 20 }] }))
+		const context = wrappedContextAssembly(prefixChangeEntry(tools))
+		const view = buildUsageView({
+			sessionEntries: [context, usage],
+			branchEntries: [context, usage],
+			contextUsage: undefined,
+			model: "test-model",
+			modelContextWindow: 100_000,
+		})
+		const lines = renderUsageDetails(view, testTheme, 100).map(stripAnsi)
+
+		expect(lines.some((line) => /^ {4}github /.test(line))).toBe(true)
+		expect(lines.some((line) => /^ {6}create_issue /.test(line))).toBe(true)
+		expect(lines.some((line) => /^ {6}list_issues /.test(line))).toBe(true)
+	})
+
+	it.each([100, 20])("keeps named detail rows within width %i", (width) => {
+		for (const line of renderUsageDetails(namedToolsView(12), testTheme, width)) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		}
 	})
 
 	it("does not split a surrogate pair while fitting a long emoji label", () => {
