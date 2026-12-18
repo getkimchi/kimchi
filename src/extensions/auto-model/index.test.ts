@@ -857,16 +857,19 @@ describe("catalog-driven gated default — orgs without auto", () => {
 		expect(setModel).toHaveBeenCalledWith(model(DEEPSEEK, { name: `Model ${DEEPSEEK}` }), { persist: true })
 	})
 
-	it("falls back to deepseek-v4-flash-0731 when the canonical slug is unserved", async () => {
+	it("falls back to deepseek-v4.1-flash-1214 when the canonical slug is unserved", async () => {
 		const { setModel, start } = runSessionStart({
-			modelRegistry: registryServing(["deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["deepseek-v4.1-flash-1214"]),
 		})
 
 		await start()
 
-		expect(setModel).toHaveBeenCalledWith(model("deepseek-v4-flash-0731", { name: "Model deepseek-v4-flash-0731" }), {
-			persist: true,
-		})
+		expect(setModel).toHaveBeenCalledWith(
+			model("deepseek-v4.1-flash-1214", { name: "Model deepseek-v4.1-flash-1214" }),
+			{
+				persist: true,
+			},
+		)
 	})
 
 	it("is a silent no-op when the fresh session already comes up on the gated default", async () => {
@@ -955,7 +958,7 @@ describe("self-heal — persisted default no longer served", () => {
 			// Upstream's findInitialModel already landed the session on some
 			// fallback model; ctx.model is never the dead default here.
 			model: model("kimi-k3"),
-			modelRegistry: registryServing(["deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["deepseek-v4.1-flash-1214"]),
 			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
 			...ctxOverride,
 		})
@@ -984,11 +987,14 @@ describe("self-heal — persisted default no longer served", () => {
 
 		await start()
 
-		expect(setModel).toHaveBeenCalledWith(model("deepseek-v4-flash-0731", { name: "Model deepseek-v4-flash-0731" }), {
-			persist: true,
-		})
+		expect(setModel).toHaveBeenCalledWith(
+			model("deepseek-v4.1-flash-1214", { name: "Model deepseek-v4.1-flash-1214" }),
+			{
+				persist: true,
+			},
+		)
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
-			`Default model "${DEAD}" is no longer served and has been replaced. New sessions start on Model deepseek-v4-flash-0731 (the new default). To pick a different model for this session, use your client's model selector (/model in the terminal).`,
+			`Default model "${DEAD}" is no longer served and has been replaced. New sessions start on Model deepseek-v4.1-flash-1214 (the new default). To pick a different model for this session, use your client's model selector (/model in the terminal).`,
 			"info",
 		)
 	})
@@ -1015,7 +1021,7 @@ describe("self-heal — persisted default no longer served", () => {
 			},
 		})
 		const { setModel, ctx, start } = runSessionStart({
-			modelRegistry: registryServing(["kimi-k3", "deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["kimi-k3", "deepseek-v4.1-flash-1214"]),
 		})
 
 		await start()
@@ -1047,7 +1053,7 @@ describe("self-heal — persisted default no longer served", () => {
 		// ChatGPT login fails silently and would block the policy heirs.
 		seedDeprecations({ [DEAD]: { replacement_model: "codex-model" } })
 		const codex = model("codex-model", { provider: "kimchi-dev/openai-codex", name: "Model codex-model" })
-		const flash = model("deepseek-v4-flash-0731", { name: "Model deepseek-v4-flash-0731" })
+		const flash = model("deepseek-v4.1-flash-1214", { name: "Model deepseek-v4.1-flash-1214" })
 		const { setModel, ctx, start } = runSessionStart({
 			modelRegistry: {
 				find: () => undefined,
@@ -1060,7 +1066,7 @@ describe("self-heal — persisted default no longer served", () => {
 		await start()
 
 		expect(setModel).toHaveBeenCalledWith(flash, { persist: true })
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Model deepseek-v4-flash-0731"), "info")
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Model deepseek-v4.1-flash-1214"), "info")
 	})
 
 	it("walks the declared alternatives until one is served", async () => {
@@ -1071,7 +1077,7 @@ describe("self-heal — persisted default no longer served", () => {
 			},
 		})
 		const { setModel, start } = runSessionStart({
-			modelRegistry: registryServing(["kimi-k3", "deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["kimi-k3", "deepseek-v4.1-flash-1214"]),
 		})
 
 		await start()
@@ -1085,9 +1091,12 @@ describe("self-heal — persisted default no longer served", () => {
 
 		await start()
 
-		expect(setModel).toHaveBeenCalledWith(model("deepseek-v4-flash-0731", { name: "Model deepseek-v4-flash-0731" }), {
-			persist: true,
-		})
+		expect(setModel).toHaveBeenCalledWith(
+			model("deepseek-v4.1-flash-1214", { name: "Model deepseek-v4.1-flash-1214" }),
+			{
+				persist: true,
+			},
+		)
 	})
 
 	it("heals to the first served catalog model when no preferred heir exists", async () => {
@@ -1123,9 +1132,12 @@ describe("self-heal — persisted default no longer served", () => {
 
 		await start()
 
-		expect(setModel).toHaveBeenCalledWith(model("deepseek-v4-flash-0731", { name: "Model deepseek-v4-flash-0731" }), {
-			persist: true,
-		})
+		expect(setModel).toHaveBeenCalledWith(
+			model("deepseek-v4.1-flash-1214", { name: "Model deepseek-v4.1-flash-1214" }),
+			{
+				persist: true,
+			},
+		)
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
 			expect.stringContaining('Default model "multi-model" is no longer served'),
 			"info",
@@ -1151,9 +1163,9 @@ describe("self-heal — persisted default no longer served", () => {
 	it("does not treat a still-served default as dead", async () => {
 		// The default is deliberately rotated to a sibling; the heal must leave
 		// deliberate choices alone (the gated policy's no-op guard handles it).
-		settingsStubs.getDefaultModel.mockReturnValue("deepseek-v4-flash-0731")
+		settingsStubs.getDefaultModel.mockReturnValue("deepseek-v4.1-flash-1214")
 		const { setModel, start } = runSessionStart({
-			modelRegistry: registryServing(["deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["deepseek-v4.1-flash-1214"]),
 		})
 
 		await start()
@@ -1169,7 +1181,7 @@ describe("self-heal — persisted default no longer served", () => {
 		autoModelExtension(extension.api)
 		const c = createContext({
 			model: model("kimi-k3"),
-			modelRegistry: registryServing(["deepseek-v4-flash-0731"]),
+			modelRegistry: registryServing(["deepseek-v4.1-flash-1214"]),
 			sessionManager: { getSessionId: () => SESSION_ID, getEntries: () => [] },
 		})
 

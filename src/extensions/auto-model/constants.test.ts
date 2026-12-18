@@ -7,8 +7,8 @@ function model(provider: string, id: string): { provider: string; id: string } {
 
 describe("GATED_DEFAULT_MODEL_CANDIDATES", () => {
 	it("tries the canonical slug before the existing extraction fallback", () => {
-		// deepseek-v4-flash-0731 mirrors memory/backend.ts EXTRACTION_MODEL.
-		expect(GATED_DEFAULT_MODEL_CANDIDATES).toEqual(["deepseek-v4-flash", "deepseek-v4-flash-0731"])
+		// deepseek-v4.1-flash-1214 mirrors memory/backend.ts EXTRACTION_MODEL.
+		expect(GATED_DEFAULT_MODEL_CANDIDATES).toEqual(["deepseek-v4-flash", "deepseek-v4.1-flash-1214"])
 	})
 })
 
