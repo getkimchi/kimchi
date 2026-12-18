@@ -3,10 +3,9 @@
  *
  * The window arms when a response settles, is consumed by exactly one
  * accepted rating submission, and clears on the next turn start or a session
- * reset. Both feedback surfaces consult it: the TUI dialog flow (which also
- * keeps its own inviting/collecting state machine) and the ACP
- * `_kimchi.dev/feedback` ext-method — so it is keyed by sessionId, because the
- * ACP server runs multiple concurrent sessions in one process.
+ * reset. The ACP `_kimchi.dev/feedback` ext-method consumes it, so the registry
+ * is keyed by sessionId because the ACP server runs multiple concurrent
+ * sessions in one process.
  *
  * Routed picks are recorded at settle time (`auto-beta` → `glm-5.3`) so
  * telemetry reports what the turn actually ran on, whatever the client sends.

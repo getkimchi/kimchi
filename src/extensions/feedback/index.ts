@@ -7,19 +7,14 @@ import { isStaleCtxError } from "../stale-ctx.js"
 
 import { trackModelSwitchFeedback, trySessionId } from "../telemetry/index.js"
 import { isVisionGateDialogOpen } from "../vision-gate.js"
-import { type FeedbackSentiment, showFeedbackDetailsDialog } from "./dialog.js"
 import { clearModelSwitchInvitation, getModelSwitchInvitation, setModelSwitchInvitation } from "./invitation-state.js"
 import { showModelSwitchDialog } from "./model-switch-dialog.js"
-import { showRatingSelectorDialog } from "./rating-dialog.js"
-import { usesLegacyRatingPrompt } from "./rating-keys.js"
 import { deriveRatingState } from "./rating-state.js"
-import { armRatingWindow, clearRatingWindow, consumeRatingWindow, type RatingWindow } from "./rating-window.js"
-import { FEEDBACK_SUMMARY_CUSTOM_TYPE, recordRating } from "./record-rating.js"
+import { armRatingWindow, clearRatingWindow, type RatingWindow } from "./rating-window.js"
+import { FEEDBACK_SUMMARY_CUSTOM_TYPE } from "./record-rating.js"
 import { feedbackSummaryRenderer, type ModelSwitchSummaryDetails } from "./renderer.js"
 
 const MODEL_SWITCH_SUMMARY_CUSTOM_TYPE = "model-switch-feedback"
-
-type FeedbackState = "idle" | "inviting" | "collecting"
 
 export default function feedbackExtension(pi: ExtensionAPI): void {
 	// Subagents don't get a feedback prompt — they're already a feedback signal.
@@ -32,35 +27,10 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 	pi.registerEntryRenderer(FEEDBACK_SUMMARY_CUSTOM_TYPE, feedbackSummaryRenderer)
 	pi.registerEntryRenderer(MODEL_SWITCH_SUMMARY_CUSTOM_TYPE, feedbackSummaryRenderer)
 
-	let state: FeedbackState = "idle"
-	let autoModelUsed = false
-	// The concrete model a routed virtual model resolved to for the settled turn
-	// (`auto-beta` → `glm-5.3`). Captured alongside `autoModelUsed` so telemetry
-	// can report the actual pick rather than re-deriving it from whatever model
-	// happens to be selected when the rating dialog submits.
-	let routedUsedId: string | undefined
-
 	const reset = () => {
-		state = "idle"
-		autoModelUsed = false
-		routedUsedId = undefined
 		clearModelSwitchInvitation()
 		stopListeningForCtrlR()
-		stopListeningForLegacyRatingKey()
 	}
-
-	// Rating shortcuts are registered statically: they are always available once
-	// a turn settles, and neither key is a built-in binding.
-	//   - Ctrl+1 → rate the last response as Good (positive sentiment).
-	//   - Ctrl+2 → rate the last response as Bad (negative sentiment).
-	pi.registerShortcut(Key.ctrl("1"), {
-		description: "Rate response as Good",
-		handler: (ctx: ExtensionContext) => handleShortcut(ctx, "positive"),
-	})
-	pi.registerShortcut(Key.ctrl("2"), {
-		description: "Rate response as Bad",
-		handler: (ctx: ExtensionContext) => handleShortcut(ctx, "negative"),
-	})
 
 	// Ctrl+R is NOT registered statically. `app.session.rename` is a built-in on
 	// the same key, and `getShortcuts()` builds its table once at startup — so a
@@ -84,56 +54,16 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 			if (isVisionGateDialogOpen()) return undefined
 			// Nothing awaits this handler, so a rejection would otherwise be
 			// unhandled — surface it in the UI instead of crashing the process.
-			void handleShortcut(ctx).catch((err: unknown) => {
+			void handleModelSwitchShortcut(ctx).catch((err: unknown) => {
 				ctx.ui.notify(`[feedback] Feedback shortcut failed: ${err}`, "error")
 			})
 			return { consume: true }
 		})
 	}
 
-	// Terminals without the Kitty keyboard protocol (e.g. macOS Terminal.app)
-	// have no encoding for Ctrl+<digit>: Terminal.app sends no bytes at all for
-	// Ctrl+1, so the rating shortcuts above can never fire there. Fall back to a
-	// single legacy control code:
-	//   - Ctrl+R → opens a Good/Bad picker, then the details dialog.
-	// Ctrl+R's only built-in meaning is session rename, and that lives inside
-	// the /resume selector — the main prompt editor has no binding for the key,
-	// and the Ctrl+1/Ctrl+2 rating shortcuts above fire regardless of editor
-	// content. So raw input claims Ctrl+R whenever a rating can actually
-	// happen, whether or not a draft prompt is typed, and passes the key
-	// through untouched the rest of the time.
-	//
-	// Known tradeoff: raw input runs before whatever has focus, and extensions
-	// can't tell whether a selector or overlay (e.g. /model, /help) is up. Opened
-	// right after a response, such UI loses Ctrl+R due to the rating dialog —
-	// including /resume's rename binding while a rating invitation is active.
-	let unsubscribeLegacyRatingKey: (() => void) | undefined
-	const stopListeningForLegacyRatingKey = () => {
-		unsubscribeLegacyRatingKey?.()
-		unsubscribeLegacyRatingKey = undefined
-	}
-	const listenForLegacyRatingKey = (ctx: ExtensionContext) => {
-		stopListeningForLegacyRatingKey()
-		if (!usesLegacyRatingPrompt()) return
-		unsubscribeLegacyRatingKey = ctx.ui.onTerminalInput((data: string) => {
-			if (!matchesKey(data, Key.ctrl("r"))) return undefined
-			// A model-switch invitation takes precedence — its own Ctrl+R
-			// listener (set up on model_select) handles the key.
-			if (getModelSwitchInvitation()) return undefined
-			// An open vision-gate dialog takes precedence — its own Ctrl+R
-			// binding ("remove image(s)") handles the key.
-			if (isVisionGateDialogOpen()) return undefined
-			if (state !== "inviting") return undefined
-			void handleShortcut(ctx).catch((err: unknown) => {
-				ctx.ui.notify(`[feedback] Feedback shortcut failed: ${err}`, "error")
-			})
-			return { consume: true }
-		})
-	}
-
-	// Mirror the invitation window so the ACP ext-method can observe and
-	// consume it. Lifecycle events on a disposed runtime deliver a stale ctx
-	// — the clear is best-effort (that session is gone either way).
+	// Expose the invitation window to the ACP ext-method. Lifecycle events on a
+	// disposed runtime deliver a stale ctx — the clear is best-effort (that
+	// session is gone either way).
 	const clearWindowForCtx = (ctx: ExtensionContext) => {
 		try {
 			clearRatingWindow(ctx.sessionManager.getSessionId())
@@ -142,27 +72,19 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 		}
 	}
 
-	// The invitation facts move together: whichever path arms the window (a
-	// fresh settle, or a transcript-derived re-arm on session start) also
-	// primes the shortcut state, so the TUI can rate the same reply.
-	const invite = (ctx: ExtensionContext, window: RatingWindow) => {
-		listenForLegacyRatingKey(ctx)
-		state = "inviting"
-		autoModelUsed = window.autoModelUsed
-		routedUsedId = window.routedModelId
+	const armWindow = (ctx: ExtensionContext, window: RatingWindow) => {
 		armRatingWindow(ctx.sessionManager.getSessionId(), window)
 	}
 
-	// A session constructed from a persisted log (TUI resume, ACP
-	// session/load) re-derives its rating state at session_start: when the
-	// log's last reply settled end_turn unrated, the window arms exactly as
-	// it would have at settle time, so the restored reply is rateable in this
-	// process too — same derivation, same window, no second mechanism. Fresh
-	// sessions carry no entries and no-op; a reply the log already rates
-	// stays closed.
+	// A session constructed from a persisted log (including ACP session/load)
+	// re-derives its rating state at session_start: when the log's last reply
+	// settled end_turn unrated, the window arms exactly as it would have at settle
+	// time, so the restored reply is rateable in this process too — same
+	// derivation, same window, no second mechanism. Fresh sessions carry no
+	// entries and no-op; a reply the log already rates stays closed.
 	const armFromTranscript = (ctx: ExtensionContext) => {
 		const derived = deriveRatingState(ctx.sessionManager.getEntries())
-		if (derived.armable) invite(ctx, derived.window)
+		if (derived.armable) armWindow(ctx, derived.window)
 	}
 
 	// Session replacement (/resume, /fork, /clone) fires session_shutdown then
@@ -205,7 +127,7 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 			// final message persists before this event fires, so the entries are
 			// current.
 			const derived = deriveRatingState(ctx.sessionManager.getEntries())
-			if (derived.armable) invite(ctx, derived.window)
+			if (derived.armable) armWindow(ctx, derived.window)
 		} catch (err) {
 			if (!isStaleCtxError(err)) throw err
 		}
@@ -257,162 +179,59 @@ export default function feedbackExtension(pi: ExtensionAPI): void {
 		}, 0)
 	})
 
-	async function handleShortcut(ctx: ExtensionContext, sentiment?: FeedbackSentiment): Promise<void> {
+	async function handleModelSwitchShortcut(ctx: ExtensionContext): Promise<void> {
 		// Only fire in TUI mode. In headless modes (print/json/acp/rpc) there is
 		// no keyboard to consume, so the shortcut is inert.
 		if (ctx.mode !== "tui" || !ctx.hasUI) return
 
-		// Model-switch invitation takes precedence over the rating flow.
 		const activeInvitation = getModelSwitchInvitation()
-		if (activeInvitation) {
-			const { modelName, modelId } = activeInvitation
-			// Clear the invitation immediately so a second Ctrl+R press while
-			// the dialog is open doesn't stack a second dialog.
-			clearModelSwitchInvitation()
-			stopListeningForCtrlR()
+		if (!activeInvitation) return
+		const { modelName, modelId } = activeInvitation
+		// Clear the invitation immediately so a second Ctrl+R press while the
+		// dialog is open doesn't stack a second dialog.
+		clearModelSwitchInvitation()
+		stopListeningForCtrlR()
 
-			let result: { reason: string } | undefined
-			try {
-				result = await showModelSwitchDialog(ctx, { modelName })
-			} catch (err) {
-				// Restore the invitation so the user can retry with Ctrl+R —
-				// we cleared it above to guard against stacked dialogs.
-				setModelSwitchInvitation({ modelName, modelId })
-				listenForCtrlR(ctx)
-				ctx.ui.notify(`[feedback] Failed to collect model-switch reason: ${err}`, "error")
-				return
-			}
-			// Esc (undefined) leaves the rendered `... (Ctrl+R)` invitation on
-			// screen, so the key has to keep working or the transcript shows a
-			// call-to-action that does nothing. This mirrors the rating flow,
-			// which keeps its invitation alive on Esc via `keepInviting`.
-			//
-			// An empty submit is a deliberate "no reason": the user answered,
-			// so the invitation is consumed and Ctrl+R goes quiet.
-			if (result === undefined) {
-				setModelSwitchInvitation({ modelName, modelId })
-				listenForCtrlR(ctx)
-				return
-			}
-
-			const reason = result.reason.trim()
-			if (reason.length > 0) {
-				// Append a NEW summary entry carrying the reason. We don't
-				// mutate the existing invitation entry because the transcript
-				// is already rendered — only a fresh entry causes the renderer
-				// to re-render with the reason.
-				//
-				// Guarded because this runs from the raw `onTerminalInput`
-				// handler via `void handleShortcut(...)`: an unguarded throw
-				// there surfaces as an unhandled rejection rather than a
-				// notification, and the invitation is already cleared.
-				try {
-					const payload: ModelSwitchSummaryDetails = { model: modelName, reason }
-					pi.appendEntry(MODEL_SWITCH_SUMMARY_CUSTOM_TYPE, payload)
-					trackModelSwitchFeedback({ reason, modelName, modelId, sessionId: trySessionId(ctx) })
-				} catch (err) {
-					setModelSwitchInvitation({ modelName, modelId })
-					listenForCtrlR(ctx)
-					ctx.ui.notify(`[feedback] Failed to record model-switch reason: ${err}`, "error")
-				}
-			}
+		let result: { reason: string } | undefined
+		try {
+			result = await showModelSwitchDialog(ctx, { modelName })
+		} catch (err) {
+			// Restore the invitation so the user can retry with Ctrl+R — we
+			// cleared it above to guard against stacked dialogs.
+			setModelSwitchInvitation({ modelName, modelId })
+			listenForCtrlR(ctx)
+			ctx.ui.notify(`[feedback] Failed to collect model-switch reason: ${err}`, "error")
+			return
+		}
+		// Esc (undefined) leaves the rendered `... (Ctrl+R)` invitation on screen,
+		// so the key has to keep working or the transcript shows a call-to-action
+		// that does nothing. An empty submit is a deliberate "no reason": the user
+		// answered, so the invitation is consumed and Ctrl+R goes quiet.
+		if (result === undefined) {
+			setModelSwitchInvitation({ modelName, modelId })
+			listenForCtrlR(ctx)
 			return
 		}
 
-		if (state !== "inviting") return
-		state = "collecting"
-		// Capture the auto-model flag for this invitation so the details dialog
-		// sees the same value, even if `autoModelUsed` is reset by a concurrent
-		// lifecycle event.
-		const usedAutoModel = autoModelUsed
-		const usedRoutedId = routedUsedId
-		let keepInviting = false
-		try {
-			// Yield once so the TUI removes the previous overlay (if any) before
-			// the dialog is mounted. Without this yield the dialog's first frame
-			// can be composited with stale overlay content.
-			await Promise.resolve()
-			let chosen = sentiment
-			// No sentiment pre-picked (legacy Ctrl+R): open the Good/Bad picker
-			// first. Esc there cancels before the details dialog even mounts.
-			if (chosen === undefined) {
-				chosen = await pickRatingSentiment(ctx)
-				if (chosen === undefined) {
-					keepInviting = true
-					return
-				}
-			}
-			const submitted = await handleRating(pi, ctx, chosen, usedAutoModel, usedRoutedId)
-			// Esc from the details dialog: keep the invitation alive so the
-			// user can rate the same turn again.
-			if (!submitted) keepInviting = true
-		} finally {
-			// Only resurrect the invitation if no lifecycle event reset us while
-			// the dialog was open — otherwise we'd re-arm the rating shortcuts
-			// for a turn that has already moved on.
-			if (keepInviting && state === "collecting") {
-				state = "inviting"
-			} else if (state === "collecting") {
-				state = "idle"
-				autoModelUsed = false
+		const reason = result.reason.trim()
+		if (reason.length > 0) {
+			// Append a NEW summary entry carrying the reason. We don't mutate the
+			// existing invitation entry because the transcript is already rendered —
+			// only a fresh entry causes the renderer to re-render with the reason.
+			//
+			// Guarded because this runs from the raw `onTerminalInput` handler via
+			// `void handleModelSwitchShortcut(...)`: an unguarded throw there surfaces
+			// as an unhandled rejection rather than a notification, and the invitation
+			// is already cleared.
+			try {
+				const payload: ModelSwitchSummaryDetails = { model: modelName, reason }
+				pi.appendEntry(MODEL_SWITCH_SUMMARY_CUSTOM_TYPE, payload)
+				trackModelSwitchFeedback({ reason, modelName, modelId, sessionId: trySessionId(ctx) })
+			} catch (err) {
+				setModelSwitchInvitation({ modelName, modelId })
+				listenForCtrlR(ctx)
+				ctx.ui.notify(`[feedback] Failed to record model-switch reason: ${err}`, "error")
 			}
 		}
 	}
-}
-
-// Legacy Ctrl+R path: open the Good/Bad picker. Errors are reported via the
-// UI rather than rejecting — the caller's finally block keeps the state
-// machine consistent either way.
-async function pickRatingSentiment(ctx: ExtensionContext): Promise<FeedbackSentiment | undefined> {
-	try {
-		return await showRatingSelectorDialog(ctx)
-	} catch (err) {
-		ctx.ui.notify(`[feedback] Failed to open rating picker: ${err}`, "error")
-		return undefined
-	}
-}
-
-async function handleRating(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	sentiment: FeedbackSentiment,
-	autoModelUsed: boolean,
-	routedUsedId: string | undefined,
-): Promise<boolean> {
-	let result: { reason: string } | undefined
-	try {
-		result = await showFeedbackDetailsDialog(ctx, { sentiment, autoModelUsed })
-	} catch (err) {
-		// `console.error` would corrupt the TUI frame — route through the UI.
-		ctx.ui.notify(`[feedback] Failed to collect details: ${err}`, "error")
-		return false
-	}
-	// Esc cancels: no summary entry and no telemetry. Caller keeps the
-	// invitation alive so the user can try again.
-	if (result === undefined) return false
-	// Guarded for the same reason as the model-switch branch: report the
-	// failure instead of rejecting, and report the rating as un-submitted so
-	// the caller keeps the invitation (and the cross-surface window) alive
-	// for a retry. The window is consumed only after the record succeeds —
-	// one rating per settled response.
-	try {
-		recordRating({
-			appendEntry: (customType, details) => pi.appendEntry(customType, details),
-			sentiment,
-			reason: result.reason,
-			window: { autoModelUsed, routedModelId: routedUsedId },
-			sessionId: trySessionId(ctx),
-		})
-		consumeRatingWindow(ctx.sessionManager.getSessionId())
-	} catch (err) {
-		// A stale ctx here means the runtime tore down AFTER the record
-		// succeeded (entry + telemetry written) — report success so the
-		// invitation is not resurrected for a retry that would double-record
-		// the rating. Mirrors clearWindowForCtx's stale guard; the session is
-		// gone either way, so the unconsumed window is unreachable.
-		if (isStaleCtxError(err)) return true
-		ctx.ui.notify(`[feedback] Failed to record rating: ${err}`, "error")
-		return false
-	}
-	return true
 }
