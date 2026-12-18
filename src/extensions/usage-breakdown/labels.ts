@@ -1,0 +1,6 @@
+export const TOOL_CALLS_LABEL = "Tool calls"
+export const TOOL_RESULTS_LABEL = "Tool results"
+export const SKILL_LIST_LABEL = "Skill list"
+export const LOADED_SKILLS_LABEL = "Loaded skills"
+export const PROJECT_GUIDELINES_LABEL = "Project guidelines"
+export const OTHER_LABEL = "Other"

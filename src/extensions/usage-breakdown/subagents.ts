@@ -27,6 +27,8 @@ export interface SubagentUsage {
 	input: number
 	cacheRead: number
 	output: number
+	/** Model ids of this run's model calls, nested runs included: cleaned, without duplicates, in order of first appearance. */
+	models: string[]
 	/** Estimated cost in dollars at list prices. */
 	cost: number
 	unpricedCalls: number
@@ -57,7 +59,15 @@ export const MAX_SUBAGENT_DEPTH = 3
 
 type LogTotals = Pick<
 	SubagentUsage,
-	"calls" | "input" | "cacheRead" | "output" | "cost" | "unpricedCalls" | "unpricedModels" | "cacheWritesAsInput"
+	| "calls"
+	| "input"
+	| "cacheRead"
+	| "output"
+	| "models"
+	| "cost"
+	| "unpricedCalls"
+	| "unpricedModels"
+	| "cacheWritesAsInput"
 > & {
 	unreadable: number
 }
@@ -96,6 +106,7 @@ function emptyTotals(): LogTotals {
 		input: 0,
 		cacheRead: 0,
 		output: 0,
+		models: [],
 		cost: 0,
 		unpricedCalls: 0,
 		unpricedModels: [],
@@ -110,11 +121,18 @@ function addUnpricedModels(target: { unpricedModels: string[] }, added: readonly
 	}
 }
 
-function addTotals(target: LogTotals, added: LogTotals): void {
+function addModels(target: { models: string[] }, added: readonly string[]): void {
+	for (const model of added) {
+		if (!target.models.includes(model)) target.models.push(model)
+	}
+}
+
+function addTotals(target: LogTotals | SubagentTotals, added: LogTotals): void {
 	target.calls += added.calls
 	target.input += added.input
 	target.cacheRead += added.cacheRead
 	target.output += added.output
+	if ("models" in target) addModels(target, added.models)
 	target.cost += added.cost
 	target.unpricedCalls += added.unpricedCalls
 	addUnpricedModels(target, added.unpricedModels)
@@ -197,6 +215,7 @@ async function readLog(file: string, state: ReadLogState, depth: number): Promis
 						const cacheWrite = numberValue(usage?.cacheWrite)
 						const output = numberValue(usage?.output)
 						const modelId = pricedModelId(entry)
+						if (typeof modelId === "string" && cleanName(modelId) !== "") addModels(totals, [cleanName(modelId)])
 						const price = priceForEntry(prices, entry)
 						totals.calls++
 						totals.input += input + cacheRead + cacheWrite
@@ -296,6 +315,7 @@ export async function collectSubagentUsage(
 			input: figures?.input ?? 0,
 			cacheRead: figures?.cacheRead ?? 0,
 			output: figures?.output ?? 0,
+			models: figures?.models ?? [],
 			cost: figures?.cost ?? 0,
 			unpricedCalls: figures?.unpricedCalls ?? 0,
 			unpricedModels: figures?.unpricedModels ?? [],

@@ -256,6 +256,15 @@ function sessionFooter(view: UsageView, theme: Theme, allUnpricedModels = false)
 	return lines
 }
 
+function findingsSection(view: UsageView, theme: Theme, width: number): string[] {
+	if (view.findings.length === 0) return []
+	const lines = ["", theme.bold("Worth a look")]
+	for (const finding of view.findings) {
+		lines.push(...wrapTextWithAnsi(theme.fg("text", `• ${finding.title}: ${finding.detail} ${finding.advice}`), width))
+	}
+	return lines
+}
+
 export function renderUsageSummary(view: UsageView, theme: Theme, width: number, options: { grid: boolean }): string[] {
 	const safeWidth = Math.max(1, width)
 	const lines = [...wrapTextWithAnsi(headerLine(view, theme), safeWidth), ""]
@@ -266,6 +275,7 @@ export function renderUsageSummary(view: UsageView, theme: Theme, width: number,
 		lines.push(...summaryBody(view, theme, safeWidth, options.grid), "")
 	}
 	for (const line of sessionFooter(view, theme)) lines.push(...wrapTextWithAnsi(line, safeWidth))
+	lines.push(...findingsSection(view, theme, safeWidth))
 	return truncateLinesToWidth(lines, safeWidth)
 }
 
@@ -417,5 +427,15 @@ export function renderUsageDetails(view: UsageView, theme: Theme, width: number)
 	}
 	lines.push(...subagentDetailsSection(view, theme, showSubagentCost(view) && safeWidth >= 74))
 	for (const line of sessionFooter(view, theme, true)) lines.push(...wrapTextWithAnsi(line, safeWidth))
+	lines.push(...findingsSection(view, theme, safeWidth))
+	const fixable = view.findings.filter((finding) => finding.fixable).length
+	if (fixable > 0) {
+		lines.push(
+			...wrapTextWithAnsi(
+				theme.fg("muted", `Type /usage fix to ask the agent to act on ${fixable} of ${view.findings.length}.`),
+				safeWidth,
+			),
+		)
+	}
 	return truncateLinesToWidth(lines, safeWidth)
 }

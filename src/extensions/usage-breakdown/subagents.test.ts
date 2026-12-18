@@ -124,9 +124,9 @@ describe("collectSubagentUsage", () => {
 		)
 
 		expect(totals.runs).toMatchObject([
-			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0 },
-			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0 },
-			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0 },
+			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0, models: [] },
+			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0, models: [] },
+			{ readable: false, calls: 0, input: 0, cacheRead: 0, output: 0, models: [] },
 		])
 		expect(totals).toMatchObject({ calls: 0, input: 0, cacheRead: 0, output: 0, unreadable: 3 })
 	})
@@ -433,6 +433,52 @@ describe("collectSubagentUsage", () => {
 		expect(readable).toMatchObject({ calls: 1, input: 12, unreadable: 0 })
 		expect(unreadable.runs[0]).toMatchObject({ readable: false, calls: 0, input: 0 })
 		expect(unreadable.unreadable).toBe(1)
+	})
+
+	it("records model ids once in first-appearance order", async () => {
+		const directory = await temporaryDirectory()
+		const file = join(directory, "models.jsonl")
+		await writeLog(file, [usageEntry(1, 0, 0, 0, "a"), usageEntry(1, 0, 0, 0, "a"), usageEntry(1, 0, 0, 0, "b")])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined })
+
+		expect(totals.runs[0]?.models).toEqual(["a", "b"])
+	})
+
+	it("records the serving model rather than the chosen model", async () => {
+		const directory = await temporaryDirectory()
+		const file = join(directory, "routed-models.jsonl")
+		await writeLog(file, [usageEntry(1, 0, 0, 0, "chosen", KIMCHI_PROVIDER_ID, "served")])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined })
+
+		expect(totals.runs[0]?.models).toEqual(["served"])
+		expect(totals.runs[0]?.models).not.toContain("chosen")
+	})
+
+	it("adds nested models after the parent run's own models", async () => {
+		const directory = await temporaryDirectory()
+		const child = join(directory, "model-child.jsonl")
+		const parent = join(directory, "model-parent.jsonl")
+		await writeLog(child, [usageEntry(1, 0, 0, 0, "c")])
+		await writeLog(parent, [usageEntry(1, 0, 0, 0, "a"), record("child", child)])
+
+		const totals = await collectSubagentUsage([record("parent", parent)], { baseDir: undefined })
+
+		expect(totals.runs[0]?.models).toEqual(["a", "c"])
+	})
+
+	it("does not add a missing model id or change unpriced-model reporting", async () => {
+		const directory = await temporaryDirectory()
+		const file = join(directory, "missing-model.jsonl")
+		const entry = usageEntry(1) as { data: { model?: unknown } }
+		entry.data.model = undefined
+		await writeLog(file, [entry])
+
+		const totals = await collectSubagentUsage([record("a", file)], { baseDir: undefined }, new Map())
+
+		expect(totals.runs[0]?.models).toEqual([])
+		expect(totals).toMatchObject({ unpricedCalls: 1, unpricedModels: ["unknown"] })
 	})
 
 	it("prices readable runs and counts calls without a list price", async () => {

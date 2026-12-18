@@ -7,18 +7,23 @@ import { truncateLinesToWidth } from "../../truncate-lines.js"
 export function createUsagePanelComponent(
 	theme: Theme,
 	renderContent: (contentWidth: number) => string[],
-	done: () => void,
+	done: (result: "fix" | undefined) => void,
+	options: { fixable: number; total: number },
 ): Component {
 	let cachedLines: string[] | undefined
 	let cachedWidth = 0
+	const hint =
+		options.fixable > 0
+			? `f asks the agent to fix ${options.fixable} of ${options.total} · /usage all for details · any other key closes`
+			: "/usage all for details · press any key to close"
 
 	return {
 		invalidate(): void {
 			cachedLines = undefined
 		},
 
-		handleInput(_data: string): void {
-			done()
+		handleInput(data: string): void {
+			done(options.fixable > 0 && (data === "f" || data === "F") ? "fix" : undefined)
 		},
 
 		render(width: number): string[] {
@@ -33,7 +38,7 @@ export function createUsagePanelComponent(
 			}
 			const lines: string[] = [topRule, boxRow(theme.bold("Usage")), boxRow("")]
 			for (const row of renderContent(contentWidth)) lines.push(boxRow(row))
-			lines.push(boxRow(""), boxRow(theme.fg("muted", "/usage all for details · press any key to close")), bottomRule)
+			lines.push(boxRow(""), boxRow(theme.fg("muted", hint)), bottomRule)
 			cachedLines = truncateLinesToWidth(lines, width)
 			cachedWidth = width
 			return cachedLines
