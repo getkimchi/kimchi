@@ -1,6 +1,6 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
-import { Container, isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
+import { Container, isKeyRelease, isKeyRepeat, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { InlineEditor } from "../../components/inline-editor.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
 import type { GateState } from "../../reporting/gate.js"
@@ -8,8 +8,9 @@ import {
 	buildUserReport,
 	type DiagnosticLine,
 	formatUserReport,
+	type NotePreparation,
 	type OfferKind,
-	type prepareNote,
+	preparedNoteText,
 	type ReportSource,
 	type SendResult,
 	type UserReport,
@@ -21,10 +22,11 @@ const MAX_HEIGHT_PCT = 0.85
 // Frame, choices, hints, and separate scroll-marker rows. Keeping marker space
 // outside the viewport means a page boundary never hides a report line.
 const REVIEW_CHROME_LINES = 12
+const SEND_TIMEOUT_MS = 8_000
 export const UNCHECKED_SAVE_WARNING = "Not checked for secrets. Read it before sharing."
 
 export interface ReportScreenDeps {
-	prepareNote: typeof prepareNote
+	prepareNote: (text: string) => Promise<NotePreparation>
 	collect: (ctx: ExtensionContext) => DiagnosticLine[]
 	send: (report: UserReport) => Promise<SendResult>
 	save: (report: UserReport, unchecked: boolean) => string
@@ -82,6 +84,7 @@ export class ReportScreenComponent extends Container {
 	private scrollOffset = 0
 	private error: string | undefined
 	private redactionFailed = false
+	private noteTruncated = false
 	private reviewShownAt = 0
 
 	constructor(
@@ -196,7 +199,7 @@ export class ReportScreenComponent extends Container {
 
 	private continueToReview(): void {
 		if (this.busy) return
-		const typed = this.editor.getText()
+		const typed = this.editor.getExpandedText()
 		if (typed.trim().length === 0) {
 			this.error = "Write a few words first."
 			this.requestRender()
@@ -205,11 +208,13 @@ export class ReportScreenComponent extends Container {
 		this.busy = true
 		this.error = undefined
 		this.redactionFailed = false
+		this.noteTruncated = false
 		void this.options.deps
 			.prepareNote(typed)
-			.then((message) => {
+			.then((prepared) => {
 				if (this.completed) return
-				this.report = this.makeReport(message)
+				this.noteTruncated = typeof prepared === "string" ? false : prepared.truncated
+				this.report = this.makeReport(preparedNoteText(prepared))
 				this.gate = this.readGate()
 				this.choiceIndex = 0
 				this.scrollOffset = 0
@@ -228,7 +233,7 @@ export class ReportScreenComponent extends Container {
 
 	private saveUnchecked(): void {
 		if (!this.redactionFailed || this.busy) return
-		this.saveReport(this.makeReport(this.editor.getText()), true)
+		this.saveReport(this.makeReport(this.editor.getExpandedText()), true)
 	}
 
 	private updateGate(gate: GateState): void {
@@ -239,6 +244,17 @@ export class ReportScreenComponent extends Container {
 
 	private selectableChoiceCount(): number {
 		return this.choices().filter((choice) => choice !== "conversation").length
+	}
+
+	private sendWithTimeout(report: UserReport): Promise<SendResult> {
+		let timer: NodeJS.Timeout | undefined
+		const timeout = new Promise<SendResult>((resolve) => {
+			timer = setTimeout(() => resolve("failed"), SEND_TIMEOUT_MS)
+			timer.unref()
+		})
+		return Promise.race([Promise.resolve().then(() => this.options.deps.send(report)), timeout]).finally(() => {
+			if (timer !== undefined) clearTimeout(timer)
+		})
 	}
 
 	private activateChoice(): void {
@@ -267,8 +283,7 @@ export class ReportScreenComponent extends Container {
 		this.error = undefined
 		this.requestRender()
 		const report = this.report
-		void this.options.deps
-			.send(report)
+		void this.sendWithTimeout(report)
 			.then((result) => {
 				if (result === "sent") {
 					this.finish("sent")
@@ -333,7 +348,7 @@ export class ReportScreenComponent extends Container {
 			...(this.busy ? [measuredRow(this.theme.fg("muted", "Checking the note for secrets…"))] : []),
 			emptyRow,
 			measuredRow(this.theme.fg("dim", hint)),
-			...(this.redactionFailed ? [measuredRow(this.theme.fg("dim", "[Ctrl+S] Save to a file as typed"))] : []),
+			...(this.redactionFailed ? [measuredRow(this.theme.fg("dim", "[Ctrl+S] Save only the note, as typed"))] : []),
 			emptyRow,
 			bottomBorder,
 		]
@@ -365,6 +380,7 @@ export class ReportScreenComponent extends Container {
 		const gateSentence = this.gateSentence()
 		if (gateSentence) lines.push(measuredRow(this.theme.fg("warning", gateSentence)))
 		if (this.error) lines.push(measuredRow(this.theme.fg("error", this.error)))
+		if (this.noteTruncated) lines.push(measuredRow(this.theme.fg("warning", "Note shortened to 4,000 characters.")))
 		for (const [index, choice] of this.choices().entries()) {
 			if (choice === "conversation") {
 				lines.push(measuredRow(this.theme.fg("dim", "  Include the conversation (not available yet)")))
@@ -397,9 +413,7 @@ export class ReportScreenComponent extends Container {
 					[
 						topBorder("Report a problem"),
 						emptyRow,
-						measuredRow(this.theme.fg("text", "Sending…")),
-						emptyRow,
-						measuredRow(this.theme.fg("dim", "[Esc] Close")),
+						measuredRow(this.theme.fg("text", "Sending… this can take a few seconds.")),
 						emptyRow,
 						bottomBorder,
 					],
@@ -415,11 +429,8 @@ export class ReportScreenComponent extends Container {
 
 	handleInput(data: string): void {
 		try {
-			if (isKeyRelease(data)) return
-			if (this.phase === "sending") {
-				if (matchesKey(data, Key.escape)) this.finish("cancelled")
-				return
-			}
+			if (isKeyRelease(data) || isKeyRepeat(data)) return
+			if (this.phase === "sending") return
 			if (this.phase === "write") {
 				if (matchesKey(data, Key.escape)) {
 					this.finish("cancelled")
@@ -437,6 +448,7 @@ export class ReportScreenComponent extends Container {
 				return
 			}
 
+			this.updateGate(this.readGate())
 			if (matchesKey(data, Key.escape)) {
 				this.phase = "write"
 				this.error = undefined
@@ -464,9 +476,10 @@ export class ReportScreenComponent extends Container {
 				return
 			}
 			if (matchesKey(data, Key.enter)) {
+				const choice = this.choices()[this.choiceIndex]
 				const now = this.options.deps.now()
-				if (now - this.reviewShownAt < 300) {
-					// A held Enter keeps repeating; require a quiet interval before selecting.
+				if ((choice === "send" || choice === "save") && now - this.reviewShownAt < 1_000) {
+					// Terminals without repeat events need a quiet interval before a consequential choice.
 					this.reviewShownAt = now
 					return
 				}

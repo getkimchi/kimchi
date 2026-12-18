@@ -27,6 +27,7 @@ import {
 import { MEMORY_TELEMETRY_CHANNEL } from "../memory/telemetry-events.js"
 import { PERMISSION_EVENTS, type PermissionToolDecisionPayload } from "../permissions/permissions-events.js"
 import { PII_REDACTION_EVENTS } from "../pii-redaction/redaction-events.js"
+import { REMOTE_WORKSPACE_EVENTS } from "../remote-workspace/telemetry-events.js"
 import { SIDE_CHAT_EVENTS } from "../side-chat/side-chat-events.js"
 import { STEER_EVENTS } from "../steer-events.js"
 import { WORK_COLLAPSE_EVENTS } from "../work-collapse/events.js"
@@ -36,6 +37,12 @@ import { handleMemoryTelemetry } from "./handlers/memory.js"
 import { handleAgentEnd, handleBeforeAgentStart, handleMessageEnd, handleMessageStart } from "./handlers/messages.js"
 import { handleClassifierCallCompleted, handleToolDecision } from "./handlers/permissions.js"
 import { createRedactionHandlers } from "./handlers/redactions.js"
+import {
+	handleRemoteWorkspaceConnect,
+	handleRemoteWorkspaceCreateEnded,
+	handleRemoteWorkspaceCreateStarted,
+	handleRemoteWorkspaceOpened,
+} from "./handlers/remote-workspace.js"
 import {
 	emitSessionStartEvent,
 	handleSessionCompact,
@@ -680,6 +687,20 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			onSideChatThreadCounts(telemetryCtx, raw, SIDE_CHAT_HISTORY_REOPENED_EVENT),
 		)
 		pi.events.on(SIDE_CHAT_EVENTS.WRAPPED, (raw) => onSideChatThreadCounts(telemetryCtx, raw, SIDE_CHAT_WRAPPED_EVENT))
+
+		// /remote-workspaces usage (PostHog-only usage analytics).
+		pi.events.on(REMOTE_WORKSPACE_EVENTS.OPENED, (raw) => {
+			if (isCtxEnabled(telemetryCtx)) handleRemoteWorkspaceOpened(telemetryCtx, raw)
+		})
+		pi.events.on(REMOTE_WORKSPACE_EVENTS.CREATE_STARTED, (raw) => {
+			if (isCtxEnabled(telemetryCtx)) handleRemoteWorkspaceCreateStarted(telemetryCtx, raw)
+		})
+		pi.events.on(REMOTE_WORKSPACE_EVENTS.CREATE_ENDED, (raw) => {
+			if (isCtxEnabled(telemetryCtx)) handleRemoteWorkspaceCreateEnded(telemetryCtx, raw)
+		})
+		pi.events.on(REMOTE_WORKSPACE_EVENTS.CONNECT, (raw) => {
+			if (isCtxEnabled(telemetryCtx)) handleRemoteWorkspaceConnect(telemetryCtx, raw)
+		})
 
 		// "Collapse work" setting changes from /settings (usage analytics).
 		pi.events.on(WORK_COLLAPSE_EVENTS.SETTING_CHANGED, (raw) => {

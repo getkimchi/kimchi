@@ -1,5 +1,6 @@
 import type { ContextUsage, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
+import type { PermissionMode } from "../permissions/types.js"
 
 export const STATUS_KEY = "teleport"
 
@@ -20,4 +21,6 @@ export interface TeleportContext {
 	 * `tokens` is null right after compaction, until the next LLM response.
 	 */
 	getContextUsage?: () => ContextUsage | undefined
+	/** Permission mode in effect in the local session now. A function, because the user can change it. */
+	getPermissionMode?: () => PermissionMode | undefined
 }

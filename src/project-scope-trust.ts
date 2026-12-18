@@ -1,4 +1,5 @@
 import { dirname, resolve } from "node:path"
+import type { ProjectTrustResolution } from "./project-trust.js"
 
 /**
  * Project-local entries (relative to a directory) whose presence makes a
@@ -35,6 +36,12 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
 	".claude/settings.json",
 	".claude/settings.local.json",
 	".agents/rules",
+	"package.json",
+	"tsconfig.json",
+	"node_modules/typescript",
+	".vscode/pnpify/typescript",
+	".yarn/sdks/typescript",
+	".pnpm/sdks/typescript",
 ]
 
 /**
@@ -71,10 +78,39 @@ export const TRUST_REQUIRING_PROJECT_RESOURCES: readonly string[] = [
  * - the ACP server's `createSessionSettings` after its headless resolution.
  */
 const projectScopeTrustByCwd = new Map<string, boolean>()
+const projectWorkspaceCodeAllowedByCwd = new Map<string, boolean>()
+/** Exact cwds whose workspace-code denial came from automatic no-resource trust. */
+const automaticWorkspaceCodeDenials = new Set<string>()
+const projectScopeTrustListeners = new Set<() => void>()
+let projectScopeTrustNotificationPending = false
+
+function scheduleProjectScopeTrustNotification(): void {
+	if (projectScopeTrustNotificationPending) return
+	projectScopeTrustNotificationPending = true
+	queueMicrotask(() => {
+		projectScopeTrustNotificationPending = false
+		for (const listener of [...projectScopeTrustListeners]) {
+			try {
+				listener()
+			} catch {
+				// A listener failure must not block trust updates for other listeners.
+			}
+		}
+	})
+}
+
+/** Subscribe to batched project-trust changes. Returns an idempotent unsubscribe function. */
+export function subscribeProjectScopeTrustChanged(listener: () => void): () => void {
+	projectScopeTrustListeners.add(listener)
+	return () => {
+		projectScopeTrustListeners.delete(listener)
+	}
+}
 
 /** Record the project-trust decision for a session cwd. */
 export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
 	projectScopeTrustByCwd.set(resolve(cwd), trusted)
+	scheduleProjectScopeTrustNotification()
 }
 
 /**
@@ -83,7 +119,49 @@ export function setProjectScopeTrusted(cwd: string, trusted: boolean): void {
  * become the nearest decision for cws pinned fail-closed at session start.
  */
 export function clearProjectScopeTrust(cwd: string): void {
-	projectScopeTrustByCwd.delete(resolve(cwd))
+	const resolvedCwd = resolve(cwd)
+	projectScopeTrustByCwd.delete(resolvedCwd)
+	projectWorkspaceCodeAllowedByCwd.delete(resolvedCwd)
+	automaticWorkspaceCodeDenials.delete(resolvedCwd)
+	scheduleProjectScopeTrustNotification()
+}
+
+/** Record an intentional workspace-code decision for a session cwd. */
+export function setProjectWorkspaceCodeAllowed(cwd: string, allowed: boolean): void {
+	const resolvedCwd = resolve(cwd)
+	projectWorkspaceCodeAllowedByCwd.set(resolvedCwd, allowed)
+	automaticWorkspaceCodeDenials.delete(resolvedCwd)
+}
+
+/**
+ * Pin both gates from a startup trust resolution. Only automatic no-resource
+ * trust allows project resources but denies workspace code, so that split is
+ * remembered: the generic session trust flag must not later turn it into
+ * permission to run TypeScript that appeared after startup.
+ */
+export function pinProjectTrustResolution(cwd: string, resolution: ProjectTrustResolution): void {
+	setProjectScopeTrusted(cwd, resolution.projectScopeAllowed)
+	setProjectWorkspaceCodeAllowed(cwd, resolution.workspaceCodeAllowed)
+	if (resolution.projectScopeAllowed && !resolution.workspaceCodeAllowed) {
+		automaticWorkspaceCodeDenials.add(resolve(cwd))
+	}
+}
+
+/** Whether the cwd's workspace-code denial came from automatic no-resource trust. */
+export function isWorkspaceCodeDenialAutomatic(cwd: string): boolean {
+	return automaticWorkspaceCodeDenials.has(resolve(cwd))
+}
+
+/** Return the nearest recorded decision, or `undefined` when none exists. */
+function findNearestDecision(decisions: ReadonlyMap<string, boolean>, cwd: string): boolean | undefined {
+	let current = resolve(cwd)
+	while (true) {
+		const decision = decisions.get(current)
+		if (decision !== undefined) return decision
+		const parent = dirname(current)
+		if (parent === current) return undefined
+		current = parent
+	}
 }
 
 /**
@@ -92,14 +170,7 @@ export function clearProjectScopeTrust(cwd: string): void {
  * been recorded yet.
  */
 export function getProjectScopeTrustDecision(cwd: string = process.cwd()): boolean | undefined {
-	let current = resolve(cwd)
-	while (true) {
-		const decision = projectScopeTrustByCwd.get(current)
-		if (decision !== undefined) return decision
-		const parent = dirname(current)
-		if (parent === current) return undefined
-		current = parent
-	}
+	return findNearestDecision(projectScopeTrustByCwd, cwd)
 }
 
 /**
@@ -111,7 +182,15 @@ export function isProjectScopeAllowed(cwd: string = process.cwd()): boolean {
 	return getProjectScopeTrustDecision(cwd) === true
 }
 
+/** Whether workspace-provided code under the explicit cwd may execute. */
+export function isProjectWorkspaceCodeAllowed(cwd: string): boolean {
+	if (!cwd) return false
+	return findNearestDecision(projectWorkspaceCodeAllowedByCwd, cwd) === true
+}
+
 /** Test hook: forget every recorded decision. */
 export function resetProjectScopeTrustForTests(): void {
 	projectScopeTrustByCwd.clear()
+	projectWorkspaceCodeAllowedByCwd.clear()
+	automaticWorkspaceCodeDenials.clear()
 }

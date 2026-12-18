@@ -104,7 +104,6 @@ declare global {
 }
 
 export function createToolOutputStore(dir: string, cacheBytes = toolOutputCacheBytes()): ToolOutputStore {
-	mkdirSync(dir, { recursive: true })
 	const file = join(dir, `tool-outputs-${process.pid}.log`)
 	// Publish the confinement anchor for the patch-side serializer (see above).
 	globalThis.__kimchiToolOutputFile = file
@@ -128,6 +127,10 @@ export function createToolOutputStore(dir: string, cacheBytes = toolOutputCacheB
 		record(text) {
 			const offset = size
 			const length = Buffer.byteLength(text, "utf8")
+			// Created on first write, not up front: most processes never
+			// externalize a result, and an eagerly created per-pid directory
+			// would outlive every one of them in the temp dir.
+			mkdirSync(dir, { recursive: true })
 			appendFileSync(file, text, "utf8")
 			size += length
 			return { file, offset, length }

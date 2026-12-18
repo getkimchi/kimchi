@@ -1,6 +1,6 @@
 import { describeError } from "./error-facts.js"
 import type { GateState, ReportingGate } from "./gate.js"
-import { appendPending, clearPending, takePending } from "./pending.js"
+import { appendPending, takePending } from "./pending.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
 import {
 	isReason,
@@ -34,6 +34,8 @@ export interface Problem<S extends SiteId> {
 	reason: ReasonOf<S>
 	class: ReportClass
 	traceId?: string
+	/** Gate revision captured when the observed request began. */
+	epoch?: number
 	error?: unknown
 	values?: ValuesOf<S>
 }
@@ -44,6 +46,7 @@ interface PairState {
 	class: ReportClass
 	repeats: number
 	count: number
+	revision: number
 	lastTraceId?: string
 }
 
@@ -60,6 +63,8 @@ interface HeldReport {
 interface Runtime {
 	options: ReportingOptions
 	chain: Promise<void>
+	waitingChain: Promise<void>
+	waitingStarted: boolean
 	queued: number
 	destination?: { destination: ReportDestination; revision: number }
 }
@@ -71,6 +76,7 @@ const SHARED_SESSION = ""
 const RATE_WINDOW_MS = 60_000
 const RATE_LIMIT = 100
 const COOLDOWN_MS = 5_000
+const WAITING_FLUSH_TIMEOUT_MS = 30_000
 
 let runtime: Runtime | undefined
 let disabled = false
@@ -207,14 +213,14 @@ function canRouteHandled(record: ProblemRecord, options?: ReportingOptions): boo
 	return true
 }
 
-async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revision: number): Promise<void> {
+async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revision: number): Promise<boolean> {
 	try {
 		if (
 			runtime !== runtimeForRecord ||
 			runtimeForRecord.options.gate.state() !== "allowed" ||
 			runtimeForRecord.options.gate.revision() !== revision
 		)
-			return
+			return false
 		let activeDestination = runtimeForRecord.destination
 		if (!activeDestination || activeDestination.revision !== revision) {
 			let destination: ReportDestination
@@ -225,7 +231,7 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 						runtimeForRecord.options.gate.revision() === revision,
 				)
 			} catch {
-				return
+				return false
 			}
 			activeDestination = { destination, revision }
 		}
@@ -234,35 +240,42 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 			runtimeForRecord.options.gate.state() !== "allowed" ||
 			runtimeForRecord.options.gate.revision() !== revision
 		)
-			return
+			return false
 		runtimeForRecord.destination = activeDestination
 		try {
 			await activeDestination.destination.send(record)
+			return true
 		} catch {
 			// A broken destination is retried from construction on the next record.
 			if (runtimeForRecord.destination === activeDestination) runtimeForRecord.destination = undefined
+			return false
 		}
 	} catch {
 		// A failed report is intentionally unrecoverable.
+		return false
 	}
 }
 
-function queue(runtimeForRecord: Runtime, record: ProblemRecord): void {
+function queue(runtimeForRecord: Runtime, record: ProblemRecord): Promise<boolean> {
 	const revision = runtimeForRecord.options.gate.revision()
 	const ready = withFacts(record, runtimeForRecord.options)
 	runtimeForRecord.queued++
-	runtimeForRecord.chain = runtimeForRecord.chain
-		.catch(() => {})
-		.then(() => dispatch(runtimeForRecord, ready, revision))
-		.catch(() => {})
+	const result = runtimeForRecord.chain.catch(() => {}).then(() => dispatch(runtimeForRecord, ready, revision))
+	runtimeForRecord.chain = result
+		.then(
+			() => {},
+			() => {},
+		)
 		.finally(() => {
 			runtimeForRecord.queued--
 		})
+	return result.catch(() => false)
 }
 
 function route(record: ProblemRecord): void {
-	if (disabled || !canRouteHandled(record)) return
+	if (disabled) return
 	const active = runtime
+	if (active?.options.gate.state() === "denied" || !canRouteHandled(record)) return
 	if (!active) {
 		hold(record, undefined)
 		return
@@ -290,15 +303,17 @@ function gateChanged(changedRuntime: Runtime): void {
 				for (const entry of waiting) {
 					if (entry.account === account) queue(changedRuntime, entry.record)
 				}
-				for (const entry of takePending(changedRuntime.options.pendingDir, clock(changedRuntime.options))) {
-					if (entry.account === account) queue(changedRuntime, entry.record)
-				}
+				if (changedRuntime.waitingStarted) void sendWaitingReports()
 				break
 			}
-			case "denied":
-				held = []
-				clearPending(changedRuntime.options.pendingDir)
+			case "denied": {
+				if (!changedRuntime.options.gate.policyKnown()) break
+				const account = changedRuntime.options.gate.account()
+				held = held.filter((entry) => entry.account !== account)
+				const discarded = takePending(changedRuntime.options.pendingDir, account, clock(changedRuntime.options))
+				discarded.done(true)
 				break
+			}
 			case "unknown":
 				break
 		}
@@ -320,7 +335,13 @@ export function initReporting(options: ReportingOptions): void {
 		} catch {
 			// The previous gate is already unreachable.
 		}
-		const next: Runtime = { options, chain: Promise.resolve(), queued: 0 }
+		const next: Runtime = {
+			options,
+			chain: Promise.resolve(),
+			waitingChain: Promise.resolve(),
+			waitingStarted: false,
+			queued: 0,
+		}
 		runtime = next
 		for (const entry of held) {
 			if (entry.account === undefined) entry.account = options.gate.account()
@@ -374,7 +395,8 @@ export function getLastTraceId(sessionId: string): string | undefined {
 
 export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 	try {
-		if (disabled) return
+		if (disabled || runtime?.options.gate.state() === "denied") return
+		if (problem.epoch !== undefined && problem.epoch !== reportingEpoch()) return
 		if (!isSite(problem.site) || !isReason(problem.site, problem.reason)) return
 		if (problem.class !== "issue" && problem.class !== "handled") return
 		const sessionId = cleanSessionId(problem.sessionId)
@@ -400,6 +422,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			class: problem.class,
 			repeats: 0,
 			count: 1,
+			revision: reportingEpoch(),
 			lastTraceId: traceId,
 		})
 
@@ -444,7 +467,7 @@ export function endReportingSession(sessionId: string): void {
 		sessions.delete(key)
 		sessions.set(key, session)
 		for (const pair of session.pairs.values()) {
-			if (pair.repeats > 0) {
+			if (pair.repeats > 0 && pair.revision === reportingEpoch()) {
 				route({
 					v: 1,
 					at: new Date(clock()).toISOString(),
@@ -484,11 +507,20 @@ export function disableReporting(): void {
 	sessions = new Map()
 }
 
-export async function flushReporting(timeoutMs = 2000): Promise<void> {
+export function reportingEpoch(): number {
+	try {
+		return runtime?.options.gate.revision() ?? -1
+	} catch {
+		return -1
+	}
+}
+
+export async function flushReporting(timeoutMs = 2000): Promise<boolean> {
 	try {
 		const active = runtime
-		if (!active) return
-		if (active.options.gate.state() === "unknown" && held.length > 0) {
+		if (!active) return false
+		const state = active.options.gate.state()
+		if (state === "unknown" && held.length > 0) {
 			const pending = held.map((entry) => ({
 				account: entry.account ?? active.options.gate.account(),
 				record: withFacts(entry.record, active.options),
@@ -496,20 +528,22 @@ export async function flushReporting(timeoutMs = 2000): Promise<void> {
 			appendPending(active.options.pendingDir, pending, clock(active.options))
 			held = []
 		}
-		if (active.queued === 0 && active.destination === undefined) return
+		if (state !== "allowed") return false
+		if (active.queued === 0 && active.destination === undefined) return true
 
 		const started = Date.now()
 		const work = (async () => {
 			await active.chain
-			if (runtime !== active || !active.destination) return
-			await active.destination.destination.flush(Math.max(0, timeoutMs - (Date.now() - started)))
-		})().catch(() => {})
+			if (runtime !== active) return false
+			if (!active.destination) return false
+			return active.destination.destination.flush(Math.max(0, timeoutMs - (Date.now() - started)))
+		})().catch(() => false)
 		let timer: NodeJS.Timeout | undefined
 		try {
-			await Promise.race([
+			return await Promise.race([
 				work,
-				new Promise<void>((resolve) => {
-					timer = setTimeout(resolve, Math.max(0, timeoutMs))
+				new Promise<boolean>((resolve) => {
+					timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
 					timer.unref()
 				}),
 			])
@@ -518,7 +552,53 @@ export async function flushReporting(timeoutMs = 2000): Promise<void> {
 		}
 	} catch {
 		// Flushing is best-effort and always fulfills.
+		return false
 	}
+}
+
+async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void> {
+	if (runtime !== active || active.options.gate.state() !== "allowed") return
+	const taken = takePending(active.options.pendingDir, active.options.gate.account(), clock(active.options))
+	let delivered = false
+	let timer: NodeJS.Timeout | undefined
+	try {
+		const dispatched = taken.entries.map((entry) => queue(active, entry.record))
+		const work = (async () => {
+			if (dispatched.length === 0) return true
+			const sent = await Promise.all(dispatched)
+			if (
+				!sent.every(Boolean) ||
+				runtime !== active ||
+				active.options.gate.state() !== "allowed" ||
+				!active.destination
+			)
+				return false
+			// A background timeout must not abort requests queued by the active session.
+			return active.destination.destination.flush(WAITING_FLUSH_TIMEOUT_MS)
+		})().catch(() => false)
+		const expired = new Promise<false>((resolve) => {
+			timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
+			timer.unref()
+		})
+		delivered = await Promise.race([work, expired])
+	} catch {
+		// Any uncertainty leaves the claims available for a later session.
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
+		taken.done(delivered)
+	}
+}
+
+/** Start sending files left by earlier processes. Calls before this never claim waiting files. */
+export function sendWaitingReports(timeoutMs = 2000): Promise<void> {
+	const active = runtime
+	if (!active || disabled) return Promise.resolve()
+	active.waitingStarted = true
+	active.waitingChain = active.waitingChain
+		.catch(() => {})
+		.then(() => deliverWaiting(active, timeoutMs))
+		.catch(() => {})
+	return active.waitingChain
 }
 
 export function droppedReportCounts(): Readonly<{

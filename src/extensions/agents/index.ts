@@ -36,6 +36,7 @@ import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
+import { sanitizeTerminalDisplayText } from "../../utils/terminal-text.js"
 import { createDeferredReveal } from "../deferred-reveal.js"
 import { getRawErrorMessage } from "../error-preservation.js"
 import { filterThinkingForDisplay } from "../hide-thinking.js"
@@ -903,7 +904,7 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 							? "completed (steered)"
 							: "completed"
 
-			let line = `${icon} ${theme.bold(d.description)} ${theme.fg("dim", statusText)}`
+			let line = `${icon} ${theme.bold(sanitizeTerminalDisplayText(d.description))} ${theme.fg("dim", statusText)}`
 
 			const parts: string[] = []
 			if (d.turnCount > 0) parts.push(formatTurns(d.turnCount, d.maxTurns))
@@ -2221,8 +2222,10 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				// but if an LLM hallucinates the arg we'd rather hide the tool call than render it.
 				if ((args as Record<string, unknown>).visibility === "system") return new Text("", 0, 0)
 				if (!context.argsComplete && !args.subagent_type) return new Text("", 0, 0)
-				const displayName = getDisplayName(args.subagent_type || AGENT_GENERAL_PURPOSE)
-				const desc = (args.description as string) ?? ""
+				// An unknown type is shown as the model wrote it, so the name is untrusted too.
+				const displayName =
+					sanitizeTerminalDisplayText(getDisplayName(args.subagent_type || AGENT_GENERAL_PURPOSE)) || "Agent"
+				const desc = sanitizeTerminalDisplayText(String(args.description ?? ""))
 				return new Text(
 					`▸ ${theme.fg("toolTitle", theme.bold(displayName))}${desc ? `  ${theme.fg("muted", desc)}` : ""}`,
 					0,
@@ -2870,7 +2873,8 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 				const icon = getSubagentResultIcon(details.status, theme)
 
 				const headerName = theme.fg("toolTitle", theme.bold("Get Agent Result"))
-				const headerDesc = details.description ? `  ${theme.fg("muted", details.description)}` : ""
+				const desc = sanitizeTerminalDisplayText(details.description ?? "")
+				const headerDesc = desc ? `  ${theme.fg("muted", desc)}` : ""
 				const durationTail =
 					details.durationMs != null ? ` ${theme.fg("dim", "·")} ${theme.fg("dim", formatMs(details.durationMs))}` : ""
 
@@ -3254,7 +3258,7 @@ ${buildAgentToolGuidelines(isTuiSession())}`,
 			const dn = getDisplayName(a.type)
 			const dur = formatDuration(a.startedAt, a.completedAt)
 			const bgLabel = a.isBackground && a.status === "running" ? " [background]" : ""
-			return `${dn} (${a.description}) · ${a.toolUses} tools · ${a.status}${bgLabel} · ${dur}`
+			return `${dn} (${sanitizeTerminalDisplayText(a.description)}) · ${a.toolUses} tools · ${a.status}${bgLabel} · ${dur}`
 		})
 
 		const choice = await ctx.ui.select("Running agents", options)

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { buildUserReport } from "../../reporting/user-report.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import reportExtension from "./index.js"
@@ -19,6 +20,7 @@ const drafts = vi.hoisted(() => ({
 	remove: vi.fn(),
 	write: vi.fn(),
 }))
+const persistence = vi.hoisted(() => ({ save: vi.fn(() => "/tmp/kimchi-report.txt") }))
 
 vi.mock("../../reporting/report.js", () => ({
 	isReportingConfigured: () => state.configured,
@@ -34,6 +36,7 @@ vi.mock("./screen.js", () => ({
 	showReportScreen: screen.show,
 	UNCHECKED_SAVE_WARNING: "Not checked for secrets. Read it before sharing.",
 }))
+vi.mock("../../reporting/save-report.js", () => ({ saveReport: persistence.save }))
 vi.mock("./card-controller.js", () => ({ registerReportCardController: cards.register }))
 vi.mock("./tool-failures.js", () => ({ registerToolFailureOffers: cards.tools }))
 vi.mock("./drafts.js", () => ({
@@ -54,6 +57,7 @@ beforeEach(() => {
 	cards.settle.mockClear()
 	drafts.find.mockReset()
 	drafts.remove.mockClear()
+	persistence.save.mockClear()
 })
 
 describe("reportExtension", () => {
@@ -121,6 +125,20 @@ describe("reportExtension", () => {
 			}),
 		)
 		expect(cards.settle).toHaveBeenCalledExactlyOnceWith("card-draft", "sent")
+	})
+
+	it("passes the note-only flag for an unchecked save", () => {
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const controllerDeps = cards.register.mock.calls[0]?.[1]
+		const report = buildUserReport({ source: "command", message: "note as typed", diagnostics: [] })
+		controllerDeps.screenOptions.deps.save(report, true)
+		expect(persistence.save).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining("reports"),
+			report,
+			["Not checked for secrets. Read it before sharing."],
+			true,
+		)
 	})
 
 	it("does nothing outside the TUI", async () => {

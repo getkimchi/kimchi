@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ReportOffer } from "../../reporting/report-offers.js"
-import { type OfferKind, prepareNote } from "../../reporting/user-report.js"
+import {
+	MAX_NOTE_CHARS,
+	type NotePreparation,
+	type OfferKind,
+	preparedNoteText,
+	prepareNote,
+} from "../../reporting/user-report.js"
 
 const MAX_DRAFTS = 10
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -40,10 +46,10 @@ export function reportDraftText(offer: ReportOffer): string {
 export async function prepareReportDraft(
 	offer: ReportOffer,
 	currentSessionId: string,
-	prepare: typeof prepareNote = prepareNote,
+	prepare: (text: string) => Promise<NotePreparation> = prepareNote,
 ): Promise<PreparedReportDraft | undefined> {
 	try {
-		const message = await prepare(reportDraftText(offer))
+		const message = preparedNoteText(await prepare(reportDraftText(offer)))
 		return {
 			sessionId: offer.kind === "crash" ? currentSessionId : offer.sessionId,
 			kind: offer.kind,
@@ -83,6 +89,7 @@ function parseDraft(path: string, now: number): ReportDraft | undefined {
 			!KINDS.has(value.kind as OfferKind) ||
 			typeof value.message !== "string" ||
 			value.message.length === 0 ||
+			value.message.length > MAX_NOTE_CHARS ||
 			(value.previousSessionId !== undefined && typeof value.previousSessionId !== "string")
 		) {
 			remove(path)

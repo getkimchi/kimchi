@@ -1,10 +1,20 @@
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
-import { appendPending, clearPending, MAX_PENDING, type PendingEntry, takePending } from "./pending.js"
+import { appendPending, MAX_PENDING, type PendingEntry, takePending } from "./pending.js"
 import type { ProblemRecord } from "./record.js"
 
 const NOW = Date.parse("2026-01-08T00:00:00.000Z")
@@ -37,12 +47,19 @@ function reportFile(dir: string, name = `${NOW}-1-${FILE_UUID}.json`): string {
 	return join(dir, name)
 }
 
+function writeEntries(path: string, entries: readonly PendingEntry[]): void {
+	writeFileSync(
+		path,
+		JSON.stringify({ v: 1, reports: entries.map((item) => ({ account: item.account, report: item.record })) }),
+	)
+}
+
 afterEach(() => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
 describe("pending reports", () => {
-	it("appends valid entries and takes them through an exclusive claim", () => {
+	it("claims files until delivery is confirmed", () => {
 		const { root, dir } = fixture()
 		appendPending(dir, [entry(1), entry(2)], NOW)
 		const files = readdirSync(dir)
@@ -56,16 +73,43 @@ describe("pending reports", () => {
 		})
 		expect(statSync(join(dir, files[0])).mode & 0o777).toBe(0o600)
 		expect(statSync(dir).mode & 0o777).toBe(0o700)
-		expect(takePending(dir, NOW)).toEqual([entry(1), entry(2)])
+
+		const taken = takePending(dir, "AccountA", NOW)
+		expect(taken.entries).toEqual([entry(1), entry(2)])
+		expect(readdirSync(dir)).toEqual([`${files[0]}.claim`])
+		taken.done(true)
 		expect(readdirSync(dir)).toEqual([])
-		expect(takePending(dir, NOW)).toEqual([])
 		expect(existsSync(join(root, "pending-reports.json"))).toBe(false)
 	})
 
-	it("does not write when there are no records", () => {
+	it("restores claims after an unconfirmed delivery", () => {
 		const { dir } = fixture()
-		appendPending(dir, [], NOW)
-		expect(existsSync(dir)).toBe(false)
+		appendPending(dir, [entry(1)], NOW)
+		const first = takePending(dir, "AccountA", NOW)
+		first.done(false)
+		const restored = readdirSync(dir)
+		expect(restored).toHaveLength(1)
+		expect(restored[0]).toMatch(/\.json$/)
+		const second = takePending(dir, "AccountA", NOW)
+		expect(second.entries).toEqual([entry(1)])
+		second.done(true)
+		expect(readdirSync(dir)).toEqual([])
+	})
+
+	it("writes other accounts back at once without duplicating them on rollback", () => {
+		const { dir } = fixture()
+		appendPending(dir, [entry(1), entry(2, "AccountB"), entry(3)], NOW)
+		const own = takePending(dir, "AccountA", NOW)
+		expect(own.entries.map((item) => item.record.values.attempts)).toEqual([1, 3])
+		const other = takePending(dir, "AccountB", NOW)
+		expect(other.entries).toEqual([entry(2, "AccountB")])
+		other.done(true)
+		own.done(false)
+
+		const ownAgain = takePending(dir, "AccountA", NOW)
+		expect(ownAgain.entries.map((item) => item.record.values.attempts)).toEqual([1, 3])
+		ownAgain.done(true)
+		expect(takePending(dir, "AccountB", NOW).entries).toEqual([])
 	})
 
 	it("drops entries with missing or invalid accounts", () => {
@@ -83,7 +127,9 @@ describe("pending reports", () => {
 				],
 			}),
 		)
-		expect(takePending(dir, NOW)).toEqual([entry(4, "")])
+		const taken = takePending(dir, "", NOW)
+		expect(taken.entries).toEqual([entry(4, "")])
+		taken.done(true)
 		expect(existsSync(path)).toBe(false)
 	})
 
@@ -92,13 +138,24 @@ describe("pending reports", () => {
 		appendPending(
 			dir,
 			[
-				entry(1, "A", new Date(NOW - 7 * 24 * 60 * 60 * 1000 - 1).toISOString()),
-				entry(2, "A", new Date(NOW + 24 * 60 * 60 * 1000 + 1).toISOString()),
+				entry(1, "AccountA", new Date(NOW - 7 * 24 * 60 * 60 * 1000 - 1).toISOString()),
+				entry(2, "AccountA", new Date(NOW + 24 * 60 * 60 * 1000 + 1).toISOString()),
 				entry(3),
 			],
 			NOW,
 		)
-		expect(takePending(dir, NOW)).toEqual([entry(3)])
+		const taken = takePending(dir, "AccountA", NOW)
+		expect(taken.entries).toEqual([entry(3)])
+		taken.done(true)
+	})
+
+	it("expires every old report file, including claims", () => {
+		const { dir } = fixture()
+		const old = NOW - 7 * 24 * 60 * 60 * 1000 - 1
+		const path = reportFile(dir, `${old}-1-${FILE_UUID}.json.claim`)
+		writeEntries(path, [entry(1, "AccountA", new Date(old).toISOString())])
+		expect(takePending(dir, "AccountA", NOW).entries).toEqual([])
+		expect(existsSync(path)).toBe(false)
 	})
 
 	it(`keeps the newest ${MAX_PENDING} records per append`, () => {
@@ -108,60 +165,110 @@ describe("pending reports", () => {
 			Array.from({ length: 25 }, (_, index) => entry(index + 1)),
 			NOW,
 		)
-		expect(takePending(dir, NOW).map((item) => item.record.values.attempts)).toEqual(
+		const taken = takePending(dir, "AccountA", NOW)
+		expect(taken.entries.map((item) => item.record.values.attempts)).toEqual(
 			Array.from({ length: MAX_PENDING }, (_, index) => index + 6),
 		)
+		taken.done(true)
+	})
+
+	it(`applies the ${MAX_PENDING}-record limit per account after filtering`, () => {
+		const { dir } = fixture()
+		appendPending(
+			dir,
+			Array.from({ length: 20 }, (_, index) => entry(index + 1)),
+			NOW,
+		)
+		appendPending(dir, [...Array.from({ length: 5 }, (_, index) => entry(index + 21)), entry(99, "AccountB")], NOW + 1)
+		const taken = takePending(dir, "AccountA", NOW + 1)
+		expect(taken.entries.map((item) => item.record.values.attempts)).toEqual(
+			Array.from({ length: 20 }, (_, index) => index + 6),
+		)
+		taken.done(true)
+		const other = takePending(dir, "AccountB", NOW + 1)
+		expect(other.entries).toEqual([entry(99, "AccountB")])
+		other.done(true)
 	})
 
 	it(`keeps only the newest ${MAX_PENDING} report files`, () => {
 		const { dir } = fixture()
-		for (let index = 0; index <= MAX_PENDING; index++) {
-			appendPending(dir, [entry(index + 1)], NOW + index)
-		}
+		for (let index = 0; index <= MAX_PENDING; index++) appendPending(dir, [entry(index + 1)], NOW + index)
 		expect(readdirSync(dir)).toHaveLength(MAX_PENDING)
-		expect(takePending(dir, NOW + MAX_PENDING).map((item) => item.record.values.attempts)).toEqual(
+		const taken = takePending(dir, "AccountA", NOW + MAX_PENDING)
+		expect(taken.entries.map((item) => item.record.values.attempts)).toEqual(
 			Array.from({ length: MAX_PENDING }, (_, index) => index + 2),
 		)
+		taken.done(true)
 	})
 
-	it("deletes an oversized report file without parsing it", () => {
+	it("includes claims in the report-file limit", () => {
 		const { dir } = fixture()
-		const path = reportFile(dir)
-		writeFileSync(path, "x".repeat(256 * 1024 + 1))
-		expect(takePending(dir, NOW)).toEqual([])
-		expect(existsSync(path)).toBe(false)
+		for (let index = 0; index < MAX_PENDING; index++) appendPending(dir, [entry(index + 1)], NOW + index)
+		writeEntries(reportFile(dir, `${NOW - 1}-1-${FILE_UUID}.json.claim`), [entry(99, "AccountB")])
+		const taken = takePending(dir, "AccountA", NOW + MAX_PENDING)
+		expect(readdirSync(dir)).toHaveLength(MAX_PENDING)
+		expect(taken.entries).toHaveLength(MAX_PENDING)
+		taken.done(true)
 	})
 
-	it("always removes a claimed malformed file", () => {
+	it("deletes malformed and oversized files when their claims are confirmed", () => {
 		const { dir } = fixture()
+		writeFileSync(reportFile(dir), "x".repeat(256 * 1024 + 1))
+		const oversized = takePending(dir, "AccountA", NOW)
+		expect(oversized.entries).toEqual([])
+		oversized.done(true)
+		expect(readdirSync(dir)).toEqual([])
+
 		writeFileSync(reportFile(dir), "not json")
-		expect(takePending(dir, NOW)).toEqual([])
+		const malformed = takePending(dir, "AccountA", NOW)
+		expect(malformed.entries).toEqual([])
+		malformed.done(true)
 		expect(readdirSync(dir)).toEqual([])
 	})
 
-	it("removes abandoned claims older than one hour", () => {
+	it("restores a claim abandoned for over ten minutes instead of deleting it", () => {
 		const { dir } = fixture()
-		const claim = reportFile(dir, `${NOW - 60 * 60 * 1000 - 1}-1-${FILE_UUID}.json.claim`)
-		writeFileSync(claim, "not json")
-		expect(takePending(dir, NOW)).toEqual([])
+		const claim = reportFile(dir, `${NOW - 10 * 60 * 1000 - 1}-1-${FILE_UUID}.json.claim`)
+		writeEntries(claim, [entry(1)])
+		const taken = takePending(dir, "AccountA", NOW)
+		expect(taken.entries).toEqual([entry(1)])
+		taken.done(true)
 		expect(existsSync(claim)).toBe(false)
 	})
 
-	it("clearPending leaves unknown files and their folder alone", () => {
+	it("leaves a recent claim owned by another process alone", () => {
 		const { dir } = fixture()
-		appendPending(dir, [entry()], NOW)
-		const unknown = join(dir, "keep.txt")
+		const claim = reportFile(dir, `${NOW}-1-${FILE_UUID}.json.claim`)
+		writeEntries(claim, [entry(1)])
+		const recent = takePending(dir, "AccountA", NOW)
+		expect(recent.entries).toEqual([])
+		expect(existsSync(claim)).toBe(true)
+		const abandoned = takePending(dir, "AccountA", NOW + 10 * 60 * 1000 + 1)
+		expect(abandoned.entries).toEqual([entry(1)])
+		abandoned.done(true)
+	})
+
+	it("removes only stale temporary files and leaves unknown files alone", () => {
+		const { dir } = fixture()
+		const stale = reportFile(dir, `${NOW}-1-${FILE_UUID}.json.1.tmp`)
+		const recent = reportFile(dir, `${NOW}-2-${FILE_UUID}.json.2.tmp`)
+		const unknown = reportFile(dir, "keep.txt")
+		writeFileSync(stale, "old")
+		writeFileSync(recent, "new")
 		writeFileSync(unknown, "unrelated")
-		clearPending(dir)
-		expect(readdirSync(dir)).toEqual(["keep.txt"])
+		utimesSync(stale, new Date(NOW - 2 * 60 * 60 * 1000), new Date(NOW - 2 * 60 * 60 * 1000))
+		expect(takePending(dir, "AccountA", NOW).entries).toEqual([])
+		expect(existsSync(stale)).toBe(false)
+		expect(existsSync(recent)).toBe(true)
 		expect(readFileSync(unknown, "utf8")).toBe("unrelated")
 	})
 
 	it("never throws on missing files or storage failures", () => {
 		const { root, dir } = fixture()
-		expect(() => clearPending(dir)).not.toThrow()
 		expect(() => appendPending(root, [entry()], NOW)).not.toThrow()
-		expect(() => takePending(root, NOW)).not.toThrow()
+		const missing = takePending(dir, "AccountA", NOW)
+		expect(() => missing.done(false)).not.toThrow()
+		expect(() => takePending(root, "AccountA", NOW)).not.toThrow()
 	})
 
 	it("keeps reports appended concurrently by ten processes", async () => {
@@ -192,10 +299,11 @@ appendPending(dir, [{ account: "ChildAccount", record: { v: 1, at: ${JSON.string
 		await Promise.all(writers)
 
 		expect(readdirSync(dir)).toHaveLength(10)
-		const taken = takePending(dir, NOW)
-		expect(taken.map((item) => item.account)).toEqual(Array.from({ length: 10 }, () => "ChildAccount"))
-		expect(taken.map((item) => item.record.values.attempts).sort((a, b) => Number(a) - Number(b))).toEqual(
+		const taken = takePending(dir, "ChildAccount", NOW)
+		expect(taken.entries.map((item) => item.account)).toEqual(Array.from({ length: 10 }, () => "ChildAccount"))
+		expect(taken.entries.map((item) => item.record.values.attempts).sort((a, b) => Number(a) - Number(b))).toEqual(
 			Array.from({ length: 10 }, (_, index) => index + 1),
 		)
+		taken.done(true)
 	}, 20_000)
 })

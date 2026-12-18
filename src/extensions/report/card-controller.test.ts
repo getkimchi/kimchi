@@ -7,6 +7,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { claimRawInputCapture } from "../shared-input.js"
 import {
 	registerReportCardController,
+	renderReportCard,
 	reportCardHistoryCountForTests,
 	resetReportCardHistoryForTests,
 } from "./card-controller.js"
@@ -14,6 +15,7 @@ import type { PreparedReportDraft, ReportDraft } from "./drafts.js"
 import type { ReportScreenResult } from "./screen.js"
 
 const SESSION = "00000000-0000-4000-8000-000000000001"
+const NEXT_SESSION = "00000000-0000-4000-8000-000000000002"
 const CTRL_N = "\x0e"
 const vision = vi.hoisted(() => ({ open: false }))
 vi.mock("../vision-gate.js", () => ({ isVisionGateDialogOpen: () => vision.open }))
@@ -136,7 +138,7 @@ describe("report card display rules", () => {
 		current.dispose()
 	})
 
-	it("shows the highest-priority waiting offer and drops the rest", async () => {
+	it("shows the highest-priority waiting offer first", async () => {
 		const current = make({ idle: false })
 		await current.harness.emit("turn_start", { turnIndex: 0 }, current.ctx)
 		for (const offer of [
@@ -179,7 +181,89 @@ describe("report card display rules", () => {
 	})
 })
 
+describe("report card rendering", () => {
+	it("renders every draft-message line as its own row", () => {
+		const rows = renderReportCard("first line\nsecond line\nthird line", 120)
+		expect(rows).toHaveLength(4)
+		expect(rows[0]).toContain("first line")
+		expect(rows[1]).toContain("second line")
+		expect(rows[2]).toContain("third line")
+		expect(rows[3]).toContain("Ctrl+N to review")
+	})
+})
+
 describe("report card overlapping offers", () => {
+	it("shows an offer queued during a visible card after that card is settled", async () => {
+		const current = make()
+		await current.start()
+		await current.offer()
+		await current.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		expect(current.deps.writeDraft).toHaveBeenCalledOnce()
+
+		current.controller.settle("draft-1", "dismissed")
+		await flush()
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledTimes(2)
+		expect(current.deps.writeDraft).toHaveBeenLastCalledWith(
+			"/tmp/report-drafts",
+			expect.objectContaining({ kind: "tool_failures" }),
+		)
+		current.dispose()
+	})
+
+	it("skips an already-used kind without dropping a later allowed offer", async () => {
+		const current = make()
+		await current.start()
+		await current.offer()
+		current.controller.settle("draft-1", "dismissed")
+		const receive = current.deps.onOffer.mock.calls[0]?.[0]
+		receive?.(modelOffer)
+		receive?.({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		await flush()
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledTimes(2)
+		expect(current.deps.writeDraft).toHaveBeenLastCalledWith(
+			"/tmp/report-drafts",
+			expect.objectContaining({ kind: "tool_failures" }),
+		)
+		current.dispose()
+	})
+
+	it("drops another session's offers at startup so they cannot shadow a new offer", async () => {
+		const current = make()
+		const receive = current.deps.onOffer.mock.calls[0]?.[0]
+		receive?.(modelOffer)
+		const nextCtx = createContext({
+			isIdle: vi.fn(() => true),
+			sessionManager: { getSessionId: () => NEXT_SESSION },
+		})
+		await current.harness.emit("session_start", { type: "session_start", reason: "startup" }, nextCtx)
+		receive?.({ ...modelOffer, sessionId: NEXT_SESSION })
+		await flush()
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledExactlyOnceWith(
+			"/tmp/report-drafts",
+			expect.objectContaining({ sessionId: NEXT_SESSION, kind: "model_failure" }),
+		)
+		current.dispose()
+	})
+
+	it("keeps a crash offer across a new session start", async () => {
+		const current = make()
+		current.deps.onOffer.mock.calls[0]?.[0]({ kind: "crash", errorType: "TypeError" })
+		const nextCtx = createContext({
+			isIdle: vi.fn(() => true),
+			sessionManager: { getSessionId: () => NEXT_SESSION },
+		})
+		await current.harness.emit("session_start", { type: "session_start", reason: "startup" }, nextCtx)
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledExactlyOnceWith(
+			"/tmp/report-drafts",
+			expect.objectContaining({ sessionId: NEXT_SESSION, kind: "crash" }),
+		)
+		current.dispose()
+	})
+
 	it("serializes preparation, writes one draft and card, and records one card", async () => {
 		let resolvePreparation: ((text: string) => void) | undefined
 		const prepareNote = vi

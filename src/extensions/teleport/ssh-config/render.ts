@@ -35,8 +35,20 @@ export function renderSshConfig(workspaces: Workspace[], now: Date = new Date())
 	return `${header}\n\n${body}\n`
 }
 
+function provisionedOnly(workspaces: Workspace[]): Workspace[] {
+	return workspaces.filter((w) => typeof w.host === "string" && w.host.length > 0)
+}
+
+/**
+ * The `Host` alias renderSshConfig writes for each workspace, keyed by id.
+ * Workspaces without a host get no entry, as in the file.
+ */
+export function sshHostAliases(workspaces: Workspace[]): Map<string, string> {
+	return assignAliases(provisionedOnly(workspaces))
+}
+
 function renderBlocks(workspaces: Workspace[]): RenderedBlock[] {
-	const provisioned = workspaces.filter((w) => typeof w.host === "string" && w.host.length > 0)
+	const provisioned = provisionedOnly(workspaces)
 	const aliases = assignAliases(provisioned)
 	return provisioned.map((ws) => ({
 		alias: aliases.get(ws.id) ?? "",

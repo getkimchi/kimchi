@@ -52,7 +52,7 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		collect,
 		send: (report) => sendUserReport(report),
 		save: (report, unchecked) =>
-			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : []),
+			saveReport(join(agentDir(), "reports"), report, unchecked ? [UNCHECKED_SAVE_WARNING] : [], unchecked),
 		gateState: userReportGateState,
 		now: Date.now,
 	}

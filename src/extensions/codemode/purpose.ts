@@ -1,3 +1,4 @@
+import { sanitizeTerminalDisplayText } from "../../utils/terminal-text.js"
 import { DISPLAY_LINE_MAX_CHARS, truncateForDisplay } from "./presentation.js"
 
 export const CODEMODE_PURPOSE_MAX_CHARS = DISPLAY_LINE_MAX_CHARS
@@ -21,8 +22,8 @@ export function codemodePurpose(args: unknown): string | undefined {
 	if (lines[0]?.trimStart().startsWith(OPTIONS_PREFIX)) index = 1
 	const line = lines[index]
 	if (!line?.trimStart().startsWith(PURPOSE_PREFIX)) return undefined
-	const raw = line.trimStart().slice(PURPOSE_PREFIX.length).trim()
-	const purpose = raw.replace(/\s+/g, " ")
+	const raw = line.trimStart().slice(PURPOSE_PREFIX.length)
+	const purpose = sanitizeTerminalDisplayText(raw).replace(/\s+/g, " ").trim()
 	if (!purpose) return undefined
 	return truncateForDisplay(purpose, CODEMODE_PURPOSE_MAX_CHARS)
 }

@@ -48,6 +48,53 @@ describe("codemodePurpose", () => {
 	})
 })
 
+describe("codemodePurpose terminal control sanitization", () => {
+	const TITLE = "\x1b]0;codemode-title\x07" // OSC 0 with BEL
+	const CLIPBOARD = "\x1b]52;c;Y29kZW1vZGU=\x1b\\" // OSC 52 with ST
+	const SGR = "\x1b[48;2;4;5;6m" // CSI SGR
+
+	it("strips an OSC 0 title sequence from the purpose, keeping surrounding text", () => {
+		expect(codemodePurpose({ code: `// @description: before${TITLE}after` })).toBe("beforeafter")
+	})
+
+	it("returns undefined when only a title sequence remains after sanitization", () => {
+		expect(codemodePurpose({ code: `// @description: ${TITLE}` })).toBeUndefined()
+	})
+
+	it("strips a CSI SGR sequence from the purpose", () => {
+		expect(codemodePurpose({ code: `// @description: before${SGR}after` })).toBe("beforeafter")
+	})
+
+	it("returns undefined when only CSI remains after sanitization", () => {
+		expect(codemodePurpose({ code: `// @description: ${SGR}` })).toBeUndefined()
+	})
+
+	it("strips an OSC 52 clipboard sequence from the purpose", () => {
+		expect(codemodePurpose({ code: `// @description: before${CLIPBOARD}after` })).toBe("beforeafter")
+	})
+
+	it("strips a C1 CSI sequence from the purpose", () => {
+		// C1 CSI introduction: 0x9B followed by final byte
+		expect(codemodePurpose({ code: `// @description: before\x9b31mafter` })).toBe("beforeafter")
+	})
+
+	it("strips an unterminated CSI sequence, consuming the entire tail", () => {
+		expect(codemodePurpose({ code: `// @description: before\x1b[48;2;4;5;6` })).toBe("before")
+	})
+
+	it("strips an unterminated OSC sequence, consuming the entire tail", () => {
+		expect(codemodePurpose({ code: `// @description: before\x1b]0;no-terminator` })).toBe("before")
+	})
+
+	it("truncates to 120 code points after sanitization, not before", () => {
+		const raw = `${TITLE}${"+".repeat(121)}`
+		const result = codemodePurpose({ code: `// @description: ${raw}` })
+		expect(result).toHaveLength(120)
+		expect(result?.endsWith("…")).toBe(true)
+		expect(result?.startsWith("+")).toBe(true)
+	})
+})
+
 describe("codemodePurpose invalid metadata", () => {
 	it.each([
 		"// @description: Filter files\n// @options: {}",

@@ -2,16 +2,17 @@ import { RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { STATUS_KEY, type TeleportContext } from "../types.js"
 
 export class TeleportRefusal extends Error {
-	constructor(message: string) {
-		super(message)
+	constructor(message: string, options?: { cause?: unknown }) {
+		super(message, options)
 		this.name = "TeleportRefusal"
 	}
 }
 
-export function refuse(ctx: TeleportContext, message: string): never {
+/** `cause` is never shown; it lets the caller tell failures apart. */
+export function refuse(ctx: TeleportContext, message: string, cause?: unknown): never {
 	ctx.ui.setStatus(STATUS_KEY, undefined)
 	ctx.ui.notify(message, "error")
-	throw new TeleportRefusal(message)
+	throw new TeleportRefusal(message, { cause })
 }
 
 /**

@@ -30,10 +30,16 @@ beforeEach(() => {
 		userReportState: () => "allowed",
 		revision: () => 1,
 		account: () => "AccountA",
+		policyKnown: () => true,
 		onChange: () => () => {},
 		dispose: () => {},
 	})
-	createSentryDestinationMock.mockReturnValue({ send() {}, sendFeedback: async () => true, flush: async () => true })
+	createSentryDestinationMock.mockReturnValue({
+		send() {},
+		sendFeedback: async () => true,
+		flush: async () => true,
+		inFlightRequests: () => 0,
+	})
 })
 
 const createReportingGateMock = vi.mocked(createReportingGate)

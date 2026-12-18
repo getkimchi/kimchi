@@ -1,7 +1,7 @@
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { UsageTracker } from "./usage.js"
 
 describe("UsageTracker", () => {
@@ -11,6 +11,10 @@ describe("UsageTracker", () => {
 	beforeEach(() => {
 		tmpDir = mkdtempSync(join(tmpdir(), "kimchi-usage-test-"))
 		tracker = new UsageTracker(tmpDir)
+	})
+
+	afterEach(() => {
+		rmSync(tmpDir, { recursive: true, force: true })
 	})
 
 	describe("bumpCreate", () => {

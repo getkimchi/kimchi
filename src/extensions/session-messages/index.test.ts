@@ -2185,6 +2185,24 @@ describe("session-messages", () => {
 		expect((await atList(a1)("@a1"))?.items ?? []).toEqual([])
 	})
 
+	it("offers a matching live session for a path query with no files", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		await startSession(dir, { id: A2, name: "feat/fix-auth" })
+
+		expect((await atList(a1)("@feat/fix-auth"))?.items.map((item) => item.value)).toEqual(["@feat/fix-auth"])
+	})
+
+	it("puts matching files before a live session for a path query", async () => {
+		const dir = tempDir()
+		const a1 = await startSession(dir, { id: A1, name: "a1" })
+		await startSession(dir, { id: A2, name: "feat/fix-auth" })
+		const file = { value: "@feat/readme.md", label: "feat/readme.md" }
+
+		const result = await atList(a1, { prefix: "@feat/", items: [file] })("@feat/")
+		expect(result?.items).toEqual([file, expect.objectContaining({ value: "@feat/fix-auth" })])
+	})
+
 	it("writes leading tags straight to those sessions as the user's words; other tags go to the agent", async () => {
 		const dir = tempDir()
 		const a1 = await startSession(dir, { id: A1, name: "a1" })

@@ -98,6 +98,7 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 		)
 		script("claude", "exit 0")
 		script("codex", "exit 0")
+		script("omp", "exit 0")
 	})
 
 	afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -107,7 +108,7 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 		expect(result.status, result.stderr).toBe(0)
 		expect(readFileSync(join(installBin, "kimchi"), "utf8")).toContain("fixture Kimchi")
 		expect(readFileSync(join(root, "data", "kimchi", "theme.txt"), "utf8")).toBe("fixture theme")
-		expect(read("bridge.log")).toBe("install claude\ninstall codex\n")
+		expect(read("bridge.log")).toBe("install claude\ninstall codex\ninstall omp\n")
 		// The plugins run on the Kimchi binary just installed.
 		expect(read("kimchi-bin")).toBe(`${join(installBin, "kimchi")}\n`)
 	})
@@ -115,11 +116,11 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 	it("skips clients that are not installed", () => {
 		rmSync(join(commands, "codex"))
 		expect(run({ KIMCHI_BRIDGE_YES: "1" }).status).toBe(0)
-		expect(read("bridge.log")).toBe("install claude\n")
+		expect(read("bridge.log")).toBe("install claude\ninstall omp\n")
 		rmSync(join(commands, "claude"))
 		writeFileSync(join(root, "bridge.log"), "")
 		expect(run({ KIMCHI_BRIDGE_YES: "1" }).status).toBe(0)
-		expect(read("bridge.log")).toBe("")
+		expect(read("bridge.log")).toBe("install omp\n")
 	})
 
 	it("installs Kimchi alone from a release without the plugins", () => {
@@ -143,7 +144,7 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 		expect(result.status).toBe(0)
 		expect(existsSync(join(installBin, "kimchi"))).toBe(true)
 		expect(result.stderr).toContain("work reporting for claude is not. Rerun this installer to retry.")
-		expect(read("bridge.log")).toBe("install claude\ninstall codex\n")
+		expect(read("bridge.log")).toBe("install claude\ninstall codex\ninstall omp\n")
 	})
 
 	it("never adds the plugins where no terminal can confirm", () => {
@@ -152,6 +153,7 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 		expect(read("bridge.log")).toBe("")
 		expect(result.stdout).toContain("No terminal to confirm with, so work reporting for claude was not added")
 		expect(result.stdout).toContain("No terminal to confirm with, so work reporting for codex was not added")
+		expect(result.stdout).toContain("No terminal to confirm with, so work reporting for omp was not added")
 		expect(result.stdout).toContain("kimchi bridge setup")
 	})
 
@@ -166,6 +168,6 @@ cat "$KIMCHI_INSTALL_TEST_ARCHIVE"`,
 	it("adds the plugins to a piped installer given scripted consent", () => {
 		const result = run({ KIMCHI_BRIDGE_YES: "1" }, true)
 		expect(result.status, result.stderr).toBe(0)
-		expect(read("bridge.log")).toBe("install claude\ninstall codex\n")
+		expect(read("bridge.log")).toBe("install claude\ninstall codex\ninstall omp\n")
 	})
 })

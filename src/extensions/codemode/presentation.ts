@@ -1,4 +1,5 @@
 import type { AgentToolResult, CodemodeToolDetails } from "@earendil-works/pi-coding-agent"
+import { sanitizeTerminalDisplayText } from "../../utils/terminal-text.js"
 
 /** One display line: purposes and failure reasons are cut to this many characters. */
 export const DISPLAY_LINE_MAX_CHARS = 120
@@ -149,7 +150,9 @@ export function codemodeFailureReason(result: AgentToolResult<unknown>): string 
 	const reason = lines[0]
 	// Pi's header with no error block: the reason is not in the result.
 	if (!reason || (!marker && RESULT_HEADER.test(reason))) return undefined
-	return truncateForDisplay(reason, DISPLAY_LINE_MAX_CHARS)
+	const sanitized = sanitizeTerminalDisplayText(reason).trim()
+	if (!sanitized) return undefined
+	return truncateForDisplay(sanitized, DISPLAY_LINE_MAX_CHARS)
 }
 
 /** Pi's estimator for declaration and output budgets: characters / 4, rounded up. */

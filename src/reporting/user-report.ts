@@ -25,6 +25,17 @@ export interface UserReport {
 
 export type SendResult = "sent" | "failed" | "denied" | "policy_unknown" | "unavailable"
 
+export interface PreparedNote {
+	message: string
+	truncated: boolean
+}
+
+export type NotePreparation = string | PreparedNote
+
+export function preparedNoteText(prepared: NotePreparation): string {
+	return typeof prepared === "string" ? prepared : prepared.message
+}
+
 function capNote(value: string): string {
 	if (value.length <= MAX_NOTE_CHARS) return value
 	// Truncation must not leave an unmatched high surrogate at the end.
@@ -32,7 +43,22 @@ function capNote(value: string): string {
 	return value.slice(0, end)
 }
 
-export async function prepareNote(text: string, redact?: (text: string) => Promise<string>): Promise<string> {
+const NOTE_CHECK_TIMEOUT_MS = 30_000
+
+async function checkWithTimeout(check: Promise<string>): Promise<string> {
+	let timer: NodeJS.Timeout | undefined
+	const timeout = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(new Error("The note check timed out")), NOTE_CHECK_TIMEOUT_MS)
+		timer.unref()
+	})
+	try {
+		return await Promise.race([check, timeout])
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
+	}
+}
+
+export async function prepareNote(text: string, redact?: (text: string) => Promise<string>): Promise<PreparedNote> {
 	const redactor =
 		redact ??
 		(async (value: string) => {
@@ -40,20 +66,26 @@ export async function prepareNote(text: string, redact?: (text: string) => Promi
 			const { redactObjectStringsStrict } = await import("../extensions/pii-redaction/redactor.js")
 			return redactObjectStringsStrict(value)
 		})
+	let truncated = false
+	const cap = (value: string): string => {
+		const capped = capNote(value)
+		if (capped.length !== value.length) truncated = true
+		return capped
+	}
 	// Remove whole key blocks before line-oriented redaction, then settle any
 	// replacements that expose another secret or cross the length cap.
-	let note = scrubSecrets(capNote(text.trim()))
-	note = await redactor(note)
+	let note = scrubSecrets(cap(text.trim()))
+	note = await checkWithTimeout(Promise.resolve().then(() => redactor(note)))
 	for (let attempt = 0; attempt < 5; attempt++) {
-		const scrubbed = scrubSecrets(capNote(note))
-		let next = capNote(scrubbed)
+		const scrubbed = scrubSecrets(cap(note))
+		let next = cap(scrubbed)
 		if (scrubbed !== next && scrubbed.startsWith(next)) {
 			// A cap can split a redaction marker, which the next scrub completes
 			// and expands again. Leave the final partial word out instead.
 			const boundary = next.lastIndexOf(" ")
 			if (boundary >= 0) next = next.slice(0, boundary)
 		}
-		if (next === note && scrubSecrets(note) === note) return note
+		if (next === note && scrubSecrets(note) === note) return { message: note, truncated }
 		note = next
 	}
 	throw new Error("The note could not be checked for secrets")

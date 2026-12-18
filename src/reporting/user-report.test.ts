@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { saveReport } from "./save-report.js"
 import { scrubSecrets } from "./scrub.js"
 import { scrubFeedback, toFeedback } from "./sentry.js"
@@ -38,27 +38,38 @@ afterEach(() => {
 })
 
 describe("prepareNote", () => {
+	it("returns the note and whether the 4,000-character cap cut it", async () => {
+		await expect(prepareNote(`  ${"a".repeat(MAX_NOTE_CHARS + 100)}  `, async (text) => text)).resolves.toEqual({
+			message: "a".repeat(MAX_NOTE_CHARS),
+			truncated: true,
+		})
+		await expect(prepareNote("  short note  ", async (text) => text)).resolves.toEqual({
+			message: "short note",
+			truncated: false,
+		})
+	})
+
 	it("trims and caps the note before redaction", async () => {
 		const redactor = async (text: string) => {
 			expect(text).toHaveLength(MAX_NOTE_CHARS)
 			return text
 		}
-		const note = await prepareNote(`  ${"a".repeat(MAX_NOTE_CHARS + 100)}  `, redactor)
-		expect(note).toHaveLength(MAX_NOTE_CHARS)
+		const { message } = await prepareNote(`  ${"a".repeat(MAX_NOTE_CHARS + 100)}  `, redactor)
+		expect(message).toHaveLength(MAX_NOTE_CHARS)
 	})
 
 	it("applies strict redaction and then secret-only scrubbing", async () => {
-		const note = await prepareNote("mail alice@example.com and password=hunter2", async (text) =>
+		const { message } = await prepareNote("mail alice@example.com and password=hunter2", async (text) =>
 			text.replace("alice@example.com", "[REDACTED-EMAIL_ADDRESS]"),
 		)
-		expect(note).toBe("mail <email> and password=<secret>")
+		expect(message).toBe("mail <email> and password=<secret>")
 	})
 
 	it("removes a complete multi-line private key before redaction", async () => {
 		const key = "-----BEGIN PRIVATE KEY-----\nfirst line of key\nsecond line of key\nx\n-----END PRIVATE KEY-----"
-		const note = await prepareNote(key, async (text) => text)
-		expect(note).toBe("<secret>")
-		expect(note).not.toContain("second line")
+		const { message } = await prepareNote(key, async (text) => text)
+		expect(message).toBe("<secret>")
+		expect(message).not.toContain("second line")
 	})
 
 	it.each([
@@ -66,11 +77,26 @@ describe("prepareNote", () => {
 		{ name: "expanding email replacements", text: "a@b.co ".repeat(571) },
 		{ name: "emoji at the cap", text: "🙂".repeat(MAX_NOTE_CHARS) },
 	])("returns a settled $name note that the sender accepts without rewriting it", async ({ text }) => {
-		const note = await prepareNote(text, async (value) => value)
-		expect(note.length).toBeLessThanOrEqual(MAX_NOTE_CHARS)
-		expect(note.endsWith("\uD83D")).toBe(false)
-		expect(scrubSecrets(note)).toBe(note)
-		expect(scrubFeedback(toFeedback(report(note)))).not.toBeNull()
+		const { message } = await prepareNote(text, async (value) => value)
+		expect(message.length).toBeLessThanOrEqual(MAX_NOTE_CHARS)
+		expect(message.endsWith("\uD83D")).toBe(false)
+		expect(scrubSecrets(message)).toBe(message)
+		expect(scrubFeedback(toFeedback(report(message)))).not.toBeNull()
+	})
+
+	it("gives up when the redactor has not settled after 30 seconds", async () => {
+		vi.useFakeTimers()
+		try {
+			let failed = false
+			const checking = prepareNote("private note", () => new Promise<string>(() => {}))
+			void checking.catch(() => {
+				failed = true
+			})
+			await vi.advanceTimersByTimeAsync(30_000)
+			expect(failed).toBe(true)
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it("rejects when the strict redactor fails", async () => {
@@ -123,6 +149,19 @@ describe("user reports", () => {
 		expect(readFileSync(path, "utf8")).toBe(formatUserReport(subject).join("\n"))
 		expect(statSync(path).mode & 0o777).toBe(0o600)
 		expect(statSync(directory).mode & 0o777).toBe(0o700)
+	})
+
+	it("writes only the warning and note for an unchecked save", () => {
+		const directory = join(temporaryDirectory(), "reports")
+		const path = saveReport(
+			directory,
+			report("first unchecked line\nsecond unchecked line"),
+			["Not checked for secrets. Read it before sharing."],
+			true,
+		)
+		expect(readFileSync(path, "utf8")).toBe(
+			"Not checked for secrets. Read it before sharing.\nfirst unchecked line\nsecond unchecked line",
+		)
 	})
 
 	it("puts an unchecked-note warning before the formatted report when requested", () => {

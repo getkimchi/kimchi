@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { ExtensionAPI, ToolInfo } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetProjectScopeTrustForTests, setProjectWorkspaceCodeAllowed } from "../project-scope-trust.js"
 
 // ---------------------------------------------------------------------------
 // Module mocks — must be hoisted before any import of the module under test
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("./lsp/servers.js", () => ({
 	detectServers: vi.fn(),
 	detectMissingCandidates: vi.fn(),
+	detectTrustBlockedCandidates: vi.fn(() => []),
 	detectServerForPath: vi.fn(),
 	serverForFile: vi.fn(),
 	findRoot: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock("./prompt-construction/index.js", () => ({
 import * as clientMod from "./lsp/client.js"
 import * as editsMod from "./lsp/edits.js"
 import * as serversMod from "./lsp/servers.js"
+import { TYPESCRIPT_PROJECT_TRUST_ERROR, TypeScriptProjectTrustError } from "./lsp/trust-policy.js"
 import lspExtension, { LSP_TOOL_NAMES } from "./lsp.js"
 import * as promptMod from "./prompt-construction/index.js"
 
@@ -226,6 +229,7 @@ async function callTool(
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
+	setProjectWorkspaceCodeAllowed(DEFAULT_CWD, true)
 	vi.mocked(serversMod.detectServers).mockReturnValue([])
 	vi.mocked(serversMod.detectMissingCandidates).mockReturnValue([])
 	// No lazy mid-session activation by default — individual tests opt in by
@@ -253,6 +257,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.clearAllMocks()
+	resetProjectScopeTrustForTests()
 })
 
 // =============================================================================
@@ -363,7 +368,7 @@ describe("session hooks", () => {
 		const pi = makePi()
 		lspExtension(pi)
 		pi.fireSessionStart({ cwd: DEFAULT_CWD })
-		expect(serversMod.detectServers).toHaveBeenCalledWith(DEFAULT_CWD)
+		expect(serversMod.detectServers).toHaveBeenCalledWith(DEFAULT_CWD, { sessionCwd: DEFAULT_CWD })
 	})
 
 	it("registers a session_shutdown handler that releases the session", async () => {
@@ -391,6 +396,7 @@ describe("session hooks", () => {
 		const real = mkdtempSync(path.join(tmpdir(), "lsp-ws-"))
 		const alias = `${real}-alias`
 		symlinkSync(real, alias)
+		setProjectWorkspaceCodeAllowed(alias, true)
 		writeFileSync(path.join(real, "foo.ts"), "const x = 1\n")
 		try {
 			vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
@@ -1014,6 +1020,30 @@ describe("lsp_diagnostics", () => {
 		// We pass 0 so tests don't actually wait; the cap logic is tested structurally
 		const result = await callTool(pi, "lsp_diagnostics", { file_path: "/project/a.ts", wait_ms: 0 })
 		expect(result.content[0].text).toBeTruthy()
+	})
+
+	it("does not cache trust denial as a failed start and allows a trusted retry", async () => {
+		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
+		vi.mocked(serversMod.serverForFile).mockReturnValue(FAKE_SERVER)
+		const initializedClient = makeClient()
+		vi.mocked(clientMod.getOrCreateClient)
+			.mockRejectedValueOnce(new TypeScriptProjectTrustError())
+			.mockResolvedValueOnce(initializedClient as never)
+		const setStatus = vi.fn()
+		const pi = makePi()
+		lspExtension(pi)
+		await pi.fireSessionStart({ hasUI: true, ui: { setStatus } })
+		setStatus.mockClear()
+
+		await expect(callTool(pi, "lsp_diagnostics", { file_path: "/project/a.ts", wait_ms: 0 })).rejects.toThrow(
+			TYPESCRIPT_PROJECT_TRUST_ERROR,
+		)
+		expect(setStatus).not.toHaveBeenCalled()
+
+		await expect(callTool(pi, "lsp_diagnostics", { file_path: "/project/a.ts", wait_ms: 0 })).resolves.toMatchObject({
+			content: [{ type: "text", text: "No diagnostics found — file looks clean." }],
+		})
+		expect(clientMod.getOrCreateClient).toHaveBeenCalledTimes(2)
 	})
 
 	it("handles getOrCreateClient throwing (error path)", async () => {

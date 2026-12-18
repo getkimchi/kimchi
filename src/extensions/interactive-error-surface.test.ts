@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { CREDITS_EXHAUSTED_MESSAGE, PLATFORM_KEY_UNAVAILABLE_MESSAGE } from "../llm-gateway-error.js"
 import { getRawErrorMessage } from "./error-preservation.js"
 import {
@@ -140,6 +140,85 @@ describe("patchedShowError (prototype patch end-to-end)", () => {
 			imProto.showError = original
 			imProto.__kimchiErrorSurfacePatched = undefined
 		}
+	})
+})
+
+describe("patched showExtensionNotify", () => {
+	interface PatchedMode {
+		showError?: (this: unknown, errorMessage: string) => void
+		showExtensionNotify?: (this: unknown, message: string, type?: string) => void
+		__kimchiErrorSurfacePatched?: boolean
+	}
+	const imProto = InteractiveMode.prototype as unknown as PatchedMode
+	const original = { showError: imProto.showError, showExtensionNotify: imProto.showExtensionNotify }
+	let seen: string[]
+
+	beforeEach(() => {
+		seen = []
+		imProto.showError = (errorMessage) => {
+			seen.push(`error:${errorMessage}`)
+		}
+		// Like upstream: an error goes through showError, which the patch filters.
+		imProto.showExtensionNotify = function (this: unknown, message, type) {
+			if (type === "error") (this as PatchedMode).showError?.(message)
+			else seen.push(`${type}:${message}`)
+		}
+		imProto.__kimchiErrorSurfacePatched = undefined
+	})
+
+	afterEach(() => {
+		Object.assign(imProto, original)
+		imProto.__kimchiErrorSurfacePatched = undefined
+	})
+
+	it("is a method upstream still has", () => {
+		expect(typeof original.showExtensionNotify).toBe("function")
+	})
+
+	it("shows an extension's error that looks like a retryable model error", () => {
+		applyInteractiveErrorSurfacePatch()
+		const notify = (message: string, type: string) => imProto.showExtensionNotify?.call(imProto, message, type)
+		notify("Could not prepare alpha: ssh timed out after 120000 ms", "error")
+		notify("Could not verify your credentials: fetch failed", "error")
+		notify("fetch failed", "warning")
+		imProto.showError?.call({}, "fetch failed") // a model error is still hidden
+		expect(seen).toEqual([
+			"error:Could not prepare alpha: ssh timed out after 120000 ms",
+			"error:Could not verify your credentials: fetch failed",
+			"warning:fetch failed",
+		])
+	})
+
+	it("shows a plain extension error as it is", () => {
+		applyInteractiveErrorSurfacePatch()
+		imProto.showExtensionNotify?.call(imProto, "Workspace alpha was not found.", "error")
+		expect(seen).toEqual(["error:Workspace alpha was not found."])
+	})
+
+	it("sanitizes an extension error that carries a request error no retry can fix", () => {
+		applyInteractiveErrorSurfacePatch()
+		const raw = 'Review failed: 400 Bad Request {"error":{"message":"tools must be an array","code":"400"}}'
+		imProto.showExtensionNotify?.call(imProto, raw, "error")
+		expect(seen).toHaveLength(1)
+		expect(seen[0]).toContain("error:The request could not be completed (bad request)")
+		expect(seen[0]).not.toContain('{"error"')
+		expect(seen[0]).not.toContain("Review failed")
+	})
+
+	it("sends notices that are not errors to the original notify", () => {
+		applyInteractiveErrorSurfacePatch()
+		imProto.showExtensionNotify?.call(imProto, "400 Bad Request", "warning")
+		imProto.showExtensionNotify?.call(imProto, "Saved.", "info")
+		expect(seen).toEqual(["warning:400 Bad Request", "info:Saved."])
+	})
+
+	it("still patches showError when upstream has no showExtensionNotify", () => {
+		imProto.showExtensionNotify = undefined
+		applyInteractiveErrorSurfacePatch()
+		imProto.showError?.call({}, "Retrying…")
+		imProto.showError?.call({}, "Compaction cancelled")
+		expect(seen).toEqual(["error:Compaction cancelled"])
+		expect(imProto.showExtensionNotify).toBeUndefined()
 	})
 })
 
