@@ -181,3 +181,25 @@ test("the header promotes /remote-workspaces", async ({ terminal }) => {
 		},
 	)
 })
+
+test("typing /remote offers /remote-workspaces and not remote-run", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{ artifactName: "remote-command-palette", responses: [], env: { KIMCHI_REMOTE_RUN: "1" } },
+		async (_fixture, trace) => {
+			await waitForText(terminal, "Warning: In YOLO", { timeoutMs: STARTUP_TIMEOUT_MS })
+			terminal.write("/remote")
+			const menuRow = "Access remote workspaces and their kimchi sessions"
+			// Startup can replace the autocomplete provider, which closes an open menu until the next key.
+			const deadline = Date.now() + STARTUP_TIMEOUT_MS
+			while (!viewText(terminal).includes(menuRow) && Date.now() < deadline) {
+				terminal.keyBackspace()
+				terminal.write("e")
+				await waitForText(terminal, menuRow, { timeoutMs: 1_000, full: false }).catch(() => {})
+			}
+			await waitForText(terminal, menuRow, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			expect(viewText(terminal)).not.toContain("remote-run")
+			trace.step("/remote autocomplete offers remote-workspaces without remote-run")
+		},
+	)
+})
