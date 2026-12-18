@@ -1,131 +1,177 @@
 import { describe, expect, it } from "vitest"
-import { describeError } from "./error-facts.js"
+import { describeError, describeErrorText, isOwnFramePath } from "./error-facts.js"
 
-class OwnFixedError extends Error {
-	name = "OwnFixedError"
+const OWN_FILE = "/$bunfs/root/src/reporting/run.js"
+const OTHER_OWN_FILE = "B:\\~BUN\\root\\src\\reporting\\outer.js"
+
+function errorWithStack(stack: string, name = "Error"): Error {
+	const error = new Error("private message")
+	error.name = name
+	error.stack = stack
+	return error
 }
 
-describe("describeError messages", () => {
+describe("own frame paths", () => {
 	it.each([
-		["ENOENT: no such file or directory, open '/Users/a/b.ts'", "ENOENT: no such file or directory, open <text>"],
-		['Unexpected token \'h\', "{"a": hello world}" is not valid JSON', "Unexpected token <text> is not valid JSON"],
-		["SQLITE_ERROR: no such table: acme_customers", "SQLITE_ERROR: no such table"],
-		["Command failed: git commit -m my private text", "Command failed"],
-		["can't read column 42", "can't read column <n>"],
-		["Cannot read properties of undefined (reading 'x')", "Cannot read properties of undefined"],
-		["getaddrinfo ENOTFOUND db.internal.acme.corp", "getaddrinfo ENOTFOUND <host>"],
-		["connect ECONNREFUSED 10.0.0.4:5432", "connect ECONNREFUSED <address>"],
-		["unable to open file C:\\Users\\bob\\My Docs\\a.txt", "unable to open file <path> <path>"],
-		["SECRET: my prompt text here", "SECRET"],
-		["No such container:acme-db-1", "No such container"],
-		["Error parsing (my prompt: hello)", "Error parsing"],
-		["cannot open ../secret-project/a.ts", "cannot open <path>"],
-		["request to https://u:p@acme.com/x?k=1 failed, reason:bad", "request to <url> failed, reason"],
-	])("redacts %s", (message, expected) => {
-		expect(describeError(new Error(message)).message).toBe(expected)
+		"/$bunfs/root/src/run.js",
+		"B:\\~BUN\\root\\src\\run.js",
+		"B:/~BUN/root/src/run.js",
+	])("accepts compiled-binary path %s", (path) => {
+		expect(isOwnFramePath(path)).toBe(true)
 	})
 
-	it("scrubs but otherwise preserves fixed messages from our own errors", () => {
-		const error = new OwnFixedError("Failed: read 42 at /Users/alice/private.ts")
-		expect(describeError(error, new Set(["OwnFixedError"]))).toMatchObject({
-			type: "OwnFixedError",
-			message: "Failed: read 42 at <path>",
-		})
-	})
-
-	it("uses only the first line and bounds the result", () => {
-		const error = new Error(`${"x".repeat(1500)}\nsecond line`)
-		expect(describeError(error).message).toHaveLength(200)
-		expect(describeError(error).message).not.toContain("second line")
-	})
-
-	it("treats a single quote as the start of user text", () => {
-		expect(describeError(new Error("open '/Users/alice/private")).message).toBe("open <text>")
+	it.each([
+		"/Users/alice/project/run.ts",
+		"file:///$bunfs/root/src/run.js",
+		"/prefix/$bunfs/root/src/run.js",
+		"C:\\Users\\alice\\run.ts",
+	])("rejects path outside the compiled binary %s", (path) => {
+		expect(isOwnFramePath(path)).toBe(false)
 	})
 })
 
-describe("describeError metadata", () => {
-	it("uses a safe error type and code", () => {
-		const error = new Error("failure") as Error & { code?: unknown }
-		error.name = "GatewayError"
-		error.code = "ERR_BAD_REQUEST"
-		expect(describeError(error)).toMatchObject({ type: "GatewayError", code: "ERR_BAD_REQUEST" })
-		error.code = 503
-		expect(describeError(error).code).toBe("503")
-		error.code = "lowercase-secret"
-		expect(describeError(error).code).toBeUndefined()
-		error.name = "not a safe type"
-		expect(describeError(error).type).toBe("Error")
+describe("content-free error facts", () => {
+	it("never reads or emits an exception message", () => {
+		const error = errorWithStack(`Error message heading\n    at run (${OWN_FILE}:10:20)`, "FailureError")
+		Object.defineProperty(error, "message", {
+			get() {
+				throw new Error("message must not be read")
+			},
+		})
+		expect(describeError(error)).toEqual({
+			type: "FailureError",
+			frames: [{ function: "run", filename: "run.js", lineno: 10, colno: 20 }],
+		})
+		expect(JSON.stringify(describeError(error))).not.toContain("private message")
 	})
 
-	it("falls back to a safe constructor name", () => {
-		const error = new OwnFixedError("failure")
-		error.name = ""
-		expect(describeError(error).type).toBe("OwnFixedError")
+	it("omits multiline messages and frame-looking message lines from serialized facts", () => {
+		const messageToken = "privateMessageToken981"
+		const fakeFilename = "privateFrameToken742.js"
+		const error = errorWithStack(
+			[
+				`Error first ${messageToken}`,
+				`    at messageFrame (/$bunfs/root/${fakeFilename}:8:9)`,
+				"last message line anotherPrivateToken653",
+				`    at run (${OWN_FILE}:10:20)`,
+			].join("\n"),
+		)
+		const serialized = JSON.stringify(describeError(error))
+		expect(serialized).not.toContain(messageToken)
+		expect(serialized).not.toContain(fakeFilename)
+		expect(serialized).not.toContain("anotherPrivateToken653")
+	})
+
+	it("describes stack text without requiring an Error message", () => {
+		expect(describeErrorText(`heading privateText\n    at run (${OWN_FILE}:1:2)`)).toEqual({
+			type: "Error",
+			frames: [{ function: "run", filename: "run.js", lineno: 1, colno: 2 }],
+		})
 	})
 
 	it("does not describe thrown strings or other non-errors", () => {
 		expect(describeError("private prompt")).toEqual({ type: "NonError" })
 		expect(describeError({ message: "private prompt" })).toEqual({ type: "NonError" })
 	})
-})
 
-describe("describeError stack frames", () => {
-	it("keeps only V8 file frames, reduces paths, and preserves innermost order", () => {
-		const error = new Error("hidden first line")
-		error.stack = [
-			"Error: private prompt in the stack heading",
-			"    at inner (/Users/alice/project/src/inner.ts:10:20)",
-			"    at async outer (C:\\Users\\bob\\project\\outer.ts:30:40)",
-			"    at file:///Users/alice/project/src/main.ts?query=secret:50:60",
-			"    at plain prose that is not a frame",
-			"    at eval (wrapped text)",
-		].join("\n")
-		expect(describeError(error).frames).toEqual([
-			{ function: "inner", filename: "inner.ts", lineno: 10, colno: 20 },
-			{ function: "outer", filename: "outer.ts", lineno: 30, colno: 40 },
-			{ filename: "main.ts", lineno: 50, colno: 60 },
-		])
-	})
-
-	it("drops unsafe function names and caps frames at 50", () => {
-		const error = new Error("failure")
-		error.stack = [
-			"    at bad()name (/tmp/first.ts:1:2)",
-			...Array.from({ length: 55 }, (_, index) => `    at fn (/tmp/file${index}.ts:${index + 1}:2)`),
-		].join("\n")
-		const frames = describeError(error).frames
-		expect(frames).toHaveLength(50)
-		expect(frames?.[0]).toEqual({ filename: "first.ts", lineno: 1, colno: 2 })
-	})
-
-	it("limits stack scanning and discards oversized lines", () => {
-		const error = new Error("failure")
-		error.stack = [`    at ${"x".repeat(1001)} (/tmp/ignored.ts:1:2)`, "    at kept (/tmp/kept.ts:3:4)"].join("\n")
-		expect(describeError(error).frames).toEqual([{ function: "kept", filename: "kept.ts", lineno: 3, colno: 4 }])
-
-		error.stack = `${"x".repeat(64_001)}\n    at late (/tmp/late.ts:1:2)`
-		expect(describeError(error).frames).toBeUndefined()
-	})
-})
-
-describe("describeError hostile inputs", () => {
-	it("returns a minimal fact object when a getter throws", () => {
-		const error = new Error("private")
-		Object.defineProperty(error, "message", {
-			get() {
-				throw new Error("hostile")
-			},
-		})
-		expect(describeError(error)).toEqual({ type: "Error" })
-	})
-
-	it("does not leak proxy traps to the caller", () => {
+	it("contains proxies and getters that throw for metadata other than message", () => {
 		const error = new Proxy(new Error("private"), {
 			getPrototypeOf() {
 				throw new Error("hostile")
 			},
 		})
 		expect(describeError(error)).toEqual({ type: "Error" })
+	})
+})
+
+describe("error type and code allowlists", () => {
+	it("uses the error name only when the first stack frame is ours", () => {
+		const error = errorWithStack(`heading\n    at run (${OWN_FILE}:1:2)`, "GatewayError42")
+		expect(describeError(error).type).toBe("GatewayError42")
+
+		error.name = "lowercase-private-name"
+		expect(describeError(error).type).toBe("Error")
+	})
+
+	it("uses Error when the first frame is foreign or the stack is absent", () => {
+		const foreignFirst = errorWithStack(
+			`heading\n    at foreign (/Users/alice/first.ts:1:2)\n    at run (${OWN_FILE}:3:4)`,
+			"GatewayError",
+		)
+		expect(describeError(foreignFirst).type).toBe("Error")
+		const withoutStack = new Error("private") as Error & { stack?: string }
+		withoutStack.name = "GatewayError"
+		withoutStack.stack = undefined
+		expect(describeError(withoutStack)).toEqual({ type: "Error" })
+	})
+
+	it("keeps only the two declared code forms", () => {
+		const error = errorWithStack(`heading\n    at run (${OWN_FILE}:1:2)`) as Error & { code?: unknown }
+		for (const code of ["ENOENT", "E22", "ERR_BAD_REQUEST", "ERR_A2"]) {
+			error.code = code
+			expect(describeError(error).code).toBe(code)
+		}
+		for (const code of [503, "E", "E_ INVALID", "ERR_", "ERR_lower", "not-safe", `E${"A".repeat(21)}`]) {
+			error.code = code
+			expect(describeError(error).code).toBeUndefined()
+		}
+	})
+})
+
+describe("own trailing stack frames", () => {
+	it("keeps only the trailing unbroken frame run and then drops foreign frames", () => {
+		const stack = [
+			"private heading",
+			"    at messageFrame (/$bunfs/root/privateMessageToken.js:1:2)",
+			"private message continuation",
+			`    at inner (${OWN_FILE}:10:20)`,
+			"    at foreign (/Users/alice/project/outer.ts:30:40)",
+			`    at async outer (${OTHER_OWN_FILE}:50:60)`,
+		].join("\n")
+		expect(describeErrorText(stack)).toEqual({
+			type: "Error",
+			frames: [
+				{ function: "inner", filename: "run.js", lineno: 10, colno: 20 },
+				{ function: "async outer", filename: "outer.js", lineno: 50, colno: 60 },
+			],
+		})
+	})
+
+	it("supports a test predicate and frame lines without a function", () => {
+		const stack = ["heading", "    at first (/test/inner.ts:1:2)", "    at /test/outer.ts:3:4"].join("\n")
+		expect(describeErrorText(stack, (path) => path.startsWith("/test/")).frames).toEqual([
+			{ function: "first", filename: "inner.ts", lineno: 1, colno: 2 },
+			{ filename: "outer.ts", lineno: 3, colno: 4 },
+		])
+	})
+
+	it("cleans function and filename fields independently", () => {
+		const stack = [
+			"heading",
+			`    at bad()name (${OWN_FILE}:1:2)`,
+			`    at new Loader (${OTHER_OWN_FILE}:3:4)`,
+			`    at unsafe (/$bunfs/root/not a safe filename.js:5:6)`,
+		].join("\n")
+		expect(describeErrorText(stack).frames).toEqual([
+			{ filename: "run.js", lineno: 1, colno: 2 },
+			{ function: "new Loader", filename: "outer.js", lineno: 3, colno: 4 },
+			{ function: "unsafe", filename: "kimchi", lineno: 5, colno: 6 },
+		])
+	})
+
+	it("caps the result at 50 own frames", () => {
+		const stack = Array.from(
+			{ length: 55 },
+			(_, index) => `    at fn (/$bunfs/root/file${index}.js:${index + 1}:2)`,
+		).join("\n")
+		const frames = describeErrorText(stack).frames
+		expect(frames).toHaveLength(50)
+		expect(frames?.[0]?.filename).toBe("file0.js")
+		expect(frames?.[49]?.filename).toBe("file49.js")
+	})
+
+	it("returns no frames for an oversized stack or oversized final line", () => {
+		expect(describeErrorText(`${"x".repeat(64_001)}\n    at late (${OWN_FILE}:1:2)`).frames).toBeUndefined()
+		expect(describeErrorText(`    at ${"x".repeat(1001)} (${OWN_FILE}:1:2)`).frames).toBeUndefined()
 	})
 })

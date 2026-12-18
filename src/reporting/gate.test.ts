@@ -142,7 +142,9 @@ describe("reporting gate policy state", () => {
 		} else {
 			await seedPolicy(policy)
 		}
-		expect(gate(environment === undefined ? {} : { KIMCHI_ERROR_REPORTING: environment }).state()).toBe(expected)
+		const subject = gate(environment === undefined ? {} : { KIMCHI_ERROR_REPORTING: environment })
+		expect(subject.state()).toBe(expected)
+		expect(subject.policyKnown()).toBe(policy !== "unavailable")
 	})
 
 	it("is unknown after a revision bump until the corresponding result publishes", async () => {
@@ -162,9 +164,11 @@ describe("reporting gate policy state", () => {
 			{ endpoint, cachePath: cachePath() },
 		)
 		expect(subject.state()).toBe("unknown")
+		expect(subject.policyKnown()).toBe(false)
 		resolveFetch({ kind: "policy", orgId: "other-org", policy: { usageReporting: "FORCE_OFF" } })
 		await refreshing
 		expect(subject.state()).toBe("denied")
+		expect(subject.policyKnown()).toBe(true)
 	})
 
 	it("updates its remembered revision before notifying listeners", async () => {
