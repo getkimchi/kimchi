@@ -590,4 +590,44 @@ describe("factory client (direct REST API)", () => {
 		const client = factoryClient(session())
 		await expect(client.list(undefined, "mine")).rejects.toThrow("The factory server rejected the request")
 	})
+
+	it("reports an invalid-argument refusal of an Everyone or detail request as a rejected request", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ code: 3, message: "A different argument is invalid." }, 400))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		for (const request of [client.list(), client.count("everyone"), client.get("run-1")]) {
+			const error = await request.catch((e: unknown) => e)
+			expect(error).not.toBeInstanceOf(NotAPersonError)
+			expect(error).toMatchObject({ message: expect.stringContaining("The factory server rejected the request") })
+		}
+	})
+
+	it("does not read an oversized refusal to classify it", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ code: 3, message: "x".repeat(64 * 1024) }, 400))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		const error = await client.list(undefined, "mine").catch((e: unknown) => e)
+		expect(error).not.toBeInstanceOf(NotAPersonError)
+		expect(error).toMatchObject({ message: expect.stringContaining("The factory server rejected the request") })
+	})
+
+	it("reports a caller that is not a person when counting their own runs", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse({ code: 3 }, 400)),
+		)
+		await expect(factoryClient(session()).count("mine")).rejects.toBeInstanceOf(NotAPersonError)
+	})
+
+	it("counts nothing when the server answers with null", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse(null)),
+		)
+		await expect(factoryClient(session()).count("everyone")).resolves.toBeUndefined()
+	})
 })

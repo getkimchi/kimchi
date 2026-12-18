@@ -1018,3 +1018,60 @@ it("shows the scope of the flow view", async () => {
 	f.view.handleInput("f")
 	expect(f.text()).not.toContain("No factory runs.")
 })
+
+it("shows the error instead of retrying when everyone's runs are refused too", async () => {
+	const f = fixture([waiting, stopped])
+	f.list.mockRejectedValue(new NotAPersonError())
+	await f.view.refresh()
+	expect(f.list.mock.calls.map(([, scope]) => scope)).toEqual(["mine", "everyone"])
+	expect(f.text()).toContain("Sign in as a person to list your own work.")
+})
+
+it("reads the other scope's count again on each refresh", async () => {
+	const f = fixture([waiting, stopped])
+	f.count.mockResolvedValueOnce(1).mockResolvedValueOnce(9)
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain("[s] Show everyone (1)"))
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain("[s] Show everyone (9)"))
+})
+
+it("keeps the count it has when reading it again fails", async () => {
+	const f = fixture([waiting, stopped])
+	f.count.mockResolvedValueOnce(4).mockRejectedValueOnce(new Error("timeout"))
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.text()).toContain("[s] Show everyone (4)"))
+	await f.view.refresh()
+	await vi.waitFor(() => expect(f.count).toHaveBeenCalledTimes(2))
+	expect(f.text()).toContain("[s] Show everyone (4)")
+})
+
+it("drops a run read in the previous scope when the scope changes", async () => {
+	const f = fixture([waiting, stopped])
+	let finishRead: (d: Detail) => void = () => {}
+	f.get.mockImplementationOnce(() => new Promise<Detail>((resolve) => (finishRead = resolve)))
+	void f.view.refresh()
+	await vi.waitFor(() => expect(f.get).toHaveBeenCalledOnce())
+	f.list.mockImplementationOnce(() => new Promise(() => {}))
+	f.view.handleInput("s")
+	finishRead(waiting)
+	// Let the finished read run to its end before looking.
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	expect(f.text()).toContain("Everyone · 0 runs")
+	expect(f.text()).toContain("Reading factory runs")
+	expect(f.text()).not.toContain(waiting.need)
+})
+
+it("removes terminal commands from a pasted query", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	f.view.handleInput("\x1b[200~TASK\x1b]52;c;ZXZpbA==\x07-1\x1b[31m\x1b[201~")
+	const open = f.view.render(200).join("\n")
+	expect(open).not.toContain("]52;")
+	expect(open).not.toContain("\x1b[31m")
+	f.view.handleInput("\r")
+	const applied = f.view.render(200).join("\n")
+	expect(applied).not.toContain("]52;")
+	expect(f.text(200)).toContain('1 of 2 runs matches "TASK-1"')
+})

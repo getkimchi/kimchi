@@ -20,6 +20,8 @@ const unconfirmedWrite = "The factory server did not confirm the request. Refres
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+// A refusal is a short JSON status; a longer error body is not read to classify it.
+const MAX_REFUSAL_BYTES = 16 * 1024
 // A hundred summaries fill several screens in one small response. The API allows up to 1,000.
 const LIST_PAGE_LIMIT = 100
 export const apiKeyNotice = "API keys are read-only. Sign in with SSO to act on runs."
@@ -594,14 +596,15 @@ function listPriority(run: Run) {
 const invalidArgumentCode = 3
 
 /**
- * Whether the server refused the request because the caller is not a person.
+ * Whether the server refused a personal (`mine=true`) request because the caller is not a person.
  * The body is read here and nowhere else, so the caller cannot see the wording.
  */
-async function refusedBy(response: Response): Promise<boolean> {
+async function refusedBy(response: Response, signal: AbortSignal): Promise<boolean> {
 	if (response.status !== 400) return false
 	let parsed: unknown
 	try {
-		const raw = await response.text()
+		const bounded = await boundedResponse(response, MAX_REFUSAL_BYTES, signal, "The refusal was too large to read.")
+		const raw = await bounded.text()
 		parsed = raw ? JSON.parse(raw) : undefined
 	} catch {
 		// A body that cannot be read is not a refusal; the caller sees the status.
@@ -654,7 +657,15 @@ export function factoryClient(ctx: ExtensionContext) {
 		return { baseUrl, orgId, apiKey, headers: gatewayAuthHeaders({ token, organizationId: stored.organizationId }) }
 	}
 
-	async function requestJson<T>(path: string, body?: Record<string, unknown>): Promise<{ data: T; readOnly: boolean }> {
+	/**
+	 * `personal` marks a request for the caller's own runs (`mine=true`): only such a request
+	 * can be refused because the caller is not a person.
+	 */
+	async function requestJson<T>(
+		path: string,
+		body?: Record<string, unknown>,
+		personal = false,
+	): Promise<{ data: T; readOnly: boolean }> {
 		const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 		const signal = ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout
 		const auth = await resolveAuth(signal, Boolean(body)).catch((error: unknown) => {
@@ -682,8 +693,7 @@ export function factoryClient(ctx: ExtensionContext) {
 			)
 		}
 		if (!response.ok) {
-			const refused = await refusedBy(response)
-			if (refused) throw new NotAPersonError()
+			if (personal && (await refusedBy(response, signal))) throw new NotAPersonError()
 			// The body was not read, so it is released here.
 			void response.body?.cancel().catch(() => {})
 			throw new FactoryHttpError(response.status, httpErrorMessage(response.status, Boolean(body)))
@@ -748,6 +758,8 @@ export function factoryClient(ctx: ExtensionContext) {
 		if (scope === "mine") params.set("mine", "true")
 		const { data } = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown; totalCount?: unknown }>(
 			`/factory-runs?${params}`,
+			undefined,
+			scope === "mine",
 		)
 		if (!data || typeof data !== "object") throw new Error("The factory server returned an unreadable result.")
 		const nextCursor = typeof data.nextPageCursor === "string" ? data.nextPageCursor : ""
@@ -784,8 +796,13 @@ export function factoryClient(ctx: ExtensionContext) {
 		count: async (scope: Scope): Promise<number | undefined> => {
 			const params = new URLSearchParams({ "page.limit": "1" })
 			if (scope === "mine") params.set("mine", "true")
-			const { data } = await requestJson<{ totalCount?: unknown }>(`/factory-runs?${params}`)
-			return optionalInt((data as { totalCount?: unknown })?.totalCount)
+			const { data } = await requestJson<{ totalCount?: unknown } | null>(
+				`/factory-runs?${params}`,
+				undefined,
+				scope === "mine",
+			)
+			// A JSON null body carries no count.
+			return data ? optionalInt(data.totalCount) : undefined
 		},
 
 		get: async (id: string): Promise<Detail> => {

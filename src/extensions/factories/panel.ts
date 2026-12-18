@@ -100,12 +100,14 @@ export class FactoriesPanel {
 				),
 			)
 			// The other scope's count tells the person how much waits beyond their own work.
-			if (this.personal && this.scopeCounts[otherScope(this.scope)] === undefined) {
+			// Each refresh reads it again; loading older runs reads it only while it is unknown.
+			if (this.personal && (!older || this.scopeCounts[otherScope(this.scope)] === undefined)) {
 				void this.readOtherCount(version)
 			}
 		} catch (error) {
 			if (version !== this.listVersion) return
-			if (error instanceof NotAPersonError) {
+			// Only a refused Mine list falls back, so a refused Everyone list cannot loop.
+			if (error instanceof NotAPersonError && this.scope === "mine") {
 				// Only a person has own runs. Everyone else sees the whole organization.
 				this.personal = false
 				this.scope = "everyone"
@@ -374,6 +376,10 @@ export class FactoriesPanel {
 
 	/** Switch between the caller's own runs and everyone's, and read the new scope. */
 	private async toggleScope() {
+		// A detail read started in the old scope must not land in the new one.
+		clearTimeout(this.timer)
+		this.selectionVersion++
+		this.details.clear()
 		this.scope = this.scope === "mine" ? "everyone" : "mine"
 		this.runs = []
 		this.visible = []
@@ -412,7 +418,11 @@ export class FactoriesPanel {
 			return
 		}
 		input.handleInput(key)
-		this.applyQuery(input.getValue())
+		// A pasted query must not carry terminal commands into the field or the status line.
+		const value = input.getValue()
+		const clean = safePanelText(value).replaceAll("\n", " ")
+		if (clean !== value) input.setValue(clean)
+		this.applyQuery(clean)
 	}
 
 	/** Apply a query, keeping the selection on the same run when it still matches. */

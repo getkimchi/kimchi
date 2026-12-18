@@ -10,7 +10,7 @@ Each refresh includes the 100 most recently updated runs and the latest 100 wait
 
 ![Waiting approvals, active runs and recent finished runs.](../assets/factories/panel-waiting.png)
 
-Use **↑/↓** to select a run and **Tab** to switch between **Runs** and **Full flow**. **Ctrl+R** refreshes both the list and the selection. For older workflows, the panel shows the stages recorded on the run.
+Use **↑/↓** to select a run and **Tab** to switch between **Runs** and **Full flow**. **Ctrl+R** refreshes the list, the selection and the count of the other scope. For older workflows, the panel shows the stages recorded on the run.
 
 The panel opens on **Mine**: the runs on tickets you raised, are assigned, approved, answered or restarted. The line above the run list names the scope and counts its runs. Beside it, **[s] Show everyone** switches to **Everyone**, the whole organization, with the number of runs there; **[s] Show mine** switches back. A caller that is not a person has no own runs, so the panel shows everyone's from the start and offers no switch.
 
