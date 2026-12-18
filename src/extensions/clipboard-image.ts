@@ -10,22 +10,28 @@ import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
 import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
 import { buildImageMarker, parseImageMarkers, stripImageMarkers } from "../utils/image-marker.js"
+import { draftImagePath, openImageInDefaultViewer } from "../utils/image-open.js"
 import {
 	addImage,
 	clearSessionImages,
+	getImageCacheDir,
+	getImagesByIds,
 	removeSessionScope,
 	resolveImageContentById,
 	restoreSessionImages,
 	setImageCacheDir,
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
+import { createDraftImagePreviewComponent } from "./draft-image-preview.js"
 import {
 	insertTextAtPromptCursor,
 	setImageDropHandler,
+	setImageMarkerClickHandler,
 	setImageMarkersEditedHandler,
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
+import { readUserImagePreviewMode } from "./user-image-preview-settings.js"
 import {
 	clearRetained as clearRetainedSubmission,
 	consumePathSuppression,
@@ -48,6 +54,10 @@ let pendingImages: PendingImage[] = []
 // complete again — e.g. via undo — re-arms the attachment at submit.
 let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
+let currentPi: ExtensionAPI | null = null
+let draftPreviewId: number | null | undefined
+let draftPreviewWidgetSessionId: string | null = null
+const DRAFT_PREVIEW_WIDGET_KEY = "clipboard-image-preview"
 // Whether any session_start has fired in this process. The first one must
 // not wipe pending state (drops/pastes can predate it); only replacement
 // sessions reset.
@@ -83,6 +93,9 @@ export function __resetClipboardImageForTest(): void {
 	imageCounters.clear()
 	inlineIdHighWater = 0
 	currentCtx = null
+	currentPi = null
+	draftPreviewId = undefined
+	draftPreviewWidgetSessionId = null
 	clipboardHasImage = false
 	pasteEpoch = 0
 }
@@ -345,6 +358,72 @@ async function handlePaste(): Promise<void> {
 	// retracted once the model switches): it clears itself on model_select.
 }
 
+function draftPreviewSource() {
+	if (draftPreviewId === null) return undefined
+	if (draftPreviewId === undefined && readUserImagePreviewMode() !== "always") return undefined
+	const id = draftPreviewId ?? pendingImages.findLast((entry) => entry.inlineId !== null)?.inlineId
+	if (id === null || id === undefined) return undefined
+	const entry = pendingImages.find((candidate) => candidate.inlineId === id)
+	return entry ? { id, image: entry.image } : undefined
+}
+
+function updateDraftPreviewMount(): void {
+	const ctx = currentCtx
+	if (!ctx || pendingImages.length === 0) {
+		if (draftPreviewWidgetSessionId !== null) {
+			ctx?.ui.setWidget(DRAFT_PREVIEW_WIDGET_KEY, undefined)
+			draftPreviewWidgetSessionId = null
+		}
+		return
+	}
+	const sessionId = sessionIdOf(ctx)
+	if (draftPreviewWidgetSessionId === sessionId) return
+	draftPreviewWidgetSessionId = sessionId
+	ctx.ui.setWidget(
+		DRAFT_PREVIEW_WIDGET_KEY,
+		(_tui, theme) =>
+			createDraftImagePreviewComponent({
+				source: draftPreviewSource,
+				terminalSettings: () => currentPi?.getSettings().terminal,
+				theme,
+			}),
+		{ placement: "aboveEditor" },
+	)
+}
+
+function toggleDraftPreview(id: number): void {
+	const activeId = draftPreviewSource()?.id
+	draftPreviewId = activeId === id ? null : id
+	updateDraftPreviewMount()
+}
+
+function openDraftImageInDefaultViewer(id: number): void {
+	void (async () => {
+		const ctx = currentCtx
+		try {
+			const pending = pendingImages.find((entry) => entry.inlineId === id)
+			const registeredPath = pending ? undefined : getImagesByIds(sessionIdOf(ctx), [id])[0]?.path
+			const cacheDir = getImageCacheDir(sessionIdOf(ctx))
+			const path = registeredPath ?? (pending && cacheDir ? draftImagePath(cacheDir, id, pending.image) : undefined)
+			if (!path) {
+				ctx?.ui.notify(`[Image #${id}] is not available to open`, "warning")
+				return
+			}
+			await openImageInDefaultViewer(path)
+		} catch (error) {
+			ctx?.ui.notify(
+				`Could not open [Image #${id}] in the default viewer: ${error instanceof Error ? error.message : String(error)}`,
+				"warning",
+			)
+		}
+	})()
+}
+
+setImageMarkerClickHandler((id, openDefaultViewer) => {
+	if (openDefaultViewer) openDraftImageInDefaultViewer(id)
+	else toggleDraftPreview(id)
+})
+
 function updateIndicator(): void {
 	const count = pendingImages.length
 	if (count > 0) {
@@ -358,6 +437,7 @@ function updateIndicator(): void {
 	} else {
 		setPendingImageIndicator(null)
 	}
+	updateDraftPreviewMount()
 }
 
 export default function clipboardImageExtension(pi: ExtensionAPI): void {
@@ -369,6 +449,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// the session and re-arm on a later draft that mentions `[Image #N]`.
 			pendingImages = []
 			removedDrops = new Map()
+			draftPreviewId = undefined
 			pasteEpoch++
 			updateIndicator()
 		},
@@ -395,6 +476,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// would renumber a concurrently open TUI session's draft markers.
 		if (ctx.mode === "tui") {
 			currentCtx = ctx
+			currentPi = pi
 			// Only a REPLACEMENT session starts clean. The very first
 			// session_start can fire moments AFTER the editor already accepted a
 			// paste/drop (the prompt renders before the session finishes
@@ -409,6 +491,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
+				draftPreviewId = undefined
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -432,6 +515,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
+				draftPreviewId = undefined
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -473,7 +557,11 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// The gate state and the editor context are TUI-owned: an ACP session
 		// ending must not reset a concurrently open TUI session's vision gate.
 		if (ctx.mode === "tui") {
+			currentCtx?.ui.setWidget(DRAFT_PREVIEW_WIDGET_KEY, undefined)
+			draftPreviewWidgetSessionId = null
+			draftPreviewId = undefined
 			currentCtx = null
+			currentPi = null
 			resetVisionGateState()
 		}
 		// Memory only: free the closed session's registry scope so a
@@ -655,6 +743,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (isInteractiveTui) {
 			pendingImages = []
 			removedDrops = new Map()
+			draftPreviewId = undefined
 		}
 		updateIndicator()
 

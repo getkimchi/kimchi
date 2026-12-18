@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { makeBackspaceKeybindings, makeEditor, makeKeybindings } from "./__mocks__/editor.js"
 import type { PromptEditor } from "./editor.js"
 
+const { mockNativeCommandPressed } = vi.hoisted(() => ({ mockNativeCommandPressed: vi.fn(() => false) }))
+vi.mock("@earendil-works/pi-tui/dist/native-modifiers.js", () => ({
+	isNativeModifierPressed: mockNativeCommandPressed,
+}))
+
 // Strip ANSI escape codes for assertions.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: test-only helper
 const ANSI_RE = /\x1b\[[0-9;]*m/g
@@ -11,6 +16,63 @@ function stripAnsi(s: string): string {
 }
 
 describe("PromptEditor", () => {
+	describe("image marker click interception", () => {
+		it("reports a left click on the exact rendered image chip", () => {
+			const { editor } = makeEditor()
+			editor.handleInput("say [Image #2] please")
+			const clicked: number[] = []
+			editor.onImageMarkerClick = (id) => clicked.push(id)
+			const lines = editor.render(80)
+			const y = lines.findIndex((line) => line.includes("[Image #2]"))
+			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #2]")
+
+			const result = editor.handleMouse({
+				type: "click",
+				button: "left",
+				x,
+				y,
+				screenX: x,
+				screenY: y,
+				width: 80,
+				height: lines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			})
+
+			expect(result).toMatchObject({ handled: true })
+			expect(clicked).toEqual([2])
+		})
+
+		it("distinguishes a native command click from ordinary preview toggles", () => {
+			const { editor } = makeEditor()
+			editor.handleInput("[Image #3]")
+			const calls: Array<{ id: number; openViewer: boolean }> = []
+			editor.onImageMarkerClick = (id, openViewer) => calls.push({ id, openViewer })
+			const lines = editor.render(80)
+			const y = lines.findIndex((line) => line.includes("[Image #3]"))
+			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #3]")
+			mockNativeCommandPressed.mockReturnValue(true)
+
+			const result = editor.handleMouse({
+				type: "click",
+				button: "left",
+				x,
+				y,
+				screenX: x,
+				screenY: y,
+				width: 80,
+				height: lines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			})
+
+			expect(result).toMatchObject({ handled: true })
+			expect(calls).toEqual([{ id: 3, openViewer: true }])
+		})
+	})
+
 	describe("bracketed-paste image-drop interception", () => {
 		const OPEN = "\x1b[200~"
 		const CLOSE = "\x1b[201~"

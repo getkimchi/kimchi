@@ -39,10 +39,12 @@ import {
 	imageFallback,
 	Markdown,
 	Text,
+	type TuiMouseEvent,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
+import { isNativeModifierPressed } from "@earendil-works/pi-tui/dist/native-modifiers.js"
 import * as Diff from "diff"
 import type { BundledLanguage, BundledTheme } from "shiki"
 import type { TSchema } from "typebox"
@@ -50,7 +52,8 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
-import { parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
+import { openImageInDefaultViewer } from "../utils/image-open.js"
+import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
@@ -69,6 +72,9 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { readUserImagePreviewMode } from "./user-image-preview-settings.js"
+import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
+import { compactUserImagePreviewWidthCells, expandedUserImagePreviewWidthCells } from "./user-image-preview-width.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
@@ -644,8 +650,35 @@ function getUserImagePreviewRenderState() {
 		sessionId: userImagePreviewSessionId,
 		protocol: getCapabilities().images,
 		showImages: terminal?.showImages ?? true,
+		previewMode: readUserImagePreviewMode(),
 		imageWidthCells: Math.max(1, Math.floor(terminal?.imageWidthCells ?? 60)),
 	}
+}
+
+type UserImagePreviewVisibility = "collapsed" | "small" | "expanded" | "configured"
+interface UserImagePreviewRegion {
+	id: number
+	startX: number
+	endX: number
+	startY: number
+	endY: number
+}
+interface UserImagePreviewComponentState {
+	visibility: Map<number, UserImagePreviewVisibility>
+	regions: UserImagePreviewRegion[]
+}
+
+const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
+const USER_IMAGE_MARKER_RE = /\[Image\s+#(\d+)\]/g
+const OSC133_LINE_RE = /\x1b\]133;[ABC]\x07/g
+
+function userImagePreviewComponentState(component: any): UserImagePreviewComponentState {
+	let state = component[USER_IMAGE_PREVIEW_COMPONENT_STATE] as UserImagePreviewComponentState | undefined
+	if (!state) {
+		state = { visibility: new Map(), regions: [] }
+		component[USER_IMAGE_PREVIEW_COMPONENT_STATE] = state
+	}
+	return state
 }
 
 function appendUserImagePreviews(
@@ -653,20 +686,64 @@ function appendUserImagePreviews(
 	width: number,
 	lines: string[],
 	state: ReturnType<typeof getUserImagePreviewRenderState>,
+	rightPaddingCells: number,
 ): string[] {
+	const componentState = userImagePreviewComponentState(component)
+	componentState.regions = []
 	if (!state.sessionId || !state.protocol || !state.showImages) return lines
+
+	const images = new Map<number, ImageContent>()
 	for (const id of parseImageReferences(component.text)) {
 		const resolved = resolveImageContentById(state.sessionId, id)
-		if (resolved.kind !== "ok") continue
+		if (resolved.kind === "ok") images.set(id, resolved.image)
+	}
+
+	// Click targets follow the decorated, wrapped lines rather than raw prompt
+	// offsets. Repeated markers share one visibility state but get their own hit region.
+	for (let y = 0; y < lines.length; y++) {
+		const plain = stripAnsi(lines[y]).replace(OSC133_LINE_RE, "")
+		for (const match of plain.matchAll(USER_IMAGE_MARKER_RE)) {
+			const id = Number(match[1])
+			const startX = match.index
+			if (images.has(id) && startX !== undefined) {
+				componentState.regions.push({ id, startX, endX: startX + match[0].length, startY: y, endY: y + 1 })
+			}
+		}
+	}
+
+	const previewWidth = Math.max(1, width - rightPaddingCells)
+	const expandedWidth = expandedUserImagePreviewWidthCells(width, previewWidth)
+	for (const [id, source] of images) {
+		const visibility =
+			componentState.visibility.get(id) ?? (state.previewMode === "always" ? "configured" : "collapsed")
+		if (visibility === "collapsed") continue
+		const maxWidthCells =
+			visibility === "small"
+				? compactUserImagePreviewWidthCells(width, state.imageWidthCells)
+				: visibility === "configured"
+					? Math.min(state.imageWidthCells, expandedWidth)
+					: expandedWidth
 		const image = new Image(
-			resolved.image.data,
-			resolved.image.mimeType,
+			source.data,
+			source.mimeType,
 			{ fallbackColor: (text) => liveTheme()?.fg("userMessageText", text) ?? text },
-			{ maxWidthCells: state.imageWidthCells },
+			{ maxWidthCells },
 		)
-		lines.push("", ...image.render(width))
+		const startY = lines.length
+		lines.push("", ...image.render(previewWidth))
+		componentState.regions.push({ id, startX: 0, endX: width, startY, endY: lines.length })
 	}
 	return lines
+}
+
+function cycleUserImagePreview(component: any, id: number): { handled: true } {
+	const state = userImagePreviewComponentState(component)
+	const current = state.visibility.get(id) ?? (readUserImagePreviewMode() === "always" ? "configured" : "collapsed")
+	if (current === "small") state.visibility.set(id, "expanded")
+	else if (current === "collapsed") state.visibility.set(id, "small")
+	else state.visibility.set(id, "collapsed")
+	delete component[MESSAGE_RENDER_CACHE]
+	return { handled: true }
 }
 
 export function splitLeadingOsc133Markers(line: string): { markers: string; rest: string } {
@@ -681,6 +758,7 @@ export function patchUserMessageRender(): void {
 	if (proto[USER_MESSAGE_PATCH_FLAG]) return
 	const originalRender = proto.render
 	if (typeof originalRender !== "function") return
+	const originalHandleMouse = proto.handleMouse
 	// User message text is immutable after construction; rebuild() (the
 	// only mutation, via setOutputPad) replaces the content box's children
 	// array, so a children-identity check covers invalidation without
@@ -698,6 +776,7 @@ export function patchUserMessageRender(): void {
 			cached?.imageState?.sessionId === imageState.sessionId &&
 			cached?.imageState?.protocol === imageState.protocol &&
 			cached?.imageState?.showImages === imageState.showImages &&
+			cached?.imageState?.previewMode === imageState.previewMode &&
 			cached?.imageState?.imageWidthCells === imageState.imageWidthCells
 		) {
 			return cached.lines
@@ -740,7 +819,7 @@ export function patchUserMessageRender(): void {
 			const styled = hasBg ? theme.bg("userMessageBg", composed + " ".repeat(pad)) : composed
 			lines[i] = markers + styled
 		}
-		appendUserImagePreviews(component, width, lines, imageState)
+		appendUserImagePreviews(component, width, lines, imageState, prefixW)
 		component[MESSAGE_RENDER_CACHE] = {
 			width,
 			style: renderStyleGeneration,
@@ -751,6 +830,30 @@ export function patchUserMessageRender(): void {
 			lines,
 		}
 		return lines
+	}
+	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
+		if (event.type === "click" && event.button === "left") {
+			const state = userImagePreviewComponentState(this)
+			const region = state.regions.find(
+				(region) =>
+					event.x >= region.startX && event.x < region.endX && event.y >= region.startY && event.y < region.endY,
+			)
+			if (region) {
+				if (isNativeModifierPressed("command")) {
+					const entry = userImagePreviewSessionId
+						? getImagesByIds(userImagePreviewSessionId, [region.id])[0]
+						: undefined
+					if (entry) {
+						void openImageInDefaultViewer(entry.path).catch((error) => {
+							console.warn(`[image-preview] Could not open [Image #${region.id}]:`, error)
+						})
+					}
+					return { handled: true }
+				}
+				return cycleUserImagePreview(this, region.id)
+			}
+		}
+		return originalHandleMouse.call(this, event)
 	}
 	proto[USER_MESSAGE_PATCH_FLAG] = true
 }
@@ -4413,6 +4516,9 @@ export default function (pi: ExtensionAPI) {
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
 	patchAssistantMessageRender()
+	patchUserImagePreviewSettingsEntry(() => {
+		renderStyleGeneration++
+	})
 	applyDiffPalette()
 	registerThinkingLabels(pi)
 	// Cached settled-message renders must not outlive a theme switch.

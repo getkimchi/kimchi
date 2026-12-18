@@ -1,7 +1,8 @@
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent"
 import { CustomEditor, type Theme } from "@earendil-works/pi-coding-agent"
-import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
+import type { EditorTheme, TUI, TuiMouseEvent } from "@earendil-works/pi-tui"
 import { isKittyProtocolActive, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
+import { isNativeModifierPressed } from "@earendil-works/pi-tui/dist/native-modifiers.js"
 import { RST_FG } from "../ansi.js"
 import { leadingImageMarker, parseImageMarkers, trailingImageMarker } from "../utils/image-marker.js"
 
@@ -17,6 +18,8 @@ const PLACEHOLDER_TEXT = "ask anything or type / for commands"
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escapes
 const ANSI_RE = /\x1b\[[^m]*m/g
 const SCROLL_INDICATOR_RE = /^─── ([↑↓] \d+ more )/
+const IMAGE_CHIP_RE = /\[Image\s+#(\d+)\]/g
+const NATIVE_CURSOR_MARKER = "\x1b_pi:c\x07"
 
 function setsEqual(a: Set<number>, b: Set<number>): boolean {
 	if (a.size !== b.size) return false
@@ -57,6 +60,8 @@ export class PromptEditor extends CustomEditor {
 	 * a fully restored marker (e.g. undo) re-arms it.
 	 */
 	onImageMarkersEdited?: (presentIds: Set<number>) => void
+	/** Left-clicking a draft chip toggles its preview; Cmd/CtrlSuper clicking opens it in the default viewer. */
+	onImageMarkerClick?: (id: number, openDefaultViewer: boolean) => void
 	/**
 	 * Buffer for a bracketed paste whose opener arrived without its closer in
 	 * the same input chunk. We cannot defer this to upstream: upstream completes
@@ -141,6 +146,24 @@ export class PromptEditor extends CustomEditor {
 		const tw = visibleWidth(truncated)
 		const pad = " ".repeat(Math.max(0, width - tw))
 		return `${pad}${muted}${truncated}${RST_FG}`
+	}
+
+	override handleMouse(event: TuiMouseEvent) {
+		if (event.type === "click" && event.button === "left" && this.onImageMarkerClick) {
+			const lines = this.render(event.width)
+			for (let y = 0; y < lines.length; y++) {
+				const plain = lines[y].replace(ANSI_RE, "").replaceAll(NATIVE_CURSOR_MARKER, "")
+				for (const match of plain.matchAll(IMAGE_CHIP_RE)) {
+					const id = Number(match[1])
+					const startX = match.index
+					if (event.y === y && startX !== undefined && event.x >= startX && event.x < startX + match[0].length) {
+						this.onImageMarkerClick(id, isNativeModifierPressed("command"))
+						return { handled: true }
+					}
+				}
+			}
+		}
+		return super.handleMouse(event)
 	}
 
 	override handleInput(data: string) {

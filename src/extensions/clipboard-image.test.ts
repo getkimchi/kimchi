@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 // All mock functions must be vi.hoisted — vi.mock is hoisted and its factory
@@ -11,6 +12,7 @@ const {
 	mockSetPasteImageHandler,
 	mockSetImageDropHandler,
 	mockSetImageMarkersEditedHandler,
+	mockSetImageMarkerClickHandler,
 	mockInsertTextAtPromptCursor,
 	mockGetNativeClipboard,
 	mockAddImage,
@@ -19,13 +21,18 @@ const {
 	mockExecFile,
 	mockReadClipboardImage,
 	mockResolveImageContentById,
+	mockGetImageCacheDir,
+	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
+	mockOpenImageInDefaultViewer,
+	mockReadUserImagePreviewMode,
 } = vi.hoisted(() => ({
 	mockSetPendingImageIndicator: vi.fn(),
 	mockSetPasteImageHandler: vi.fn(),
 	mockSetImageDropHandler: vi.fn(),
 	mockSetImageMarkersEditedHandler: vi.fn(),
+	mockSetImageMarkerClickHandler: vi.fn(),
 	mockInsertTextAtPromptCursor: vi.fn(),
 	mockGetNativeClipboard: vi.fn(),
 	mockAddImage: vi.fn(),
@@ -34,8 +41,12 @@ const {
 	mockExecFile: vi.fn(),
 	mockReadClipboardImage: vi.fn(),
 	mockResolveImageContentById: vi.fn(),
+	mockGetImageCacheDir: vi.fn(),
+	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
+	mockOpenImageInDefaultViewer: vi.fn(async () => {}),
+	mockReadUserImagePreviewMode: vi.fn(() => "on-click"),
 }))
 
 vi.mock("node:child_process", () => ({
@@ -46,6 +57,7 @@ vi.mock("./ui.js", () => ({
 	setPasteImageHandler: mockSetPasteImageHandler,
 	setImageDropHandler: mockSetImageDropHandler,
 	setImageMarkersEditedHandler: mockSetImageMarkersEditedHandler,
+	setImageMarkerClickHandler: mockSetImageMarkerClickHandler,
 	insertTextAtPromptCursor: mockInsertTextAtPromptCursor,
 	setPendingImageIndicator: mockSetPendingImageIndicator,
 }))
@@ -58,12 +70,23 @@ vi.mock("../utils/clipboard-read.js", () => ({
 	readClipboardImage: mockReadClipboardImage,
 }))
 
+vi.mock("../utils/image-open.js", () => ({
+	draftImagePath: (_cacheDir: string, id: number) => `/cache/draft-${id}.png`,
+	openImageInDefaultViewer: mockOpenImageInDefaultViewer,
+}))
+
+vi.mock("./user-image-preview-settings.js", () => ({
+	readUserImagePreviewMode: mockReadUserImagePreviewMode,
+}))
+
 vi.mock("../utils/image-registry.js", () => ({
 	// The real registry is session-scoped (sessionId first); the mocks adapt
 	// so existing assertions stay about ids, not session plumbing. Session
 	// scoping itself is covered by the registry's own unit tests.
 	addImage: (_sessionId: string, id: number, image: ImageContent) => mockAddImage(id, image),
 	clearSessionImages: mockClearSessionImages,
+	getImageCacheDir: mockGetImageCacheDir,
+	getImagesByIds: mockGetImagesByIds,
 	setImageCacheDir: (_sessionId: string, dir: string | null) => mockSetImageCacheDir(dir),
 	resolveImageContentById: mockResolveImageContentById,
 	removeSessionScope: mockRemoveSessionScope,
@@ -204,6 +227,7 @@ describe("clipboard-image extension", () => {
 	let pasteHandler: (() => void) | undefined
 	let dropHandler: ((text: string, cwd: string) => boolean) | undefined
 	let markersEditedHandler: ((present: Set<number>) => void) | undefined
+	let markerClickHandler: ((id: number, openDefaultViewer: boolean) => void) | undefined
 	function markersEdited(present: Set<number>): void {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
 		markersEditedHandler(present)
@@ -214,6 +238,9 @@ describe("clipboard-image extension", () => {
 		markersEditedHandler = mockSetImageMarkersEditedHandler.mock.calls[0]?.[0] as
 			| ((present: Set<number>) => void)
 			| undefined
+		markerClickHandler = mockSetImageMarkerClickHandler.mock.calls[0]?.[0] as
+			| ((id: number, openDefaultViewer: boolean) => void)
+			| undefined
 	})
 
 	it("registers its paste handler at module scope", () => {
@@ -221,6 +248,9 @@ describe("clipboard-image extension", () => {
 	})
 
 	beforeEach(() => {
+		mockReadUserImagePreviewMode.mockReset().mockReturnValue("on-click")
+		mockOpenImageInDefaultViewer.mockReset().mockResolvedValue(undefined)
+		mockGetImageCacheDir.mockReset().mockReturnValue("/cache")
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -1024,6 +1054,73 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
+		it("toggles the above-editor preview from the marker handler and opens a draft viewer", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				const pi = makeMockPi()
+				clipboardImageExtension(pi)
+				const ctx = makeMockCtx()
+				startSession(pi, ctx)
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+				expect(typeof content).toBe("function")
+				if (typeof content !== "function") throw new Error("preview widget factory missing")
+				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
+
+				expect(widget.render(80)).toEqual([])
+				markerClickHandler?.(1, false)
+				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
+				markerClickHandler?.(1, false)
+				expect(widget.render(80)).toEqual([])
+
+				markerClickHandler?.(1, true)
+				await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith("/cache/draft-1.png"))
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
+		it("shows a pending image immediately when preview mode is always", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				mockReadUserImagePreviewMode.mockReturnValue("always")
+				const pi = makeMockPi()
+				clipboardImageExtension(pi)
+				const ctx = makeMockCtx()
+				startSession(pi, ctx)
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+				if (typeof content !== "function") throw new Error("preview widget factory missing")
+				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
+
+				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
+
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([5, 6, 7, 8]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				const latestData = Buffer.from([5, 6, 7, 8]).toString("base64")
+				const firstData = Buffer.from([1, 2, 3, 4]).toString("base64")
+				let lines = widget.render(80)
+				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
+				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
+				expect(lines.some((line: string) => line.includes(firstData))).toBe(false)
+
+				markerClickHandler?.(1, false)
+				lines = widget.render(80)
+				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
+				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
+				expect(lines.some((line: string) => line.includes(latestData))).toBe(false)
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("inserts an inline [Image #N] marker at the cursor, continuing the session sequence", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
