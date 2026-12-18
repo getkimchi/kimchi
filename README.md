@@ -484,6 +484,13 @@ corepack enable
 pnpm install
 ```
 
+If you accidentally install with npm or Yarn, remove the generated dependency tree and any ignored npm/Yarn lockfiles, then reinstall with Corepack's pnpm:
+
+```bash
+rm -rf node_modules package-lock.json yarn.lock
+corepack pnpm install --frozen-lockfile
+```
+
 ### Commands
 
 | Command | Description |
