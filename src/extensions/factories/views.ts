@@ -14,17 +14,22 @@ import type {
 import { evidence, primaryRequest, statusCell, stopExplanationLine } from "./overview.js"
 import { answerAttribution, shortId, shortTime } from "./results.js"
 
-export const actions = { approve: ["a", "Approve"], decline: ["d", "Decline"], restart: ["r", "Restart"] } as const
+export const actions = {
+	approve: ["a", "Approve"],
+	decline: ["d", "Decline"],
+	restart: ["r", "Restart"],
+	continue: ["c", "Continue"],
+} as const
 export const coordinationActions = {
 	approve: ["a", "Approve repo"],
 	decline: ["d", "Decline repo"],
 } as const
 
 export type ActionOffer =
-	| { kind: "run"; action: Action; next_stage?: string }
+	| { kind: "run"; action: Action; next_stage?: string; stages?: string[] }
 	| { kind: "coordination"; action: CoordinationDecision; request: CoordinationRequest }
 
-export function offerKey(offer: ActionOffer): "a" | "d" | "r" {
+export function offerKey(offer: ActionOffer): "a" | "d" | "r" | "c" {
 	return offer.kind === "run" ? actions[offer.action][0] : coordinationActions[offer.action][0]
 }
 
@@ -32,20 +37,32 @@ export function offerLabel(offer: ActionOffer): string {
 	return offer.kind === "run" ? actions[offer.action][1] : coordinationActions[offer.action][1]
 }
 
+function knownOperation(req: CoordinationRequest) {
+	return !req.operation || req.operation === "add" || req.operation === "move"
+}
+
 export function offered(d: Detail): ActionOffer[] {
 	if (d.readOnly) return []
 	const runOffers: ActionOffer[] = d.allowed_actions
-		.filter(({ action }) => (action === "restart" ? !d.successor_run_id : Boolean(d.pending_approval)))
+		.filter(({ action }) =>
+			action === "restart" || action === "continue" ? !d.successor_run_id : Boolean(d.pending_approval),
+		)
 		.map((offer) => ({ kind: "run" as const, ...offer }))
+		.sort((a, b) => Number(b.action === "continue") - Number(a.action === "continue"))
 	if (!d.pending_approval) {
 		const req = primaryRequest(d)
-		if (req?.id && req.allowed_responses.length > 0) {
+		if (req?.id && req.allowed_responses.length > 0 && knownOperation(req)) {
 			for (const response of req.allowed_responses) {
 				runOffers.push({ kind: "coordination", action: response, request: req })
 			}
 		}
 	}
 	return runOffers
+}
+
+// Checks use "c" unless an offered action (Continue) already has it.
+export function checksKey(d: Detail): "c" | "x" {
+	return offered(d).some((offer) => offerKey(offer) === "c") ? "x" : "c"
 }
 
 export function checkLines(theme: Theme, d: Detail, width: number) {
@@ -100,7 +117,7 @@ export function confirmation(
 			? {
 					kind: "run",
 					action: actionOrOffer,
-					next_stage: d.allowed_actions.find((item) => item.action === actionOrOffer)?.next_stage,
+					...d.allowed_actions.find((item) => item.action === actionOrOffer),
 				}
 			: actionOrOffer
 	const wrap = (lines: string[]) => lines.flatMap((line) => wrapTextWithAnsi(line, inner))
@@ -141,13 +158,20 @@ export function confirmation(
 		const { situation, facts } = evidence(theme, d)
 		body.push(...(d.pending_approval?.stage === d.stage ? [] : situation), ...facts, ...checkLines(theme, d, inner))
 		if (offer.action === "restart") body.push("Start a new run from the beginning. This run stays in history.")
+		if (offer.action === "continue") {
+			body.push(`Start a new run at ${offer.next_stage}, keeping the work done so far? This run stays in history.`)
+			if (offer.stages && offer.stages.length > 1) {
+				body.push(...offer.stages.map((stage) => `${stage === offer.next_stage ? "›" : " "} ${stage}`))
+			}
+		}
 		const next = offer.next_stage
-		if (next && !note && !editor) body.push(`Next stage  ${next}`)
+		if (next && offer.action !== "continue" && !note && !editor) body.push(`Next stage  ${next}`)
 	}
 	if (note && !editor) body.push(`Note  ${note}`)
 	const allowNote = isCoord || offer.action !== "approve"
 	const shortcuts = (send: boolean) =>
 		wrap([
+			...(!isCoord && (offer.stages?.length ?? 0) > 1 ? ["↑/↓  Choose stage"] : []),
 			...(allowNote ? ["e  Edit optional note"] : []),
 			`${send ? "y  Send once" : "PgDn  Review"}     n / Esc  Cancel`,
 		])
@@ -192,7 +216,8 @@ export function catalogView(
 	} else if (catalog) {
 		const factories = catalog.factories
 		const statusBits: string[] = []
-		if (catalog.stale) statusBits.push(fg("warning", "Catalog stale"))
+		if (catalog.stale)
+			statusBits.push(fg("warning", catalog.last_error ? `Catalog stale: ${catalog.last_error}` : "Catalog stale"))
 		if (catalog.attention?.reason) statusBits.push(fg("error", catalog.attention.reason))
 		if (statusBits.length) content.push(...wrap([statusBits.join(" · ")]))
 		content.push(fg("muted", `${factories.length} ${factories.length === 1 ? "factory" : "factories"}`), "")

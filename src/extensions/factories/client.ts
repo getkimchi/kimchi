@@ -24,7 +24,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const LIST_PAGE_LIMIT = 100
 export const apiKeyNotice = "API keys are read-only. Sign in with SSO to act on runs."
 
-export type Action = "approve" | "decline" | "restart"
+export type Action = "approve" | "decline" | "restart" | "continue"
 export type CoordinationDecision = "approve" | "decline"
 
 export interface AttentionInfo {
@@ -154,7 +154,7 @@ export interface Detail extends Run {
 	head_sha?: string
 	work_stages?: string[]
 	stage_progress?: Array<{ stage: string; state: string }>
-	allowed_actions: Array<{ action: Action; next_stage?: string }>
+	allowed_actions: Array<{ action: Action; next_stage?: string; stages?: string[] }>
 	pending_approval?: {
 		id: string
 		stage: string
@@ -301,7 +301,7 @@ interface RawRun {
 	stageProgress?: Array<{ stage?: unknown; state?: unknown }>
 	stageAttempts?: RawAttempt[]
 	history?: RawHistory[]
-	allowedActions?: Array<{ action?: unknown; nextStage?: unknown }>
+	allowedActions?: Array<{ action?: unknown; nextStage?: unknown; stages?: unknown }>
 	pendingApproval?: {
 		id?: unknown
 		stage?: unknown
@@ -365,7 +365,7 @@ const ENUM_PREFIXES = [
 ]
 
 function parseAction(name: string): Action | undefined {
-	if (name === "approve" || name === "decline" || name === "restart") return name
+	if (name === "approve" || name === "decline" || name === "restart" || name === "continue") return name
 	return undefined
 }
 
@@ -711,7 +711,12 @@ function mapDetail(raw: RawRun, workStages?: string[]): Detail {
 		const action = parseAction(enumText(offer.action))
 		if (!action) continue
 		const next_stage = optionalLine(offer.nextStage)
-		allowed_actions.push({ action, ...(next_stage ? { next_stage } : {}) })
+		// Continue names the stopped stage first, then earlier stages it may resume from; older servers name only the first.
+		const named = Array.isArray(offer.stages)
+			? offer.stages.map(optionalLine).filter((s): s is string => Boolean(s))
+			: []
+		const stages = action === "continue" && next_stage ? (named.length ? named : [next_stage]) : []
+		allowed_actions.push({ action, ...(next_stage ? { next_stage } : {}), ...(stages.length ? { stages } : {}) })
 	}
 
 	let pending_approval: Detail["pending_approval"]
@@ -958,8 +963,12 @@ function httpErrorMessage(status: number, isWrite: boolean): string {
 	return isWrite ? unconfirmedWrite : "The factory server could not complete the request."
 }
 
+export function needsAnswer(run: Pick<Run, "attention" | "ticket_attention">) {
+	return run.attention?.action === "answer" || run.ticket_attention?.action === "answer"
+}
+
 function listPriority(run: Run) {
-	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" || run.attention?.action === "answer") return 0
+	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" || needsAnswer(run)) return 0
 	if (run.status_enum === "FACTORY_RUN_STATUS_RUNNING" || run.status_enum === "FACTORY_RUN_STATUS_QUEUED") return 1
 	return 2
 }
@@ -981,7 +990,9 @@ function extractFactorySources(definition: Record<string, unknown> | undefined):
 	const automations = asRecord(definition?.automations) ?? {}
 	const sources = new Set<string>()
 	const entries = Object.values(automations).map(asRecord).filter(Boolean) as Record<string, unknown>[]
-	const active = entries.some((a) => a.enabled === true) ? entries.filter((a) => a.enabled === true) : entries
+	const active = entries.some((a) => a.enabled === true)
+		? entries.filter((a) => a.enabled === true)
+		: entries.filter((a) => a.enabled !== false)
 	for (const automation of active) {
 		const triggers = Array.isArray(automation.triggers) ? automation.triggers : []
 		for (const rawTrigger of triggers) {
@@ -1135,7 +1146,8 @@ export function factoryClient(ctx: ExtensionContext) {
 				? items.filter(
 						(run) =>
 							run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" ||
-							run?.attention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
+							run?.attention?.action === "FACTORY_ATTENTION_ACTION_ANSWER" ||
+							run?.ticketAttention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
 					)
 				: items
 		return { runs: rows.map(mapRun), nextCursor }
@@ -1192,10 +1204,14 @@ export function factoryClient(ctx: ExtensionContext) {
 			}
 		},
 
-		answer: async (choice: Action, selected: Detail, note = ""): Promise<string> => {
+		answer: async (choice: Action, selected: Detail, note = "", stage = ""): Promise<string> => {
 			if (!isSafePathSegment(selected.id)) throw new Error("Refresh the run and try again.")
-			if (choice === "restart") {
+			if (choice === "restart" || choice === "continue") {
 				const body: Record<string, unknown> = note ? { note } : {}
+				if (choice === "continue") {
+					if (!stage) throw new Error("Choose a stage to continue from.")
+					body.continueAt = stage
+				}
 				const { data: receipt } = await requestJson<{ successorRunId?: unknown; alreadyRestarted?: unknown }>(
 					`/factory-runs/${encodeURIComponent(selected.id)}:restart`,
 					body,
@@ -1204,8 +1220,9 @@ export function factoryClient(ctx: ExtensionContext) {
 				if (!successor || successor.toLowerCase() === selected.id.toLowerCase()) {
 					throw new Error("Read the run to verify its successor.")
 				}
-				return receipt.alreadyRestarted === true
-					? `Already restarted as ${shortId(successor)}.`
+				if (receipt.alreadyRestarted === true) return `Already restarted as ${shortId(successor)}.`
+				return choice === "continue"
+					? `Restarted as ${shortId(successor)} at ${stage}.`
 					: `Restarted as ${shortId(successor)}.`
 			}
 
@@ -1265,6 +1282,7 @@ export function factoryClient(ctx: ExtensionContext) {
 		},
 
 		listFactories: async (): Promise<FactoryCatalog> => {
+			let activityFailed = false
 			const [snapshot, activity] = await Promise.all([
 				optionalGet<{
 					revision?: unknown
@@ -1288,7 +1306,10 @@ export function factoryClient(ctx: ExtensionContext) {
 							done?: unknown
 						}
 					}>
-				}>("/factory-activity"),
+				}>("/factory-activity").catch(() => {
+					activityFailed = true
+					return undefined
+				}),
 			])
 			if (!snapshot || typeof snapshot !== "object") return { available: false, factories: [] }
 			const activityByAlias = new Map<
@@ -1339,8 +1360,8 @@ export function factoryClient(ctx: ExtensionContext) {
 				available: true,
 				...definedFields({
 					revision: optionalLine(snapshot.revision),
-					stale: optionalBool(snapshot.stale),
-					last_error: optionalLine(snapshot.lastError),
+					stale: activityFailed ? true : optionalBool(snapshot.stale),
+					last_error: optionalLine(snapshot.lastError) ?? (activityFailed ? "Run counts are unavailable." : undefined),
 					attention,
 				}),
 				factories,

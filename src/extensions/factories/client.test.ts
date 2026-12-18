@@ -311,6 +311,39 @@ describe("factory client (direct REST API)", () => {
 		)
 	})
 
+	it.each([
+		["with several stages", { nextStage: "verify", stages: ["verify", "build", "plan"] }, ["verify", "build", "plan"]],
+		["without stages", { nextStage: "verify" }, ["verify"]],
+		["with an empty list", { nextStage: "verify", stages: [] }, ["verify"]],
+	])("reads the continue offer %s", async (_name, offer, stages) => {
+		const raw = {
+			id: RUN_ID,
+			allowedActions: [{ action: "FACTORY_RUN_ACTION_CONTINUE", ...offer }, { action: "restart" }],
+		}
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => jsonResponse(raw)),
+		)
+		const detail = await factoryClient(session()).get(RUN_ID)
+		expect(detail.allowed_actions).toEqual([
+			{ action: "continue", next_stage: "verify", stages },
+			{ action: "restart" },
+		])
+	})
+
+	it("sends continueAt only when continuing", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ successorRunId: "new-id-1234" }))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		expect(await client.answer("continue", selected, "again", "build")).toBe("Restarted as new-id-1 at build.")
+		expect(await client.answer("restart", selected, "again", "build")).toBe("Restarted as new-id-1.")
+		const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+		expect(bodies).toEqual([{ note: "again", continueAt: "build" }, { note: "again" }])
+		await expect(client.answer("continue", selected)).rejects.toThrow("Choose a stage")
+	})
+
 	it("marks already-restarted and replayed answers and rejects invalid receipts", async () => {
 		const fetchMock = vi
 			.fn<typeof globalThis.fetch>()
@@ -725,5 +758,48 @@ describe("factory client (direct REST API)", () => {
 		expect(await client.listFactories()).toEqual({ available: false, factories: [] })
 		fetchMock.mockResolvedValueOnce(jsonResponse({}, 404))
 		expect(await client.getRuntimeConfig()).toEqual({ available: false, documentation_sources: [] })
+	})
+
+	it("keeps the catalog when only the activity service fails, and drops disabled sources", async () => {
+		const snapshot = {
+			stale: false,
+			factories: [
+				{
+					alias: "platform",
+					definition: {
+						providers: { lin: { type: "linear" } },
+						automations: {
+							off: { enabled: false, triggers: [{ provider: "lin", filter: { projects: ["OFF"] } }] },
+							legacy: { triggers: [{ provider: "lin", filter: { projects: ["ENG"] } }] },
+						},
+					},
+				},
+			],
+		}
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(jsonResponse(snapshot))
+			.mockResolvedValueOnce(jsonResponse({}, 503))
+		vi.stubGlobal("fetch", fetchMock)
+		const catalog = await factoryClient(session()).listFactories()
+		expect(catalog).toMatchObject({ available: true, stale: true, last_error: "Run counts are unavailable." })
+		expect(catalog.factories[0].sources).toEqual(["Linear ENG"])
+		expect(catalog.factories[0].counts).toBeUndefined()
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse({
+				...snapshot,
+				factories: [
+					{
+						...snapshot.factories[0],
+						definition: {
+							providers: { lin: { type: "linear" } },
+							automations: { off: { enabled: false, triggers: [{ provider: "lin" }] } },
+						},
+					},
+				],
+			}),
+		)
+		fetchMock.mockResolvedValueOnce(jsonResponse({ factories: [] }))
+		expect((await factoryClient(session()).listFactories()).factories[0].sources).toEqual([])
 	})
 })

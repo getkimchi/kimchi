@@ -19,6 +19,7 @@ import {
 	type ActionOffer,
 	catalogView,
 	checkLines,
+	checksKey,
 	confirmation,
 	coordinationLines,
 	historyLines,
@@ -202,8 +203,13 @@ export class FactoriesPanel {
 			if (version !== this.selectionVersion) return
 			this.detail = d
 			if (this.confirm) {
-				const freshOffer = offered(d).find((candidate) => sameOffer(candidate, this.confirm as ActionOffer))
-				if (freshOffer) this.confirm = freshOffer
+				const asked = this.confirm
+				const freshOffer = offered(d).find((candidate) => sameOffer(candidate, asked))
+				// A stage picked while the run was being checked stays picked if it is still offered.
+				const picked = asked.kind === "run" ? asked.next_stage : undefined
+				if (freshOffer?.kind === "run" && picked && freshOffer.stages?.includes(picked))
+					this.confirm = { ...freshOffer, next_stage: picked }
+				else if (freshOffer) this.confirm = freshOffer
 				else {
 					this.confirm = undefined
 					this.notice = "This action is no longer available for the current run."
@@ -244,7 +250,10 @@ export class FactoriesPanel {
 		this.confirm = undefined
 		this.submitting = true
 		this.notice = ""
-		this.loading = offer.kind === "run" && offer.action === "restart" ? "Requesting restart…" : "Sending answer…"
+		this.loading =
+			offer.kind === "run" && (offer.action === "restart" || offer.action === "continue")
+				? "Requesting restart…"
+				: "Sending answer…"
 		this.tui.requestRender()
 		let notice = ""
 		try {
@@ -259,7 +268,10 @@ export class FactoriesPanel {
 					this.note,
 				)
 			} else {
-				notice = await this.client.answer(offer.action, d, this.note)
+				notice =
+					offer.action === "continue"
+						? await this.client.answer(offer.action, d, this.note, offer.next_stage)
+						: await this.client.answer(offer.action, d, this.note)
 			}
 		} catch (error) {
 			notice = words(error)
@@ -310,7 +322,16 @@ export class FactoriesPanel {
 		}
 		if (this.confirm) {
 			const allowNote = this.confirm.kind === "coordination" || this.confirm.action !== "approve"
-			if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
+			const offer = this.confirm
+			const stages = offer.kind === "run" ? (offer.stages ?? []) : []
+			const step =
+				matchesKey(key, "up") || matchesKey(key, "k") ? -1 : matchesKey(key, "down") || matchesKey(key, "j") ? 1 : 0
+			if (offer.kind === "run" && step && stages.length > 1) {
+				const to = Math.max(0, Math.min(stages.length - 1, stages.indexOf(offer.next_stage ?? "") + step))
+				this.confirm = { ...offer, next_stage: stages[to] }
+				this.confirmationVisible = false
+				this.tui.requestRender()
+			} else if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
 				void this.send(this.confirm, this.detail)
 			else if (this.detail && allowNote && matchesKey(key, "e") && !isKeyRepeat(key)) {
 				const input = new Input({ prompt: "Note  " })
@@ -410,7 +431,8 @@ export class FactoriesPanel {
 			} else if (this.tab === "runs" && this.detail && !isKeyRepeat(key)) {
 				if (matchesKey(key, "h") && this.detail.history?.length) this.section = "history"
 				if (matchesKey(key, "b") && this.detail.coordination_events?.length) this.section = "board"
-				if (matchesKey(key, "c") && this.detail.pending_approval?.checks?.items.length) this.section = "checks"
+				if (matchesKey(key, checksKey(this.detail)) && this.detail.pending_approval?.checks?.items.length)
+					this.section = "checks"
 				if (this.section) {
 					this.offset = this.lastOffset = 0
 					this.tui.requestRender()

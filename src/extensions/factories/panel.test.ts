@@ -896,3 +896,72 @@ it("evicts cached details and refreshes when a list refresh happens during an in
 	expect(f.text(80)).not.toContain("[a] Approve repo")
 	expect(f.text(80)).not.toContain("[d] Decline repo")
 })
+
+const stoppedAtThree: Detail = {
+	...stopped,
+	allowed_actions: [
+		{ action: "restart" },
+		{ action: "continue", next_stage: "verify", stages: ["verify", "build", "plan"] },
+	],
+}
+
+it("continues a stopped run from a chosen stage and keeps start over as the second action", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	expect(f.text()).toMatch(/\[c\] Continue\s+\[r\] Restart/)
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at verify, keeping the work done so far?"))
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("k")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at build, keeping the work done so far?"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("continue", stoppedAtThree, "", "build"))
+	expect(f.answer).toHaveBeenCalledTimes(1)
+})
+
+it("keeps the picked stage when the run check finishes after the pick", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("c")
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.get).toHaveBeenCalled())
+	await vi.waitFor(() => expect(f.text()).not.toContain("Checking"))
+	expect(f.text()).toContain("Start a new run at build, keeping the work done so far?")
+})
+
+it("ignores confirm until the newly picked stage has been rendered", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("at verify"))
+	f.view.handleInput("j")
+	f.view.handleInput("y")
+	expect(f.answer).not.toHaveBeenCalled()
+	await vi.waitFor(() => expect(f.text()).toContain("at build"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("continue", stoppedAtThree, "", "build"))
+	expect(f.answer).toHaveBeenCalledTimes(1)
+})
+
+it("keeps Continue on c and moves Checks to x when both are offered", async () => {
+	const withChecks: Detail = { ...stoppedAtThree, pending_approval: waiting.pending_approval }
+	const f = fixture([withChecks])
+	await f.view.refresh()
+	expect(f.text()).toContain("[x] Checks")
+	f.view.handleInput("x")
+	await vi.waitFor(() => expect(f.text()).toContain("unit"))
+	f.view.handleInput("\x1b")
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at verify"))
+})
+
+it("starts over without a stage", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("r")
+	await vi.waitFor(() => expect(f.text()).toContain("from the beginning"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("restart", stoppedAtThree, ""))
+})
