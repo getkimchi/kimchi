@@ -282,6 +282,13 @@ function reconciliationArguments(
 			priority: candidate.priority,
 			type: candidate.type,
 			candidate_ids: [candidate.id],
+			verification: {
+				admission: candidate.priority === "P4" ? "low_impact_discrepancy" : "demonstrated_current_defect",
+				contrary_evidence:
+					"callers.ts:20 is the supported caller; contrary evidence and the base contract were checked.",
+				test_search: "Not a missing-test claim.",
+				discrepancy: candidate.priority === "P4" ? "The concrete current low-impact discrepancy is named." : "",
+			},
 			triage: {
 				origin: "introduced",
 				origin_evidence: "The pinned base does not contain the changed code path.",
@@ -1035,6 +1042,41 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(result.summary.body).toContain(
 			`${submitted}:1 dependency/fixture-private: Credentials unavailable. [unresolved]`,
 		)
+	})
+
+	it("drops unsupported P4 prose and promotes a demonstrated P4 bug during publication", async () => {
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			return nextOrchestratorStep(call, {
+				beforeFinal: (_call, candidates) => {
+					const output = reconciliationArguments(candidates)
+					const finding = (id: string) => {
+						const value = output.findings.find((entry) => entry.candidate_ids[0] === id)
+						if (!value) throw new Error(`Missing scripted candidate ${id}.`)
+						return value
+					}
+					finding("spec-1").priority = "P4"
+					finding("spec-1").verification.admission = "low_impact_discrepancy"
+					finding("spec-1").verification.discrepancy = ""
+					finding("standards-1").priority = "P4"
+					finding("standards-1").verification.admission = "demonstrated_current_defect"
+					finding("standards-1").verification.discrepancy = ""
+					return { toolCalls: [{ name: "submit_reconciliation", arguments: output }] }
+				},
+			})
+		}
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(runOptions(ctx, await target(), { lenses: ["spec", "standards"] }))
+
+		expect(result.state.reconciliation.status, result.state.reconciliation.reason).toBe("reconciled")
+		expect(result.findings).toHaveLength(1)
+		expect(result.findings[0]).toMatchObject({ derived_from: ["standards-1"], priority: "P3", type: "bug" })
+		expect(result.findings[0]).not.toHaveProperty("verification")
+		expect(result.summary.coverage).toMatchObject({
+			candidate_count: 2,
+			final_finding_count: 1,
+			findings_by_priority: { P0: 0, P1: 0, P2: 0, P3: 1, P4: 0 },
+		})
 	})
 
 	it("publishes a mixed triage submission with enforced findings and summary sections", async () => {

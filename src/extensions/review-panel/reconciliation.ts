@@ -14,6 +14,7 @@ import {
 import { type GitRunOptions, gitBytes } from "../review-targets/git.js"
 import { buildReconciledCheckpoint, orderedCandidates, serializeFinalFindings } from "./output.js"
 import {
+	admissionPresentation,
 	PRE_EXISTING_SUMMARY_PRIORITIES,
 	requiresSafetyBoundaryHarm,
 	TRIAGE_REQUIRED_PRIORITIES,
@@ -21,10 +22,12 @@ import {
 } from "./reconciliation-presentation.js"
 import {
 	RECONCILIATION_TRIAGE_LIMITS,
+	REVIEW_FINDING_ADMISSIONS,
 	REVIEW_RECONCILIATION_VERSION,
 	type ReconciliationDecision,
 	type ReconciliationFinding,
 	type ReconciliationFindingTriage,
+	type ReconciliationFindingVerification,
 	type ReconciliationThread,
 	type ReviewPanelCandidate,
 	type SemanticReconciliation,
@@ -226,9 +229,11 @@ async function enforceFrequentTriggerEvidence(
 	hasHeadLookup: boolean,
 ): Promise<void> {
 	const triage = finding.triage
+	const admission = admissionPresentation(finding)
 	if (
+		admission === "drop" ||
 		!triage ||
-		!TRIAGE_REQUIRED_PRIORITIES.has(finding.priority) ||
+		!TRIAGE_REQUIRED_PRIORITIES.has(admission.priority) ||
 		(triage.trigger !== "common" && triage.trigger !== "occasional")
 	) {
 		return
@@ -377,6 +382,39 @@ function parseTriage(value: unknown, label: string, allowLegacy: boolean): Recon
 	}
 }
 
+function parseVerification(value: unknown, label: string, allowLegacy: boolean): ReconciliationFindingVerification {
+	const raw = requireObject(value, label)
+	const fields = ["admission", "contrary_evidence", "test_search", "discrepancy"] as const
+	requireKeys(raw, fields, label)
+	if (!allowLegacy && fields.some((field) => raw[field] === undefined)) {
+		throw new Error(label + " requires admission, contrary_evidence, test_search, discrepancy.")
+	}
+	const admission = REVIEW_FINDING_ADMISSIONS.find((candidate) => candidate === raw.admission)
+	if (!admission) throw new Error(label + ".admission is unsupported.")
+	return {
+		admission,
+		contrary_evidence: optionalBoundedLine(
+			raw.contrary_evidence ?? "",
+			label + ".contrary_evidence",
+			RECONCILIATION_TRIAGE_LIMITS.contraryEvidenceCharacters,
+		),
+		test_search: optionalBoundedLine(
+			raw.test_search ?? "",
+			label + ".test_search",
+			RECONCILIATION_TRIAGE_LIMITS.testSearchCharacters,
+		),
+		discrepancy: optionalBoundedLine(
+			raw.discrepancy ?? "",
+			label + ".discrepancy",
+			RECONCILIATION_TRIAGE_LIMITS.discrepancyCharacters,
+		),
+	}
+}
+
+function isNotMissingTestClaim(testSearch: string): boolean {
+	return /^not a missing-test claim[.!]?$/i.test(testSearch)
+}
+
 function scopeEvidenceAuthorText(filename: "pr.md" | "intent.md", source: string): string | undefined {
 	if (filename === "pr.md") {
 		const heading = /(?:^|\n)## Description\n/.exec(source)
@@ -471,7 +509,8 @@ function triageExplanation(finding: ResolvedReconciliationFinding, rootCausePatt
 				: finding.explanation.startsWith(PRE_EXISTING_PREFIX)
 					? finding.explanation.slice(PRE_EXISTING_PREFIX.length)
 					: finding.explanation
-	const safetyHarm = requiresSafetyBoundaryHarm(finding) ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
+	const safetyHarm =
+		triage.safety_boundary_harm.trim().length > 0 ? `\nSafety harm: ${triage.safety_boundary_harm}` : ""
 	const body = `${submittedExplanation}\nOrigin: ${origin} — ${triage.origin_evidence}\nTrigger: ${trigger} — ${triage.trigger_note}${deliberate}${safetyHarm}`
 	if (scopeQuote && !finding.explanation.startsWith(deferredPrefix)) {
 		const lead = "Deferred by the PR: "
@@ -1004,6 +1043,7 @@ export async function validateSemanticReconciliation(
 	const groups: Array<{ candidates: ReviewPanelCandidate[]; finding: ResolvedReconciliationFinding }> = []
 	const semanticFindings: ReconciliationFinding[] = []
 	const findingGroups = new Map<string, ReconciliationFinding>()
+	const deferredP3Evidence: Array<() => Promise<void>> = []
 	for (const [index, value] of rawFindings.entries()) {
 		const raw = requireObject(value, `findings[${index}]`)
 		requireKeys(
@@ -1021,6 +1061,7 @@ export async function validateSemanticReconciliation(
 				"candidate_ids",
 				"correction_reason",
 				"triage",
+				"verification",
 			],
 			`findings[${index}]`,
 		)
@@ -1047,10 +1088,13 @@ export async function validateSemanticReconciliation(
 			}
 			return candidate
 		})
+		const allowLegacy = options.allowLegacyMissingTriage === true
 		const triage =
-			raw.triage === undefined
+			raw.triage === undefined ? undefined : parseTriage(raw.triage, `findings[${index}].triage`, allowLegacy)
+		const verification =
+			raw.verification === undefined
 				? undefined
-				: parseTriage(raw.triage, `findings[${index}].triage`, options.allowLegacyMissingTriage === true)
+				: parseVerification(raw.verification, `findings[${index}].verification`, allowLegacy)
 		const correctionReason =
 			raw.correction_reason === undefined
 				? undefined
@@ -1087,10 +1131,50 @@ export async function validateSemanticReconciliation(
 			if (isDeferredScopeCandidate({ type: input.type, triage })) triage.deferred = true
 			else triage.deferred = undefined
 		}
-		if (!triage && TRIAGE_REQUIRED_PRIORITIES.has(input.priority) && !options.allowLegacyMissingTriage) {
+		const needsP3Evidence =
+			TRIAGE_REQUIRED_PRIORITIES.has(input.priority) ||
+			(input.priority === "P4" && verification?.admission !== "low_impact_discrepancy")
+		if (!allowLegacy && !verification) {
+			throw new Error(
+				`Finding ${id} requires verification with admission, contrary_evidence, test_search, and discrepancy; correct the submission and retry.`,
+			)
+		}
+		if (!triage && needsP3Evidence && !allowLegacy) {
 			throw new Error(
 				`Finding ${id} at ${input.priority} requires triage with origin, origin_evidence, trigger, and trigger_note; correct the submission and retry.`,
 			)
+		}
+		if (verification && !allowLegacy) {
+			if (needsP3Evidence && (!verification.contrary_evidence || !verification.test_search)) {
+				throw new Error(
+					`Finding ${id} at ${input.priority} requires verification.contrary_evidence naming the supported caller and contrary check, plus verification.test_search recording an outside-diff search or stating 'Not a missing-test claim.'; correct the submission and retry.`,
+				)
+			}
+			if (
+				(input.priority === "P0" || input.priority === "P1" || input.priority === "P2") &&
+				verification.admission === "low_impact_discrepancy"
+			) {
+				throw new Error(
+					`Finding ${id} at ${input.priority} requires demonstrated_current_defect, supported_path_failure, or critical_path_test_risk; low_impact_discrepancy is P4-only.`,
+				)
+			}
+			if (
+				input.type === "test-gap" &&
+				verification.admission !== "critical_path_test_risk" &&
+				verification.admission !== "low_impact_discrepancy"
+			) {
+				throw new Error(
+					`Finding ${id} with type test-gap must use critical_path_test_risk or low_impact_discrepancy; demonstrate a concrete bug under a bug type instead.`,
+				)
+			}
+			if (
+				(input.type === "test-gap" || verification.admission === "critical_path_test_risk") &&
+				(!verification.test_search || isNotMissingTestClaim(verification.test_search))
+			) {
+				throw new Error(
+					`Finding ${id} makes a missing-test claim and requires verification.test_search naming the existing tests and searches outside the changed files; correct the submission and retry.`,
+				)
+			}
 		}
 		const finding: ResolvedReconciliationFinding = {
 			id,
@@ -1098,78 +1182,84 @@ export async function validateSemanticReconciliation(
 			candidate_ids: candidateIds,
 			...(correctionReason === undefined ? {} : { correction_reason: correctionReason }),
 			...(triage === undefined ? {} : { triage }),
+			...(verification === undefined ? {} : { verification }),
 		}
-		if (!trustCachedEvidence) {
-			await enforceFrequentTriggerEvidence(finding, lookupHead, options.headPathExists !== undefined)
-		}
-		if (finding.triage?.origin === "pre_existing") {
-			const pattern = rootCausePatternEvidence(finding.triage.origin_evidence)
-			const checkOrdinaryBase = async () => {
-				if (!options.preExistingPathExists) {
-					throw new Error(
-						`Finding ${id} cannot use pre_existing without a pinned-base path check; correct the submission and retry.`,
-					)
-				}
-				if ((await lookupBase(id, finding.path)) === "absent") {
-					throw new Error(
-						`Finding ${id} cites ${finding.path}, which does not exist at the pinned base. Root-cause pattern classification requires origin_evidence formatted as "Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]" with unchanged, non-symlink blobs at the pinned head; otherwise use introduced or unknown origin and retry.`,
-					)
-				}
+		const validateEvidence = async () => {
+			if (!trustCachedEvidence) {
+				await enforceFrequentTriggerEvidence(finding, lookupHead, options.headPathExists !== undefined)
 			}
-			if (pattern && !trustCachedEvidence) {
-				const findingPath = normalizeReviewEvidencePath(finding.path)
-				const comparison = await loadChangedPaths(id)
-				const preserveCachedPattern =
-					options.trustCachedEvidenceForUnavailableHead === true &&
-					comparison === "unverifiable" &&
-					options.cachedValidatedRootCausePatternIds?.includes(id) === true
-				if (preserveCachedPattern) {
-					// The candidate and pinned-input digest checks already matched this persisted validation.
-				} else if (comparison === "unavailable" || comparison === "unverifiable") {
-					await checkOrdinaryBase()
-				} else {
-					if (!options.headPathExists) {
+			if (finding.triage?.origin === "pre_existing") {
+				const pattern = rootCausePatternEvidence(finding.triage.origin_evidence)
+				const checkOrdinaryBase = async () => {
+					if (!options.preExistingPathExists) {
 						throw new Error(
-							`Finding ${id} cannot use root-cause pre_existing without pinned-head path checks; correct the submission and retry.`,
+							`Finding ${id} cannot use pre_existing without a pinned-base path check; correct the submission and retry.`,
 						)
 					}
-					let complete = true
-					const headResults = new Map<string, ReviewPathLookupResult>()
-					const lookupPatternPath = async (path: string): Promise<ReviewPathLookupResult> => {
-						let result = headResults.get(path)
-						if (result === undefined) {
-							result = await lookupHead(id, path)
-							headResults.set(path, result)
-						}
-						return result
+					if ((await lookupBase(id, finding.path)) === "absent") {
+						throw new Error(
+							`Finding ${id} cites ${finding.path}, which does not exist at the pinned base. Root-cause pattern classification requires origin_evidence formatted as "Earlier instance: <path>[:line]; unchanged root cause: <path>[:line]" with unchanged, non-symlink blobs at the pinned head; otherwise use introduced or unknown origin and retry.`,
+						)
 					}
-					for (const token of [pattern.earlierInstance, pattern.rootCause]) {
-						const resolved = await resolveSourceCitation(token, lookupPatternPath)
-						if (resolved === "unverifiable") {
-							complete = false
-							break
-						}
-						if (resolved === "absent") {
-							await checkOrdinaryBase()
-							complete = false
-							break
-						}
-						const { path } = resolved
-						if (path === findingPath || comparison.paths.has(path)) {
-							await checkOrdinaryBase()
-							complete = false
-							break
-						}
-					}
-					if (complete && !options.trustCachedEvidenceForUnavailableHead) validatedRootCausePatternIds.add(id)
 				}
-			} else if (pattern) {
-				// A pattern-shaped citation alone cannot restore a claim that was never fully validated.
-				if (options.cachedValidatedRootCausePatternIds?.includes(id)) validatedRootCausePatternIds.add(id)
-			} else {
-				await checkOrdinaryBase()
+				if (pattern && !trustCachedEvidence) {
+					const findingPath = normalizeReviewEvidencePath(finding.path)
+					const comparison = await loadChangedPaths(id)
+					const preserveCachedPattern =
+						options.trustCachedEvidenceForUnavailableHead === true &&
+						comparison === "unverifiable" &&
+						options.cachedValidatedRootCausePatternIds?.includes(id) === true
+					if (preserveCachedPattern) {
+						// The candidate and pinned-input digest checks already matched this persisted validation.
+					} else if (comparison === "unavailable" || comparison === "unverifiable") {
+						await checkOrdinaryBase()
+					} else {
+						if (!options.headPathExists) {
+							throw new Error(
+								`Finding ${id} cannot use root-cause pre_existing without pinned-head path checks; correct the submission and retry.`,
+							)
+						}
+						let complete = true
+						const headResults = new Map<string, ReviewPathLookupResult>()
+						const lookupPatternPath = async (path: string): Promise<ReviewPathLookupResult> => {
+							let result = headResults.get(path)
+							if (result === undefined) {
+								result = await lookupHead(id, path)
+								headResults.set(path, result)
+							}
+							return result
+						}
+						for (const token of [pattern.earlierInstance, pattern.rootCause]) {
+							const resolved = await resolveSourceCitation(token, lookupPatternPath)
+							if (resolved === "unverifiable") {
+								complete = false
+								break
+							}
+							if (resolved === "absent") {
+								await checkOrdinaryBase()
+								complete = false
+								break
+							}
+							const { path } = resolved
+							if (path === findingPath || comparison.paths.has(path)) {
+								await checkOrdinaryBase()
+								complete = false
+								break
+							}
+						}
+						if (complete && !options.trustCachedEvidenceForUnavailableHead) validatedRootCausePatternIds.add(id)
+					}
+				} else if (pattern) {
+					// A pattern-shaped citation alone cannot restore a claim that was never fully validated.
+					if (options.cachedValidatedRootCausePatternIds?.includes(id)) validatedRootCausePatternIds.add(id)
+				} else {
+					await checkOrdinaryBase()
+				}
 			}
 		}
+		// Low-priority display validation must not exhaust the shared budget needed by P0-P2 findings.
+		if (finding.priority === "P3" || finding.priority === "P4") deferredP3Evidence.push(validateEvidence)
+		else await validateEvidence()
 		if (finding.triage && requiresSafetyBoundaryHarm(finding) && !finding.triage.safety_boundary_harm) {
 			throw new Error(
 				`Finding ${id} is a ${finding.priority} security finding and requires triage.safety_boundary_harm to name the concrete boundary and reachable harm in one non-empty line; correct the submission and retry.`,
@@ -1213,6 +1303,7 @@ export async function validateSemanticReconciliation(
 		semanticFindings.push(finding)
 		groups.push({ candidates: orderedSources, finding })
 	}
+	for (const validateEvidence of deferredP3Evidence) await validateEvidence()
 	for (const [candidateId, decision] of decisions) {
 		if (decision.disposition === "rejected") continue
 		const group = findingGroups.get(decision.finding ?? "")
@@ -1290,14 +1381,17 @@ export async function validateSemanticReconciliation(
 		const triage = group.finding.triage
 		const outsideScope = triage?.stated_scope === "non_goal" || triage?.stated_scope === "known_limit"
 		if (outsideScope && !triage?.deferred && triage?.origin !== "pre_existing") continue
+		const admission = admissionPresentation(group.finding)
+		if (admission === "drop") continue
 		if (!triage) {
-			publishedGroups.push(group)
+			publishedGroups.push({ candidates: group.candidates, finding: { ...group.finding, ...admission } })
 			continue
 		}
-		const presentation = triagePresentation(group.finding)
+		const admittedFinding = { ...group.finding, ...admission }
+		const presentation = triagePresentation(admittedFinding)
 		if (triage.origin === "pre_existing" && PRE_EXISTING_SUMMARY_PRIORITIES.has(presentation.priority)) continue
 		const finding = {
-			...group.finding,
+			...admittedFinding,
 			...presentation,
 			origin: triage.origin,
 			...(triage.deferred === true && triage.origin !== "pre_existing" ? { deferred: true as const } : {}),
