@@ -1,5 +1,6 @@
 import { dirname } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { buildFixPrompt } from "./findings.js"
 import { cleanName } from "./names.js"
 import { createUsagePanelComponent } from "./panel.js"
 import { fetchPriceList, gatewayBase } from "./prices.js"
@@ -19,16 +20,19 @@ export const USAGE_COMMAND_DESCRIPTION =
 export default function usageCommandExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("usage", {
 		description: USAGE_COMMAND_DESCRIPTION,
-		getArgumentCompletions: (prefix) =>
-			"all".startsWith(prefix.trimStart().toLowerCase())
-				? [{ value: "all", label: "all", description: "/usage all" }]
-				: [],
+		getArgumentCompletions: (prefix) => {
+			const argument = prefix.trimStart().toLowerCase()
+			return [
+				{ value: "all", label: "all", description: "/usage all" },
+				{ value: "fix", label: "fix", description: "/usage fix" },
+			].filter((completion) => completion.value.startsWith(argument))
+		},
 		handler: async (args, ctx) => {
 			try {
 				if (!ctx.hasUI) return
 				const mode = args.trim().toLowerCase()
-				if (mode !== "" && mode !== "all") {
-					ctx.ui.notify("Usage: /usage or /usage all", "warning")
+				if (mode !== "" && mode !== "all" && mode !== "fix") {
+					ctx.ui.notify("Usage: /usage, /usage all or /usage fix", "warning")
 					return
 				}
 				const sessionEntries = ctx.sessionManager.getEntries()
@@ -60,6 +64,35 @@ export default function usageCommandExtension(pi: ExtensionAPI): void {
 					priceListRequested: base !== undefined,
 					subagents,
 				})
+				const fixable = view.findings.filter((finding) => finding.fixable).length
+				const startFixTurn = (): void => {
+					const prompt = buildFixPrompt(view.findings)
+					if (prompt === undefined) {
+						ctx.ui.notify("Nothing in /usage for the agent to fix.", "info")
+						return
+					}
+					if (ctx.isIdle()) {
+						pi.sendUserMessage(prompt)
+						return
+					}
+					ctx.ui.notify("The agent is busy. The fix turn starts when it is done.", "info")
+					void (async () => {
+						try {
+							await ctx.waitForIdle()
+							pi.sendUserMessage(prompt)
+						} catch (err) {
+							try {
+								ctx.ui.notify(`Could not start the fix turn: ${errorText(err)}`, "error")
+							} catch {
+								// The deferred turn must not reject when the UI cannot report the failure.
+							}
+						}
+					})()
+				}
+				if (mode === "fix") {
+					startFixTurn()
+					return
+				}
 				if (mode === "all") {
 					const columns = process.stdout.columns
 					const width = typeof columns === "number" && columns > 0 ? columns : 100
@@ -67,9 +100,13 @@ export default function usageCommandExtension(pi: ExtensionAPI): void {
 					return
 				}
 				if (ctx.mode === "tui") {
-					await ctx.ui.custom<void>((_tui, theme, _kb, done) =>
-						createUsagePanelComponent(theme, (width) => renderUsageSummary(view, theme, width, { grid: true }), done),
+					const result = await ctx.ui.custom<"fix" | undefined>((_tui, theme, _kb, done) =>
+						createUsagePanelComponent(theme, (width) => renderUsageSummary(view, theme, width, { grid: true }), done, {
+							fixable,
+							total: view.findings.length,
+						}),
 					)
+					if (result === "fix") startFixTurn()
 					return
 				}
 				ctx.ui.notify(renderUsageSummary(view, ctx.ui.theme, 100, { grid: false }).join("\n"), "info")

@@ -534,6 +534,7 @@ describe("buildUsageView", () => {
 					input: 500,
 					cacheRead: 100,
 					output: 50,
+					models: [],
 					cost: 0.12,
 					unpricedCalls: 0,
 					unpricedModels: [],

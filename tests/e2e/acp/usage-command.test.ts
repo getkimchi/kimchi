@@ -1,6 +1,12 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { type AcpFixture, PROMPT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, startAcpFixture } from "./support/acp-fixture.js"
 import { commandNames, newSession, prompt, waitFor } from "./support/scenarios.js"
+
+function chatRequests(fixture: AcpFixture) {
+	return fixture.fake.requests.filter((request) => request.url.includes("chat/completions"))
+}
 
 describe("ACP usage command", () => {
 	let fixture: AcpFixture
@@ -8,8 +14,17 @@ describe("ACP usage command", () => {
 	beforeEach(async () => {
 		fixture = await startAcpFixture({
 			artifactName: "usage-command",
-			responses: [{ stream: ["Hello from the fake model."], usage: { prompt_tokens: 1200, completion_tokens: 20 } }],
+			responses: [
+				{ stream: ["Hello from the fake model."], usage: { prompt_tokens: 1200, completion_tokens: 20 } },
+				{ stream: ["Fix review complete."], usage: { prompt_tokens: 1400, completion_tokens: 20 } },
+			],
 			clientMeta: { "kimchi.dev": { pi_notify: true } },
+			seedHome: (_homeDir, workDir) => {
+				writeFileSync(
+					join(workDir, "AGENTS.md"),
+					"Review the surrounding code before changing behavior and keep every change focused.\n".repeat(120),
+				)
+			},
 		})
 	}, STARTUP_TIMEOUT_MS)
 
@@ -18,13 +33,12 @@ describe("ACP usage command", () => {
 	})
 
 	it("shows the breakdown locally without advertising the command or making another model call", async () => {
-		const chatRequests = () => fixture.fake.requests.filter((request) => request.url.includes("chat/completions"))
 		const sessionId = await newSession(fixture, fixture.workDir)
 		await expect.poll(() => commandNames(fixture, sessionId), { timeout: STARTUP_TIMEOUT_MS }).toContain("bug")
 		expect(commandNames(fixture, sessionId)).not.toContain("usage")
 
 		expect((await prompt(fixture, sessionId, "hello")).stopReason).toBe("end_turn")
-		expect(chatRequests()).toHaveLength(1)
+		expect(chatRequests(fixture)).toHaveLength(1)
 		expect((await prompt(fixture, sessionId, "/usage")).stopReason).toBe("end_turn")
 
 		await waitFor(
@@ -50,6 +64,26 @@ describe("ACP usage command", () => {
 			PROMPT_TIMEOUT_MS,
 		)
 
-		expect(chatRequests()).toHaveLength(1)
+		expect(chatRequests(fixture)).toHaveLength(1)
+	})
+
+	it("starts a fix turn with the reported findings", async () => {
+		const sessionId = await newSession(fixture, fixture.workDir)
+		expect((await prompt(fixture, sessionId, "hello")).stopReason).toBe("end_turn")
+		expect(chatRequests(fixture)).toHaveLength(1)
+
+		expect((await prompt(fixture, sessionId, "/usage fix")).stopReason).toBe("end_turn")
+
+		await waitFor(
+			() => chatRequests(fixture).length,
+			(count) => count >= 2,
+			PROMPT_TIMEOUT_MS,
+		)
+		expect(JSON.stringify(chatRequests(fixture)[1].body)).toContain("The /usage report of this session flagged")
+		await waitFor(
+			() => fixture.client.agentTextBySession().get(sessionId) ?? "",
+			(text) => text.includes("Fix review complete."),
+			PROMPT_TIMEOUT_MS,
+		)
 	})
 })
