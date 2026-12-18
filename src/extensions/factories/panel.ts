@@ -202,8 +202,13 @@ export class FactoriesPanel {
 			if (version !== this.selectionVersion) return
 			this.detail = d
 			if (this.confirm) {
-				const freshOffer = offered(d).find((candidate) => sameOffer(candidate, this.confirm as ActionOffer))
-				if (freshOffer) this.confirm = freshOffer
+				const asked = this.confirm
+				const freshOffer = offered(d).find((candidate) => sameOffer(candidate, asked))
+				// A stage picked while the run was being checked stays picked if it is still offered.
+				const picked = asked.kind === "run" ? asked.next_stage : undefined
+				if (freshOffer?.kind === "run" && picked && freshOffer.stages?.includes(picked))
+					this.confirm = { ...freshOffer, next_stage: picked }
+				else if (freshOffer) this.confirm = freshOffer
 				else {
 					this.confirm = undefined
 					this.notice = "This action is no longer available for the current run."

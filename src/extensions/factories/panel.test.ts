@@ -921,6 +921,16 @@ it("continues a stopped run from a chosen stage and keeps start over as the seco
 	expect(f.answer).toHaveBeenCalledTimes(1)
 })
 
+it("keeps the picked stage when the run check finishes after the pick", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("c")
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.get).toHaveBeenCalled())
+	await vi.waitFor(() => expect(f.text()).not.toContain("Checking"))
+	expect(f.text()).toContain("Start a new run at build, keeping the work done so far?")
+})
+
 it("starts over without a stage", async () => {
 	const f = fixture([stoppedAtThree])
 	await f.view.refresh()
