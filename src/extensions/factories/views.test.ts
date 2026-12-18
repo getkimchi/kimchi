@@ -8,6 +8,7 @@ import {
 	runtimeConfigFixture,
 } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
+import type { Detail } from "./client.js"
 import { catalogView, checkLines, confirmation, coordinationLines, historyLines, offered } from "./views.js"
 
 it("shows the reviewed stage once and keeps wrapped check links indented", () => {
@@ -142,4 +143,44 @@ it("identifies the asking child flow rather than triage when confirming from a c
 	).lines.map(stripVTControlCharacters)
 	expect(fromRuns.join("\n")).toContain("api continues at verify with your note.")
 	expect(fromRuns.join("\n")).not.toContain("triage")
+})
+
+it("offers continue first for a stopped run, then start over, with the stages only when several are allowed", () => {
+	const [run] = factoryRuns()
+	const stopped = { ...run, pending_approval: undefined, successor_run_id: undefined }
+	const labels = (allowed_actions: Detail["allowed_actions"]) =>
+		offered({ ...stopped, allowed_actions }).map((o) => (o.kind === "run" ? [o.action, o.next_stage, o.stages] : []))
+	expect(labels([{ action: "restart" }, { action: "continue", next_stage: "verify", stages: ["verify"] }])).toEqual([
+		["continue", "verify", ["verify"]],
+		["restart", undefined, undefined],
+	])
+	expect(labels([{ action: "restart" }])).toEqual([["restart", undefined, undefined]])
+	expect(
+		offered({ ...stopped, successor_run_id: "next", allowed_actions: [{ action: "continue", next_stage: "verify" }] }),
+	).toEqual([])
+})
+
+it("asks in plain words where the new run starts and marks the chosen stage", () => {
+	const [run] = factoryRuns()
+	const detail = { ...run, pending_approval: undefined }
+	const offer = {
+		kind: "run" as const,
+		action: "continue" as const,
+		next_stage: "build",
+		stages: ["verify", "build", "plan"],
+	}
+	const screen = confirmation(testTheme, detail, offer, "", undefined, 70, 40, (lines) => ({ lines, atEnd: true }))
+		.lines.map(stripVTControlCharacters)
+		.join("\n")
+	expect(screen).toContain("Start a new run at build, keeping the work done so far?")
+	expect(screen).toContain("› build")
+	expect(screen).toContain("  verify")
+	expect(screen).toContain("↑/↓  Choose stage")
+	const single = confirmation(testTheme, detail, { ...offer, stages: ["build"] }, "", undefined, 70, 40, (lines) => ({
+		lines,
+		atEnd: true,
+	}))
+		.lines.map(stripVTControlCharacters)
+		.join("\n")
+	expect(single).not.toContain("Choose stage")
 })

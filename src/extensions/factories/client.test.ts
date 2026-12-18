@@ -311,6 +311,39 @@ describe("factory client (direct REST API)", () => {
 		)
 	})
 
+	it.each([
+		["with several stages", { nextStage: "verify", stages: ["verify", "build", "plan"] }, ["verify", "build", "plan"]],
+		["without stages", { nextStage: "verify" }, ["verify"]],
+		["with an empty list", { nextStage: "verify", stages: [] }, ["verify"]],
+	])("reads the continue offer %s", async (_name, offer, stages) => {
+		const raw = {
+			id: RUN_ID,
+			allowedActions: [{ action: "FACTORY_RUN_ACTION_CONTINUE", ...offer }, { action: "restart" }],
+		}
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => jsonResponse(raw)),
+		)
+		const detail = await factoryClient(session()).get(RUN_ID)
+		expect(detail.allowed_actions).toEqual([
+			{ action: "continue", next_stage: "verify", stages },
+			{ action: "restart" },
+		])
+	})
+
+	it("sends continueAt only when continuing", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ successorRunId: "new-id-1234" }))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		expect(await client.answer("continue", selected, "again", "build")).toBe("Restarted as new-id-1 at build.")
+		expect(await client.answer("restart", selected, "again", "build")).toBe("Restarted as new-id-1.")
+		const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+		expect(bodies).toEqual([{ note: "again", continueAt: "build" }, { note: "again" }])
+		await expect(client.answer("continue", selected)).rejects.toThrow("Choose a stage")
+	})
+
 	it("marks already-restarted and replayed answers and rejects invalid receipts", async () => {
 		const fetchMock = vi
 			.fn<typeof globalThis.fetch>()

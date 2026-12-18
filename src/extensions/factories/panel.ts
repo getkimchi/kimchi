@@ -244,7 +244,10 @@ export class FactoriesPanel {
 		this.confirm = undefined
 		this.submitting = true
 		this.notice = ""
-		this.loading = offer.kind === "run" && offer.action === "restart" ? "Requesting restart…" : "Sending answer…"
+		this.loading =
+			offer.kind === "run" && (offer.action === "restart" || offer.action === "continue")
+				? "Requesting restart…"
+				: "Sending answer…"
 		this.tui.requestRender()
 		let notice = ""
 		try {
@@ -259,7 +262,10 @@ export class FactoriesPanel {
 					this.note,
 				)
 			} else {
-				notice = await this.client.answer(offer.action, d, this.note)
+				notice =
+					offer.action === "continue"
+						? await this.client.answer(offer.action, d, this.note, offer.next_stage)
+						: await this.client.answer(offer.action, d, this.note)
 			}
 		} catch (error) {
 			notice = words(error)
@@ -310,7 +316,15 @@ export class FactoriesPanel {
 		}
 		if (this.confirm) {
 			const allowNote = this.confirm.kind === "coordination" || this.confirm.action !== "approve"
-			if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
+			const offer = this.confirm
+			const stages = offer.kind === "run" ? (offer.stages ?? []) : []
+			const step =
+				matchesKey(key, "up") || matchesKey(key, "k") ? -1 : matchesKey(key, "down") || matchesKey(key, "j") ? 1 : 0
+			if (offer.kind === "run" && step && stages.length > 1) {
+				const to = Math.max(0, Math.min(stages.length - 1, stages.indexOf(offer.next_stage ?? "") + step))
+				this.confirm = { ...offer, next_stage: stages[to] }
+				this.tui.requestRender()
+			} else if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
 				void this.send(this.confirm, this.detail)
 			else if (this.detail && allowNote && matchesKey(key, "e") && !isKeyRepeat(key)) {
 				const input = new Input({ prompt: "Note  " })

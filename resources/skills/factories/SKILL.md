@@ -10,7 +10,7 @@ Inspect and manage factory runs, multi-repo tickets, approvals, coordination req
 ## Tool naming and `/factories`
 
 - `factory-mcp` tools may be exposed unprefixed (`list_factories`, `get_factory`, `list_runs`, `get_ticket`, `get_run`, `get_step`, `approve_run`, `decline_run`, `answer_coordination`, `restart_run`, `get_settings`, `update_settings`) or gateway-prefixed as `<connName>_<tool>` (for example `factory_list_runs`, `factory_get_ticket`, or invoked through the `mcp` gateway tool). Always call the exact tool names registered in the active session.
-- Point the user to the native `/factories` command in interactive terminal sessions when they want to browse the queue visually, inspect stage workflows or the catalog tab, or confirm approvals, coordination answers, or restarts directly in the TUI (or when MCP access is read-only).
+- Point the user to the native `/factories` command in interactive terminal sessions when they want to browse the queue visually, inspect stage workflows or the catalog tab, or confirm approvals, coordination answers, or restarts directly in the TUI (or when MCP access is read-only). For a stopped run the panel offers `c` Continue (a new run that keeps the work done so far; ↑/↓ picks which allowed stage it starts at) before `r` Restart (start over).
 
 ## Safety invariants
 

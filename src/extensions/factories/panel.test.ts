@@ -896,3 +896,36 @@ it("evicts cached details and refreshes when a list refresh happens during an in
 	expect(f.text(80)).not.toContain("[a] Approve repo")
 	expect(f.text(80)).not.toContain("[d] Decline repo")
 })
+
+const stoppedAtThree: Detail = {
+	...stopped,
+	allowed_actions: [
+		{ action: "restart" },
+		{ action: "continue", next_stage: "verify", stages: ["verify", "build", "plan"] },
+	],
+}
+
+it("continues a stopped run from a chosen stage and keeps start over as the second action", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	expect(f.text()).toMatch(/\[c\] Continue\s+\[r\] Restart/)
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at verify, keeping the work done so far?"))
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("k")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at build, keeping the work done so far?"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("continue", stoppedAtThree, "", "build"))
+	expect(f.answer).toHaveBeenCalledTimes(1)
+})
+
+it("starts over without a stage", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("r")
+	await vi.waitFor(() => expect(f.text()).toContain("from the beginning"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("restart", stoppedAtThree, ""))
+})
