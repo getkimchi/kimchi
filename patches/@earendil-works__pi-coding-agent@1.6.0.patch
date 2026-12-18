@@ -1535,7 +1535,7 @@ index ab5cfccc3a90939e533b9118122189507a7af326..004f07bae5da2963f9379b41b449f081
  export { readStoredCredential } from "./core/auth-storage.js";
  // Compaction
 diff --git a/dist/modes/interactive/bug-report.js b/dist/modes/interactive/bug-report.js
-index 3918684c7c71d493d977745c8e86d5b7bcb843e1..6231c0eb01399ae1001f73e8c0fddb8e37173ac2 100644
+index 3918684c7c71d493d977745c8e86d5b7bcb843e1..2f0dd5ce41112f56d6200bcfb00146fb4b486eb6 100644
 --- a/dist/modes/interactive/bug-report.js
 +++ b/dist/modes/interactive/bug-report.js
 @@ -10,7 +10,16 @@ import { ExtensionEditorComponent } from "./components/extension-editor.js";
@@ -1622,6 +1622,14 @@ index 3918684c7c71d493d977745c8e86d5b7bcb843e1..6231c0eb01399ae1001f73e8c0fddb8e
          const provider = context.session.modelRuntime.getProvider(RADIUS_PROVIDER_ID);
          const token = provider
              ? getAuthCredential(await context.session.modelRuntime.getAuth(RADIUS_PROVIDER_ID, { minOAuthValidityMs: 5 * 60_000 }))
+@@ -182,6 +217,7 @@ function choose(context, title, options, description) {
+         component = new ExtensionSelectorComponent(title, options, finish, () => finish(), {
+             tui: context.ui,
+             description,
++            availableRows: context.availableRows,
+         });
+         showOverlay(context, component);
+     });
 diff --git a/dist/modes/interactive/components/branch-summary-message.js b/dist/modes/interactive/components/branch-summary-message.js
 index 0cbe08181cd66ac3aaba82fd319e2262f603a324..c809c3808d7f604487a7571304a3b1eea6375b27 100644
 --- a/dist/modes/interactive/components/branch-summary-message.js
@@ -1661,11 +1669,33 @@ index 1c120bdc65cde4edaf547fc8c9f11c1dcaec647b..7c766c48bf8df157309680d31e8f03b1
          this.rebuild();
      }
      setExpanded(expanded) {
+diff --git a/dist/modes/interactive/components/extension-input.d.ts b/dist/modes/interactive/components/extension-input.d.ts
+index f0496ada111d33ca0b1b827187d102ed86055a24..cad8fe2ab88a1710d22455d1d1a9fa07bb16b344 100644
+--- a/dist/modes/interactive/components/extension-input.d.ts
++++ b/dist/modes/interactive/components/extension-input.d.ts
+@@ -7,6 +7,8 @@ export interface ExtensionInputOptions {
+     timeout?: number;
+     initialValue?: string;
+     description?: string;
++    /** [kimchi] Rows the dialog may occupy here (the dock's real allocation); defaults to the terminal height. */
++    availableRows?: (width: number) => number;
+ }
+ export declare class ExtensionInputComponent extends Container implements Focusable {
+     private input;
+@@ -16,6 +18,8 @@ export declare class ExtensionInputComponent extends Container implements Focusa
+     private baseTitle;
+     private countdown;
+     private _focused;
++    /** [kimchi] True while the prompt is windowed: page keys scroll it instead of the transcript. */
++    readonly capturesViewportInput: boolean;
+     get focused(): boolean;
+     set focused(value: boolean);
+     constructor(title: string, _placeholder: string | undefined, onSubmit: (value: string) => void, onCancel: () => void, opts?: ExtensionInputOptions);
 diff --git a/dist/modes/interactive/components/extension-input.js b/dist/modes/interactive/components/extension-input.js
-index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..787f3d0f5a709e426e0faffd08acfbe205ae1f32 100644
+index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..073a88a6d5b593aaf22205655f4648717637726a 100644
 --- a/dist/modes/interactive/components/extension-input.js
 +++ b/dist/modes/interactive/components/extension-input.js
-@@ -6,6 +6,7 @@ import { theme } from "../theme/theme.js";
+@@ -6,13 +6,17 @@ import { theme } from "../theme/theme.js";
  import { CountdownTimer } from "./countdown-timer.js";
  import { DynamicBorder } from "./dynamic-border.js";
  import { keyHint } from "./keybinding-hints.js";
@@ -1673,8 +1703,9 @@ index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..787f3d0f5a709e426e0faffd08acfbe2
  export class ExtensionInputComponent extends Container {
      input;
      onSubmitCallback;
-@@ -13,6 +14,8 @@ export class ExtensionInputComponent extends Container {
+     onCancelCallback;
      titleText;
++    descriptionText;
      baseTitle;
      countdown;
 +    titleScroll;
@@ -1682,24 +1713,38 @@ index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..787f3d0f5a709e426e0faffd08acfbe2
      // Focusable implementation - propagate to input for IME cursor positioning
      _focused = false;
      get focused() {
-@@ -31,6 +34,8 @@ export class ExtensionInputComponent extends Container {
+@@ -31,10 +35,16 @@ export class ExtensionInputComponent extends Container {
          this.addChild(new Spacer(1));
          this.titleText = new Text(theme.fg("accent", title), 1, 0);
          this.addChild(this.titleText);
 +        this.tui = opts?.tui;
-+        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui);
          if (opts?.description) {
              this.addChild(new Spacer(1));
-             this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
-@@ -48,7 +53,16 @@ export class ExtensionInputComponent extends Container {
+-            this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
++            this.descriptionText = new Text(theme.fg("text", opts.description), 1, 0);
++            this.addChild(this.descriptionText);
+         }
++        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui, {
++            descriptionText: this.descriptionText,
++            availableRows: opts?.availableRows,
++        });
+         this.addChild(new Spacer(1));
+         if (opts?.timeout && opts.timeout > 0 && opts.tui) {
+             this.countdown = new CountdownTimer(opts.timeout, opts.tui, (s) => this.titleText.setText(theme.fg("accent", `${this.baseTitle} (${s}s)`)), () => this.onCancelCallback());
+@@ -48,7 +58,21 @@ export class ExtensionInputComponent extends Container {
          this.addChild(new Spacer(1));
          this.addChild(new DynamicBorder());
      }
 +    render(width) {
-+        // [kimchi] Window the title so the dialog never grows past the terminal
-+        // (the editor dock slices an over-tall component from the bottom,
++        // [kimchi] Window the prompt text so the dialog fits the rows the dock
++        // gives it (the dock clips an over-tall component from the bottom,
 +        // which would hide the input field and key hints).
 +        return this.titleScroll.renderWithWindow(width, () => super.render(width));
++    }
++    /** [kimchi] A windowed dialog consumes page keys, so fullscreen does not
++     *  scroll the transcript under it while the user pages the prompt. */
++    get capturesViewportInput() {
++        return this.titleScroll.visible > 0;
 +    }
      handleInput(keyData) {
 +        // [kimchi] A windowed title scrolls before the input consumes the key.
@@ -1708,8 +1753,30 @@ index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..787f3d0f5a709e426e0faffd08acfbe2
          const kb = getKeybindings();
          if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
              this.onSubmitCallback(this.input.getValue());
+diff --git a/dist/modes/interactive/components/extension-selector.d.ts b/dist/modes/interactive/components/extension-selector.d.ts
+index 0d6059b886676a710437363af218f469d4e01a88..668f280da256594cb5cc4d9bd2090de529985e10 100644
+--- a/dist/modes/interactive/components/extension-selector.d.ts
++++ b/dist/modes/interactive/components/extension-selector.d.ts
+@@ -8,6 +8,8 @@ export interface ExtensionSelectorOptions {
+     timeout?: number;
+     onToggleToolsExpanded?: () => void;
+     description?: string;
++    /** [kimchi] Rows the dialog may occupy here (the dock's real allocation); defaults to the terminal height. */
++    availableRows?: (width: number) => number;
+ }
+ export declare class ExtensionSelectorComponent extends Container {
+     private options;
+@@ -19,6 +21,8 @@ export declare class ExtensionSelectorComponent extends Container {
+     private baseTitle;
+     private countdown;
+     private onToggleToolsExpanded;
++    /** [kimchi] True while the prompt is windowed: page keys scroll it instead of the transcript. */
++    readonly capturesViewportInput: boolean;
+     constructor(title: string, options: string[], onSelect: (option: string) => void, onCancel: () => void, opts?: ExtensionSelectorOptions);
+     private updateList;
+     handleInput(keyData: string): void;
 diff --git a/dist/modes/interactive/components/extension-selector.js b/dist/modes/interactive/components/extension-selector.js
-index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c17eae7d9 100644
+index 8a52dcee06b47756d3d35d59a1751e41520c5990..c4e6447e666bb60d8d81a786a45ea9d8db9aac66 100644
 --- a/dist/modes/interactive/components/extension-selector.js
 +++ b/dist/modes/interactive/components/extension-selector.js
 @@ -2,11 +2,12 @@
@@ -1726,7 +1793,11 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c
  export class ExtensionSelectorComponent extends Container {
      options;
      selectedIndex = 0;
-@@ -17,6 +18,9 @@ export class ExtensionSelectorComponent extends Container {
+@@ -14,9 +15,13 @@ export class ExtensionSelectorComponent extends Container {
+     onSelectCallback;
+     onCancelCallback;
+     titleText;
++    descriptionText;
      baseTitle;
      countdown;
      onToggleToolsExpanded;
@@ -1736,16 +1807,25 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c
      constructor(title, options, onSelect, onCancel, opts) {
          super();
          this.options = options;
-@@ -28,6 +32,8 @@ export class ExtensionSelectorComponent extends Container {
+@@ -28,10 +33,16 @@ export class ExtensionSelectorComponent extends Container {
          this.addChild(new Spacer(1));
          this.titleText = new Text(theme.fg("accent", theme.bold(title)), 1, 0);
          this.addChild(this.titleText);
 +        this.tui = opts?.tui;
-+        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui);
          if (opts?.description) {
              this.addChild(new Spacer(1));
-             this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
-@@ -50,7 +56,7 @@ export class ExtensionSelectorComponent extends Container {
+-            this.addChild(new Text(theme.fg("text", opts.description), 1, 0));
++            this.descriptionText = new Text(theme.fg("text", opts.description), 1, 0);
++            this.addChild(this.descriptionText);
+         }
++        this.titleScroll = new PromptTitleWindow(this.titleText, this.tui, {
++            descriptionText: this.descriptionText,
++            availableRows: opts?.availableRows,
++        });
+         this.addChild(new Spacer(1));
+         if (opts?.timeout && opts.timeout > 0 && opts.tui) {
+             this.countdown = new CountdownTimer(opts.timeout, opts.tui, (s) => this.titleText.setText(theme.fg("accent", theme.bold(`${this.baseTitle} (${s}s)`))), () => this.onCancelCallback());
+@@ -50,7 +61,7 @@ export class ExtensionSelectorComponent extends Container {
      }
      updateList() {
          this.listContainer.clear();
@@ -1754,28 +1834,34 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c
          // Center the window on the selection, then clamp it to the list boundaries.
          const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.options.length - maxVisible));
          const endIndex = Math.min(startIndex + maxVisible, this.options.length);
-@@ -66,7 +72,30 @@ export class ExtensionSelectorComponent extends Container {
+@@ -66,7 +77,36 @@ export class ExtensionSelectorComponent extends Container {
              this.listContainer.addChild(new Text(scrollInfo, 0, 0));
          }
      }
 +    render(width) {
-+        // [kimchi] Window the title (and, if that is not enough, the option
-+        // list) so the dialog never grows past the terminal: the editor dock
-+        // slices an over-tall component from the bottom, which would hide the
++        // [kimchi] Window the prompt text (and, if that is not enough, the
++        // option list) so the dialog fits the rows the dock gives it: the dock
++        // clips an over-tall component from the bottom, which would hide the
 +        // options and key hints under a long prompt (e.g. a large bash command
 +        // in a permission prompt).
-+        this.listWindow = 10;
-+        let lines = this.titleScroll.renderWithWindow(width, () => super.render(width));
-+        const rows = this.tui?.terminal?.rows ?? 0;
-+        if (rows > 0 && lines.length > rows && this.listWindow > 1) {
-+            // The fixed parts alone overflow: shrink the option window so
-+            // every choice stays reachable (up/down scroll it as before).
-+            this.listWindow = Math.max(1, this.listWindow - (lines.length - rows));
-+            this.updateList();
-+            // The freed rows go back to the title window.
-+            lines = this.titleScroll.renderWithWindow(width, () => super.render(width));
-+        }
-+        return lines;
++        this.listWindow = Math.min(10, Math.max(1, this.options.length));
++        return this.titleScroll.renderWithWindow(width, () => super.render(width), (overflow) => this.shrinkList(overflow));
++    }
++    /** [kimchi] Give up one option row so the dialog fits, then let the caller
++     *  re-measure: counting rows by hand misses wrapped labels and the
++     *  (selected/total) indicator the list adds when it is windowed. */
++    shrinkList(_overflow) {
++        const shown = Math.min(this.listWindow, this.options.length);
++        if (shown <= 1)
++            return false;
++        this.listWindow = shown - 1;
++        this.updateList();
++        return true;
++    }
++    /** [kimchi] A windowed dialog consumes page keys, so fullscreen does not
++     *  scroll the transcript under it while the user pages the prompt. */
++    get capturesViewportInput() {
++        return this.titleScroll.visible > 0;
 +    }
      handleInput(keyData) {
 +        // [kimchi] A windowed title scrolls before option navigation, so a
@@ -1785,7 +1871,7 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..5c9cf209c20132075934e3138438c70c
          const kb = getKeybindings();
          if (kb.matches(keyData, "app.tools.expand")) {
              this.onToggleToolsExpanded?.();
-@@ -87,6 +116,16 @@ export class ExtensionSelectorComponent extends Container {
+@@ -87,6 +127,16 @@ export class ExtensionSelectorComponent extends Container {
          else if (kb.matches(keyData, "tui.select.cancel")) {
              this.onCancelCallback();
          }
@@ -1919,102 +2005,225 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
 diff --git a/dist/modes/interactive/components/prompt-scroll.js b/dist/modes/interactive/components/prompt-scroll.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..0370a8cd0a0d66ae562cd6c016a4e4eb0fd2462c
+index 0000000000000000000000000000000000000000..f0f7c923dc1e42e81fd5c012dda28ae55d05a606
 --- /dev/null
 +++ b/dist/modes/interactive/components/prompt-scroll.js
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,233 @@
 +/**
-+ * [kimchi] Scroll window for extension dialog titles.
++ * [kimchi] Scroll window for extension dialog prompt text.
 + *
-+ * The editor dock hands an inline dialog its natural height and slices it from
-+ * the bottom, so a dialog whose title is taller than the terminal loses its
-+ * options and key hints — the parts the user answers with. This helper windows
-+ * the title instead: the consumer renders once at its natural height to
-+ * measure, and when that overflows the terminal the wrapped title is sliced to
-+ * the remaining rows and shown with a range hint the user can scroll through
-+ * (shift+↑/↓ or pageUp/pageDown — the keys the questionnaire form uses).
++ * Inline dialogs live in the editor dock, which gives them their natural height
++ * and clips what does not fit (in fullscreen the dock shares the screen with a
++ * transcript, widgets and the footer; in regular mode the bottom of the screen
++ * is the cut line). An over-tall dialog therefore loses its options and key
++ * hints — the parts the user answers with. This helper windows the dialog's
++ * prompt text (title, plus the optional description) instead: the consumer
++ * renders once at natural height to measure, and when that overflows the
++ * available rows the wrapped text is sliced to the remaining rows and shown
++ * with a range hint the user can scroll through (shift+↑/↓ or pageUp/pageDown —
++ * the keys the questionnaire form uses).
 + *
 + * The helper owns the window state; the consumer only routes render() through
-+ * renderWithWindow() and offers handleScrollKey() first in handleInput().
++ * renderWithWindow(), offers handleScrollKey() first in handleInput(), and
++ * exposes `capturesViewportInput` while windowed (fullscreen routes page keys
++ * to the transcript unless the focused component claims them).
 + */
 +import { Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 +import { theme } from "../theme/theme.js"
 +
 +const RESET = "\x1b[0m"
++/** Upper bound on fit iterations: option lists are short and each pass removes
++ *  at least one row, so this is a runaway guard, not a normal limit. */
++const MAX_FIT_ATTEMPTS = 64
++
++function wrapLines(text, width) {
++	// The Text components render [] for empty/whitespace-only text; match that.
++	if (!text || text.trim() === "") return []
++	return wrapTextWithAnsi(text.replace(/\t/g, "   "), width)
++}
 +
 +export class PromptTitleWindow {
-+	constructor(titleText, tui) {
++	constructor(titleText, tui, options = {}) {
 +		this.titleText = titleText
++		this.descriptionText = options.descriptionText
 +		this.tui = tui
-+		/** Un-windowed title text adopted from the Text component. */
++		this.availableRows = typeof options.availableRows === "function" ? options.availableRows : undefined
++		/** Un-windowed title/description text adopted from the Text components. */
 +		this.full = undefined
-+		/** Windowed text last applied to the Text component. */
++		this.descFull = undefined
++		/** Windowed text last applied to the Text components. */
 +		this.applied = undefined
++		this.descApplied = undefined
 +		/** First visible wrapped line. Clamped, never reset, so a countdown
 +		 *  tick that rewrites the title does not yank the user's scroll. */
 +		this.offset = 0
 +		/** Wrapped lines in the current window; 0 when not windowed. */
 +		this.visible = 0
-+		this.wrappedSource = undefined
 +		this.wrappedWidth = 0
-+		this.wrappedLines = []
++		this.wrappedTitle = []
++		this.wrappedDesc = []
++		this.wrappedTitleSource = undefined
++		this.wrappedDescSource = undefined
 +	}
 +
-+	/** Adopt a title set from outside (constructor or countdown tick): a text
-+	 *  that differs from the last window we applied is a fresh full title. */
++	/** Adopt text set from outside (constructor or countdown tick): a text
++	 *  that differs from the last window we applied is a fresh full text. */
 +	adopt() {
 +		if (this.titleText.text !== this.applied) this.full = this.titleText.text
++		if (this.descriptionText && this.descriptionText.text !== this.descApplied) {
++			this.descFull = this.descriptionText.text
++		}
++	}
++
++	/** Rows the dialog may occupy here. The host supplies the dock's real
++	 *  allocation (terminal rows minus the other dock members); without it,
++	 *  fall back to the terminal height. */
++	resolveRows(width) {
++		if (this.availableRows) {
++			const rows = this.availableRows(width)
++			if (Number.isFinite(rows) && rows > 0) return rows
++		}
++		return this.tui?.terminal?.rows ?? 0
++	}
++
++	/** Content width of the prompt Text components (they render with paddingX = 1). */
++	contentWidthFor(width) {
++		return Math.max(1, width - 2)
++	}
++
++	wrapTexts(width) {
++		const contentWidth = this.contentWidthFor(width)
++		const titleSource = this.full ?? ""
++		const descSource = this.descFull ?? ""
++		if (this.wrappedWidth !== contentWidth || this.wrappedTitleSource !== titleSource) {
++			this.wrappedTitle = wrapLines(titleSource, contentWidth)
++			this.wrappedTitleSource = titleSource
++		}
++		if (this.wrappedWidth !== contentWidth || this.wrappedDescSource !== descSource) {
++			this.wrappedDesc = wrapLines(descSource, contentWidth)
++			this.wrappedDescSource = descSource
++		}
++		this.wrappedWidth = contentWidth
++		return { titleLines: this.wrappedTitle, descLines: this.wrappedDesc, contentWidth }
++	}
++
++	/** The range hint for a window; prefer the richest form that fits on one
++	 *  line at this width (narrow panes fall back to a compact form). */
++	pickHint(offset, keep, total, contentWidth) {
++		const end = offset + keep
++		const candidates = [
++			` … ${offset + 1}-${end} of ${total} (shift+↑/↓ to scroll)`,
++			` … ${offset + 1}-${end}/${total} (shift+↑/↓)`,
++			` … ${offset + 1}-${end}/${total}`,
++		]
++		let best
++		for (const text of candidates) {
++			const styled = theme.fg("muted", text)
++			const lines = wrapTextWithAnsi(styled, contentWidth).length
++			if (!best || lines < best.lines) best = { styled, lines }
++			if (lines <= 1) break
++		}
++		return best
++	}
++
++	/** Largest window (in prompt lines) that fits `windowRows` alongside its
++	 *  hint, with the range hint wrapped at the content width. */
++	pickWindow(total, windowRows, contentWidth) {
++		for (let keep = Math.min(total, windowRows - 1); keep >= 1; keep--) {
++			const offset = Math.max(0, Math.min(this.offset, total - keep))
++			const hint = this.pickHint(offset, keep, total, contentWidth)
++			if (keep + hint.lines <= windowRows) return { keep, offset, hint }
++		}
++		return undefined
++	}
++
++	setTitle(text) {
++		this.applied = text
++		this.titleText.setText(text)
++	}
++
++	setDesc(text) {
++		this.descApplied = text
++		this.descriptionText?.setText(text)
++	}
++
++	/** Apply full (un-windowed) text to the prompt components. */
++	applyFullTexts() {
++		if (this.titleText.text !== this.full) this.titleText.setText(this.full)
++		if (this.descriptionText && this.descriptionText.text !== this.descFull) {
++			this.descriptionText.setText(this.descFull)
++		}
++	}
++
++	/** Apply the chosen window across the title and description components.
++	 *  The hint sits at the end of whichever component holds the window's last line. */
++	applyWindow(picked, titleLines, descLines) {
++		const end = picked.offset + picked.keep
++		const titleEnd = titleLines.length
++		const titleSlice = []
++		const descSlice = []
++		for (let i = picked.offset; i < end; i++) {
++			if (i < titleEnd) titleSlice.push(titleLines[i])
++			else descSlice.push(descLines[i - titleEnd])
++		}
++		this.offset = picked.offset
++		this.visible = picked.keep
++		if (descSlice.length > 0) {
++			this.setTitle(titleSlice.join("\n"))
++			this.setDesc(`${descSlice.join("\n")}${RESET}\n${picked.hint.styled}`)
++		} else {
++			this.setTitle(`${titleSlice.join("\n")}${RESET}\n${picked.hint.styled}`)
++			if (this.descriptionText) this.setDesc("")
++		}
 +	}
 +
 +	/**
-+	 * Render the consumer at `width`, windowing the title when the result
-+	 * would overflow the terminal. `renderBody` must render the consumer
-+	 * component; it is called a second time only when windowing applies.
++	 * Render the consumer at `width`, windowing the prompt text when the result
++	 * would overflow the available rows.
++	 *
++	 * `renderBody` renders the consumer component. `shrinkBody(overflow)` is
++	 * optional: when the prompt text alone cannot absorb the overflow, it is
++	 * asked to give up body rows (e.g. shrink an option list) and return
++	 * whether it changed anything; the dialog is then re-measured, so wrapped
++	 * option labels and indicator rows are accounted for by construction.
 +	 */
-+	renderWithWindow(width, renderBody) {
++	renderWithWindow(width, renderBody, shrinkBody) {
 +		this.adopt()
-+		const rows = this.tui?.terminal?.rows ?? 0
-+		if (!this.full || rows <= 0) {
++		const rows = this.resolveRows(width)
++		const hasText = !!(this.full && this.full.trim()) || !!(this.descFull && this.descFull.trim())
++		if (!hasText || rows <= 0) {
 +			this.visible = 0
 +			return renderBody()
 +		}
-+		// Measure the natural height with the full title applied.
-+		if (this.titleText.text !== this.full) this.titleText.setText(this.full)
-+		const lines = renderBody()
-+		if (lines.length <= rows) {
-+			this.visible = 0
-+			return lines
++		for (let attempt = 0; attempt < MAX_FIT_ATTEMPTS; attempt++) {
++			// Measure with the full prompt text applied.
++			this.applyFullTexts()
++			const lines = renderBody()
++			if (lines.length <= rows) {
++				this.visible = 0
++				return lines
++			}
++			const { titleLines, descLines, contentWidth } = this.wrapTexts(width)
++			const total = titleLines.length + descLines.length
++			const fixed = lines.length - total
++			const picked = this.pickWindow(total, rows - fixed, contentWidth)
++			if (picked) {
++				this.applyWindow(picked, titleLines, descLines)
++				return renderBody()
++			}
++			// The prompt text alone cannot absorb the overflow: let the body
++			// give up rows, then re-measure.
++			if (!shrinkBody || !shrinkBody(lines.length - rows)) {
++				this.visible = 0
++				return lines
++			}
 +		}
-+		// The dialog overflows: window the wrapped title so the options and
-+		// key hints below it stay on screen.
-+		const contentWidth = Math.max(1, width - 2) // the title Text renders with paddingX = 1
-+		if (this.wrappedSource !== this.full || this.wrappedWidth !== contentWidth) {
-+			this.wrappedLines = wrapTextWithAnsi(this.full.replace(/\t/g, "   "), contentWidth)
-+			this.wrappedSource = this.full
-+			this.wrappedWidth = contentWidth
-+		}
-+		// Every overflowing line must go, plus one for the range hint line.
-+		const keep = this.wrappedLines.length - (lines.length - rows) - 1
-+		if (keep <= 0) {
-+			// The fixed parts alone overflow — nothing to window.
-+			this.visible = 0
-+			return lines
-+		}
-+		this.visible = keep
-+		const maxOffset = this.wrappedLines.length - keep
-+		if (this.offset > maxOffset) this.offset = maxOffset
-+		const end = this.offset + keep
-+		const hint = theme.fg(
-+			"muted",
-+			` … ${this.offset + 1}-${end} of ${this.wrappedLines.length} (shift+↑/↓ to scroll)`,
-+		)
-+		this.applied = `${this.wrappedLines.slice(this.offset, end).join("\n")}${RESET}\n${hint}`
-+		this.titleText.setText(this.applied)
++		this.visible = 0
 +		return renderBody()
 +	}
 +
-+	/** Consume a scroll key while the title is windowed; returns whether the
-+	 *  key was consumed (callers must not also treat it as navigation). */
++	/** Consume a scroll key while the prompt text is windowed; returns whether
++	 *  the key was consumed (callers must not also treat it as navigation). */
 +	handleScrollKey(keyData) {
 +		if (this.visible <= 0) return false
 +		let delta = 0
@@ -2023,7 +2232,8 @@ index 0000000000000000000000000000000000000000..0370a8cd0a0d66ae562cd6c016a4e4eb
 +		else if (matchesKey(keyData, Key.pageUp)) delta = -Math.max(1, this.visible)
 +		else if (matchesKey(keyData, Key.pageDown)) delta = Math.max(1, this.visible)
 +		if (delta === 0) return false
-+		const maxOffset = Math.max(0, this.wrappedLines.length - this.visible)
++		const total = this.wrappedTitle.length + this.wrappedDesc.length
++		const maxOffset = Math.max(0, total - this.visible)
 +		const next = Math.max(0, Math.min(this.offset + delta, maxOffset))
 +		if (next !== this.offset) {
 +			this.offset = next
@@ -2305,7 +2515,7 @@ index ec6a2f63b7478eb3025314fed81f22d7afee2250..1dfedb98f2e5732f7b77430f6a1f4808
          this.hideComponent = false;
          if (this.hasRendererDefinition()) {
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537f5592f1a 100644
+index cbd936501adcf0663f06ab29c1e5466207350f64..f33a8ff7bad9183be0cae68ba61e3df4c23bc055 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -547,7 +547,11 @@ export class InteractiveMode {
@@ -2432,7 +2642,65 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
          };
      }
      /**
-@@ -2565,6 +2646,10 @@ export class InteractiveMode {
+@@ -2294,6 +2375,39 @@ export class InteractiveMode {
+         this.programStatus.setBlocked("extension-dialog", top?.blocked);
+         this.ui.requestRender();
+     }
++    /**
++     * [kimchi] Rows available to an extension dialog in the editor slot.
++     *
++     * The dock lays out pending messages, status, widgets, the editor slot and
++     * the footer in one vertical stack; an over-tall dialog is clipped from the
++     * bottom, which pushes the footer and widgets out of view. Everything
++     * outside the dialog takes its natural height, and in the fullscreen
++     * layout the transcript keeps its one-row minimum.
++     */
++    extensionDialogAvailableRows(width) {
++        const rows = this.ui.terminal.rows;
++        if (!rows)
++            return rows;
++        let used = TuiLayouts.isViewportTUI(this.ui) ? 1 : 0;
++        for (const container of [
++            this.pendingMessagesContainer,
++            this.statusContainer,
++            this.widgetContainerAbove,
++            this.widgetContainerBelow,
++            this.footerContainer,
++        ]) {
++            if (!container)
++                continue;
++            try {
++                used += container.render(Math.max(1, width)).length;
++            }
++            catch {
++                // A sibling that cannot render right now must not break the
++                // dialog; leave its rows uncounted rather than fail the prompt.
++            }
++        }
++        return Math.max(1, rows - used);
++    }
+     /**
+      * Show a selector for extensions.
+      */
+@@ -2311,7 +2425,7 @@ export class InteractiveMode {
+             };
+             const onAbort = () => finish(undefined);
+             opts?.signal?.addEventListener("abort", onAbort, { once: true });
+-            const selector = new ExtensionSelectorComponent(title, options, (option) => finish(option), () => finish(undefined), { tui: this.ui, timeout: opts?.timeout, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
++            const selector = new ExtensionSelectorComponent(title, options, (option) => finish(option), () => finish(undefined), { tui: this.ui, timeout: opts?.timeout, onToggleToolsExpanded: () => this.toggleToolOutputExpansion(), availableRows: (width) => this.extensionDialogAvailableRows(width) });
+             this.pushExtensionDialog(selector, blocked);
+         });
+     }
+@@ -2347,7 +2461,7 @@ export class InteractiveMode {
+             };
+             const onAbort = () => finish(undefined);
+             opts?.signal?.addEventListener("abort", onAbort, { once: true });
+-            const input = new ExtensionInputComponent(title, placeholder, (value) => finish(value), () => finish(undefined), { tui: this.ui, timeout: opts?.timeout });
++            const input = new ExtensionInputComponent(title, placeholder, (value) => finish(value), () => finish(undefined), { tui: this.ui, timeout: opts?.timeout, availableRows: (width) => this.extensionDialogAvailableRows(width) });
+             this.pushExtensionDialog(input, { kind: "question", message: title });
+         });
+     }
+@@ -2565,6 +2679,10 @@ export class InteractiveMode {
          // Set up handlers on defaultEditor - they use this.editor for text access
          // so they work correctly regardless of which editor is active
          this.defaultEditor.onEscape = () => {
@@ -2443,7 +2711,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
              if (this.session.isStreaming) {
                  this.restoreQueuedMessagesToEditor({ abort: true });
              }
-@@ -2876,6 +2961,8 @@ export class InteractiveMode {
+@@ -2876,6 +2994,8 @@ export class InteractiveMode {
              // Normal message submission
              // First, move any pending bash components to chat
              this.flushPendingBashComponents();
@@ -2452,7 +2720,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
              if (this.onInputCallback) {
                  this.onInputCallback(text);
              }
-@@ -2940,14 +3027,24 @@ export class InteractiveMode {
+@@ -2940,14 +3060,24 @@ export class InteractiveMode {
                      this.ui.requestRender();
                  }
                  else if (event.entry.type === "compaction") {
@@ -2480,7 +2748,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
                      this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
                      this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));
                      if (event.entry.usage) {
-@@ -2979,6 +3076,11 @@ export class InteractiveMode {
+@@ -2979,6 +3109,11 @@ export class InteractiveMode {
                      this.ui.requestRender();
                  }
                  else if (event.message.role === "user") {
@@ -2492,7 +2760,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
                      this.addMessageToChat(event.message);
                      this.updatePendingMessagesDisplay();
                      this.ui.requestRender();
-@@ -3159,15 +3261,24 @@ export class InteractiveMode {
+@@ -3159,15 +3294,24 @@ export class InteractiveMode {
                          throw new Error("Completed compaction is missing from the session context");
                      }
                      this.chatContainer.clear();
@@ -2526,7 +2794,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
                      }
                      this.footer.invalidate();
                  }
-@@ -3302,6 +3413,55 @@ export class InteractiveMode {
+@@ -3302,6 +3446,55 @@ export class InteractiveMode {
          }
          this.chatContainer.addChild(component);
      }
@@ -2582,7 +2850,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
      addMessageToChat(message, options) {
          switch (message.role) {
              case "bashExecution": {
-@@ -3582,7 +3742,9 @@ export class InteractiveMode {
+@@ -3582,7 +3775,9 @@ export class InteractiveMode {
          this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
      }
      renderInitialMessages() {
@@ -2593,7 +2861,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
          this.renderSessionEntries(entries, {
              updateFooter: true,
              populateHistory: true,
-@@ -3603,7 +3765,7 @@ export class InteractiveMode {
+@@ -3603,7 +3798,7 @@ export class InteractiveMode {
          if (this.chatContainer.children.length > 0) {
              this.chatContainer.addChild(new Spacer(1));
          }
@@ -2602,7 +2870,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
      }
      async getUserInput() {
          const queuedInput = this.pendingUserInputs.shift();
-@@ -3619,7 +3781,8 @@ export class InteractiveMode {
+@@ -3619,7 +3814,8 @@ export class InteractiveMode {
      }
      rebuildChatFromMessages() {
          this.chatContainer.clear();
@@ -2612,7 +2880,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
      }
      // =========================================================================
      // Key handlers
-@@ -4449,16 +4612,53 @@ export class InteractiveMode {
+@@ -4449,16 +4645,53 @@ export class InteractiveMode {
              return { component: selector, focus: selector.getSettingsList() };
          });
      }
@@ -2668,7 +2936,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
              return;
          }
          this.selectThinkingLevel(level, false);
-@@ -4480,10 +4680,17 @@ export class InteractiveMode {
+@@ -4480,10 +4713,17 @@ export class InteractiveMode {
                  this.selectThinkingLevel(level, persist);
                  done();
              };
@@ -2688,7 +2956,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
              return { component: selector, focus: selector };
          });
      }
-@@ -4640,7 +4847,10 @@ export class InteractiveMode {
+@@ -4640,7 +4880,10 @@ export class InteractiveMode {
              };
              const defaultProvider = this.settingsManager.getDefaultProvider();
              const defaultModel = this.settingsManager.getDefaultModel();
@@ -2700,7 +2968,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
                  done();
                  this.ui.requestRender();
              }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
-@@ -5613,7 +5823,12 @@ export class InteractiveMode {
+@@ -5613,7 +5856,12 @@ export class InteractiveMode {
          const outputPath = this.getPathCommandArgument(text, "/export");
          try {
              if (outputPath?.endsWith(".jsonl")) {
@@ -2714,6 +2982,14 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..d1d465971fe4136337f2e5ba1e52e537
                  this.showStatus(`Session exported to: ${filePath}`);
              }
              else {
+@@ -5715,6 +5963,7 @@ export class InteractiveMode {
+             editorContainer: this.editorContainer,
+             editor: this.editor,
+             keybindings: this.keybindings,
++            availableRows: (width) => this.extensionDialogAvailableRows(width),
+             showStatus: (message) => this.showStatus(message),
+             showError: (message) => this.showError(message),
+         }, hint);
 diff --git a/dist/utils/zip.js b/dist/utils/zip.js
 index 3068af95e4a5b64bb5556ae316cb2021a696a06a..13fbaa87923e0735a8fb7f600c5cf0849fab6ad9 100644
 --- a/dist/utils/zip.js

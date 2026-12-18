@@ -225,3 +225,101 @@ it("a title re-set externally (countdown tick) is adopted without resetting the 
 	// survived: the window still starts at line 3, not back at line 1.
 	expect(hint).toContain("3-8 of 60")
 })
+
+it("shrinks the option list from the rendered count when long choices wrap", () => {
+	const rows = 24
+	const tui = makeTui(rows)
+	const longA = "A ".repeat(200).trim()
+	const longB = "B ".repeat(200).trim()
+	let picked: string | undefined
+	const sel = new ExtensionSelectorComponent("Pick", [longA, longB], (o) => (picked = o), vi.fn(), { tui })
+
+	const lines = sel.render(40)
+	expect(lines.length).toBeLessThanOrEqual(rows)
+	expect(plainLines(lines).some((l) => l.includes("A A"))).toBe(true)
+
+	// Only one wrapped choice fits; down arrow reaches the second.
+	sel.handleInput("\x1b[B")
+	const after = sel.render(40)
+	expect(after.length).toBeLessThanOrEqual(rows)
+	expect(plainLines(after).some((l) => l.includes("B B"))).toBe(true)
+	sel.handleInput("\r")
+	expect(picked).toBe(longB)
+})
+
+it("the wrapped scroll hint still fits narrow dialogs", () => {
+	for (const width of [30, 12]) {
+		const rows = 20
+		const tui = makeTui(rows)
+		const sel = new ExtensionSelectorComponent(longPrompt(60), ["Yes", "No"], vi.fn(), vi.fn(), { tui })
+		const lines = sel.render(width)
+		expect(lines.length).toBeLessThanOrEqual(rows)
+		const plain = plainLines(lines)
+		expect(plain.some((l) => /… \d+-\d+\/|of \d+/.test(l))).toBe(true)
+		expect(plain.some((l) => l.includes("Yes"))).toBe(true)
+	}
+})
+
+it("sizes the dialog to the dock allocation when the host supplies availableRows", () => {
+	const tui = makeTui(40)
+	let seenWidth: number | undefined
+	const sel = new ExtensionSelectorComponent(longPrompt(60), ["Yes", "No"], vi.fn(), vi.fn(), {
+		tui,
+		availableRows: (width: number) => {
+			seenWidth = width
+			return 12
+		},
+	})
+	const lines = sel.render(WIDTH)
+	expect(seenWidth).toBe(WIDTH)
+	// The terminal has 40 rows; the dock allocation of 12 is the cap.
+	expect(lines.length).toBeLessThanOrEqual(12)
+	expect(plainLines(lines).some((l) => l.includes("of 60"))).toBe(true)
+})
+
+it("claims fullscreen viewport page keys only while the prompt is windowed", () => {
+	const shortSel = new ExtensionSelectorComponent("Short", ["Yes", "No"], vi.fn(), vi.fn(), {
+		tui: makeTui(40),
+	})
+	shortSel.render(WIDTH)
+	expect(shortSel.capturesViewportInput).toBe(false)
+
+	const longSel = new ExtensionSelectorComponent(longPrompt(60), ["Yes", "No"], vi.fn(), vi.fn(), {
+		tui: makeTui(16),
+	})
+	expect(longSel.capturesViewportInput).toBe(false)
+	longSel.render(WIDTH)
+	expect(longSel.capturesViewportInput).toBe(true)
+
+	const input = new ExtensionInputComponent(longPrompt(60), undefined, vi.fn(), vi.fn(), { tui: makeTui(14) })
+	input.render(WIDTH)
+	expect(input.capturesViewportInput).toBe(true)
+})
+
+it("windows a long description (bug-report selector shape) and scrolls it", () => {
+	const rows = 20
+	const tui = makeTui(rows)
+	const description = Array.from({ length: 30 }, (_, i) => `Description line ${i}`).join("\n")
+	const sel = new ExtensionSelectorComponent(
+		"Bug report",
+		["File on GitHub", "Export as Zip", "Cancel"],
+		vi.fn(),
+		vi.fn(),
+		{ tui, description },
+	)
+	let lines = sel.render(WIDTH)
+	expect(lines.length).toBeLessThanOrEqual(rows)
+	const plain = plainLines(lines)
+	expect(plain.some((l) => l.includes("Bug report"))).toBe(true)
+	expect(plain.some((l) => l.includes("Cancel"))).toBe(true)
+	const before = plain.find((l) => l.includes("of ") && l.includes("scroll"))?.trim()
+	expect(before).toBeDefined()
+
+	sel.handleInput("\x1b[1;2B")
+	lines = sel.render(WIDTH)
+	expect(lines.length).toBeLessThanOrEqual(rows)
+	const after = plainLines(lines)
+		.find((l) => l.includes("of ") && l.includes("scroll"))
+		?.trim()
+	expect(after).not.toBe(before)
+})

@@ -106,3 +106,49 @@ test("an overflowing permission prompt scrolls its command and keeps the choices
 		},
 	)
 })
+
+test("in fullscreen the windowed prompt fits the dock and page keys scroll it", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "permission-prompt-scroll-fullscreen",
+			providerId: "kimchi-dev",
+			sessionTuiMode: "fullscreen",
+			models: [MAIN_MODEL],
+			env: { KIMCHI_PERMISSIONS: "default" },
+			responses: [
+				{
+					stream: ["Running the build steps."],
+					toolCalls: [{ function: { name: "bash", arguments: JSON.stringify({ command: LONG_COMMAND }) } }],
+				},
+				{ stream: ["Build finished."] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the build")
+			await waitForText(terminal, COMPOUND_CARD_HEADER, { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("compound approval card visible")
+
+			await waitForText(terminal, SCROLL_HINT, { full: false })
+			expect(viewText(terminal)).toContain(RUN_ALL_OPTION)
+			// The dock allocation keeps the footer (context/status line) visible
+			// while the dialog is on screen — the dialog windows to its slot.
+			expect(viewText(terminal)).toContain("for commands")
+			trace.step("hint, choices and footer visible")
+
+			const rangeBefore = windowRange(viewText(terminal))
+			expect(rangeBefore).toBeDefined()
+			// PageDown reaches the dialog instead of scrolling the transcript.
+			terminal.write("\x1b[6~")
+			await waitForText(terminal, (text) => {
+				const range = windowRange(text)
+				return range !== undefined && range !== rangeBefore
+			})
+			trace.step("pageDown scrolled the prompt window")
+
+			terminal.submit("")
+			await waitForText(terminal, "Build finished.", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("approved and follow-up streamed")
+		},
+	)
+})
