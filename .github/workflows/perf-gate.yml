@@ -25,6 +25,10 @@ on:
         description: Regenerate budgets.json from this run (uploaded as an artifact for review + commit)
         type: boolean
         default: false
+      allow_budget_increase:
+        description: Allow calibration to raise existing limits (for review before committing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +49,11 @@ jobs:
     # calibration context in _meta; recalibrate via the calibrate dispatch
     # when this label moves.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # Nightly and calibration runs also execute the heavy ledger lane (two
+    # 180s measured reps plus fixture warm/cache work); gate.py reaps that
+    # scenario at 45 min. A pull request runs the standard group only, which
+    # fits in the original 15 minutes, so the timeout tracks the lane.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 120 || 15 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -108,16 +116,23 @@ jobs:
         env:
           # Never interpolate workflow inputs directly into run: blocks.
           CALIBRATE: ${{ github.event.inputs.calibrate }}
+          ALLOW_INC: ${{ github.event.inputs.allow_budget_increase == 'true' && '--allow-budget-increase' || '' }}
+          SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
+          # The ledger budgets are calibrated against worker-mode reconciliation.
+          # Requesting it makes the gate verify the rep actually reconciled in
+          # the worker: a fallback to the in-session path measures a different
+          # implementation and must not pass those budgets.
+          KIMCHI_PERF_RECONCILE_MODE: worker
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "$CALIBRATE" = "true" ]; then
-            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS" $ALLOW_INC
           else
             # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
             # reps per scenario on a nightly run.
-            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS"
           fi
 
       - name: Upload recalibrated budgets

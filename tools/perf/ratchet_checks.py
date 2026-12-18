@@ -16,6 +16,7 @@ from unittest import mock
 
 # Import gate and ratchet from the same directory.
 sys.path.insert(0, os.path.dirname(__file__))
+import fixtures
 import gate
 import ratchet as _ratchet
 import stale_pr
@@ -71,29 +72,59 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
             "turn": {"instr": 1_000_000, "cycles": 0, "cpu_ms": 0},
             "peak_mem": 100_000_000,
         }
-    # idle: phase-1 and phase-2 buckets needed for all idle extractors.
-    return {
-        "scenario": "idle",
-        "ok": ok,
-        "counter": counter,
-        "host": host,
-        "buckets": [
-            # Phase 1, bucket 0: skipped by the instr/read_mb extractors.
-            {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0},
-            # Phase 1, bucket 1: counted.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0},
-            # Phase 2, bucket 0: skipped by stuck_instr/stuck_read_mb.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
-            # Phase 2, bucket 1: counted.
-            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
-             "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
-        ],
-        "pids_peak": 4,
-        "keylat_p95_ms": 5.0,
-    }
+    if scenario == "cold":
+        return {
+            "scenario": "cold",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "keylat_max_ms": 10.0,
+        }
+    if scenario == "ledger":
+        return {
+            "scenario": "ledger",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "fixture_generation": fixtures.LEDGER_GENERATION,
+            "buckets": [
+                # First bucket is skipped by every ledger extractor.
+                {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0, "disk_tree_r": 0,
+                 "disk_w": 0, "desc_disk_w": 0, "disk_tree_w": 0, "p": 1},
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0,
+                 "disk_tree_r": 2_000_000, "disk_w": 1_000_000, "desc_disk_w": 0,
+                 "disk_tree_w": 1_000_000, "p": 1},
+            ],
+            "keylat_p95_ms": 5.0,
+            "keylat_max_ms": 6.0,
+            "peak_mem": 100_000_000,
+        }
+    if scenario == "idle":
+        return {
+            "scenario": "idle",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "buckets": [
+                # Phase 1, bucket 0: skipped by the instr/read_mb extractors.
+                {"instr": 0, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 0, "desc_disk_r": 0},
+                # Phase 1, bucket 1: counted.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0},
+                # Phase 2, bucket 0: skipped by stuck_instr/stuck_read_mb.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+                # Phase 2, bucket 1: counted.
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "p": 2},
+            ],
+            "pids_peak": 4,
+            "keylat_p95_ms": 5.0,
+        }
+    raise AssertionError(f"unknown scenario {scenario!r}")
 
 
 def make_night(
@@ -203,7 +234,12 @@ class StepTableChecks(unittest.TestCase):
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
             "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+            "ledger": {"instr": 0.05, "read_mb": 0.05},
         })
+
+    def test_covers_every_gated_scenario(self):
+        self.assertEqual(set(_ratchet.SCENARIOS), set(gate.EXTRACTORS))
+        self.assertIn("ledger", gate.RATCHET_STEP)
 
     def test_keys_exist_and_are_ratio(self):
         """Test that all metrics in RATCHET_STEP exist in EXTRACTORS and are RATIO type."""
@@ -233,10 +269,11 @@ class NightChecks(unittest.TestCase):
     """Checks for the nightly run loader and validity classifier."""
 
     # Default budgets meta used by most tests.
-    _META = {"counter": "cgroup-instructions", "arch": "aarch64"}
+    _META = {"counter": "cgroup-instructions", "arch": "aarch64",
+             "ledger_generation": fixtures.LEDGER_GENERATION}
 
     def test_loads_index_and_records(self):
-        """load_nights returns 2 nights sorted by created_at, each with 3 scenarios."""
+        """load_nights returns 2 nights sorted by created_at with every scenario."""
         with tempfile.TemporaryDirectory() as tmp:
             e1 = make_night(tmp, "r1", "sha1", created_at="2024-01-02T00:00:00Z")
             e2 = make_night(tmp, "r2", "sha2", created_at="2024-01-01T00:00:00Z")
@@ -247,7 +284,7 @@ class NightChecks(unittest.TestCase):
             self.assertEqual(nights[0].run_id, "r2")
             self.assertEqual(nights[1].run_id, "r1")
             for n in nights:
-                self.assertEqual(set(n.records.keys()), {"session", "resume", "idle"})
+                self.assertEqual(set(n.records.keys()), set(_SCENARIOS))
                 for sc in _SCENARIOS:
                     self.assertEqual(len(n.records[sc]), 2)
 
@@ -487,24 +524,16 @@ class NightChecks(unittest.TestCase):
             for _, reason in invalid:
                 self.assertEqual(reason, "measured before the latest budgets.json change")
 
-    def test_extra_scenario_ignored(self):
-        """A ledger.jsonl in the artifact folder does not affect validity or values."""
+    def test_ledger_generation_must_match(self):
+        """A ledger night from another fixture generation cannot lower budgets."""
         with tempfile.TemporaryDirectory() as tmp:
             e = make_night(tmp, "r1", "sha1")
-            # Write a ledger.jsonl that load_nights must not load.
-            ledger_path = os.path.join(tmp, "r1", "ledger.jsonl")
-            with open(ledger_path, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"scenario": "ledger", "ok": False}) + "\n")
             index = _write_index(tmp, [e])
             nights = _ratchet.load_nights(tmp, index)
-            self.assertNotIn("ledger", nights[0].records)
-            reason = _ratchet.invalid_reason(
-                nights[0], self._META, None, True
-            )
-            self.assertIsNone(reason)
-            vals = _ratchet.night_values(nights[0])
-            ledger_keys = [k for k in vals if k[0] == "ledger"]
-            self.assertEqual(ledger_keys, [])
+            self.assertIsNone(_ratchet.invalid_reason(nights[0], self._META, None, True))
+            old_meta = dict(self._META, ledger_generation="old-generation")
+            reason = _ratchet.invalid_reason(nights[0], old_meta, None, True)
+            self.assertIn("ledger generation", reason)
 
     def test_night_values_median(self):
         """RATIO metrics use median across reps; ADD metrics use max."""
@@ -744,7 +773,16 @@ class DecideChecks(unittest.TestCase):
     # Base budgets that cover every EXTRACTORS metric with slack so that
     # individual tests only need to override the limits they care about.
     _BUDGETS = {
-        "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+        "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
+                  "ledger_generation": fixtures.LEDGER_GENERATION},
+        "cold": {"keylat_max_ms": {"limit": 1000.0}},
+        "ledger": {
+            "instr": {"limit": 1000},
+            "read_mb": {"limit": 10.0},
+            "keylat_p95_ms": {"limit": 100.0},
+            "disk_w_mb": {"limit": 93.0},
+            "peak_mem_mb": {"limit": 6123.0},
+        },
         "session": {
             "instr": {"limit": 2_000_000},
             "disk_w_mb": {"limit": 5.0},
@@ -1046,7 +1084,8 @@ class DecideChecks(unittest.TestCase):
 
 _REAL_BUDGETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budgets.json")
 _CALIBRATED = {
-    "_meta": {"counter": "cgroup-instructions", "arch": "aarch64"},
+    "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
+              "ledger_generation": fixtures.LEDGER_GENERATION},
     "session": {
         "instr": {"limit": 2_000_000, "budget_note": "n"},
         "disk_w_mb": {"limit": 41, "budget_note": "n"},
@@ -1500,6 +1539,7 @@ class CliChecks(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_COMMITTED_BUDGETS = os.path.join(os.path.dirname(__file__), "budgets.json")
 _HISTORY_REL = "tools/perf/history.jsonl"
 
 
@@ -1636,6 +1676,24 @@ class WorkflowChecks(unittest.TestCase):
         step = _step(jobs["perf-gate"], "Ratchet checks")
         self.assertIn("if: github.event_name != 'schedule'", step)
 
+    def test_heavy_ledger_runs_nightly_and_on_calibration(self):
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            text = f.read()
+        expected = ("SCENARIOS: ${{ (github.event_name == 'schedule' || "
+                    "github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}")
+        self.assertIn(expected, text)
+        self.assertEqual(text.count('--scenarios "$SCENARIOS"'), 2)
+
+    def test_job_timeout_tracks_the_lane(self):
+        # A pull request runs the standard group, which fits in the original
+        # 15 minutes. The heavy lane only runs nightly or on a calibration
+        # dispatch, so only those get the long timeout.
+        with open(_PERF_GATE_PATH, encoding="utf-8") as f:
+            text = f.read()
+        expected = ("timeout-minutes: ${{ (github.event_name == 'schedule' || "
+                    "github.event.inputs.calibrate == 'true') && 120 || 15 }}")
+        self.assertIn(expected, text)
+
     def test_step_helper_on_fixture(self):
         lines = ["steps:", "- name: a", "run: x", "- name: b", "if: y", "run: z"]
         self.assertEqual(_step(lines, "a"), ["- name: a", "run: x"])
@@ -1662,6 +1720,81 @@ class WorkflowChecks(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# BacktestWorkflowChecks: scenario selection in perf-backtest.yml
+# ---------------------------------------------------------------------------
+
+_BACKTEST_PATH = os.path.join(_REPO_ROOT, ".github", "workflows", "perf-backtest.yml")
+
+
+class BacktestWorkflowChecks(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with open(_BACKTEST_PATH, encoding="utf-8") as f:
+            cls.text = f.read()
+        cls.jobs = _workflow_jobs(cls.text)
+
+    def _step(self, name):
+        return "\n".join(_step(self.jobs["backtest"], name))
+
+    def test_scenarios_input_accepts_free_form_values(self):
+        # The dispatch input widened from a two-value choice to any
+        # comma-separated scenario list or group alias.
+        self.assertIn("scenarios:", self.text)
+        self.assertNotIn('default: "standard"\n        required: false\n      gate_scenarios:', self.text)
+
+    def test_legacy_gate_scenarios_input_is_still_accepted(self):
+        # The pre-rename input stays dispatchable so existing callers do not
+        # break; it is resolved as a fallback, not dropped.
+        self.assertIn("gate_scenarios:", self.text)
+        step = self._step("Resolve selected scenarios")
+        self.assertIn("inputs.gate_scenarios", step)
+        self.assertIn("LEGACY_SCENARIOS", step)
+
+    def test_explicit_scenarios_wins_over_the_legacy_alias(self):
+        step = self._step("Resolve selected scenarios")
+        # The new input carries no default, so an empty value is what "not
+        # supplied" looks like; an explicit value must win.
+        self.assertIn('SELECTED="$SCENARIOS"', step)
+        self.assertIn('if [ -z "$SELECTED" ]', step)
+
+    def test_advisory_lanes_follow_the_resolved_selection(self):
+        # The advisory step must key off the resolved scenario list, not the
+        # raw dispatch string: a mixed list expands to a set that contains
+        # idle even when the raw string does not name it.
+        step = self._step("Resolve selected scenarios")
+        self.assertIn("gate.parse_scenarios", step)
+        self.assertIn('"idle" in gate.parse_scenarios', step)
+        self.assertIn("steps.scenario_selection.outputs.advisory", self.text)
+        self.assertNotIn("contains(inputs.scenarios, 'idle')", self.text)
+
+    def test_selection_is_canonicalised_before_it_is_written(self):
+        # The value written to the output file must be the parser's canonical
+        # form: one newline-free line, so a crafted dispatch value cannot
+        # inject extra output keys, and an unknown scenario fails here.
+        step = self._step("Resolve selected scenarios")
+        self.assertIn('print(",".join(gate.parse_scenarios(sys.argv[1])))', step)
+        self.assertIn('echo "scenarios=$RESOLVED"', step)
+        self.assertNotIn('echo "scenarios=$SELECTED"', step)
+
+    def test_gate_runs_the_resolved_scenario_list(self):
+        # The gate must measure what the selection step resolved.
+        run = self._step("Run perf gate")
+        self.assertIn("steps.scenario_selection.outputs.scenarios", run)
+        self.assertIn('--scenarios "$GATE_SCENARIOS"', run)
+
+    def test_resolved_selection_is_a_valid_scenario_list(self):
+        # Every alias the dispatch accepts must parse; the resolution step
+        # fails closed on an unknown one.
+        for spec in ("standard", "all", "ledger", "standard,ledger", "ledger,standard",
+                     "cold,session,resume,idle", "idle"):
+            self.assertTrue(gate.parse_scenarios(spec))
+        for spec in ("bogus", "standard,bogus", ""):
+            with self.assertRaises(SystemExit):
+                gate.parse_scenarios(spec)
+
+
+# ---------------------------------------------------------------------------
 # StalePrChecks: pick_stale_pr logic and CLI
 # ---------------------------------------------------------------------------
 
@@ -1676,6 +1809,144 @@ def _pr(number, cross=False, owner="getkimchi", labels=("perf-ratchet",)):
 
 
 _STALE_PR_PATH = os.path.join(os.path.dirname(__file__), "stale_pr.py")
+
+
+class ReconcileModeChecks(unittest.TestCase):
+    """A rep that reconciled in a different implementation than requested
+    measures a different system: its numbers are not comparable to the
+    budgets, so the lane must not pass on it."""
+
+    def _ledger(self, **overrides):
+        record = _base_record("ledger", True, "cgroup-instructions", "aarch64", "Neoverse-V3")
+        record.update({"source_sha": "a" * 40, "harness_sha": "a" * 40})
+        record.update(overrides)
+        return record
+
+    def test_matching_mode_is_not_flagged(self):
+        self.assertIsNone(gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode="worker",
+                         reconcile_mode_observation="current-process-status")]))
+
+    def test_inline_fallback_is_flagged(self):
+        reason = gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode="inline",
+                         reconcile_mode_observation="current-process-status")])
+        self.assertIsNotNone(reason)
+        self.assertIn("worker", reason)
+        self.assertIn("inline", reason)
+
+    def test_unobserved_mode_is_flagged(self):
+        # The rep cannot prove it ran the requested implementation.
+        reason = gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="worker", reconcile_mode=None,
+                         reconcile_mode_observation="FileNotFoundError")])
+        self.assertIsNotNone(reason)
+        self.assertIn("none", reason)
+
+    def test_explicit_inline_backtest_still_passes(self):
+        # An inline run that asked for inline is the measured implementation.
+        self.assertIsNone(gate.reconcile_mode_mismatch([
+            self._ledger(reconcile_mode_requested="inline", reconcile_mode="inline",
+                         reconcile_mode_observation="current-process-status")]))
+
+    def test_rep_without_a_requested_mode_is_not_flagged(self):
+        # A run that did not request a mode is not gated on one.
+        self.assertIsNone(gate.reconcile_mode_mismatch([self._ledger(reconcile_mode="worker")]))
+
+    def test_dry_run_fails_closed_on_a_mode_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix="kimchi-mode-check-") as tmp:
+            runs = os.path.join(tmp, "ledger.jsonl")
+            with open(runs, "w") as f:
+                f.write(json.dumps(self._ledger(reconcile_mode_requested="worker",
+                                               reconcile_mode="inline",
+                                               reconcile_mode_observation="current-process-status")) + "\n")
+            proc = subprocess.run(
+                [sys.executable, os.path.join(os.path.dirname(__file__), "gate.py"),
+                 "--dry-run", "--scenarios", "ledger", "--runs", runs],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("reconcile-mode", proc.stdout)
+
+    def _night(self, mode=None, requested=None):
+        records = {}
+        for scenario in _ratchet.SCENARIOS:
+            base = _base_record(scenario, True, "cgroup-instructions", "aarch64", "Neoverse-V3")
+            reps = []
+            for rep in (0, 1):
+                record = dict(base, rep=rep)
+                if requested is not None:
+                    record["reconcile_mode_requested"] = requested
+                    record["reconcile_mode"] = mode
+                    record["reconcile_mode_observation"] = "current-process-status"
+                reps.append(record)
+            records[scenario] = reps
+        return _ratchet.Night(run_id="1", head_sha="a" * 40,
+                              created_at="2026-12-17T02:45:38Z", url="https://example",
+                              records=records)
+
+    def _meta(self):
+        return {"counter": "cgroup-instructions", "ledger_generation": fixtures.LEDGER_GENERATION,
+                "arch": "aarch64"}
+
+    def test_ratchet_rejects_a_night_with_a_mode_mismatch(self):
+        # A night whose reps reconciled in a different implementation than the
+        # one requested must not inform a limit calibrated against that one.
+        reason = _ratchet.invalid_reason(self._night("inline", "worker"), self._meta(), None, True)
+        self.assertIsNotNone(reason)
+        self.assertIn("reconcile mode mismatch", reason)
+
+    def test_ratchet_rejects_a_night_with_an_unobserved_mode(self):
+        reason = _ratchet.invalid_reason(self._night(None, "worker"), self._meta(), None, True)
+        self.assertIsNotNone(reason)
+        self.assertIn("reconcile mode mismatch", reason)
+
+    def test_ratchet_accepts_a_matching_night(self):
+        self.assertIsNone(_ratchet.invalid_reason(self._night("worker", "worker"), self._meta(), None, True))
+        self.assertIsNone(_ratchet.invalid_reason(self._night(), self._meta(), None, True))
+
+    def test_calibration_mode_is_read_from_the_records(self):
+        # The mode a calibration measured in is what the budgets record.
+        worker = self._ledger(reconcile_mode_requested="worker", reconcile_mode="worker")
+        self.assertEqual(gate._calibration_mode({"ledger": [worker]}), "worker")
+        inline = self._ledger(reconcile_mode_requested="inline", reconcile_mode="inline")
+        self.assertEqual(gate._calibration_mode({"ledger": [inline]}), "inline")
+        # A run that requested no mode proves nothing about how it reconciled.
+        self.assertIsNone(gate._calibration_mode({"ledger": [self._ledger()]}))
+        self.assertIsNone(gate._calibration_mode({}))
+
+    def test_committed_budgets_record_their_reconciliation_mode(self):
+        # Without this key a calibration in another mode would silently
+        # replace limits that were measured against the worker.
+        with open(os.path.join(os.path.dirname(__file__), "budgets.json"), encoding="utf-8") as f:
+            committed = json.load(f)
+        self.assertEqual(committed.get("_meta", {}).get("reconcile_mode"), "worker")
+
+    def test_a_mode_less_calibration_keeps_the_committed_mode(self):
+        # A run that requested no mode proves nothing about how it
+        # reconciled. Rewriting mode-labelled budgets with unlabelled ones
+        # would drop the label and disarm the check for every later
+        # calibration, so the label is carried forward.
+        with tempfile.TemporaryDirectory(prefix="kimchi-mode-less-cal-") as tmp:
+            budgets = os.path.join(tmp, "budgets.json")
+            with open(_COMMITTED_BUDGETS, encoding="utf-8") as f:
+                committed = json.load(f)
+            with open(budgets, "w") as f:
+                json.dump(committed, f)
+            records = []
+            for rep in range(_ratchet.NIGHTLY_REPS):
+                record = self._ledger(source_sha="a" * 40, harness_sha="a" * 40)
+                record["rep"] = rep
+                records.append(record)
+            with mock.patch.dict(os.environ, {"KIMCHI_PERF_SOURCE_SHA": "a" * 40,
+                                             "KIMCHI_PERF_HARNESS_SHA": "a" * 40}), \
+                    mock.patch.object(gate, "run_scenarios", return_value=({"ledger": records}, set())), \
+                    mock.patch.object(sys, "argv", ["gate.py", "--binary", sys.executable,
+                                                     "--calibrate", "--budgets", budgets,
+                                                     "--scenarios", "ledger", "--reps", "2"]):
+                gate.main()
+            with open(budgets, encoding="utf-8") as f:
+                written = json.load(f)
+            self.assertEqual(written["_meta"].get("reconcile_mode"), "worker")
 
 
 class StalePrChecks(unittest.TestCase):
