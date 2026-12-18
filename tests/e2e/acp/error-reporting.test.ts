@@ -1,0 +1,151 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
+import { newSession, prompt } from "./support/scenarios.js"
+
+const PROMPT_SEED = "privateE2ePromptSeed-7f3a91"
+const PROVIDER_SEED = "privateE2eProviderBodySeed-58bc20"
+const API_KEY_SEED = "privateE2eApiKeySeed-64df7912"
+const CLIENT_NAME = "error-reporting-acp-client"
+const responses = [0, 1, 2].map(() => ({
+	// Auxiliary caption calls must not consume the three terminal model failures.
+	match: (request: { body: unknown }) =>
+		Array.isArray((request.body as { tools?: unknown[] } | null)?.tools) &&
+		(request.body as { tools: unknown[] }).tools.length > 0 &&
+		JSON.stringify(request.body).includes(PROMPT_SEED),
+	status: 400,
+	body: { error: { message: `Bad request: ${PROVIDER_SEED}` } },
+}))
+
+let fixture: AcpFixture | undefined
+const directories: string[] = []
+
+function temporaryDirectory(): string {
+	const directory = mkdtempSync(join(tmpdir(), "kimchi-error-reporting-e2e-"))
+	directories.push(directory)
+	return directory
+}
+
+function seedApiKey(homeDir: string): void {
+	const configPath = join(homeDir, ".config", "kimchi", "config.json")
+	const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>
+	config.apiKey = API_KEY_SEED
+	writeFileSync(configPath, JSON.stringify(config))
+
+	const modelsPath = join(homeDir, ".config", "kimchi", "harness", "models.json")
+	const models = JSON.parse(readFileSync(modelsPath, "utf8")) as {
+		providers: Record<string, { apiKey?: string }>
+	}
+	for (const provider of Object.values(models.providers)) provider.apiKey = API_KEY_SEED
+	writeFileSync(modelsPath, JSON.stringify(models))
+}
+
+async function startReportingFixture(artifactName: string, policy?: "USER_CHOICE" | "FORCE_OFF") {
+	const sinkPath = join(temporaryDirectory(), "reports.ndjson")
+	fixture = await startAcpFixture({
+		artifactName,
+		responses,
+		telemetry: true,
+		...(policy === undefined ? {} : { policy: { modes: undefined, usageReporting: policy } }),
+		clientInfo: { name: CLIENT_NAME, version: "1.0.0" },
+		providerId: "kimchi-dev",
+		seedHome: seedApiKey,
+		agentDirInHome: ".config/kimchi/harness",
+		extraEnv: { KIMCHI_TEST_HARNESS: "1", KIMCHI_E2E_REPORT_SINK: sinkPath },
+	})
+	return { fixture, sinkPath }
+}
+
+async function runThreeFailures(current: AcpFixture): Promise<string> {
+	const sessionId = await newSession(current, current.workDir)
+	for (let index = 0; index < 3; index++) {
+		await prompt(current, sessionId, `${PROMPT_SEED} ${index}`)
+	}
+	return sessionId
+}
+
+async function stopThroughStdin(current: AcpFixture): Promise<void> {
+	current.proc.stdin?.end()
+	const result = await current.waitForExit()
+	expect(result).toEqual({ exitCode: 0, signal: null })
+}
+
+function sinkItems(path: string): Array<{ type: string; payload: Record<string, unknown> }> {
+	if (!existsSync(path)) return []
+	const items: Array<{ type: string; payload: Record<string, unknown> }> = []
+	for (const line of readFileSync(path, "utf8").split("\n").filter(Boolean)) {
+		const wrapper = JSON.parse(line) as { body: string }
+		const envelope = wrapper.body
+			.split("\n")
+			.filter(Boolean)
+			.map((part) => JSON.parse(part) as Record<string, unknown>)
+		for (let index = 0; index < envelope.length - 1; index++) {
+			const type = envelope[index].type
+			if (type === "event" || type === "log") items.push({ type, payload: envelope[index + 1] })
+		}
+	}
+	return items
+}
+
+afterEach(async () => {
+	await fixture?.stop()
+	fixture = undefined
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe("ACP integration — error reporting", () => {
+	it("sends one scrubbed bad-request event with session, trace and client identity", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-user-choice", "USER_CHOICE")
+		const sessionId = await runThreeFailures(current)
+		const request = current.fake.requests.find((entry) => entry.url.startsWith("/openai/v1/chat/completions"))
+		const traceparent = request?.headers.traceparent
+		expect(typeof traceparent).toBe("string")
+		const traceId = typeof traceparent === "string" ? traceparent.split("-")[1] : undefined
+		expect(traceId).toMatch(/^[0-9a-f]{32}$/)
+
+		await stopThroughStdin(current)
+		const events = sinkItems(sinkPath).filter((item) => item.type === "event")
+		expect(events).toHaveLength(1)
+		expect(events[0].payload).toMatchObject({
+			message: "model_request: bad_request",
+			tags: {
+				scope: "model_request",
+				errorCode: "bad_request",
+				httpStatusCode: "400",
+				sessionId,
+				traceId,
+				acpClient: CLIENT_NAME,
+			},
+		})
+		const raw = readFileSync(sinkPath, "utf8")
+		for (const seed of [PROMPT_SEED, PROVIDER_SEED, API_KEY_SEED, current.homeDir]) expect(raw).not.toContain(seed)
+	})
+
+	it("sends nothing when organization policy forces reporting off", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-force-off", "FORCE_OFF")
+		await runThreeFailures(current)
+		await stopThroughStdin(current)
+		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
+	})
+
+	it("holds one entry in a pending-report file while organization policy is unknown", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-policy-unknown")
+		const sessionId = await newSession(current, current.workDir)
+		await prompt(current, sessionId, PROMPT_SEED)
+		await stopThroughStdin(current)
+		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
+		const pendingDir = join(current.homeDir, ".config", "kimchi", "harness", "pending-reports")
+		const files = readdirSync(pendingDir)
+		expect(files).toHaveLength(1)
+		const pending = JSON.parse(readFileSync(join(pendingDir, files[0]), "utf8")) as {
+			v: number
+			reports: Array<{ account: string; report: Record<string, unknown> }>
+		}
+		expect(pending.v).toBe(1)
+		expect(pending.reports).toHaveLength(1)
+		expect(pending.reports[0].account).toMatch(/^[A-Za-z0-9]{0,128}$/)
+		expect(pending.reports[0].report).toMatchObject({ v: 1, site: "model_request", reason: "bad_request" })
+	})
+})

@@ -1,0 +1,622 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { GateState, ReportingGate } from "./gate.js"
+import { appendPending } from "./pending.js"
+import type { ProblemRecord, ProcessFacts } from "./record.js"
+import {
+	disableReporting,
+	droppedReportCounts,
+	endReportingSession,
+	flushReporting,
+	initReporting,
+	type ReportDestination,
+	reportingEpoch,
+	reportProblem,
+	resetReportingForTests,
+	sendWaitingReports,
+} from "./report.js"
+
+const NOW = Date.parse("2026-01-08T00:00:00.000Z")
+const NOW_ISO = new Date(NOW).toISOString()
+const directories: string[] = []
+
+function session(id: number): string {
+	return `00000000-0000-4000-8000-${id.toString().padStart(12, "0")}`
+}
+
+function facts(version = "1.2.3"): ProcessFacts {
+	return { version, channel: "release", os: "darwin", arch: "arm64", runMode: "tui" }
+}
+
+function problemRecord(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
+	return {
+		v: 1,
+		at: NOW_ISO,
+		site: "model_request",
+		reason: "bad_request",
+		class: "issue",
+		values: { httpStatusCode: 400 },
+		...overrides,
+	}
+}
+
+function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
+	let state = initial
+	let revision = 1
+	let account = initialAccount
+	let known = initial !== "unknown"
+	const listeners = new Set<() => void>()
+	const gate: ReportingGate = {
+		state: () => state,
+		revision: () => revision,
+		account: () => account,
+		policyKnown: () => known,
+		onChange(listener) {
+			listeners.add(listener)
+			return () => {
+				listeners.delete(listener)
+			}
+		},
+		dispose: vi.fn(() => {
+			listeners.clear()
+		}),
+	}
+	return {
+		gate,
+		setState(next: GateState) {
+			state = next
+			for (const listener of [...listeners]) listener()
+		},
+		setRevision(next: number) {
+			revision = next
+		},
+		setAccount(next: string) {
+			account = next
+		},
+		setPolicyKnown(next: boolean) {
+			known = next
+		},
+	}
+}
+
+function destinationFixture() {
+	const sent: ProblemRecord[] = []
+	const flush = vi.fn(async (): Promise<boolean> => true)
+	const destination: ReportDestination = {
+		send(record) {
+			sent.push(record)
+		},
+		flush,
+	}
+	return { destination, sent, flush }
+}
+
+function temporaryDirectory(prefix: string): string {
+	const directory = mkdtempSync(join(tmpdir(), prefix))
+	directories.push(directory)
+	return directory
+}
+
+function fixture(initial: GateState = "allowed", existingPendingDir?: string, initialAccount = "AccountA") {
+	const directory = temporaryDirectory("reporting-report-")
+	const pendingDir = existingPendingDir ?? join(directory, "pending-reports")
+	const gate = fakeGate(initial, initialAccount)
+	const destination = destinationFixture()
+	let now = NOW
+	const loadDestination = vi.fn(async (): Promise<ReportDestination> => destination.destination)
+	initReporting({
+		gate: gate.gate,
+		facts: () => facts(),
+		pendingDir,
+		loadDestination,
+		now: () => now,
+	})
+	return {
+		...gate,
+		...destination,
+		pendingDir,
+		loadDestination,
+		advance(milliseconds: number) {
+			now += milliseconds
+		},
+	}
+}
+
+afterEach(() => {
+	resetReportingForTests()
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe("report routing", () => {
+	it("loads a destination lazily and sends a typed record with process facts", async () => {
+		const subject = fixture()
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		const values = { attempts: 1, model: "kimi-k3.1-pro", undeclared: "discard" }
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			traceId: "4BF92F3577B34DA6A3CE929D0E0E4736",
+			values,
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sent[0]).toMatchObject({
+			v: 1,
+			at: NOW_ISO,
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			sessionId: session(1),
+			traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+			values: { attempts: 1, model: "kimi-k3.1-pro" },
+			facts: facts(),
+		})
+		expect(droppedReportCounts().undeclaredValues).toBe(1)
+		expect(subject.loadDestination).toHaveBeenCalledTimes(1)
+	})
+
+	it("holds records while unknown, then dispatches once when allowed", async () => {
+		const subject = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting(10)
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+
+		// The first flush persisted the held record, so use a fresh fixture for the in-memory transition.
+		resetReportingForTests()
+		const held = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		held.setState("allowed")
+		held.setState("allowed")
+		await flushReporting()
+		expect(held.sent).toHaveLength(1)
+	})
+
+	it("drops a held report under another account and sends a held report under its own account", async () => {
+		const other = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		other.setAccount("AccountB")
+		other.setRevision(2)
+		other.setState("allowed")
+		await flushReporting()
+		expect(other.sent).toEqual([])
+
+		resetReportingForTests()
+		const own = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		own.setState("allowed")
+		await flushReporting()
+		expect(own.sent).toHaveLength(1)
+	})
+
+	it("preserves another account's pending report and sends its own only after the explicit waiting-send call", async () => {
+		const pendingDir = join(temporaryDirectory("reporting-account-pending-"), "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const other = fixture("allowed", pendingDir, "AccountB")
+		await flushReporting()
+		expect(other.sent).toEqual([])
+
+		await sendWaitingReports()
+		expect(other.sent).toEqual([])
+		expect(readdirSync(pendingDir)).toHaveLength(1)
+
+		resetReportingForTests()
+		const own = fixture("allowed", pendingDir, "AccountA")
+		await flushReporting()
+		expect(own.sent).toEqual([])
+		expect(own.loadDestination).not.toHaveBeenCalled()
+		await sendWaitingReports()
+		expect(own.sent).toHaveLength(1)
+		expect(readdirSync(pendingDir)).toEqual([])
+	})
+
+	it("sends pre-initialization reports under the first account", async () => {
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		const subject = fixture("allowed", undefined, "FirstAccount")
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+	})
+
+	it("clears only the current account's records when denial is backed by known policy", async () => {
+		const directory = temporaryDirectory("reporting-denied-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(
+			pendingDir,
+			[
+				{ account: "AccountA", record: problemRecord() },
+				{ account: "AccountB", record: problemRecord() },
+			],
+			NOW,
+		)
+		const subject = fixture("unknown", pendingDir)
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		subject.setPolicyKnown(true)
+		subject.setState("denied")
+		await flushReporting()
+		expect(subject.sent).toEqual([])
+		expect(readdirSync(pendingDir)).toHaveLength(1)
+	})
+
+	it("deletes nothing for a user denial while organization policy is unknown", async () => {
+		const directory = temporaryDirectory("reporting-unknown-denied-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("unknown", pendingDir)
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		subject.setState("denied")
+		await flushReporting()
+		expect(readdirSync(pendingDir)).toHaveLength(1)
+
+		subject.setPolicyKnown(true)
+		subject.setState("allowed")
+		await sendWaitingReports()
+		expect(subject.sent).toHaveLength(2)
+	})
+
+	it("writes unknown reports to pending at flush", async () => {
+		const subject = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(existsSync(subject.pendingDir)).toBe(true)
+		expect(subject.sent).toEqual([])
+	})
+
+	it("sends a pending report only after the next session explicitly starts waiting delivery", async () => {
+		const first = fixture("unknown")
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		resetReportingForTests()
+		const second = fixture("unknown", first.pendingDir)
+		second.setPolicyKnown(true)
+		second.setState("allowed")
+		await flushReporting()
+		expect(second.sent).toEqual([])
+		expect(readdirSync(first.pendingDir)).toHaveLength(1)
+		await sendWaitingReports()
+		expect(second.sent).toHaveLength(1)
+		expect(readdirSync(first.pendingDir)).toEqual([])
+	})
+
+	it("restores pending records when delivery is not confirmed", async () => {
+		const directory = temporaryDirectory("reporting-restore-delivery-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		subject.flush.mockResolvedValueOnce(false)
+		await sendWaitingReports()
+		expect(subject.sent).toHaveLength(1)
+		expect(readdirSync(pendingDir)).toHaveLength(1)
+		expect(readdirSync(pendingDir)[0]).toMatch(/\.json$/)
+
+		await sendWaitingReports()
+		expect(subject.sent).toHaveLength(2)
+		expect(readdirSync(pendingDir)).toEqual([])
+	})
+
+	it("continues before stalled waiting delivery finishes without shortening the destination flush", async () => {
+		const directory = temporaryDirectory("reporting-background-delivery-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		subject.flush.mockImplementation(() => new Promise<boolean>(() => {}))
+
+		const delivery = sendWaitingReports(25)
+		let deliveryFinished = false
+		void delivery.then(() => {
+			deliveryFinished = true
+		})
+		const nextLine = vi.fn(() => expect(deliveryFinished).toBe(false))
+		nextLine()
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+
+		await expect(delivery).resolves.toBeUndefined()
+		expect(nextLine).toHaveBeenCalledOnce()
+		expect(subject.flush).toHaveBeenCalledWith(30_000)
+		expect(readdirSync(pendingDir)).toHaveLength(1)
+		expect(readdirSync(pendingDir)[0]).toMatch(/\.json$/)
+	})
+
+	it("drops pending reports under a denied gate", async () => {
+		const directory = temporaryDirectory("reporting-pending-denied-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord({ facts: facts("old-process") }) }], NOW)
+		const subject = fixture("denied", pendingDir)
+		await flushReporting()
+		expect(subject.sent).toEqual([])
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		expect(existsSync(pendingDir) ? readdirSync(pendingDir) : []).toEqual([])
+	})
+
+	it("preserves the facts of the process that wrote the pending report", async () => {
+		const directory = temporaryDirectory("reporting-pending-facts-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord({ facts: facts("old-process") }) }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		await sendWaitingReports()
+		expect(subject.sent[0]?.facts?.version).toBe("old-process")
+	})
+
+	it("drops a queued record if the account revision changes before sending", async () => {
+		const gate = fakeGate("allowed")
+		const destination = destinationFixture()
+		let resolveDestination!: (value: ReportDestination) => void
+		const loading = new Promise<ReportDestination>((resolve) => {
+			resolveDestination = resolve
+		})
+		const loadDestination = vi.fn(() => loading)
+		initReporting({
+			gate: gate.gate,
+			facts: () => facts(),
+			pendingDir: join(temporaryDirectory("reporting-revision-"), "pending-reports"),
+			loadDestination,
+		})
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await vi.waitFor(() => expect(loadDestination).toHaveBeenCalled())
+		gate.setRevision(2)
+		resolveDestination(destination.destination)
+		await flushReporting()
+		expect(destination.sent).toEqual([])
+	})
+
+	it("recovers the dispatch chain after a failed load", async () => {
+		const gate = fakeGate()
+		const destination = destinationFixture()
+		const loadDestination = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("load failed"))
+			.mockResolvedValue(destination.destination)
+		initReporting({
+			gate: gate.gate,
+			facts: () => facts(),
+			pendingDir: join(temporaryDirectory("reporting-load-"), "pending-reports"),
+			loadDestination,
+		})
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		reportProblem({ sessionId: session(2), site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(destination.sent).toHaveLength(1)
+		expect(loadDestination).toHaveBeenCalledTimes(2)
+	})
+
+	it("records no pair, repeat count, or trace id while denied", async () => {
+		const subject = fixture("denied")
+		for (let index = 0; index < 2; index++) {
+			reportProblem({
+				sessionId: session(1),
+				site: "model_request",
+				reason: "bad_request",
+				class: "issue",
+				traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+			})
+		}
+		subject.setState("allowed")
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		endReportingSession(session(1))
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sent[0].traceId).toBeUndefined()
+		expect(subject.sent[0].repeatCount).toBeUndefined()
+	})
+
+	it("drops problems captured under an old reporting epoch", async () => {
+		disableReporting()
+		expect(reportingEpoch()).toBe(-1)
+		const subject = fixture()
+		expect(reportingEpoch()).toBe(1)
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue", epoch: 0 })
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue", epoch: 1 })
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		subject.setRevision(3)
+		expect(reportingEpoch()).toBe(3)
+	})
+
+	it("drops a repeat summary when the pair's gate revision changed", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 3; index++) {
+			reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		subject.setRevision(2)
+		endReportingSession(session(1))
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+	})
+
+	it("disables all later work and clears dark-build records", async () => {
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		disableReporting()
+		const subject = fixture("allowed")
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		disableReporting()
+		reportProblem({ sessionId: session(2), site: "model_request", reason: "rate_limit", class: "handled" })
+		await flushReporting()
+		expect(subject.sent).toEqual([])
+	})
+})
+
+describe("session deduplication and rate limits", () => {
+	it("sends one issue per session and a repeat summary at shutdown", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 3; index++) {
+			reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		endReportingSession(session(1))
+		await flushReporting()
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sent[1]).toMatchObject({
+			site: "model_request",
+			reason: "bad_request",
+			class: "handled",
+			sessionId: session(1),
+			values: {},
+			repeatCount: 2,
+		})
+	})
+
+	it("sends a handled report and a later issue with the same site and reason", async () => {
+		const subject = fixture()
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "handled" })
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(subject.sent.map((record) => record.class)).toEqual(["handled", "issue"])
+	})
+
+	it("deduplicates two sessions independently", async () => {
+		const subject = fixture()
+		for (const id of [session(1), session(2)]) {
+			reportProblem({ sessionId: id, site: "model_request", reason: "bad_request", class: "issue" })
+		}
+		await flushReporting()
+		expect(subject.sent.map((record) => record.sessionId)).toEqual([session(1), session(2)])
+	})
+
+	it("applies the five-second cooldown only to identical handled records", async () => {
+		const subject = fixture()
+		for (const id of [session(1), session(2)]) {
+			reportProblem({
+				sessionId: id,
+				site: "model_request",
+				reason: "provider_5xx",
+				class: "handled",
+				values: { httpStatusCode: 500 },
+			})
+		}
+		subject.advance(5_000)
+		reportProblem({
+			sessionId: session(3),
+			site: "model_request",
+			reason: "provider_5xx",
+			class: "handled",
+			values: { httpStatusCode: 500 },
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(2)
+		expect(droppedReportCounts().rateLimited).toBe(1)
+	})
+
+	it("allows at most 100 handled reports in a rolling minute", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 101; index++) {
+			reportProblem({
+				sessionId: session(index + 1),
+				site: "model_request",
+				reason: "provider_error",
+				class: "handled",
+				values: { attempts: index + 1 },
+			})
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(100)
+		expect(droppedReportCounts().rateLimited).toBe(1)
+	})
+
+	it("retains at most 50 records before initialization", async () => {
+		for (let index = 0; index < 60; index++) {
+			reportProblem({ sessionId: session(index + 1), site: "model_request", reason: "bad_request", class: "issue" })
+		}
+		const subject = fixture("allowed")
+		await flushReporting()
+		expect(subject.sent).toHaveLength(50)
+	})
+})
+
+describe("content safety and failure containment", () => {
+	const seeds = [
+		{ seed: "sk-exampleSeed1234567890", message: "API key: sk-exampleSeed1234567890" },
+		{ seed: "ghp_exampleSeed1234567890", message: "Provider: ghp_exampleSeed1234567890" },
+		{
+			seed: "eyJhbGciOiJIUzI1NiJ9.eyJzZWVkIjoicHJpdmF0ZSJ9.privateSignature123",
+			message: "Provider: eyJhbGciOiJIUzI1NiJ9.eyJzZWVkIjoicHJpdmF0ZSJ9.privateSignature123",
+		},
+		{ seed: "/Users/privateSeed/project/file.ts", message: "open '/Users/privateSeed/project/file.ts'" },
+		{ seed: "/home/privateSeed/project/file.ts", message: "open '/home/privateSeed/project/file.ts'" },
+		{ seed: "C:\\Users\\privateSeed\\project\\file.ts", message: "open 'C:\\Users\\privateSeed\\project\\file.ts'" },
+		{
+			seed: "https://privateSeed:password@example.com/private",
+			message: "GET https://privateSeed:password@example.com/private",
+		},
+		{ seed: "https://app.kimchi.dev/privateSeed", message: "GET https://app.kimchi.dev/privateSeed" },
+		{ seed: "privateSeed@example.com", message: "User: privateSeed@example.com" },
+		{ seed: "192.0.2.123", message: "Address: 192.0.2.123" },
+		{ seed: "privateSourceSeed", message: 'Source: const value = "privateSourceSeed"' },
+		{ seed: "privatePromptSeed", message: 'Prompt: "privatePromptSeed"' },
+		{ seed: "privateColonSeed", message: "Command failed: privateColonSeed" },
+		{ seed: "privatePasswordSeed123", message: "password=privatePasswordSeed123" },
+	]
+
+	it("does not send seeded content from error messages or stacks", async () => {
+		for (const [index, { seed, message }] of seeds.entries()) {
+			resetReportingForTests()
+			const subject = fixture()
+			const error = new Error(message)
+			error.stack = `Error: ${message}\n    at fn (/Users/reporting/core/file${index}.ts:1:2)`
+			reportProblem({
+				sessionId: session(index + 1),
+				site: "model_request",
+				reason: "provider_error",
+				class: "handled",
+				error,
+			})
+			await flushReporting()
+			const raw = JSON.stringify(subject.sent)
+			expect(raw).not.toContain(seed)
+		}
+	})
+
+	it("never throws for hostile input", () => {
+		expect(() =>
+			reportProblem({
+				site: "model_request",
+				reason: "provider_error",
+				class: "handled",
+				error: Object.defineProperty(new Error("private"), "stack", {
+					get() {
+						throw new Error("hostile")
+					},
+				}),
+			}),
+		).not.toThrow()
+		expect(() =>
+			reportProblem({ site: "model_request", reason: "provider_error", class: "handled", error: new Proxy({}, {}) }),
+		).not.toThrow()
+		const circular: { self?: unknown } = {}
+		circular.self = circular
+		expect(() =>
+			reportProblem({ site: "model_request", reason: "provider_error", class: "handled", error: circular }),
+		).not.toThrow()
+		const hostile = new Proxy(
+			{},
+			{
+				get() {
+					throw new Error("hostile")
+				},
+			},
+		)
+		expect(() => reportProblem(hostile as never)).not.toThrow()
+	})
+
+	it("returns within its timeout when destination flushing never settles", async () => {
+		const gate = fakeGate()
+		const destination: ReportDestination = {
+			send() {},
+			flush: () => new Promise<boolean>(() => {}),
+		}
+		initReporting({
+			gate: gate.gate,
+			facts: () => facts(),
+			pendingDir: join(temporaryDirectory("reporting-flush-"), "pending-reports"),
+			loadDestination: async () => destination,
+		})
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		const started = Date.now()
+		await expect(flushReporting(25)).resolves.toBe(false)
+		expect(Date.now() - started).toBeLessThan(250)
+	})
+})

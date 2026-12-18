@@ -41,6 +41,7 @@ import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { MEMORY_RESOURCE_ID } from "../../memory/config.js"
 import { createMemoryExtension } from "../../memory/index.js"
 import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
+import { createModelFailureReportingExtension } from "../../model-failure-reporting.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
@@ -1263,6 +1264,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
 			: []),
 		requestTimingExtension,
+		createModelFailureReportingExtension({ subagent: true }),
 		...autoExtensionFactories,
 		createResponseRecoveryExtension({ headlessNotices: "suppress" }),
 		bashExtension,

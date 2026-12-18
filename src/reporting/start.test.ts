@@ -1,0 +1,99 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { SENTRY_DSN } from "./dsn.js"
+import { createReportingGate } from "./gate.js"
+import { disableReporting, initReporting, type ReportingOptions } from "./report.js"
+import { createSentryDestination } from "./sentry.js"
+import { startReporting } from "./start.js"
+
+vi.mock("./gate.js", () => ({ createReportingGate: vi.fn() }))
+vi.mock("./report.js", () => ({ disableReporting: vi.fn(), initReporting: vi.fn() }))
+vi.mock("./sentry.js", () => ({ createSentryDestination: vi.fn() }))
+
+const directories: string[] = []
+
+function temporaryDirectory(): string {
+	const directory = mkdtempSync(join(tmpdir(), "reporting-start-"))
+	directories.push(directory)
+	return directory
+}
+
+function options(version: string) {
+	return { runMode: "tui" as const, version, clientName: () => "test-client" }
+}
+
+beforeEach(() => {
+	createReportingGateMock.mockReturnValue({
+		state: () => "allowed",
+		revision: () => 1,
+		account: () => "AccountA",
+		policyKnown: () => true,
+		onChange: () => () => {},
+		dispose: () => {},
+	})
+	createSentryDestinationMock.mockReturnValue({ send() {}, flush: async () => true, inFlightRequests: () => 0 })
+})
+
+const createReportingGateMock = vi.mocked(createReportingGate)
+const createSentryDestinationMock = vi.mocked(createSentryDestination)
+const initReportingMock = vi.mocked(initReporting)
+
+afterEach(() => {
+	vi.unstubAllEnvs()
+	vi.clearAllMocks()
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe("reporting startup", () => {
+	it("has no DSN in a source run or a build without the build-time variable", () => {
+		// Source runs and binaries built without KIMCHI_SENTRY_DSN have no embedded DSN.
+		expect(SENTRY_DSN).toBeUndefined()
+		startReporting(options("1.2.3"))
+		expect(initReportingMock).not.toHaveBeenCalled()
+		expect(vi.mocked(disableReporting)).toHaveBeenCalled()
+	})
+
+	it("ignores a DSN supplied through the run-time environment", async () => {
+		vi.stubEnv("KIMCHI_SENTRY_DSN", "https://0123456789abcdef@o1.ingest.example.com/42")
+		vi.resetModules()
+		const { SENTRY_DSN: sourceDsn } = await import("./dsn.js")
+		expect(sourceDsn).toBeUndefined()
+	})
+
+	it.each(["0.0.0", "dev", "not-a-version"])("keeps version %s dark without a sink", (version) => {
+		startReporting(options(version))
+		expect(initReportingMock).not.toHaveBeenCalled()
+	})
+
+	it("ignores the sink outside a test harness", () => {
+		vi.stubEnv("VITEST", undefined)
+		vi.stubEnv("KIMCHI_TEST_HARNESS", undefined)
+		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", join(temporaryDirectory(), "reports.ndjson"))
+		startReporting(options("dev"))
+		expect(initReportingMock).not.toHaveBeenCalled()
+		expect(vi.mocked(disableReporting)).toHaveBeenCalled()
+	})
+
+	it("allows every channel with a test sink and uses the placeholder DSN", async () => {
+		vi.stubEnv("KIMCHI_TEST_HARNESS", "1")
+		const sinkPath = join(temporaryDirectory(), "reports.ndjson")
+		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", sinkPath)
+		startReporting(options("dev"))
+		expect(initReportingMock).toHaveBeenCalledTimes(1)
+		const reporting = initReportingMock.mock.calls[0][0] as ReportingOptions
+		expect(reporting.facts()).toMatchObject({ version: "dev", channel: "dev", runMode: "tui" })
+		await reporting.loadDestination(() => true)
+		expect(createSentryDestinationMock).toHaveBeenCalledWith(
+			expect.objectContaining({ dsn: "http://public@localhost/1", environment: "dev", sinkPath }),
+		)
+	})
+
+	it("creates no pending directory in a dark build", () => {
+		const agentDirectory = temporaryDirectory()
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDirectory)
+		startReporting(options("0.0.0"))
+		expect(existsSync(join(agentDirectory, "pending-reports"))).toBe(false)
+	})
+})

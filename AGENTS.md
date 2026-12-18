@@ -24,7 +24,7 @@ You are editing the kimchi coding harness. This repo extends the pi-mono SDK (`@
 - **Resources** — `isResourceEnabled()` in `src/resources/store.ts`.
 - **Permission modes** — `src/extensions/permissions/policy.ts`.
 - **Managed redaction** — `getManagedRedactionPolicy()` in `src/extensions/pii-redaction/config.ts`.
-- **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
+- **Usage reporting (telemetry)** — `isTelemetryEnabled()` / `readEffectiveTelemetryConfig()` in `src/telemetry-policy.ts`; `userAllowsErrorReporting()` parses the error-reporting switch and telemetry setting. Raw `readTelemetryConfig()` is only for surfaces showing or persisting the user's raw preference (`config telemetry`, the wizard consent prompt, `cli.ts` startup).
 
 ## Development patterns
 
@@ -46,6 +46,7 @@ Behavior and contracts documented per topic — read the linked doc when working
 - [docs/bash-commands.md](docs/bash-commands.md) — inspecting running background bash commands
 - [docs/bash-tool-guard.md](docs/bash-tool-guard.md) — bash command safety guard and its taxonomy
 - [docs/ci.md](docs/ci.md) — CI pipeline: what blocks a merge, adding a test suite, TUI shard timings
+- [docs/error-reporting.md](docs/error-reporting.md) — content-free error reports, policy gates, pending reports, and the local sink
 - [docs/event-bus.md](docs/event-bus.md) — global UI event bus channels
 - [docs/pii-redaction-policy.md](docs/pii-redaction-policy.md) — redaction categories/entities, local and org-managed policy, custom regex entities
 - [docs/extensions/dap.md](docs/extensions/dap.md) — DAP debugger integration

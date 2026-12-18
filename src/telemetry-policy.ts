@@ -5,6 +5,20 @@ import { getOrgPolicy, getOrgReportingRevision } from "./org-policy.js"
 /** Usage reporting follows the active org policy without rewriting user consent. */
 export type UsageReportingPolicy = NonNullable<OrgPolicy["usageReporting"]>
 
+export const ERROR_REPORTING_ENV = "KIMCHI_ERROR_REPORTING"
+
+/** The user's error-reporting switch and telemetry setting, before org enforcement. */
+export function userAllowsErrorReporting(env: NodeJS.ProcessEnv = process.env): boolean {
+	const environment = env[ERROR_REPORTING_ENV]?.trim().toLowerCase()
+	const switchEnabled = !(
+		environment === "0" ||
+		environment === "false" ||
+		environment === "off" ||
+		environment === "no"
+	)
+	return switchEnabled && readTelemetryConfig().enabled
+}
+
 /** The org's usage-reporting directive for this session, if any. */
 export function usageReportingPolicy(): UsageReportingPolicy | undefined {
 	return getOrgPolicy()?.usageReporting

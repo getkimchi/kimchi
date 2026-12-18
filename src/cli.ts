@@ -144,6 +144,7 @@ import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./extensio
 import { UpstreamMcpProbe } from "./extensions/mcp/probe.js"
 import { MEMORY_RESOURCE_ID } from "./extensions/memory/config.js"
 import memoryExtension from "./extensions/memory/index.js"
+import { createModelFailureReportingExtension } from "./extensions/model-failure-reporting.js"
 import modelGuardExtension from "./extensions/model-guard.js"
 import modelListExtension from "./extensions/model-list.js"
 import modelSwitchExtension from "./extensions/model-switch.js"
@@ -240,9 +241,11 @@ import {
 	readExperimentalModels,
 	updateModelsConfig,
 } from "./models.js"
-import { IS_ACP_MODE } from "./modes/acp/state.js"
+import { getAcpClientInfo, IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
 import { syncPiAuth } from "./pi-auth.js"
+import { sendWaitingReports } from "./reporting/report.js"
+import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
 	type ManagedExtensionFactory,
@@ -265,7 +268,7 @@ import { runSecureExport } from "./utils/export-post-process.js"
 import { runExportOffloaded } from "./utils/export-worker.js"
 import { captureSessionStart } from "./utils/session-metadata-store.js"
 import { resolveExportSystemPrompt } from "./utils/session-system-prompt-store.js"
-import { getVersion } from "./utils.js"
+import { getDetectedVersion, getVersion } from "./utils.js"
 
 installInfrastructureRetryPatch()
 installAgentEndWillRetryPatch()
@@ -512,6 +515,18 @@ async function cliMain(): Promise<void> {
 		const firstArg = originalArgs[0]
 		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
 		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
+		const cliMode = getCliModeArg(originalArgs)
+		startReporting({
+			runMode: IS_ACP_MODE
+				? "acp"
+				: cliMode === "json" || cliMode === "rpc"
+					? cliMode
+					: isTerminalUiMode(originalArgs, terminalIo)
+						? "tui"
+						: "print",
+			version: getDetectedVersion(),
+			clientName: () => getAcpClientInfo()?.name,
+		})
 		// --- Telemetry ---
 		// The org usage-reporting policy clamp applies at this single construction
 		// site: every telemetry consumer below (pre-session events, session
@@ -548,6 +563,9 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Once per session run (terminal, ACP, print, JSON, or RPC); never for
+			// dispatched subcommands or help/version exits.
+			void sendWaitingReports()
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
@@ -1237,6 +1255,7 @@ async function cliMain(): Promise<void> {
 				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
+				createModelFailureReportingExtension({ subagent: false }),
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,
 				interactiveErrorSurfaceExtension,
