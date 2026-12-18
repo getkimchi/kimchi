@@ -1078,6 +1078,9 @@ describe("clipboard-image extension", () => {
 				markerClickHandler?.(1, false)
 				expect(widget.render(80)).toEqual([])
 
+				mockReadUserImagePreviewMode.mockReturnValue("always")
+				expect(widget.render(80).find((line: string) => line.includes("\x1b_G"))).toContain("c=60")
+
 				markerClickHandler?.(1, true)
 				await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith("/cache/draft-1.png"))
 			} finally {
@@ -1111,20 +1114,31 @@ describe("clipboard-image extension", () => {
 				let lines = widget.render(80)
 				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
 				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
-				expect(lines.some((line: string) => line.includes(firstData))).toBe(false)
+				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
 
 				markerClickHandler?.(1, false)
 				lines = widget.render(80)
 				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
 				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
-				expect(lines.some((line: string) => line.includes(latestData))).toBe(false)
+				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
+				expect(lines.some((line: string) => line.includes("c=40"))).toBe(true)
 
 				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
+				expect(widget.render(80).some((line: string) => line.includes("c=20"))).toBe(true)
 				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=60"))).toBe(true)
+				expect(widget.render(80).some((line: string) => line.includes("c=40"))).toBe(true)
 				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
+				expect(widget.render(80).some((line: string) => line.includes("c=20"))).toBe(true)
+
+				for (const bytes of [9, 13, 17]) {
+					mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([bytes, bytes + 1]), mimeType: "image/png" })
+					pasteHandler?.()
+					await settle()
+				}
+				markerClickHandler?.(1, false)
+				const gallery = widget.render(160).find((line: string) => line.includes("\x1b_G"))
+				expect(gallery).toContain("c=53")
+				expect(gallery).toContain(firstData)
 			} finally {
 				setCapabilities(capabilities)
 			}

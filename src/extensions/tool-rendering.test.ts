@@ -306,6 +306,9 @@ describe("user image previews", () => {
 
 		expect(clickMarker(component)).toMatchObject({ handled: true })
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+
+		writeUserImagePreviewMode("always")
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
 	})
 
 	it("alternates configured and expanded widths without collapsing in always mode", () => {
@@ -426,13 +429,57 @@ describe("user image previews", () => {
 		clickMarker(component, "[Image #1]")
 		const imageLines = component.render(80).filter((line) => line.includes("\x1b_G"))
 
-		expect(imageLines).toHaveLength(2)
+		expect(imageLines).toHaveLength(1)
 		expect(imageLines[0]).toContain(`;${secondPng}\x1b\\`)
-		expect(imageLines[1]).toContain(`;${png}\x1b\\`)
-		const kittyIds = imageLines.map((line) => /,i=(\d+)(?:,|;)/.exec(line)?.[1])
-		expect(kittyIds[0]).toBeDefined()
-		expect(kittyIds[1]).toBeDefined()
-		expect(kittyIds[0]).not.toBe(kittyIds[1])
+		expect(imageLines[0]).toContain(`;${png}\x1b\\`)
+		const kittyIds = [...imageLines[0].matchAll(/,i=(\d+)(?:,|;)/g)].map((match) => match[1])
+		expect(kittyIds).toHaveLength(2)
+		expect(new Set(kittyIds).size).toBe(2)
+	})
+
+	it("shows at most three thumbnails in one row with a +N images remainder", () => {
+		for (const id of [1, 2, 3, 4, 5]) {
+			addImage(sessionId, id, { type: "image", data: id % 2 === 0 ? secondPng : png, mimeType: "image/png" })
+		}
+		writeUserImagePreviewMode("always")
+
+		const lines = new UserMessageComponent("[Image #1] [Image #2] [Image #3] [Image #4] [Image #5]").render(80)
+
+		expect(lines.filter((line) => line.includes("\x1b_G"))).toHaveLength(1)
+		expect(stripSgr(lines.join("\n"))).toContain("+2 images")
+	})
+
+	it("keeps an older selected marker visible and expandable inside the three-image cap", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		for (const id of [2, 3, 4, 5]) {
+			addImage(sessionId, id, { type: "image", data: secondPng, mimeType: "image/png" })
+		}
+		writeUserImagePreviewMode("always")
+		const component = new UserMessageComponent("[Image #1] [Image #2] [Image #3] [Image #4] [Image #5]")
+
+		const initial = component.render(160).find((line) => line.includes("\x1b_G"))
+		expect(initial).not.toContain(`;${png}\x1b\\`)
+		clickMarker(component, "[Image #1]", 160)
+		const expanded = component.render(160).find((line) => line.includes("\x1b_G"))
+
+		expect(expanded).toContain("c=50")
+		expect(expanded).toContain(`;${png}\x1b\\`)
+		expect(expanded).toContain(`;${secondPng}\x1b\\`)
+		expect(expanded?.split("\x1b_G")).toHaveLength(4)
+		expect(stripSgr(component.render(160).join("\n"))).toContain("+2 images")
+	})
+
+	it("suppresses metadata fallback text when a preview cannot be rendered", () => {
+		setImageTranscoder(undefined)
+		addImage(sessionId, 1, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+
+		const lines = component.render(80)
+
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(stripSgr(lines.join("\n"))).not.toContain("image/jpeg")
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] inspect this")
+		expect(lines).toHaveLength(1)
 	})
 
 	it("retains an unknown marker as plain text after a click without rendering historical images", () => {

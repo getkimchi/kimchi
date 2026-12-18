@@ -34,7 +34,6 @@ import {
 	deleteAllKittyImages,
 	getCapabilities,
 	getImageDimensions,
-	Image,
 	type ImageDimensions,
 	imageFallback,
 	Markdown,
@@ -72,6 +71,7 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { renderBorderedImagePreview, selectUserImagePreviewEntries } from "./user-image-preview-row.js"
 import { readUserImagePreviewMode } from "./user-image-preview-settings.js"
 import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
 import { compactUserImagePreviewWidthCells, expandedUserImagePreviewWidthCells } from "./user-image-preview-width.js"
@@ -666,6 +666,7 @@ interface UserImagePreviewRegion {
 interface UserImagePreviewComponentState {
 	visibility: Map<number, UserImagePreviewVisibility>
 	regions: UserImagePreviewRegion[]
+	selectedId?: number
 }
 
 const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
@@ -711,27 +712,79 @@ function appendUserImagePreviews(
 		}
 	}
 
+	const defaultVisibility = state.previewMode === "always" ? (images.size > 1 ? "small" : "configured") : "collapsed"
+	const visibleEntries = [...images]
+		.map(([id, source]) => {
+			const selection = componentState.visibility.get(id)
+			return {
+				id,
+				source,
+				visibility:
+					state.previewMode === "always" && selection === "collapsed"
+						? defaultVisibility
+						: (selection ?? defaultVisibility),
+			}
+		})
+		.filter((entry) => entry.visibility !== "collapsed")
+	if (visibleEntries.length === 0) return lines
+
 	const previewWidth = Math.max(1, width - rightPaddingCells)
 	const expandedWidth = expandedUserImagePreviewWidthCells(width, previewWidth)
-	for (const [id, source] of images) {
-		const visibility =
-			componentState.visibility.get(id) ?? (state.previewMode === "always" ? "configured" : "collapsed")
-		if (visibility === "collapsed") continue
+	if (visibleEntries.length === 1) {
+		const { id, source, visibility } = visibleEntries[0]
 		const maxWidthCells =
 			visibility === "small"
 				? compactUserImagePreviewWidthCells(width, state.imageWidthCells)
 				: visibility === "configured"
 					? Math.min(state.imageWidthCells, expandedWidth)
 					: expandedWidth
-		const image = new Image(
-			source.data,
-			source.mimeType,
-			{ fallbackColor: (text) => liveTheme()?.fg("userMessageText", text) ?? text },
-			{ maxWidthCells },
-		)
 		const startY = lines.length
-		lines.push("", ...image.render(previewWidth))
+		lines.push(
+			"",
+			...renderBorderedImagePreview(
+				source,
+				maxWidthCells,
+				previewWidth,
+				(text) => liveTheme()?.fg("userMessageText", text) ?? text,
+			),
+		)
 		componentState.regions.push({ id, startX: 0, endX: width, startY, endY: lines.length })
+		return lines
+	}
+
+	const shown = selectUserImagePreviewEntries(visibleEntries, componentState.selectedId)
+	const stageWidth = shown.some((entry) => entry.visibility === "expanded")
+		? expandedWidth
+		: compactUserImagePreviewWidthCells(width, state.imageWidthCells)
+	const columnWidth = Math.max(1, Math.min(stageWidth, Math.floor(previewWidth / shown.length)))
+	const rendered = shown.map((entry) =>
+		renderBorderedImagePreview(
+			entry.source,
+			columnWidth,
+			columnWidth,
+			(text) => liveTheme()?.fg("userMessageText", text) ?? text,
+		),
+	)
+	const rowCount = Math.max(0, ...rendered.map((imageLines) => imageLines.length))
+	const startY = lines.length
+	const rowLines: string[] = []
+	const emptyCell = " ".repeat(Math.max(1, columnWidth - 2) + 2)
+	for (let row = 0; row < rowCount; row++) {
+		rowLines.push(rendered.map((imageLines) => imageLines[row] ?? emptyCell).join(""))
+	}
+	lines.push("", ...rowLines)
+	for (let index = 0; index < shown.length; index++) {
+		componentState.regions.push({
+			id: shown[index].id,
+			startX: index * columnWidth,
+			endX: (index + 1) * columnWidth,
+			startY,
+			endY: lines.length,
+		})
+	}
+	const remainder = visibleEntries.length - shown.length
+	if (remainder > 0) {
+		lines.push(liveTheme()?.fg("muted", `+${remainder} images`) ?? `+${remainder} images`)
 	}
 	return lines
 }
@@ -749,6 +802,7 @@ function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	} else {
 		state.visibility.set(id, "collapsed")
 	}
+	state.selectedId = id
 	delete component[MESSAGE_RENDER_CACHE]
 	return { handled: true }
 }

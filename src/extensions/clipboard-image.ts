@@ -22,7 +22,7 @@ import {
 	setImageCacheDir,
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
-import { createDraftImagePreviewComponent } from "./draft-image-preview.js"
+import { createDraftImagePreviewComponent, type DraftImagePreviewSource } from "./draft-image-preview.js"
 import {
 	insertTextAtPromptCursor,
 	setImageDropHandler,
@@ -56,7 +56,8 @@ let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
 let currentPi: ExtensionAPI | null = null
 type DraftPreviewVisibility = "collapsed" | "small" | "expanded" | "configured"
-let draftPreviewSelection: { id: number; size: DraftPreviewVisibility } | undefined
+const draftPreviewVisibility = new Map<number, DraftPreviewVisibility>()
+let draftPreviewSelectionId: number | undefined
 let draftPreviewWidgetSessionId: string | null = null
 const DRAFT_PREVIEW_WIDGET_KEY = "clipboard-image-preview"
 // Whether any session_start has fired in this process. The first one must
@@ -95,7 +96,7 @@ export function __resetClipboardImageForTest(): void {
 	inlineIdHighWater = 0
 	currentCtx = null
 	currentPi = null
-	draftPreviewSelection = undefined
+	draftPreviewVisibility.clear()
 	draftPreviewWidgetSessionId = null
 	clipboardHasImage = false
 	pasteEpoch = 0
@@ -359,16 +360,20 @@ async function handlePaste(): Promise<void> {
 	// retracted once the model switches): it clears itself on model_select.
 }
 
-function draftPreviewSource() {
+function draftPreviewVisibilityFor(id: number): DraftPreviewVisibility {
 	const mode = readUserImagePreviewMode()
-	const id =
-		draftPreviewSelection?.id ??
-		(mode === "always" ? pendingImages.findLast((entry) => entry.inlineId !== null)?.inlineId : undefined)
-	if (id === null || id === undefined) return undefined
-	const size = draftPreviewSelection?.size ?? (mode === "always" ? "configured" : "collapsed")
-	if (size === "collapsed") return undefined
-	const entry = pendingImages.find((candidate) => candidate.inlineId === id)
-	return entry ? { id, image: entry.image, size } : undefined
+	const multiple = pendingImages.flatMap((entry) => entry.inlineId ?? []).length > 1
+	const fallback = mode === "always" ? (multiple ? "small" : "configured") : "collapsed"
+	const selection = draftPreviewVisibility.get(id)
+	// A modal on-click collapse must not hide automatic always-mode previews.
+	return mode === "always" && selection === "collapsed" ? fallback : (selection ?? fallback)
+}
+
+function draftPreviewSources(): DraftImagePreviewSource[] {
+	return pendingImages
+		.filter((entry): entry is PendingImage & { inlineId: number } => entry.inlineId !== null)
+		.map((entry) => ({ id: entry.inlineId, image: entry.image, size: draftPreviewVisibilityFor(entry.inlineId) }))
+		.filter((entry): entry is DraftImagePreviewSource => entry.size !== "collapsed")
 }
 
 function updateDraftPreviewMount(): void {
@@ -387,7 +392,11 @@ function updateDraftPreviewMount(): void {
 		DRAFT_PREVIEW_WIDGET_KEY,
 		(_tui, theme) =>
 			createDraftImagePreviewComponent({
-				source: draftPreviewSource,
+				sources: draftPreviewSources,
+				selectedId: () => {
+					const id = draftPreviewSelectionId
+					return id !== undefined && draftPreviewVisibility.has(id) ? id : undefined
+				},
 				terminalSettings: () => currentPi?.getSettings().terminal,
 				theme,
 			}),
@@ -397,16 +406,20 @@ function updateDraftPreviewMount(): void {
 
 function toggleDraftPreview(id: number): void {
 	const mode = readUserImagePreviewMode()
-	const active = draftPreviewSource()
-	if (active?.id === id) {
-		draftPreviewSelection =
-			mode === "always"
-				? { id, size: active.size === "expanded" ? "configured" : "expanded" }
-				: active.size === "small"
-					? { id, size: "expanded" }
-					: { id, size: "collapsed" }
+	if (!pendingImages.some((entry) => entry.inlineId === id)) return
+	draftPreviewSelectionId = id
+	const current = draftPreviewVisibilityFor(id)
+	if (mode === "always") {
+		draftPreviewVisibility.set(
+			id,
+			current === "expanded" ? (pendingImages.length > 1 ? "small" : "configured") : "expanded",
+		)
+	} else if (current === "small") {
+		draftPreviewVisibility.set(id, "expanded")
+	} else if (current === "collapsed") {
+		draftPreviewVisibility.set(id, "small")
 	} else {
-		draftPreviewSelection = { id, size: "small" }
+		draftPreviewVisibility.set(id, "collapsed")
 	}
 	updateDraftPreviewMount()
 }
@@ -463,7 +476,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// the session and re-arm on a later draft that mentions `[Image #N]`.
 			pendingImages = []
 			removedDrops = new Map()
-			draftPreviewSelection = undefined
+			draftPreviewVisibility.clear()
 			pasteEpoch++
 			updateIndicator()
 		},
@@ -505,7 +518,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
-				draftPreviewSelection = undefined
+				draftPreviewVisibility.clear()
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -529,7 +542,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
-				draftPreviewSelection = undefined
+				draftPreviewVisibility.clear()
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -573,7 +586,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			currentCtx?.ui.setWidget(DRAFT_PREVIEW_WIDGET_KEY, undefined)
 			draftPreviewWidgetSessionId = null
-			draftPreviewSelection = undefined
+			draftPreviewVisibility.clear()
 			currentCtx = null
 			currentPi = null
 			resetVisionGateState()
@@ -757,7 +770,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (isInteractiveTui) {
 			pendingImages = []
 			removedDrops = new Map()
-			draftPreviewSelection = undefined
+			draftPreviewVisibility.clear()
 		}
 		updateIndicator()
 
