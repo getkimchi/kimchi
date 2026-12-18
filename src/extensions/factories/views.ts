@@ -37,6 +37,10 @@ export function offerLabel(offer: ActionOffer): string {
 	return offer.kind === "run" ? actions[offer.action][1] : coordinationActions[offer.action][1]
 }
 
+function knownOperation(req: CoordinationRequest) {
+	return !req.operation || req.operation === "add" || req.operation === "move"
+}
+
 export function offered(d: Detail): ActionOffer[] {
 	if (d.readOnly) return []
 	const runOffers: ActionOffer[] = d.allowed_actions
@@ -47,13 +51,18 @@ export function offered(d: Detail): ActionOffer[] {
 		.sort((a, b) => Number(b.action === "continue") - Number(a.action === "continue"))
 	if (!d.pending_approval) {
 		const req = primaryRequest(d)
-		if (req?.id && req.allowed_responses.length > 0) {
+		if (req?.id && req.allowed_responses.length > 0 && knownOperation(req)) {
 			for (const response of req.allowed_responses) {
 				runOffers.push({ kind: "coordination", action: response, request: req })
 			}
 		}
 	}
 	return runOffers
+}
+
+// Checks use "c" unless an offered action (Continue) already has it.
+export function checksKey(d: Detail): "c" | "x" {
+	return offered(d).some((offer) => offerKey(offer) === "c") ? "x" : "c"
 }
 
 export function checkLines(theme: Theme, d: Detail, width: number) {
@@ -207,7 +216,8 @@ export function catalogView(
 	} else if (catalog) {
 		const factories = catalog.factories
 		const statusBits: string[] = []
-		if (catalog.stale) statusBits.push(fg("warning", "Catalog stale"))
+		if (catalog.stale)
+			statusBits.push(fg("warning", catalog.last_error ? `Catalog stale: ${catalog.last_error}` : "Catalog stale"))
 		if (catalog.attention?.reason) statusBits.push(fg("error", catalog.attention.reason))
 		if (statusBits.length) content.push(...wrap([statusBits.join(" · ")]))
 		content.push(fg("muted", `${factories.length} ${factories.length === 1 ? "factory" : "factories"}`), "")

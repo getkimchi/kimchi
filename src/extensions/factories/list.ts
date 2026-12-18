@@ -1,10 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { formatRelativeTime } from "../../components/relative-time.js"
-import { apiKeyNotice, type Detail, type Run } from "./client.js"
+import { apiKeyNotice, type Detail, needsAnswer, type Run } from "./client.js"
 import { group, statusCell } from "./overview.js"
 import { statusLabel } from "./results.js"
-import { offered, offerKey, offerLabel } from "./views.js"
+import { checksKey, offered, offerKey, offerLabel } from "./views.js"
 
 function formatTaskCell(r: Run): string {
 	return r.parent_run_id ? `↳ ${r.task}` : r.task
@@ -76,13 +76,13 @@ export function runList(
 		if (d.attempts?.length) hints.push(hint("v", "Visits"))
 		if (d.history?.length) hints.push(hint("h", "History"))
 		if (d.coordination_events?.length) hints.push(hint("b", "Board"))
-		if (d.pending_approval?.checks?.items.length) hints.push(hint("c", "Checks"))
+		if (d.pending_approval?.checks?.items.length) hints.push(hint(checksKey(d), "Checks"))
 	}
 	const keys = hints.length ? wrap([hints.join("   ")]) : []
 	if (d?.readOnly && !submitting) keys.unshift(...wrap([fg("muted", apiKeyNotice)]))
 	const waiting = runs.filter((r) => group(r).waiting)
 	const waitingSummary = waiting.length
-		? waiting.every((r) => r.attention?.action === "answer")
+		? waiting.every((r) => needsAnswer(r))
 			? statusLabel("needs-answer", waiting.length)
 			: waiting.every((r) => r.status === "waiting-for-approval")
 				? statusLabel("waiting-for-approval", waiting.length)

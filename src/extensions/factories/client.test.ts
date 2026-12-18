@@ -759,4 +759,47 @@ describe("factory client (direct REST API)", () => {
 		fetchMock.mockResolvedValueOnce(jsonResponse({}, 404))
 		expect(await client.getRuntimeConfig()).toEqual({ available: false, documentation_sources: [] })
 	})
+
+	it("keeps the catalog when only the activity service fails, and drops disabled sources", async () => {
+		const snapshot = {
+			stale: false,
+			factories: [
+				{
+					alias: "platform",
+					definition: {
+						providers: { lin: { type: "linear" } },
+						automations: {
+							off: { enabled: false, triggers: [{ provider: "lin", filter: { projects: ["OFF"] } }] },
+							legacy: { triggers: [{ provider: "lin", filter: { projects: ["ENG"] } }] },
+						},
+					},
+				},
+			],
+		}
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(jsonResponse(snapshot))
+			.mockResolvedValueOnce(jsonResponse({}, 503))
+		vi.stubGlobal("fetch", fetchMock)
+		const catalog = await factoryClient(session()).listFactories()
+		expect(catalog).toMatchObject({ available: true, stale: true, last_error: "Run counts are unavailable." })
+		expect(catalog.factories[0].sources).toEqual(["Linear ENG"])
+		expect(catalog.factories[0].counts).toBeUndefined()
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse({
+				...snapshot,
+				factories: [
+					{
+						...snapshot.factories[0],
+						definition: {
+							providers: { lin: { type: "linear" } },
+							automations: { off: { enabled: false, triggers: [{ provider: "lin" }] } },
+						},
+					},
+				],
+			}),
+		)
+		fetchMock.mockResolvedValueOnce(jsonResponse({ factories: [] }))
+		expect((await factoryClient(session()).listFactories()).factories[0].sources).toEqual([])
+	})
 })

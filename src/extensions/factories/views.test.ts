@@ -184,3 +184,26 @@ it("asks in plain words where the new run starts and marks the chosen stage", ()
 		.join("\n")
 	expect(single).not.toContain("Choose stage")
 })
+
+it("offers no coordination answer for an operation it cannot describe, and shows why a catalog is stale", () => {
+	const [, child] = coordinationFactoryRuns()
+	const req = child.requests?.[0]
+	if (!req) throw new Error("expected request")
+	expect(offered({ ...child, requests: [{ ...req, operation: "remove" }] })).toEqual([])
+	expect(offered({ ...child, requests: [{ ...req, operation: "move" }] }).length).toBeGreaterThan(0)
+	const text = catalogView(
+		testTheme,
+		76,
+		30,
+		{
+			catalog: { available: true, stale: true, last_error: "Snapshot sync failed", factories: [] },
+			selected: 0,
+			loading: "",
+			problem: "",
+		},
+		(lines) => lines,
+	)
+		.map(stripVTControlCharacters)
+		.join("\n")
+	expect(text).toContain("Catalog stale: Snapshot sync failed")
+})

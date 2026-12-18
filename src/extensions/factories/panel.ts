@@ -19,6 +19,7 @@ import {
 	type ActionOffer,
 	catalogView,
 	checkLines,
+	checksKey,
 	confirmation,
 	coordinationLines,
 	historyLines,
@@ -328,6 +329,7 @@ export class FactoriesPanel {
 			if (offer.kind === "run" && step && stages.length > 1) {
 				const to = Math.max(0, Math.min(stages.length - 1, stages.indexOf(offer.next_stage ?? "") + step))
 				this.confirm = { ...offer, next_stage: stages[to] }
+				this.confirmationVisible = false
 				this.tui.requestRender()
 			} else if (this.detail && this.confirmationVisible && matchesKey(key, "y") && !isKeyRepeat(key))
 				void this.send(this.confirm, this.detail)
@@ -429,7 +431,8 @@ export class FactoriesPanel {
 			} else if (this.tab === "runs" && this.detail && !isKeyRepeat(key)) {
 				if (matchesKey(key, "h") && this.detail.history?.length) this.section = "history"
 				if (matchesKey(key, "b") && this.detail.coordination_events?.length) this.section = "board"
-				if (matchesKey(key, "c") && this.detail.pending_approval?.checks?.items.length) this.section = "checks"
+				if (matchesKey(key, checksKey(this.detail)) && this.detail.pending_approval?.checks?.items.length)
+					this.section = "checks"
 				if (this.section) {
 					this.offset = this.lastOffset = 0
 					this.tui.requestRender()

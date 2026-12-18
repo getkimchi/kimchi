@@ -1,6 +1,6 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
-import type { CoordinationRequest, Detail, Run } from "./client.js"
+import { type CoordinationRequest, type Detail, needsAnswer, type Run } from "./client.js"
 import { shortId, shortTime, statusLabel } from "./results.js"
 
 type Group = { color: ThemeColor; attention?: boolean; waiting?: boolean }
@@ -12,7 +12,7 @@ const groups: Record<string, Group> = {
 	FACTORY_RUN_STATUS_SUCCEEDED: { color: "success" },
 }
 export function group(run: Run): Group {
-	if (run.attention?.action === "answer") return { color: "error", attention: true, waiting: true }
+	if (needsAnswer(run)) return { color: "error", attention: true, waiting: true }
 	if (
 		run.status_enum === "FACTORY_RUN_STATUS_WAITING" &&
 		(run.attention?.action === "fix-access" || run.attention?.action === "fix-settings")
@@ -23,7 +23,7 @@ export function group(run: Run): Group {
 }
 
 export function runStatusText(run: Run) {
-	return run.attention?.action === "answer" ? statusLabel("needs-answer") : statusLabel(run.status)
+	return needsAnswer(run) ? statusLabel("needs-answer") : statusLabel(run.status)
 }
 
 export function statusCell(theme: Theme, run: Run) {

@@ -963,8 +963,12 @@ function httpErrorMessage(status: number, isWrite: boolean): string {
 	return isWrite ? unconfirmedWrite : "The factory server could not complete the request."
 }
 
+export function needsAnswer(run: Pick<Run, "attention" | "ticket_attention">) {
+	return run.attention?.action === "answer" || run.ticket_attention?.action === "answer"
+}
+
 function listPriority(run: Run) {
-	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" || run.attention?.action === "answer") return 0
+	if (run.status_enum === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" || needsAnswer(run)) return 0
 	if (run.status_enum === "FACTORY_RUN_STATUS_RUNNING" || run.status_enum === "FACTORY_RUN_STATUS_QUEUED") return 1
 	return 2
 }
@@ -986,7 +990,9 @@ function extractFactorySources(definition: Record<string, unknown> | undefined):
 	const automations = asRecord(definition?.automations) ?? {}
 	const sources = new Set<string>()
 	const entries = Object.values(automations).map(asRecord).filter(Boolean) as Record<string, unknown>[]
-	const active = entries.some((a) => a.enabled === true) ? entries.filter((a) => a.enabled === true) : entries
+	const active = entries.some((a) => a.enabled === true)
+		? entries.filter((a) => a.enabled === true)
+		: entries.filter((a) => a.enabled !== false)
 	for (const automation of active) {
 		const triggers = Array.isArray(automation.triggers) ? automation.triggers : []
 		for (const rawTrigger of triggers) {
@@ -1140,7 +1146,8 @@ export function factoryClient(ctx: ExtensionContext) {
 				? items.filter(
 						(run) =>
 							run?.status === "FACTORY_RUN_STATUS_WAITING_FOR_APPROVAL" ||
-							run?.attention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
+							run?.attention?.action === "FACTORY_ATTENTION_ACTION_ANSWER" ||
+							run?.ticketAttention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
 					)
 				: items
 		return { runs: rows.map(mapRun), nextCursor }
@@ -1275,6 +1282,7 @@ export function factoryClient(ctx: ExtensionContext) {
 		},
 
 		listFactories: async (): Promise<FactoryCatalog> => {
+			let activityFailed = false
 			const [snapshot, activity] = await Promise.all([
 				optionalGet<{
 					revision?: unknown
@@ -1298,7 +1306,10 @@ export function factoryClient(ctx: ExtensionContext) {
 							done?: unknown
 						}
 					}>
-				}>("/factory-activity"),
+				}>("/factory-activity").catch(() => {
+					activityFailed = true
+					return undefined
+				}),
 			])
 			if (!snapshot || typeof snapshot !== "object") return { available: false, factories: [] }
 			const activityByAlias = new Map<
@@ -1349,8 +1360,8 @@ export function factoryClient(ctx: ExtensionContext) {
 				available: true,
 				...definedFields({
 					revision: optionalLine(snapshot.revision),
-					stale: optionalBool(snapshot.stale),
-					last_error: optionalLine(snapshot.lastError),
+					stale: activityFailed ? true : optionalBool(snapshot.stale),
+					last_error: optionalLine(snapshot.lastError) ?? (activityFailed ? "Run counts are unavailable." : undefined),
 					attention,
 				}),
 				factories,
