@@ -9,7 +9,7 @@
  * components (not a re-implementation) against a stubbed TUI.
  */
 
-import type { TUI } from "@earendil-works/pi-tui"
+import type { TUI, TuiMouseEvent } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
 import { ExtensionInputComponent } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/extension-input.js"
 import { ExtensionSelectorComponent } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/extension-selector.js"
@@ -322,4 +322,59 @@ it("windows a long description (bug-report selector shape) and scrolls it", () =
 		.find((l) => l.includes("of ") && l.includes("scroll"))
 		?.trim()
 	expect(after).not.toBe(before)
+})
+
+it("scrolls a windowed prompt with the mouse wheel and consumes boundary wheel events", () => {
+	const rows = 16
+	const tui = makeTui(rows)
+	const sel = new ExtensionSelectorComponent(longPrompt(60), ["Yes", "No"], vi.fn(), vi.fn(), { tui })
+	const wheel = (delta: number): TuiMouseEvent =>
+		({
+			type: "wheel",
+			button: "none",
+			x: 0,
+			y: 0,
+			screenX: 0,
+			screenY: 0,
+			width: WIDTH,
+			height: rows,
+			shift: false,
+			alt: false,
+			ctrl: false,
+			wheelDelta: delta,
+		}) as TuiMouseEvent
+
+	let lines = sel.render(WIDTH)
+	expect(plainLines(lines).some((l) => l.includes("1-6 of 60"))).toBe(true)
+
+	// Wheel down scrolls the prompt window and reports the event handled.
+	expect(sel.handleMouse(wheel(2))?.handled).toBe(true)
+	lines = sel.render(WIDTH)
+	expect(plainLines(lines).some((l) => l.includes("3-8 of 60"))).toBe(true)
+
+	// Wheel up at the top boundary is still consumed, but the window stays put.
+	for (let i = 0; i < 10; i++) sel.handleMouse(wheel(-1))
+	lines = sel.render(WIDTH)
+	expect(plainLines(lines).some((l) => l.includes("1-6 of 60"))).toBe(true)
+
+	// Clamps at the bottom and keeps consuming the wheel there.
+	const atBottom = sel.handleMouse(wheel(1000))
+	expect(atBottom?.handled).toBe(true)
+	lines = sel.render(WIDTH)
+	expect(plainLines(lines).some((l) => l.includes("55-60 of 60"))).toBe(true)
+	expect(sel.handleMouse(wheel(5))?.handled).toBe(true)
+
+	// A non-windowed dialog leaves the wheel to the container (transcript).
+	const shortSel = new ExtensionSelectorComponent("Short", ["Yes", "No"], vi.fn(), vi.fn(), {
+		tui: makeTui(40),
+	})
+	shortSel.render(WIDTH)
+	expect(shortSel.handleMouse(wheel(1))?.handled).toBeFalsy()
+
+	// The input dialog shares the same wheel handling.
+	const input = new ExtensionInputComponent(longPrompt(60), undefined, vi.fn(), vi.fn(), {
+		tui: makeTui(14),
+	})
+	input.render(WIDTH)
+	expect(input.handleMouse(wheel(1))?.handled).toBe(true)
 })

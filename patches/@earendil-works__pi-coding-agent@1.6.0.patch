@@ -1692,7 +1692,7 @@ index f0496ada111d33ca0b1b827187d102ed86055a24..cad8fe2ab88a1710d22455d1d1a9fa07
      set focused(value: boolean);
      constructor(title: string, _placeholder: string | undefined, onSubmit: (value: string) => void, onCancel: () => void, opts?: ExtensionInputOptions);
 diff --git a/dist/modes/interactive/components/extension-input.js b/dist/modes/interactive/components/extension-input.js
-index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..073a88a6d5b593aaf22205655f4648717637726a 100644
+index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..a01f867d13679631ffbcf7d43d86fb28bd827419 100644
 --- a/dist/modes/interactive/components/extension-input.js
 +++ b/dist/modes/interactive/components/extension-input.js
 @@ -6,13 +6,17 @@ import { theme } from "../theme/theme.js";
@@ -1753,6 +1753,19 @@ index 7147c2208ad6f88e806dcb818b8ef1bac44ce2f8..073a88a6d5b593aaf22205655f464871
          const kb = getKeybindings();
          if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
              this.onSubmitCallback(this.input.getValue());
+@@ -60,6 +84,12 @@ export class ExtensionInputComponent extends Container {
+             this.input.handleInput(keyData);
+         }
+     }
++    handleMouse(event) {
++        // [kimchi] A windowed prompt scrolls with the mouse wheel too; at the
++        // boundaries the wheel stays consumed so the transcript does not scroll
++        // under the dialog. Non-windowed dialogs keep the container behavior.
++        return this.titleScroll.handleMouse(event) ?? super.handleMouse(event);
++    }
+     dispose() {
+         this.countdown?.dispose();
+     }
 diff --git a/dist/modes/interactive/components/extension-selector.d.ts b/dist/modes/interactive/components/extension-selector.d.ts
 index 0d6059b886676a710437363af218f469d4e01a88..668f280da256594cb5cc4d9bd2090de529985e10 100644
 --- a/dist/modes/interactive/components/extension-selector.d.ts
@@ -1776,7 +1789,7 @@ index 0d6059b886676a710437363af218f469d4e01a88..668f280da256594cb5cc4d9bd2090de5
      private updateList;
      handleInput(keyData: string): void;
 diff --git a/dist/modes/interactive/components/extension-selector.js b/dist/modes/interactive/components/extension-selector.js
-index 8a52dcee06b47756d3d35d59a1751e41520c5990..c4e6447e666bb60d8d81a786a45ea9d8db9aac66 100644
+index 8a52dcee06b47756d3d35d59a1751e41520c5990..f22ae95467b03e064563fe79b98be11f0d5a80f5 100644
 --- a/dist/modes/interactive/components/extension-selector.js
 +++ b/dist/modes/interactive/components/extension-selector.js
 @@ -2,11 +2,12 @@
@@ -1871,7 +1884,7 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..c4e6447e666bb60d8d81a786a45ea9d8
          const kb = getKeybindings();
          if (kb.matches(keyData, "app.tools.expand")) {
              this.onToggleToolsExpanded?.();
-@@ -87,6 +127,16 @@ export class ExtensionSelectorComponent extends Container {
+@@ -87,6 +127,22 @@ export class ExtensionSelectorComponent extends Container {
          else if (kb.matches(keyData, "tui.select.cancel")) {
              this.onCancelCallback();
          }
@@ -1885,6 +1898,12 @@ index 8a52dcee06b47756d3d35d59a1751e41520c5990..c4e6447e666bb60d8d81a786a45ea9d8
 +                }
 +            }
 +        }
++    }
++    handleMouse(event) {
++        // [kimchi] A windowed prompt scrolls with the mouse wheel too; at the
++        // boundaries the wheel stays consumed so the transcript does not scroll
++        // under the dialog. Non-windowed dialogs keep the container behavior.
++        return this.titleScroll.handleMouse(event) ?? super.handleMouse(event);
      }
      dispose() {
          this.countdown?.dispose();
@@ -2005,10 +2024,10 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
 diff --git a/dist/modes/interactive/components/prompt-scroll.js b/dist/modes/interactive/components/prompt-scroll.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0f7c923dc1e42e81fd5c012dda28ae55d05a606
+index 0000000000000000000000000000000000000000..b3438dc6ce042f9a9332cf1814282885897a096f
 --- /dev/null
 +++ b/dist/modes/interactive/components/prompt-scroll.js
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,249 @@
 +/**
 + * [kimchi] Scroll window for extension dialog prompt text.
 + *
@@ -2240,6 +2259,22 @@ index 0000000000000000000000000000000000000000..f0f7c923dc1e42e81fd5c012dda28ae5
 +			this.tui?.requestRender()
 +		}
 +		return true
++	}
++
++	/** Scroll a windowed prompt with the mouse wheel. At the boundaries the
++	 *  event stays consumed so the transcript does not scroll under the dialog. */
++	handleMouse(event) {
++		if (event.type !== "wheel" || this.visible <= 0) return undefined
++		const delta = event.wheelDelta ?? 0
++		if (delta === 0) return undefined
++		const total = this.wrappedTitle.length + this.wrappedDesc.length
++		const maxOffset = Math.max(0, total - this.visible)
++		const next = Math.max(0, Math.min(this.offset + delta, maxOffset))
++		if (next !== this.offset) {
++			this.offset = next
++			this.tui?.requestRender()
++		}
++		return { handled: true }
 +	}
 +}
 diff --git a/dist/modes/interactive/components/settings-selector.js b/dist/modes/interactive/components/settings-selector.js
