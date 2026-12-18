@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -8,13 +8,25 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Container, ProcessTerminal, Text, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui"
+import {
+	Container,
+	getCapabilities,
+	ProcessTerminal,
+	setCapabilities,
+	setImageTranscoder,
+	type TerminalCapabilities,
+	Text,
+	TuiMainScreen,
+	visibleWidth,
+} from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { liveTheme } from "../components/live-theme.js"
 import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
+import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
+import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
 import { parseLocalPolicy } from "./pii-redaction/policy.js"
 import { installVaultLifecycle, resetTokenVaults, tokenFor, vaultForSession } from "./pii-redaction/vault.js"
@@ -195,6 +207,219 @@ describe("user message render patch", () => {
 	it("renders Skill tool with fallback when no name or skill arg", () => {
 		const summary = summarizeOpenAiToolCall("Skill", {}, plainTheme, (path) => path)
 		expect(summary).toBe("run skill")
+	})
+})
+
+describe("user image previews", () => {
+	const sessionId = "user-image-preview-test"
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	const secondPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+	let cacheDir: string
+	let capabilities: TerminalCapabilities
+	let harness: ReturnType<typeof createExtensionApi>
+	let context: ReturnType<typeof createContext>
+
+	beforeEach(async () => {
+		__resetClipboardImageForTest()
+		initTheme("default")
+		patchUserMessageRender()
+		capabilities = { ...getCapabilities() }
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		cacheDir = mkdtempSync(join(tmpdir(), "kimchi-user-image-preview-"))
+		harness = createExtensionApi()
+		clipboardImageExtension(harness.api)
+		toolRenderingExtension(harness.api)
+		context = createContext({
+			sessionManager: { getSessionId: () => sessionId, getSessionDir: () => cacheDir },
+		})
+		await harness.emit("session_start", { reason: "start" }, context)
+	})
+
+	afterEach(async () => {
+		await harness.emit("session_shutdown", {}, context)
+		setCapabilities(capabilities)
+		rmSync(cacheDir, { recursive: true, force: true })
+		__resetImageRegistryForTest()
+		__resetClipboardImageForTest()
+		setImageTranscoder(undefined)
+	})
+
+	it("renders a registered image directly below the unchanged user text and marker", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+
+		const lines = new UserMessageComponent("[Image #1] inspect this").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] inspect this")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(true)
+		expect(lines.findIndex((line) => line.includes("\x1b_G"))).toBeGreaterThan(0)
+	})
+
+	it("renders registered images through the iTerm2 inline protocol", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: false })
+
+		const lines = new UserMessageComponent("[Image #1] inspect this").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] inspect this")
+		expect(lines.some((line) => line.includes("\x1b]1337;File="))).toBe(true)
+		expect(lines.findIndex((line) => line.includes("\x1b]1337;File="))).toBeGreaterThan(0)
+	})
+
+	it("uses the registered PNG transcoder for non-PNG attachments on Kitty terminals", () => {
+		const jpeg = "/9j/4AAQSkZJRg=="
+		const transcoded = { data: "", mimeType: "" }
+		setImageTranscoder((data, mimeType) => {
+			transcoded.data = data
+			transcoded.mimeType = mimeType
+			return png
+		})
+		addImage(sessionId, 1, { type: "image", data: jpeg, mimeType: "image/jpeg" })
+
+		const imageLine = new UserMessageComponent("[Image #1] inspect this")
+			.render(80)
+			.find((line) => line.includes("\x1b_G"))
+
+		expect(transcoded).toEqual({ data: jpeg, mimeType: "image/jpeg" })
+		expect(imageLine).toContain(`;${png}\x1b\\`)
+	})
+
+	it("retains only the user text and marker when showImages is disabled", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		harness.api.getSettings = vi.fn(() => ({ terminal: { showImages: false } }))
+
+		const lines = new UserMessageComponent("[Image #1] inspect this").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] inspect this")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(lines).toHaveLength(1)
+	})
+
+	it("honors imageWidthCells and invalidates cached previews when settings change", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		harness.api.getSettings = vi.fn(() => ({ terminal: { showImages: true, imageWidthCells: 7 } }))
+		const component = new UserMessageComponent("[Image #1] inspect this")
+
+		const imageLine = component.render(80).find((line) => line.includes("\x1b_G"))
+		expect(imageLine).toContain("c=7")
+
+		harness.api.getSettings = vi.fn(() => ({ terminal: { showImages: false, imageWidthCells: 7 } }))
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+	})
+
+	it("renders distinct thumbnails in first-marker order without duplicating a repeated marker", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
+
+		const lines = new UserMessageComponent("[Image #2] then [Image #1] and repeat [Image #2]").render(80)
+		const imageLines = lines.filter((line) => line.includes("\x1b_G"))
+
+		expect(imageLines).toHaveLength(2)
+		expect(imageLines[0]).toContain(`;${secondPng}\x1b\\`)
+		expect(imageLines[1]).toContain(`;${png}\x1b\\`)
+		const kittyIds = imageLines.map((line) => /,i=(\d+)(?:,|;)/.exec(line)?.[1])
+		expect(kittyIds[0]).toBeDefined()
+		expect(kittyIds[1]).toBeDefined()
+		expect(kittyIds[0]).not.toBe(kittyIds[1])
+	})
+
+	it("retains an unknown marker as plain text without rendering historical images", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+
+		const lines = new UserMessageComponent("literal [Image #99] marker").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("literal [Image #99] marker")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(lines).toHaveLength(1)
+	})
+
+	it("retains a registered marker as plain text when its cached file is missing", () => {
+		const entry = addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		rmSync(entry.path)
+
+		const lines = new UserMessageComponent("[Image #1] missing").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] missing")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(lines).toHaveLength(1)
+	})
+
+	it("retains a registered marker as plain text when its cached file is unreadable", () => {
+		const entry = addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		rmSync(entry.path)
+		mkdirSync(entry.path)
+
+		const lines = new UserMessageComponent("[Image #1] unreadable").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] unreadable")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(lines).toHaveLength(1)
+	})
+
+	it("retains only text and markers when terminal graphics are unsupported", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false })
+
+		const lines = new UserMessageComponent("[Image #1] plain terminal").render(80)
+
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] plain terminal")
+		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(lines).toHaveLength(1)
+	})
+
+	it("deliberately reuses a marker in a later message without rendering unreferenced history", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+
+		const reused = new UserMessageComponent("reuse [Image #1] deliberately").render(80)
+		const unrelated = new UserMessageComponent("later prose with no marker").render(80)
+
+		expect(reused.filter((line) => line.includes("\x1b_G"))).toHaveLength(1)
+		expect(unrelated.some((line) => line.includes("\x1b_G"))).toBe(false)
+	})
+
+	it("keeps thumbnail lookup scoped to the active TUI session", async () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const otherSessionId = "other-user-image-preview-test"
+		const otherCacheDir = mkdtempSync(join(tmpdir(), "kimchi-other-user-image-preview-"))
+		try {
+			const otherContext = createContext({
+				sessionManager: { getSessionId: () => otherSessionId, getSessionDir: () => otherCacheDir },
+			})
+			await harness.emit("session_start", { reason: "start" }, otherContext)
+			context = otherContext
+			addImage(otherSessionId, 1, { type: "image", data: secondPng, mimeType: "image/png" })
+
+			expect(
+				new UserMessageComponent("[Image #1] scoped").render(80).some((line) => line.includes(`;${secondPng}\x1b\\`)),
+			).toBe(true)
+
+			context = createContext({
+				sessionManager: { getSessionId: () => sessionId, getSessionDir: () => cacheDir },
+			})
+			await harness.emit("session_start", { reason: "resume" }, context)
+			expect(
+				new UserMessageComponent("[Image #1] scoped").render(80).some((line) => line.includes(`;${png}\x1b\\`)),
+			).toBe(true)
+		} finally {
+			rmSync(otherCacheDir, { recursive: true, force: true })
+		}
+	})
+
+	it("restores the registered thumbnail from its manifest on resume", async () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		await harness.emit("session_shutdown", {}, context)
+
+		__resetClipboardImageForTest()
+		harness = createExtensionApi()
+		clipboardImageExtension(harness.api)
+		toolRenderingExtension(harness.api)
+		context = createContext({
+			sessionManager: { getSessionId: () => sessionId, getSessionDir: () => cacheDir },
+		})
+		await harness.emit("session_start", { reason: "resume" }, context)
+
+		const lines = new UserMessageComponent("[Image #1] resumed").render(80)
+		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] resumed")
+		expect(lines.some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)
 	})
 })
 

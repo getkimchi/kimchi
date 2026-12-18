@@ -34,6 +34,7 @@ import {
 	deleteAllKittyImages,
 	getCapabilities,
 	getImageDimensions,
+	Image,
 	type ImageDimensions,
 	imageFallback,
 	Markdown,
@@ -49,6 +50,7 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
+import { parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
@@ -633,6 +635,40 @@ export function patchAssistantMessageRender(): void {
 // rendered lines are the same physical line.
 const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
+/* Only the TUI owns these prototype components; ACP never renders them. */
+let userImagePreviewSessionId: string | undefined
+
+function getUserImagePreviewRenderState() {
+	const terminal = renderSessionPi?.getSettings().terminal
+	return {
+		sessionId: userImagePreviewSessionId,
+		protocol: getCapabilities().images,
+		showImages: terminal?.showImages ?? true,
+		imageWidthCells: Math.max(1, Math.floor(terminal?.imageWidthCells ?? 60)),
+	}
+}
+
+function appendUserImagePreviews(
+	component: any,
+	width: number,
+	lines: string[],
+	state: ReturnType<typeof getUserImagePreviewRenderState>,
+): string[] {
+	if (!state.sessionId || !state.protocol || !state.showImages) return lines
+	for (const id of parseImageReferences(component.text)) {
+		const resolved = resolveImageContentById(state.sessionId, id)
+		if (resolved.kind !== "ok") continue
+		const image = new Image(
+			resolved.image.data,
+			resolved.image.mimeType,
+			{ fallbackColor: (text) => liveTheme()?.fg("userMessageText", text) ?? text },
+			{ maxWidthCells: state.imageWidthCells },
+		)
+		lines.push("", ...image.render(width))
+	}
+	return lines
+}
+
 export function splitLeadingOsc133Markers(line: string): { markers: string; rest: string } {
 	const match = line.match(OSC133_MARKER_RE)
 	if (!match) return { markers: "", rest: line }
@@ -652,12 +688,17 @@ export function patchUserMessageRender(): void {
 	proto.render = function patchedUserMessageRender(width: number) {
 		const component = this as any
 		const cached = component[MESSAGE_RENDER_CACHE]
+		const imageState = getUserImagePreviewRenderState()
 		if (
 			cached?.width === width &&
 			cached?.style === renderStyleGeneration &&
 			cached?.theme === liveTheme() &&
 			cached?.text === component.text &&
-			cached?.children === component.children
+			cached?.children === component.children &&
+			cached?.imageState?.sessionId === imageState.sessionId &&
+			cached?.imageState?.protocol === imageState.protocol &&
+			cached?.imageState?.showImages === imageState.showImages &&
+			cached?.imageState?.imageWidthCells === imageState.imageWidthCells
 		) {
 			return cached.lines
 		}
@@ -699,12 +740,14 @@ export function patchUserMessageRender(): void {
 			const styled = hasBg ? theme.bg("userMessageBg", composed + " ".repeat(pad)) : composed
 			lines[i] = markers + styled
 		}
+		appendUserImagePreviews(component, width, lines, imageState)
 		component[MESSAGE_RENDER_CACHE] = {
 			width,
 			style: renderStyleGeneration,
 			theme: liveTheme(),
 			text: component.text,
 			children: component.children,
+			imageState,
 			lines,
 		}
 		return lines
@@ -5293,10 +5336,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		claimRenderSession(pi, ctx.hasUI)
+		if (ctx.mode === "tui") userImagePreviewSessionId = ctx.sessionManager.getSessionId()
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
-	pi.on("session_shutdown", async () => releaseRenderSession(pi))
+	pi.on("session_shutdown", async (_event, ctx) => {
+		releaseRenderSession(pi)
+		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
+			userImagePreviewSessionId = undefined
+		}
+	})
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
