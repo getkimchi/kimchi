@@ -158,6 +158,24 @@ describe("/model selector capability table (installed patch)", () => {
 		expect(kimiRows).toHaveLength(1)
 		expect(kimiRows[0]).toContain("kimi-k2.6")
 
+		const k3 = makeModel({ id: "kimi-k3", name: "Kimi K3" })
+		const k31 = makeModel({ id: "kimi-k3.1", name: "Kimi K3.1" })
+		const k3Rows = searchRows("k3", [k3, k31])
+		expect(k3Rows).toHaveLength(1)
+		expect(k3Rows[0]).toContain("kimi-k3")
+		expect(k3Rows[0]).not.toContain("kimi-k3.1")
+
+		const k31Rows = searchRows("k3.1", [k3, k31])
+		expect(k31Rows).toHaveLength(1)
+		expect(k31Rows[0]).toContain("kimi-k3.1")
+
+		const fuzzyFallbackRows = searchRows("k3", [k31])
+		expect(fuzzyFallbackRows).toHaveLength(1)
+		expect(fuzzyFallbackRows[0]).toContain("kimi-k3.1")
+
+		const broaderKimiRows = searchRows("kimi", [k3, k31])
+		expect(broaderKimiRows).toHaveLength(2)
+
 		// Provider-only matching remains available when no model ID/name matches.
 		const partialProviderRows = searchRows("kimchi")
 		expect(partialProviderRows).toHaveLength(2)

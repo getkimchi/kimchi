@@ -1927,7 +1927,7 @@ index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223a
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87974f00a2 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..fef4cacfff0a58bb7773df06555bbb618fe80962 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
 @@ -89,7 +89,9 @@ export class ModelSelectorComponent extends Container {
@@ -1941,7 +1941,7 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -230,10 +232,26 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +232,35 @@ export class ModelSelectorComponent extends Container {
      }
      filterModels(query, preferredModel) {
          if (query) {
@@ -1963,13 +1963,22 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
 +                    const defaultText = this.isDefaultModel(item.model) ? " default" : "";
 +                    return `${item.id} ${item.model.name ?? ""}${defaultText}`;
 +                });
-+                if (modelMatches.length > 0)
++                if (modelMatches.length > 0) {
 +                    filtered = modelMatches;
++                    // A version-like token should not also select its longer versions:
++                    // "k3" means the exact k3 token, not k3.1. Keep the fuzzy
++                    // fallback when there is no exact token, and preserve fuzzy order.
++                    if (/^[a-z]+\d+(?:\.\d+)*$/.test(normalizedQuery)) {
++                        const exactVersionMatches = modelMatches.filter((item) => [item.id, item.model.name ?? ""].some((text) => text.toLowerCase().split(/[^a-z0-9.]+/).includes(normalizedQuery)));
++                        if (exactVersionMatches.length > 0)
++                            filtered = exactVersionMatches;
++                    }
++                }
 +            }
              if (this.isDefaultSearch(query)) {
                  const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                  const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
-@@ -265,23 +283,35 @@ export class ModelSelectorComponent extends Container {
+@@ -265,23 +292,35 @@ export class ModelSelectorComponent extends Container {
          this.listContainer.clear();
          const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
          const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
