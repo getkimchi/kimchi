@@ -20,9 +20,13 @@ describe("draft image preview", () => {
 		setCapabilities(capabilities)
 	})
 
-	function preview(overrides?: { source?: DraftImagePreviewSource; showImages?: boolean; widthCells?: number }) {
+	function preview(overrides?: {
+		source?: Omit<DraftImagePreviewSource, "size">
+		showImages?: boolean
+		widthCells?: number
+	}) {
 		return createDraftImagePreviewComponent({
-			source: () => overrides?.source,
+			source: () => (overrides?.source ? { ...overrides.source, size: "small" } : undefined),
 			terminalSettings: () => ({ showImages: overrides?.showImages, imageWidthCells: overrides?.widthCells }),
 			theme: plainTheme,
 		})

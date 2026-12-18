@@ -308,16 +308,18 @@ describe("user image previews", () => {
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 	})
 
-	it("renders the configured width immediately in always mode, then follows click state", () => {
+	it("alternates configured and expanded widths without collapsing in always mode", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		writeUserImagePreviewMode("always")
 		const component = new UserMessageComponent("[Image #1] inspect this")
 
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
 		clickMarker(component)
-		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=64")
 		clickMarker(component)
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=20")
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
+		clickMarker(component)
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=64")
 	})
 
 	it("bounds expanded width on large terminals and scales both states on narrow terminals", () => {

@@ -55,7 +55,8 @@ let pendingImages: PendingImage[] = []
 let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
 let currentPi: ExtensionAPI | null = null
-let draftPreviewId: number | null | undefined
+type DraftPreviewVisibility = "collapsed" | "small" | "expanded" | "configured"
+let draftPreviewSelection: { id: number; size: DraftPreviewVisibility } | undefined
 let draftPreviewWidgetSessionId: string | null = null
 const DRAFT_PREVIEW_WIDGET_KEY = "clipboard-image-preview"
 // Whether any session_start has fired in this process. The first one must
@@ -94,7 +95,7 @@ export function __resetClipboardImageForTest(): void {
 	inlineIdHighWater = 0
 	currentCtx = null
 	currentPi = null
-	draftPreviewId = undefined
+	draftPreviewSelection = undefined
 	draftPreviewWidgetSessionId = null
 	clipboardHasImage = false
 	pasteEpoch = 0
@@ -359,12 +360,15 @@ async function handlePaste(): Promise<void> {
 }
 
 function draftPreviewSource() {
-	if (draftPreviewId === null) return undefined
-	if (draftPreviewId === undefined && readUserImagePreviewMode() !== "always") return undefined
-	const id = draftPreviewId ?? pendingImages.findLast((entry) => entry.inlineId !== null)?.inlineId
+	const mode = readUserImagePreviewMode()
+	const id =
+		draftPreviewSelection?.id ??
+		(mode === "always" ? pendingImages.findLast((entry) => entry.inlineId !== null)?.inlineId : undefined)
 	if (id === null || id === undefined) return undefined
+	const size = draftPreviewSelection?.size ?? (mode === "always" ? "configured" : "collapsed")
+	if (size === "collapsed") return undefined
 	const entry = pendingImages.find((candidate) => candidate.inlineId === id)
-	return entry ? { id, image: entry.image } : undefined
+	return entry ? { id, image: entry.image, size } : undefined
 }
 
 function updateDraftPreviewMount(): void {
@@ -392,8 +396,18 @@ function updateDraftPreviewMount(): void {
 }
 
 function toggleDraftPreview(id: number): void {
-	const activeId = draftPreviewSource()?.id
-	draftPreviewId = activeId === id ? null : id
+	const mode = readUserImagePreviewMode()
+	const active = draftPreviewSource()
+	if (active?.id === id) {
+		draftPreviewSelection =
+			mode === "always"
+				? { id, size: active.size === "expanded" ? "configured" : "expanded" }
+				: active.size === "small"
+					? { id, size: "expanded" }
+					: { id, size: "collapsed" }
+	} else {
+		draftPreviewSelection = { id, size: "small" }
+	}
 	updateDraftPreviewMount()
 }
 
@@ -449,7 +463,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// the session and re-arm on a later draft that mentions `[Image #N]`.
 			pendingImages = []
 			removedDrops = new Map()
-			draftPreviewId = undefined
+			draftPreviewSelection = undefined
 			pasteEpoch++
 			updateIndicator()
 		},
@@ -491,7 +505,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
-				draftPreviewId = undefined
+				draftPreviewSelection = undefined
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -515,7 +529,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
-				draftPreviewId = undefined
+				draftPreviewSelection = undefined
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -559,7 +573,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			currentCtx?.ui.setWidget(DRAFT_PREVIEW_WIDGET_KEY, undefined)
 			draftPreviewWidgetSessionId = null
-			draftPreviewId = undefined
+			draftPreviewSelection = undefined
 			currentCtx = null
 			currentPi = null
 			resetVisionGateState()
@@ -743,7 +757,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (isInteractiveTui) {
 			pendingImages = []
 			removedDrops = new Map()
-			draftPreviewId = undefined
+			draftPreviewSelection = undefined
 		}
 		updateIndicator()
 

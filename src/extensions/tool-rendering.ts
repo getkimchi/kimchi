@@ -738,10 +738,17 @@ function appendUserImagePreviews(
 
 function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	const state = userImagePreviewComponentState(component)
-	const current = state.visibility.get(id) ?? (readUserImagePreviewMode() === "always" ? "configured" : "collapsed")
-	if (current === "small") state.visibility.set(id, "expanded")
-	else if (current === "collapsed") state.visibility.set(id, "small")
-	else state.visibility.set(id, "collapsed")
+	const mode = readUserImagePreviewMode()
+	const current = state.visibility.get(id) ?? (mode === "always" ? "configured" : "collapsed")
+	if (mode === "always") {
+		state.visibility.set(id, current === "expanded" ? "configured" : "expanded")
+	} else if (current === "small") {
+		state.visibility.set(id, "expanded")
+	} else if (current === "collapsed") {
+		state.visibility.set(id, "small")
+	} else {
+		state.visibility.set(id, "collapsed")
+	}
 	delete component[MESSAGE_RENDER_CACHE]
 	return { handled: true }
 }

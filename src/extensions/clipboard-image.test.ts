@@ -1074,6 +1074,8 @@ describe("clipboard-image extension", () => {
 				markerClickHandler?.(1, false)
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 				markerClickHandler?.(1, false)
+				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
+				markerClickHandler?.(1, false)
 				expect(widget.render(80)).toEqual([])
 
 				markerClickHandler?.(1, true)
@@ -1116,6 +1118,13 @@ describe("clipboard-image extension", () => {
 				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
 				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
 				expect(lines.some((line: string) => line.includes(latestData))).toBe(false)
+
+				markerClickHandler?.(1, false)
+				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
+				markerClickHandler?.(1, false)
+				expect(widget.render(80).some((line: string) => line.includes("c=60"))).toBe(true)
+				markerClickHandler?.(1, false)
+				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
 			} finally {
 				setCapabilities(capabilities)
 			}
