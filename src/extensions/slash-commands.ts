@@ -12,6 +12,7 @@ export const SLASH_COMMANDS = {
 	theme: { hint: "Select color theme" },
 	"customize-status-line": { hint: "Choose which status line elements are shown" },
 	status: { hint: "Show version, login, session, model, and MCP status" },
+	usage: { hint: "Show what fills the context window and the session's tokens" },
 	factories: { hint: "Inspect factory runs and answer a waiting run in the terminal" },
 	ferment: { hint: "Implement an objective, open its PR, and watch fixes" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
