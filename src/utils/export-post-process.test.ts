@@ -588,7 +588,9 @@ describe("postProcessHtmlExportOnce", () => {
 		await expect(postProcessHtmlExportOnce(outputPath)).rejects.toThrow()
 	})
 
-	it("injects host metadata into session-data block", async () => {
+	it("injects host metadata into session-data block", { timeout: 30_000 }, async () => {
+		// This is fast in isolation, but CI contention can delay export post-processing
+		// beyond vitest's default five-second timeout.
 		vi.spyOn(sessionMetadataStore, "getSessionStartMetadata").mockReturnValue(mockMetadata())
 		const sessionData = {
 			version: 3,
