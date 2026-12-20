@@ -811,7 +811,7 @@ describe("ReportScreenComponent — included conversation", () => {
 			"Back",
 			"Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay.",
 			"Read it before you send.",
-			"Images, project instructions, memories and subagent results are not included.",
+			"Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them.",
 			"[Enter] Select",
 		])
 			expect(text.replace(/[│\s]/gu, "")).toContain(expected.replace(/[│\s]/gu, ""))

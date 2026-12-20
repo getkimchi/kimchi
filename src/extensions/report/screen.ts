@@ -23,7 +23,7 @@ import { ConversationReader } from "./conversation-reader.js"
 
 const MAX_HEIGHT_PCT = 0.85
 const CONVERSATION_EXPLANATION =
-	"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instructions, memories and subagent results are not included."
+	"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them."
 const SEND_TIMEOUT_MS = 8_000
 const CONVERSATION_SEND_TIMEOUT_MS = 65_000
 export const UNCHECKED_SAVE_WARNING = "Not checked for secrets. Read it before sharing."
