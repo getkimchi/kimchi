@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { CanaryReleaseInfo, GitHubClient, ReleaseInfo, Repo } from "./github.js"
+import { backupDir } from "./paths.js"
 import { saveRepoState } from "./state.js"
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	refreshBridge: vi.fn<() => string[]>(() => []),
 	reportBridgeRefresh: vi.fn().mockResolvedValue(undefined),
 	smokeTestBinary: vi.fn(),
+	rmSync: null as ((path: string) => void) | null,
 }))
 
 vi.mock("./extract.js", () => ({
@@ -31,6 +33,21 @@ vi.mock("./install.js", () => ({
 	reportBridgeRefresh: mocks.reportBridgeRefresh,
 	smokeTestBinary: mocks.smokeTestBinary,
 }))
+
+// Wraps only rmSync so tests can arm a failure for the legacy-backups cleanup
+// (same pattern as install.test.ts); every other fs call passes through.
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>()
+	return {
+		...actual,
+		rmSync: (path: string, options: { recursive?: boolean; force?: boolean }) => {
+			if (mocks.rmSync) {
+				return mocks.rmSync(path)
+			}
+			return actual.rmSync(path, options)
+		},
+	}
+})
 
 const { checkForUpdate, parseCanarySha7, applyUpdate, isRestartPending, readInstalledVersion } = await import(
 	"./workflow.js"
@@ -527,6 +544,124 @@ describe("applyUpdate share destination", () => {
 			Object.defineProperty(process, "platform", { value: origPlatform })
 			Object.defineProperty(process, "arch", { value: origArch })
 		}
+	})
+})
+
+describe("applyUpdate removes the legacy pre-1.67 backups dir regardless of outcome", () => {
+	let extractRoot: string
+	let fakePrefix: string
+	let fakeBinPath: string
+	let cacheTmp: string
+	let prevXdgCache: string | undefined
+	let prevXdgData: string | undefined
+	let prevPiPackageDir: string | undefined
+
+	beforeEach(() => {
+		mocks.extractArchive.mockReset()
+		mocks.verifyChecksum.mockReset()
+		mocks.fetchChecksum.mockReset()
+		mocks.downloadArchive.mockReset()
+		mocks.atomicInstall.mockReset()
+		mocks.copySupportingFiles.mockReset()
+		mocks.refreshBridge.mockReset()
+		mocks.refreshBridge.mockReturnValue([])
+		mocks.reportBridgeRefresh.mockReset()
+		mocks.reportBridgeRefresh.mockResolvedValue(undefined)
+		mocks.macosCodesignReSign.mockReset()
+		mocks.smokeTestBinary.mockReset()
+		mocks.rmSync = null
+
+		extractRoot = mkdtempSync(join(tmpdir(), "kimchi-extract-backup-test-"))
+		mkdirSync(join(extractRoot, "bin"), { recursive: true })
+		mkdirSync(join(extractRoot, "share", "kimchi"), { recursive: true })
+		writeFileSync(join(extractRoot, "bin", "kimchi"), "")
+		writeFileSync(join(extractRoot, "share", "kimchi", "package.json"), "{}")
+		mocks.extractArchive.mockResolvedValue(extractRoot)
+		mocks.verifyChecksum.mockResolvedValue(undefined)
+		mocks.fetchChecksum.mockResolvedValue("sha256:fff")
+		mocks.downloadArchive.mockResolvedValue(undefined)
+		mocks.atomicInstall.mockReturnValue({})
+		mocks.copySupportingFiles.mockReturnValue(undefined)
+		mocks.macosCodesignReSign.mockReturnValue(undefined)
+		mocks.smokeTestBinary.mockReturnValue(undefined)
+
+		fakePrefix = mkdtempSync(join(tmpdir(), "kimchi-prefix-backup-test-"))
+		fakeBinPath = join(fakePrefix, "bin", "kimchi")
+		mkdirSync(join(fakePrefix, "bin"), { recursive: true })
+		writeFileSync(fakeBinPath, "")
+
+		// Isolate the cache so backupDir() lands in a temp dir, never in the
+		// real ~/.cache/kimchi; the share destination under a temp XDG_DATA_HOME.
+		cacheTmp = mkdtempSync(join(tmpdir(), "kimchi-cache-backup-test-"))
+		prevXdgCache = process.env.XDG_CACHE_HOME
+		process.env.XDG_CACHE_HOME = cacheTmp
+		prevXdgData = process.env.XDG_DATA_HOME
+		process.env.XDG_DATA_HOME = join(fakePrefix, "data")
+		prevPiPackageDir = process.env.PI_PACKAGE_DIR
+		delete process.env.PI_PACKAGE_DIR
+	})
+
+	afterEach(() => {
+		mocks.rmSync = null
+		if (prevXdgCache === undefined) delete process.env.XDG_CACHE_HOME
+		else process.env.XDG_CACHE_HOME = prevXdgCache
+		if (prevXdgData === undefined) delete process.env.XDG_DATA_HOME
+		else process.env.XDG_DATA_HOME = prevXdgData
+		if (prevPiPackageDir === undefined) delete process.env.PI_PACKAGE_DIR
+		else process.env.PI_PACKAGE_DIR = prevPiPackageDir
+		rmSync(cacheTmp, { recursive: true, force: true })
+		rmSync(extractRoot, { recursive: true, force: true })
+		rmSync(fakePrefix, { recursive: true, force: true })
+	})
+
+	function createLegacyBackups(): void {
+		mkdirSync(backupDir(), { recursive: true })
+		writeFileSync(join(backupDir(), "kimchi.1700000000000"), "old-binary")
+		writeFileSync(join(backupDir(), "kimchi.1700000001000"), "older-binary")
+	}
+
+	function fakeChecksumClient(): GitHubClient {
+		return {
+			fetchChecksum: mocks.fetchChecksum,
+			downloadArchive: mocks.downloadArchive,
+		} as unknown as GitHubClient
+	}
+
+	it("removes the legacy backups dir even when the update fails", async () => {
+		// Regression: pre-1.67 updaters backed the current binary up on every
+		// install attempt and only cleaned the copies up on success, so an
+		// update that failed on every launch filled the disk. A failing
+		// attempt must still remove them.
+		createLegacyBackups()
+		mocks.fetchChecksum.mockRejectedValue(new Error("github API returned 403"))
+
+		await expect(
+			applyUpdate({ tag: "v0.0.24", executablePath: fakeBinPath, client: fakeChecksumClient() }),
+		).rejects.toThrow("github API returned 403")
+		expect(existsSync(backupDir())).toBe(false)
+	})
+
+	it("removes the legacy backups dir on a successful install", async () => {
+		createLegacyBackups()
+
+		await applyUpdate({ tag: "v0.0.24", executablePath: fakeBinPath, client: fakeChecksumClient() })
+
+		expect(existsSync(backupDir())).toBe(false)
+	})
+
+	it("does not fail the update when the legacy backups dir cannot be removed", async () => {
+		createLegacyBackups()
+		mocks.rmSync = (path: string) => {
+			if (path === backupDir()) throw new Error("EACCES: permission denied")
+		}
+		mocks.fetchChecksum.mockRejectedValue(new Error("github API returned 500"))
+
+		// The update still fails with its own error — never the cleanup
+		// error — and the untouched dir survives for a later attempt.
+		await expect(
+			applyUpdate({ tag: "v0.0.24", executablePath: fakeBinPath, client: fakeChecksumClient() }),
+		).rejects.toThrow("github API returned 500")
+		expect(existsSync(backupDir())).toBe(true)
 	})
 })
 
