@@ -173,9 +173,37 @@ describe("conversation binary and invisible data", () => {
 		expect(result.text.match(/\[image removed\]/g)).toHaveLength(textShapes.length + 1)
 	})
 
+	it("removes non-base64 image data URLs through their SVG or URL boundary", async () => {
+		const literal = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'><text>MARKER</text></svg>"
+		const encoded = "data:image/svg+xml,%3Csvg%3E%3Ctext%3EMARKER%3C/text%3E%3C/svg%3E"
+		const result = await build([
+			message("literal-svg", "user", { content: `before ${literal} after` }),
+			message("encoded-svg", "user", { content: `before ${encoded} after` }),
+			message("parenthesized-svg", "user", { content: `before (${encoded}) after` }),
+		])
+		expect(lines(result.text).map((item) => item.message?.content)).toEqual([
+			undefined,
+			"before [image removed] after",
+			"before [image removed] after",
+			"before ([image removed]) after",
+		])
+		expect(result.text).not.toContain("MARKER")
+	})
+
 	it("keeps the final image check as a safety net", async () => {
 		await expect(
 			build([message("residual", "user", { content: "prefix ;base64,abcdefghijklmnop suffix" })]),
+		).rejects.toMatchObject({ reason: "image" })
+		await expect(
+			build([message("residual-data-url", "user")], {
+				redact: async <T>(value: T): Promise<T> => {
+					const candidate = value as { message?: { content?: unknown } }
+					if (candidate.message?.content === "safe") {
+						candidate.message.content = "data:image/svg+xml,%3Csvg%3EMARKER%3C/svg%3E"
+					}
+					return value
+				},
+			}),
 		).rejects.toMatchObject({ reason: "image" })
 	})
 })
@@ -296,7 +324,13 @@ describe("conversation argument, trace, identity, and shape rules", () => {
 							id: "call",
 							name: "run",
 							arguments: {
-								ordinarySecret: { traceId: "not-a-trace", traceIds: ["a".repeat(32), "invalid"] },
+								ordinarySecret: {
+									traceId: "not-a-trace",
+									TraceId: "mixed-case",
+									TRACEID: "upper-case",
+									traceIds: ["a".repeat(32), "invalid"],
+									nested: [{ traceids: ["b".repeat(32), "array-invalid"] }],
+								},
 							},
 						},
 					],
@@ -317,7 +351,15 @@ describe("conversation argument, trace, identity, and shape rules", () => {
 			},
 		)
 		const args = lines(result.text)[1].content[0].arguments
-		expect(args).toEqual({ cleanedKey: { traceId: "[removed]", traceIds: ["a".repeat(32), "[removed]"] } })
+		expect(args).toEqual({
+			cleanedKey: {
+				traceId: "[removed]",
+				TraceId: "[removed]",
+				TRACEID: "[removed]",
+				traceIds: ["a".repeat(32), "[removed]"],
+				nested: [{ traceids: ["b".repeat(32), "[removed]"] }],
+			},
+		})
 	})
 
 	it("removes short whole-word user names and path variants without changing longer words", async () => {

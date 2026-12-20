@@ -18,6 +18,7 @@ const HALF_STRING_CHARS = 100_000
 const HASH_RE = /^[0-9a-f]{7,64}$/
 const TRACE_RE = /^[0-9a-f]{32}$/
 const FINAL_BASE64_RE = /;base64,[A-Za-z0-9+/=]{16}/
+const FINAL_IMAGE_DATA_URL_RE = /data:image\//i
 const REDACTION_MARKER_RE = /\[REDACTED-[^\]\r\n]+\]/g
 const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu
 const IMAGE_DATA_URL_RE = /data:image\/[^;,\s]+;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
@@ -169,6 +170,49 @@ function removeBase64Images(text: string): string {
 		result += `${text.slice(copied, match.index)}[image removed]`
 		copied = end
 		signatures.lastIndex = end
+	}
+	return copied === 0 ? text : result + text.slice(copied)
+}
+
+function imageDataUrlBoundary(char: string | undefined): boolean {
+	return char === undefined || /\s/.test(char) || char === '"' || char === "'" || char === "`" || char === ")"
+}
+
+function removeNonBase64ImageDataUrls(text: string): string {
+	const urls = /data:image\//gi
+	let copied = 0
+	let result = ""
+	let closeSearchFrom = 0
+	let nextSvgClose: number | undefined
+	for (let match = urls.exec(text); match; match = urls.exec(text)) {
+		let cursor = urls.lastIndex
+		let svgStart = -1
+		while (cursor < text.length) {
+			if (text.startsWith("<svg", cursor)) {
+				svgStart = cursor
+				break
+			}
+			if (imageDataUrlBoundary(text[cursor])) break
+			cursor++
+		}
+		let end = cursor
+		if (svgStart >= 0) {
+			if (nextSvgClose !== -1 && (nextSvgClose === undefined || nextSvgClose < svgStart)) {
+				closeSearchFrom = Math.max(closeSearchFrom, svgStart + 4)
+				nextSvgClose = text.indexOf("</svg>", closeSearchFrom)
+				closeSearchFrom = nextSvgClose < 0 ? text.length : nextSvgClose + 6
+			}
+			if (nextSvgClose !== undefined && nextSvgClose >= svgStart) {
+				end = nextSvgClose + 6
+			} else {
+				cursor = svgStart + 4
+				while (cursor < text.length && !imageDataUrlBoundary(text[cursor])) cursor++
+				end = cursor
+			}
+		}
+		result += `${text.slice(copied, match.index)}[image removed]`
+		copied = end
+		urls.lastIndex = end
 	}
 	return copied === 0 ? text : result + text.slice(copied)
 }
@@ -636,10 +680,9 @@ function prepareStrings(value: unknown): unknown {
 	const visit = (item: unknown, depth: number): unknown => {
 		if (depth > 100) throw new Error("The conversation is nested too deeply")
 		if (typeof item === "string") {
-			const cleaned = item
-				.replace(INVISIBLE_RE, "")
-				.replace(IMAGE_DATA_URL_RE, "[image removed]")
-				.replace(OTHER_DATA_URL_RE, "[data removed]")
+			const cleaned = removeNonBase64ImageDataUrls(
+				item.replace(INVISIBLE_RE, "").replace(IMAGE_DATA_URL_RE, "[image removed]"),
+			).replace(OTHER_DATA_URL_RE, "[data removed]")
 			return truncateString(scrubKeyMaterial(scrubPrivateKeys(removeBase64Images(cleaned))))
 		}
 		if (Array.isArray(item)) return item.map((child) => visit(child, depth + 1))
@@ -785,8 +828,10 @@ function removeInvalidTraceValues(value: unknown, depth = 0): unknown {
 	if (!source) return value
 	const result: RecordValue = {}
 	for (const [key, child] of Object.entries(source)) {
-		if (key === "traceId") result[key] = typeof child === "string" && TRACE_RE.test(child) ? child : "[removed]"
-		else if (key === "traceIds" && Array.isArray(child)) {
+		const normalizedKey = key.toLowerCase()
+		if (normalizedKey === "traceid")
+			result[key] = typeof child === "string" && TRACE_RE.test(child) ? child : "[removed]"
+		else if (normalizedKey === "traceids" && Array.isArray(child)) {
 			result[key] = child.map((id) => (typeof id === "string" && TRACE_RE.test(id) ? id : "[removed]"))
 		} else result[key] = removeInvalidTraceValues(child, depth + 1)
 	}
@@ -1063,7 +1108,9 @@ async function buildConversationUnchecked(
 	if (containsUserName(text, names.userName) || containsGitUserName(text, names.gitUserName)) {
 		throw new ConversationError("user")
 	}
-	if (FINAL_BASE64_RE.test(text) || removeBase64Images(text) !== text) throw new ConversationError("image")
+	if (FINAL_BASE64_RE.test(text) || FINAL_IMAGE_DATA_URL_RE.test(text) || removeBase64Images(text) !== text) {
+		throw new ConversationError("image")
+	}
 	const finalEntries = finalized.entries
 	return Object.freeze({
 		text,

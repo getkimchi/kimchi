@@ -1,6 +1,7 @@
 const MARKER = "[REDACTED-SECRET_FIELD]"
 const PRIVATE_KEY_MARKER = "[REDACTED-PRIVATE_KEY]"
-const SECRET_KEY_RE = /password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/i
+const SECRET_KEY_RE =
+	/password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|^key$/i
 const PRIVATE_KEY_LABEL_RE = /^[A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*$/
 const REDACTION_MARKERS_RE = /\[REDACTED-[^\]\r\n]+\]/g
 const TYPE_NAME_RE = /^(?:[Uu]?[Ii]nt|[Ff]loat|[Bb]ig[Uu]?[Ii]nt)\d+\w*$/
@@ -30,7 +31,8 @@ const TYPE_WORDS = new Set([
 	"true",
 	"false",
 ])
-const WHOLE_REFERENCE_RE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^}\r\n]+\}|\$\([^()\r\n]+\)|<[^<>\r\n]+>|\{\{[^{}\r\n]+\}\})$/
+const WHOLE_REFERENCE_RE =
+	/^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^}\r\n]+\}|\$\([^()\r\n]+\)|<[^<>\r\n]+>|\{\{[^{}\r\n]+\}\}|%[A-Z_][A-Z0-9_]*%)$/
 const USER_FLAGS = ["--proxy-user", "--user", "-u"] as const
 
 interface Quote {
@@ -68,9 +70,9 @@ function onlyRedactionMarkers(value: string): boolean {
 function excludedValue(value: string, key: string, unquoted: boolean, colon = false): boolean {
 	if (value.length === 0) return true
 	if (onlyRedactionMarkers(value)) return true
+	if (!unquoted) return WHOLE_REFERENCE_RE.test(value)
 	const reference = value.startsWith("$") || value.startsWith("<") || value.startsWith("(") || value.startsWith("{")
-	if (unquoted ? reference : reference && WHOLE_REFERENCE_RE.test(value)) return true
-	if (value.includes("(")) return true
+	if (reference || value.includes("(")) return true
 	if (TYPE_WORDS.has(value.toLowerCase())) return true
 	if (/(?:token|tokens)$/i.test(key) && NUMBER_RE.test(value)) return true
 	return unquoted && (TYPE_NAME_RE.test(value) || (colon && GENERAL_TYPE_NAME_RE.test(value)))

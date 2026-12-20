@@ -120,7 +120,10 @@ describe("scrubSecretAssignments", () => {
 
 	it("limits reference exclusions to whole quoted placeholders", () => {
 		expect(scrubSecretAssignments('{"password":"$ecret123"}')).toBe(`{"password":"${MARKER}"}`)
-		for (const value of ["$NAME", "${NAME}", "$(NAME)", "<NAME>", "{{NAME}}"]) {
+		expect(scrubSecretAssignments('{"secret":"(paren)","key":"{brace}"}')).toBe(
+			`{"secret":"${MARKER}","key":"${MARKER}"}`,
+		)
+		for (const value of ["$NAME", "${NAME}", "$(NAME)", "<NAME>", "{{NAME}}", "%NAME%"]) {
 			const input = `{"password":"${value}"}`
 			expect(scrubSecretAssignments(input)).toBe(input)
 		}
