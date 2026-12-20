@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 	refreshBridge: vi.fn<() => string[]>(() => []),
 	reportBridgeRefresh: vi.fn().mockResolvedValue(undefined),
 	smokeTestBinary: vi.fn(),
-	rmSync: null as ((path: string) => void) | null,
+	rmSync: null as ((path: string, options: { recursive?: boolean; force?: boolean }) => void) | null,
 }))
 
 vi.mock("./extract.js", () => ({
@@ -35,14 +35,16 @@ vi.mock("./install.js", () => ({
 }))
 
 // Wraps only rmSync so tests can arm a failure for the legacy-backups cleanup
-// (same pattern as install.test.ts); every other fs call passes through.
+// (same pattern as install.test.ts). The armed handler is a guard, not a
+// replacement: it throws to simulate a removal failure, and the wrapper then
+// falls through to the real fs so unrelated deletions (temp dirs) still happen.
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>()
 	return {
 		...actual,
 		rmSync: (path: string, options: { recursive?: boolean; force?: boolean }) => {
 			if (mocks.rmSync) {
-				return mocks.rmSync(path)
+				mocks.rmSync(path, options)
 			}
 			return actual.rmSync(path, options)
 		},
