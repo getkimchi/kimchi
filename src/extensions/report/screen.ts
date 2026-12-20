@@ -2,7 +2,6 @@ import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-work
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { Container, isKeyRelease, isKeyRepeat, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { InlineEditor } from "../../components/inline-editor.js"
-import { createModalChrome } from "../../components/modal-chrome.js"
 import type { GateState } from "../../reporting/gate.js"
 import {
 	buildUserReport,
@@ -18,6 +17,9 @@ import {
 } from "../../reporting/user-report.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import { withRawInputCapture } from "../shared-input.js"
+import { withTodoCrowding } from "../todos/widget.js"
+import { withWorkingHidden } from "../ui.js"
+import { barFrame, barInnerWidth } from "./bar-frame.js"
 import { ConversationError, type ConversationFailureReason } from "./conversation.js"
 import { ConversationReader } from "./conversation-reader.js"
 
@@ -59,18 +61,22 @@ export interface ReportScreenOptions {
 }
 
 export type ReportScreenResult = "sent" | "saved" | "cancelled"
-type Phase = "write" | "check" | "conversation" | "sending"
-type Choice = "send" | "include" | "read" | "save" | "back"
+type Phase = "write" | "include" | "check" | "conversation" | "sending"
+type Choice = "send" | "read" | "save" | "edit"
+type IncludeChoice = "no" | "yes"
 
 export async function showReportScreen(
 	ctx: ExtensionContext,
 	options: ReportScreenOptions,
 ): Promise<ReportScreenResult> {
 	try {
-		return await withRawInputCapture(() =>
-			ctx.ui.custom<ReportScreenResult>(
-				(tui, theme, keybindings, done) => new ReportScreenComponent(ctx, tui, theme, keybindings, options, done),
-				{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "85%" } },
+		return await withTodoCrowding("report", () =>
+			withWorkingHidden(ctx, () =>
+				withRawInputCapture(() =>
+					ctx.ui.custom<ReportScreenResult>(
+						(tui, theme, keybindings, done) => new ReportScreenComponent(ctx, tui, theme, keybindings, options, done),
+					),
+				),
 			),
 		)
 	} catch {
@@ -102,6 +108,8 @@ export class ReportScreenComponent extends Container {
 	private noteTruncated = false
 	private reviewShownAt = 0
 	private includeConversation = false
+	private includeSelection: IncludeChoice = "no"
+	private skipIncludeStep: boolean
 	private preparingConversation = false
 	private preparationController: AbortController | undefined
 	private preparationGeneration = 0
@@ -109,6 +117,14 @@ export class ReportScreenComponent extends Container {
 	private reader: ConversationReader | undefined
 	private sendFits = true
 	private lastWidth = 80
+
+	/**
+	 * In full-screen mode the page keys scroll the chat unless the focused component claims them.
+	 * The review and the conversation reader page their own content; the other steps leave the keys to the chat.
+	 */
+	get capturesViewportInput(): boolean {
+		return this.phase === "check" || this.phase === "conversation"
+	}
 
 	constructor(
 		ctx: ExtensionContext,
@@ -137,6 +153,7 @@ export class ReportScreenComponent extends Container {
 		this.editor = new InlineEditor(tui, editorTheme, keybindings, theme, "Describe what went wrong")
 		this.editor.setText(options.initialNote)
 		this.editor.focused = true
+		this.skipIncludeStep = options.startAt === "check"
 		if (options.startAt === "check") this.continueToReview()
 	}
 
@@ -170,7 +187,7 @@ export class ReportScreenComponent extends Container {
 		try {
 			this.done(result)
 		} catch {
-			// Closing an overlay is best-effort during session teardown.
+			// Closing the screen is best-effort during session teardown.
 		}
 	}
 
@@ -215,17 +232,14 @@ export class ReportScreenComponent extends Container {
 	private choices(sendFits = this.sendFits): Choice[] {
 		return [
 			...(this.gate === "allowed" && sendFits ? (["send"] as const) : []),
-			"include",
-			...(this.includeConversation && this.preparedConversation && !this.preparingConversation
-				? (["read"] as const)
-				: []),
+			...(this.report?.conversation ? (["read"] as const) : []),
 			"save",
-			"back",
+			"edit",
 		]
 	}
 
 	private currentChoice(choices = this.choices()): Choice {
-		if (!choices.includes(this.selectedChoice)) this.selectedChoice = "include"
+		if (!choices.includes(this.selectedChoice)) this.selectedChoice = "save"
 		return this.selectedChoice
 	}
 
@@ -263,7 +277,6 @@ export class ReportScreenComponent extends Container {
 		const generation = this.preparationGeneration
 		const controller = new AbortController()
 		this.preparationController = controller
-		this.selectChoice("include")
 		void this.options.deps
 			.buildConversation(this.ctx, controller.signal)
 			.then((conversation) => {
@@ -271,15 +284,15 @@ export class ReportScreenComponent extends Container {
 					this.completed ||
 					generation !== this.preparationGeneration ||
 					!this.includeConversation ||
-					this.phase === "write"
+					this.phase !== "include"
 				)
 					return
 				this.preparedConversation = conversation
 				this.preparingConversation = false
 				this.preparationController = undefined
 				this.rebuildReport()
-				this.selectChoice("include")
-				this.reviewShownAt = this.options.deps.now()
+				this.selectChoice(this.gate === "allowed" ? "send" : "save")
+				this.showReview()
 			})
 			.catch((error: unknown) => {
 				if (this.completed || generation !== this.preparationGeneration || !this.includeConversation) return
@@ -287,29 +300,14 @@ export class ReportScreenComponent extends Container {
 				this.preparationController = undefined
 				this.includeConversation = false
 				this.preparedConversation = undefined
+				this.includeSelection = "no"
 				this.rebuildReport()
 				const reason = error instanceof ConversationError ? error.reason : "other"
 				this.error = `Kimchi could not check the conversation for secrets, so it can't be included (${CONVERSATION_FAILURE_EXPLANATIONS[reason]}).`
 			})
 			.finally(() => {
-				if (generation === this.preparationGeneration && !this.completed) {
-					this.reviewShownAt = this.options.deps.now()
-					this.requestRender()
-				}
+				if (generation === this.preparationGeneration && !this.completed) this.requestRender()
 			})
-	}
-
-	private toggleConversation(): void {
-		if (this.includeConversation) {
-			this.cancelPreparation()
-			this.includeConversation = false
-			this.preparedConversation = undefined
-			this.rebuildReport()
-			this.error = undefined
-			this.requestRender()
-			return
-		}
-		this.startConversationPreparation()
 	}
 
 	private continueToReview(): void {
@@ -331,15 +329,19 @@ export class ReportScreenComponent extends Container {
 				this.noteTruncated = typeof prepared === "string" ? false : prepared.truncated
 				this.report = this.makeReport(preparedNoteText(prepared))
 				this.gate = this.readGate()
-				this.selectedChoice = this.gate === "allowed" ? "send" : "include"
 				this.scrollOffset = 0
-				this.showReview()
-				if (this.includeConversation && !this.preparedConversation && !this.preparingConversation) {
-					this.startConversationPreparation()
+				if (this.skipIncludeStep) {
+					this.skipIncludeStep = false
+					this.selectChoice(this.gate === "allowed" ? "send" : "save")
+					this.showReview()
+					return
 				}
+				this.phase = "include"
+				this.includeSelection = this.includeConversation ? "yes" : "no"
 			})
 			.catch(() => {
 				if (this.completed) return
+				this.skipIncludeStep = false
 				this.redactionFailed = true
 				this.error = "Kimchi could not check the note for secrets, so it can't be sent."
 			})
@@ -374,13 +376,6 @@ export class ReportScreenComponent extends Container {
 		this.currentChoice()
 	}
 
-	private backToNote(): void {
-		if (this.preparingConversation) this.cancelPreparation()
-		this.phase = "write"
-		this.error = undefined
-		this.requestRender()
-	}
-
 	private sendWithTimeout(report: UserReport): Promise<SendResult> {
 		let timer: NodeJS.Timeout | undefined
 		const timeout = new Promise<SendResult>((resolve) => {
@@ -398,12 +393,10 @@ export class ReportScreenComponent extends Container {
 	private activateChoice(): void {
 		if (!this.report) return
 		const choice = this.currentChoice()
-		if (choice === "include") {
-			this.toggleConversation()
-			return
-		}
-		if (choice === "back") {
-			this.backToNote()
+		if (choice === "edit") {
+			this.phase = "write"
+			this.error = undefined
+			this.requestRender()
 			return
 		}
 		if (this.preparingConversation) return
@@ -476,168 +469,208 @@ export class ReportScreenComponent extends Container {
 		return undefined
 	}
 
-	private reviewLines(
-		measuredRow: (text: string) => string,
-		emptyRow: string,
-		contentWidth: number,
-		sendFits: boolean,
-	): { footer: string[]; viewport: number } {
-		const footer: string[] = []
-		const gateSentence = this.gateSentence()
-		if (gateSentence) {
-			for (const row of wrapTextWithAnsi(gateSentence, contentWidth))
-				footer.push(measuredRow(this.theme.fg("warning", row)))
-		}
-		if (this.error) {
-			for (const row of wrapTextWithAnsi(this.error, contentWidth))
-				footer.push(measuredRow(this.theme.fg("error", row)))
-		}
-		if (this.noteTruncated) {
-			footer.push(measuredRow(this.theme.fg("warning", "Note shortened to 4,000 characters.")))
-		}
-		const choices = this.choices(sendFits)
-		const selectedChoice = this.currentChoice(choices)
-		for (const choice of choices) {
-			const label =
-				choice === "send"
-					? "Send"
-					: choice === "include"
-						? this.preparingConversation
-							? "[…] Preparing the conversation…"
-							: `${this.includeConversation ? "[x]" : "[ ]"} Include the conversation`
-						: choice === "read"
-							? "Read the conversation"
-							: choice === "save"
-								? "Save to a file"
-								: "Back"
-			const styled =
-				choice === selectedChoice
-					? this.theme.fg("accent", "→ ") + this.theme.bold(this.theme.fg("accent", label))
-					: `  ${label}`
-			footer.push(measuredRow(styled))
-		}
-		if (this.includeConversation) {
-			for (const row of wrapTextWithAnsi(CONVERSATION_EXPLANATION, contentWidth)) {
-				footer.push(measuredRow(this.theme.fg("muted", row)))
+	private choiceRow(selected: boolean, label: string): string {
+		return selected ? this.theme.fg("accent", "→ ") + this.theme.bold(this.theme.fg("accent", label)) : `  ${label}`
+	}
+
+	private reviewLines(contentWidth: number, sendFits: boolean): { footer: string[]; viewport: number } {
+		const maxRows = Math.max(1, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT))
+		const conversationTooSmall = this.includeConversation && this.conversationViewport() === 0
+		const buildFooter = (reportTooSmall: boolean): string[] => {
+			const footer: string[] = []
+			if (conversationTooSmall || reportTooSmall) {
+				const warning = conversationTooSmall
+					? "Make the terminal larger to read the conversation."
+					: "Make the terminal larger to check the report."
+				for (const row of wrapTextWithAnsi(warning, contentWidth)) {
+					footer.push(this.theme.fg("warning", row))
+				}
 			}
+			const gateSentence = this.gateSentence()
+			if (gateSentence) {
+				for (const row of wrapTextWithAnsi(gateSentence, contentWidth)) {
+					footer.push(this.theme.fg("warning", row))
+				}
+			}
+			if (this.error) {
+				for (const row of wrapTextWithAnsi(this.error, contentWidth)) {
+					footer.push(this.theme.fg("error", row))
+				}
+			}
+			if (this.noteTruncated) {
+				for (const row of wrapTextWithAnsi("Note shortened to 4,000 characters.", contentWidth)) {
+					footer.push(this.theme.fg("warning", row))
+				}
+			}
+			const choices = this.choices(sendFits)
+			const selectedChoice = this.currentChoice(choices)
+			const labels: Record<Choice, string> = {
+				send: "Send",
+				read: "Read the conversation",
+				save: "Save to a file",
+				edit: "Edit the report",
+			}
+			for (const choice of choices) footer.push(this.choiceRow(choice === selectedChoice, labels[choice]))
+			footer.push("")
+			for (const row of wrapTextWithAnsi(
+				"↑↓ navigate · Enter select · PgUp/PgDn scroll · ← back · Esc cancel",
+				contentWidth,
+			)) {
+				footer.push(this.theme.fg("dim", row))
+			}
+			return footer
 		}
-		footer.push(emptyRow)
-		for (const row of wrapTextWithAnsi("[Enter] Select  [↑↓] Navigate  [PgUp/PgDn] Scroll  [Esc] Back", contentWidth)) {
-			footer.push(measuredRow(this.theme.fg("dim", row)))
+		// Three frame rows, a heading, two reserved scroll marks, and a separating empty row.
+		const fixedOutsideFooter = 7
+		let footer = buildFooter(conversationTooSmall)
+		let viewport = Math.max(0, maxRows - fixedOutsideFooter - footer.length)
+		if (viewport === 0 && !conversationTooSmall) {
+			footer = buildFooter(true)
+			viewport = Math.max(0, maxRows - fixedOutsideFooter - footer.length)
 		}
-		footer.push(emptyRow)
-		// Top/bottom frame, separating blank, and two independently rendered scroll markers.
-		const viewport = Math.max(0, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT) - footer.length - 5)
 		return { footer, viewport }
 	}
 
-	private reviewLayout(contentWidth: number, measuredRow: (text: string) => string, emptyRow: string) {
+	private reviewLayout(contentWidth: number) {
 		let sendFits = this.gate === "allowed" && (!this.includeConversation || this.conversationViewport() > 0)
-		let layout = this.reviewLines(measuredRow, emptyRow, contentWidth, sendFits)
+		let layout = this.reviewLines(contentWidth, sendFits)
 		if (layout.viewport === 0 && sendFits) {
 			sendFits = false
-			layout = this.reviewLines(measuredRow, emptyRow, contentWidth, false)
+			layout = this.reviewLines(contentWidth, false)
 		}
 		this.sendFits = sendFits
 		return layout
 	}
 
 	private renderWrite(): string[] {
-		const { emptyRow, contentRow, measuredRow, topBorder, bottomBorder, contentWidth } = createModalChrome(
-			this.theme,
-			Math.max(1, this.lastWidth),
-		)
-		const prompt = "What went wrong?"
-		const explanation = "Next you see exactly what will be sent."
-		const hint = "[Enter] Continue  [Shift+Enter] New line  [Esc] Cancel"
-		const lines = [
-			topBorder("Report a problem"),
-			emptyRow,
-			contentRow(this.theme.fg("text", prompt), prompt),
-			...this.editor.render(contentWidth).map(measuredRow),
-			emptyRow,
-			measuredRow(this.theme.fg("muted", explanation)),
-			...(this.error ? [measuredRow(this.theme.fg("error", this.error))] : []),
-			...(this.busy ? [measuredRow(this.theme.fg("muted", "Checking the note for secrets…"))] : []),
-			emptyRow,
-			measuredRow(this.theme.fg("dim", hint)),
-			...(this.redactionFailed ? [measuredRow(this.theme.fg("dim", "[Ctrl+S] Save only the note, as typed"))] : []),
-			emptyRow,
-			bottomBorder,
+		const inner = barInnerWidth(this.lastWidth)
+		const body: string[] = [this.theme.fg("text", "What went wrong?"), ...this.editor.render(inner), ""]
+		for (const row of wrapTextWithAnsi(
+			"Next you choose whether to add the conversation, and then you see exactly what will be sent.",
+			inner,
+		)) {
+			body.push(this.theme.fg("muted", row))
+		}
+		if (this.error) {
+			for (const row of wrapTextWithAnsi(this.error, inner)) body.push(this.theme.fg("error", row))
+		}
+		if (this.busy) {
+			for (const row of wrapTextWithAnsi("Checking the note for secrets…", inner)) {
+				body.push(this.theme.fg("muted", row))
+			}
+		}
+		body.push("")
+		for (const row of wrapTextWithAnsi("Enter continue · Shift+Enter new line · Esc cancel", inner)) {
+			body.push(this.theme.fg("dim", row))
+		}
+		if (this.redactionFailed) {
+			for (const row of wrapTextWithAnsi("Ctrl+S save only the note, as typed", inner)) {
+				body.push(this.theme.fg("dim", row))
+			}
+		}
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
+	}
+
+	private confirmInclude(): void {
+		if (this.preparingConversation) return
+		if (this.includeSelection === "no") {
+			this.cancelPreparation()
+			this.includeConversation = false
+			this.preparedConversation = undefined
+			this.error = undefined
+			this.rebuildReport()
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
+			return
+		}
+		if (this.preparedConversation) {
+			this.includeConversation = true
+			this.error = undefined
+			this.rebuildReport()
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
+			return
+		}
+		this.startConversationPreparation()
+	}
+
+	private renderInclude(): string[] {
+		const inner = barInnerWidth(this.lastWidth)
+		const body: string[] = [
+			this.theme.fg("text", "Include the conversation?"),
+			"",
+			this.choiceRow(this.includeSelection === "no", "No, only my note and the diagnostics"),
+			this.choiceRow(this.includeSelection === "yes", "Yes, include the conversation"),
+			"",
 		]
-		return truncateLinesToWidth(lines, this.lastWidth)
+		for (const row of wrapTextWithAnsi(CONVERSATION_EXPLANATION, inner)) {
+			body.push(this.theme.fg("muted", row))
+		}
+		if (this.preparingConversation) {
+			for (const row of wrapTextWithAnsi("Checking the conversation for secrets…", inner)) {
+				body.push(this.theme.fg("muted", row))
+			}
+		}
+		if (this.error) {
+			for (const row of wrapTextWithAnsi(this.error, inner)) body.push(this.theme.fg("error", row))
+		}
+		body.push("")
+		for (const row of wrapTextWithAnsi("↑↓ navigate · Enter confirm · ← back · Esc cancel", inner)) {
+			body.push(this.theme.fg("dim", row))
+		}
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 	}
 
 	private renderCheck(): string[] {
-		const { emptyRow, measuredRow, topBorder, bottomBorder, contentWidth } = createModalChrome(
-			this.theme,
-			this.lastWidth,
-		)
-		const { footer, viewport } = this.reviewLayout(contentWidth, measuredRow, emptyRow)
-		const reportRows = this.reportRows(contentWidth)
-		const maxScroll = Math.max(0, reportRows.length - viewport)
+		const inner = barInnerWidth(this.lastWidth)
+		const { footer, viewport } = this.reviewLayout(inner)
+		const reportRows = this.reportRows(inner)
+		const maxScroll = viewport === 0 ? 0 : Math.max(0, reportRows.length - viewport)
 		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, maxScroll))
 		const visible = reportRows.slice(this.scrollOffset, this.scrollOffset + viewport)
-		const lines = [topBorder("This is everything that will be sent")]
-		if (this.scrollOffset > 0) lines.push(measuredRow(this.theme.fg("dim", `↑ ${this.scrollOffset} more`)))
-		for (const text of visible) lines.push(text.length === 0 ? emptyRow : measuredRow(this.theme.fg("text", text)))
+		const body: string[] = [this.theme.fg("text", "This is everything that will be sent")]
+		if (this.scrollOffset > 0) body.push(this.theme.fg("dim", `↑ ${this.scrollOffset} more`))
+		for (const text of visible) body.push(text === "" ? "" : this.theme.fg("text", text))
 		if (this.scrollOffset < maxScroll) {
 			const remaining = reportRows.length - this.scrollOffset - viewport
-			lines.push(measuredRow(this.theme.fg("dim", `↓ ${remaining} more`)))
+			body.push(this.theme.fg("dim", `↓ ${remaining} more`))
 		}
-		lines.push(emptyRow)
-		if (viewport === 0 || (this.includeConversation && this.conversationViewport() === 0)) {
-			const warning =
-				this.includeConversation && this.conversationViewport() === 0
-					? "Make the terminal larger to read the conversation."
-					: "Make the terminal larger to check the report."
-			lines.push(measuredRow(this.theme.fg("warning", warning)))
-		}
-		lines.push(...footer, bottomBorder)
-		return truncateLinesToWidth(lines, this.lastWidth)
+		body.push("", ...footer)
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 	}
 
 	private conversationViewport(): number {
-		return Math.max(0, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT) - 8)
+		return Math.max(0, Math.max(1, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT)) - 9)
 	}
 
 	private renderConversation(): string[] {
-		const { emptyRow, measuredRow, topBorder, bottomBorder, contentWidth } = createModalChrome(
-			this.theme,
-			this.lastWidth,
-		)
-		if (!this.reader) return [topBorder("The conversation that will be sent"), bottomBorder]
-		this.reader.setWidth(contentWidth)
+		const inner = barInnerWidth(this.lastWidth)
+		const heading = this.theme.fg("text", "The conversation that will be sent")
+		if (!this.reader) return barFrame(this.theme, this.lastWidth, "Report a problem", [heading])
+		this.reader.setWidth(inner)
 		const viewport = this.conversationViewport()
-		const visible = this.reader.visibleRows(viewport)
-		const lines = [topBorder("The conversation that will be sent")]
 		if (viewport === 0) {
-			lines.push(
-				measuredRow(this.theme.fg("warning", "Make the terminal larger to read the conversation.")),
-				emptyRow,
-				measuredRow(this.theme.fg("dim", "[Esc/Enter] Back")),
-				bottomBorder,
-			)
-			return truncateLinesToWidth(lines, this.lastWidth)
+			const body: string[] = [heading]
+			for (const row of wrapTextWithAnsi("Make the terminal larger to read the conversation.", inner)) {
+				body.push(this.theme.fg("warning", row))
+			}
+			body.push("", this.theme.fg("dim", "Esc back"))
+			return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 		}
-		if (visible.before) lines.push(measuredRow(this.theme.fg("dim", "↑ more")))
-		for (const row of visible.rows) lines.push(row.length === 0 ? emptyRow : measuredRow(this.theme.fg("text", row)))
-		if (visible.after) lines.push(measuredRow(this.theme.fg("dim", "↓ more")))
-		lines.push(
-			emptyRow,
-			measuredRow(
-				this.theme.fg(
-					"muted",
-					this.reader.entry === 0
-						? "Header"
-						: `Entry ${this.reader.entry} of ${Math.max(0, this.reader.entryCount - 1)}`,
-				),
+		const visible = this.reader.visibleRows(viewport)
+		const body: string[] = [heading]
+		if (visible.before) body.push(this.theme.fg("dim", "↑ more"))
+		for (const row of visible.rows) body.push(row === "" ? "" : this.theme.fg("text", row))
+		if (visible.after) body.push(this.theme.fg("dim", "↓ more"))
+		body.push(
+			"",
+			this.theme.fg(
+				"muted",
+				this.reader.entry === 0 ? "Header" : `Entry ${this.reader.entry} of ${Math.max(0, this.reader.entryCount - 1)}`,
 			),
-			measuredRow(this.theme.fg("dim", "[↑↓] Line  [PgUp/PgDn] Page  [Home/End]  [Esc/Enter] Back")),
-			emptyRow,
-			bottomBorder,
+			this.theme.fg("dim", "↑↓ line · PgUp/PgDn page · Home/End · Esc back"),
 		)
-		return truncateLinesToWidth(lines, this.lastWidth)
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 	}
 
 	override render(width: number): string[] {
@@ -645,24 +678,17 @@ export class ReportScreenComponent extends Container {
 			this.lastWidth = Math.max(1, width)
 			this.editor.focused = this.phase === "write"
 			if (this.phase === "write") return this.renderWrite()
+			if (this.phase === "include") return this.renderInclude()
 			if (this.phase === "conversation") return this.renderConversation()
 			if (this.phase === "sending") {
-				const { emptyRow, measuredRow, topBorder, bottomBorder } = createModalChrome(this.theme, this.lastWidth)
-				return truncateLinesToWidth(
-					[
-						topBorder("Report a problem"),
-						emptyRow,
-						measuredRow(this.theme.fg("text", "Sending… this can take a few seconds.")),
-						emptyRow,
-						bottomBorder,
-					],
-					this.lastWidth,
-				)
+				return barFrame(this.theme, this.lastWidth, "Report a problem", [
+					this.theme.fg("text", "Sending… this can take a few seconds."),
+				])
 			}
 			return this.renderCheck()
 		} catch {
 			// Degenerate terminal geometry must not affect the underlying run.
-			return truncateLinesToWidth(["╭─╮", "│ │", "╰─╯"], Math.max(1, width))
+			return truncateLinesToWidth(["─".repeat(Math.max(1, width))], Math.max(1, width))
 		}
 	}
 
@@ -670,10 +696,9 @@ export class ReportScreenComponent extends Container {
 		if (!this.reader) return
 		const viewport = this.conversationViewport()
 		if (matchesKey(data, Key.escape) || matchesKey(data, Key.enter)) {
-			this.phase = "check"
 			this.reader = undefined
-			this.selectChoice(this.gate === "allowed" ? "send" : "include")
-			this.reviewShownAt = this.options.deps.now()
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
 			this.requestRender()
 		} else if (matchesKey(data, Key.up)) this.reader.moveLines(-1)
 		else if (matchesKey(data, Key.down)) this.reader.moveLines(1)
@@ -707,18 +732,48 @@ export class ReportScreenComponent extends Container {
 				if (!this.busy) this.editor.handleInput(data)
 				return
 			}
+			if (this.phase === "include") {
+				if (matchesKey(data, Key.escape)) {
+					this.finish("cancelled")
+					return
+				}
+				if (matchesKey(data, Key.left)) {
+					if (this.preparingConversation) {
+						this.cancelPreparation()
+						this.includeConversation = false
+					}
+					this.phase = "write"
+					this.error = undefined
+					this.requestRender()
+					return
+				}
+				if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+					if (!this.preparingConversation) {
+						this.includeSelection = matchesKey(data, Key.up) ? "no" : "yes"
+					}
+					return
+				}
+				if (matchesKey(data, Key.enter)) this.confirmInclude()
+				return
+			}
 
 			const choiceBeforeGate = this.selectedChoice
 			this.updateGate(this.readGate())
 			if (matchesKey(data, Key.enter) && choiceBeforeGate === "send" && this.gate !== "allowed") return
 			if (matchesKey(data, Key.escape)) {
-				this.backToNote()
+				this.finish("cancelled")
 				return
 			}
-			const contentWidth = createModalChrome(this.theme, this.lastWidth).contentWidth
-			const measuredRow = (text: string) => text
-			const viewport = this.reviewLayout(contentWidth, measuredRow, "").viewport
-			const maxScroll = Math.max(0, this.reportRows(contentWidth).length - viewport)
+			if (matchesKey(data, Key.left)) {
+				this.phase = "include"
+				this.includeSelection = this.includeConversation ? "yes" : "no"
+				this.error = undefined
+				return
+			}
+			if (data === " ") return
+			const inner = barInnerWidth(this.lastWidth)
+			const viewport = this.reviewLayout(inner).viewport
+			const maxScroll = viewport === 0 ? 0 : Math.max(0, this.reportRows(inner).length - viewport)
 			const pageStep = Math.max(1, viewport - 1)
 			if (matchesKey(data, Key.pageUp)) {
 				this.scrollOffset = Math.max(0, this.scrollOffset - pageStep)
@@ -731,15 +786,11 @@ export class ReportScreenComponent extends Container {
 			const choices = this.choices()
 			const choiceIndex = choices.indexOf(this.currentChoice(choices))
 			if (matchesKey(data, Key.up)) {
-				this.selectedChoice = choices[Math.max(0, choiceIndex - 1)] ?? "include"
+				this.selectedChoice = choices[Math.max(0, choiceIndex - 1)] ?? "save"
 				return
 			}
 			if (matchesKey(data, Key.down)) {
-				this.selectedChoice = choices[Math.min(choices.length - 1, choiceIndex + 1)] ?? "include"
-				return
-			}
-			if (data === " ") {
-				if (this.currentChoice(choices) === "include") this.activateChoice()
+				this.selectedChoice = choices[Math.min(choices.length - 1, choiceIndex + 1)] ?? "save"
 				return
 			}
 			if (matchesKey(data, Key.enter)) {

@@ -1,8 +1,10 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { Container, isKeyRelease, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
-import { createModalChrome } from "../../components/modal-chrome.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
 import { withRawInputCapture } from "../shared-input.js"
+import { withTodoCrowding } from "../todos/widget.js"
+import { withWorkingHidden } from "../ui.js"
+import { barFrame, barInnerWidth } from "./bar-frame.js"
 
 export type ReportCardAction = "review" | "send" | "dismiss"
 
@@ -11,10 +13,13 @@ export async function showReportCardPicker(
 	draftText: string,
 ): Promise<ReportCardAction | undefined> {
 	try {
-		return await withRawInputCapture(() =>
-			ctx.ui.custom<ReportCardAction | undefined>(
-				(_tui, theme, _keybindings, done) => new ReportCardPickerComponent(theme, draftText, done),
-				{ overlay: true, overlayOptions: { anchor: "center", width: "60%", maxHeight: "80%" } },
+		return await withTodoCrowding("report-card", () =>
+			withWorkingHidden(ctx, () =>
+				withRawInputCapture(() =>
+					ctx.ui.custom<ReportCardAction | undefined>(
+						(_tui, theme, _keybindings, done) => new ReportCardPickerComponent(theme, draftText, done),
+					),
+				),
 			),
 		)
 	} catch {
@@ -44,37 +49,32 @@ export class ReportCardPickerComponent extends Container {
 
 	override render(width: number): string[] {
 		try {
-			const { emptyRow, measuredRow, topBorder, bottomBorder, contentWidth } = createModalChrome(
-				this.theme,
-				Math.max(1, width),
-			)
-			const lines = [topBorder("Report a problem"), emptyRow]
-			for (const row of this.draftText.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(line, contentWidth))) {
-				lines.push(measuredRow(this.theme.fg("text", row)))
+			const inner = barInnerWidth(width)
+			const body: string[] = []
+			for (const row of this.draftText.split(/\r?\n/).flatMap((line) => wrapTextWithAnsi(line, inner))) {
+				body.push(this.theme.fg("text", row))
 			}
-			lines.push(emptyRow)
+			body.push("")
 			const explanation = "You see everything before it is sent. The conversation is not included unless you add it."
-			for (const row of wrapTextWithAnsi(explanation, contentWidth)) {
-				lines.push(measuredRow(this.theme.fg("muted", row)))
+			for (const row of wrapTextWithAnsi(explanation, inner)) {
+				body.push(this.theme.fg("muted", row))
 			}
-			lines.push(emptyRow)
+			body.push("")
 			const labels = ["Edit first", "Send as written", "Dismiss"]
 			for (const [index, label] of labels.entries()) {
-				const styled =
+				body.push(
 					index === this.focusIndex
 						? this.theme.fg("accent", "→ ") + this.theme.bold(this.theme.fg("accent", label))
-						: `  ${label}`
-				lines.push(measuredRow(styled))
+						: `  ${label}`,
+				)
 			}
-			lines.push(
-				emptyRow,
-				measuredRow(this.theme.fg("dim", "[Enter] Select  [↑↓] Navigate  [Esc] Cancel")),
-				emptyRow,
-				bottomBorder,
-			)
-			return truncateLinesToWidth(lines, Math.max(1, width))
+			body.push("")
+			for (const row of wrapTextWithAnsi("↑↓ navigate · Enter select · Esc cancel", inner)) {
+				body.push(this.theme.fg("dim", row))
+			}
+			return barFrame(this.theme, width, "Report a problem", body)
 		} catch {
-			return truncateLinesToWidth(["╭─╮", "│ │", "╰─╯"], Math.max(1, width))
+			return truncateLinesToWidth(["─".repeat(Math.max(1, width))], Math.max(1, width))
 		}
 	}
 

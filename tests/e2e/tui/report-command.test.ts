@@ -84,12 +84,16 @@ test("User reviews and sends a prepared failure report without sending conversat
 
 			terminal.write("\x0e")
 			await waitForText(terminal, "You see everything before it is sent.")
+			expect(viewText(terminal)).not.toContain("╭")
 			trace.step("report action picker opened with no-conversation explanation")
 
 			terminal.write("\r") // Edit first
 			await waitForText(terminal, "What went wrong?")
+			expect(viewText(terminal)).not.toContain("╭")
 			terminal.write(" reviewed")
 			terminal.write("\r") // Continue
+			await waitForText(terminal, "Include the conversation?")
+			terminal.write("\r") // No
 			await waitForText(terminal, "This is everything that will be sent")
 			await waitForText(terminal, "reviewed")
 			await waitForText(terminal, "bad_request")
@@ -163,18 +167,15 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 			terminal.submit("/report Investigated the failure")
 			await waitForText(terminal, "What went wrong?")
 			terminal.write("\r")
-			await waitForText(terminal, "This is everything that will be sent")
-			trace.step("review opened with the conversation excluded")
+			await waitForText(terminal, "Include the conversation?")
+			trace.step("conversation question opened after the note")
 
 			terminal.write("\x1b[B")
-			await new Promise((resolve) => setTimeout(resolve, 350))
 			terminal.write("\r")
-			await waitForText(terminal, "[x] Include the conversation", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "Read the conversation")
+			await waitForText(terminal, "Read the conversation", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("conversation prepared after the explicit opt-in")
 
 			terminal.write("\x1b[B")
-			await new Promise((resolve) => setTimeout(resolve, 350))
 			terminal.write("\r")
 			await waitForText(terminal, "The conversation that will be sent")
 			for (let page = 0; page < 30 && !viewText(terminal).includes(marker); page++) {
@@ -190,7 +191,6 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 
 			terminal.write("\x1b")
 			await waitForText(terminal, "This is everything that will be sent")
-			terminal.write("\x1b[A")
 			terminal.write("\x1b[A")
 			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r")
@@ -249,6 +249,8 @@ test("Typing /report hides its card and sends the prepared draft only once", asy
 			trace.step("typed command opened the card draft and removed the card")
 
 			terminal.write("\r") // Continue
+			await waitForText(terminal, "Include the conversation?")
+			terminal.write("\r") // No
 			await waitForText(terminal, "This is everything that will be sent")
 			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r") // Send
@@ -267,6 +269,81 @@ test("Typing /report hides its card and sends the prepared draft only once", asy
 					source: "kimchi-report",
 				},
 			})
+		},
+	)
+})
+
+test("User pages the review in full-screen mode without scrolling the chat", async ({ terminal }) => {
+	const sinkPath = join(tmpdir(), `kimchi-report-fullscreen-paging-${process.pid}-${Date.now()}.ndjson`)
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "report-command-fullscreen-paging",
+			providerId: "kimchi-dev",
+			builtinGateway: true,
+			models: [{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler" }],
+			policy: { modes: undefined, usageReporting: "USER_CHOICE" },
+			env: {
+				KIMCHI_TEST_HARNESS: "1",
+				KIMCHI_TELEMETRY_ENABLED: "true",
+				KIMCHI_ERROR_REPORTING: "1",
+				KIMCHI_E2E_REPORT_SINK: sinkPath,
+			},
+			sessionTuiMode: "fullscreen",
+			responses: [
+				{
+					match: (request) =>
+						Array.isArray((request.body as { tools?: unknown[] } | null)?.tools) &&
+						JSON.stringify(request.body).includes(PROMPT_SEED),
+					status: 400,
+					body: { error: { message: `Bad request: ${PROVIDER_SEED}` } },
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("/report full-screen paging check")
+			await waitForText(terminal, "What went wrong?", { full: false })
+			terminal.write("\r")
+			await waitForText(terminal, "Include the conversation?", { full: false })
+			terminal.write("\r") // No
+			await waitForText(terminal, "This is everything that will be sent", { full: false })
+			expect(
+				viewText(terminal)
+					.split("\n")
+					.some((row) => row.trimStart().startsWith("↓") && row.includes("more")),
+			).toBe(true)
+			expect(viewText(terminal)).not.toContain("Conversation: not included")
+			trace.step("full-screen review opened above the first page")
+
+			for (let page = 0; page < 10 && !viewText(terminal).includes("Conversation: not included"); page++) {
+				terminal.write("\x1b[6~")
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			expect(viewText(terminal)).toContain("Conversation: not included")
+			expect(viewText(terminal)).not.toContain("Jump to latest message")
+			trace.step("PageDown reached the report footer without scrolling the chat")
+
+			for (
+				let page = 0;
+				page < 10 &&
+				viewText(terminal)
+					.split("\n")
+					.some((row) => row.trimStart().startsWith("↑") && row.includes("more"));
+				page++
+			) {
+				terminal.write("\x1b[5~")
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			expect(
+				viewText(terminal)
+					.split("\n")
+					.some((row) => row.trimStart().startsWith("↑") && row.includes("more")),
+			).toBe(false)
+			expect(viewText(terminal)).toContain("Reported at:")
+			trace.step("PageUp returned to the first report row")
+
+			terminal.write("\x1b")
+			expect(sinkItems(sinkPath).filter((item) => item.type === "feedback")).toHaveLength(0)
 		},
 	)
 })
