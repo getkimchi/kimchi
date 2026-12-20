@@ -12,6 +12,7 @@ const ENTER = "\r"
 const ESCAPE = "\x1b"
 const ARROW_DOWN = "\x1b[B"
 const ARROW_UP = "\x1b[A"
+const ARROW_LEFT = "\x1b[D"
 const PAGE_DOWN = "\x1b[6~"
 const PAGE_UP = "\x1b[5~"
 const CTRL_S = "\x13"
@@ -43,8 +44,28 @@ function textOf(component: ReportScreenComponent, width = 100): string {
 		.join("\n")
 }
 
+function hasReportDownMark(component: ReportScreenComponent, width = 100): boolean {
+	return textOf(component, width)
+		.split("\n")
+		.some((line) => /^ ↓ \d+ more$/.test(line))
+}
+
 async function flush(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function longReport(): { note: string; diagnostics: () => { key: string; label: string; value: string }[] } {
+	const words = [`LONG${"x".repeat(116)}`, "wide世界🚀"]
+	let serial = 0
+	while (words.join(" ").length < 2950) words.push(`unique${serial++}x`)
+	let note = words.join(" ")
+	note += ` tail${"z".repeat(3000 - note.length - 5)}`
+	const diagnostics = Array.from({ length: 22 }, (_, index) => ({
+		key: `diagnostic${index}`,
+		label: `Unique diagnostic ${index}`,
+		value: `distinct-value-${index}`,
+	}))
+	return { note, diagnostics: () => diagnostics }
 }
 
 function make(
@@ -113,7 +134,7 @@ describe("ReportScreenComponent — note step", () => {
 		expect(textOf(component)).not.toContain("This is everything that will be sent")
 	})
 
-	it("supports a newline and preserves the typed note across Back", async () => {
+	it("supports a newline and preserves the typed note across Edit the report", async () => {
 		const { component, done } = make({ note: "first line" })
 		component.handleInput("\x1b\r")
 		await review(component)
@@ -122,6 +143,7 @@ describe("ReportScreenComponent — note step", () => {
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
 		expect(textOf(component)).toContain("What went wrong?")
+		expect(textOf(component)).toContain("first line")
 		component.handleInput(ESCAPE)
 		expect(done).toHaveBeenCalledWith("cancelled")
 	})
@@ -153,7 +175,7 @@ describe("ReportScreenComponent — note step", () => {
 		vi.mocked(deps.prepareNote).mockRejectedValue(new Error("redactor unavailable"))
 		await review(component)
 		expect(textOf(component)).toContain("could not check the note for secrets")
-		expect(textOf(component)).toContain("[Ctrl+S] Save only the note, as typed")
+		expect(textOf(component)).toContain("Ctrl+S save only the note, as typed")
 		expect(deps.send).not.toHaveBeenCalled()
 		component.handleInput(CTRL_S)
 		expect(deps.save).toHaveBeenCalledWith(expect.objectContaining({ message: "The request failed" }), true)
@@ -301,6 +323,35 @@ describe("ReportScreenComponent — review and choices", () => {
 		component.handleInput(ENTER)
 		expect(deps.save).toHaveBeenCalledOnce()
 	})
+
+	it("Space does nothing on the review", async () => {
+		const now = 0
+		const { component, deps } = make({ startAt: "check", now: () => now })
+		await flush()
+		component.handleInput(" ")
+		await flush()
+		expect(textOf(component)).toContain("→ Send")
+		expect(deps.send).not.toHaveBeenCalled()
+		expect(deps.save).not.toHaveBeenCalled()
+	})
+
+	it("does not let a held Enter send from the note through the review", async () => {
+		let now = 0
+		const { component, deps } = make({ now: () => now })
+		component.handleInput(ENTER)
+		await flush()
+		expect(textOf(component)).toContain("This is everything that will be sent")
+		for (let index = 0; index < 5; index++) {
+			now += 30
+			component.handleInput(ENTER)
+			expect(deps.send).not.toHaveBeenCalled()
+		}
+		now += 1_100
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).toHaveBeenCalledOnce()
+	})
+
 	it("sends the reviewed object and notifies with its session reference", async () => {
 		const { component, deps, done, ctx } = make()
 		await review(component)
@@ -320,22 +371,23 @@ describe("ReportScreenComponent — review and choices", () => {
 		expect(done).toHaveBeenCalledWith("saved")
 	})
 
-	it("goes Back with the typed note and closes on the second Esc", async () => {
+	it("Left goes back to the note with the typed note kept, and Escape cancels from the review", async () => {
 		const { component, done } = make()
 		await review(component)
-		component.handleInput(ESCAPE)
+		component.handleInput(ARROW_LEFT)
 		expect(textOf(component)).toContain("The request failed")
 		expect(done).not.toHaveBeenCalled()
+		await review(component)
 		component.handleInput(ESCAPE)
 		expect(done).toHaveBeenCalledWith("cancelled")
 	})
 
-	it("does not allow the disabled conversation line to be selected", async () => {
+	it("keeps the disabled conversation line unselectable and Edit the report as the last choice", async () => {
 		const { component, deps, done } = make()
 		await review(component)
 		for (let index = 0; index < 10; index++) component.handleInput(ARROW_DOWN)
 		expect(textOf(component)).toContain("Include the conversation (not available yet)")
-		expect(textOf(component)).toContain("→ Back")
+		expect(textOf(component)).toContain("→ Edit the report")
 		component.handleInput(ENTER)
 		expect(deps.send).not.toHaveBeenCalled()
 		expect(deps.save).not.toHaveBeenCalled()
@@ -407,7 +459,7 @@ describe("ReportScreenComponent — user gate", () => {
 	it.each([
 		["denied", "Your organization has turned reports off."],
 		["unknown", "Kimchi could not check your organization's policy, so it can't send."],
-	] as const)("removes Send and explains the %s gate", async (gate, sentence) => {
+	] as const)("removes Send, selects Save to a file, and explains the %s gate", async (gate, sentence) => {
 		const { component, deps } = make({ gate })
 		await review(component)
 		const text = textOf(component)
@@ -444,6 +496,32 @@ describe("ReportScreenComponent — user gate", () => {
 })
 
 describe("ReportScreenComponent — scrolling and complete review", () => {
+	it("claims the page keys on the review only", async () => {
+		let now = 0
+		const { component } = make({
+			now: () => now,
+			send: () => new Promise<SendResult>(() => {}),
+		})
+		expect(component.capturesViewportInput).toBe(false)
+		await review(component)
+		expect(component.capturesViewportInput).toBe(true)
+		now = 1_000
+		component.handleInput(ENTER)
+		expect(component.capturesViewportInput).toBe(false)
+	})
+
+	it("keeps the selected choice by name when Send appears after a resize", async () => {
+		const { component, tui, deps } = make({ rows: 5, startAt: "check" })
+		await flush()
+		expect(textOf(component)).toContain("→ Save to a file")
+		;(tui.terminal as { rows: number }).rows = 60
+		expect(textOf(component)).toContain("Send")
+		expect(textOf(component)).toContain("→ Save to a file")
+		component.handleInput(ENTER)
+		expect(deps.save).toHaveBeenCalledOnce()
+		expect(deps.send).not.toHaveBeenCalled()
+	})
+
 	it("scrolls the report with PageUp and PageDown", async () => {
 		const diagnostics = Array.from({ length: 35 }, (_, index) => ({
 			key: `fact${index}`,
@@ -496,40 +574,62 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 		{ width: 100, rows: 30 },
 		{ width: 60, rows: 16 },
 		{ width: 40, rows: 20 },
-	])("shows every report row while paging and resizing at $width×$rows", async ({ width, rows }) => {
-		const words = [`LONG${"x".repeat(116)}`, "wide世界🚀"]
-		let serial = 0
-		while (words.join(" ").length < 2950) words.push(`unique${serial++}x`)
-		let note = words.join(" ")
-		note += ` tail${"z".repeat(3000 - note.length - 5)}`
-		expect(note).toHaveLength(3000)
-		const diagnostics = Array.from({ length: 22 }, (_, index) => ({
-			key: `diagnostic${index}`,
-			label: `Unique diagnostic ${index}`,
-			value: `distinct-value-${index}`,
-		}))
-		const { component, deps, tui } = make({ note, rows, diagnostics: () => diagnostics })
+	])("keeps the review within height and width at $width×$rows", async ({ width, rows }) => {
+		const { note, diagnostics } = longReport()
+		const { component } = make({ note, rows, diagnostics })
 		await review(component)
+		const expectGeometry = () => {
+			const lines = component.render(width)
+			expect(lines.length).toBeLessThanOrEqual(Math.floor(rows * 0.85))
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+		}
+		expectGeometry()
+		for (let page = 0; page < 1000 && hasReportDownMark(component, width); page++) {
+			component.handleInput(PAGE_DOWN)
+			expectGeometry()
+		}
+		expect(hasReportDownMark(component, width)).toBe(false)
+	})
+
+	it.each([
+		{ width: 80, rows: 24 },
+		{ width: 100, rows: 30 },
+		{ width: 60, rows: 16 },
+		{ width: 40, rows: 20 },
+	])("shows every report row while paging and resizing at $width×$rows", async ({ width, rows }) => {
+		const { note, diagnostics } = longReport()
+		expect(note).toHaveLength(3000)
+		const { component, deps, tui } = make({ note, rows, diagnostics })
+		await review(component)
+		if (rows === 16) {
+			expect(textOf(component, width)).toContain("Make the terminal larger to check the report.")
+			// A full-content pass needs at least one report row in the viewport.
+			;(tui.terminal as { rows: number }).rows = 18
+		}
 
 		let currentWidth = width
 		const capture = () => {
 			const rendered = component.render(currentWidth).map((line) => line.replace(ANSI_RE, ""))
-			const viewport = Math.max(0, Math.floor(tui.terminal.rows * 0.85) - 12)
-			const offset = Number(/^│\s*↑ (\d+) more/.exec(rendered[1] ?? "")?.[1] ?? 0)
-			const start = offset > 0 ? 2 : 1
-			const rows: string[] = []
-			for (const line of rendered.slice(start, start + viewport)) {
-				const frame = /^│(.*)│$/.exec(line)?.[1]?.trim()
-				if (frame === undefined) continue
+			const offset = Number(/^ ↑ (\d+) more/.exec(rendered[4] ?? "")?.[1] ?? 0)
+			const reportRows: string[] = []
+			for (const line of rendered.slice(4)) {
+				const row = line.startsWith(" ") ? line.slice(1).trim() : ""
 				if (
-					["→ Send", "  Send", "Save to a file", "Back", "Include the conversation"].some((label) =>
-						frame.startsWith(label),
-					)
+					[
+						"→ Send",
+						"Send",
+						"Save to a file",
+						"Edit the report",
+						"Include the conversation",
+						"Your organization",
+						"Make the terminal larger",
+						"↑↓ navigate",
+					].some((label) => row.startsWith(label))
 				)
 					break
-				rows.push(frame)
+				if (row && !/^[↑↓] \d+ more$/.test(row)) reportRows.push(row)
 			}
-			return { offset, rows }
+			return { offset, rows: reportRows }
 		}
 		const page = (key: string, into: ReturnType<typeof capture>[]) => {
 			component.handleInput(key)
@@ -537,15 +637,19 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 		}
 		const collectDown = (resize = false): ReturnType<typeof capture>[] => {
 			const pages = [capture()]
-			for (let pageCount = 0; pageCount < 1000 && textOf(component, currentWidth).includes("↓ "); pageCount++) {
+			for (let pageCount = 0; pageCount < 1000 && hasReportDownMark(component, currentWidth); pageCount++) {
 				page(PAGE_DOWN, pages)
 				if (resize && pageCount === 1) {
 					currentWidth = currentWidth === 100 ? 60 : currentWidth + 20
 					;(tui.terminal as { rows: number }).rows = currentWidth === 60 ? 16 : 30
+					if (currentWidth === 60) {
+						expect(textOf(component, currentWidth)).toContain("Make the terminal larger to check the report.")
+						;(tui.terminal as { rows: number }).rows = 18
+					}
 					pages.push(capture())
 				}
 			}
-			expect(textOf(component, currentWidth)).not.toContain("↓ ")
+			expect(hasReportDownMark(component, currentWidth)).toBe(false)
 			return pages
 		}
 		const collectUp = (): ReturnType<typeof capture>[] => {
@@ -561,6 +665,8 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 		const up = collectUp()
 		const resized = collectDown(true)
 		collectUp()
+		;(tui.terminal as { rows: number }).rows = 200
+		component.handleInput(ARROW_UP)
 		component.handleInput(ENTER)
 		await flush()
 		const sent = vi.mocked(deps.send).mock.calls[0]?.[0] as UserReport

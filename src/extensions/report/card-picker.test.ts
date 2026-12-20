@@ -1,4 +1,5 @@
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { ReportCardPickerComponent } from "./card-picker.js"
 
@@ -49,4 +50,18 @@ describe("ReportCardPickerComponent", () => {
 		cancelled.component.handleInput("\x1b")
 		expect(cancelled.done).toHaveBeenCalledWith(undefined)
 	})
+
+	for (const width of [1, 5, 40, 100]) {
+		it(`draws a rule without box borders and stays within width ${width}`, () => {
+			const { component } = make()
+			const lines = component.render(width)
+			expect(lines[0]).toBe("─".repeat(width))
+			for (const line of lines) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+				expect(line).not.toContain("│")
+				expect(line).not.toContain("╭")
+				expect(line).not.toContain("╰")
+			}
+		})
+	}
 })
