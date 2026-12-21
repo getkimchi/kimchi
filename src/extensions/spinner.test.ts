@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import {
-	activeCookingFrames,
-	brailleFrameAt,
-	createWorkingAnimator,
-	resetWorkingAnimatorForTest,
-} from "./spinner.js"
+import { activeCookingFrames, brailleFrameAt, createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
 
 const DOT_CYCLE_MS = 500
 const DOT_STATES = ["", ".", "..", "..."] as const
