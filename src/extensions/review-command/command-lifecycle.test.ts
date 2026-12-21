@@ -512,6 +512,56 @@ describe("review command widget lifecycle", () => {
 		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
 	})
 
+	it.each([
+		["Escape", "\u001b"],
+		["Ctrl+C", "\u0003"],
+	] as const)("captures %s during deferred stale cleanup for an explicit target", async (_name, input) => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn())
+		deps.resolveTarget = vi.fn(async () => {
+			throw new Error("target resolution must not start after cancellation")
+		})
+		let cleanupSignal: AbortSignal | undefined
+		let finishCleanup!: () => void
+		deps.cleanSnapshots = vi.fn(async ({ signal }) => {
+			cleanupSignal = signal
+			await new Promise<void>((resolve, reject) => {
+				let settled = false
+				finishCleanup = () => {
+					if (settled) return
+					settled = true
+					resolve()
+				}
+				signal?.addEventListener(
+					"abort",
+					() => {
+						if (settled) return
+						settled = true
+						reject(signal.reason)
+					},
+					{ once: true },
+				)
+			})
+			return []
+		})
+		const pending = runReviewCommand("working-tree", ctx, api, { dependencies: deps })
+		await vi.waitFor(() => expect(deps.cleanSnapshots).toHaveBeenCalledTimes(1))
+		let observedAbort = false
+		try {
+			sendTerminalInput(ctx, input)
+			observedAbort = cleanupSignal?.aborted === true
+		} finally {
+			finishCleanup()
+		}
+		await pending
+		expect(observedAbort).toBe(true)
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: Review interrupted by the user.", "error")
+		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
+	})
+
 	it("cancels the active review when its cache lock is compromised", async () => {
 		const ctx = context()
 		const { api } = createExtensionApi()

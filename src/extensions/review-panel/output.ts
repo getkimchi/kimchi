@@ -19,7 +19,7 @@ import {
 	validateReviewFindingInput,
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
-import { REVIEW_LENSES } from "./lenses.js"
+import { parseReviewFindingIdentity, REVIEW_LENSES } from "./lenses.js"
 import { replaceReviewPaths } from "./path-placeholders.js"
 import type { ReviewPanelCandidate, ReviewPresentationPaths } from "./types.js"
 
@@ -256,17 +256,41 @@ export async function readFindingWriter(
 	return records
 }
 
-function candidateOrder(left: ReviewPanelCandidate, right: ReviewPanelCandidate): number {
-	const lensOrder = new Map<string, number>(REVIEW_LENSES.map((lens, index) => [lens.id, index]))
+function candidateLensOrder(lens: string, selected: readonly string[], firstSeen: ReadonlyMap<string, number>): number {
+	const builtIn = REVIEW_LENSES.findIndex((definition) => definition.id === lens)
+	if (builtIn >= 0) return builtIn
+	const selectedIndex = selected.indexOf(lens)
+	if (selectedIndex >= 0) return REVIEW_LENSES.length + selectedIndex
+	return firstSeen.get(lens) ?? Number.MAX_SAFE_INTEGER
+}
+
+function candidateSequence(candidate: ReviewPanelCandidate): number {
+	const identity = parseReviewFindingIdentity(candidate.id)
+	return identity?.lens === candidate.lens ? identity.seq : candidate.finding.seq
+}
+
+function candidateOrder(
+	left: ReviewPanelCandidate,
+	right: ReviewPanelCandidate,
+	selected: readonly string[],
+	firstSeen: ReadonlyMap<string, number>,
+): number {
 	return (
-		(lensOrder.get(left.lens) ?? REVIEW_LENSES.length) - (lensOrder.get(right.lens) ?? REVIEW_LENSES.length) ||
-		left.finding.seq - right.finding.seq ||
+		candidateLensOrder(left.lens, selected, firstSeen) - candidateLensOrder(right.lens, selected, firstSeen) ||
+		candidateSequence(left) - candidateSequence(right) ||
 		left.id.localeCompare(right.id)
 	)
 }
 
-export function orderedCandidates(candidates: readonly ReviewPanelCandidate[]): ReviewPanelCandidate[] {
-	return [...candidates].sort(candidateOrder)
+export function orderedCandidates(
+	candidates: readonly ReviewPanelCandidate[],
+	selectedLensOrder: readonly string[] = [],
+): ReviewPanelCandidate[] {
+	const firstSeen = new Map<string, number>()
+	for (const candidate of candidates) {
+		if (!firstSeen.has(candidate.lens)) firstSeen.set(candidate.lens, REVIEW_LENSES.length + firstSeen.size)
+	}
+	return [...candidates].sort((left, right) => candidateOrder(left, right, selectedLensOrder, firstSeen))
 }
 
 export function candidateInputDigest(candidates: readonly ReviewPanelCandidate[]): string {

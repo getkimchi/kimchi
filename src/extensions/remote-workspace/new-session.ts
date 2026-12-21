@@ -11,6 +11,7 @@ import { detectColorMode } from "../../terminal-bg-probe.js"
 import { claimRawInputCapture } from "../shared-input.js"
 import { getSideChatHost, missingHarnessMembers } from "../side-chat/harness.js"
 import { info, refuse, warn } from "../teleport/commands/errors.js"
+import { formatLocalPackagesShortNotice, formatLocalPackagesWarning } from "../teleport/provisioning/local-packages.js"
 import type { TeleportContext } from "../teleport/types.js"
 import { createTeleportProgress, type TeleportProgress } from "../teleport/ui/progress.js"
 import { type HandoffTui, runChildWithTTYHandoff } from "../teleport/ui/tty-handoff.js"
@@ -145,6 +146,15 @@ function lastLine(text: string): string {
 /** Short: tmux shows one line. The full reason shows after leaving. */
 export function cloneFailedInSession(repo: string): string {
 	return `Could not clone ${repo}. Started in home. Leave to see why.`
+}
+
+/**
+ * The remote screen's copy of the local package warning, which the handover
+ * hides. tmux shows one short line; plain ssh prints the full text.
+ */
+function localPackagesInSession(keeper: SessionKeeper, sources: readonly string[]): string[] {
+	if (sources.length === 0) return []
+	return [keeper.kind === "plain" ? formatLocalPackagesWarning(sources) : formatLocalPackagesShortNotice(sources)]
 }
 
 /** What the local terminal can do, so remote tmux passes it through. */
@@ -319,10 +329,11 @@ export async function startNewSession(
 	let prepared: PrepareResult
 	let keeper: SessionKeeper
 	let spec: StartSpec
+	let omittedPackages: string[]
 	try {
 		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
-		await provisionWorkspace(input, connected.creds, cb)
+		omittedPackages = await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
 			runPrepare(ssh, remote, resumeDir ? { existingDir: resumeDir } : plan?.clone, ctx.signal),
@@ -337,8 +348,9 @@ export async function startNewSession(
 			cwd: prepared.cwd,
 			resume,
 			workspaceName: target.name,
-			// A resumed chat keeps the mode saved in it.
+			// A resumed chat keeps the mode and model saved in it.
 			permissionMode: resume ? undefined : ctx.getPermissionMode?.(),
+			model: resume ? undefined : ctx.getModel?.(),
 		}
 		await createSession(ctx, progress, keeper, remote, spec)
 	} finally {
@@ -358,6 +370,7 @@ export async function startNewSession(
 	} else if (plan?.clone && prepared.clone === "existing") {
 		notes.push(`Using the existing folder ~/${plan.clone.dir}.`)
 	}
+	inSession.push(...localPackagesInSession(keeper, omittedPackages))
 	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes, inSession, onConnecting: opts.onConnecting })
 }
 
@@ -385,10 +398,11 @@ export async function openSavedChat(
 	let remote: RemoteTarget
 	let keeper: SessionKeeper
 	let spec: StartSpec
+	let omittedPackages: string[]
 	try {
 		const connected = await connect(ctx, target, input, cb)
 		remote = connected.remote
-		await provisionWorkspace(input, connected.creds, cb)
+		omittedPackages = await provisionWorkspace(input, connected.creds, cb)
 		progress.step(PREPARE_STEP)
 		const prepared = await remoteStep(ctx, `Could not prepare ${target.name}`, () =>
 			runPrepare(ssh, remote, undefined, ctx.signal),
@@ -423,7 +437,8 @@ export async function openSavedChat(
 	} finally {
 		progress.stop()
 	}
-	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession: [], onConnecting: opts.onConnecting })
+	const inSession = localPackagesInSession(keeper, omittedPackages)
+	await enterSession(ctx, { tui, ssh, keeper, remote, spec, notes: [], inSession, onConnecting: opts.onConnecting })
 	return "opened"
 }
 

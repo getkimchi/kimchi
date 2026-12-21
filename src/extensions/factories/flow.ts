@@ -1,8 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import type { Detail, Run } from "./client.js"
-import { group, runStages } from "./overview.js"
-import { statusLabel } from "./results.js"
+import { group, runStages, runStatusText } from "./overview.js"
+import { shortTime } from "./results.js"
 
 function stageRows(theme: Theme, stage: ReturnType<typeof runStages>[number], width: number) {
 	const tone = stage.current && stage.color === "dim" ? "accent" : stage.color
@@ -67,9 +67,11 @@ export function fullFlow(
 	const header: string[] = []
 	if (run) {
 		const position = sidebar ? "" : `   ${selected + 1} of ${runs.length}`
+		const flowLabel = [run.flow, run.repository].filter(Boolean).join(" · ")
 		header.push(
 			truncateToWidth(
-				[run.flow && theme.fg("accent", run.flow), run.task].filter(Boolean).join(theme.fg("dim", "  /  ")) + position,
+				[flowLabel && theme.fg("accent", flowLabel), run.task].filter(Boolean).join(theme.fg("dim", "  /  ")) +
+					position,
 				main,
 				"…",
 			),
@@ -88,8 +90,33 @@ export function fullFlow(
 	const flow = detail && workflow(theme, detail, main)
 	const current = flow ? content.length + flow.current : 0
 	if (flow) {
-		header.push(...flow.heading)
-		content.push(...flow.lines)
+		if (detail.child_runs?.length && !detail.stage_progress?.length && !detail.work_stages?.length && !detail.stage) {
+			content.push(theme.bold(`Flows  ${detail.child_runs.length}`))
+			for (const child of detail.child_runs) {
+				const repo = child.repository || child.flow || child.task
+				content.push(
+					...wrap(
+						`  ${theme.fg(group(child).color, "●")} ${theme.bold(repo)}  ${child.flow ? `${child.flow} · ` : ""}${child.stage || "—"}  (${runStatusText(child)})`,
+					),
+				)
+			}
+		} else {
+			header.push(...flow.heading)
+			content.push(...flow.lines)
+		}
+		if (detail.coordination_events?.length) {
+			content.push("", theme.bold("Recent board"))
+			for (const event of [...detail.coordination_events].reverse().slice(0, 5)) {
+				const line = [
+					event.occur_time && shortTime(event.occur_time),
+					event.actor,
+					event.summary || event.kind.replaceAll("-", " "),
+				]
+					.filter(Boolean)
+					.join(" · ")
+				content.push(...wrap(`  ${line}`))
+			}
+		}
 	}
 	if (!run && !content.length) content.push("No factory runs.")
 	const room = Math.max(2, height - 5 - hints.length - header.length)
@@ -101,10 +128,11 @@ export function fullFlow(
 		const left = [theme.bold("Runs") + theme.fg("muted", `  ${runs.length}`), ""]
 		for (const [i, row] of runs.slice(start, start + slots).entries()) {
 			const active = start + i === selected
-			const label = (active ? theme.fg("accent", "› ") : "  ") + (active ? theme.bold(row.task) : row.task)
+			const name = row.parent_run_id ? `↳ ${row.task}` : row.task
+			const label = (active ? theme.fg("accent", "› ") : "  ") + (active ? theme.bold(name) : name)
 			left.push(
 				active ? theme.bg("selectedBg", truncateToWidth(label, sidebar, "…", true)) : label,
-				`  ${theme.fg(group(row).color, "●")} ${theme.fg("muted", statusLabel(row.status))}`,
+				`  ${theme.fg(group(row).color, "●")} ${theme.fg("muted", runStatusText(row))}`,
 			)
 		}
 		body = Array.from(

@@ -122,6 +122,10 @@ When `--source` is a directory, default excludes (`node_modules/`, `dist/`, `.ne
 
 On completion, a summary shows the number of files and bytes transferred.
 
+`/sync up` also copies your harness config to the workspace. This copy leaves out local package sources from `settings.json` (paths and `file:` URLs). It lists them in one warning after the sync summary. Your local `settings.json` is not changed. Kimchi does not check the remote paths. To use a package in the workspace, use an `npm:` or `git:` source, or install and configure it there.
+
+`/sync down` and `--dry-run` do not copy harness config, so they show no package warning.
+
 **Examples:**
 
 ```

@@ -1116,7 +1116,7 @@ it("routes the subscription option to OpenAI Codex without showing internal Kimc
 	expect(fakeIm.showLoginDialog).toHaveBeenCalledWith("kimchi-dev/openai-codex", "OpenAI Codex")
 })
 
-it("hides OpenAI Codex from the subscription list when the gateway feed has no chatgpt entries", async () => {
+it("shows the empty-list status when no subscription provider is available", async () => {
 	codexAvailableMock.mockReturnValueOnce(false)
 	const registry = makeFakeModelRegistry()
 	const fakeIm = makeFakeInteractiveMode(registry)

@@ -193,7 +193,7 @@ ancestor-aware, keyed per cwd so concurrent ACP sessions stay isolated). Every
 reader of project scope calls `isProjectScopeAllowed(cwd)`:
 
 - `src/config.ts` — `loadConfig()` skips project `.kimchi/config.json`
-  (endpoint, API key, skill paths, search settings)
+  (endpoint, API key, skill paths, search settings, custom review lenses)
 - `src/extensions/mcp-adapter/config.ts` — project `.kimchi/mcp.json` (server
   registration/provenance — an untrusted repo must not spawn MCP servers)
 - `src/extensions/permissions/config.ts` — project + local permission files

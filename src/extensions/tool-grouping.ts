@@ -17,7 +17,7 @@ import {
 	type ToolBackgroundMode,
 } from "./tool-rendering.js"
 import { WORK_COLLAPSE_EVENTS, type WorkCollapseSettingChangedPayload } from "./work-collapse/events.js"
-import type { FoldRole, FoldSegment, FoldToolUnit } from "./work-collapse/fold-plan.js"
+import type { FoldMemberPlacement, FoldPlan, FoldRole, FoldSegment, FoldToolUnit } from "./work-collapse/fold-plan.js"
 import { getFoldPlan, invalidateFoldPlans, resetFoldPlanCache } from "./work-collapse/fold-units.js"
 import { messagePartKind } from "./work-collapse/message-parts.js"
 import {
@@ -28,6 +28,15 @@ import {
 	setCollapseWorkSessionCwd,
 } from "./work-collapse/mode.js"
 import { invalidateQuietWorkCache, isQuietWorkActive } from "./work-collapse/quiet-work.js"
+import {
+	formatRowFooterLine,
+	getRowHeight,
+	ROW_FRAME_CELLS,
+	recordRowMemberHeight,
+	rowFooterFits,
+	shouldShowRowFooter,
+	terminalRowsOrDefault,
+} from "./work-collapse/row-footer.js"
 import { type Category, classifyTool } from "./work-collapse/tool-category.js"
 import {
 	getWorkViewLevel,
@@ -360,9 +369,9 @@ export function renderWorkRow(
 	let lines = cached?.signature === signature ? cached.lines : undefined
 	if (!lines) {
 		const box = new Box(1, 0, (s: string) => theme.fg(colour, s))
-		// Padding and stroke take four cells. On a narrow terminal the counts say
-		// more than the key hint, so the hint goes first.
-		const fits = visibleWidth(header) + 2 + visibleWidth(hint) <= safeWidth - 4
+		// On a narrow terminal the counts say more than the key hint, so the hint
+		// goes first.
+		const fits = visibleWidth(header) + 2 + visibleWidth(hint) <= safeWidth - ROW_FRAME_CELLS
 		box.addChild(buildRowView(segment, theme, fits ? hint : "", header))
 		lines = ["", ...box.render(safeWidth)]
 		if (owner) rowLinesCache.set(owner, { signature, lines })
@@ -370,6 +379,66 @@ export function renderWorkRow(
 	// A copy, so no caller can change the cached lines. Framing runs every time
 	// because the tool background setting can change at any time.
 	return frameToolBlockLines([...lines], safeWidth, mode)
+}
+
+/**
+ * No tool frame in any background mode, so the footer never reads as a tool.
+ * The blank line keeps the rule apart from the border of the tool above it.
+ */
+export function renderWorkRowFooter(width: number, theme: RowTheme): string[] {
+	if (!rowFooterFits(width)) return []
+	return ["", theme.fg("dim", formatRowFooterLine(width))]
+}
+
+interface RowHitRegion {
+	segment: FoldSegment
+	start: number
+	height: number
+	/** Leading lines that swallow events without toggling the row. */
+	inert?: number
+}
+
+interface RowMouseRegions {
+	header?: RowHitRegion
+	footer?: RowHitRegion
+}
+
+const rowMouseRegions = new WeakMap<object, RowMouseRegions>()
+
+/** Only open rows can get a footer, so members of folded rows are not measured. */
+function recordOpenMemberHeight(plan: FoldPlan, memberRef: object, lineCount: number): FoldMemberPlacement | undefined {
+	const placement = plan.memberPlacementOf(memberRef)
+	if (!placement?.segment.open) return undefined
+	recordRowMemberHeight(placement.segment, memberRef, lineCount)
+	return placement
+}
+
+/** `start`: the line below the member's own lines. A message can draw more after it. */
+function insertRowFooterIfOwned(
+	component: object,
+	placement: FoldMemberPlacement | undefined,
+	width: number,
+	lines: string[],
+	start = lines.length,
+): string[] {
+	if (!placement?.ownsFooter) return lines
+	const { segment } = placement
+	const eligible = shouldShowRowFooter({
+		open: segment.open,
+		fullOutput: fullOutputOn(),
+		rowHeight: getRowHeight(segment),
+		terminalHeight: terminalRowsOrDefault(process.stdout.rows),
+	})
+	if (!eligible) return lines
+	const footer = renderWorkRowFooter(width, rowTheme())
+	if (footer.length === 0) return lines
+	const regions = rowMouseRegions.get(component) ?? {}
+	rowMouseRegions.set(component, {
+		...regions,
+		// Only the rule takes clicks, not the blank line above it.
+		footer: { segment, start, height: footer.length, inert: footer.length - 1 },
+	})
+	return [...lines.slice(0, start), ...footer, ...lines.slice(start)]
 }
 
 // ---------------------------------------------------------------------------
@@ -380,14 +449,6 @@ const TOOL_RENDER_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-tool-render"
 const ASSISTANT_RENDER_PATCH_FLAG = Symbol.for("pi-tool-grouping:patched-assistant-render")
 
 const PLAIN_THEME: RowTheme = { fg: (_color, text) => text }
-
-/** Where a component drew a row header in its last render, for click hit-tests. */
-interface RowHeader {
-	segment: FoldSegment
-	start: number
-	height: number
-}
-const rowHeaders = new WeakMap<object, RowHeader>()
 
 function rowTheme(): RowTheme {
 	return sessionUi?.theme ?? PLAIN_THEME
@@ -441,29 +502,38 @@ function isLeftClick(event: TuiMouseEvent): boolean {
 	return event.type === "click" && event.button === "left"
 }
 
-/** The event did not land on a row header, so the caller handles it. */
-const OUTSIDE_ROW_HEADER = "outside"
+/** The event did not land on a row region, so the caller handles it. */
+const OUTSIDE_ROW_REGION = "outside"
 
-/**
- * Hit-test an event against the row header drawn in the last render. A left
- * click toggles the row; other events on the header are swallowed (returned
- * as undefined) so they do not reach the hidden members under it.
- */
-function rowHeaderMouse(
-	component: object,
-	event: TuiMouseEvent,
-): { handled: true } | undefined | typeof OUTSIDE_ROW_HEADER {
-	const header = rowHeaders.get(component)
-	if (!header) return OUTSIDE_ROW_HEADER
-	const offset = event.y - header.start
-	if (offset < 0 || offset >= header.height) return OUTSIDE_ROW_HEADER
-	if (!isLeftClick(event)) return undefined
-	// Under full output the row cannot close. Storing an override here would
-	// only show up later, as a surprise, once full output is off.
+function toggleRowRegion(region: RowHitRegion): { handled: true } {
+	// Full output can change without a render. Never retain an override that
+	// would unexpectedly appear when full output is switched off again.
 	if (fullOutputOn()) return { handled: true }
-	toggleRowOpen(header.segment.key)
+	toggleRowOpen(region.segment.key)
 	invalidateFoldPlans()
 	return { handled: true }
+}
+
+function rowRegionMouse(
+	component: object,
+	event: TuiMouseEvent,
+): { handled: true } | undefined | typeof OUTSIDE_ROW_REGION {
+	const regions = rowMouseRegions.get(component)
+	if (!regions) return OUTSIDE_ROW_REGION
+	for (const region of [regions.header, regions.footer]) {
+		if (!region) continue
+		const offset = event.y - region.start
+		if (offset < 0 || offset >= region.height) continue
+		if (offset < (region.inert ?? 0)) return undefined
+		if (isLeftClick(event)) {
+			// Full output hides the footer without requiring a render. Consume its
+			// stale target when clicked so it cannot toggle after full output ends.
+			if (fullOutputOn() && region === regions.footer) regions.footer = undefined
+			return toggleRowRegion(region)
+		}
+		return undefined
+	}
+	return OUTSIDE_ROW_REGION
 }
 
 export function patchToolGroupRendering(): void {
@@ -476,30 +546,46 @@ export function patchToolGroupRendering(): void {
 	const originalRender = proto.render
 
 	proto.render = function patchedToolGroupRender(width: number): string[] {
-		rowHeaders.delete(this)
+		rowMouseRegions.delete(this)
+		let plan: FoldPlan | undefined
 		let role: FoldRole | undefined
 		try {
-			role = currentPlan(this)?.roleOf(this)
+			plan = currentPlan(this)
+			role = plan?.roleOf(this)
 		} catch {
+			plan = undefined
 			role = undefined
 		}
-		if (!role || role.kind === "normal") return originalRender.call(this, width)
+		if (!plan || !role) return originalRender.call(this, width)
 		if (role.kind === "hidden") return []
+		if (role.kind === "normal") {
+			const lines = originalRender.call(this, width)
+			try {
+				const placement = recordOpenMemberHeight(plan, this, lines.length)
+				return insertRowFooterIfOwned(this, placement, width, lines)
+			} catch {
+				rowMouseRegions.delete(this)
+				return lines
+			}
+		}
 		try {
 			const row = renderRow(role.segment, width)
-			rowHeaders.set(this, { segment: role.segment, start: 0, height: row.length })
+			rowMouseRegions.set(this, { header: { segment: role.segment, start: 0, height: row.length } })
 			// An open row, or a running owner without quiet work, keeps its output under the row.
-			return role.renderSelf ? [...row, ...originalRender.call(this, width)] : row
+			const self = role.renderSelf ? originalRender.call(this, width) : []
+			const lines = [...row, ...self]
+			const placement = recordOpenMemberHeight(plan, this, lines.length)
+			return insertRowFooterIfOwned(this, placement, width, lines)
 		} catch {
-			rowHeaders.delete(this)
+			rowMouseRegions.delete(this)
 			return originalRender.call(this, width)
 		}
 	}
 
 	proto.handleMouse = function patchedToolGroupHandleMouse(event: TuiMouseEvent) {
-		const hit = rowHeaderMouse(this, event)
-		if (hit !== OUTSIDE_ROW_HEADER) return hit
-		const header = rowHeaders.get(this)
+		const hit = rowRegionMouse(this, event)
+		if (hit !== OUTSIDE_ROW_REGION) return hit
+		const header = rowMouseRegions.get(this)?.header
 		// Below the header the tool's own lines start, so shift the event to them.
 		if (header && event.y >= header.height) {
 			return originalHandleMouse.call(this, {
@@ -531,6 +617,31 @@ function stableFiltered(all: object[], keep: object[], keptIndexes: number[]): o
 		bySignature.set(signature, filtered)
 	}
 	return filtered
+}
+
+/**
+ * Per-child lines from the render that just happened. Assistant render caching
+ * can leave an older layout in place, so width and every child identity must
+ * match before its line counts are safe to use.
+ */
+function matchingAssistantPartLines(
+	component: any,
+	width: number,
+	renderedChildren: readonly object[],
+): readonly (readonly string[])[] | undefined {
+	const layout = component.contentContainer?.childLines
+	if (
+		layout?.width !== width ||
+		!Array.isArray(layout.children) ||
+		!Array.isArray(layout.parts) ||
+		layout.children.length !== renderedChildren.length ||
+		layout.parts.length !== renderedChildren.length
+	)
+		return undefined
+	for (let index = 0; index < renderedChildren.length; index++) {
+		if (layout.children[index] !== renderedChildren[index] || !Array.isArray(layout.parts[index])) return undefined
+	}
+	return layout.parts
 }
 
 /** Where an assistant message drew the row owner's own lines, below its row. */
@@ -572,6 +683,7 @@ export function patchAssistantTextFolding(): void {
 
 		const keep: object[] = []
 		const keptIndexes: number[] = []
+		let hasOpenMember = false
 		let owner: { part: Component; segment: FoldSegment; renderSelf: boolean } | undefined
 		for (const [index, part] of parts.entries()) {
 			const role = plan.roleOf(part)
@@ -580,18 +692,39 @@ export function patchAssistantTextFolding(): void {
 				owner = { part, segment: role.segment, renderSelf: role.renderSelf }
 				continue
 			}
+			if (plan.memberPlacementOf(part)?.segment.open) hasOpenMember = true
 			keep.push(part)
 			keptIndexes.push(index)
 		}
-		if (keep.length === parts.length) return undefined
+		// A fully visible message can still end an open row that another component owns.
+		if (keep.length === parts.length && !hasOpenMember) return undefined
 
 		// A turn-end message still draws its "✻ Worked for" line and prompt
 		// markers when all its parts fold: that line is how the user sees the
 		// turn ended.
 		const endsTurn = hasWorkedDuration(component.lastMessage)
 		const onlySpacers = keep.every((part) => messagePartKind(part) === "spacer")
-		const lines =
-			onlySpacers && !endsTurn ? [] : renderParts(component, stableFiltered(parts, keep, keptIndexes), width)
+		const skipEmptyRender = onlySpacers && !endsTurn
+		const renderedChildren = keep.length === parts.length ? parts : stableFiltered(parts, keep, keptIndexes)
+		let lines = skipEmptyRender ? [] : renderParts(component, renderedChildren, width)
+		const childParts =
+			skipEmptyRender || !hasOpenMember ? undefined : matchingAssistantPartLines(component, width, renderedChildren)
+		if (childParts) {
+			let footerPlacement: FoldMemberPlacement | undefined
+			let footerStart = 0
+			let partEnd = 0
+			for (const [index, part] of keep.entries()) {
+				const partLines = childParts[index]
+				if (!partLines) continue
+				partEnd += partLines.length
+				const placement = recordOpenMemberHeight(plan, part, partLines.length)
+				if (placement?.ownsFooter) {
+					footerPlacement = placement
+					footerStart = partEnd
+				}
+			}
+			lines = insertRowFooterIfOwned(component, footerPlacement, width, lines, footerStart)
+		}
 		if (!owner) return lines
 
 		// The owner thinking is always the message's last visible part: other text
@@ -599,20 +732,25 @@ export function patchAssistantTextFolding(): void {
 		// tool the owner. So the row goes below the kept lines.
 		const before = lines.every(isBlankLine) ? [] : lines
 		const row = renderRow(owner.segment, width)
-		rowHeaders.set(component, { segment: owner.segment, start: before.length, height: row.length })
+		rowMouseRegions.set(component, {
+			...rowMouseRegions.get(component),
+			header: { segment: owner.segment, start: before.length, height: row.length },
+		})
 		const self = owner.renderSelf ? owner.part.render(width) : []
 		if (self.length > 0)
 			ownerLines.set(component, { part: owner.part, start: before.length + row.length, height: self.length })
+		// The row's tools come after this message, so its footer is never drawn here.
+		recordOpenMemberHeight(plan, owner.part, row.length + self.length)
 		return [...before, ...row, ...self]
 	}
 
 	proto.render = function patchedAssistantFoldRender(width: number): string[] {
-		rowHeaders.delete(this)
+		rowMouseRegions.delete(this)
 		ownerLines.delete(this)
 		try {
 			return foldRender(this, width) ?? originalRender.call(this, width)
 		} catch {
-			rowHeaders.delete(this)
+			rowMouseRegions.delete(this)
 			ownerLines.delete(this)
 			return originalRender.call(this, width)
 		}
@@ -620,16 +758,24 @@ export function patchAssistantTextFolding(): void {
 
 	if (typeof originalHandleMouse === "function") {
 		proto.handleMouse = function patchedAssistantFoldHandleMouse(event: TuiMouseEvent) {
-			const hit = rowHeaderMouse(this, event)
-			if (hit !== OUTSIDE_ROW_HEADER) return hit
+			const hit = rowRegionMouse(this, event)
+			if (hit !== OUTSIDE_ROW_REGION) return hit
 			// The owner part is drawn outside the kept layout the original
 			// hit-test walks, so its clicks are shifted to it here.
 			const self = ownerLines.get(this)
 			if (self && event.y >= self.start && event.y < self.start + self.height) {
 				return self.part.handleMouse?.({ ...event, y: event.y - self.start, height: self.height })
 			}
-			const header = rowHeaders.get(this)
+			const { header, footer } = rowMouseRegions.get(this) ?? {}
 			if (header && event.y >= header.start) return undefined
+			// The original hit-test does not know the footer, so skip its lines.
+			if (footer && event.y >= footer.start) {
+				return originalHandleMouse.call(this, {
+					...event,
+					y: event.y - footer.height,
+					height: Math.max(0, event.height - footer.height),
+				})
+			}
 			return originalHandleMouse.call(this, event)
 		}
 	}

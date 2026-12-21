@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { customReviewLensFixture } from "../__mocks__/review-lenses.js"
 import { resolveReviewPanel } from "../review-panel/lenses.js"
 import type { ReviewOrchestrationProgress, ReviewPanelProgress } from "../review-panel/types.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
@@ -7,6 +8,7 @@ import {
 	type ReviewProgressEvent,
 	ReviewProgressEvents,
 	type ReviewProgressModel,
+	reviewLensRows,
 } from "./progress-events.js"
 
 type ActiveReviewProgressModel = ReviewProgressModel & {
@@ -82,6 +84,31 @@ describe("review progress event derivation", () => {
 			elapsedMs: 2_000,
 		})
 		expect(JSON.stringify(event)).not.toContain("/secret/path")
+	})
+
+	it("disambiguates duplicate custom names in work rows without changing event IDs", () => {
+		const customLenses = [
+			customReviewLensFixture("first", "Shared Name", "First focus."),
+			customReviewLensFixture("second", "Shared Name", "Second focus."),
+		]
+		const model = reviewModel()
+		model.selection = resolveReviewPanel({ lenses: customLenses.map((lens) => lens.id), customLenses })
+		model.progress.lenses = model.selection.lenses.map((lens) => ({
+			id: lens.id,
+			name: lens.name,
+			writer: lens.writer,
+			status: "failed",
+			reasons: lens.reasons,
+			candidateCount: 0,
+		}))
+
+		expect(reviewLensRows(model).map((lens) => lens.name)).toEqual(["first", "second"])
+		const event = deriveReviewProgressEvent(model, 0)
+		expect(event.lenses).toEqual([
+			{ id: "first", status: "failed", candidates: 0 },
+			{ id: "second", status: "failed", candidates: 0 },
+		])
+		expect(JSON.stringify(event)).not.toContain("Shared Name")
 	})
 
 	it("begins verification after terminal lenses even without follow-ups", () => {

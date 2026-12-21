@@ -103,14 +103,14 @@ describe("review target parser", () => {
 			"working-tree",
 			"--lens",
 			"security",
-			"--lens=spec",
+			"--lens=spec,standards",
 			"--lens",
 			"security",
 			"--concurrency=1",
 		])
-		expect(parsed.panel).toEqual({ lenses: ["security", "spec"], all: false, concurrency: 1 })
+		expect(parsed.panel).toEqual({ lenses: ["security", "spec", "standards"], all: false, concurrency: 1 })
 		const resolved = resolveReviewPanel(parsed.panel)
-		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "security"])
+		expect(resolved.lenses.map((lens) => lens.id)).toEqual(["spec", "standards", "security"])
 		expect(resolved.slotCount).toBe(1)
 	})
 
@@ -145,14 +145,23 @@ describe("review target parser", () => {
 	})
 
 	it.each(["all", "ALL", "All"])("suggests --all for the lens value %s", (value) => {
-		expect(() => parseReviewTargetArgs(["working-tree", "--lens", value])).toThrow(
-			`Unknown review lens "${value}". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.`,
+		expect(() => resolveReviewPanel(parseReviewTargetArgs(["working-tree", "--lens", value]).panel)).toThrow(
+			`Unknown review lens "${value}". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every built-in lens.`,
 		)
 	})
 
 	it("mentions --all after other unknown lens values", () => {
-		expect(() => parseReviewTargetArgs(["working-tree", "--lens", "unknown"])).toThrow(
-			'Unknown review lens "unknown". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every lens.',
+		expect(() => resolveReviewPanel(parseReviewTargetArgs(["working-tree", "--lens", "unknown"]).panel)).toThrow(
+			'Unknown review lens "unknown". Available lenses: spec, standards, operational, adversarial, security. Use --all to run every built-in lens.',
+		)
+	})
+
+	it("treats --custom-lenses as an unknown flag without a compatibility alias", () => {
+		expect(() => parseReviewTargetArgs(["working-tree", "--custom-lenses", "custom.json"])).toThrow(
+			'Unknown review target option "--custom-lenses".',
+		)
+		expect(() => parseReviewTargetArgs(["working-tree", "--custom-lenses=custom.json"])).toThrow(
+			'Unknown review target option "--custom-lenses=custom.json".',
 		)
 	})
 
@@ -170,12 +179,13 @@ describe("review target parser", () => {
 		[["https://gitlab.example.test/group/project/merge_requests/4"], "Invalid PR/MR URL"],
 		[["feature", "--prefer", "elsewhere"], "--prefer must be local or remote"],
 		[["--base", "main"], "requires an explicit working-tree or branch target"],
-		[["working-tree", "--lens", "unknown"], "Unknown review lens"],
 		[["working-tree", "--lens", "spec", "--all"], "cannot be combined"],
 		[["working-tree", "--concurrency", "0"], "positive integer"],
 		[["working-tree", "--concurrency", "1.5"], "positive integer"],
 		[["working-tree", "--concurrency", "many"], "positive integer"],
 		[["working-tree", "--lens"], "requires a value"],
+		[["working-tree", "--custom-lenses"], "Unknown review target option"],
+		[["working-tree", "--custom-lenses="], "Unknown review target option"],
 		[["working-tree", "--context"], "requires a file path"],
 		[["working-tree", "--context="], "requires a file path"],
 		[["working-tree", "--context", "--fetch"], "requires a file path"],

@@ -1,5 +1,6 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { reviewUsageWriterBucket } from "./custom-lenses.js"
 import type { ReviewPanelChildUsage, ReviewPanelDroppedUsage } from "./types.js"
 
 type Usage = ReviewPanelChildUsage["usage"]
@@ -40,16 +41,18 @@ export class ReviewPanelUsageBuffer {
 		private readonly emit: ((usage: ReviewPanelChildUsage, signal: AbortSignal) => void | Promise<void>) | undefined,
 		private readonly parentToolCallId?: string,
 		private readonly onDrop?: (dropped: ReviewPanelDroppedUsage) => void,
+		private readonly customLensIds: readonly string[] = [],
 	) {}
 
 	attach(writer: string, session: AgentSession): void {
 		if (this.closed || this.subscriptions.has(session)) return
+		const bucket = reviewUsageWriterBucket(writer, this.customLensIds.includes(writer))
 		const detach = session.subscribe((event) => {
 			if (this.closed || event.type !== "message_end" || event.message.role !== "assistant") return
 			const message = event.message
-			const key = usageKey(message.provider, message.model, writer)
+			const key = usageKey(message.provider, message.model, bucket)
 			const current = this.totals.get(key) ?? {
-				writer,
+				writer: bucket,
 				provider: message.provider,
 				model: message.model,
 				usage: zeroUsage(),

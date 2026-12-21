@@ -74,6 +74,29 @@ describe("review panel child usage", () => {
 		expect(child.listenerCount()).toBe(0)
 	})
 
+	it("puts all custom lenses into one usage bucket without source names", async () => {
+		const first = childSession()
+		const second = childSession()
+		const emit = vi.fn<(usage: ReviewPanelChildUsage) => void>()
+		const customLensIds = ["db-migrations", "api-compat"]
+		const buffer = new ReviewPanelUsageBuffer(emit, undefined, undefined, customLensIds)
+		buffer.attach("db-migrations", first.session)
+		buffer.attach("api-compat", second.session)
+		first.emit("provider", "model", 10)
+		second.emit("provider", "model", 5)
+		await buffer.flush()
+		expect(emit).toHaveBeenCalledTimes(1)
+		expect(emit.mock.calls[0]?.[0]).toMatchObject({
+			writer: "custom",
+			provider: "provider",
+			model: "model",
+			usage: { input: 15, output: 4, cacheRead: 0, cacheWrite: 0 },
+		})
+		expect(JSON.stringify(emit.mock.calls)).not.toContain("database-migrations")
+		expect(JSON.stringify(emit.mock.calls)).not.toContain("api-compat")
+		buffer.close()
+	})
+
 	it("reports only the undelivered usage delta, and only once", async () => {
 		const dropped: number[] = []
 		let call = 0

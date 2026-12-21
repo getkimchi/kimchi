@@ -14,7 +14,7 @@ test("auth menus offer OpenAI Codex and show one Kimchi provider", async ({ term
 			responses: [],
 			providerId: "kimchi-dev",
 			initialModel: "glm-5.3",
-			// Codex is offered only when the feed lists chatgpt rows.
+			// Codex is always offered to a signed-in Kimchi session, regardless of the feed.
 			models: [
 				{ slug: "glm-5.3", displayName: "GLM 5.3", provider: "ai-enabler", reasoning: true },
 				{ slug: "gpt-5.5", displayName: "GPT 5.5", provider: "chatgpt", reasoning: true },
