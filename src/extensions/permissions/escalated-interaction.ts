@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { isRawInputCaptureActive } from "../shared-input.js"
-import type { PermissionOrigin, PermissionRequest } from "./prompter.js"
+import type { PermissionRequest } from "./prompter.js"
 import { type ApprovalOutcome, promptForApproval } from "./prompts.js"
 
 const RECENT_INPUT_QUIET_MS = 1000
@@ -123,11 +123,6 @@ export function watchEscalatedDialog(
 /** Rendered by the status line's info row (components/status-line.ts). */
 const WAITING_STATUS_KEY = "permission-subagent-wait"
 
-function originLabel(origin: PermissionOrigin | undefined): string {
-	const persona = origin?.persona ?? "assistant"
-	return origin?.description ? `${persona} — ${origin.description}` : persona
-}
-
 /**
  * What asking produced: the user's answer, or `deferred` when the selector
  * could not open or gave way to another dialog before an answer was given.
@@ -153,8 +148,8 @@ export interface EscalatedTerminalInteraction {
 	isPromptable(): boolean
 	/**
 	 * Hold the request back until the selector may open, without touching the
-	 * editor. The toast is shown once per request; the status line stays for
-	 * as long as the request is held back. Resolves `false` when the request's
+	 * editor. The status line stays for as long as the request is held back.
+	 * Resolves `false` when the request's
 	 * signal fires first.
 	 */
 	waitUntilPromptable(): Promise<boolean>
@@ -178,10 +173,9 @@ export function createEscalatedTerminalInteraction(
 	// change, stopped subagent, answer timeout).
 	const requestSignal = req.signal ?? new AbortController().signal
 	const hasForeignDialog = () => isRawInputCaptureActive() || options.hasOtherDialogs()
-	const notice = `Subagent ${originLabel(req.origin)} is waiting for permission. Its prompt will open when the input is empty and no question is open.`
-	// The toast above fades; this line stays for as long as the prompt
-	// is held back, and goes away once the selector is on screen. Both name
-	// only what is checked: menus the user opens are not tracked yet.
+	// This status line stays for as long as the prompt is held back, and goes
+	// away once the selector is on screen. It names only what is checked:
+	// menus the user opens are not tracked yet.
 	const status = `Subagent ${req.origin?.persona ?? "assistant"} is waiting for permission · its prompt opens when the input is empty and no question is open`
 	let statusShown = false
 	const showStatus = () => {
@@ -207,7 +201,7 @@ export function createEscalatedTerminalInteraction(
 					ctx,
 					options.lastInputAt,
 					requestSignal,
-					heldBefore ? undefined : notice,
+					undefined,
 					hasForeignDialog,
 					timing,
 					() => {

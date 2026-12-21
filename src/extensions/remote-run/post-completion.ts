@@ -17,6 +17,7 @@ import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig, resolveEndpoints } from "../../config.js"
 import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { deleteRemoteSession, type RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
 import type { PersistedGitWorkflow } from "../agents/remote-run-persistence.js"
 import { readE2eSeam } from "../e2e-seam.js"
@@ -405,8 +406,8 @@ async function resolvePrReviewContext(
 	git: PersistedGitWorkflow,
 	remoteSession: RemoteSessionMeta,
 ): Promise<PrReviewContext | undefined> {
-	// No pre-run baseline (its capture failed at dispatch — user already got
-	// a warning): re-capturing now would anchor the range at a post-commit
+	// No pre-run baseline (its capture failed at dispatch — the cause was
+	// logged): re-capturing now would anchor the range at a post-commit
 	// HEAD (silently poisoning the diff). Recover instead via the fork point
 	// of the base branch, when one was recorded.
 	let baseSha = git.baseSha
@@ -454,7 +455,7 @@ async function resolvePrReviewContext(
 		try {
 			result = await collect()
 		} catch (firstErr) {
-			ctx.ui.notify(`Diff collection stalled (${errMessage(firstErr)}) — retrying once…`, "info")
+			logTuiNotice(`diff collection stalled (${errMessage(firstErr)}) — retrying once…`)
 			result = await collect()
 		}
 		connection = result[0]
@@ -697,10 +698,7 @@ async function handlePrCompletion(
 				try {
 					await deleteRemoteSession(opts.remoteSession, credentials, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })
 				} catch (err) {
-					ctx.ui.notify(
-						`The changes synced, but the remote session could not be deleted: ${errMessage(err)} — the server cleans it up on TTL.`,
-						"warning",
-					)
+					logTuiNotice(`remote session could not be deleted: ${errMessage(err)}`)
 				}
 			}
 			injectRemoteResult(pi, result, promptPrefix, opts, {
@@ -713,9 +711,11 @@ async function handlePrCompletion(
 		// failure only warns (server TTL is the backstop); the sandbox branch
 		// itself dies with the workspace.
 		trackRemoteExecution("done", promptPrefix, undefined, sessionId)
-		await deleteKeptRemoteSession(ctx, opts.remoteSession, credentials)
+		const deleted = await deleteKeptRemoteSession(opts.remoteSession, credentials)
 		ctx.ui.notify(
-			`Done — the remote session was deleted. Unpushed work on ${git.branch} is discarded when the workspace expires.`,
+			deleted
+				? `Done — the remote session was deleted. Unpushed work on ${git.branch} is discarded when the workspace expires.`
+				: `Done. The remote session could not be deleted; it expires on its own. Unpushed work on ${git.branch} is discarded when the workspace expires.`,
 			"info",
 		)
 		return true
@@ -854,7 +854,7 @@ async function pushAndPullLocally(
 		"Opening the Plannotator code-review UI in your browser (needs @plannotator/pi-extension installed). If nothing opens, the extension is not installed.",
 		"info",
 	)
-	await deleteKeptRemoteSession(ctx, run.opts.remoteSession, run.credentials)
+	await deleteKeptRemoteSession(run.opts.remoteSession, run.credentials)
 	return "pulled"
 }
 
@@ -877,21 +877,19 @@ function firePlannotatorCodeReview(pi: ExtensionAPI, cwd: string, baseBranch?: s
 
 /**
  * Delete the kept-alive remote session after a terminal action. A failure is
- * notified but never aborts the flow — the server TTL is the backstop.
+ * logged but never aborts the flow — the server TTL is the backstop.
  */
 async function deleteKeptRemoteSession(
-	ctx: ExtensionContext,
 	remoteSession: RemoteSessionMeta,
 	credentials: BearerCredentials,
-): Promise<void> {
-	if (readE2eSeam("KIMCHI_E2E_FAKE_SANDBOX_GIT") === "1") return // TUI-E2E seam: nothing real to delete
+): Promise<boolean> {
+	if (readE2eSeam("KIMCHI_E2E_FAKE_SANDBOX_GIT") === "1") return true // TUI-E2E seam: nothing real to delete
 	try {
 		await deleteRemoteSession(remoteSession, credentials, { endpoint: process.env.KIMCHI_REMOTE_ENDPOINT })
+		return true
 	} catch (err) {
-		ctx.ui.notify(
-			`The remote session could not be deleted: ${errMessage(err)} — the server cleans it up on TTL.`,
-			"warning",
-		)
+		logTuiNotice(`remote session could not be deleted: ${errMessage(err)}`)
+		return false
 	}
 }
 

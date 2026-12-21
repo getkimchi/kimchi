@@ -1,7 +1,6 @@
 /**
- * Shared rating-recording seam for both feedback surfaces (TUI dialog flow
- * and the ACP `_kimchi.dev/feedback` ext-method). Records what a rating
- * submission means in Kimchi:
+ * Shared rating-recording seam for the ACP `_kimchi.dev/feedback` ext-method.
+ * Records what a rating submission means in Kimchi:
  *
  * - a `feedback-summary` custom transcript ENTRY (never a message — feedback
  *   must not enter the model's context), and
@@ -10,8 +9,7 @@
  *   and whose `routingModelId` reports the routed pick captured at settle
  *   time, never client-supplied.
  *
- * `appendEntry` is injected because each surface owns a different writer:
- * the TUI passes `pi.appendEntry`; the ACP server passes
+ * `appendEntry` is injected so the ACP server can write through
  * `session.sessionManager.appendCustomEntry`.
  *
  * Failure semantics — the seam is atomic-in-effect: `appendEntry` runs
@@ -24,7 +22,7 @@
  */
 
 import { trackFeedback } from "../telemetry/index.js"
-import { clampReason, type FeedbackSentiment, isPredefinedReason } from "./dialog.js"
+import { clampReason, type FeedbackSentiment, isPredefinedReason } from "./rating-reasons.js"
 import type { RatingWindow } from "./rating-window.js"
 import type { FeedbackSummaryDetails } from "./renderer.js"
 

@@ -16,7 +16,7 @@ describe("createApiKeyWarningExtension", () => {
 		)
 
 		expect(notify).toHaveBeenCalledOnce()
-		expect(notify).toHaveBeenCalledWith("API keys do not match", "warning")
+		expect(notify).toHaveBeenCalledWith("API keys do not match", "info")
 	})
 
 	it("does not show the warning when a session is reloaded", async () => {

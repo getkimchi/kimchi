@@ -138,9 +138,9 @@ ignored-option notice. An unavailable or failed trust prompt also announces that
 the review is static because the prompt could not be shown. Choosing **Review
 without running code** adds no duplicate startup notice. Interactive and ACP
 sessions use an info notification; print mode writes static notices to stderr so
-stdout and JSON output are unchanged. A cancelled TUI or ACP selection shows
-`Review cancelled.`
-and creates no run directory, reviewer sessions, or model turns; a real ACP
+stdout and JSON output are unchanged. A cancelled ACP selection shows
+`Review cancelled.`; a cancelled TUI selection is silent. Neither creates a run
+directory, reviewer sessions, or model turns; a real ACP
 `session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
 Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result
 text and print-mode text summaries also state when no repository code was run,

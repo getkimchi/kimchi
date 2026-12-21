@@ -1,6 +1,6 @@
 import type { EntryRenderer } from "@earendil-works/pi-coding-agent"
 import { Container, Text } from "@earendil-works/pi-tui"
-import type { FeedbackSentiment } from "./dialog.js"
+import type { FeedbackSentiment } from "./rating-reasons.js"
 
 export interface FeedbackSummaryDetails {
 	sentiment: FeedbackSentiment

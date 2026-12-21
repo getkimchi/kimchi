@@ -5,6 +5,7 @@ import { parse as parseShell } from "shell-quote"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { loadConfig } from "../../config.js"
 import { withCleanupError } from "../../shared/cleanup-error.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import { customReviewLensConfigErrorMessage, customReviewLensSourceLabel } from "../review-panel/custom-lenses.js"
 import {
@@ -986,10 +987,8 @@ async function runLocal(
 				try {
 					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
 				} catch (error) {
-					surfaceNotice(
-						ctx,
-						`Repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
-						true,
+					logTuiNotice(
+						`repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
 					)
 				}
 			}

@@ -921,13 +921,10 @@ describe("turn_end compaction guard", () => {
 		await settle()
 		expect(settled).toBe(false)
 
-		// …resolves only when the adapter resolves, then reports success.
+		// …resolves only when the adapter resolves, without spending a conversation line.
 		release()
 		await pending
-		expect(notify).toHaveBeenCalledTimes(1)
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Context compacted"), "info")
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("270,274"), "info")
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Continuing automatically"), "info")
+		expect(notify).not.toHaveBeenCalled()
 	})
 
 	it("skips the guard entirely when the context window cannot hold the compaction reserve", async () => {
@@ -1145,7 +1142,7 @@ describe("turn_end compaction guard", () => {
 		expect(inlineCompact).toHaveBeenCalledTimes(2)
 	})
 
-	it("reports success from the resolved result; session_compact only refreshes caches", async () => {
+	it("completes silently from the resolved result; session_compact only refreshes caches", async () => {
 		const { pi, trigger } = makeMockPI()
 		modelGuardExtension(pi)
 		const inlineCompact = vi.fn(async () => makeCompactionResult(270_274))
@@ -1155,7 +1152,7 @@ describe("turn_end compaction guard", () => {
 			ui: { notify } as unknown as ExtensionContext["ui"],
 		})
 		await trigger("turn_end", makeTurnEndEvent(THRESHOLD + 1, "toolUse"), ctx)
-		expect(notify).toHaveBeenCalledTimes(1)
+		expect(notify).not.toHaveBeenCalled()
 
 		// An unrelated /compact fires session_compact: caches refresh, no continuation notify.
 		notify.mockClear()
@@ -1200,13 +1197,11 @@ describe("turn_end compaction guard", () => {
 		expect(getLatestMessages().length).toBeGreaterThan(0)
 	})
 
-	it("a throwing notify does not reclassify a successful compaction as failure", async () => {
+	it("does not notify or reclassify a successful compaction as failure", async () => {
 		const { pi, trigger, appendEntry } = makeMockPI()
 		modelGuardExtension(pi)
 		const inlineCompact = vi.fn(async () => makeCompactionResult(270_274))
-		const notify = vi.fn(() => {
-			throw new Error("ui bridge exploded")
-		})
+		const notify = vi.fn()
 		const ctx = makeMidTurnCtx({
 			inlineCompact,
 			ui: { notify } as unknown as ExtensionContext["ui"],
@@ -1214,6 +1209,7 @@ describe("turn_end compaction guard", () => {
 
 		await trigger("turn_end", makeTurnEndEvent(THRESHOLD + 1, "toolUse"), ctx)
 		expect(inlineCompact).toHaveBeenCalledOnce()
+		expect(notify).not.toHaveBeenCalled()
 		expect(appendEntry).toHaveBeenCalledWith("model_guard_compaction", expect.objectContaining({ outcome: "success" }))
 		expect(appendEntry).not.toHaveBeenCalledWith(
 			"model_guard_compaction",
@@ -1401,8 +1397,7 @@ describe("turn_end compaction guard", () => {
 
 		releaseSecond()
 		await second
-		expect(notify).toHaveBeenCalledTimes(1)
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Context compacted"), "info")
+		expect(notify).not.toHaveBeenCalled()
 	})
 
 	it("does not compact when stopReason is not toolUse (turn already ending)", async () => {

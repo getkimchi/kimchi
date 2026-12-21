@@ -428,6 +428,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	let linesAdded = 0
 	let linesRemoved = 0
 	let workedForTimer: ReturnType<typeof setTimeout> | undefined
+	const shownSkipNotices = new Set<string>()
 
 	const refresh = (status: "idle" | "generating") => {
 		if (!currentCtx?.hasUI || !scriptStatusLine || !scriptTui || !scriptCmd) return
@@ -446,6 +447,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		shownSkipNotices.clear()
 		setSessionModeOnboardingStatusLineSuppressed(false)
 		workingIndicatorHolds.clear()
 		workedForMessageHolds.clear()
@@ -615,10 +617,15 @@ export default function uiExtension(pi: ExtensionAPI) {
 							if (next && !modelsAreEqual(next, current)) {
 								if (skipped.length > 0) {
 									const lines = skipped.map((s) => `  • ${s.model.id}: ${s.reason}`)
-									ctx.ui.notify(
-										`Skipped ${skipped.length} model${skipped.length > 1 ? "s" : ""}:\n${lines.join("\n")}\n\nUse /compact to unlock models blocked by context size, or /strip-images for models without vision support.`,
-										"info",
-									)
+									const notice = `Skipped ${skipped.length} model${skipped.length > 1 ? "s" : ""}:\n${lines.join("\n")}\n\nUse /compact to unlock models blocked by context size, or /strip-images for models without vision support.`
+									const noticeKey = skipped
+										.map(({ model }) => model.id)
+										.sort()
+										.join(",")
+									if (!shownSkipNotices.has(noticeKey)) {
+										shownSkipNotices.add(noticeKey)
+										ctx.ui.notify(notice, "info")
+									}
 								}
 								pi.setModel(next, { persist: true }).catch((err) => {
 									ctx.ui.notify(`Failed to cycle model: ${err instanceof Error ? err.message : String(err)}`, "warning")

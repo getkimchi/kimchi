@@ -1,8 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ExtensionAPI, ExtensionContext, MessageRenderer, Theme } from "@earendil-works/pi-coding-agent"
-import { Container, Spacer, Text } from "@earendil-works/pi-tui"
+import { Container, Text } from "@earendil-works/pi-tui"
 import { formatRoutedModelLabel, resolveEffectiveModel } from "./auto-model/state.js"
-import { getRatingSummaryHint } from "./feedback/rating-keys.js"
 import { formatCount } from "./format.js"
 import { isSubagent } from "./prompt-construction/prompt-enrichment.js"
 import { isStaleCtxError } from "./stale-ctx.js"
@@ -170,9 +169,6 @@ export const promptSummaryRenderer: MessageRenderer<PromptSummaryData> = (messag
 	for (const extra of data.extras ?? []) {
 		container.addChild(new Text(INDENT + theme.fg("dim", "note:".padEnd(LABEL_WIDTH)) + extra, 0, 0))
 	}
-
-	container.addChild(new Spacer(1))
-	container.addChild(new Text(theme.fg("dim", getRatingSummaryHint()), 0, 0))
 
 	return container
 }

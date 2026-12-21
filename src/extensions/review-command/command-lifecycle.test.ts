@@ -221,7 +221,7 @@ describe("review command widget lifecycle", () => {
 		finishCleanup()
 		await pending
 		expect(runPanel).not.toHaveBeenCalled()
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("clears startup feedback on a target-resolution error and preserves the error", async () => {
@@ -439,7 +439,8 @@ describe("review command widget lifecycle", () => {
 		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
 	})
 
-	it("warns and continues after deferred resource maintenance fails", async () => {
+	it("logs and continues after deferred resource maintenance fails", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = context()
 		const { api } = createExtensionApi()
 		const resolved = target(ctx.cwd)
@@ -460,11 +461,15 @@ describe("review command widget lifecycle", () => {
 		expect(deps.cleanSnapshots).toHaveBeenCalledTimes(2)
 		expect(runPanel).toHaveBeenCalledOnce()
 		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(
+		expect(warning).toHaveBeenCalledWith(
+			"kimchi: repository maintenance failed; continuing review: deferred sweep failed",
+		)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
 			"Repository maintenance failed; continuing review: deferred sweep failed",
 			"warning",
 		)
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith("Review failed: deferred sweep failed", "error")
+		warning.mockRestore()
 	})
 
 	it("sweeps a resolved provider cache when the invocation cwd is another worktree", async () => {

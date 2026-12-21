@@ -40,6 +40,8 @@ import {
 	readPrReportingConsent,
 	readStudioOnboardingSeenAt,
 	readTelemetryConfig,
+	readTmuxKeyboardWarningSeenAt,
+	readTmuxKeyboardWarningSeenText,
 	readWebFetchAllowPrivateNetworks,
 	readWebFetchAllowPrivateNetworksSetting,
 	resetInvalidLlmBaseUrlWarningForTests,
@@ -57,6 +59,7 @@ import {
 	writeSessionModeWizardSeenAt,
 	writeStudioOnboardingSeenAt,
 	writeTelemetryEnabled,
+	writeTmuxKeyboardWarningSeenAt,
 	writeTuiTimestamps,
 	writeTuiTimezone,
 	writeTuiWheelScrollLines,
@@ -633,6 +636,8 @@ describe("loadConfig", () => {
 			JSON.stringify({
 				onboarding: {
 					sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
+					tmuxKeyboardWarningSeenAt: "2026-06-19T09:30:00.000Z",
+					tmuxKeyboardWarningSeenText: "tmux extended-keys is off. …",
 					hideSessionModeDialog: true,
 				},
 			}),
@@ -641,6 +646,8 @@ describe("loadConfig", () => {
 		const config = loadConfig({ configPath })
 
 		expect(config.onboarding.sessionModeWizardSeenAt).toBe("2026-05-19T09:30:00.000Z")
+		expect(config.onboarding.tmuxKeyboardWarningSeenAt).toBe("2026-06-19T09:30:00.000Z")
+		expect(config.onboarding.tmuxKeyboardWarningSeenText).toBe("tmux extended-keys is off. …")
 		expect(config.onboarding.hideSessionModeDialog).toBe(true)
 	})
 
@@ -1763,6 +1770,66 @@ describe("writeSessionModeWizardSeenAt", () => {
 				sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
 			},
 		})
+	})
+})
+
+describe("tmux keyboard warning onboarding state", () => {
+	let tempDir: string
+	let configPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-test-"))
+		configPath = join(tempDir, "config.json")
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+	})
+
+	it("round-trips the onboarding tmux warning markers", () => {
+		expect(readTmuxKeyboardWarningSeenAt(configPath)).toBeUndefined()
+		expect(readTmuxKeyboardWarningSeenText(configPath)).toBeUndefined()
+
+		writeTmuxKeyboardWarningSeenAt("2026-06-19T09:30:00.000Z", "tmux extended-keys is off. …", configPath)
+
+		expect(readTmuxKeyboardWarningSeenAt(configPath)).toBe("2026-06-19T09:30:00.000Z")
+		expect(readTmuxKeyboardWarningSeenText(configPath)).toBe("tmux extended-keys is off. …")
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+		expect(raw.onboarding.tmuxKeyboardWarningSeenAt).toBe("2026-06-19T09:30:00.000Z")
+		expect(raw.onboarding.tmuxKeyboardWarningSeenText).toBe("tmux extended-keys is off. …")
+	})
+
+	it("preserves unrelated fields and existing onboarding fields", () => {
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				apiKey: "key",
+				onboarding: { sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z", otherMarker: true },
+			}),
+		)
+
+		writeTmuxKeyboardWarningSeenAt("2026-06-19T09:30:00.000Z", "tmux extended-keys is off. …", configPath)
+		const raw = JSON.parse(readFileSync(configPath, "utf-8"))
+
+		expect(raw).toEqual({
+			apiKey: "key",
+			onboarding: {
+				sessionModeWizardSeenAt: "2026-05-19T09:30:00.000Z",
+				otherMarker: true,
+				tmuxKeyboardWarningSeenAt: "2026-06-19T09:30:00.000Z",
+				tmuxKeyboardWarningSeenText: "tmux extended-keys is off. …",
+			},
+		})
+	})
+
+	it("does not overwrite malformed config JSON", () => {
+		const malformed = '{"onboarding":'
+		writeFileSync(configPath, malformed)
+
+		expect(() =>
+			writeTmuxKeyboardWarningSeenAt("2026-06-19T09:30:00.000Z", "tmux extended-keys is off. …", configPath),
+		).toThrow()
+		expect(readFileSync(configPath, "utf-8")).toBe(malformed)
 	})
 })
 

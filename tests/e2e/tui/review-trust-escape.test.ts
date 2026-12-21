@@ -1,6 +1,6 @@
 import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
-import { viewText, waitForText } from "./support/assertions.js"
+import { fullText, viewText, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { reviewResponseScripts, seedReviewRepository } from "./support/review-fixture.js"
 
@@ -28,7 +28,7 @@ test("Escape closes the change-trust prompt", async ({ terminal }) => {
 				await waitForText(terminal, "Review failed: Review interrupted by the user.", { full: true })
 			}
 			expect(closed).toBe(true)
-			await waitForText(terminal, "Review cancelled.", { full: true })
+			expect(fullText(terminal)).not.toContain("Review cancelled.")
 		},
 	)
 })

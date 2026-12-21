@@ -338,10 +338,7 @@ export default function modelSwitchExtension(
 				stripAndSwitch,
 			])
 			if (stale()) return
-			if (choice !== stripAndSwitch) {
-				ctx.ui.notify("Model switch cancelled; the previous model remains active.", "info")
-				return
-			}
+			if (choice !== stripAndSwitch) return
 
 			const result = await stripSessionImages(ctx)
 			if (stale()) return
@@ -423,7 +420,6 @@ export default function modelSwitchExtension(
 				return
 			}
 
-			ctx.ui.notify("Model switch cancelled.", "info")
 			return
 		}
 

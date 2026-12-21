@@ -75,6 +75,20 @@ describe("syncSshConfig", () => {
 		await expect(syncSshConfig([], makeCtx(), { env })).resolves.toBeUndefined()
 		expect(notifies.some((n) => n.level === "warning")).toBe(true)
 	})
+
+	it("logs quiet failures without notifying", async () => {
+		const conflict = join(tmp, "conflict")
+		await writeFile(conflict, "x")
+		const env = { HOME: tmp, XDG_CONFIG_HOME: conflict }
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			await syncSshConfig([], makeCtx(), { env, quiet: true })
+			expect(notifies).toEqual([])
+			expect(warning).toHaveBeenCalledWith(expect.stringMatching(/^kimchi: could not sync ssh_config: /))
+		} finally {
+			warning.mockRestore()
+		}
+	})
 })
 
 describe("ensureIncludeDirective", () => {
@@ -140,6 +154,21 @@ describe("ensureIncludeDirective", () => {
 		expect(cfg).toContain("# unrelated header")
 		expect(cfg).toContain("Host other")
 		expect(cfg).toContain("    User alice")
+	})
+})
+
+describe("quiet include failures", () => {
+	it("logs instead of notifying", async () => {
+		const homeConflict = join(tmp, "home-conflict")
+		await writeFile(homeConflict, "x")
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			await ensureIncludeDirective(makeCtx(), { env: { HOME: homeConflict }, quiet: true })
+			expect(notifies).toEqual([])
+			expect(warning).toHaveBeenCalledWith(expect.stringMatching(/^kimchi: could not update /))
+		} finally {
+			warning.mockRestore()
+		}
 	})
 })
 

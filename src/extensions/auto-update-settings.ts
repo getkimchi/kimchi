@@ -123,18 +123,12 @@ async function showUpdateMenu(ctx: ExtensionCommandContext): Promise<void> {
 		if (choice === UPDATE_NOW_LABEL) {
 			const result = await runManualUpdate()
 			ctx.ui.notify(result.message, result.ok ? "info" : "error")
-			// If the update succeeded and auto-update is still off, suggest
-			// enabling it so the user doesn't have to update manually next time.
-			if (result.ok && !loadAutoUpdateSetting()) {
-				ctx.ui.notify("Tip: enable auto-update from /update so kimchi stays up to date automatically.", "info")
-			}
 			return
 		}
 
 		if (choice.startsWith(AUTO_UPDATE_LABEL_PREFIX)) {
 			const next = !loadAutoUpdateSetting()
 			saveAutoUpdateSetting(next)
-			ctx.ui.notify(`Auto-update set to ${next ? "on" : "off"}`, "info")
 			// Loop so the user can flip it back without re-running /update.
 			continue
 		}
