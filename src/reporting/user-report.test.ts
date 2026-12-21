@@ -331,16 +331,67 @@ describe("user reports", () => {
 			source: "command",
 			message: "note",
 			diagnostics: [],
-			conversation: { text, bytes: 1024 * 1024, entries: 1, leftOut: 1, tooOld: 2, redactions: 1, withheld: 4 },
+			conversation: {
+				text,
+				bytes: 1024 * 1024,
+				entries: 1,
+				leftOut: 1,
+				tooOld: 2,
+				redactions: 1,
+				hasSystemPrompt: true,
+				subagentTranscripts: 4,
+			},
 		})
 		expect(Object.isFrozen(subject.conversation)).toBe(true)
 		expect(formatUserReport(subject).slice(-5)).toEqual([
 			"",
 			"Conversation: included, 1 entry, 1.0 MB, 1 value redacted",
+			"Also included: the system prompt, 4 subagent transcripts",
 			"Left out: 1 internal record, 2 oldest entries over the size limit",
-			"Not included: 4 hidden instructions or results",
 			"Log: not included",
 		])
+	})
+
+	it.each([
+		{ hasSystemPrompt: true, subagentTranscripts: 0, expected: "Also included: the system prompt" },
+		{ hasSystemPrompt: false, subagentTranscripts: 1, expected: "Also included: 1 subagent transcript" },
+		{
+			hasSystemPrompt: true,
+			subagentTranscripts: 3,
+			expected: "Also included: the system prompt, 3 subagent transcripts",
+		},
+	])("shows the additional included content as $expected", ({ hasSystemPrompt, subagentTranscripts, expected }) => {
+		const subject = buildUserReport({
+			...report(),
+			conversation: {
+				text: "{}\n",
+				bytes: 3,
+				entries: 0,
+				leftOut: 0,
+				tooOld: 0,
+				redactions: 0,
+				hasSystemPrompt,
+				subagentTranscripts,
+			},
+		})
+		expect(formatUserReport(subject)).toContain(expected)
+	})
+
+	it("omits the additional-content line when neither a system prompt nor a transcript is attached", () => {
+		const subject = buildUserReport({
+			...report(),
+			conversation: {
+				text: "{}\n",
+				bytes: 3,
+				entries: 0,
+				leftOut: 0,
+				tooOld: 0,
+				redactions: 0,
+				hasSystemPrompt: false,
+				subagentTranscripts: 0,
+			},
+		})
+		expect(formatUserReport(subject).some((line) => line.startsWith("Also included:"))).toBe(false)
 	})
 
 	it("formats and freezes an included log with singular, plural, and left-out details", () => {

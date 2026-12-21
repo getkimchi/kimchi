@@ -22,7 +22,8 @@ export interface ReportConversation {
 	readonly leftOut: number
 	readonly tooOld: number
 	readonly redactions: number
-	readonly withheld: number
+	readonly hasSystemPrompt: boolean
+	readonly subagentTranscripts: number
 }
 
 export interface ReportLog {
@@ -275,8 +276,16 @@ function conversationLines(report: UserReport): string[] {
 			? [`${conversation.tooOld} oldest ${conversation.tooOld === 1 ? "entry" : "entries"} over the size limit`]
 			: []),
 	]
+	const alsoIncluded = [
+		...(conversation.hasSystemPrompt ? ["the system prompt"] : []),
+		...(conversation.subagentTranscripts > 0
+			? [
+					`${conversation.subagentTranscripts} subagent ${conversation.subagentTranscripts === 1 ? "transcript" : "transcripts"}`,
+				]
+			: []),
+	]
+	if (alsoIncluded.length > 0) lines.push(`Also included: ${alsoIncluded.join(", ")}`)
 	if (leftOut.length > 0) lines.push(`Left out: ${leftOut.join(", ")}`)
-	if (conversation.withheld > 0) lines.push(`Not included: ${conversation.withheld} hidden instructions or results`)
 	return lines
 }
 

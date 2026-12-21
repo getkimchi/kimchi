@@ -25,36 +25,29 @@ function lines(text: string): Array<Record<string, any>> {
 		.map((line) => JSON.parse(line))
 }
 
-describe("conversation hidden messages and sensitive tools", () => {
-	it("keeps content only for listed custom messages and counts every withheld message", async () => {
+describe("conversation complete messages and sensitive tools", () => {
+	it("keeps every custom message, its content, and its declared type", async () => {
 		const result = await build([
 			entry("custom_message", "allowed", { customType: "todo-state", content: "kept", display: false }),
 			entry("custom_message", "instructions", {
 				customType: "project-rule",
-				content: "hidden rules",
+				content: "project rules",
 				display: false,
 			}),
 			entry("custom_message", "invalid", { customType: "NOT VALID", content: "abc", display: true }),
 			entry("custom_message", "memory", { customType: "memory-recall", content: "remember", display: false }),
 		])
 		const messages = lines(result.text).filter((item) => item.type === "custom_message")
-		expect(messages[0]).toMatchObject({ customType: "todo-state", content: "kept", display: false })
-		expect(messages[1]).toEqual(
-			expect.objectContaining({
-				customType: "other",
-				content: "[not included, 12 characters]",
-				display: false,
-			}),
-		)
-		expect(messages[2]).toEqual(
-			expect.objectContaining({ customType: "other", content: "[not included, 3 characters]", display: true }),
-		)
-		expect(messages[3]).toEqual(expect.objectContaining({ content: "[not included, 8 characters]" }))
-		expect(result.withheld).toBe(3)
-		expect(result.text).not.toContain("hidden rules")
+		expect(messages).toEqual([
+			expect.objectContaining({ customType: "todo-state", content: "kept", display: false }),
+			expect.objectContaining({ customType: "project-rule", content: "project rules", display: false }),
+			expect.objectContaining({ customType: "NOT VALID", content: "abc", display: true }),
+			expect.objectContaining({ customType: "memory-recall", content: "remember", display: false }),
+		])
+		expect(result.leftOut).toBe(0)
 	})
 
-	it("withholds memory, subagent, and session tool results and clears message arguments", async () => {
+	it("keeps memory, subagent, and session tool results and all tool arguments", async () => {
 		const tools = [
 			"memory",
 			"memory_search",
@@ -94,16 +87,13 @@ describe("conversation hidden messages and sensitive tools", () => {
 		const result = await build(entries)
 		const parsed = lines(result.text)
 		for (const [index, toolName] of tools.entries()) {
-			expect(parsed[index + 1].message.content).toEqual([
-				{ type: "text", text: `[result of ${toolName} not included]` },
-			])
-			expect(result.text).not.toContain(`private result from ${toolName}`)
+			expect(parsed[index + 1].message.content).toBe(`private result from ${toolName}`)
 		}
 		const calls = parsed.at(-1)?.message.content as Array<Record<string, unknown>>
-		expect(calls[0]?.arguments).toEqual({})
-		expect(calls[1]?.arguments).toEqual({})
+		expect(calls[0]?.arguments).toEqual({ query: "private" })
+		expect(calls[1]?.arguments).toEqual({ to: "alice", message: "private" })
 		expect(calls[2]?.arguments).toEqual({ path: "kept.ts" })
-		expect(result.withheld).toBe(tools.length)
+		expect(result.leftOut).toBe(0)
 	})
 })
 
@@ -422,7 +412,7 @@ describe("conversation argument, trace, identity, and shape rules", () => {
 		}
 	})
 
-	it("copies only listed numeric usage and cache fields", async () => {
+	it("preserves all numeric usage and cache fields, including extension fields", async () => {
 		const result = await build([
 			message("usage", "assistant", {
 				usage: {
@@ -460,7 +450,8 @@ describe("conversation argument, trace, identity, and shape rules", () => {
 			cacheWrite: 4,
 			totalTokens: 5,
 			reasoning: 6,
-			cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 5 },
+			extra: 7,
+			cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 5, extra: 6 },
 		})
 		expect(parsed[2].data.cumulative).toEqual({
 			inputTokens: 1,
@@ -469,6 +460,7 @@ describe("conversation argument, trace, identity, and shape rules", () => {
 			cacheWriteTokens: 4,
 			costDollars: 5,
 			messages: 6,
+			extra: 7,
 		})
 	})
 })

@@ -99,7 +99,8 @@ function userReport(
 						leftOut: 0,
 						tooOld: 0,
 						redactions: 1,
-						withheld: 0,
+						hasSystemPrompt: false,
+						subagentTranscripts: 0,
 					},
 				}
 			: {}),

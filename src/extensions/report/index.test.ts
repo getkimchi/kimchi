@@ -34,7 +34,8 @@ const conversation = vi.hoisted(() => ({
 		leftOut: 0,
 		tooOld: 0,
 		redactions: 0,
-		withheld: 0,
+		hasSystemPrompt: false,
+		subagentTranscripts: 0,
 	})),
 	crashes: vi.fn(() => []),
 }))

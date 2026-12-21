@@ -16,6 +16,7 @@ import { sessionSnapshot } from "../../reporting/session-trail.js"
 import { currentOrganizationId, gatherSystemFacts } from "../../reporting/start.js"
 import { prepareNote } from "../../reporting/user-report.js"
 import { tuiConsoleLogPath } from "../../tui-console.js"
+import { resolveExportSystemPrompt } from "../../utils/session-system-prompt-store.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { listenToMcpStatus, type McpCounts, summarizeMcpSnapshot } from "../status/index.js"
 import { registerReportCardController } from "./card-controller.js"
@@ -99,12 +100,14 @@ export default function reportExtension(pi: ExtensionAPI): void {
 				// The path-segment and home-directory cleanup still applies.
 			}
 			const sessionFile = ctx.sessionManager.getSessionFile()
+			const sessionId = ctx.sessionManager.getSessionId()
 			return buildConversation(
 				{
-					sessionId: ctx.sessionManager.getSessionId(),
+					sessionId,
 					cwd: ctx.cwd,
 					entries: ctx.sessionManager.getBranch(),
 					crashes: readSessionCrashes(agentDir(), sessionFile),
+					exportOptions: { systemPrompt: resolveExportSystemPrompt(sessionId, ctx.getSystemPrompt()) },
 				},
 				{ homeDir: homedir(), userName, hostName: hostname(), gitUserName: await gitUserName(ctx), signal },
 			)

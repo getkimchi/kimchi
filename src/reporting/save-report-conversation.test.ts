@@ -29,7 +29,8 @@ function report(logText?: string) {
 			leftOut: 0,
 			tooOld: 0,
 			redactions: 0,
-			withheld: 0,
+			hasSystemPrompt: false,
+			subagentTranscripts: 0,
 		},
 		...(logText === undefined
 			? {}

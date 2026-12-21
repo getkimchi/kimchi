@@ -28,7 +28,7 @@ import { ConversationReader } from "./conversation-reader.js"
 
 const MAX_HEIGHT_PCT = 0.85
 const CONVERSATION_EXPLANATION =
-	"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
+	"The whole session, as /export writes it: your messages, the model's answers and reasoning, commands, their output and file contents, the system prompt with your project instruction files, memories the model used, and what subagents did. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images are left out. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
 const SEND_TIMEOUT_MS = 8_000
 const CONVERSATION_SEND_TIMEOUT_MS = 65_000
 export const UNCHECKED_SAVE_WARNING = "Not checked for secrets. Read it before sharing."

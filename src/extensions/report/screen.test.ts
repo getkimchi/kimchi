@@ -68,7 +68,16 @@ async function flush(): Promise<void> {
 }
 
 function preparedConversation(text = PREPARED_TEXT, entries = 1): ReportConversation {
-	return { text, bytes: text.length, entries, leftOut: 0, tooOld: 0, redactions: 0, withheld: 0 }
+	return {
+		text,
+		bytes: text.length,
+		entries,
+		leftOut: 0,
+		tooOld: 0,
+		redactions: 0,
+		hasSystemPrompt: false,
+		subagentTranscripts: 0,
+	}
 }
 
 function preparedLog(text = "reviewed log first\nreviewed log second\n"): ReportLog {
@@ -966,7 +975,8 @@ describe("ReportScreenComponent — included conversation", () => {
 			"Yes, include the conversation and the log",
 			"Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay.",
 			"Read it before you send.",
-			"Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well.",
+			"The whole session, as /export writes it: your messages, the model's answers and reasoning, commands, their output and file contents, the system prompt with your project instruction files, memories the model used, and what subagents did.",
+			"Images are left out. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well.",
 			"↑↓ navigate · Enter confirm · ← back · Esc cancel",
 		])
 			expect(questionText).toContain(compact(expected))
@@ -1058,7 +1068,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(text).toContain("→ No, only my note and the diagnostics")
 		expect(text).toContain("Yes, include the conversation and the log")
 		const explanation =
-			"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
+			"The whole session, as /export writes it: your messages, the model's answers and reasoning, commands, their output and file contents, the system prompt with your project instruction files, memories the model used, and what subagents did. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images are left out. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
 		expect(compact(text)).toContain(compact(explanation))
 	})
 

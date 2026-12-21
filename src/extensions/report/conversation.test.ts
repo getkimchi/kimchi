@@ -40,8 +40,8 @@ afterEach(() => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-describe("buildConversation — allowlisted session shape", () => {
-	it("keeps every supported entry and content type without copying unknown fields", async () => {
+describe("buildConversation — complete session shape", () => {
+	it("keeps every entry and field while removing images and generating structural ids", async () => {
 		const customTypes: Array<[string, Record<string, unknown>]> = [
 			[
 				"request_diagnostics",
@@ -185,12 +185,10 @@ describe("buildConversation — allowlisted session shape", () => {
 			.trimEnd()
 			.split("\n")
 			.map((line) => JSON.parse(line) as Record<string, unknown>)
-		expect(result.leftOut).toBe(3)
+		expect(result.leftOut).toBe(0)
 		expect(result.text).not.toContain("real-call")
-		for (const id of entries.map((item) => item.id)) expect(result.text).not.toContain(id)
 		for (const marker of [
 			"DROP_TEXT",
-			"DROP_IMAGE",
 			"DROP_SIGNATURE",
 			"DROP_PART",
 			"DROP_RESPONSE_ID",
@@ -210,10 +208,11 @@ describe("buildConversation — allowlisted session shape", () => {
 			"outer-extra",
 			'"extra"',
 		])
-			expect(result.text).not.toContain(marker)
+			expect(result.text).toContain(marker)
+		expect(result.text).not.toContain("DROP_IMAGE")
 		expect(result.text).toContain("[image removed]")
-		expect(result.text).toContain("[provider_specific removed]")
-		expect(result.text).toContain("kimchi_report_system")
+		expect(result.text).toContain("provider_specific")
+		expect(result.text).not.toContain("kimchi_report_system")
 		expect(result.text).toContain("kimchi_report_crashes")
 		expect(Number.isNaN(Date.parse(lines.at(-1)?.timestamp as string))).toBe(false)
 		expect(result.text).not.toContain("invalid")
@@ -223,6 +222,8 @@ describe("buildConversation — allowlisted session shape", () => {
 			"assistant",
 			"toolResult",
 			"bashExecution",
+			"system",
+			"custom",
 		])
 		const assistant = messages[1].message as { content: Array<Record<string, unknown>> }
 		const resultMessage = messages[2].message as { toolCallId: string }
@@ -533,7 +534,6 @@ describe("buildConversation — size bounds", () => {
 		expect(result.bytes).toBeLessThanOrEqual(10 * 1024 * 1024)
 		expect(result.tooOld).toBeGreaterThan(0)
 		expect(result.text).toContain("kimchi_report_cut")
-		expect(result.text).not.toContain("message-")
 		const lines = result.text
 			.trimEnd()
 			.split("\n")
