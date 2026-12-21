@@ -84,12 +84,6 @@ export function buildSantaHatLines(frame: number, padTo: number): string[] {
 	})
 }
 
-/** Plain (uncolorized) Santa-hatted pepper mark — the hat + pepper rows
- *  only, reused by the Christmas snow globe. */
-export function plainChristmasPepperRows(): string[] {
-	return [`       ${SANTA_HAT_POMPOM_A}`, SANTA_HAT_CONE_ROW, SANTA_HAT_TRIM_ROW, ...PEPPER_ROWS]
-}
-
 export function buildLogoLines(theme: Theme, opts: LogoArtOptions = {}): string[] {
 	const L = theme.getFgAnsi("accent")
 	const G = theme.getFgAnsi("bashMode")
