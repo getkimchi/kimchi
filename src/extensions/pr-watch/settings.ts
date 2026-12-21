@@ -20,3 +20,13 @@ export function writePRWatchPreference(enabled: boolean): void {
 	// Refuse malformed state instead of overwriting it with a new decision.
 	writeJson(path, { ...readJson(path), enabled })
 }
+
+/** Whether finished repairs may answer and resolve the review threads they fixed. Defaults to yes. */
+export function readPRWatchReplies(): boolean {
+	try {
+		const value = readJsonCached(settingsPath()).replies
+		return typeof value === "boolean" ? value : true
+	} catch {
+		return true
+	}
+}

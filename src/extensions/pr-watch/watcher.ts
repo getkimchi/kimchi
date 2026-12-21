@@ -17,8 +17,8 @@ import {
 	preparePRCheckout,
 	syncManagedCheckout,
 } from "./checkout.js"
-import { parsePRUrl, readPRSnapshot } from "./providers.js"
-import { readPRWatchPreference } from "./settings.js"
+import { parsePRUrl, readPRSnapshot, replyOnReviewThread, resolveReviewThread } from "./providers.js"
+import { readPRWatchPreference, readPRWatchReplies } from "./settings.js"
 import type { PRCheck, PRRepairMode, PRSnapshot, PRWatchState, TargetState, WatchTarget } from "./types.js"
 
 const ENTRY = "pr_watch"
@@ -78,6 +78,7 @@ function restore(value: unknown, preference: boolean | undefined): TargetState[]
 			attempts,
 			handled: Array.isArray(value.handled) ? value.handled.filter((id): id is string => typeof id === "string") : [],
 			failure: typeof value.failure === "string" ? value.failure : undefined,
+			pending: Array.isArray(value.pending) ? value.pending.filter((id): id is string => typeof id === "string") : [],
 			phase: revoked ? "attention" : "watching",
 			pullRequest: null,
 			checkedAt: null,
@@ -133,11 +134,11 @@ function giveUpMessage({ mode }: WatchTarget, pr: PRSnapshot): string {
 	return parts.join(" ")
 }
 
-function repairEvents({ mode, handled }: WatchTarget, pr: PRSnapshot): string[] {
+function repairEvents({ mode, handled, pending }: WatchTarget, pr: PRSnapshot): string[] {
 	const failed = pr.checks.filter((check) => check.state === "failed")
 	const checks = mode === "reviews" ? [] : failed.map((check) => checkEvent(pr, check))
 	const reviews = mode === "ci" ? [] : pr.feedback.filter((item) => item.trusted).map(({ id }) => id)
-	return [...checks, ...reviews].filter((id) => !handled.includes(id))
+	return [...checks, ...reviews].filter((id) => !handled.includes(id) && !pending?.includes(id))
 }
 
 /** Watches the session's PRs without inference and starts one repair turn at a time. */
@@ -367,18 +368,21 @@ export class PRWatcher {
 				target.phase = "watching"
 				target.message = target.autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
 			}
-			// A head whose checks have all passed ends a check-driven failure episode: a later
-			// recurrence of the same check starts a fresh budget instead of inheriting old attempts.
-			if (
-				target.autoFix &&
-				pr.checks.length > 0 &&
-				!pr.checks.some((check) => check.state === "pending" || check.state === "failed") &&
-				checkDriven(target.failure)
-			) {
-				target.failure = undefined
-				target.attempts = 0
-			}
-			if (target.autoFix && !this.repair) await this.maybeRepair(target, pr, signal)
+				// A head whose checks have all passed ends a check-driven failure episode: a later
+				// recurrence of the same check starts a fresh budget instead of inheriting old attempts.
+				if (
+					target.autoFix &&
+					pr.checks.length > 0 &&
+					!pr.checks.some((check) => check.state === "pending" || check.state === "failed") &&
+					checkDriven(target.failure)
+				) {
+					target.failure = undefined
+					target.attempts = 0
+				}
+				if (target.autoFix && !this.repair) {
+					await this.settleReviews(target, pr, signal)
+					await this.maybeRepair(target, pr, signal)
+				}
 		} catch (error) {
 			if (signal.aborted || !target.enabled) return
 			target.phase = "error"
@@ -458,7 +462,9 @@ export class PRWatcher {
 			for (let attempt = 1; target.enabled && !signal.aborted; attempt++) {
 				await this.pollTarget(target, signal)
 				if (target.phase !== "error" && target.pullRequest && target.pullRequest.headSha !== repair.head) {
-					target.handled.push(...repair.events)
+					// Reviews wait for green checks here; the watcher answers them itself (settleReviews).
+					target.handled.push(...repair.events.filter((event) => !event.startsWith("review:")))
+					target.pending = [...(target.pending ?? []), ...repair.events.filter((event) => event.startsWith("review:"))]
 					target.phase = "watching"
 					target.message = null
 					return
@@ -482,6 +488,39 @@ export class PRWatcher {
 			await releaseLease(repair.release)
 			this.persistAndPublish()
 		}
+	}
+
+	/** Replies on and resolves the threads of fixes that landed green; broken writes leave them to the user. */
+	private async settleReviews(target: TargetState, pr: PRSnapshot, signal: AbortSignal): Promise<void> {
+		if (target.mode === "ci") return
+		const ids = (target.pending ?? []).filter((id) => pr.feedback.some((item) => item.id === id))
+		if (!ids.length) return
+		if (!readPRWatchReplies()) return
+		if (pr.checks.some((check) => check.state === "pending" || check.state === "failed")) return
+		const remote = parsePRUrl(pr.url).repository
+		const pending = new Set(target.pending)
+		for (const id of ids) {
+			const url = pr.feedback.find((item) => item.id === id)?.url ?? id
+			try {
+				const body = `Fixed in ${pr.headSha}; the PR watcher confirmed the checks are green afterwards. Resolving this thread.`
+				if (
+					!(await replyOnReviewThread(remote, pr.number, id, body, target.cwd, signal)) ||
+					!(await resolveReviewThread(remote, pr.number, id, target.cwd, signal))
+				)
+					throw new Error("the provider CLI did not confirm the write")
+				pending.delete(id)
+				target.handled.push(id)
+			} catch (error) {
+				if (signal.aborted) return
+				target.message = `Could not resolve ${url}: ${errorMessage(error)}`
+				pending.delete(id)
+				// Handled without a reply, so an unanswerable thread can never trigger repair turns again.
+				target.handled.push(id)
+			}
+			this.persistAndPublish()
+		}
+		target.pending = [...pending]
+		this.persistAndPublish()
 	}
 
 	/** Stops the repair turn of this target unless that turn already ended. */
@@ -530,7 +569,7 @@ export class PRWatcher {
 	private persist(): void {
 		this.pi.appendEntry(ENTRY, {
 			targets: this.targets.map(
-				({ url, cwd, enabled, autoFix, mode, instructions, attempts, handled, failure }): WatchTarget => ({
+				({ url, cwd, enabled, autoFix, mode, instructions, attempts, handled, failure, pending }): WatchTarget => ({
 					url,
 					cwd,
 					enabled,
@@ -540,6 +579,7 @@ export class PRWatcher {
 					attempts,
 					handled,
 					failure,
+					pending,
 				}),
 			),
 		})

@@ -1,5 +1,6 @@
 import {
 	api,
+	command,
 	configuredHost,
 	credential,
 	defaultHost,
@@ -436,4 +437,107 @@ export async function discoverMyOpenPRs(
 	return provider === "gitlab"
 		? gitlabAuthoredMRs(remote, api(remote).origin, signal, deadline)
 		: githubAuthoredPRs(remote, signal, deadline)
+}
+
+/** The thread part of a review feedback id; everything after it is comment and timestamp. */
+function reviewThreadId(feedbackId: string): string | undefined {
+	const parts = feedbackId.split(":")
+	return parts[0] === "review" && parts.length >= 4 && parts[1] ? parts[1] : undefined
+}
+
+/** Replies on one review thread; the provider CLIs confirm the write or the watcher reports failure. */
+export async function replyOnReviewThread(
+	remote: Repository,
+	number: number,
+	feedbackId: string,
+	body: string,
+	cwd: string,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const thread = reviewThreadId(feedbackId)
+	if (!thread) return false
+	const deadline = Date.now() + REQUEST_BUDGET_MS
+	const output =
+		remote.provider === "github"
+			? await command(
+					"gh",
+					[
+						"api",
+						"graphql",
+						"-f",
+						"query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}",
+						"-f",
+						`id=${thread}`,
+						"-f",
+						`body=${body}`,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GH_HOST: remote.host },
+				)
+			: await command(
+					"glab",
+					[
+						"api",
+						`projects/${encodeURIComponent(remote.name)}/merge_requests/${number}/discussions/${thread}/notes`,
+						"-X",
+						"POST",
+						"-f",
+						`body=${body}`,
+						"-R",
+						remote.name,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GITLAB_HOST: remote.host },
+				)
+	return output !== undefined
+}
+
+/** Resolves one review thread after its reply landed; a failure keeps the thread open for the user. */
+export async function resolveReviewThread(
+	remote: Repository,
+	number: number,
+	feedbackId: string,
+	cwd: string,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const thread = reviewThreadId(feedbackId)
+	if (!thread) return false
+	const deadline = Date.now() + REQUEST_BUDGET_MS
+	const output =
+		remote.provider === "github"
+			? await command(
+					"gh",
+					[
+						"api",
+						"graphql",
+						"-f",
+						"query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+						"-f",
+						`id=${thread}`,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GH_HOST: remote.host },
+				)
+			: await command(
+					"glab",
+					[
+						"api",
+						`projects/${encodeURIComponent(remote.name)}/merge_requests/${number}/discussions/${thread}?resolved=true`,
+						"-X",
+						"PUT",
+						"-R",
+						remote.name,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GITLAB_HOST: remote.host },
+				)
+	return output !== undefined
 }

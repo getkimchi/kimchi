@@ -42,6 +42,8 @@ export interface WatchTarget {
 	handled: string[]
 	/** Identity of the failure the current budget is spent on; a different failure resets `attempts`. */
 	failure?: string
+	/** Review threads this PR's fixes answered but whose reply is not confirmed yet; they trigger no repair. */
+	pending?: string[]
 }
 
 export interface TargetState extends WatchTarget {
