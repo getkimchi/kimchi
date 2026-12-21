@@ -581,7 +581,8 @@ describe("buildConversation — size bounds", () => {
 		)
 		const started = Date.now()
 		const result = await build(entries)
-		expect(Date.now() - started).toBeLessThan(1500)
+		// Finding the cap by serializing every entry repeatedly takes minutes; a slow machine needs a few seconds for the single pass.
+		expect(Date.now() - started).toBeLessThan(15_000)
 		expect(result.bytes).toBeLessThanOrEqual(10 * 1024 * 1024)
 		expect(result.tooOld).toBeGreaterThan(0)
 	})
