@@ -8,6 +8,7 @@ import { Text } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { defaultAgentDir } from "./agent-dir.js"
 import { loginAuthPath } from "./auth/gateway-credentials.js"
+import { getParsedCliArgs } from "./cli-args.js"
 import { revokeKimchiRefreshToken } from "./cli-auth/oauth.js"
 import * as configModule from "./config.js"
 import { discoverEnvironmentModels, withEnvironmentModels } from "./environment-models.js"
@@ -37,6 +38,11 @@ vi.mock("./extensions/login/codex-gateway.js", async (importOriginal) => ({
 	filterCodexSubscription: <T extends { id: string }>(providers: T[]) =>
 		providers.filter((provider) => provider.id !== "kimchi-dev/openai-codex" || codexAvailableMock()),
 }))
+
+vi.mock("./cli-args.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./cli-args.js")>()
+	return { ...actual, getParsedCliArgs: vi.fn(actual.getParsedCliArgs) }
+})
 
 vi.mock("./self-hosted-discovery.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./self-hosted-discovery.js")>()
@@ -1767,6 +1773,7 @@ describe("filtered upstream warnings", () => {
 		savedWarning = warningDelegate.original
 		warningStub.mockClear()
 		warningDelegate.original = warningStub
+		vi.mocked(getParsedCliArgs).mockReturnValue({ options: {}, positionals: [] })
 		fakeIm = makeFakeInteractiveMode(makeFakeModelRegistry())
 	})
 
@@ -1788,6 +1795,33 @@ describe("filtered upstream warnings", () => {
 
 		expect(warningStub).not.toHaveBeenCalled()
 		expect(consoleWarn).toHaveBeenCalledWith(`kimchi: ${warning}`)
+	})
+
+	it("logs a no-match warning for a saved model list without showing it", () => {
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const warning = 'No models match pattern "kimchi-dev/retired-model"'
+
+		showWarning(warning)
+
+		expect(warningStub).not.toHaveBeenCalled()
+		expect(consoleWarn).toHaveBeenCalledWith('kimchi: No models match pattern "kimchi-dev/retired-model"')
+	})
+
+	it("keeps a no-match warning when --models was passed", () => {
+		vi.mocked(getParsedCliArgs).mockReturnValue({ options: { models: "kimchi-dev/retired-model" }, positionals: [] })
+		const warning = 'No models match pattern "kimchi-dev/retired-model"'
+
+		showWarning(warning)
+
+		expect(warningStub).toHaveBeenCalledWith(warning)
+	})
+
+	it("still shows other model-scope warnings", () => {
+		const warning = 'Pattern "x" matches several providers: a, b. Use provider/id to choose one.'
+
+		showWarning(warning)
+
+		expect(warningStub).toHaveBeenCalledWith(warning)
 	})
 
 	it("shows the tmux extended-keys warning once, then only logs it", () => {

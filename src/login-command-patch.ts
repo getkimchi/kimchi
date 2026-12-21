@@ -23,6 +23,7 @@ import {
 	refreshOrgPolicyAfterLogin,
 	withOrgPolicySignInTransition,
 } from "./auth/org-policy-lifecycle.js"
+import { getParsedCliArgs } from "./cli-args.js"
 import {
 	endpointsForRegion,
 	loadConfig,
@@ -752,6 +753,16 @@ function patchedShowWarning(this: InteractiveMode, warningMessage: string): void
 	if (warningMessage.startsWith("Migrated credentials to auth.json:")) {
 		logTuiNotice(warningMessage)
 		return
+	}
+	if (warningMessage.startsWith("No models match pattern ")) {
+		try {
+			if (!getParsedCliArgs().options.models) {
+				logTuiNotice(warningMessage)
+				return
+			}
+		} catch {
+			// If the arguments cannot be read, keep the upstream warning visible.
+		}
 	}
 	if (warningMessage.startsWith("tmux extended-keys")) {
 		if (readTmuxKeyboardWarningSeenText() === warningMessage) {
