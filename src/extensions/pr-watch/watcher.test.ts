@@ -276,7 +276,10 @@ describe("PR watcher", () => {
 		const { watcher, watchHere, repairs } = setup()
 		await watchHere()
 		const green = (sha: string) =>
-			pr({ headSha: sha.repeat(40), checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "Passed" }] })
+			pr({
+				headSha: sha.repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "Passed" }],
+			})
 		vi.mocked(readPRSnapshot).mockResolvedValue(green("b"))
 		await watcher.settled(false)
 		// Passing checks end the failure episode instead of keeping its spent attempts around.
@@ -347,7 +350,12 @@ describe("PR watcher", () => {
 	it("spends one review budget per thread and names its author on give-up", async () => {
 		const { watcher, watchHere, repairs } = setup()
 		await watchHere(true, "reviews")
-		for (const [char, updated] of [["b", "2"], ["c", "3"], ["d", "4"], ["e", "5"]] as const) {
+		for (const [char, updated] of [
+			["b", "2"],
+			["c", "3"],
+			["d", "4"],
+			["e", "5"],
+		] as const) {
 			vi.mocked(readPRSnapshot).mockResolvedValue(
 				pr({ headSha: char.repeat(40), checks: [], feedback: [review(true, "thread-1", "comment-1", updated)] }),
 			)
@@ -365,7 +373,11 @@ describe("PR watcher", () => {
 	it("starts a fresh review budget for a different thread", async () => {
 		const { watcher, watchHere, repairs } = setup()
 		await watchHere(true, "reviews")
-		for (const [char, thread, updated] of [["b", "thread-1", "2"], ["c", "thread-1", "3"], ["d", "thread-2", "1"]] as const) {
+		for (const [char, thread, updated] of [
+			["b", "thread-1", "2"],
+			["c", "thread-1", "3"],
+			["d", "thread-2", "1"],
+		] as const) {
 			vi.mocked(readPRSnapshot).mockResolvedValue(
 				pr({ headSha: char.repeat(40), checks: [], feedback: [review(true, thread, `${thread}-comment`, updated)] }),
 			)
