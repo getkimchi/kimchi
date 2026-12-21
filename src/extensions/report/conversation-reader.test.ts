@@ -102,6 +102,29 @@ describe("ConversationReader", () => {
 		}
 	})
 
+	it("shows plain lines as written with escaped terminal controls and normal paging", () => {
+		const reader = new ConversationReader(
+			'not json\\nstill literal\u0085\u202e\n{"one":1,  "two"  :2}\u200b\nlast plain line\n',
+			{ plain: true },
+		)
+		reader.setWidth(120)
+		expect(reader.entryCount).toBe(3)
+		const first = reader.visibleRows(10).rows.join("\n")
+		expect(first).toContain("not json\\nstill literal\\u0085\\u202E")
+		expect(first).not.toContain("\u0085")
+		expect(first).not.toContain("\u202e")
+		expect(first).toContain('{"one":1,  "two"  :2}\\u{200B}')
+		reader.end()
+		expect(reader.entry).toBe(2)
+		expect(reader.visibleRows(2).after).toBe(false)
+		reader.home()
+		expect(reader.entry).toBe(0)
+		reader.movePages(3)
+		expect(reader.entry).toBe(2)
+		reader.movePages(-3)
+		expect(reader.entry).toBe(0)
+	})
+
 	it("opens, reaches End, and pages a long line by wrapping only page-sized pieces", () => {
 		const reader = new ConversationReader(
 			sessionText([

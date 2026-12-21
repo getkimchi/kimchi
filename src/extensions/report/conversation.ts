@@ -980,25 +980,58 @@ export function readSessionCrashes(agentDir: string, sessionFile: string | undef
 	}
 }
 
-async function buildConversationUnchecked(
-	input: ConversationInput,
-	deps: ConversationDeps,
-): Promise<ReportConversation> {
+function personalIdentity(deps: ConversationDeps): PersonalIdentity {
+	return {
+		homeDir: deps.homeDir,
+		userName: deps.userName,
+		hostName: deps.hostName,
+		gitUserName: deps.gitUserName,
+	}
+}
+
+function reportRedactor(deps: ConversationDeps): <T>(value: T) => Promise<T> {
 	const dependencyRedact = deps.redact ?? redactObjectStringsMostPrivate
-	const redact = async <T>(value: T): Promise<T> => {
+	return async <T>(value: T): Promise<T> => {
 		try {
 			return await dependencyRedact(value)
 		} catch {
 			throw new ConversationError("redaction")
 		}
 	}
+}
+
+function conversationCheckpoint(deps: ConversationDeps): () => Promise<void> {
 	const yieldToUi = deps.yieldToUi ?? (() => new Promise<void>((resolve) => setImmediate(resolve)))
-	const names: PersonalIdentity = {
-		homeDir: deps.homeDir,
-		userName: deps.userName,
-		hostName: deps.hostName,
-		gitUserName: deps.gitUserName,
+	let lastYield = Date.now()
+	return async () => {
+		if (deps.signal?.aborted) throw new ConversationError("cancelled")
+		if (Date.now() - lastYield >= 50) {
+			await yieldToUi()
+			lastYield = Date.now()
+			if (deps.signal?.aborted) throw new ConversationError("cancelled")
+		}
 	}
+}
+
+function assertCleanReportText(text: string, names: PersonalIdentity): void {
+	const jsonHomes = homeDirectoryVariants(names.homeDir).map((home) => JSON.stringify(home).slice(1, -1))
+	const homeLeaked = jsonHomes.some((home) => home.length > 0 && text.toLowerCase().includes(home.toLowerCase()))
+	if (homeLeaked) throw new ConversationError("home")
+	if (containsUserName(text, names.userName) || containsGitUserName(text, names.gitUserName)) {
+		throw new ConversationError("user")
+	}
+	if (FINAL_BASE64_RE.test(text) || FINAL_IMAGE_DATA_URL_RE.test(text) || removeBase64Images(text) !== text) {
+		throw new ConversationError("image")
+	}
+}
+
+async function buildConversationUnchecked(
+	input: ConversationInput,
+	deps: ConversationDeps,
+): Promise<ReportConversation> {
+	const redact = reportRedactor(deps)
+	const names = personalIdentity(deps)
+	const checkpoint = conversationCheckpoint(deps)
 	const entriesSnapshot = [...input.entries]
 	const crashesSnapshot = input.crashes.map((crash) => ({ ...crash }))
 	const sourceIndexes = new Map<string, number>()
@@ -1007,15 +1040,6 @@ async function buildConversationUnchecked(
 		if (typeof id === "string") sourceIndexes.set(id, index)
 	}
 	const state: BuildState = { entries: [], idMap: new Map(), callMap: new Map(), nextCall: 1, leftOut: 0, withheld: 0 }
-	let lastYield = Date.now()
-	const checkpoint = async (): Promise<void> => {
-		if (deps.signal?.aborted) throw new ConversationError("cancelled")
-		if (Date.now() - lastYield >= 50) {
-			await yieldToUi()
-			lastYield = Date.now()
-			if (deps.signal?.aborted) throw new ConversationError("cancelled")
-		}
-	}
 	let header = prepareStrings({
 		type: "session",
 		version: CURRENT_SESSION_VERSION,
@@ -1102,15 +1126,7 @@ async function buildConversationUnchecked(
 	else state.leftOut += finalized.unresolvableContexts
 	const text = serializeEntries(header, finalized.entries, tooOld)
 	if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new ConversationError("size")
-	const jsonHomes = homeDirectoryVariants(names.homeDir).map((home) => JSON.stringify(home).slice(1, -1))
-	const homeLeaked = jsonHomes.some((home) => home.length > 0 && text.toLowerCase().includes(home.toLowerCase()))
-	if (homeLeaked) throw new ConversationError("home")
-	if (containsUserName(text, names.userName) || containsGitUserName(text, names.gitUserName)) {
-		throw new ConversationError("user")
-	}
-	if (FINAL_BASE64_RE.test(text) || FINAL_IMAGE_DATA_URL_RE.test(text) || removeBase64Images(text) !== text) {
-		throw new ConversationError("image")
-	}
+	assertCleanReportText(text, names)
 	const finalEntries = finalized.entries
 	return Object.freeze({
 		text,
@@ -1123,19 +1139,62 @@ async function buildConversationUnchecked(
 	})
 }
 
-export async function buildConversation(input: ConversationInput, deps: ConversationDeps): Promise<ReportConversation> {
+async function withConversationDeadline<T>(work: Promise<T>): Promise<T> {
 	let timer: NodeJS.Timeout | undefined
 	const deadline = new Promise<never>((_resolve, reject) => {
 		timer = setTimeout(() => reject(new ConversationError("time")), 60_000)
 		timer.unref()
 	})
 	try {
-		return await Promise.race([buildConversationUnchecked(input, deps), deadline])
+		return await Promise.race([work, deadline])
 	} catch (error) {
-		// Internal and dependency errors can quote conversation values. Never
+		// Internal and dependency errors can quote report text. Never
 		// propagate such an error into the running session or its logs.
 		throw error instanceof ConversationError ? error : new ConversationError("other")
 	} finally {
 		if (timer !== undefined) clearTimeout(timer)
 	}
+}
+
+export async function buildConversation(input: ConversationInput, deps: ConversationDeps): Promise<ReportConversation> {
+	return withConversationDeadline(buildConversationUnchecked(input, deps))
+}
+
+async function cleanReportTextUnchecked(lines: readonly string[], deps: ConversationDeps): Promise<string[]> {
+	const redact = reportRedactor(deps)
+	const names = personalIdentity(deps)
+	const checkpoint = conversationCheckpoint(deps)
+	const chunks: string[] = []
+	let chunk: string[] = []
+	let chunkBytes = 0
+	for (const line of lines) {
+		const separatorBytes = chunk.length === 0 ? 0 : 1
+		const lineBytes = Buffer.byteLength(line, "utf8")
+		if (chunk.length > 0 && chunkBytes + separatorBytes + lineBytes > 64 * 1024) {
+			chunks.push(chunk.join("\n"))
+			chunk = []
+			chunkBytes = 0
+		}
+		chunk.push(line)
+		chunkBytes += chunk.length === 1 ? lineBytes : lineBytes + 1
+	}
+	if (chunk.length > 0) chunks.push(chunk.join("\n"))
+	await checkpoint()
+	let cleaned = prepareStrings(chunks) as string[]
+	cleaned = await redact(cleaned)
+	await checkpoint()
+	cleaned = transformStrings(cleaned, scrubSecretAssignments) as string[]
+	cleaned = transformStrings(cleaned, (text) => personalReplacement(text, names)) as string[]
+	await checkpoint()
+	const text = cleaned.join("\n")
+	assertCleanReportText(text, names)
+	return text.split("\n")
+}
+
+/**
+ * Clean free text with the same steps a conversation string gets, and run the same final checks.
+ * Throws a ConversationError with the same reasons as buildConversation.
+ */
+export async function cleanReportText(lines: readonly string[], deps: ConversationDeps): Promise<string[]> {
+	return withConversationDeadline(cleanReportTextUnchecked(lines, deps))
 }

@@ -25,6 +25,15 @@ export interface ReportConversation {
 	readonly withheld: number
 }
 
+export interface ReportLog {
+	readonly text: string
+	readonly bytes: number
+	readonly lines: number
+	/** Earlier lines of this run that were cut to stay under the size limit. */
+	readonly leftOut: number
+	readonly redactions: number
+}
+
 export interface UserReport {
 	readonly at: string
 	readonly sessionId?: string
@@ -34,6 +43,7 @@ export interface UserReport {
 	readonly message: string
 	readonly diagnostics: readonly DiagnosticLine[]
 	readonly conversation?: ReportConversation
+	readonly log?: ReportLog
 	readonly organizationId?: string
 	readonly system?: SystemFacts
 	readonly session?: SessionFacts
@@ -122,6 +132,7 @@ export function buildUserReport(input: {
 	message: string
 	diagnostics: readonly DiagnosticLine[]
 	conversation?: ReportConversation
+	log?: ReportLog
 	organizationId?: string
 	system?: SystemFacts
 	session?: SessionFacts
@@ -143,6 +154,7 @@ export function buildUserReport(input: {
 		message: input.message,
 		diagnostics: Object.freeze(diagnostics),
 		...(input.conversation !== undefined ? { conversation: Object.freeze({ ...input.conversation }) } : {}),
+		...(input.log !== undefined ? { log: Object.freeze({ ...input.log }) } : {}),
 		...(organizationId !== undefined ? { organizationId } : {}),
 		...(system !== undefined ? { system: Object.freeze(system) } : {}),
 		...(session !== undefined ? { session: Object.freeze(session) } : {}),
@@ -237,6 +249,18 @@ function conversationSize(bytes: number): string {
 	return bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function logLines(report: UserReport): string[] {
+	const log = report.log
+	if (log === undefined) return ["Log: not included"]
+	const lines = [
+		`Log: included, ${log.lines} ${log.lines === 1 ? "line" : "lines"}, ${conversationSize(log.bytes)}, ${log.redactions} ${log.redactions === 1 ? "value" : "values"} redacted`,
+	]
+	if (log.leftOut > 0) {
+		lines.push(`Left out: ${log.leftOut} earlier ${log.leftOut === 1 ? "line" : "lines"} over the size limit`)
+	}
+	return lines
+}
+
 function conversationLines(report: UserReport): string[] {
 	const conversation = report.conversation
 	if (conversation === undefined) return ["Conversation: not included"]
@@ -278,5 +302,6 @@ export function formatUserReport(report: UserReport): string[] {
 		...(trail.length > 0 ? ["", "Recent steps (oldest first):", ...trail.map(formatTrailStep)] : []),
 		"",
 		...conversationLines(report),
+		...logLines(report),
 	]
 }

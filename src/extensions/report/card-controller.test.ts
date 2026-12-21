@@ -74,6 +74,7 @@ function make(
 					redactions: 0,
 					withheld: 0,
 				}),
+				buildLog: async () => undefined,
 				context: () => ({}),
 				send: async () => "sent" as const,
 				save: () => "/tmp/report.txt",

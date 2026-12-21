@@ -53,6 +53,7 @@ const CATALOG_VALUE_KEYS = new Set(
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
 const CONVERSATION_FILENAME = "session.jsonl"
+const HARNESS_LOG_FILENAME = "harness.log"
 
 const SYSTEM_ATTRIBUTE_NAMES = [
 	"osRelease",
@@ -122,6 +123,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"reportSource",
 	"trigger",
 	"sessionLogsIncluded",
+	"harnessLogIncluded",
 	"runMode",
 	"os",
 	"arch",
@@ -296,6 +298,7 @@ export function toFeedback(report: UserReport): Event {
 		reportSource: report.source,
 		// Only an explicitly reviewed report can carry ReportConversation.
 		sessionLogsIncluded: report.conversation === undefined ? "false" : "true",
+		harnessLogIncluded: report.log === undefined ? "false" : "true",
 	}
 	const organizationId = cleanOrganizationId(report.organizationId)
 	if (organizationId !== undefined) tags.organizationId = organizationId
@@ -382,7 +385,12 @@ export function toLog(
 	}
 }
 
+function harnessLogIncluded(value: unknown): "true" | "false" | undefined {
+	return value === "true" || value === "false" ? value : undefined
+}
+
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
 	if (name === "sessionId") return cleanSessionId(value)
@@ -398,6 +406,7 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 }
 
 function cleanTag(name: string, value: unknown): string | undefined {
+	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
 		const sessionAttribute = cleanSessionAttribute(name, value)
@@ -978,6 +987,15 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 										filename: CONVERSATION_FILENAME,
 										contentType: "application/x-ndjson",
 										data: report.conversation.text,
+									},
+								]),
+						...(report.log === undefined
+							? []
+							: [
+									{
+										filename: HARNESS_LOG_FILENAME,
+										contentType: "text/plain",
+										data: report.log.text,
 									},
 								]),
 					]

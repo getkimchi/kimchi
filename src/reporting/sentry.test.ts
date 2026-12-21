@@ -78,7 +78,11 @@ function record(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 	}
 }
 
-function userReport(message = "The /model command doesn't switch", conversationText?: string): UserReport {
+function userReport(
+	message = "The /model command doesn't switch",
+	conversationText?: string,
+	logText?: string,
+): UserReport {
 	return buildUserReport({
 		at: NOW,
 		sessionId: SESSION_ID,
@@ -96,6 +100,17 @@ function userReport(message = "The /model command doesn't switch", conversationT
 						tooOld: 0,
 						redactions: 1,
 						withheld: 0,
+					},
+				}
+			: {}),
+		...(logText !== undefined
+			? {
+					log: {
+						text: logText,
+						bytes: Buffer.byteLength(logText),
+						lines: logText.split("\n").length - 1,
+						leftOut: 0,
+						redactions: 0,
 					},
 				}
 			: {}),
@@ -708,6 +723,46 @@ describe("confirmed user feedback", () => {
 		const wrapper = JSON.parse(readFileSync(subject.sinkPath, "utf8").trimEnd()) as { body: string }
 		expect(wrapper.body.endsWith(text)).toBe(true)
 		expect(itemPayloads(subject.sinkPath, "feedback")[0].tags).toMatchObject({ sessionLogsIncluded: "true" })
+	})
+
+	it("attaches the exact reviewed log beside the conversation and tags its inclusion", async () => {
+		const conversation = "{}\n"
+		const log = "first plain log line\nsecond plain log line\n"
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(userReport(undefined, conversation, log), 1000)).resolves.toBe("sent")
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const wrapper = JSON.parse(readFileSync(subject.sinkPath, "utf8").trimEnd()) as { body: string }
+		const lines = wrapper.body.split("\n")
+		const attachmentHeaders = lines
+			.filter((line) => line.includes('"type":"attachment"'))
+			.map((line) => JSON.parse(line) as { filename: string; content_type: string })
+		expect(attachmentHeaders.map((header) => header.filename)).toEqual([
+			"diagnostics.json",
+			"session.jsonl",
+			"harness.log",
+		])
+		expect(attachmentHeaders[2]?.content_type).toBe("text/plain")
+		const feedbackHeader = lines.findIndex((line) => line.includes('"type":"feedback"'))
+		expect(JSON.parse(lines[feedbackHeader + 1] ?? "{}").tags).toMatchObject({
+			sessionLogsIncluded: "true",
+			harnessLogIncluded: "true",
+		})
+		const logHeader = lines.findIndex(
+			(line) => line.includes('"type":"attachment"') && line.includes('"filename":"harness.log"'),
+		)
+		expect(lines.slice(logHeader + 1).join("\n")).toBe(log)
+	})
+
+	it("omits the log attachment and tags it false when no log was reviewed", async () => {
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(userReport(undefined, "{}\n"), 1000)).resolves.toBe("sent")
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(sinkLines(subject.sinkPath).filter((item) => item.type === "attachment")).toHaveLength(2)
+		expect(readFileSync(subject.sinkPath, "utf8")).not.toContain("harness.log")
+		expect(itemPayloads(subject.sinkPath, "feedback")[0].tags).toMatchObject({
+			sessionLogsIncluded: "true",
+			harnessLogIncluded: "false",
+		})
 	})
 
 	it("uses the conversation timeout only for feedback that actually attaches one", async () => {

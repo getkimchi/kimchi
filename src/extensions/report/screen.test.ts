@@ -7,6 +7,7 @@ import type { GateState } from "../../reporting/gate.js"
 import {
 	formatUserReport,
 	type ReportConversation,
+	type ReportLog,
 	type SendResult,
 	type UserReport,
 } from "../../reporting/user-report.js"
@@ -70,6 +71,10 @@ function preparedConversation(text = PREPARED_TEXT, entries = 1): ReportConversa
 	return { text, bytes: text.length, entries, leftOut: 0, tooOld: 0, redactions: 0, withheld: 0 }
 }
 
+function preparedLog(text = "reviewed log first\nreviewed log second\n"): ReportLog {
+	return { text, bytes: Buffer.byteLength(text), lines: 2, leftOut: 0, redactions: 0 }
+}
+
 function longConversation(): string {
 	return `${[
 		'{"type":"session","version":3,"id":"s","timestamp":"2026-01-08T00:00:00.000Z","cwd":""}',
@@ -106,6 +111,7 @@ function make(
 		context?: ReportScreenDeps["context"]
 		prepareNote?: ReportScreenDeps["prepareNote"]
 		buildConversation?: ReportScreenDeps["buildConversation"]
+		buildLog?: ReportScreenDeps["buildLog"]
 		send?: () => Promise<SendResult>
 		now?: () => number
 		startAt?: ReportScreenOptions["startAt"]
@@ -129,6 +135,7 @@ function make(
 				{ key: "reason", label: "Model request", value: "bad_request" },
 			]),
 		buildConversation: vi.fn(overrides.buildConversation ?? (async () => preparedConversation())),
+		buildLog: vi.fn(overrides.buildLog ?? (async () => undefined)),
 		context: overrides.context ?? (() => ({})),
 		send: overrides.send ? vi.fn(overrides.send) : vi.fn(async (): Promise<SendResult> => "sent"),
 		save: vi.fn(() => "/tmp/kimchi-report.txt"),
@@ -183,7 +190,7 @@ describe("ReportScreenComponent — note step", () => {
 		expect(textOf(component)).toContain("Next you choose whether to add the conversation")
 		await review(component)
 		expect(textOf(component)).toContain("Write a few words first.")
-		expect(textOf(component)).not.toContain("Include the conversation?")
+		expect(textOf(component)).not.toContain("Include the conversation and the log?")
 		expect(textOf(component)).not.toContain("This is everything that will be sent")
 	})
 
@@ -411,7 +418,7 @@ describe("ReportScreenComponent — review and choices", () => {
 		const { component, done } = make()
 		await review(component)
 		component.handleInput(ARROW_LEFT)
-		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
 		component.handleInput(ARROW_LEFT)
 		expect(textOf(component)).toContain("The request failed")
 		expect(done).not.toHaveBeenCalled()
@@ -670,7 +677,7 @@ describe("ReportScreenComponent — scrolling and complete review", () => {
 			}
 			expectWidth()
 			await question(component)
-			expect(textOf(component)).toContain("Include the conversation?")
+			expect(textOf(component)).toContain("Include the conversation and the log?")
 			expectWidth()
 			component.handleInput(ENTER)
 			await flush()
@@ -866,7 +873,7 @@ describe("ReportScreenComponent — included conversation", () => {
 		await question(component)
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
-		expect(textOf(component)).toContain("Checking the conversation for secrets…")
+		expect(textOf(component)).toContain("Checking the conversation and the log for secrets…")
 		component.handleInput(ARROW_UP)
 		component.handleInput(ENTER)
 		component.handleInput(ARROW_DOWN)
@@ -956,10 +963,10 @@ describe("ReportScreenComponent — included conversation", () => {
 		const questionText = compact(textOf(component, 120))
 		for (const expected of [
 			"No, only my note and the diagnostics",
-			"Yes, include the conversation",
+			"Yes, include the conversation and the log",
 			"Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay.",
 			"Read it before you send.",
-			"Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them.",
+			"Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well.",
 			"↑↓ navigate · Enter confirm · ← back · Esc cancel",
 		])
 			expect(questionText).toContain(compact(expected))
@@ -1047,10 +1054,11 @@ describe("ReportScreenComponent — conversation question", () => {
 		const { component } = make({ rows })
 		await question(component)
 		const text = textOf(component, width)
+		expect(text).toContain("Include the conversation and the log?")
 		expect(text).toContain("→ No, only my note and the diagnostics")
-		expect(text).toContain("Yes, include the conversation")
+		expect(text).toContain("Yes, include the conversation and the log")
 		const explanation =
-			"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them."
+			"Your messages, the model's answers and reasoning, commands, their output and file contents. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images, project instruction files, memories and subagent results are left out, but the model's answers and reasoning can repeat parts of them. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
 		expect(compact(text)).toContain(compact(explanation))
 	})
 
@@ -1075,7 +1083,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		component.handleInput(ARROW_DOWN)
 		component.handleInput(ENTER)
 		expect(deps.buildConversation).toHaveBeenCalledOnce()
-		expect(textOf(component)).toContain("Checking the conversation for secrets…")
+		expect(textOf(component)).toContain("Checking the conversation and the log for secrets…")
 		resolveBuild(prepared)
 		await flush()
 		expect(textOf(component)).toContain("This is everything that will be sent")
@@ -1166,7 +1174,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		await question(component)
 		await chooseYes(component)
 		component.handleInput(ARROW_LEFT)
-		expect(textOf(component)).toContain("→ Yes, include the conversation")
+		expect(textOf(component)).toContain("→ Yes, include the conversation and the log")
 		component.handleInput(ENTER)
 		await flush()
 		expect(deps.buildConversation).toHaveBeenCalledOnce()
@@ -1199,14 +1207,14 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(textOf(component)).toContain("The request failed")
 		component.handleInput(ENTER)
 		await flush()
-		expect(textOf(component)).toContain("Include the conversation?")
-		expect(textOf(component)).toContain("→ Yes, include the conversation")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
+		expect(textOf(component)).toContain("→ Yes, include the conversation and the log")
 	})
 
 	it("asks the question first with startAt check and reaches the review without a conversation after Enter", async () => {
 		const { component, deps } = make({ startAt: "check" })
 		await flush()
-		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
 		expect(textOf(component)).toContain("→ No, only my note and the diagnostics")
 		expect(deps.buildConversation).not.toHaveBeenCalled()
 		component.handleInput(ENTER)
@@ -1214,7 +1222,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(textOf(component)).toContain("This is everything that will be sent")
 		expect(textOf(component)).toContain("Conversation: not included")
 		component.handleInput(ARROW_LEFT)
-		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
 	})
 
 	it("lets the user include the conversation after startAt check", async () => {
@@ -1243,7 +1251,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(textOf(component)).toContain("What went wrong?")
 		component.handleInput(ENTER)
 		await flush()
-		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
 		expect(deps.buildConversation).not.toHaveBeenCalled()
 	})
 
@@ -1252,7 +1260,7 @@ describe("ReportScreenComponent — conversation question", () => {
 		const { component, deps } = make({ now: () => now })
 		component.handleInput(ENTER)
 		await flush()
-		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("Include the conversation and the log?")
 		component.handleInput(ENTER)
 		await flush()
 		for (let index = 0; index < 5; index++) {
@@ -1320,5 +1328,161 @@ describe("ReportScreenComponent — conversation question", () => {
 			expectGeometry()
 		}
 		expect(textOf(component, width)).not.toContain("↓ more")
+	})
+})
+
+describe("ReportScreenComponent — included harness log", () => {
+	it("prepares the conversation then the log once and sends both reviewed values", async () => {
+		const order: string[] = []
+		const conversation = preparedConversation()
+		const log = preparedLog()
+		const { component, deps } = make({
+			buildConversation: async () => {
+				order.push("conversation")
+				return conversation
+			},
+			buildLog: async () => {
+				order.push("log")
+				return log
+			},
+		})
+		await question(component)
+		await chooseYes(component)
+		expect(order).toEqual(["conversation", "log"])
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(deps.buildLog).toHaveBeenCalledOnce()
+		const review = textOf(component)
+		expect(review).toContain("Read the conversation")
+		expect(review).toContain("Read the log")
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0]
+		expect(sent?.conversation).toEqual(conversation)
+		expect(sent?.log).toEqual(log)
+	})
+
+	it("keeps the conversation and explains when only the log check fails", async () => {
+		const { component, deps } = make({
+			buildLog: async () => {
+				throw new ConversationError("redaction")
+			},
+		})
+		await question(component)
+		await chooseYes(component)
+		const review = textOf(component, 160)
+		expect(review).not.toContain("Read the log")
+		expect(review).toContain(
+			"Kimchi could not check the log for secrets, so it is left out (secret checking failed). The conversation is included.",
+		)
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0]
+		expect(sent?.conversation?.text).toBe(PREPARED_TEXT)
+		expect(sent?.log).toBeUndefined()
+	})
+
+	it("opens without a log choice or failure when nothing was printed", async () => {
+		const { component, deps } = make({ buildLog: async () => undefined })
+		await question(component)
+		await chooseYes(component)
+		expect(textOf(component)).not.toContain("Read the log")
+		expect(textOf(component)).toContain("Log: not included")
+		expect(textOf(component, 160)).not.toContain("could not check the log")
+		expect(deps.buildLog).toHaveBeenCalledOnce()
+	})
+
+	it("does not prepare the log when the conversation check fails", async () => {
+		const { component, deps } = make({
+			buildConversation: async () => {
+				throw new ConversationError("redaction")
+			},
+		})
+		await question(component)
+		await chooseYes(component)
+		expect(deps.buildLog).not.toHaveBeenCalled()
+		component.handleInput(ENTER)
+		await flush()
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0]
+		expect(sent?.conversation).toBeUndefined()
+		expect(sent?.log).toBeUndefined()
+	})
+
+	it("drops both after No, rebuilds both after Yes, and reuses both after Left", async () => {
+		const { component, deps } = make({ buildLog: async () => preparedLog() })
+		await question(component)
+		await chooseYes(component)
+		component.handleInput(ARROW_LEFT)
+		component.handleInput(ARROW_UP)
+		component.handleInput(ENTER)
+		await flush()
+		expect(textOf(component)).toContain("Conversation: not included")
+		expect(textOf(component)).toContain("Log: not included")
+		component.handleInput(ARROW_LEFT)
+		await chooseYes(component)
+		expect(deps.buildConversation).toHaveBeenCalledTimes(2)
+		expect(deps.buildLog).toHaveBeenCalledTimes(2)
+		component.handleInput(ARROW_LEFT)
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.buildConversation).toHaveBeenCalledTimes(2)
+		expect(deps.buildLog).toHaveBeenCalledTimes(2)
+		expect(textOf(component)).toContain("Read the conversation")
+		expect(textOf(component)).toContain("Read the log")
+	})
+
+	it("reads the log by line and restarts the one-second Send wait on return", async () => {
+		let now = 0
+		const { component, deps } = make({ now: () => now, buildLog: async () => preparedLog() })
+		await question(component)
+		now = 100
+		await chooseYes(component)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ARROW_DOWN)
+		now = 200
+		component.handleInput(ENTER)
+		const shown = textOf(component, 120)
+		expect(shown).toContain("The log that will be sent")
+		expect(shown).toContain("reviewed log first")
+		expect(shown).toContain("Line 1 of 2")
+		component.handleInput(ESCAPE)
+		now = 300
+		component.handleInput(ENTER)
+		expect(deps.send).not.toHaveBeenCalled()
+		now = 1_300
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.send).toHaveBeenCalledOnce()
+	})
+
+	it.each([ARROW_LEFT, ESCAPE])("aborts an in-flight log check with %j and ignores its late result", async (key) => {
+		let signal: AbortSignal | undefined
+		let resolveLog!: (value: ReportLog | undefined) => void
+		const { component, deps, done } = make({
+			buildLog: (_ctx, abortSignal) => {
+				signal = abortSignal
+				return new Promise<ReportLog | undefined>((resolve) => {
+					resolveLog = resolve
+				})
+			},
+		})
+		await question(component)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.buildLog).toHaveBeenCalledOnce()
+		expect(signal?.aborted).toBe(false)
+		component.handleInput(key)
+		expect(signal?.aborted).toBe(true)
+		resolveLog(preparedLog("late log\n"))
+		await flush()
+		if (key === ARROW_LEFT) {
+			expect(textOf(component)).toContain("What went wrong?")
+			expect(done).not.toHaveBeenCalled()
+		} else {
+			expect(done).toHaveBeenCalledExactlyOnceWith("cancelled")
+		}
+		expect(deps.send).not.toHaveBeenCalled()
 	})
 })

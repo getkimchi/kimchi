@@ -277,6 +277,7 @@ describe("user reports", () => {
 			"00:00:07 report model_request: bad_request",
 			"",
 			"Conversation: not included",
+			"Log: not included",
 		])
 	})
 
@@ -293,7 +294,12 @@ describe("user reports", () => {
 			...report(),
 			trail: [{ at: "2026-01-08T00:00:00.000Z", kind: "tool", values: { ok: false } }],
 		})
-		expect(formatUserReport(subject).slice(-3)).toEqual(["00:00:00 tool failed", "", "Conversation: not included"])
+		expect(formatUserReport(subject).slice(-4)).toEqual([
+			"00:00:00 tool failed",
+			"",
+			"Conversation: not included",
+			"Log: not included",
+		])
 	})
 
 	it("formats every field for both the review screen and saved file", () => {
@@ -315,6 +321,7 @@ describe("user reports", () => {
 			"Extended keyboard: false",
 			"",
 			"Conversation: not included",
+			"Log: not included",
 		])
 	})
 
@@ -327,12 +334,43 @@ describe("user reports", () => {
 			conversation: { text, bytes: 1024 * 1024, entries: 1, leftOut: 1, tooOld: 2, redactions: 1, withheld: 4 },
 		})
 		expect(Object.isFrozen(subject.conversation)).toBe(true)
-		expect(formatUserReport(subject).slice(-4)).toEqual([
+		expect(formatUserReport(subject).slice(-5)).toEqual([
 			"",
 			"Conversation: included, 1 entry, 1.0 MB, 1 value redacted",
 			"Left out: 1 internal record, 2 oldest entries over the size limit",
 			"Not included: 4 hidden instructions or results",
+			"Log: not included",
 		])
+	})
+
+	it("formats and freezes an included log with singular, plural, and left-out details", () => {
+		const singular = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			log: { text: "one\n", bytes: 4, lines: 1, leftOut: 0, redactions: 1 },
+		})
+		expect(Object.isFrozen(singular.log)).toBe(true)
+		expect(formatUserReport(singular).slice(-2)).toEqual([
+			"Conversation: not included",
+			"Log: included, 1 line, 0 KB, 1 value redacted",
+		])
+		const plural = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			log: { text: "one\ntwo\n", bytes: 1024 * 1024, lines: 2, leftOut: 2, redactions: 2 },
+		})
+		expect(formatUserReport(plural).slice(-3)).toEqual([
+			"Conversation: not included",
+			"Log: included, 2 lines, 1.0 MB, 2 values redacted",
+			"Left out: 2 earlier lines over the size limit",
+		])
+		const oneLeftOut = buildUserReport({
+			...report(),
+			log: { text: "one\ntwo\n", bytes: 8, lines: 2, leftOut: 1, redactions: 0 },
+		})
+		expect(formatUserReport(oneLeftOut).at(-1)).toBe("Left out: 1 earlier line over the size limit")
 	})
 
 	it("saves the formatted report with private file and directory permissions", () => {

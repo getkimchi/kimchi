@@ -12,9 +12,13 @@ let uninstall: (() => void) | undefined
 let logPath: string | undefined
 let writingDiagnostic = false
 
+export function tuiConsoleLogPath(): string {
+	return join(getAgentDir(), "logs", "tui.log")
+}
+
 function writeDiagnostic(chunk: Buffer): void {
 	try {
-		logPath ??= join(getAgentDir(), "logs", "tui.log")
+		logPath ??= tuiConsoleLogPath()
 		const path = logPath
 		const data = Buffer.concat([Buffer.from(`${new Date().toISOString()} ${process.pid} `), chunk]).subarray(
 			-MAX_LOG_BYTES,

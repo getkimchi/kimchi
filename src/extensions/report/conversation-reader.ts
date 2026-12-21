@@ -15,6 +15,19 @@ interface EntryLines {
 	wrapped: Map<string, string[]>
 }
 
+function escapeTerminalControls(text: string): string {
+	return text
+		.replace(
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: raw controls and bidi formatting must never drive the terminal
+			/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+			(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
+		)
+		.replace(/[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu, (char) => {
+			const codePoint = char.codePointAt(0) ?? 0
+			return `\\u{${codePoint.toString(16).toUpperCase().padStart(2, "0")}}`
+		})
+}
+
 /** Render actual newlines for JSON's `\n`, while preserving `\\n` and every other escape. */
 function renderJsonEscapes(text: string): string {
 	let output = ""
@@ -32,16 +45,7 @@ function renderJsonEscapes(text: string): string {
 			index++
 		}
 	}
-	return output
-		.replace(
-			// biome-ignore lint/suspicious/noControlCharactersInRegex: raw controls and bidi formatting must never drive the terminal
-			/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
-			(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
-		)
-		.replace(/[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu, (char) => {
-			const codePoint = char.codePointAt(0) ?? 0
-			return `\\u{${codePoint.toString(16).toUpperCase().padStart(2, "0")}}`
-		})
+	return escapeTerminalControls(output)
 }
 
 function prettyEntry(raw: string): string[] {
@@ -61,12 +65,14 @@ function samePosition(left: ReaderPosition, right: ReaderPosition): boolean {
  */
 export class ConversationReader {
 	private readonly rawEntries: readonly string[]
+	private readonly plain: boolean
 	private readonly cache = new Map<number, EntryLines>()
 	private width = 1
 	private position: ReaderPosition = { entry: 0, line: 0, piece: 0, wrap: 0 }
 
-	constructor(text: string) {
+	constructor(text: string, options: { plain?: boolean } = {}) {
 		this.rawEntries = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n")
+		this.plain = options.plain === true
 	}
 
 	get entry(): number {
@@ -88,8 +94,9 @@ export class ConversationReader {
 	private lines(entry: number): EntryLines {
 		const existing = this.cache.get(entry)
 		if (existing) return existing
+		const raw = this.rawEntries[entry] ?? (this.plain ? "" : "{}")
 		const created: EntryLines = {
-			logical: prettyEntry(this.rawEntries[entry] ?? "{}"),
+			logical: this.plain ? [escapeTerminalControls(raw)] : prettyEntry(raw),
 			pieces: new Map(),
 			wrapped: new Map(),
 		}

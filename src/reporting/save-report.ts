@@ -33,6 +33,23 @@ export function saveReport(
 				throw error
 			}
 		}
+		if (report.log !== undefined) {
+			try {
+				writeFileSync(path.replace(/\.txt$/, ".log"), report.log.text, { mode: 0o600, flag: "wx" })
+			} catch (error) {
+				for (const written of [
+					path,
+					...(report.conversation !== undefined ? [path.replace(/\.txt$/, ".jsonl")] : []),
+				]) {
+					try {
+						unlinkSync(written)
+					} catch {
+						// The original write error is the useful failure; cleanup is best-effort.
+					}
+				}
+				throw error
+			}
+		}
 		return path
 	}
 	throw new Error("Could not choose a unique report filename")

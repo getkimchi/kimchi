@@ -15,7 +15,7 @@ function directory(): string {
 	return created
 }
 
-function report() {
+function report(logText?: string) {
 	const text = '{"type":"session","version":3,"id":"s","timestamp":"2026-01-08T00:00:00.000Z","cwd":""}\n'
 	return buildUserReport({
 		at: "2026-01-08T00:00:00.000Z",
@@ -31,6 +31,9 @@ function report() {
 			redactions: 0,
 			withheld: 0,
 		},
+		...(logText === undefined
+			? {}
+			: { log: { text: logText, bytes: Buffer.byteLength(logText), lines: 2, leftOut: 0, redactions: 0 } }),
 	})
 }
 
@@ -49,6 +52,21 @@ describe("saveReport with a conversation", () => {
 		expect(statSync(conversationPath).mode & 0o777).toBe(0o600)
 		expect(readdirSync(dir).sort()).toEqual([
 			"kimchi-report-20260108-000000-abcd.jsonl",
+			"kimchi-report-20260108-000000-abcd.txt",
+		])
+	})
+
+	it("writes the exact log beside the report with private modes", () => {
+		const dir = directory()
+		const subject = report("first log line\nsecond log line\n")
+		const path = saveReport(dir, subject)
+		const logPath = path.replace(/\.txt$/, ".log")
+		expect(readFileSync(logPath, "utf8")).toBe(subject.log?.text)
+		expect(statSync(path).mode & 0o777).toBe(0o600)
+		expect(statSync(logPath).mode & 0o777).toBe(0o600)
+		expect(readdirSync(dir).sort()).toEqual([
+			"kimchi-report-20260108-000000-abcd.jsonl",
+			"kimchi-report-20260108-000000-abcd.log",
 			"kimchi-report-20260108-000000-abcd.txt",
 		])
 	})

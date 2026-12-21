@@ -15,6 +15,7 @@ import { saveReport } from "../../reporting/save-report.js"
 import { sessionSnapshot } from "../../reporting/session-trail.js"
 import { currentOrganizationId, gatherSystemFacts } from "../../reporting/start.js"
 import { prepareNote } from "../../reporting/user-report.js"
+import { tuiConsoleLogPath } from "../../tui-console.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { listenToMcpStatus, type McpCounts, summarizeMcpSnapshot } from "../status/index.js"
 import { registerReportCardController } from "./card-controller.js"
@@ -107,6 +108,23 @@ export default function reportExtension(pi: ExtensionAPI): void {
 				},
 				{ homeDir: homedir(), userName, hostName: hostname(), gitUserName: await gitUserName(ctx), signal },
 			)
+		},
+		buildLog: async (ctx, signal) => {
+			const { buildReportLog, readRunLogLines } = await import("./log.js")
+			let userName = ""
+			try {
+				userName = userInfo().username
+			} catch {
+				// The path-segment and home-directory cleanup still applies.
+			}
+			const lines = readRunLogLines(tuiConsoleLogPath(), process.pid, Date.now() - process.uptime() * 1000)
+			return buildReportLog(lines, {
+				homeDir: homedir(),
+				userName,
+				hostName: hostname(),
+				gitUserName: await gitUserName(ctx),
+				signal,
+			})
 		},
 		context: (ctx) => {
 			let organizationId: ReturnType<typeof currentOrganizationId>

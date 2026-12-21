@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
@@ -18,10 +18,14 @@ function sinkItems(path: string): SinkItem[] {
 	const items: SinkItem[] = []
 	for (const line of readFileSync(path, "utf8").split("\n").filter(Boolean)) {
 		const wrapper = JSON.parse(line) as { body: string }
-		const envelope = wrapper.body
-			.split("\n")
-			.filter(Boolean)
-			.map((part) => JSON.parse(part) as Record<string, unknown>)
+		const envelope: Record<string, unknown>[] = []
+		for (const part of wrapper.body.split("\n").filter(Boolean)) {
+			try {
+				envelope.push(JSON.parse(part) as Record<string, unknown>)
+			} catch {
+				// Plain-text attachment lines are not envelope objects.
+			}
+		}
 		for (let index = 0; index < envelope.length - 1; index++) {
 			const type = envelope[index].type
 			const payload = envelope[index + 1]
@@ -92,7 +96,7 @@ test("User reviews and sends a prepared failure report without sending conversat
 			expect(viewText(terminal)).not.toContain("╭")
 			terminal.write(" reviewed")
 			terminal.write("\r") // Continue
-			await waitForText(terminal, "Include the conversation?")
+			await waitForText(terminal, "Include the conversation and the log?")
 			terminal.write("\r") // No
 			await waitForText(terminal, "This is everything that will be sent")
 			await waitForText(terminal, "reviewed")
@@ -187,7 +191,7 @@ test("User sends the card's draft as written and is asked about the conversation
 			await waitForText(terminal, "You see everything before it is sent.")
 			terminal.write("\x1b[B")
 			terminal.write("\r") // Send as written
-			await waitForText(terminal, "Include the conversation?")
+			await waitForText(terminal, "Include the conversation and the log?")
 			expect(viewText(terminal)).not.toContain("What went wrong?")
 			trace.step("conversation question followed Send as written without the note step")
 
@@ -208,12 +212,31 @@ test("User sends the card's draft as written and is asked about the conversation
 	)
 })
 
-test("User opts in, reads the redacted conversation, and sends exactly that attachment", async ({ terminal }) => {
+test("User opts in, reads both redacted attachments, and sends exactly their text", async ({ terminal }) => {
 	const sinkPath = join(tmpdir(), `kimchi-report-conversation-${process.pid}-${Date.now()}.ndjson`)
 	const marker = "reportConversationMarker-e2e"
 	const address = ["alice", "example.com"].join("@")
 	const fakeKey = ["sk-", "fakeConversationKey123456"].join("")
+	const logMarker = ["reportHarnessLogMarker", "d570"].join("-")
+	const logSeed = ["reportLogPassword", "c639"].join("-")
 	const prompt = `${marker} ${address} ${fakeKey}`
+	const extensionDir = mkdtempSync(join(tmpdir(), "report-log-extension-"))
+	const extensionPath = join(extensionDir, "emit-report-log.mjs")
+	writeFileSync(
+		extensionPath,
+		[
+			"export default function emitReportLog(pi) {",
+			"  pi.registerCommand('emit-report-log', {",
+			"    description: 'Emit report diagnostics',",
+			"    handler: async (_args, ctx) => {",
+			`      console.log(${JSON.stringify(logMarker)})`,
+			`      console.log(${JSON.stringify(`password: ${logSeed}`)})`,
+			"      ctx.ui.notify('Report log emitted', 'info')",
+			"    }",
+			"  })",
+			"}",
+		].join("\n"),
+	)
 	await runKimchiSession(
 		terminal,
 		{
@@ -235,8 +258,11 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 					body: { error: { message: `Bad request near ${marker}` } },
 				},
 			],
+			extraArgs: ["--extension", extensionPath],
 		},
 		async (_fixture, trace) => {
+			terminal.submit("/emit-report-log")
+			await waitForText(terminal, "Report log emitted")
 			terminal.submit(prompt)
 			await waitForText(terminal, "Something went wrong: A model call failed and Kimchi gave up", {
 				timeoutMs: STREAM_TIMEOUT_MS,
@@ -244,13 +270,14 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 			terminal.submit("/report Investigated the failure")
 			await waitForText(terminal, "What went wrong?")
 			terminal.write("\r")
-			await waitForText(terminal, "Include the conversation?")
-			trace.step("conversation question opened after the note")
+			await waitForText(terminal, "Include the conversation and the log?")
+			trace.step("conversation and log question opened after the note")
 
 			terminal.write("\x1b[B")
 			terminal.write("\r")
 			await waitForText(terminal, "Read the conversation", { timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("conversation prepared after the explicit opt-in")
+			await waitForText(terminal, "Read the log")
+			trace.step("conversation and log prepared after the explicit opt-in")
 
 			terminal.write("\x1b[B")
 			terminal.write("\r")
@@ -264,7 +291,24 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 			await waitForText(terminal, marker)
 			expect(viewText(terminal)).not.toContain(address)
 			expect(viewText(terminal)).not.toContain(fakeKey)
-			trace.step("reader paged to the marker without revealing the address or fake key")
+			trace.step("conversation reader paged to the marker without revealing the address or fake key")
+
+			terminal.write("\x1b")
+			await waitForText(terminal, "This is everything that will be sent")
+			terminal.write("\x1b[B")
+			terminal.write("\x1b[B")
+			terminal.write("\r")
+			await waitForText(terminal, "The log that will be sent")
+			expect(viewText(terminal)).toMatch(/Line 1 of \d+/)
+			for (let page = 0; page < 100 && !viewText(terminal).includes(logMarker); page++) {
+				expect(viewText(terminal)).not.toContain(logSeed)
+				terminal.write("\x1b[6~")
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			await waitForText(terminal, logMarker)
+			expect(viewText(terminal)).toMatch(/Line \d+ of \d+/)
+			expect(viewText(terminal)).not.toContain(logSeed)
+			trace.step("log reader paged to the marker without revealing the password")
 
 			terminal.write("\x1b")
 			await waitForText(terminal, "This is everything that will be sent")
@@ -275,13 +319,16 @@ test("User opts in, reads the redacted conversation, and sends exactly that atta
 			const items = await waitForSink(sinkPath)
 			const feedback = items.filter((item) => item.type === "feedback")
 			expect(feedback).toHaveLength(1)
-			expect(feedback[0].payload.tags).toMatchObject({ sessionLogsIncluded: "true" })
+			expect(feedback[0].payload.tags).toMatchObject({ sessionLogsIncluded: "true", harnessLogIncluded: "true" })
 			const raw = readFileSync(sinkPath, "utf8")
 			expect(raw).toContain("session.jsonl")
+			expect(raw).toContain("harness.log")
 			expect(raw).toContain(marker)
+			expect(raw).toContain(logMarker)
 			expect(raw).not.toContain(address)
 			expect(raw).not.toContain(fakeKey)
-			trace.step("sink contained the reviewed redacted JSONL and included tag")
+			expect(raw).not.toContain(logSeed)
+			trace.step("sink contained both redacted attachments and included tags")
 		},
 	)
 })
@@ -326,7 +373,7 @@ test("Typing /report hides its card and sends the prepared draft only once", asy
 			trace.step("typed command opened the card draft and removed the card")
 
 			terminal.write("\r") // Continue
-			await waitForText(terminal, "Include the conversation?")
+			await waitForText(terminal, "Include the conversation and the log?")
 			terminal.write("\r") // No
 			await waitForText(terminal, "This is everything that will be sent")
 			await new Promise((resolve) => setTimeout(resolve, 1_100))
@@ -381,7 +428,7 @@ test("User pages the review in full-screen mode without scrolling the chat", asy
 			terminal.submit("/report full-screen paging check")
 			await waitForText(terminal, "What went wrong?", { full: false })
 			terminal.write("\r")
-			await waitForText(terminal, "Include the conversation?", { full: false })
+			await waitForText(terminal, "Include the conversation and the log?", { full: false })
 			terminal.write("\r") // No
 			await waitForText(terminal, "This is everything that will be sent", { full: false })
 			expect(
