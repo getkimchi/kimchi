@@ -479,6 +479,10 @@ export default function uiExtension(pi: ExtensionAPI) {
 			// snow. Same cadence family as the todo strip spinner; cleared with
 			// the header. The timer stops itself once the season observably
 			// ends so a post-Christmas session doesn't keep ticking forever.
+			// Known limitation: the season is evaluated at header mount — a
+			// session started before Dec 1 stays snow-less until restart (the
+			// alternative is a months-long idle render loop for pre-season
+			// sessions, which costs more than the midnight moment is worth).
 			let snowTimer: ReturnType<typeof setInterval> | undefined
 			if (logo.isChristmas()) {
 				snowTimer = setInterval(() => {

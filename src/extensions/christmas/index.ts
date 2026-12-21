@@ -8,8 +8,10 @@
  *   the season get a festive delivery toast.
  *
  * Everything here is gated on `isChristmasActive()` (Dec 1–26 by default,
- * forced via settings `christmas: on/off` or the `KIMCHI_XMAS` env var). ACP
- * surfaces see nothing except the toasts, which ride the normal notify channel.
+ * forced via settings `christmas: on/off` or the `KIMCHI_XMAS` env var) and
+ * is TUI-only: toasts and the snow globe are additionally gated on
+ * `ctx.mode === "tui"`, so ACP clients that opted into nothing see no
+ * change on the wire (see docs/acp-compat.md).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
@@ -87,18 +89,22 @@ function workshopPrompt(file: string, apply: boolean): string {
 
 const CHIMNEY_DELIVERIES: { pattern: RegExp; message: (count?: string) => string }[] = [
 	{
-		// Anchored to a line start (m: multi-line scripts) or a shell separator
-		// so quoted mentions ("echo 'git commit done'") and distinct subcommands
+		// Anchored to a (possibly indented) line start — m: multi-line scripts —
+		// or a shell separator, so mid-line quoted mentions
+		// ("echo 'ran git commit earlier'") and distinct subcommands
 		// (commit-tree) don't fire; (?![\w-]) rejects commit-tree/commit-graph.
-		pattern: /(?:^|[;&|]\s*)git\s+commit(?![\w-])/m,
+		// Known limitation: a separator *inside* a quoted string
+		// (`echo "a; git commit done"`) still fires — quote-aware shell parsing is
+		// out of scope for a cosmetic toast, and a spurious toast is harmless.
+		pattern: /(?:^[ \t]*|[;&|]\s*)git\s+commit(?![\w-])/m,
 		message: () => "🎄 Ho ho ho — commit dropped down the chimney!",
 	},
 	{
-		pattern: /(?:^|[;&|]\s*)git\s+push(?![\w-])/m,
+		pattern: /(?:^[ \t]*|[;&|]\s*)git\s+push(?![\w-])/m,
 		message: () => "🛷 Sleigh dispatched to the North Pole (remote)!",
 	},
 	{
-		pattern: /(?:^|[;&|]\s*)(?:gh\s+pr\s+create|glab\s+mr\s+create)(?![\w-])/m,
+		pattern: /(?:^[ \t]*|[;&|]\s*)(?:gh\s+pr\s+create|glab\s+mr\s+create)(?![\w-])/m,
 		message: () => "🎁 Gift-wrapped and shipped — the PR is on its way!",
 	},
 ]
