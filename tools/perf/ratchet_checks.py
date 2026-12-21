@@ -797,8 +797,7 @@ class DecideChecks(unittest.TestCase):
                   "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION},
         "cold": {"keylat_max_ms": {"limit": 1000.0}},
         "ledger": {
-            "instr": {"limit": 1000},
-            "read_mb": {"limit": 10.0},
+            "indexes_missing": {"limit": 0.0},
             "keylat_p95_ms": {"limit": 100.0},
             "disk_w_mb": {"limit": 93.0},
             "peak_mem_mb": {"limit": 6123.0},

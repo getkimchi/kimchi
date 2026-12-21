@@ -998,8 +998,11 @@ def observed_pass_status(home, pid):
 
 
 def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket_s=10.0):
-    """Production-scale ledger, idle timeline. Gates: per-window work and
-    keystroke p95.
+    """Production-scale ledger, idle timeline. Gates: additive-index census,
+    keystroke p95, writes and peak memory. The window work sums and the pass
+    outcomes are advisory: at this record count a reconcile pass exceeds the
+    product's 3 s pass budget on the slower CI CPU, so the window counts
+    capped passes rather than fixed work (the fixed-work view is `ledger_work`).
 
     Same idle timeline over a heavy install: LEDGER_RECORDS work records in
     many journals, LEDGER_OUTBOX_EVENTS retained outbox events, and live
@@ -1007,8 +1010,8 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     off, so passes pay status reads without draining a synthetic backlog.
     This exposes history re-reads, status aggregation, and journal-prefix
     verification as both per-window work and keystroke echo latency.
-    The post-run index census and ledger shape are advisory record data; store
-    invariants remain covered by the source tests, not this performance gate.
+    The post-run ledger shape is advisory record data; store invariants remain
+    covered by the source tests, not this performance gate.
     """
     argv = [binary, "--provider", "fake", "--model", "basic"]
     t0 = time.time()
@@ -1205,6 +1208,9 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
         for _ in range(10):
             time.sleep(1.0)
             poll_passes()
+        # Flush the sampler before the baseline so the settle tail is not
+        # charged to the first batch.
+        sampler.sample()
         prev = sampler.totals()
         live = ledger_live_journal(env["HOME"])
         seq = 0
@@ -1229,17 +1235,24 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
             deadline = started + batch_limit_s
             outcome = None
             visible = False
+            completed_seen = False
             while time.time() < deadline:
                 new = poll_passes()
                 if any(p["outcome"] == "failed" for p in new):
                     res["error"] = f"batch {index}: reconcile pass failed"
+                    outcome = "failed"
                     break
                 if not visible:
                     visible = imported_hashes_now(env["HOME"], hashes) == 0
-                if visible and any(p["outcome"] == "completed" for p in new):
+                if any(p["outcome"] == "completed" for p in new):
+                    completed_seen = True
+                if visible and completed_seen:
                     outcome = "completed"
                     break
                 time.sleep(0.5)
+            # totals() reads the last sample; flush so the completed pass lands
+            # in this batch and nothing leaks into the next one.
+            sampler.sample()
             cur = sampler.totals()
             d = delta(prev, cur)
             prev = cur
@@ -2007,7 +2020,9 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         failures.append(f"ledger_work: expected 2 batches, got {len(batches)}")
                     elif any(b.get("outcome") != "completed" for b in batches):
                         failures.append("ledger_work: a batch did not end at a completed reconcile pass")
-                    elif any(not b.get("instr") for b in batches):
+                    elif any(not (b.get("instr") or b.get("cycles") or b.get("cpu_ms")
+                                  or b.get("desc_instr") or b.get("desc_cycles") or b.get("desc_cpu_ms"))
+                             for b in batches):
                         failures.append("ledger_work: batch lacks the work counter")
                     if not r.get("passes"):
                         failures.append("ledger_work: pass outcomes were not observed")

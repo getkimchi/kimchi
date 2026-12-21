@@ -83,22 +83,29 @@ def _ledger_indexes_missing(record):
 
 
 def _median_batch_work(record):
-    """Median work units of one fixed-work ledger batch (tiered like _wu)."""
+    """Median work units of one fixed-work ledger batch (tiered like _wu).
+
+    Every batch must carry a positive reading: one zeroed counter is a broken
+    measurement, not a batch to drop from the median."""
     values = [_wu(b.get("instr", 0), b.get("cycles", 0), b.get("cpu_ms", 0)) +
               _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
               for b in _ledger_batches(record)]
-    values = [v for v in values if v]
-    return statistics.median(values) if values else None
+    if not values or any(v <= 0 for v in values):
+        return None
+    return statistics.median(values)
 
 
 def _median_batch_read_mb(record):
-    """Median whole-tree MB read per fixed-work ledger batch."""
+    """Median whole-tree MB read per fixed-work ledger batch.
+
+    Every batch must carry a positive reading (see _median_batch_work)."""
     values = []
     for b in _ledger_batches(record):
         tree = b.get("disk_tree_r")
         total = tree if isinstance(tree, (int, float)) else (b.get("disk_r", 0) or 0) + (b.get("desc_disk_r", 0) or 0)
-        if total:
-            values.append(total / 1e6)
+        if total <= 0:
+            return None
+        values.append(total / 1e6)
     return statistics.median(values) if values else None
 
 
@@ -527,6 +534,13 @@ def run_selfcheck():
     _, work_no_fail = classify("ledger_work", work_no_batches, good)
     if not work_no_fail:
         problems.append("ledger_work: a record without batches was accepted")
+    zeroed = dict(rec_tpl["ledger_work"])
+    zeroed["batches"] = [dict(b) for b in rec_tpl["ledger_work"]["batches"]]
+    zeroed["batches"][1]["instr"] = 0
+    zeroed["batches"][1]["disk_tree_r"] = 0
+    _, zero_fail = classify("ledger_work", zeroed, good)
+    if not zero_fail:
+        problems.append("ledger_work: a zeroed batch was dropped from the median instead of failing closed")
     session_tree = dict(rec_tpl["session"], total={
         **rec_tpl["session"]["total"], "disk_w": 2_000_000, "disk_tree_w": 7_000_000})
     session_tree_metrics, _ = collect([session_tree])
