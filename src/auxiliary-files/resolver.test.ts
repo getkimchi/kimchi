@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { packagedBinaryName } from "../update/packaged-binary.js"
 import {
 	pickPackageDirForBinary,
 	resolveAuxiliaryFilesDir,
@@ -264,7 +265,12 @@ describe("resolveAuxiliaryFilesDir", () => {
 			const env = { PI_PACKAGE_DIR: sourceCheckout }
 			// The compiled bundle's module path has no checkout package.json.
 			expect(
-				resolveEntryPackageDir(env, join(tmpBase, "home"), join(tmpBase, "bin", "kimchi"), join(tmpBase, "bunfs")),
+				resolveEntryPackageDir(
+					env,
+					join(tmpBase, "home"),
+					join(tmpBase, "bin", packagedBinaryName()),
+					join(tmpBase, "bunfs"),
+				),
 			).toBe(shareDir)
 		})
 
@@ -287,7 +293,7 @@ describe("resolveAuxiliaryFilesDir", () => {
 				resolveEntryPackageDir(
 					{ PI_PACKAGE_DIR: sourceCheckout },
 					join(tmpBase, "home"),
-					join(tmpBase, "bin", "kimchi"),
+					join(tmpBase, "bin", packagedBinaryName()),
 					sourceCheckout,
 				),
 			).toBe(shareDir)

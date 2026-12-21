@@ -41,12 +41,13 @@ project), with every `GIT_*` variable removed from its environment so nothing
 redirects it.
 
 The detection (`detectVersion`/`getDetectedVersion` in `src/utils.ts`) doesn't
-use `PI_PACKAGE_DIR` or `getVersion()`. When `PI_PACKAGE_DIR` is overridden to
-an installed release's share dir, `kimchi --version` then reports that release
-(e.g. `1.27.0`) even though the code is running from source. The entry records
-`dev` in that case — and so does telemetry: `telemetry.cli_version` and the OTLP
-resource attribute `user_agent.original` report `getDetectedVersion()`, the same
-value as this entry's `version` field.
+use `PI_PACKAGE_DIR` or `getVersion()`. Source runs keep the checkout as
+`PI_PACKAGE_DIR`, so `getVersion()` normally reports `dev`; a direct caller that
+overrides `PI_PACKAGE_DIR` to an installed release's share dir gets that release
+version (e.g. `1.27.0`) from `getVersion()` while `getDetectedVersion()` still
+reports `dev`. The entry records `dev` in that case — and so does telemetry:
+`telemetry.cli_version` and the OTLP resource attribute `user_agent.original`
+report `getDetectedVersion()`, the same value as this entry's `version` field.
 
 ## Timing and failures
 
