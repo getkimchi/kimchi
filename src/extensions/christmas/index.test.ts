@@ -1,8 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { _invalidateChristmasConfigCache, isChristmasMode } from "../../config/christmas-config.js"
+import { isChristmasMode } from "../../config/christmas-config.js"
 import { chimneyMessageForCommand, default as christmasExtension } from "./index.js"
 
 type Mock = ReturnType<typeof vi.fn>
@@ -57,20 +54,12 @@ describe("christmas extension", () => {
 })
 
 describe("/christmas command", () => {
-	const testDir = join(tmpdir(), `kimchi-christmas-cmd-${process.pid}`)
-	const testPath = join(testDir, "settings.json")
-
 	beforeEach(() => {
 		delete process.env.KIMCHI_XMAS
-		rmSync(testDir, { recursive: true, force: true })
-		mkdirSync(testDir, { recursive: true })
-		writeFileSync(testPath, "{}", "utf-8")
-		_invalidateChristmasConfigCache()
 	})
 
 	afterEach(() => {
-		rmSync(testDir, { recursive: true, force: true })
-		_invalidateChristmasConfigCache()
+		delete process.env.KIMCHI_XMAS
 	})
 
 	it("persists an explicit mode and reports the effect", async () => {

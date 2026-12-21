@@ -55,6 +55,13 @@ function parseEnvMode(value: string | undefined): ChristmasMode | undefined {
 	return undefined
 }
 
+/** The env-var override currently in effect, if any (invalid values are
+ *  ignored — they don't override the settings value). Exported for the
+ *  /christmas command's override notice. */
+export function readChristmasEnvMode(): ChristmasMode | undefined {
+	return parseEnvMode(process.env.KIMCHI_XMAS)
+}
+
 /** Effective mode: `KIMCHI_XMAS` env override, else the settings value. */
 export function readChristmasMode(): ChristmasMode {
 	return parseEnvMode(process.env.KIMCHI_XMAS) ?? readSettingsMode()

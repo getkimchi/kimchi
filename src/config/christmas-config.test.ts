@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -6,7 +6,9 @@ import {
 	_invalidateChristmasConfigCache,
 	isChristmasActive,
 	isChristmasSeason,
+	readChristmasEnvMode,
 	readChristmasMode,
+	writeChristmasMode,
 } from "./christmas-config.js"
 
 // Real-cache mock of ./json.js (mirrors status-line-config.test.ts): all
@@ -114,5 +116,67 @@ describe("isChristmasActive", () => {
 		seed("not json {")
 		_invalidateChristmasConfigCache()
 		expect(() => isChristmasActive(new Date(2025, 11, 25))).not.toThrow()
+	})
+})
+
+describe("writeChristmasMode", () => {
+	beforeEach(() => {
+		seed("{}")
+		delete process.env.KIMCHI_XMAS
+		_invalidateChristmasConfigCache()
+	})
+
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+		_invalidateChristmasConfigCache()
+	})
+
+	it("persists the mode and is immediately visible to the cached read", () => {
+		writeChristmasMode("on")
+		expect(readChristmasMode()).toBe("on")
+		writeChristmasMode("off")
+		expect(readChristmasMode()).toBe("off")
+	})
+
+	it("preserves sibling settings keys", () => {
+		seed(JSON.stringify({ statusLine: { pinned: ["context"] }, christmas: "auto" }))
+		_invalidateChristmasConfigCache()
+		writeChristmasMode("on")
+		const settings = JSON.parse(readFileSync(testPath, "utf-8")) as Record<string, unknown>
+		expect(settings.christmas).toBe("on")
+		expect(settings.statusLine).toEqual({ pinned: ["context"] })
+	})
+
+	it("creates the settings file when missing", () => {
+		rmSync(testPath, { force: true })
+		_invalidateChristmasConfigCache()
+		writeChristmasMode("auto")
+		const settings = JSON.parse(readFileSync(testPath, "utf-8")) as Record<string, unknown>
+		expect(settings.christmas).toBe("auto")
+	})
+
+	it("throws on a corrupt settings file rather than silently succeeding", () => {
+		seed("not json {")
+		_invalidateChristmasConfigCache()
+		expect(() => writeChristmasMode("on")).toThrow()
+	})
+})
+
+describe("readChristmasEnvMode", () => {
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+	})
+
+	it("parses valid spellings and ignores invalid ones", () => {
+		process.env.KIMCHI_XMAS = "on"
+		expect(readChristmasEnvMode()).toBe("on")
+		process.env.KIMCHI_XMAS = "0"
+		expect(readChristmasEnvMode()).toBe("off")
+		process.env.KIMCHI_XMAS = "AUTO"
+		expect(readChristmasEnvMode()).toBe("auto")
+		process.env.KIMCHI_XMAS = "bogus"
+		expect(readChristmasEnvMode()).toBeUndefined()
+		delete process.env.KIMCHI_XMAS
+		expect(readChristmasEnvMode()).toBeUndefined()
 	})
 })

@@ -19,6 +19,7 @@ import {
 	type ChristmasMode,
 	isChristmasActive,
 	isChristmasMode,
+	readChristmasEnvMode,
 	writeChristmasMode,
 } from "../../config/christmas-config.js"
 
@@ -81,9 +82,17 @@ export default function christmasExtension(pi: ExtensionAPI): void {
 				}
 			}
 
-			writeChristmasMode(mode)
+			try {
+				writeChristmasMode(mode)
+			} catch (error) {
+				ctx.ui.notify(
+					`Could not save the Christmas mode setting: ${error instanceof Error ? error.message : String(error)}. Check that settings.json is valid JSON.`,
+					"warning",
+				)
+				return
+			}
 			let message = `🎄 Christmas mode: ${MODE_EFFECT[mode]}. Toasts, spinner, status bar, and todos apply immediately; header art refreshes on the next relaunch.`
-			if (process.env.KIMCHI_XMAS) {
+			if (readChristmasEnvMode() !== undefined) {
 				message += " (Note: the KIMCHI_XMAS env var is set and overrides this setting.)"
 			}
 			ctx.ui.notify(message, "info")
