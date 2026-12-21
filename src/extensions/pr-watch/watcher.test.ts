@@ -247,10 +247,29 @@ describe("PR watcher", () => {
 		expect(repairs()).toHaveLength(3)
 		expect(watcher.snapshot.targets[0]).toMatchObject({
 			autoFix: false,
-			message: expect.stringContaining("3 attempts"),
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
 		})
 		await watchHere()
 		expect(repairs()).toHaveLength(4)
+	})
+
+	it("resets the attempt budget when the failure changes", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere()
+		const failing = (sha: string) =>
+			pr({
+				headSha: sha.repeat(40),
+				checks: [{ id: "check:2", name: "Lint", state: "failed", url: null, summary: "Broken" }],
+			})
+		for (const sha of ["b", "c", "d", "e"]) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(failing(sha))
+			await watcher.settled(false)
+		}
+		expect(repairs()).toHaveLength(4)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Lint. Review the result before enabling it again.",
+		})
 	})
 
 	it("pausing cancels the running repair and keeps watching", async () => {
