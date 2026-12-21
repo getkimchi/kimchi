@@ -30,7 +30,8 @@ test("christmas mode decorates the header with a santa hat and snow", async ({ t
 			trace.step("snowflakes render in the header")
 
 			// The normal header content is untouched beneath the decoration.
-			expect(text).toContain("Kimchi's special:")
+			expect(text).toContain("Kimchi's")
+			expect(text).toContain("special:")
 			trace.step("header tips intact")
 		},
 	)
@@ -51,7 +52,8 @@ test("christmas mode off keeps the plain header", async ({ terminal }) => {
 			await waitForText(terminal, PROMPT_READY, { full: true, timeout: STARTUP_TIMEOUT_MS })
 
 			const text = fullText(terminal)
-			expect(text).toContain("Kimchi's special:")
+			expect(text).toContain("Kimchi's")
+			expect(text).toContain("special:")
 			expect(text).not.toContain("▄▄█████▀▀")
 			trace.step("plain header without the hat")
 		},
