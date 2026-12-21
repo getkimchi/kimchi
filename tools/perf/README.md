@@ -379,9 +379,17 @@ post-regression one (or, for the idle detector, a code-level fault):
 | resume | v1.10.1 | v1.11.0 | FAIL: load 7.9x, turn 9.9x over their then-current budgets (pre-READY boundary) |
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
+| ledger_work | master | master + incremental-read index hint forced off (the `2eeebf69c` class) | FAIL: per-batch instr 2.76x over the healthy median (2.2x over budget) |
 
 The resume figures are historical: they were measured before the READY
 boundary and have not been re-run against it.
+
+The ledger_work figures are a local same-machine comparison (sampling tier):
+forcing the index hint off raised the per-batch instruction median from
+240M to 661M. `read_mb` stayed flat (~23.5 MB per batch, page cache) and the
+passes still completed at that scale, so `instr` is the lane that fires.
+The calibrated CI median is 4.04G instructions and 178 MB read per batch
+on Neoverse-N2 (cgroup-instructions).
 
 The cold detector used [backtest run
 46417307325](https://github.com/getkimchi/kimchi/actions/runs/46417307325)
