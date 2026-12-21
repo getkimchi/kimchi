@@ -793,6 +793,34 @@ describe("upstream proxy", () => {
 		expect(internalServer.connections).toBe(0)
 	})
 
+	it("CONNECTs to the validated hostname when the policy opt-in is set", async () => {
+		let received: http.IncomingHttpHeaders | undefined
+		const tlsServer = await startCountingServer(
+			(request, response) => {
+				received = request.headers
+				response.end("secure")
+			},
+			{ tls: true },
+		)
+		closers.push(tlsServer.close)
+		proxy.route("public.test", tlsServer.port)
+
+		const result = await httpGet(
+			"https://public.test/secure",
+			viaProxy(
+				{ httpsProxy: proxyUrl(proxy.port) },
+				{ tls: { ca: TEST_TLS_CERT }, policy: { ...PUBLIC_ONLY, proxyHostnameConnect: true } },
+			),
+		)
+
+		expect(result.body).toBe("secure")
+		expect(proxy.connects).toEqual(["public.test:443"])
+		expect(proxy.forwards).toEqual([])
+		expect(received?.host).toBe("public.test")
+		expect(tlsServer.servernames).toEqual(["public.test"])
+		expect(internalServer.connections).toBe(0)
+	})
+
 	describe("over an https:// proxy URL", () => {
 		const TLS_PROXY_PORT = 8443
 		let tlsProxy: FakeUpstreamProxy

@@ -71,6 +71,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "HTTP(S) proxy URL for outbound traffic; takes precedence over HTTP(S)_PROXY",
 	},
 	{
+		name: "KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT",
+		description:
+			"Set to 1/true to CONNECT upstream proxy requests to the validated hostname instead of the pinned numeric IP (for hostname-allowlisting proxies such as nono)",
+	},
+	{
 		name: "KIMCHI_NO_PROXY",
 		description: "Hosts that bypass the proxy (see NO_PROXY semantics)",
 	},
