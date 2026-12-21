@@ -50,6 +50,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "Disable the background self-update probe",
 	},
 	{
+		name: "KIMCHI_XMAS",
+		description:
+			"Override Christmas mode: on | off | auto (auto activates December 1-26; also settable via settings.json `christmas`)",
+	},
+	{
 		name: "KIMCHI_CODING_AGENT_DIR",
 		description:
 			"Internal: the active profile's agent dir (<profileRoot>/harness; default profile: ~/.config/kimchi/harness). Set at startup — inherited values are preserved, not honored",

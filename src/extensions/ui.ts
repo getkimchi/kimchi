@@ -8,7 +8,7 @@ import type { Component, TUI } from "@earendil-works/pi-tui"
 import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
 import { RST_FG, resolvedAccentFg } from "../ansi.js"
 import { PromptEditor } from "../components/editor.js"
-import { LogoHeader } from "../components/logo.js"
+import { LOGO_SNOW_INTERVAL_MS, LogoHeader } from "../components/logo.js"
 import {
 	buildControlsLineSegments,
 	buildScriptPayload,
@@ -444,10 +444,31 @@ export default function uiExtension(pi: ExtensionAPI) {
 				getBranch: () => branchPoller.getBranch(),
 				getRightColumnNotice: getCommunityTierHeaderNotice,
 			})
+			// Christmas snowfall: while the season (or the forced mode) lasts,
+			// advance the header animation — the pompom twinkle and drifting
+			// snow. Same cadence family as the todo strip spinner; cleared with
+			// the header. The timer stops itself once the season observably
+			// ends so a post-Christmas session doesn't keep ticking forever.
+			let snowTimer: ReturnType<typeof setInterval> | undefined
+			if (logo.isChristmas()) {
+				snowTimer = setInterval(() => {
+					const stillChristmas = logo.tick()
+					tui.requestRender()
+					if (!stillChristmas && snowTimer !== undefined) {
+						clearInterval(snowTimer)
+						snowTimer = undefined
+					}
+				}, LOGO_SNOW_INTERVAL_MS)
+				snowTimer.unref?.()
+			}
 			const header: DisposableComponent = {
 				render: (w) => logo.render(w),
 				invalidate: () => logo.invalidate(),
 				dispose: () => {
+					if (snowTimer !== undefined) {
+						clearInterval(snowTimer)
+						snowTimer = undefined
+					}
 					if (headerTui === tui) headerTui = null
 					branchPoller.stop()
 				},

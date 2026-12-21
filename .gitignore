@@ -109,3 +109,6 @@ vendor/superpowers/
 
 # pnpm patch edit-dirs
 .kimchi-worktrees/
+
+# TypeScript incremental build info (tsc -b runs, e.g. from review tooling)
+*.tsbuildinfo

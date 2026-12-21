@@ -1,3 +1,5 @@
+import { isChristmasActive } from "../config/christmas-config.js"
+
 // Braille spinner — used by per-tool block icons (subagent, etc.)
 export const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 const BRAILLE_INTERVAL_MS = 80
@@ -60,6 +62,36 @@ const COOKING_FRAMES: readonly {
 	{ frames: ["⊙", "⊚", "⊙", "⊚"], message: "Tossing everything together", intervalMs: 140 },
 ]
 
+// Christmas animator set — selected automatically during the season. Frames
+// within one entry keep a uniform terminal width so the message doesn't jitter
+// horizontally while the spinner cycles (emoji are width 2, glyphs like ✦ are 1).
+const CHRISTMAS_COOKING_FRAMES: readonly {
+	readonly frames: readonly string[]
+	readonly message: string
+	readonly intervalMs: number
+}[] = [
+	{ frames: ["🎁", "🎀", "🎁", "🎀"], message: "Wrapping gifts", intervalMs: 220 },
+	{ frames: ["❄", "❅", "❆", "❅"], message: "Consulting the elves", intervalMs: 200 },
+	{ frames: ["☆", "✧", "☆", "✧"], message: "Untangling the fairy lights", intervalMs: 150 },
+	{ frames: ["🛷", "🦌", "🛷", "🦌"], message: "Hitching the reindeer", intervalMs: 260 },
+	{ frames: ["🕯", "✧", "🕯", "✧"], message: "Lighting the candles", intervalMs: 200 },
+	{ frames: ["🧦", "🎄", "🧦", "🎄"], message: "Hanging the stockings", intervalMs: 300 },
+	{ frames: ["🍪", "🥛", "🍪", "🥛"], message: "Leaving out the cookies", intervalMs: 300 },
+	{ frames: ["🔔", "🎶", "🔔", "🎶"], message: "Jingling the bells", intervalMs: 220 },
+	{ frames: ["✦", "✧", "✶", "✧"], message: "Polishing the star", intervalMs: 140 },
+	{ frames: ["❄", "·", "❄", "·"], message: "Letting it snow", intervalMs: 200 },
+]
+
+/** The animator frame set for right now: Christmas set during the season,
+ *  the cooking set otherwise. Exported for tests. */
+export function activeCookingFrames(): readonly {
+	readonly frames: readonly string[]
+	readonly message: string
+	readonly intervalMs: number
+}[] {
+	return isChristmasActive() ? CHRISTMAS_COOKING_FRAMES : COOKING_FRAMES
+}
+
 const DOT_STATES = ["", ".", "..", "..."] as const
 
 const DOT_CYCLE_MS = 500
@@ -82,7 +114,8 @@ export interface WorkingAnimator {
 }
 
 export function createWorkingAnimator(onUpdate: (char: string, message: string) => void): WorkingAnimator {
-	let frameIdx = _resumeFrameIdx
+	const FRAMES = activeCookingFrames()
+	let frameIdx = _resumeFrameIdx % FRAMES.length
 	let spinIdx = 0
 	let dotIdx = 0
 	let running = false
@@ -92,15 +125,15 @@ export function createWorkingAnimator(onUpdate: (char: string, message: string) 
 	let msgId: ReturnType<typeof setInterval> | undefined
 
 	function render() {
-		const f = COOKING_FRAMES[frameIdx]
+		const f = FRAMES[frameIdx]
 		onUpdate(f.frames[spinIdx], f.message + DOT_STATES[dotIdx])
 	}
 
 	function restartSpin() {
 		if (spinId) clearInterval(spinId)
-		const interval = COOKING_FRAMES[frameIdx].intervalMs
+		const interval = FRAMES[frameIdx].intervalMs
 		spinId = setInterval(() => {
-			const f = COOKING_FRAMES[frameIdx]
+			const f = FRAMES[frameIdx]
 			spinIdx = (spinIdx + 1) % f.frames.length
 			onUpdate(f.frames[spinIdx], f.message + DOT_STATES[dotIdx])
 		}, interval)
@@ -118,7 +151,7 @@ export function createWorkingAnimator(onUpdate: (char: string, message: string) 
 		}, DOT_CYCLE_MS)
 
 		msgId = setInterval(() => {
-			frameIdx = (frameIdx + 1) % COOKING_FRAMES.length
+			frameIdx = (frameIdx + 1) % FRAMES.length
 			spinIdx = 0
 			dotIdx = 0
 			_resumeFrameIdx = frameIdx
@@ -152,7 +185,7 @@ export function createWorkingAnimator(onUpdate: (char: string, message: string) 
 	return {
 		stop() {
 			clearAllTimers()
-			_resumeFrameIdx = (frameIdx + 1) % COOKING_FRAMES.length
+			_resumeFrameIdx = (frameIdx + 1) % FRAMES.length
 			running = false
 		},
 		pause() {

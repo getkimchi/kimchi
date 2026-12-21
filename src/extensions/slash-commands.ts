@@ -14,6 +14,8 @@ export const SLASH_COMMANDS = {
 	status: { hint: "Show version, login, session, model, and MCP status" },
 	ferment: { hint: "Run task in background" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
+	workshop: { hint: "Elves pick today's lucky file and propose a small gift fix" },
+	shake: { hint: "Shake the kimchi snow globe 🏔️" },
 	work: { hint: "Show, start, or continue work and link its PRs" },
 	branch: { hint: "Branch this session and print a resume command" },
 	processes: { hint: "Inspect running Bash commands and their live output" },

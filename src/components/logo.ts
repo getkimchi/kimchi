@@ -1,9 +1,10 @@
 import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
-import { RST_FG } from "../ansi.js"
+import { RST_FG, TRUECOLOR } from "../ansi.js"
+import { isChristmasActive } from "../config/christmas-config.js"
 import { getVersion } from "../utils.js"
-import { buildCompactLogoLines, buildInfoLines, buildLogoLines } from "./logo-art.js"
+import { buildCompactLogoLines, buildInfoLines, buildLogoLines, type LogoArtOptions } from "./logo-art.js"
 
 // Box chrome: left border + divider + right border ("│" × 3).
 const CHROME = 3
@@ -18,10 +19,100 @@ const GUTTER_MAX = 10
 // switches to the pepper-only mark.
 const FULL_LOGO_RIGHT_MIN = 9
 
+// ── Christmas snowfall ───────────────────────────────────────────────────────
+// Deterministic particles: every flake's position is a pure function of the
+// animation frame, so renders are reproducible in tests and there is no
+// mutable particle state to reset between sessions. Flakes are drawn only
+// into blank cells of the finished header (borders, logo, and text are never
+// overwritten), so the layout never shifts.
+
+const SNOW_FLAKE_GLYPHS = ["❄", "❅", "·"] as const
+const SNOW_BRIGHT_FG = TRUECOLOR ? "\x1b[38;2;235;240;244m" : "\x1b[38;5;253m"
+const SNOW_DIM_FG = TRUECOLOR ? "\x1b[38;2;168;178;190m" : "\x1b[38;5;145m"
+
+/** Deterministic hash → [0, 1). */
+function snowRandom(seed: number): number {
+	const x = Math.sin(seed * 12.9898) * 43758.5453
+	return x - Math.floor(x)
+}
+
+interface SnowCell {
+	glyph: string
+	color: string
+}
+
+/** Snowflake cells for one animation frame, keyed by `row * width + col`.
+ *  Each flake falls one row every `speed` frames and drifts one column every
+ *  `driftEvery` frames; both, plus its lane, glyph, and color tier, derive
+ *  deterministically from its index. Exported for tests. */
+export function snowCells(frame: number, width: number, height: number): Map<number, SnowCell> {
+	const cells = new Map<number, SnowCell>()
+	if (width < 8 || height < 3) return cells
+	const count = Math.max(3, Math.floor(width / 9))
+	for (let i = 0; i < count; i++) {
+		const speed = 2 + Math.floor(snowRandom(i * 7 + 1) * 4)
+		const row = (Math.floor(snowRandom(i * 29 + 11) * height * speed) + Math.floor(frame / speed)) % height
+		const drift = snowRandom(i * 41 + 29) < 0.5 ? -1 : 1
+		const driftEvery = 6 + Math.floor(snowRandom(i * 43 + 31) * 10)
+		// Positive modulo: JS `%` keeps the sign of a negative dividend, and the
+		// drift term grows without bound over a long-lived session — a plain
+		// `%` would eventually go negative and desync the key space.
+		const rawCol = Math.floor(snowRandom(i * 13 + 5) * width) + drift * Math.floor(frame / driftEvery)
+		const col = ((rawCol % width) + width) % width
+		const glyphRoll = snowRandom(i * 31 + 17)
+		const glyph =
+			glyphRoll < 0.6 ? SNOW_FLAKE_GLYPHS[0] : glyphRoll < 0.85 ? SNOW_FLAKE_GLYPHS[1] : SNOW_FLAKE_GLYPHS[2]
+		const color = snowRandom(i * 37 + 23) < 0.5 ? SNOW_BRIGHT_FG : SNOW_DIM_FG
+		cells.set(row * width + col, { glyph, color })
+	}
+	return cells
+}
+
+/** Insert snowflake glyphs into the blank cells of one rendered line.
+ *  Walks code points, passes ANSI SGR sequences through untouched, and only
+ *  ever replaces a literal space. Some header spans contain interior spaces
+ *  (a folder name), so after inserting `color + glyph + RST_FG` the walker
+ *  re-emits the span's most recent SGR — a flake inside a colored span
+ *  doesn't strip its color for the rest of the line. Single-SGR spans only:
+ *  a future span stacking two SGRs (dim then color) would need a stack, not
+ *  just the last one — no current header span does that. Exported for tests. */
+export function overlaySnow(line: string, cells: Map<number, SnowCell>, row: number, width: number): string {
+	if (cells.size === 0 || line.length === 0) return line
+	let out = ""
+	let col = 0
+	let rest = line
+	// The SGR most recently seen, so a flake landing inside an open span
+	// (e.g. the dim folder name, which can contain spaces) re-opens the
+	// span's color instead of stripping it for the rest of the line.
+	let lastSgr = ""
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are required for matching real terminal output
+	const sgr = /^\x1b\[[\d;]*m/
+	while (rest.length > 0) {
+		const sgrMatch = sgr.exec(rest)
+		if (sgrMatch) {
+			lastSgr = sgrMatch[0]
+			out += sgrMatch[0]
+			rest = rest.slice(sgrMatch[0].length)
+			continue
+		}
+		const cp = String.fromCodePoint(rest.codePointAt(0) ?? 32)
+		rest = rest.slice(cp.length)
+		const cell = cells.get(row * width + col)
+		out += cell && cp === " " ? `${cell.color}${cell.glyph}${RST_FG}${lastSgr}` : cp
+		col += 1
+	}
+	return out
+}
+
 export interface HeaderLayout {
 	span: number
 	rightColWidth: number
 }
+
+/** Header snow/twinkle animation cadence (ms). Same family as the todo
+ *  strip spinner (200ms) — each tick force-re-renders the TUI, so stay well
+ *  above tool/status spinner cadence to keep e2e jobs inside budget. */
+export const LOGO_SNOW_INTERVAL_MS = 200
 
 /**
  * Compute the two-cell header layout for a requested terminal width.
@@ -52,6 +143,10 @@ export class LogoHeader implements Component {
 	private readonly getRightColumnNotice?: () => string | undefined
 	private logoLines!: string[]
 	private compactLogoLines!: string[]
+	/** Christmas effects (Santa hat + snowfall) are on for this header. */
+	private christmas = false
+	/** Animation frame advanced by tick(); drives the pompom twinkle and snowfall. */
+	private frame = 0
 
 	constructor(theme: Theme, opts?: { getBranch?(): string | undefined; getRightColumnNotice?(): string | undefined }) {
 		this.theme = theme
@@ -64,9 +159,26 @@ export class LogoHeader implements Component {
 		this.rebuildArt()
 	}
 
+	/** Advance the Christmas animation one frame (pompom twinkle, snowfall).
+	 *  The caller owns the timer and follows up with a TUI re-render.
+	 *  Returns whether Christmas effects are still active, so a timer owner
+	 *  can stop once the season has observably ended. */
+	tick(): boolean {
+		this.frame++
+		this.rebuildArt()
+		return this.christmas
+	}
+
+	/** Whether Christmas effects are active for this header. */
+	isChristmas(): boolean {
+		return this.christmas
+	}
+
 	private rebuildArt(): void {
-		this.logoLines = buildLogoLines(this.theme)
-		this.compactLogoLines = buildCompactLogoLines(this.theme)
+		this.christmas = isChristmasActive()
+		const opts: LogoArtOptions = { christmas: this.christmas, frame: this.frame }
+		this.logoLines = buildLogoLines(this.theme, opts)
+		this.compactLogoLines = buildCompactLogoLines(this.theme, opts)
 	}
 
 	render(width: number): string[] {
@@ -178,6 +290,20 @@ export class LogoHeader implements Component {
 		// On terminals narrower than the logo every body line would overflow;
 		// pi-tui treats an over-wide line as a fatal crash, so hard-truncate
 		// every row here.
-		return result.map((line) => (visibleWidth(line) > width ? truncateToWidth(line, width) : line))
+		const fitted = result.map((line) => (visibleWidth(line) > width ? truncateToWidth(line, width) : line))
+
+		// Christmas snowfall: drawn only into blank cells of the finished
+		// header, never over borders, the logo, or tip text. Lines containing
+		// double-width glyphs (a CJK folder/branch name) are skipped: the
+		// overlay walker counts code points, which would drift from the
+		// visible-column keys on such lines.
+		if (!this.christmas) return fitted
+		const cells = snowCells(this.frame, width, fitted.length)
+		return fitted.map((line, row) => {
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are required for matching real terminal output
+			const plainLength = [...line.replace(/\x1b\[[\d;]*m/g, "")].length
+			if (plainLength !== visibleWidth(line)) return line
+			return overlaySnow(line, cells, row, width)
+		})
 	}
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
+import { activeCookingFrames, createWorkingAnimator, resetWorkingAnimatorForTest } from "./spinner.js"
 
 const DOT_CYCLE_MS = 500
 const DOT_STATES = ["", ".", "..", "..."] as const
@@ -230,5 +230,64 @@ describe("createWorkingAnimator", () => {
 		anim.stop()
 		vi.advanceTimersByTime(MESSAGE_CYCLE_MS * 2)
 		expect(onUpdate).not.toHaveBeenCalled()
+	})
+})
+
+describe("christmas working animator", () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		resetWorkingAnimatorForTest()
+		process.env.KIMCHI_XMAS = "on"
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+		delete process.env.KIMCHI_XMAS
+		resetWorkingAnimatorForTest()
+	})
+
+	it("uses festive frames and messages during the season", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate)
+		vi.advanceTimersByTime(0)
+		const [char, message] = onUpdate.mock.calls[0]
+		expect(message).toMatch(/(Wrapping gifts|Consulting the elves|Untangling the fairy lights)/)
+		expect(char.length).toBeGreaterThan(0)
+		anim.stop()
+	})
+
+	it("cycles through all christmas messages over time", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate)
+		// Walk well past the full message cycle (10 entries × 6s) and collect
+		// every message the animator emits.
+		for (let t = 0; t < 12; t++) vi.advanceTimersByTime(MESSAGE_CYCLE_MS)
+		const messages = new Set(onUpdate.mock.calls.map((call) => String(call[1]).replace(/\.*$/, "")))
+		expect(messages.has("Wrapping gifts")).toBe(true)
+		expect(messages.has("Consulting the elves")).toBe(true)
+		expect(messages.has("Letting it snow")).toBe(true)
+		anim.stop()
+	})
+
+	it("keeps frame glyph widths uniform within one entry so the message does not jitter", async () => {
+		// Every christmas frame entry must use a single terminal width across
+		// its glyphs (emoji = 2, symbols = 1); the loader row shifts otherwise.
+		const { visibleWidth } = await import("@earendil-works/pi-tui")
+		const frames = activeCookingFrames()
+		expect(frames.length).toBeGreaterThan(0)
+		for (const entry of frames) {
+			const widths = new Set(entry.frames.map((f) => visibleWidth(f)))
+			expect(widths.size, `entry "${entry.message}" mixes glyph widths`).toBe(1)
+		}
+	})
+
+	it("stops cleanly with no lingering timers", () => {
+		const onUpdate = vi.fn()
+		const anim = createWorkingAnimator(onUpdate)
+		vi.advanceTimersByTime(0)
+		anim.stop()
+		const calls = onUpdate.mock.calls.length
+		vi.advanceTimersByTime(10_000)
+		expect(onUpdate.mock.calls.length).toBe(calls)
 	})
 })
