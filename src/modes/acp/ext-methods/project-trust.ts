@@ -7,7 +7,12 @@ import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
 import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../../../project-scope-trust.js"
 import type { SessionRecord } from "../session-record.js"
-import { buildProjectTrustUpdate, parentTrustPath, parseProjectTrustDecision } from "../trust-updates.js"
+import {
+	buildProjectTrustUpdate,
+	parentTrustPath,
+	parseProjectTrustDecision,
+	projectTrustResponse,
+} from "../trust-updates.js"
 
 /**
  * Server-side dependencies `handleSetProjectTrust` needs. The server supplies
@@ -143,11 +148,5 @@ export async function handleSetProjectTrust(
 		record,
 	)
 
-	const update = buildProjectTrustUpdate(sessionId, record, store)
-	return {
-		trusted: update.trusted,
-		decided: update.decided,
-		answered: update.answered,
-		blocked: [...update.blocked],
-	}
+	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store))
 }

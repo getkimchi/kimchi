@@ -133,6 +133,39 @@ export function buildProjectTrustUpdate(
 }
 
 /**
+ * Read the optional notification payload without letting an unreadable or
+ * malformed store escape into a fire-and-forget callback. The trust gates
+ * remain fail-closed; only the cosmetic update is skipped. Never log the
+ * underlying error message: JSON parse errors can contain raw file bytes.
+ */
+export function buildProjectTrustUpdateForNotification(
+	sessionId: string,
+	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
+	store: Pick<ProjectTrustStore, "getEntry">,
+	agentDir: string,
+): ProjectTrustUpdate | undefined {
+	try {
+		return buildProjectTrustUpdate(sessionId, session, store)
+	} catch (error) {
+		const errorType = error instanceof Error ? error.name : typeof error
+		console.error(
+			`[acp-project-trust] could not read ${join(agentDir, "trust.json")} for session ${JSON.stringify(sessionId)}; skipping project trust notification (${errorType}). Repair or remove the file and retry.`,
+		)
+		return undefined
+	}
+}
+
+/** The session-independent trust fields shared by the push and RPC response. */
+export function projectTrustResponse(update: ProjectTrustUpdate): Record<string, unknown> {
+	return {
+		trusted: update.trusted,
+		decided: update.decided,
+		answered: update.answered,
+		blocked: [...update.blocked],
+	}
+}
+
+/**
  * Push the trust state for a session. Fire-and-forget like notifyDroppedQueue:
  * callers are synchronous event paths and the ACP SDK serializes outbound
  * writes, so ordering against surrounding sessionUpdate calls is preserved
@@ -141,10 +174,7 @@ export function buildProjectTrustUpdate(
 export function notifyProjectTrustUpdate(conn: AgentContext, update: ProjectTrustUpdate): void {
 	emitExtNotification(conn, AVAILABLE_EXT_NOTIFICATIONS.project_trust_update, {
 		sessionId: update.sessionId,
-		trusted: update.trusted,
-		decided: update.decided,
-		answered: update.answered,
-		blocked: [...update.blocked],
+		...projectTrustResponse(update),
 	})
 }
 

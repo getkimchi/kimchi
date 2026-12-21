@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	getProjectScopeTrustDecision,
 	isProjectWorkspaceCodeAllowed,
@@ -19,6 +19,7 @@ import {
 import {
 	buildPathTrustInfo,
 	buildProjectTrustUpdate,
+	buildProjectTrustUpdateForNotification,
 	CATEGORY_PATHS,
 	computeBlockedTrustCategories,
 	isPathWithin,
@@ -156,6 +157,31 @@ describe("buildProjectTrustUpdate", () => {
 			answered: true,
 			blocked: [],
 		})
+	})
+})
+
+describe("buildProjectTrustUpdateForNotification", () => {
+	it("skips a malformed store with an actionable diagnostic that omits file contents", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "trust-updates-malformed-"))
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		try {
+			writeFileSync(join(agentDir, "trust.json"), '{"secret-store-content":')
+			const update = buildProjectTrustUpdateForNotification(
+				"s1",
+				{ cwd: agentDir, projectTrustAnswered: false },
+				new ProjectTrustStore(agentDir),
+				agentDir,
+			)
+
+			expect(update).toBeUndefined()
+			const diagnostic = error.mock.calls.flat().join("\n")
+			expect(diagnostic).toContain(join(agentDir, "trust.json"))
+			expect(diagnostic).toContain("Repair or remove")
+			expect(diagnostic).not.toContain("secret-store-content")
+		} finally {
+			error.mockRestore()
+			rmSync(agentDir, { recursive: true, force: true })
+		}
 	})
 })
 

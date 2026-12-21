@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import {
 	existsSync,
 	mkdirSync,
@@ -12,7 +13,7 @@ import {
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { PassThrough } from "node:stream"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type {
 	AgentContext,
 	ContentChunk,
@@ -18376,6 +18377,36 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		})
 		return { parent: parentFake, child: childFake }
 	}
+
+	it("keeps the process alive when the deferred trust notification reads a malformed store", () => {
+		const malformed = '{"/private/project": true, "secret-store-content":'
+		writeFileSync(join(agentDir, "trust.json"), malformed)
+		const tsxCli = fileURLToPath(new URL("../../../node_modules/tsx/dist/cli.mjs", import.meta.url))
+		const scriptPath = join(agentDir, "deferred-trust-repro.mts")
+		const serverUrl = new URL("./server.ts", import.meta.url).href
+		writeFileSync(
+			scriptPath,
+			`import { KimchiAcpAgent } from ${JSON.stringify(serverUrl)};
+const agent = new KimchiAcpAgent(
+	{ notify: async () => {}, request: async () => ({ outcome: "cancelled" }) },
+	{ extensionFactories: [], agentDir: ${JSON.stringify(agentDir)} },
+);
+Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, projectTrustAnswered: false });
+Reflect.get(agent, "scheduleProjectTrustUpdate").call(agent, "s1");
+setImmediate(() => {
+	process.stdout.write("alive");
+	process.exit(0);
+});`,
+		)
+
+		const child = spawnSync(process.execPath, [tsxCli, scriptPath], { encoding: "utf8", timeout: 20_000 })
+
+		expect(child.status, child.stderr).toBe(0)
+		expect(child.stdout).toBe("alive")
+		expect(child.stderr).toContain("trust.json")
+		expect(child.stderr).toContain("Repair or remove")
+		expect(child.stderr).not.toContain("secret-store-content")
+	})
 
 	it("creation applies a persisted trust decision to both gates", async () => {
 		new ProjectTrustStore(agentDir).set(parentDir, true)
