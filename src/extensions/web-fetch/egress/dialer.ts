@@ -63,8 +63,10 @@ export interface DialResult {
 
 /**
  * Connects to a target after the egress policy allows it. Both secure and plain http targets go
- * through an upstream proxy with CONNECT to the validated numeric address, preserving the logical
- * Host in the origin-form request sent through the tunnel. A refused CONNECT fails closed.
+ * through an upstream proxy with CONNECT, preserving the logical Host in the origin-form request
+ * sent through the tunnel. CONNECT targets the validated numeric address by default, or the
+ * validated hostname when `policy.proxyHostnameConnect` is on.
+ * A refused CONNECT fails closed.
  */
 export async function dial(target: DialTarget, options: DialOptions): Promise<DialResult> {
 	const host = normalizeHost(target.host)
@@ -77,6 +79,7 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 	}
 	const proxyEnv = options.proxyEnv ?? resolveProxyEnv()
 	const proxy = proxyForTarget(proxyEnv, target)
+	const hostnameConnect = options.policy.proxyHostnameConnect ?? false
 
 	throwIfAborted(options.signal)
 	const block = checkHost(target.host, options.policy)
@@ -95,7 +98,9 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 
 	let originHost = literal
 	if (originHost === undefined) {
-		// The upstream proxy must not resolve the name: its answer could differ from the checked one.
+		// Resolve and validate locally in both modes. Numeric pinning keeps the upstream proxy from
+		// choosing a different address; the explicit hostname opt-in delegates the final resolution
+		// to a hostname-filtering proxy (for example a nono sandbox proxy).
 		const answers = await withAbort(lookupAnswers(lookup, host), options.signal)
 		if (answers.length === 0) throw dnsNotFound(host)
 		originHost = checkedAddresses(host, answers, options.policy)[0]
@@ -109,7 +114,8 @@ export async function dial(target: DialTarget, options: DialOptions): Promise<Di
 	if (proxy.protocol === "https:") {
 		socket = await connectProxyTLS(socket, proxyHost, proxySettingName(proxyEnv, target.secure), options)
 	}
-	return { socket: await connectTunnel(socket, originHost, target.port, proxyHeaders, options.signal) }
+	const tunnelHost = hostnameConnect && literal === undefined ? host : originHost
+	return { socket: await connectTunnel(socket, tunnelHost, target.port, proxyHeaders, options.signal) }
 }
 
 /**

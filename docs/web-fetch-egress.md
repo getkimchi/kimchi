@@ -361,29 +361,47 @@ When a proxy applies to the target, `dial()`:
 3. Selects the first validated address only after every answer has passed.
    A literal target uses its canonical validated address.
 4. Connects to the proxy, over TLS for an `https://` proxy. Both http and
-   https targets use `CONNECT` with the validated numeric address and port.
-   The client then sends an origin-form request through that tunnel.
+   https targets use `CONNECT`; the authority is the validated numeric address
+   by default (see the hostname opt-in below). The client then sends an
+   origin-form request through that tunnel.
+
+   Setting `KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT=1` (or `true`) opts into
+   CONNECTing with the validated hostname instead. Kimchi still resolves the
+   hostname locally and applies the address policy to every answer before the
+   CONNECT; the upstream proxy then resolves the name for the final
+   connection. Use this with hostname-filtering proxies such as the nono
+   sandbox proxy, which match `CONNECT <hostname>:port` against a domain
+   allowlist and reject numeric targets. It trades the proxy-side DNS pinning
+   guarantee for compatibility: the proxy's answer is not pinned to the
+   locally checked address, so enable it only when the proxy is trusted to
+   enforce its own destination policy. Literal IP targets are still sent as
+   canonical numeric addresses. This is an operator-level environment opt-in
+   only; it is never read from project config.
 
 The original hostname remains in the HTTP `Host` header and in TLS
-`servername`/certificate verification. The upstream proxy therefore routes to
-the address kimchi checked, while the origin sees the logical host and the
-browser/native client authenticates the expected certificate name. Plain HTTP
+`servername`/certificate verification. In the default numeric mode the
+upstream proxy therefore routes to the address kimchi checked, while the
+origin sees the logical host and the browser/native client authenticates the
+expected certificate name. Plain HTTP
 cannot safely use absolute-form with the numeric address: RFC 9112 section
 3.2.2 requires a proxy to ignore the received `Host` and generate a replacement
 from the absolute-form target, which would make the origin see the numeric
 address. A failed numeric `CONNECT` is not retried with the original hostname
 or with absolute-form.
 
-This mode requires working local DNS and a proxy that can route numeric IPv4
-or IPv6 destinations and accepts `CONNECT` to the origin's port, including
-non-443 ports. Some proxies (Squid with its default `CONNECT` ACL) refuse
-non-443 destinations; that refusal fails closed without a hostname or
+The default numeric mode requires working local DNS and a proxy that can route
+numeric IPv4 or IPv6 destinations and accepts `CONNECT` to the origin's port,
+including non-443 ports. Some proxies (Squid with its default `CONNECT` ACL)
+refuse non-443 destinations; that refusal fails closed without a hostname or
 absolute-form fallback. Selecting the first validated answer can reduce
 availability when that address is unreachable through the proxy even though a
 later answer would work. These constraints fail closed rather than restoring
-an unchecked hostname request.
+an unchecked hostname request. In the hostname opt-in mode the proxy must
+accept `CONNECT <hostname>:port`; kimchi still requires working local DNS and
+applies the same local address checks before the CONNECT.
 
-There is no separate "trust the proxy's DNS" mode. Setting an ordinary
+Apart from the explicit `KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT` opt-in
+above, there is no separate "trust the proxy's DNS" mode. Setting an ordinary
 `HTTP_PROXY`/`HTTPS_PROXY` variable selects forwarding; it is not operator
 evidence that the proxy enforces kimchi's destination-address policy and does
 not relax that policy.
@@ -440,7 +458,8 @@ failed `web_fetch` result. Nothing changes between turns or on replay.
 - `egress/dialer.test.ts`: the same table through the real dialer, DNS
   pinning, mixed DNS answers, the IPv4/IPv6 connection race, and numeric
   upstream-proxy binding, including DNS-failure and divergent-resolution
-  cases with zero private-sink connections.
+  cases with zero private-sink connections, plus the
+  `KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT` hostname-CONNECT opt-in.
 - `egress/http-client.test.ts`: redirects to blocked targets, with a check
   that the internal test server gets zero requests. Also https to an IP
   address, numeric `CONNECT` tunnels with original Host/SNI, and bodies that
