@@ -896,6 +896,27 @@ def reconciliation_status_path(home):
     return os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
 
 
+def reconcile_log_summary(home, limit=8):
+    """Distinct messages from the run's work-attribution diagnostics log, with counts.
+
+    The product writes one timestamped line per message (the opt-in NODE_DEBUG
+    log); continuation lines are stack traces and are skipped. Messages are
+    truncated so a record stays small."""
+    path = os.path.join(home, ".config", "kimchi", "harness", "logs", "work-attribution.log")
+    counts = {}
+    try:
+        with open(path, errors="replace") as handle:
+            for line in handle:
+                parts = line.split(" ", 2)
+                if len(parts) < 3 or not parts[0][:1].isdigit():
+                    continue
+                message = parts[2].strip()[:160]
+                counts[message] = counts.get(message, 0) + 1
+    except OSError:
+        return None
+    return dict(sorted(counts.items(), key=lambda item: -item[1])[:limit])
+
+
 def observed_reconciliation_mode(home, pid):
     path = reconciliation_status_path(home)
     try:
@@ -1079,6 +1100,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
         for outcome in PASS_OUTCOMES:
             res[f"passes_{outcome}"] = (sum(1 for p in exits if p["outcome"] == outcome)
                                          if exits else None)
+        res["reconcile_log"] = reconcile_log_summary(env["HOME"])
         cleanup(tp, pid, sampler, cg)
     res.update(observed_reconciliation_mode(env["HOME"], pid))
     res["home_bytes"] = home_footprint(env["HOME"])
@@ -1264,6 +1286,10 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
     env = child_env(home, base_url, tmpdir, binary)
     if scenario == "ledger":
         env["KIMCHI_PERF_EXPECTED_REQUEST_COUNT"] = str(expected_requests)
+        # Opt-in product diagnostics: one line per failed reconcile pass naming the
+        # channel error (a 3 s budget overrun says "time limit exceeded"). Debug
+        # writes only happen on error paths, so the cost is negligible.
+        env["NODE_DEBUG"] = "kimchi:work-attribution"
         env["KIMCHI_PERF_FIXTURE_GENERATION"] = (
             fixtures.LEDGER_GENERATION if records == LEDGER_RECORDS
             else f"ledger-heavy-scaled:{records}:{journals}:{outbox_events}" )
@@ -1817,6 +1843,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         failures.append("ledger: pass outcome outside {completed,failed,canceled}")
                     elif sum(r.get(f"passes_{o}") or 0 for o in PASS_OUTCOMES) != len(r["passes"]):
                         failures.append("ledger: pass summary counts do not match the observed passes")
+                    if "reconcile_log" not in r:
+                        failures.append("ledger: record lacks reconcile_log")
                     if "keylat_p95_ms" not in r:
                         failures.append("ledger: no keystroke samples parsed")
                     if not r.get("appended", 0):
