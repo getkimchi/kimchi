@@ -347,6 +347,14 @@ legacy batch is acknowledged, and the larger legacy backlog plus a small
 foreign-account backlog remain pending (about 80% overall). A later actual
 response must advance a request claim to revision 2 without forking it.
 
+Every seeded HOME pre-installs placeholder `fd`/`rg` binaries in the agent
+`bin/` directory (`seed_managed_tools`). At startup the TUI ensures both
+tools and downloads them when they are missing, and that network download's
+writes were only counted when a sample caught its short-lived `tar` child —
+moving `session.disk_w_mb` by up to a third between runs. The scenarios
+never call the grep/find tools, so the placeholders remove the download at
+no measured cost.
+
 Warm-home reuse is scoped by executable, harness source, repository/worktree,
 API endpoint, and fixture generation. Every copy must have complete projections
 and cursors, priced evidence, an exact summary of the seeded request sequence
