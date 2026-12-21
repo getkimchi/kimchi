@@ -28,9 +28,19 @@ const { existsSync } = require("node:fs")
 
 const WAL_RETRY_ATTEMPTS = 100
 const WAL_RETRY_DELAY_MS = 10
+const WAL_RETRY_BUDGET_MS = 10_000
 const walRetryWait = new Int32Array(new SharedArrayBuffer(4))
 
+function waitForWalRetry() {
+	try {
+		Atomics.wait(walRetryWait, 0, 0, WAL_RETRY_DELAY_MS)
+	} catch {
+		// A runtime that disallows blocking waits still retries immediately.
+	}
+}
+
 function enableWal(db) {
+	const deadline = performance.now() + WAL_RETRY_BUDGET_MS
 	for (let attempt = 0; ; attempt++) {
 		try {
 			db.exec("PRAGMA journal_mode=WAL")
@@ -38,8 +48,8 @@ function enableWal(db) {
 		} catch (error) {
 			const busy =
 				error?.code === "SQLITE_BUSY" || error?.code === "SQLITE_LOCKED" || /locked|busy/i.test(String(error))
-			if (!busy || attempt >= WAL_RETRY_ATTEMPTS) throw error
-			Atomics.wait(walRetryWait, 0, 0, WAL_RETRY_DELAY_MS)
+			if (!busy || attempt >= WAL_RETRY_ATTEMPTS || performance.now() >= deadline) throw error
+			waitForWalRetry()
 		}
 	}
 }
