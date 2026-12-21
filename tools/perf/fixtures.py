@@ -32,6 +32,10 @@ import uuid
 NS = uuid.UUID("b3a1c0de-0000-4000-8000-000000000000")
 BASE_MS = 1793232000000  # 2026-10-29T00:00:00Z: deterministic, within the current billing window
 LEDGER_GENERATION = "ledger-heavy-v2"
+# Fixed-work ledger view: the same retained outbox history and a smaller record/
+# journal profile whose reconcile passes fit the product's 3 s pass budget on
+# the slower CI CPU. Its own generation so its budgets stay separate.
+LEDGER_WORK_GENERATION = "ledger-work-v1"
 
 LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

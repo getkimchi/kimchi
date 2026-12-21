@@ -15,7 +15,8 @@
   "ledger_generation": "ledger-heavy-v2",
   "reconcile_mode": "worker",
   "source_sha": "7ac26df906a084062d57e9349bc2ec46d1fc3dd3",
-  "harness_sha": "7ac26df906a084062d57e9349bc2ec46d1fc3dd3"
+  "harness_sha": "7ac26df906a084062d57e9349bc2ec46d1fc3dd3",
+  "ledger_work_generation": "ledger-work-v1"
  },
  "cold": {
   "keylat_max_ms": {
@@ -60,14 +61,6 @@
   }
  },
  "ledger": {
-  "instr": {
-   "limit": 203237503241,
-   "budget_note": "per-pass ledger re-reads at production record counts"
-  },
-  "read_mb": {
-   "limit": 14053,
-   "budget_note": "per-pass re-reads of the scaled ledger (whole process tree; real-disk runners; page-cache-immune twin of instr)"
-  },
   "keylat_p95_ms": {
    "limit": 50.0,
    "budget_note": "keystroke echo latency while reconcile passes run over the big ledger; absolute event-loop-hold detector (the user-reported stall class)"
@@ -79,6 +72,24 @@
   "peak_mem_mb": {
    "limit": 6123.0,
    "budget_note": "cgroup memory.peak usage high-water across the process tree"
+  },
+  "indexes_missing": {
+   "limit": 0.0,
+   "budget_note": "additive ledger indexes the post-run census does not show (pre-incremental re-scan class); an absent census fails closed"
+  }
+ },
+ "ledger_work": {
+  "instr": {
+   "limit": 100000000000.0,
+   "budget_note": "work to reconcile one batch of appended ledger receipts (per-pass re-reads)"
+  },
+  "read_mb": {
+   "limit": 10000.0,
+   "budget_note": "whole-tree bytes read while reconciling one batch of appended receipts"
+  },
+  "passes_failed": {
+   "limit": 0.0,
+   "budget_note": "reconcile passes that failed in the measured batches (budget or channel failure)"
   }
  },
  "idle": {
