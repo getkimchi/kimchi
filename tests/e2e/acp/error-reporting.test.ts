@@ -179,6 +179,25 @@ export default (pi) => {
 		for (const seed of [PROMPT_SEED, PROVIDER_SEED, API_KEY_SEED, current.homeDir]) expect(raw).not.toContain(seed)
 	})
 
+	it("records a normal exit locally without sending run counts", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-run-counts", "USER_CHOICE")
+		await newSession(current, current.workDir)
+		await stopThroughStdin(current)
+
+		const runCountsDir = join(current.homeDir, ".config", "kimchi", "harness", "report-runs")
+		const files = readdirSync(runCountsDir)
+		expect(files).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(runCountsDir, files[0]), "utf8"))).toEqual({
+			v: 1,
+			account: expect.stringMatching(/^[A-Za-z0-9]{0,128}$/),
+			hour: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/),
+			release: expect.any(String),
+			channel: expect.stringMatching(/^(release|canary|dev|unknown)$/),
+			outcome: "exited",
+		})
+		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
+	})
+
 	it("sends nothing when organization policy forces reporting off", async () => {
 		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-force-off", "FORCE_OFF")
 		await runThreeFailures(current)

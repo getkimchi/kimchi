@@ -83,6 +83,11 @@ describe("reporting startup", () => {
 		startReporting(options("dev"))
 		expect(initReportingMock).toHaveBeenCalledTimes(1)
 		const reporting = initReportingMock.mock.calls[0][0] as ReportingOptions
+		expect(reporting).toMatchObject({
+			release: "dev",
+			channel: "dev",
+			runCountsDir: expect.stringMatching(/report-runs$/),
+		})
 		expect(reporting.facts()).toMatchObject({ version: "dev", channel: "dev", runMode: "tui" })
 		await reporting.loadDestination(() => true)
 		expect(createSentryDestinationMock).toHaveBeenCalledWith(

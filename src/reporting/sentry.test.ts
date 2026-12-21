@@ -342,6 +342,9 @@ describe("Sentry destination", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async (canSend) => {
 				const destination = createSentryDestination({
 					dsn: "http://public@localhost/1",
@@ -478,6 +481,89 @@ describe("Sentry destination", () => {
 		expect(raw).not.toContain("ip_address")
 		expect(raw).not.toContain("server_name")
 		expect(raw).not.toContain("server.address")
+	})
+})
+
+describe("Sentry run-count sessions", () => {
+	it("groups buckets by release and sends only validated aggregate fields", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.sendRunCounts?.([
+			{
+				hour: "2026-01-07T23:00:00.000Z",
+				release: "1.2.3",
+				channel: "release",
+				exited: 2,
+				errored: 1,
+				crashed: 0,
+			},
+			{
+				hour: "2026-01-07T22:00:00.000Z",
+				release: "1.2.3",
+				channel: "release",
+				exited: 0,
+				errored: 0,
+				crashed: 1,
+			},
+			{
+				hour: "2026-01-07T23:00:00.000Z",
+				release: "2.0.0",
+				channel: "release",
+				exited: 1,
+				errored: 0,
+				crashed: 0,
+			},
+		])
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "sessions")).toEqual([
+			{
+				attrs: { release: "1.2.3", environment: "release" },
+				aggregates: [
+					{
+						started: "2026-01-07T23:00:00.000Z",
+						exited: 2,
+						errored: 1,
+						did: "org-e2e",
+					},
+					{ started: "2026-01-07T22:00:00.000Z", crashed: 1, did: "org-e2e" },
+				],
+			},
+			{
+				attrs: { release: "2.0.0", environment: "release" },
+				aggregates: [{ started: "2026-01-07T23:00:00.000Z", exited: 1, did: "org-e2e" }],
+			},
+		])
+	})
+
+	it("skips malformed buckets and omits zero counts and an absent organization", async () => {
+		const subject = fixture()
+		const valid = {
+			hour: "2026-01-07T23:00:00.000Z",
+			release: "1.2.3",
+			channel: "release" as const,
+			exited: 1,
+			errored: 0,
+			crashed: 0,
+		}
+		subject.destination.sendRunCounts?.([
+			valid,
+			{ ...valid, release: "/private/path" },
+			{ ...valid, exited: -1 },
+			{ ...valid, crashed: 1.5 },
+			{ ...valid, hour: "2026-01-07T23:30:00.000Z" },
+		])
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "sessions")).toEqual([
+			{
+				attrs: { release: "1.2.3", environment: "release" },
+				aggregates: [{ started: "2026-01-07T23:00:00.000Z", exited: 1 }],
+			},
+		])
 	})
 })
 
@@ -776,6 +862,9 @@ describe("Sentry content boundaries", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async () => subject.destination,
 		})
 		for (const [index, { message }] of seeds.entries()) {
@@ -810,6 +899,9 @@ describe("Sentry content boundaries", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async () => subject.destination,
 		})
 		const error = new Error("unused")

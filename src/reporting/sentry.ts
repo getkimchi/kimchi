@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs"
 import {
+	type AggregationCounts,
 	createTransport,
 	type Event,
 	type Log,
@@ -12,6 +13,7 @@ import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanErrorCode, cleanErrorType, cleanReportFrame, frameInApp } from "./error-facts.js"
 import { isFixedErrorMessage } from "./fixed-messages.js"
 import {
+	type Channel,
 	cleanClientName,
 	cleanSessionId,
 	cleanSystemFacts,
@@ -371,11 +373,15 @@ function cleanBoundedNumber(maximum: number, minimum = 0): (value: unknown) => n
 		typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : undefined
 }
 
+function cleanRunCount(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined
+}
+
 function cleanSystemContextFact(key: keyof SystemFacts): (value: unknown) => string | number | undefined {
 	return (value) => cleanSystemFacts({ [key]: value })?.[key]
 }
 
-function cleanChannel(value: unknown): string | undefined {
+function cleanChannel(value: unknown): Channel | undefined {
 	return value === "release" || value === "canary" || value === "dev" || value === "unknown" ? value : undefined
 }
 
@@ -389,6 +395,12 @@ function cleanAppStartTime(value: unknown): string | undefined {
 	return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 		? value
 		: undefined
+}
+
+function cleanRunHour(value: unknown): string | undefined {
+	if (typeof value !== "string" || cleanAppStartTime(value) === undefined) return undefined
+	const date = new Date(value)
+	return date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0 ? value : undefined
 }
 
 const OS_CONTEXT: ContextAllowList = { name: cleanOsName, kernel_version: cleanVersion }
@@ -591,6 +603,8 @@ export interface SentryDestination extends ReportDestination {
 	inFlightRequests(): number
 }
 
+type RunAggregate = AggregationCounts & { did?: string }
+
 interface RequestOutcome {
 	complete: boolean
 	succeeded: boolean
@@ -696,6 +710,61 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		scope.setClient(client)
 		client.init()
 		return {
+			sendRunCounts(buckets) {
+				try {
+					let organizationId: string | undefined
+					try {
+						organizationId = cleanOrganizationId(options.organizationId?.())
+					} catch {
+						organizationId = undefined
+					}
+					const groups = new Map<string, { release: string; environment: Channel; aggregates: RunAggregate[] }>()
+					for (const bucket of buckets) {
+						try {
+							const release = cleanVersion(bucket.release)
+							const environment = cleanChannel(bucket.channel)
+							const started = cleanRunHour(bucket.hour)
+							const exited = cleanRunCount(bucket.exited)
+							const errored = cleanRunCount(bucket.errored)
+							const crashed = cleanRunCount(bucket.crashed)
+							if (
+								release === undefined ||
+								environment === undefined ||
+								started === undefined ||
+								exited === undefined ||
+								errored === undefined ||
+								crashed === undefined
+							)
+								continue
+							const aggregate: RunAggregate = {
+								started,
+								...(exited > 0 ? { exited } : {}),
+								...(errored > 0 ? { errored } : {}),
+								...(crashed > 0 ? { crashed } : {}),
+								...(organizationId !== undefined ? { did: organizationId } : {}),
+							}
+							const key = JSON.stringify([release, environment])
+							const group = groups.get(key) ?? { release, environment, aggregates: [] }
+							group.aggregates.push(aggregate)
+							groups.set(key, group)
+						} catch {
+							// One invalid bucket does not affect the other buckets.
+						}
+					}
+					for (const group of groups.values()) {
+						try {
+							client.sendSession({
+								attrs: { release: group.release, environment: group.environment },
+								aggregates: group.aggregates,
+							})
+						} catch {
+							// A failed session group does not affect the other groups.
+						}
+					}
+				} catch {
+					// A failed session capture does not affect the observed run.
+				}
+			},
 			send(record) {
 				try {
 					let organizationId: string | undefined
