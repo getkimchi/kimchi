@@ -19,7 +19,7 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Gated scenarios, one per shipped regression class plus the nightly heavy-install ledger:
+Gated scenarios, one per shipped regression class plus the two nightly ledger lanes:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
@@ -27,7 +27,18 @@ Gated scenarios, one per shipped regression class plus the nightly heavy-install
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
-| `ledger` | 1M work records in ~1,000 journals, 600k retained outbox events across three accounts, live appends to the largest journal, 180 s | work units, MB read/written, peak MB, keystroke p95 | full-history reconciliation, delivery-status aggregation, journal-prefix event-loop holds |
+| `ledger` | 1M work records in ~1,000 journals, 600k retained outbox events across three accounts, live appends to the largest journal, 180 s | additive-index census, MB written, peak MB, keystroke p95 | missing additive indexes, write amplification, journal-prefix event-loop holds at production scale |
+| `ledger_work` | 250k work records in 250 journals, 600k retained outbox events across three accounts; 4 batches of 60 appended receipts | work units and MB read per appended batch (median), failed reconcile passes | per-pass full-history re-reads and delivery-status aggregation, measured as fixed work |
+
+The heavy `ledger` lane's window work sums (`window_instr`, `window_read_mb`)
+and its pass counts are advisory: at production record counts a reconcile
+pass exceeds the product's 3 s pass budget on the slower CI SoC, so a 180 s
+window only counts how many capped passes fit, and the number moves with
+CPU speed. `ledger_work` measures the same work as fixed batches: each
+batch appends 60 receipts and ends at the completed reconcile pass that
+imports them (after the receipt hashes are visible), so the work per batch
+does not move with CPU speed or pass scheduling. A failed pass during a
+measured batch, or a batch that cannot finish, fails the rep.
 
 The fake LLM server (`fakellm.py`) answers chat deterministically and
 rejects pr-cost snapshot uploads with HTTP 413 — the body-limit real
@@ -129,12 +140,13 @@ do not require the measured commit to equal that historical calibration commit.
 
 Pull request and local gate runs cover the `standard` scenario group
 (`cold`, `session`, `resume`, `idle`). Nightly perf-gate runs and calibration
-dispatches run `all`, adding the heavy `ledger` lane, so its budgets gate
-`master` nightly. `--scenarios` accepts `standard`, `all`, or any
-comma-separated scenario list. The ledger lane compares against the matching
-`ledger-heavy-v2` fixture generation and requires explicit measurement
-identities (CI supplies them). For a local same-tree comparison, provide
-them explicitly:
+dispatches run `all`, adding the heavy `ledger` lane and the fixed-work
+`ledger_work` lane, so their budgets gate `master` nightly. `--scenarios`
+accepts `standard`, `all`, or any comma-separated scenario list. The ledger
+lanes compare against their matching fixture generations (`ledger-heavy-v2`
+for `ledger`, `ledger-work-v1` for `ledger_work`) and require explicit
+measurement identities (CI supplies them). For a local same-tree
+comparison, provide them explicitly:
 
 ```sh
 KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
@@ -142,7 +154,7 @@ KIMCHI_PERF_HARNESS_SHA="$(git rev-parse HEAD)" \
 python3 tools/perf/gate.py --scenarios ledger
 ```
 
-The reconciliation mode is part of what the ledger lane measures. The
+The reconciliation mode is part of what both ledger lanes measure. The
 budgets are calibrated against the background worker, so a run that
 reconciled in the session instead measures a different implementation and
 its numbers are not comparable to those budgets. CI requests the worker
@@ -164,7 +176,7 @@ guards are always preserved.
 ```sh
 pnpm run build:binary
 pnpm run perf:gate          # standard group, compare medians to budgets
-pnpm run perf:gate --scenarios all  # all five scenarios, including the heavy ledger lane
+pnpm run perf:gate --scenarios all  # all six scenarios, including both ledger lanes
 pnpm run perf:budgets       # recalibrate measured scenarios from two green reps
 pnpm run perf:budgets --scenarios all  # recalibrate every scenario
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
@@ -178,7 +190,7 @@ Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
 asserts byte-identical output, runs the product's own validators over the
 aged fixture (`tools/perf/validate-fixture.ts`, needs bun), smoke-runs every
-scenario. The ledger lane asserts the seeded records are imported and the
+scenario. The ledger lanes assert the seeded records are imported and the
 additive indexes are present, and the aged reporting queue actually engaged
 (its state file is rewritten when the 413-rejected pass applies backoff).
 The CI workflow runs it as its first step, before the timed scenarios.
@@ -208,19 +220,22 @@ reason in the commit message.
 
 Budgets are architecture- and runner-class-specific: the workflow pins the
 Linux arm64 runner label, and `budgets.json` records the calibration
-context (arch, commit, runner, counter tier). Every gated work metric
-measured within ~1% on both SoCs that pool serves (`resume.work`
-78.4-79.3G on Neoverse-N2 and Neoverse-V3), so one set covers both; a
-different runner class still needs its own. The ratchet is stricter by
-design and accepts only nights on the most common CPU model, so a
-minority-SoC night is skipped rather than mixed into the week. The macOS
+context (arch, commit, runner, counter tier). A gated work metric must
+measure the same work on either SoC the pool serves: `resume` cuts its
+phases at READY and `ledger_work` ends each batch on the completed pass for
+that reason (`resume.work` measured 78.4-79.3G on Neoverse-N2 and
+Neoverse-V3). The heavy `ledger` window sums do not — they move with how
+many capped passes fit the window — which is why they are advisory. A
+different runner class still needs its own budget set. The ratchet is
+stricter by design and accepts only nights on the most common CPU model, so
+a minority-SoC night is skipped rather than mixed into the week. The macOS
 backend is for local runs only.
 
 ## Ratchet
 
 Budgets only go down, and a weekly workflow proposes the change.
 
-The perf gate runs every night on master at 02:43 UTC with all five
+The perf gate runs every night on master at 02:43 UTC with all six
 scenarios. Each run uploads a `perf-gate-runs` artifact with one JSONL per
 scenario, and the ratchet compares every gated scenario.
 
@@ -268,7 +283,7 @@ The rule:
     change;
   - has every rep of every scenario, all `ok`, with unique rep IDs;
   - has a positive, finite value for every ratcheted metric in every rep;
-  - for the ledger scenario, matches the budgets' fixture generation.
+  - for the ledger scenarios, matches the generation their budgets record.
 
   The run result itself is not checked. A night from a failed or
   cancelled run counts when its records meet these rules. A value over
