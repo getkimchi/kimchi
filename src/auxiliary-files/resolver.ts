@@ -11,6 +11,19 @@ function readPackageVersion(dir: string): string | undefined {
 	}
 }
 
+/** A kimchi source checkout: in-tree package.json keeps the unreleased placeholder version. */
+function isSourceCheckout(dir: string): boolean {
+	try {
+		const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
+			name?: unknown
+			version?: unknown
+		}
+		return pkg.name === "@kimchi-dev/cli" && pkg.version === "0.0.0"
+	} catch {
+		return false
+	}
+}
+
 /**
  * Version guard for the inherited-PI_PACKAGE_DIR escape hatch. A layout-valid
  * but stale inherited package dir (e.g. a 0.85-era user install exported into
@@ -92,4 +105,28 @@ export function resolveValidatedAuxiliaryFilesDir(
 		}
 	}
 	return primary
+}
+
+/**
+ * The PI_PACKAGE_DIR the CLI entrypoint runs with.
+ *
+ * Source runs resolve pi-mono's assets from the checkout's `src/` layout, and the
+ * release auxiliary-files validator only accepts the packaged `theme/` layout. Running
+ * it on a source checkout rejects the repo root and recovers to an installed
+ * `~/.local/share/kimchi`, where pi's `getThemesDir()` resolves `dist/modes/interactive/theme`
+ * (nonexistent) and opening `/settings` crashes. Packaged binaries keep the validated
+ * recovery and version guard for inherited and installed package dirs.
+ */
+export function resolveEntryPackageDir(
+	env: Record<string, string | undefined>,
+	homeDir: string,
+	execPath: string,
+	sourceRoot: string,
+): string {
+	if (isSourceCheckout(sourceRoot)) return sourceRoot
+	const inheritedPackageDir = env.PI_PACKAGE_DIR
+	const auxiliaryDir = resolveValidatedAuxiliaryFilesDir(env, homeDir, execPath)
+	return inheritedPackageDir
+		? pickPackageDirForBinary(auxiliaryDir, join(execPath, "..", "..", "share", "kimchi"))
+		: auxiliaryDir
 }

@@ -2,7 +2,12 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { pickPackageDirForBinary, resolveAuxiliaryFilesDir, resolveValidatedAuxiliaryFilesDir } from "./resolver.js"
+import {
+	pickPackageDirForBinary,
+	resolveAuxiliaryFilesDir,
+	resolveEntryPackageDir,
+	resolveValidatedAuxiliaryFilesDir,
+} from "./resolver.js"
 
 describe("resolveAuxiliaryFilesDir", () => {
 	// Whitespace in the home path is intentional: it would break if the resolver used string concatenation instead of path.join.
@@ -212,6 +217,72 @@ describe("resolveAuxiliaryFilesDir", () => {
 			const sibling = join(tmpBase, "sibling")
 			writePkg(sibling, "1.3.0")
 			expect(pickPackageDirForBinary(sibling, sibling)).toBe(sibling)
+		})
+	})
+
+	describe("resolveEntryPackageDir", () => {
+		let tmpBase: string
+
+		beforeEach(() => {
+			tmpBase = join(tmpdir(), `kimchi-resolver-entry-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+			mkdirSync(tmpBase, { recursive: true })
+		})
+
+		afterEach(() => {
+			rmSync(tmpBase, { recursive: true, force: true })
+		})
+
+		const makeValidAuxDir = (dir: string, version = "1.69.0") => {
+			mkdirSync(join(dir, "theme"), { recursive: true })
+			writeFileSync(join(dir, "package.json"), JSON.stringify({ version }))
+			writeFileSync(join(dir, "theme", "dark.json"), "{}")
+			writeFileSync(join(dir, "theme", "light.json"), "{}")
+		}
+
+		const makeSourceCheckout = (dir: string) => {
+			mkdirSync(join(dir, "src", "modes", "interactive", "theme"), { recursive: true })
+			writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@kimchi-dev/cli", version: "0.0.0" }))
+		}
+
+		it("keeps the source checkout even when an installed share dir is valid", () => {
+			const sourceCheckout = join(tmpBase, "checkout")
+			makeSourceCheckout(sourceCheckout)
+			const tmpHome = join(tmpBase, "home")
+			makeValidAuxDir(join(tmpHome, ".local", "share", "kimchi"))
+			const env = { PI_PACKAGE_DIR: sourceCheckout }
+			expect(resolveEntryPackageDir(env, tmpHome, join(tmpBase, "bin", "bun"), sourceCheckout)).toBe(sourceCheckout)
+		})
+
+		it("ignores an inherited installed PI_PACKAGE_DIR in a source run", () => {
+			const sourceCheckout = join(tmpBase, "checkout")
+			makeSourceCheckout(sourceCheckout)
+			const tmpHome = join(tmpBase, "home")
+			const installed = join(tmpHome, ".local", "share", "kimchi")
+			makeValidAuxDir(installed)
+			const env = { PI_PACKAGE_DIR: installed }
+			expect(resolveEntryPackageDir(env, tmpHome, join(tmpBase, "bin", "bun"), sourceCheckout)).toBe(sourceCheckout)
+		})
+
+		it("recovers a packaged run from an inherited source checkout to its share dir", () => {
+			const sourceCheckout = join(tmpBase, "checkout")
+			makeSourceCheckout(sourceCheckout)
+			const shareDir = join(tmpBase, "share", "kimchi")
+			makeValidAuxDir(shareDir)
+			const env = { PI_PACKAGE_DIR: sourceCheckout }
+			// The compiled bundle's module path has no checkout package.json.
+			expect(
+				resolveEntryPackageDir(env, join(tmpBase, "home"), join(tmpBase, "bin", "kimchi"), join(tmpBase, "bunfs")),
+			).toBe(shareDir)
+		})
+
+		it("recovers to the installed data dir for a packaged run with no sibling share dir", () => {
+			const tmpHome = join(tmpBase, "home")
+			const installed = join(tmpHome, ".local", "share", "kimchi")
+			makeValidAuxDir(installed)
+			const env = { PI_PACKAGE_DIR: join(tmpBase, "missing") }
+			expect(resolveEntryPackageDir(env, tmpHome, join(tmpBase, "bin", "kimchi-renamed"), join(tmpBase, "bunfs"))).toBe(
+				installed,
+			)
 		})
 	})
 })

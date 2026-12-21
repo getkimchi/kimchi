@@ -8,9 +8,10 @@
 
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { applyAgentDirEnv } from "./agent-dir.js"
-import { pickPackageDirForBinary, resolveValidatedAuxiliaryFilesDir } from "./auxiliary-files/resolver.js"
+import { resolveEntryPackageDir } from "./auxiliary-files/resolver.js"
 import { installProxyAgent } from "./http/proxy.js"
 import { installPasteInterceptor } from "./paste-interceptor.js"
 import { isProxyMode, runProxy } from "./ssh-proxy.js"
@@ -24,23 +25,17 @@ if (isProxyMode(rawArgv)) {
 	runProxy(rawArgv[rawArgv.indexOf("--ssh-proxy") + 1])
 }
 
-// An inherited PI_PACKAGE_DIR (e.g. kimchi started from inside another
-// pi/kimchi session, which exports its own package dir) can point at a source
-// checkout without the aux layout ('themes/' vs 'theme/'); the validated
-// resolver recovers to the binary-adjacent share dir in that case.
+// Source runs keep pi-mono's assets in the checkout (the dev preload points
+// PI_PACKAGE_DIR there); packaged binaries validate and recover an inherited
+// PI_PACKAGE_DIR (e.g. exported by a parent kimchi session) against the release
+// auxiliary layout, preferring their own version-matched share dir.
+const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 let auxiliaryDir: string
-const inheritedPackageDir = process.env.PI_PACKAGE_DIR
 try {
-	auxiliaryDir = resolveValidatedAuxiliaryFilesDir(process.env, homedir(), process.execPath)
+	auxiliaryDir = resolveEntryPackageDir(process.env, homedir(), process.execPath, sourceRoot)
 } catch (err) {
 	console.error((err as Error).message)
 	process.exit(1)
-}
-// If an inherited PI_PACKAGE_DIR drove the choice and it belongs to a
-// different kimchi version than the running binary, prefer the
-// binary-adjacent share dir so theme/wasm assets match this build.
-if (inheritedPackageDir) {
-	auxiliaryDir = pickPackageDirForBinary(auxiliaryDir, resolve(process.execPath, "..", "..", "share", "kimchi"))
 }
 process.env.PI_PACKAGE_DIR = auxiliaryDir
 
