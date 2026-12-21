@@ -251,7 +251,9 @@ describe("christmas working animator", () => {
 
 	afterEach(() => {
 		vi.useRealTimers()
-		delete process.env.KIMCHI_XMAS
+		// Restore the hermetic pin rather than deleting it, so a describe
+		// appended after this one stays season-off.
+		process.env.KIMCHI_XMAS = "off"
 		resetWorkingAnimatorForTest()
 	})
 

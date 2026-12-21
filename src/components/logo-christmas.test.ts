@@ -277,3 +277,35 @@ describe("LogoHeader christmas rendering", () => {
 		expect(lines.some((line) => stripAnsi(line).includes("/pr🎁ject"))).toBe(true)
 	})
 })
+
+describe("christmas + promo interop", () => {
+	beforeEach(() => {
+		process.env.KIMCHI_XMAS = "on"
+	})
+
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+	})
+
+	it("renders snow and the promo together without either corrupting the other", () => {
+		const header = new LogoHeader(createMockTheme(), {
+			getPromo: () => ({
+				label: "Remote workspaces:",
+				lines: ["Run Kimchi in an isolated and secure virtual machine."],
+			}),
+		})
+		for (let i = 0; i < 10; i++) header.tick()
+		const lines = header.render(120)
+
+		// The santa hat renders in the left cell...
+		expect(lines.some((line) => stripAnsi(line).includes("▄▄█████"))).toBe(true)
+		// ...the promo renders in the right cell, text intact (snow may land on
+		// blanks around it, never on its glyphs)...
+		expect(lines.some((line) => stripAnsi(line).includes("Remote workspaces:"))).toBe(true)
+		expect(lines.some((line) => stripAnsi(line).includes("isolated and secure virtual machine."))).toBe(true)
+		// ...and snow actually fell somewhere in the header.
+		expect(lines.some((line) => [...stripAnsi(line)].some((ch) => ch === "❄" || ch === "❅"))).toBe(true)
+		// No line exceeds the width (pi-tui fatal invariant).
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(120)
+	})
+})
