@@ -310,6 +310,34 @@ describe("following the checkout's PR", () => {
 		}
 	})
 
+	it("stops retrying a retryable authorship failure once the backoff budget is exhausted", async () => {
+		vi.useFakeTimers()
+		try {
+			vi.mocked(readPRWatchPreference).mockReturnValue(true)
+			vi.mocked(authoredBySignedInUser).mockRejectedValue(
+				new LookupError("GitHub lookup timed out. Kimchi will retry.", "retry"),
+			)
+			const { watcher, detect } = setup()
+			detect()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(1)
+			await vi.advanceTimersByTimeAsync(30_000)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(2)
+			await vi.advanceTimersByTimeAsync(60_000)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(3)
+			await vi.advanceTimersByTimeAsync(120_000)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(4)
+			await vi.advanceTimersByTimeAsync(600_000)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(4)
+			expect(watcher.add).not.toHaveBeenCalled()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	it("still watches someone else's PR read-only with --pr-watch", async () => {
 		const { watcher, detect } = setup({ readOnly: true })
 		detect({ ...pr, author: "someone-else" })

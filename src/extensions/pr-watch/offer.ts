@@ -61,6 +61,7 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 	const pendingAuthorship = new Set<string>()
 	const retrying = new Map<string, ReturnType<typeof setTimeout>>()
 	const retryAttempts = new Map<string, number>()
+	const exhausted = new Set<string>()
 	const ownership = new AbortController()
 
 	const report = (error: unknown) => {
@@ -111,8 +112,9 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 	function scheduleRetry(url: string): void {
 		if (disposed || retrying.has(url)) return
 		const attempt = retryAttempts.get(url) ?? 0
-		if (attempt >= MAX_AUTHORSHIP_RETRIES) {
+		if (attempt >= MAX_AUTHORSHIP_RETRIES || exhausted.has(url)) {
 			retryAttempts.delete(url)
+			exhausted.add(url)
 			return
 		}
 		retryAttempts.set(url, attempt + 1)
@@ -153,7 +155,8 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 				!handled.has(item.url) &&
 				!watcher.has(item.url) &&
 				!pendingAuthorship.has(item.url) &&
-				!retrying.has(item.url),
+				!retrying.has(item.url) &&
+				!exhausted.has(item.url),
 		)
 		if (!pr) return
 		if (readOnly) {
@@ -175,6 +178,7 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 			.then((mine) => {
 				pendingAuthorship.delete(pr.url)
 				retryAttempts.delete(pr.url)
+				exhausted.delete(pr.url)
 				if (disposed) return
 				authored.set(pr.url, mine)
 				if (!mine) {
@@ -235,6 +239,7 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 			for (const timer of retrying.values()) clearTimeout(timer)
 			retrying.clear()
 			retryAttempts.clear()
+			exhausted.clear()
 			unsubscribe()
 			unsubscribeWork()
 		},
