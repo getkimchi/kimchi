@@ -65,6 +65,7 @@ function make(
 			deps: {
 				prepareNote: async (text: string) => text,
 				collect: () => [],
+				context: () => ({}),
 				send: async () => "sent" as const,
 				save: () => "/tmp/report.txt",
 				gateState: () => "allowed" as const,

@@ -74,6 +74,7 @@ function make(
 		note?: string
 		rows?: number
 		diagnostics?: ReportScreenDeps["collect"]
+		context?: ReportScreenDeps["context"]
 		prepareNote?: ReportScreenDeps["prepareNote"]
 		send?: () => Promise<SendResult>
 		now?: () => number
@@ -97,6 +98,7 @@ function make(
 				{ key: "version", label: "Kimchi version", value: "1.2.3" },
 				{ key: "reason", label: "Model request", value: "bad_request" },
 			]),
+		context: overrides.context ?? (() => ({})),
 		send: overrides.send ? vi.fn(overrides.send) : vi.fn(async (): Promise<SendResult> => "sent"),
 		save: vi.fn(() => "/tmp/kimchi-report.txt"),
 		gateState: vi.fn(() => overrides.gate ?? "allowed"),
@@ -496,6 +498,74 @@ describe("ReportScreenComponent — user gate", () => {
 })
 
 describe("ReportScreenComponent — scrolling and complete review", () => {
+	it("pages through and sends all four reviewed context additions", async () => {
+		const context: ReturnType<ReportScreenDeps["context"]> = {
+			organizationId: "org_screen_test",
+			system: {
+				osRelease: "25.6.0",
+				cpuCount: 8,
+				memoryGb: 16,
+				runtime: "node",
+				runtimeVersion: "22.14.0",
+				uptimeSeconds: 3600,
+				rssMb: 512,
+				heapUsedMb: 128,
+				terminalColumns: 120,
+				terminalRows: 40,
+			},
+			session: {
+				model: "kimi-k3.1-pro",
+				thirdPartyProvider: false,
+				thinkingLevel: "high",
+				subagent: false,
+				turnCount: 3,
+				toolCount: 4,
+				toolFailures: 1,
+				compactions: 1,
+				contextPercent: 42,
+			},
+			trail: [
+				{ at: "2026-01-08T00:00:00.000Z", kind: "turn_started", values: {} },
+				{
+					at: "2026-01-08T00:00:01.000Z",
+					kind: "model_response",
+					values: { status: 400 },
+				},
+			],
+		}
+		const { component, deps } = make({ context: () => context, rows: 20 })
+		await review(component)
+		const pages: string[] = []
+		for (let page = 0; page < 30; page++) {
+			pages.push(textOf(component, 140))
+			if (!hasReportDownMark(component, 140)) break
+			component.handleInput(PAGE_DOWN)
+		}
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0] as UserReport
+		expect(sent.organizationId).toBe(context.organizationId)
+		expect(sent.system).toEqual(context.system)
+		expect(sent.session).toEqual(context.session)
+		expect(sent.trail).toEqual(context.trail)
+		const shown = pages.join("\n")
+		for (const line of formatUserReport(sent)) expect(shown).toContain(line)
+	})
+
+	it("opens and sends the old report shape when context collection throws", async () => {
+		const { component, deps } = make({
+			context: () => {
+				throw new Error("context unavailable")
+			},
+		})
+		await review(component)
+		expect(textOf(component)).toContain("This is everything that will be sent")
+		component.handleInput(ENTER)
+		await flush()
+		const sent = vi.mocked(deps.send).mock.calls[0]?.[0] as UserReport
+		for (const key of ["organizationId", "system", "session", "trail"]) expect(sent).not.toHaveProperty(key)
+	})
+
 	it("claims the page keys on the review only", async () => {
 		let now = 0
 		const { component } = make({

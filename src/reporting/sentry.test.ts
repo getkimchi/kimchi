@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent, toLog } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent, toFeedback, toLog } from "./sentry.js"
 import { resetSessionTrailForTests } from "./session-trail.js"
 import { setSourceFilesForTests } from "./source-files.js"
 import { buildUserReport, formatUserReport, prepareNote, type UserReport } from "./user-report.js"
@@ -92,6 +92,16 @@ function userReport(message = "The /model command doesn't switch"): UserReport {
 			{ key: "contextPercent", label: "Context used", value: 42 },
 			{ key: "extendedKeyboard", label: "Extended keyboard", value: false },
 		],
+	})
+}
+
+function fullUserReport(): UserReport {
+	return buildUserReport({
+		...userReport(),
+		organizationId: "org_123",
+		system: facts().system,
+		session: sessionFacts(),
+		trail: trail(),
 	})
 }
 
@@ -511,6 +521,80 @@ describe("Sentry destination", () => {
 })
 
 describe("confirmed user feedback", () => {
+	it("maps the full reviewed report to exactly the declared feedback fields", () => {
+		const subject = fullUserReport()
+		const event = toFeedback(subject)
+		expect(event.user).toEqual({ id: "org_123" })
+		expect(event.tags).toMatchObject({ organizationId: "org_123" })
+		expect(event.breadcrumbs).toEqual(toEvent(record({ trail: trail() })).breadcrumbs)
+		expect(event.contexts).toEqual({
+			feedback: { message: subject.message, source: "kimchi-report" },
+			os: { name: "macOS", kernel_version: "25.6.0" },
+			device: { processor_count: 8, memory_size: 16 * 2 ** 30 },
+			runtime: { name: "node", version: "22.14.0" },
+			app: {
+				app_memory: 512 * 2 ** 20,
+				app_start_time: new Date(Date.parse(NOW) - 3600 * 1000).toISOString(),
+			},
+			harness: {
+				uptime_seconds: 3600,
+				heap_used_mb: 128,
+				terminal_columns: 120,
+				terminal_rows: 40,
+				...expectedSessionContext(),
+			},
+		})
+	})
+
+	it("rebuilds feedback contexts, user, and breadcrumbs from their allowlists", () => {
+		const subject = toFeedback(fullUserReport())
+		const timestamp = Date.parse(NOW) / 1000
+		const stuffed = {
+			...subject,
+			user: { ...subject.user, email: ["private", "example.com"].join("@"), username: "private" },
+			contexts: {
+				...subject.contexts,
+				unknown: { value: "private" },
+				os: { ...subject.contexts?.os, unknown: "private" },
+			},
+			breadcrumbs: [
+				{ timestamp, category: "unknown", data: {} },
+				{ timestamp, category: "turn_started", message: "private", data: {} },
+			],
+		} as Parameters<typeof scrubFeedback>[0]
+		const cleaned = scrubFeedback(stuffed)
+		expect(cleaned?.user).toEqual({ id: "org_123" })
+		expect(cleaned?.contexts).not.toHaveProperty("unknown")
+		expect(cleaned?.contexts?.os).toEqual({ name: "macOS", kernel_version: "25.6.0" })
+		expect(cleaned?.breadcrumbs).toEqual([
+			{ timestamp, category: "turn_started", type: "default", level: "info", data: {} },
+		])
+		expect(cleaned?.breadcrumbs?.[0]).not.toHaveProperty("message")
+	})
+
+	it("keeps the old feedback shape when the four additions are absent", () => {
+		const event = scrubFeedback(toFeedback(userReport()))
+		expect(event?.user).toBeUndefined()
+		expect(event?.breadcrumbs).toBeUndefined()
+		expect(Object.keys(event?.contexts ?? {})).toEqual(["feedback"])
+	})
+
+	it("adds exactly the four reviewed values to a full diagnostics attachment", async () => {
+		const report = fullUserReport()
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "attachment")).toEqual([
+			{
+				...Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value])),
+				organizationId: report.organizationId,
+				system: report.system,
+				session: report.session,
+				trail: report.trail,
+			},
+		])
+	})
+
 	it("writes one feedback event and one diagnostics attachment with exactly the reviewed content", async () => {
 		const secret = "sk-exampleSeed1234567890"
 		const { message } = await prepareNote(

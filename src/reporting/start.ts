@@ -17,7 +17,7 @@ function readSystemFact<K extends keyof SystemFacts>(system: SystemFacts, key: K
 	}
 }
 
-function gatherSystemFacts(): SystemFacts | undefined {
+export function gatherSystemFacts(): SystemFacts | undefined {
 	const system: SystemFacts = {}
 	readSystemFact(system, "osRelease", release)
 	readSystemFact(system, "cpuCount", () => cpus().length)
@@ -32,6 +32,15 @@ function gatherSystemFacts(): SystemFacts | undefined {
 	readSystemFact(system, "terminalColumns", () => (process.stdout.isTTY ? process.stdout.columns : undefined))
 	readSystemFact(system, "terminalRows", () => (process.stdout.isTTY ? process.stdout.rows : undefined))
 	return cleanSystemFacts(system)
+}
+
+export function currentOrganizationId(): string | undefined {
+	try {
+		const policy = getOrgPolicyStatus()
+		return policy.kind === "fresh" || policy.kind === "cached" ? policy.orgId : undefined
+	} catch {
+		return undefined
+	}
 }
 
 export function startReporting(options: {
@@ -74,14 +83,7 @@ export function startReporting(options: {
 					release: options.version,
 					environment: channel,
 					canSend,
-					organizationId: () => {
-						try {
-							const policy = getOrgPolicyStatus()
-							return policy.kind === "fresh" || policy.kind === "cached" ? policy.orgId : undefined
-						} catch {
-							return undefined
-						}
-					},
+					organizationId: currentOrganizationId,
 					...(sinkPath !== undefined ? { sinkPath } : {}),
 				})
 			},

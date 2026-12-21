@@ -65,6 +65,10 @@ export function cleanSessionId(x: unknown): string | undefined {
 	return typeof x === "string" && UUID.test(x) ? x : undefined
 }
 
+export function cleanOrganizationId(value: unknown): string | undefined {
+	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
+}
+
 export function cleanTraceId(x: unknown): string | undefined {
 	return typeof x === "string" && TRACE_ID.test(x) && !/^0{32}$/i.test(x) ? x.toLowerCase() : undefined
 }
