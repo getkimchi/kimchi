@@ -9,6 +9,14 @@ import {
 	resolveValidatedAuxiliaryFilesDir,
 } from "./resolver.js"
 
+/** Valid release auxiliary layout: package.json + theme/dark.json + theme/light.json. */
+const makeValidAuxDir = (dir: string, version = "1.69.0") => {
+	mkdirSync(join(dir, "theme"), { recursive: true })
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ version }))
+	writeFileSync(join(dir, "theme", "dark.json"), "{}")
+	writeFileSync(join(dir, "theme", "light.json"), "{}")
+}
+
 describe("resolveAuxiliaryFilesDir", () => {
 	// Whitespace in the home path is intentional: it would break if the resolver used string concatenation instead of path.join.
 	const home = "/home alice"
@@ -90,14 +98,6 @@ describe("resolveAuxiliaryFilesDir", () => {
 
 	describe("resolveValidatedAuxiliaryFilesDir", () => {
 		let tmpBase: string
-
-		// Valid aux layout: package.json + theme/dark.json + theme/light.json
-		const makeValidAuxDir = (dir: string) => {
-			mkdirSync(join(dir, "theme"), { recursive: true })
-			writeFileSync(join(dir, "package.json"), "{}")
-			writeFileSync(join(dir, "theme", "dark.json"), "{}")
-			writeFileSync(join(dir, "theme", "light.json"), "{}")
-		}
 
 		beforeEach(() => {
 			tmpBase = join(tmpdir(), `kimchi-resolver-validated-test-${process.pid}`)
@@ -232,13 +232,6 @@ describe("resolveAuxiliaryFilesDir", () => {
 			rmSync(tmpBase, { recursive: true, force: true })
 		})
 
-		const makeValidAuxDir = (dir: string, version = "1.69.0") => {
-			mkdirSync(join(dir, "theme"), { recursive: true })
-			writeFileSync(join(dir, "package.json"), JSON.stringify({ version }))
-			writeFileSync(join(dir, "theme", "dark.json"), "{}")
-			writeFileSync(join(dir, "theme", "light.json"), "{}")
-		}
-
 		const makeSourceCheckout = (dir: string) => {
 			mkdirSync(join(dir, "src", "modes", "interactive", "theme"), { recursive: true })
 			writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@kimchi-dev/cli", version: "0.0.0" }))
@@ -283,6 +276,21 @@ describe("resolveAuxiliaryFilesDir", () => {
 			expect(resolveEntryPackageDir(env, tmpHome, join(tmpBase, "bin", "kimchi-renamed"), join(tmpBase, "bunfs"))).toBe(
 				installed,
 			)
+		})
+
+		it("does not treat a packaged binary as a source checkout", () => {
+			const sourceCheckout = join(tmpBase, "checkout")
+			makeSourceCheckout(sourceCheckout)
+			const shareDir = join(tmpBase, "share", "kimchi")
+			makeValidAuxDir(shareDir)
+			expect(
+				resolveEntryPackageDir(
+					{ PI_PACKAGE_DIR: sourceCheckout },
+					join(tmpBase, "home"),
+					join(tmpBase, "bin", "kimchi"),
+					sourceCheckout,
+				),
+			).toBe(shareDir)
 		})
 	})
 })

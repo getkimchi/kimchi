@@ -8,12 +8,12 @@
 
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { resolve } from "node:path"
 import { applyAgentDirEnv } from "./agent-dir.js"
 import { resolveEntryPackageDir } from "./auxiliary-files/resolver.js"
 import { installProxyAgent } from "./http/proxy.js"
 import { installPasteInterceptor } from "./paste-interceptor.js"
+import { SOURCE_ROOT } from "./source-checkout.js"
 import { isProxyMode, runProxy } from "./ssh-proxy.js"
 import { isPackagedBinaryExecPath } from "./update/packaged-binary.js"
 
@@ -29,10 +29,9 @@ if (isProxyMode(rawArgv)) {
 // PI_PACKAGE_DIR there); packaged binaries validate and recover an inherited
 // PI_PACKAGE_DIR (e.g. exported by a parent kimchi session) against the release
 // auxiliary layout, preferring their own version-matched share dir.
-const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 let auxiliaryDir: string
 try {
-	auxiliaryDir = resolveEntryPackageDir(process.env, homedir(), process.execPath, sourceRoot)
+	auxiliaryDir = resolveEntryPackageDir(process.env, homedir(), process.execPath, SOURCE_ROOT)
 } catch (err) {
 	console.error((err as Error).message)
 	process.exit(1)

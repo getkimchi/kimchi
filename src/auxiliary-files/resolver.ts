@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { isSourceCheckout } from "../source-checkout.js"
+import { isPackagedBinaryExecPath } from "../update/packaged-binary.js"
 import { validateAuxiliaryFiles } from "./validator.js"
 
 function readPackageVersion(dir: string): string | undefined {
@@ -8,19 +10,6 @@ function readPackageVersion(dir: string): string | undefined {
 		return typeof pkg.version === "string" && pkg.version !== "" ? pkg.version : undefined
 	} catch {
 		return undefined
-	}
-}
-
-/** A kimchi source checkout: in-tree package.json keeps the unreleased placeholder version. */
-function isSourceCheckout(dir: string): boolean {
-	try {
-		const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
-			name?: unknown
-			version?: unknown
-		}
-		return pkg.name === "@kimchi-dev/cli" && pkg.version === "0.0.0"
-	} catch {
-		return false
 	}
 }
 
@@ -123,7 +112,7 @@ export function resolveEntryPackageDir(
 	execPath: string,
 	sourceRoot: string,
 ): string {
-	if (isSourceCheckout(sourceRoot)) return sourceRoot
+	if (!isPackagedBinaryExecPath(execPath) && isSourceCheckout(sourceRoot)) return sourceRoot
 	const inheritedPackageDir = env.PI_PACKAGE_DIR
 	const auxiliaryDir = resolveValidatedAuxiliaryFilesDir(env, homeDir, execPath)
 	return inheritedPackageDir

@@ -73,9 +73,9 @@ describe("getDetectedVersion", () => {
 	})
 
 	it("reports dev for a source run even when the package dir reports a release", async () => {
-		// entry.ts points PI_PACKAGE_DIR at an installed release's share dir when the
-		// checkout's resources aren't built: getVersion() then reports that release
-		// while the code runs from source (this test runs from the kimchi checkout).
+		// PI_PACKAGE_DIR can be overridden to an installed release's share dir:
+		// getVersion() then reports that release while the code runs from source
+		// (this test runs from the kimchi checkout).
 		const tmpDir = mkdtempSync(resolve(tmpdir(), "kimchi-test-"))
 		writeFileSync(resolve(tmpDir, "package.json"), JSON.stringify({ name: "kimchi-test", version: "1.2.3" }))
 		vi.stubEnv("PI_PACKAGE_DIR", tmpDir)
