@@ -12,6 +12,8 @@ import {
 } from "../../reporting/report.js"
 import { offerReport } from "../../reporting/report-offers.js"
 import { saveReport } from "../../reporting/save-report.js"
+import { sessionSnapshot } from "../../reporting/session-trail.js"
+import { currentOrganizationId, gatherSystemFacts } from "../../reporting/start.js"
 import { prepareNote } from "../../reporting/user-report.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { listenToMcpStatus, type McpCounts, summarizeMcpSnapshot } from "../status/index.js"
@@ -105,6 +107,27 @@ export default function reportExtension(pi: ExtensionAPI): void {
 				},
 				{ homeDir: homedir(), userName, hostName: hostname(), gitUserName: await gitUserName(ctx), signal },
 			)
+		},
+		context: (ctx) => {
+			let organizationId: ReturnType<typeof currentOrganizationId>
+			try {
+				organizationId = currentOrganizationId()
+			} catch {
+				// Other facts remain available when the organisation cannot be read.
+			}
+			let system: ReturnType<typeof gatherSystemFacts>
+			try {
+				system = gatherSystemFacts()
+			} catch {
+				// Other facts remain available when system facts cannot be read.
+			}
+			let snapshot: ReturnType<typeof sessionSnapshot> = {}
+			try {
+				snapshot = sessionSnapshot(ctx.sessionManager.getSessionId())
+			} catch {
+				// Other facts remain available when session facts cannot be read.
+			}
+			return { organizationId, system, ...snapshot }
 		},
 		send: (report) => sendUserReport(report),
 		save: (report, unchecked) =>

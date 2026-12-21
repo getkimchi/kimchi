@@ -1,7 +1,9 @@
 import { describeError } from "./error-facts.js"
 import type { GateState, ReportingGate } from "./gate.js"
 import { appendPending, takePending } from "./pending.js"
-import { cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
+import { type Channel, cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
+import { noteRunEnded, peekRunCounts, type RunBucket, takeRunCounts } from "./run-counts.js"
+import { endSessionTrail, recordStep, sessionSnapshot } from "./session-trail.js"
 import {
 	isReason,
 	isSite,
@@ -16,6 +18,7 @@ import type { DiagnosticValue, SendResult, UserReport } from "./user-report.js"
 export interface ReportDestination {
 	send(record: ProblemRecord): void
 	sendFeedback(report: UserReport, timeoutMs: number): Promise<"sent" | "sent_conversation_unsure" | "failed">
+	sendRunCounts?(buckets: readonly RunBucket[]): void
 	flush(timeoutMs: number): Promise<boolean>
 }
 
@@ -23,6 +26,9 @@ export interface ReportingOptions {
 	gate: ReportingGate
 	facts: () => ProcessFacts
 	pendingDir: string
+	runCountsDir: string
+	release: string
+	channel: Channel
 	/** Loaded on the first send, so a run without problems never pays for it. */
 	loadDestination: (canSend: () => boolean) => Promise<ReportDestination>
 	now?: () => number
@@ -77,9 +83,13 @@ const RATE_WINDOW_MS = 60_000
 const RATE_LIMIT = 100
 const COOLDOWN_MS = 5_000
 const WAITING_FLUSH_TIMEOUT_MS = 30_000
+const RUN_COUNTS_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 let runtime: Runtime | undefined
 let disabled = false
+let runCrashed = false
+let runHadIssue = false
+let exitListenerRegistered = false
 let held: HeldReport[] = []
 let sessions = new Map<string, SessionState>()
 let handledTimes: number[] = []
@@ -173,6 +183,31 @@ export async function sendUserReport(report: UserReport, timeoutMs?: number): Pr
 	}
 }
 
+export function markRunCrashed(): void {
+	runCrashed = true
+}
+
+function recordRunAtExit(): void {
+	try {
+		const active = runtime
+		if (!active || disabled || active.options.gate.state() !== "allowed") return
+		const outcome = runCrashed ? "crashed" : runHadIssue ? "errored" : "exited"
+		noteRunEnded(
+			active.options.runCountsDir,
+			active.options.gate.account(),
+			{ release: active.options.release, channel: active.options.channel, outcome },
+			clock(active.options),
+		)
+	} catch {
+		// Run counting must never affect process exit.
+	}
+}
+
+/** Invokes the process-exit path without ending the test runner. */
+export function recordRunAtExitForTests(): void {
+	recordRunAtExit()
+}
+
 function withFacts(record: ProblemRecord, options: ReportingOptions): ProblemRecord {
 	if (record.facts !== undefined) return record
 	try {
@@ -213,6 +248,23 @@ function canRouteHandled(record: ProblemRecord, options?: ReportingOptions): boo
 	return true
 }
 
+async function destinationFor(active: Runtime, revision: number): Promise<ReportDestination | undefined> {
+	let activeDestination = active.destination
+	if (!activeDestination || activeDestination.revision !== revision) {
+		let destination: ReportDestination
+		try {
+			destination = await active.options.loadDestination(
+				() => active.options.gate.state() === "allowed" && active.options.gate.revision() === revision,
+			)
+		} catch {
+			return undefined
+		}
+		activeDestination = { destination, revision }
+	}
+	active.destination = activeDestination
+	return activeDestination.destination
+}
+
 async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revision: number): Promise<boolean> {
 	try {
 		if (
@@ -221,33 +273,20 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 			runtimeForRecord.options.gate.revision() !== revision
 		)
 			return false
-		let activeDestination = runtimeForRecord.destination
-		if (!activeDestination || activeDestination.revision !== revision) {
-			let destination: ReportDestination
-			try {
-				destination = await runtimeForRecord.options.loadDestination(
-					() =>
-						runtimeForRecord.options.gate.state() === "allowed" &&
-						runtimeForRecord.options.gate.revision() === revision,
-				)
-			} catch {
-				return false
-			}
-			activeDestination = { destination, revision }
-		}
+		const destination = await destinationFor(runtimeForRecord, revision)
+		if (destination === undefined) return false
 		if (
 			runtime !== runtimeForRecord ||
 			runtimeForRecord.options.gate.state() !== "allowed" ||
 			runtimeForRecord.options.gate.revision() !== revision
 		)
 			return false
-		runtimeForRecord.destination = activeDestination
 		try {
-			await activeDestination.destination.send(record)
+			await destination.send(record)
 			return true
 		} catch {
 			// A broken destination is retried from construction on the next record.
-			if (runtimeForRecord.destination === activeDestination) runtimeForRecord.destination = undefined
+			if (runtimeForRecord.destination?.destination === destination) runtimeForRecord.destination = undefined
 			return false
 		}
 	} catch {
@@ -282,6 +321,7 @@ function route(record: ProblemRecord): void {
 	}
 	switch (active.options.gate.state()) {
 		case "allowed":
+			if (record.class === "issue") runHadIssue = true
 			queue(active, record)
 			break
 		case "unknown":
@@ -301,7 +341,10 @@ function gateChanged(changedRuntime: Runtime): void {
 				const waiting = held
 				held = []
 				for (const entry of waiting) {
-					if (entry.account === account) queue(changedRuntime, entry.record)
+					if (entry.account === account) {
+						if (entry.record.class === "issue") runHadIssue = true
+						queue(changedRuntime, entry.record)
+					}
 				}
 				if (changedRuntime.waitingStarted) void sendWaitingReports()
 				break
@@ -343,6 +386,10 @@ export function initReporting(options: ReportingOptions): void {
 			queued: 0,
 		}
 		runtime = next
+		if (!exitListenerRegistered) {
+			process.once("exit", recordRunAtExit)
+			exitListenerRegistered = true
+		}
 		for (const entry of held) {
 			if (entry.account === undefined) entry.account = options.gate.account()
 		}
@@ -428,7 +475,8 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 
 		const sanitized = sanitizeValues(problem.site, problem.values)
 		dropped.undeclaredValues += sanitized.dropped
-		route({
+		const snapshot = sessionSnapshot(sessionId)
+		const record: ProblemRecord = {
 			v: 1,
 			at: new Date(clock()).toISOString(),
 			site: problem.site,
@@ -438,7 +486,13 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			...(traceId !== undefined ? { traceId } : {}),
 			values: sanitized.values,
 			...(problem.error !== undefined ? { error: describeError(problem.error) } : {}),
-		})
+			...(snapshot.session !== undefined ? { session: snapshot.session } : {}),
+			...(problem.class === "issue" && snapshot.trail !== undefined && snapshot.trail.length > 0
+				? { trail: snapshot.trail }
+				: {}),
+		}
+		route(record)
+		recordStep(sessionId, "report", { scope: problem.site, errorCode: problem.reason })
 		if (problem.class === "issue" && reportingGateState() === "allowed") {
 			for (const listener of [...firstIssueListeners]) {
 				try {
@@ -485,6 +539,8 @@ export function endReportingSession(sessionId: string): void {
 		}
 	} catch {
 		// Reporting must never delay or break session shutdown.
+	} finally {
+		endSessionTrail(sessionId)
 	}
 }
 
@@ -558,21 +614,32 @@ export async function flushReporting(timeoutMs = 2000): Promise<boolean> {
 
 async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void> {
 	if (runtime !== active || active.options.gate.state() !== "allowed") return
-	const taken = takePending(active.options.pendingDir, active.options.gate.account(), clock(active.options))
+	const account = active.options.gate.account()
+	const taken = takePending(active.options.pendingDir, account, clock(active.options))
+	let counts: ReturnType<typeof takeRunCounts> | undefined
 	let delivered = false
 	let timer: NodeJS.Timeout | undefined
 	try {
 		const dispatched = taken.entries.map((entry) => queue(active, entry.record))
 		const work = (async () => {
-			if (dispatched.length === 0) return true
 			const sent = await Promise.all(dispatched)
-			if (
-				!sent.every(Boolean) ||
-				runtime !== active ||
-				active.options.gate.state() !== "allowed" ||
-				!active.destination
-			)
-				return false
+			if (!sent.every(Boolean) || runtime !== active || active.options.gate.state() !== "allowed") return false
+			const waitingCounts = peekRunCounts(active.options.runCountsDir, account, clock(active.options))
+			if (waitingCounts.complete && (dispatched.length > 0 || waitingCounts.oldestAgeMs > RUN_COUNTS_MAX_AGE_MS)) {
+				const revision = active.options.gate.revision()
+				const destination = await destinationFor(active, revision)
+				if (
+					destination === undefined ||
+					runtime !== active ||
+					active.options.gate.state() !== "allowed" ||
+					active.options.gate.revision() !== revision
+				)
+					return false
+				counts = takeRunCounts(active.options.runCountsDir, account, clock(active.options))
+				if (destination.sendRunCounts) await destination.sendRunCounts(counts.buckets)
+			}
+			if (dispatched.length === 0 && counts === undefined) return true
+			if (runtime !== active || active.options.gate.state() !== "allowed" || !active.destination) return false
 			// A background timeout must not abort requests queued by the active session.
 			return active.destination.destination.flush(WAITING_FLUSH_TIMEOUT_MS)
 		})().catch(() => false)
@@ -586,6 +653,7 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 	} finally {
 		if (timer !== undefined) clearTimeout(timer)
 		taken.done(delivered)
+		counts?.done(delivered)
 	}
 }
 
@@ -618,4 +686,6 @@ export function resetReportingForTests(): void {
 	dropped.undeclaredValues = 0
 	dropped.overCap = 0
 	dropped.rateLimited = 0
+	runCrashed = false
+	runHadIssue = false
 }

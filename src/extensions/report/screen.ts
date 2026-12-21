@@ -3,6 +3,8 @@ import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { Container, isKeyRelease, isKeyRepeat, Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { InlineEditor } from "../../components/inline-editor.js"
 import type { GateState } from "../../reporting/gate.js"
+import type { SystemFacts } from "../../reporting/record.js"
+import type { SessionFacts, TrailStep } from "../../reporting/session-trail.js"
 import {
 	buildUserReport,
 	type DiagnosticLine,
@@ -45,6 +47,12 @@ export interface ReportScreenDeps {
 	prepareNote: (text: string, ctx: ExtensionContext) => Promise<NotePreparation>
 	collect: (ctx: ExtensionContext) => DiagnosticLine[]
 	buildConversation: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ReportConversation>
+	context: (ctx: ExtensionContext) => {
+		organizationId?: string
+		system?: SystemFacts
+		session?: SessionFacts
+		trail?: readonly TrailStep[]
+	}
 	send: (report: UserReport) => Promise<SendResult>
 	save: (report: UserReport, unchecked: boolean) => string
 	gateState: () => GateState
@@ -204,6 +212,12 @@ export class ReportScreenComponent extends Container {
 		} catch {
 			// A report with fewer facts is still reviewable and saveable.
 		}
+		let context: ReturnType<ReportScreenDeps["context"]> = {}
+		try {
+			context = this.options.deps.context(this.ctx)
+		} catch {
+			// A report with fewer facts is still reviewable and saveable.
+		}
 		return buildUserReport({
 			sessionId: this.sessionId(),
 			previousSessionId: this.options.previousSessionId,
@@ -211,6 +225,7 @@ export class ReportScreenComponent extends Container {
 			trigger: this.options.trigger,
 			message,
 			diagnostics,
+			...context,
 			...(this.includeConversation && this.preparedConversation ? { conversation: this.preparedConversation } : {}),
 		})
 	}

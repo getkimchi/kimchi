@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
 	cleanClientName,
 	cleanSessionId,
+	cleanSystemFacts,
 	cleanTraceId,
 	type ProblemRecord,
 	parseRecord,
@@ -35,6 +36,11 @@ function validRecord(): ProblemRecord {
 			runMode: "acp",
 			clientName: "Editor/1.0",
 		},
+		session: { model: "kimi-k3.1-pro", thirdPartyProvider: false, turnCount: 3, contextPercent: 42 },
+		trail: [
+			{ at, kind: "turn_started", values: {} },
+			{ at, kind: "model_response", values: { status: 400 } },
+		],
 	}
 }
 
@@ -57,6 +63,49 @@ describe("record identifier cleaners", () => {
 		expect(cleanClientName("/Users/alice/editor")).toBeUndefined()
 		expect(cleanClientName("https://example.com")).toBeUndefined()
 		expect(cleanClientName("x".repeat(65))).toBeUndefined()
+	})
+})
+
+describe("system facts", () => {
+	const valid = {
+		osRelease: "25.6.0",
+		cpuCount: 8,
+		memoryGb: 16,
+		runtime: "node",
+		runtimeVersion: "22.14.0",
+		uptimeSeconds: 3600,
+		rssMb: 512,
+		heapUsedMb: 128,
+		terminalColumns: 120,
+		terminalRows: 40,
+	}
+
+	it("keeps every valid field and drops unknown keys", () => {
+		expect(cleanSystemFacts(valid)).toEqual(valid)
+		expect(cleanSystemFacts({ ...valid, unknown: "discard" })).toEqual(valid)
+	})
+
+	it.each([
+		{ cpuCount: 0 },
+		{ cpuCount: -1 },
+		{ cpuCount: 1.5 },
+		{ cpuCount: "8" },
+		{ osRelease: "/Users/privateSeed" },
+		{ osRelease: "not a release" },
+		{ runtime: "deno" },
+		{ uptimeSeconds: 31_536_001 },
+		{ terminalRows: 0 },
+	])("drops only the invalid field in $toString()", (change) => {
+		const cleaned = cleanSystemFacts({ ...valid, ...change })
+		for (const key of Object.keys(change)) expect(cleaned).not.toHaveProperty(key)
+		for (const [key, value] of Object.entries(valid)) {
+			if (!(key in change)) expect(cleaned?.[key as keyof typeof valid]).toEqual(value)
+		}
+	})
+
+	it("returns undefined when no valid field remains", () => {
+		expect(cleanSystemFacts({ cpuCount: 0 })).toBeUndefined()
+		expect(cleanSystemFacts("not an object")).toBeUndefined()
 	})
 })
 
@@ -107,6 +156,16 @@ describe("ProblemRecord", () => {
 		expect(record?.traceId).toBeUndefined()
 	})
 
+	it("drops only an invalid stored session or trail", () => {
+		const invalidSession = parseRecord({ ...validRecord(), session: { turnCount: -1 } })
+		expect(invalidSession?.session).toBeUndefined()
+		expect(invalidSession?.trail).toHaveLength(2)
+
+		const invalidTrail = parseRecord({ ...validRecord(), trail: "not-a-trail" })
+		expect(invalidTrail?.trail).toBeUndefined()
+		expect(invalidTrail?.session?.turnCount).toBe(3)
+	})
+
 	it("ignores old messages and rechecks codes and frames", () => {
 		const record = parseRecord({
 			...validRecord(),
@@ -143,6 +202,14 @@ describe("ProblemRecord", () => {
 			facts: { ...validRecord().facts, clientName: "/Users/alice/editor" },
 		})
 		expect(record?.facts).toBeUndefined()
+	})
+
+	it("drops an invalid stored system while keeping the other facts", () => {
+		const record = parseRecord({
+			...validRecord(),
+			facts: { ...validRecord().facts, system: { cpuCount: 0, unknown: "discard" } },
+		})
+		expect(record?.facts).toEqual(validRecord().facts)
 	})
 
 	it("returns undefined for hostile objects instead of throwing", () => {

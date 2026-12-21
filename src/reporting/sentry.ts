@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import {
+	type AggregationCounts,
 	createTransport,
 	type Event,
 	type Log,
@@ -10,18 +11,34 @@ import {
 	type TransportMakeRequestResponse,
 } from "@sentry/core"
 import { ServerRuntimeClient } from "@sentry/core/server"
-import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } from "./error-facts.js"
-import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
+import { cleanErrorCode, cleanErrorType, cleanReportFrame, frameInApp } from "./error-facts.js"
+import { isFixedErrorMessage } from "./fixed-messages.js"
+import {
+	type Channel,
+	cleanClientName,
+	cleanOrganizationId,
+	cleanSessionId,
+	cleanSystemFacts,
+	cleanTraceId,
+	type ProblemRecord,
+	type RunMode,
+	recordMessage,
+	type SystemFacts,
+} from "./record.js"
 import type { ReportDestination } from "./report.js"
 import { scrubSecrets, scrubText } from "./scrub.js"
+import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
 import { isCatalogId, isReason, isSite, SITES } from "./sites.js"
 import type { DiagnosticValue, UserReport } from "./user-report.js"
+
+export { cleanOrganizationId } from "./record.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
 	release: string
 	environment: string
 	canSend: () => boolean
+	organizationId?: () => string | undefined
 	/** Writes every request body to this file instead of sending it. Tests and replays only. */
 	sinkPath?: string
 }
@@ -37,8 +54,67 @@ const CATALOG_VALUE_KEYS = new Set(
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
 const CONVERSATION_FILENAME = "session.jsonl"
 
+const SYSTEM_ATTRIBUTE_NAMES = [
+	"osRelease",
+	"cpuCount",
+	"memoryGb",
+	"runtime",
+	"runtimeVersion",
+	"uptimeSeconds",
+	"rssMb",
+	"heapUsedMb",
+	"terminalColumns",
+	"terminalRows",
+] as const
+type SystemAttributeName = (typeof SYSTEM_ATTRIBUTE_NAMES)[number]
+const SYSTEM_ATTRIBUTE_NAME_SET: ReadonlySet<string> = new Set(SYSTEM_ATTRIBUTE_NAMES)
+
+function isSystemAttributeName(name: string): name is SystemAttributeName {
+	return SYSTEM_ATTRIBUTE_NAME_SET.has(name)
+}
+
+const SESSION_ATTRIBUTE_FACTS = {
+	sessionModel: "model",
+	sessionThirdPartyProvider: "thirdPartyProvider",
+	sessionThinkingLevel: "thinkingLevel",
+	sessionSubagent: "subagent",
+	sessionTurnCount: "turnCount",
+	sessionToolCount: "toolCount",
+	sessionToolFailures: "toolFailures",
+	sessionCompactions: "compactions",
+	sessionContextPercent: "contextPercent",
+} as const satisfies Record<string, keyof SessionFacts>
+
+const HARNESS_SESSION_FACTS = {
+	model: "model",
+	third_party_provider: "thirdPartyProvider",
+	thinking_level: "thinkingLevel",
+	subagent: "subagent",
+	turn_count: "turnCount",
+	tool_count: "toolCount",
+	tool_failures: "toolFailures",
+	compactions: "compactions",
+	context_percent: "contextPercent",
+} as const satisfies Record<string, keyof SessionFacts>
+
+function cleanSessionAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (!Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return undefined
+	const fact = SESSION_ATTRIBUTE_FACTS[name as keyof typeof SESSION_ATTRIBUTE_FACTS]
+	return cleanSessionFacts({ [fact]: value })?.[fact]
+}
+
+function sessionContext(session: SessionFacts): Record<string, string | number | boolean> {
+	const values: Record<string, string | number | boolean> = {}
+	for (const [key, fact] of Object.entries(HARNESS_SESSION_FACTS)) {
+		const value = session[fact]
+		if (value !== undefined) values[key] = value
+	}
+	return values
+}
+
 const KNOWN_ATTRIBUTES = new Set([
 	"scope",
+	"organizationId",
 	"errorCode",
 	"sessionId",
 	"previousSessionId",
@@ -52,11 +128,14 @@ const KNOWN_ATTRIBUTES = new Set([
 	"acpClient",
 	"errorType",
 	"nodeErrorCode",
+	"errorMessage",
 	"harnessVersion",
 	"eventType",
 	"repeatCount",
 	"release",
 	"occurredAt",
+	...SYSTEM_ATTRIBUTE_NAMES,
+	...Object.keys(SESSION_ATTRIBUTE_FACTS),
 	...Object.values(SITES).flatMap((site) => Object.keys(site.values)),
 ])
 
@@ -74,17 +153,110 @@ function recordAttributes(record: ProblemRecord): Record<string, string | number
 	for (const [key, value] of Object.entries(record.values)) attributes[key] = value
 	if (record.error?.type !== undefined) attributes.errorType = record.error.type
 	if (record.error?.code !== undefined) attributes.nodeErrorCode = record.error.code
+	if (record.error?.message !== undefined) attributes.errorMessage = record.error.message
 	return attributes
 }
 
-export function toEvent(record: ProblemRecord): Event {
+function sentryOsName(os: string): string {
+	if (os === "darwin") return "macOS"
+	if (os === "linux") return "Linux"
+	if (os === "win32") return "Windows"
+	return os
+}
+
+function systemContexts(input: {
+	at: string
+	system?: SystemFacts
+	os?: string
+	arch?: string
+	version?: string
+	channel?: Channel
+	runMode?: RunMode
+	clientName?: string
+}): NonNullable<Event["contexts"]> {
+	const system = input.system
+	const contexts: NonNullable<Event["contexts"]> = {
+		os: {
+			...(input.os !== undefined ? { name: sentryOsName(input.os) } : {}),
+			...(system?.osRelease !== undefined ? { kernel_version: system.osRelease } : {}),
+		},
+		device: {
+			...(input.arch !== undefined ? { arch: input.arch } : {}),
+			...(system?.cpuCount !== undefined ? { processor_count: system.cpuCount } : {}),
+			...(system?.memoryGb !== undefined ? { memory_size: system.memoryGb * 2 ** 30 } : {}),
+		},
+		app: {
+			...(input.version !== undefined ? { app_version: input.version } : {}),
+			...(system?.rssMb !== undefined ? { app_memory: system.rssMb * 2 ** 20 } : {}),
+			...(system?.uptimeSeconds !== undefined
+				? { app_start_time: new Date(Date.parse(input.at) - system.uptimeSeconds * 1000).toISOString() }
+				: {}),
+		},
+		harness: {
+			...(input.channel !== undefined ? { channel: input.channel } : {}),
+			...(input.runMode !== undefined ? { run_mode: input.runMode } : {}),
+			...(input.clientName !== undefined ? { client_name: input.clientName } : {}),
+			...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
+			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
+			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
+			...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
+		},
+	}
+	if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
+		contexts.runtime = {
+			...(system.runtime !== undefined ? { name: system.runtime } : {}),
+			...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
+		}
+	}
+	return contexts
+}
+
+function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
+	if (record.facts === undefined && record.session === undefined) return undefined
+	const contexts =
+		record.facts === undefined
+			? {}
+			: systemContexts({
+					at: record.at,
+					system: record.facts.system,
+					os: record.facts.os,
+					arch: record.facts.arch,
+					version: record.facts.version,
+					channel: record.facts.channel,
+					runMode: record.facts.runMode,
+					clientName: record.facts.clientName,
+				})
+	if (record.session !== undefined) {
+		contexts.harness = { ...contexts.harness, ...sessionContext(record.session) }
+	}
+	return contexts
+}
+
+function trailBreadcrumbs(trail: readonly TrailStep[]): NonNullable<Event["breadcrumbs"]> {
+	return trail.map((step) => ({
+		timestamp: Date.parse(step.at) / 1000,
+		category: step.kind,
+		type: "default",
+		level: "info" as const,
+		data: { ...step.values },
+	}))
+}
+
+export function toEvent(record: ProblemRecord, extras: { organizationId?: string } = {}): Event {
 	const tags = Object.fromEntries(Object.entries(recordAttributes(record)).map(([key, value]) => [key, String(value)]))
+	const organizationId = cleanOrganizationId(extras.organizationId)
+	if (organizationId !== undefined) tags.organizationId = organizationId
 	const error = record.error
+	const errorClass = error?.code !== undefined ? `${error.type} ${error.code}` : error?.type
+	const contexts = eventContexts(record)
 	return {
 		platform: "node",
 		level: "error",
 		timestamp: Date.parse(record.at) / 1000,
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
+		...(contexts !== undefined ? { contexts } : {}),
+		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
+		...(record.trail !== undefined && record.trail.length > 0 ? { breadcrumbs: trailBreadcrumbs(record.trail) } : {}),
 		...(error === undefined
 			? { message: recordMessage(record) }
 			: {
@@ -92,11 +264,17 @@ export function toEvent(record: ProblemRecord): Event {
 						values: [
 							{
 								type: recordMessage(record),
-								value: error.code !== undefined ? `${error.type} ${error.code}` : error.type,
+								value:
+									error.message !== undefined && errorClass !== undefined
+										? `${errorClass}: ${error.message}`
+										: (errorClass ?? ""),
 								...(error.frames !== undefined
 									? {
 											stacktrace: {
-												frames: [...error.frames].reverse().map((frame) => ({ ...frame })),
+												frames: [...error.frames].reverse().map((frame) => {
+													const inApp = frameInApp(frame.filename)
+													return { ...frame, ...(inApp !== undefined ? { in_app: inApp } : {}) }
+												}),
 											},
 										}
 									: {}),
@@ -119,6 +297,8 @@ export function toFeedback(report: UserReport): Event {
 		// Only an explicitly reviewed report can carry ReportConversation.
 		sessionLogsIncluded: report.conversation === undefined ? "false" : "true",
 	}
+	const organizationId = cleanOrganizationId(report.organizationId)
+	if (organizationId !== undefined) tags.organizationId = organizationId
 	if (report.sessionId !== undefined) tags.sessionId = report.sessionId
 	if (report.previousSessionId !== undefined) tags.previousSessionId = report.previousSessionId
 	if (report.trigger !== undefined) tags.trigger = report.trigger
@@ -131,23 +311,64 @@ export function toFeedback(report: UserReport): Event {
 	for (const [key, value] of Object.entries(facts)) {
 		if (value !== undefined) tags[key] = String(value)
 	}
+	const contexts: NonNullable<Event["contexts"]> = {}
+	if (report.system !== undefined) {
+		Object.assign(
+			contexts,
+			systemContexts({
+				at: report.at,
+				system: report.system,
+				...(typeof diagnostics.os === "string" ? { os: diagnostics.os } : {}),
+			}),
+		)
+	}
+	if (report.session !== undefined) {
+		contexts.harness = { ...contexts.harness, ...sessionContext(report.session) }
+	}
 	return {
 		type: "feedback",
 		level: "info",
 		platform: "node",
 		timestamp: Date.parse(report.at) / 1000,
-		contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+		contexts: { feedback: { message: report.message, source: "kimchi-report" }, ...contexts },
+		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
+		...(report.trail !== undefined && report.trail.length > 0 ? { breadcrumbs: trailBreadcrumbs(report.trail) } : {}),
 		tags,
 	}
 }
 
-export function toLog(record: ProblemRecord): {
+function diagnosticAttachment(report: UserReport) {
+	return {
+		...diagnosticValues(report),
+		...(report.organizationId !== undefined ? { organizationId: report.organizationId } : {}),
+		...(report.system !== undefined ? { system: report.system } : {}),
+		...(report.session !== undefined ? { session: report.session } : {}),
+		...(report.trail !== undefined ? { trail: report.trail } : {}),
+	}
+}
+
+export function toLog(
+	record: ProblemRecord,
+	extras: { organizationId?: string } = {},
+): {
 	level: "warn" | "error"
 	message: string
 	attributes: Record<string, string | number | boolean>
 } {
 	const status = record.values.httpStatusCode
 	const attributes = recordAttributes(record)
+	const organizationId = cleanOrganizationId(extras.organizationId)
+	if (organizationId !== undefined) attributes.organizationId = organizationId
+	if (record.session !== undefined) {
+		for (const [name, fact] of Object.entries(SESSION_ATTRIBUTE_FACTS)) {
+			const value = record.session[fact]
+			if (value !== undefined) attributes[name] = value
+		}
+	}
+	for (const name of SYSTEM_ATTRIBUTE_NAMES) {
+		const value = record.facts?.system?.[name]
+		if (value !== undefined) attributes[name] = value
+	}
 	attributes.occurredAt = record.at
 	if (record.facts?.version !== undefined) attributes.harnessVersion = record.facts.version
 	if (record.repeatCount !== undefined) {
@@ -162,9 +383,13 @@ export function toLog(record: ProblemRecord): {
 }
 
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (name === "organizationId") return cleanOrganizationId(value)
+	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
+	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
+	if (isSystemAttributeName(name)) return cleanSystemFacts({ [name]: value })?.[name]
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean") return value
@@ -173,9 +398,16 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 }
 
 function cleanTag(name: string, value: unknown): string | undefined {
+	if (name === "organizationId") return cleanOrganizationId(value)
+	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
+		const sessionAttribute = cleanSessionAttribute(name, value)
+		return sessionAttribute === undefined ? undefined : String(sessionAttribute)
+	}
 	if (name === "sessionId" || name === "previousSessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
+	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
+	if (isSystemAttributeName(name)) return undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
@@ -196,25 +428,103 @@ function cleanAttributes(
 	return cleaned
 }
 
-function cleanContextValue(value: unknown, depth: number): unknown {
-	if (typeof value === "string") return scrubText(value)
-	if (typeof value === "boolean" || value === null) return value
-	if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-	if (Array.isArray(value)) {
-		if (depth >= 8) return []
-		return value.slice(0, 100).map((item) => cleanContextValue(item, depth + 1))
-	}
-	if (typeof value !== "object" || value === null || depth >= 8) return undefined
-	const cleaned: Record<string, unknown> = {}
-	for (const [key, item] of Object.entries(value).slice(0, 100)) {
-		const clean = cleanContextValue(item, depth + 1)
-		if (clean !== undefined) cleaned[key] = clean
-	}
-	return cleaned
+const VERSION = /^[\w.+-]{1,64}$/
+const CONTEXT_NAME = /^[a-z0-9_]{1,20}$/
+
+type ContextValues = Record<string, string | number | boolean>
+type ContextAllowList = Record<string, (value: unknown) => string | number | boolean | undefined>
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function cleanContext<T extends Record<string, unknown>>(context: T): T {
-	return cleanContextValue(context, 0) as T
+function cleanAllowedContext(context: unknown, allowList: ContextAllowList): ContextValues | undefined {
+	if (!isObject(context)) return undefined
+	const cleaned: ContextValues = {}
+	for (const [key, clean] of Object.entries(allowList)) {
+		const value = clean(context[key])
+		if (value !== undefined) cleaned[key] = value
+	}
+	return Object.keys(cleaned).length > 0 ? cleaned : undefined
+}
+
+function cleanVersion(value: unknown): string | undefined {
+	return typeof value === "string" && VERSION.test(value) ? value : undefined
+}
+
+function cleanContextName(value: unknown): string | undefined {
+	return typeof value === "string" && CONTEXT_NAME.test(value) ? value : undefined
+}
+
+function cleanOsName(value: unknown): string | undefined {
+	if (value === "macOS" || value === "Linux" || value === "Windows") return value
+	return cleanContextName(value)
+}
+
+function cleanBoundedNumber(maximum: number, minimum = 0): (value: unknown) => number | undefined {
+	return (value) =>
+		typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : undefined
+}
+
+function cleanRunCount(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined
+}
+
+function cleanSystemContextFact(key: keyof SystemFacts): (value: unknown) => string | number | undefined {
+	return (value) => cleanSystemFacts({ [key]: value })?.[key]
+}
+
+function cleanChannel(value: unknown): Channel | undefined {
+	return value === "release" || value === "canary" || value === "dev" || value === "unknown" ? value : undefined
+}
+
+function cleanRunMode(value: unknown): string | undefined {
+	return value === "tui" || value === "print" || value === "json" || value === "rpc" || value === "acp"
+		? value
+		: undefined
+}
+
+function cleanAppStartTime(value: unknown): string | undefined {
+	return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+		? value
+		: undefined
+}
+
+function cleanRunHour(value: unknown): string | undefined {
+	if (typeof value !== "string" || cleanAppStartTime(value) === undefined) return undefined
+	const date = new Date(value)
+	return date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0 ? value : undefined
+}
+
+const OS_CONTEXT: ContextAllowList = { name: cleanOsName, kernel_version: cleanVersion }
+const DEVICE_CONTEXT: ContextAllowList = {
+	arch: cleanContextName,
+	processor_count: (value) => cleanSystemContextFact("cpuCount")(value),
+	memory_size: cleanBoundedNumber(65_536 * 2 ** 30),
+}
+const RUNTIME_CONTEXT: ContextAllowList = {
+	name: (value) => (value === "bun" || value === "node" ? value : undefined),
+	version: cleanVersion,
+}
+const APP_CONTEXT: ContextAllowList = {
+	app_version: cleanVersion,
+	app_memory: cleanBoundedNumber(1_048_576 * 2 ** 20),
+	app_start_time: cleanAppStartTime,
+}
+const HARNESS_CONTEXT: ContextAllowList = {
+	channel: cleanChannel,
+	run_mode: cleanRunMode,
+	client_name: cleanClientName,
+	uptime_seconds: cleanSystemContextFact("uptimeSeconds"),
+	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
+	terminal_columns: cleanSystemContextFact("terminalColumns"),
+	terminal_rows: cleanSystemContextFact("terminalRows"),
+	...Object.fromEntries(
+		Object.entries(HARNESS_SESSION_FACTS).map(([key, fact]) => [
+			key,
+			(value: unknown) => cleanSessionFacts({ [fact]: value })?.[fact],
+		]),
+	),
 }
 
 function cleanTraceContext(context: {
@@ -235,6 +545,37 @@ function cleanTraceContext(context: {
 	}
 }
 
+function cleanEventBreadcrumbs(value: unknown): NonNullable<Event["breadcrumbs"]> | undefined {
+	try {
+		if (!Array.isArray(value)) return undefined
+		const steps = []
+		for (const breadcrumb of value.slice(-50)) {
+			try {
+				if (!isObject(breadcrumb) || typeof breadcrumb.timestamp !== "number") continue
+				if (!Number.isFinite(breadcrumb.timestamp)) continue
+				steps.push({
+					at: new Date(breadcrumb.timestamp * 1000).toISOString(),
+					kind: breadcrumb.category,
+					values: breadcrumb.data,
+				})
+			} catch {
+				// One malformed breadcrumb does not affect the others.
+			}
+		}
+		const trail = cleanTrail(steps)
+		if (trail === undefined || trail.length === 0) return undefined
+		return trail.map((step) => ({
+			timestamp: Date.parse(step.at) / 1000,
+			category: step.kind,
+			type: "default",
+			level: "info",
+			data: { ...step.values },
+		}))
+	} catch {
+		return undefined
+	}
+}
+
 /** The title of an exception event: a site and one of its reasons from the registry, and nothing else. */
 function cleanExceptionTitle(type: unknown): string | undefined {
 	if (typeof type !== "string") return undefined
@@ -245,16 +586,19 @@ function cleanExceptionTitle(type: unknown): string | undefined {
 	return isSite(site) && isReason(site, reason) ? type : undefined
 }
 
-/** The detail under the title: an allowlisted error class name, then its allowlisted code when it has one. */
+/** The detail under the title: an error class, its code when present, and an optional fixed message. */
 function cleanExceptionDetail(value: unknown): string {
 	if (typeof value !== "string") return ""
-	const parts = value.split(" ")
+	const separator = value.indexOf(": ")
+	const detail = separator === -1 ? value : value.slice(0, separator)
+	const message = separator === -1 ? undefined : value.slice(separator + 2)
+	const parts = detail.split(" ")
 	if (parts.length > 2) return ""
 	const errorType = cleanErrorType(parts[0], true)
 	if (errorType === undefined) return ""
-	if (parts.length === 1) return errorType
-	const code = cleanErrorCode(parts[1])
-	return code === undefined ? "" : `${errorType} ${code}`
+	if (parts.length === 2 && cleanErrorCode(parts[1]) === undefined) return ""
+	const cleanedDetail = parts.length === 1 ? errorType : `${errorType} ${parts[1]}`
+	return message !== undefined && isFixedErrorMessage(message) ? `${cleanedDetail}: ${message}` : cleanedDetail
 }
 
 export function scrubEvent(event: Event): Event | null {
@@ -275,8 +619,13 @@ export function scrubEvent(event: Event): Event | null {
 					const type = cleanExceptionTitle(exception.type)
 					const frames = exception.stacktrace?.frames
 						?.slice(0, 50)
-						.map(cleanReportFrame)
-						.filter((frame): frame is ReportFrame => frame !== undefined)
+						.map((frame) => {
+							const cleaned = cleanReportFrame(frame)
+							if (cleaned === undefined) return undefined
+							const inApp = frameInApp(cleaned.filename)
+							return { ...cleaned, ...(inApp !== undefined ? { in_app: inApp } : {}) }
+						})
+						.filter((frame) => frame !== undefined)
 					return {
 						...(type !== undefined ? { type } : {}),
 						value: cleanExceptionDetail(exception.value),
@@ -287,15 +636,30 @@ export function scrubEvent(event: Event): Event | null {
 		}
 		if (event.contexts !== undefined) {
 			const contexts: NonNullable<Event["contexts"]> = {}
-			if (event.contexts.os) contexts.os = cleanContext(event.contexts.os)
-			if (event.contexts.device) contexts.device = cleanContext(event.contexts.device)
-			if (event.contexts.app) contexts.app = cleanContext(event.contexts.app)
+			const os = cleanAllowedContext(event.contexts.os, OS_CONTEXT)
+			const device = cleanAllowedContext(event.contexts.device, DEVICE_CONTEXT)
+			const runtime = cleanAllowedContext(event.contexts.runtime, RUNTIME_CONTEXT)
+			const app = cleanAllowedContext(event.contexts.app, APP_CONTEXT)
+			const harness = cleanAllowedContext(event.contexts.harness, HARNESS_CONTEXT)
+			if (os !== undefined) contexts.os = os
+			if (device !== undefined) contexts.device = device
+			if (runtime !== undefined) contexts.runtime = runtime
+			if (app !== undefined) contexts.app = app
+			if (harness !== undefined) contexts.harness = harness
 			if (event.contexts.trace) {
 				const trace = cleanTraceContext(event.contexts.trace)
 				// The SDK type requires span_id, but an invalid span ID must be omitted.
 				if (trace !== undefined) contexts.trace = trace as NonNullable<Event["contexts"]>["trace"]
 			}
 			cleaned.contexts = contexts
+		}
+		if (event.breadcrumbs !== undefined) {
+			const breadcrumbs = cleanEventBreadcrumbs(event.breadcrumbs)
+			if (breadcrumbs !== undefined) cleaned.breadcrumbs = breadcrumbs
+		}
+		if (event.user !== undefined) {
+			const id = cleanOrganizationId(event.user.id)
+			if (id !== undefined) cleaned.user = { id }
 		}
 		if (event.tags !== undefined) {
 			const tags: NonNullable<Event["tags"]> = {}
@@ -316,10 +680,13 @@ export function scrubFeedback(event: Event): Event | null {
 	try {
 		const message = event.contexts?.feedback?.message
 		if (typeof message !== "string" || scrubSecrets(message) !== message) return null
+		const contexts: NonNullable<Event["contexts"]> = {
+			feedback: { message, source: "kimchi-report" },
+		}
 		const cleaned: Event = {
 			type: "feedback",
 			sdk: { ...SENTRY_SDK, settings: { ...SENTRY_SDK.settings } },
-			contexts: { feedback: { message, source: "kimchi-report" } },
+			contexts,
 		}
 		if (typeof event.event_id === "string") cleaned.event_id = event.event_id
 		if (typeof event.timestamp === "number" && Number.isFinite(event.timestamp)) cleaned.timestamp = event.timestamp
@@ -327,6 +694,24 @@ export function scrubFeedback(event: Event): Event | null {
 		if (event.level !== undefined) cleaned.level = event.level
 		if (typeof event.release === "string") cleaned.release = event.release
 		if (typeof event.environment === "string") cleaned.environment = event.environment
+		const os = cleanAllowedContext(event.contexts?.os, OS_CONTEXT)
+		const device = cleanAllowedContext(event.contexts?.device, DEVICE_CONTEXT)
+		const runtime = cleanAllowedContext(event.contexts?.runtime, RUNTIME_CONTEXT)
+		const app = cleanAllowedContext(event.contexts?.app, APP_CONTEXT)
+		const harness = cleanAllowedContext(event.contexts?.harness, HARNESS_CONTEXT)
+		if (os !== undefined) contexts.os = os
+		if (device !== undefined) contexts.device = device
+		if (runtime !== undefined) contexts.runtime = runtime
+		if (app !== undefined) contexts.app = app
+		if (harness !== undefined) contexts.harness = harness
+		if (event.breadcrumbs !== undefined) {
+			const breadcrumbs = cleanEventBreadcrumbs(event.breadcrumbs)
+			if (breadcrumbs !== undefined) cleaned.breadcrumbs = breadcrumbs
+		}
+		if (event.user !== undefined) {
+			const id = cleanOrganizationId(event.user.id)
+			if (id !== undefined) cleaned.user = { id }
+		}
 		if (event.tags !== undefined) {
 			const tags: NonNullable<Event["tags"]> = {}
 			for (const [name, value] of Object.entries(event.tags)) {
@@ -376,6 +761,8 @@ export interface SentryDestination extends ReportDestination {
 	/** Test-visible proof that no network request remains after a bounded flush. */
 	inFlightRequests(): number
 }
+
+type RunAggregate = AggregationCounts & { did?: string }
 
 interface RequestOutcome {
 	complete: boolean
@@ -498,13 +885,74 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		scope.setClient(client)
 		client.init()
 		return {
+			sendRunCounts(buckets) {
+				try {
+					let organizationId: string | undefined
+					try {
+						organizationId = cleanOrganizationId(options.organizationId?.())
+					} catch {
+						organizationId = undefined
+					}
+					const groups = new Map<string, { release: string; environment: Channel; aggregates: RunAggregate[] }>()
+					for (const bucket of buckets) {
+						try {
+							const release = cleanVersion(bucket.release)
+							const environment = cleanChannel(bucket.channel)
+							const started = cleanRunHour(bucket.hour)
+							const exited = cleanRunCount(bucket.exited)
+							const errored = cleanRunCount(bucket.errored)
+							const crashed = cleanRunCount(bucket.crashed)
+							if (
+								release === undefined ||
+								environment === undefined ||
+								started === undefined ||
+								exited === undefined ||
+								errored === undefined ||
+								crashed === undefined
+							)
+								continue
+							const aggregate: RunAggregate = {
+								started,
+								...(exited > 0 ? { exited } : {}),
+								...(errored > 0 ? { errored } : {}),
+								...(crashed > 0 ? { crashed } : {}),
+								...(organizationId !== undefined ? { did: organizationId } : {}),
+							}
+							const key = JSON.stringify([release, environment])
+							const group = groups.get(key) ?? { release, environment, aggregates: [] }
+							group.aggregates.push(aggregate)
+							groups.set(key, group)
+						} catch {
+							// One invalid bucket does not affect the other buckets.
+						}
+					}
+					for (const group of groups.values()) {
+						try {
+							client.sendSession({
+								attrs: { release: group.release, environment: group.environment },
+								aggregates: group.aggregates,
+							})
+						} catch {
+							// A failed session group does not affect the other groups.
+						}
+					}
+				} catch {
+					// A failed session capture does not affect the observed run.
+				}
+			},
 			send(record) {
 				try {
+					let organizationId: string | undefined
+					try {
+						organizationId = cleanOrganizationId(options.organizationId?.())
+					} catch {
+						organizationId = undefined
+					}
 					if (record.class === "issue") {
-						client.captureEvent(toEvent(record), {}, scope)
+						client.captureEvent(toEvent(record, { organizationId }), {}, scope)
 						return
 					}
-					const log = toLog(record)
+					const log = toLog(record, { organizationId })
 					if (log.level === "error") logger.error(log.message, log.attributes, { scope })
 					else logger.warn(log.message, log.attributes, { scope })
 				} catch {
@@ -521,7 +969,7 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 						{
 							filename: "diagnostics.json",
 							contentType: "application/json",
-							data: JSON.stringify(diagnosticValues(report)),
+							data: JSON.stringify(diagnosticAttachment(report)),
 						},
 						...(report.conversation === undefined
 							? []

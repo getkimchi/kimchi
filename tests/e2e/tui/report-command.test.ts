@@ -5,8 +5,8 @@ import { expect, test } from "@microsoft/tui-test"
 import { fullText, STREAM_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
-const PROMPT_SEED = "privateReportPromptSeed-b41f70"
-const PROVIDER_SEED = "privateReportProviderSeed-a9062c"
+const PROMPT_SEED = ["privateReportPromptSeed", "b41f70"].join("-")
+const PROVIDER_SEED = ["privateReportProviderSeed", "a9062c"].join("-")
 
 interface SinkItem {
 	type: string
@@ -99,6 +99,13 @@ test("User reviews and sends a prepared failure report without sending conversat
 			await waitForText(terminal, "bad_request")
 			trace.step("review screen showed the edited note and failure diagnostics")
 
+			for (let page = 0; page < 20 && !viewText(terminal).includes("Recent steps (oldest first):"); page++) {
+				terminal.write("\x1b[6~")
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			}
+			expect(viewText(terminal)).toContain("Recent steps (oldest first):")
+			trace.step("review screen paged to the session trail")
+
 			await new Promise((resolve) => setTimeout(resolve, 1_100))
 			terminal.write("\r") // Send
 			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
@@ -123,7 +130,19 @@ test("User reviews and sends a prepared failure report without sending conversat
 					message: "A model call failed and Kimchi gave up (bad_request, HTTP 400). reviewed",
 					source: "kimchi-report",
 				},
+				device: {},
+				runtime: {},
 			})
+			const breadcrumbs = feedback[0].payload.breadcrumbs
+			expect(breadcrumbs).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ category: "turn_started" }),
+					expect.objectContaining({ category: "model_response" }),
+				]),
+			)
+			const harness = (feedback[0].payload.contexts as { harness?: { turn_count?: number } }).harness
+			expect(harness?.turn_count).toBeGreaterThanOrEqual(1)
+			expect(feedback[0].payload.user).toMatchObject({ id: "org-e2e" })
 			const raw = readFileSync(sinkPath, "utf8")
 			for (const seed of [PROMPT_SEED, PROVIDER_SEED]) expect(raw).not.toContain(seed)
 			expect(fullText(terminal)).toContain("Report sent. Reference:")
