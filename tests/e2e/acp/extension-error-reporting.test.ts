@@ -92,7 +92,7 @@ describe("ACP integration — extension error reporting", () => {
 					event: "before_agent_start",
 					sessionId,
 				},
-				exception: { values: [{ type: "Error" }] },
+				exception: { values: [{ type: "extension_error: handler_failed", value: "Error" }] },
 			},
 		})
 		expect(readFileSync(sinkPath, "utf8")).not.toContain(ERROR_SEED)

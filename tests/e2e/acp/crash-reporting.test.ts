@@ -133,7 +133,7 @@ describe("ACP integration — crash reporting", () => {
 		await expect.poll(() => sinkEvents(sinkPath), { timeout: 10_000 }).toHaveLength(1)
 		expect(sinkEvents(sinkPath)[0]).toMatchObject({
 			tags: { scope: "crash", errorCode: reason },
-			exception: { values: [{ type: "Error" }] },
+			exception: { values: [{ type: `crash: ${reason}`, value: "Error" }] },
 		})
 		expect(readFileSync(sinkPath, "utf8")).not.toContain(CRASH_SEED)
 		expect(pendingReports(homeDir)).toHaveLength(0)
