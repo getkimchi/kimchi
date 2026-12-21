@@ -26,6 +26,24 @@ let BunDatabase = null
 
 const { existsSync } = require("node:fs")
 
+const WAL_RETRY_ATTEMPTS = 100
+const WAL_RETRY_DELAY_MS = 10
+const walRetryWait = new Int32Array(new SharedArrayBuffer(4))
+
+function enableWal(db) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			db.exec("PRAGMA journal_mode=WAL")
+			return
+		} catch (error) {
+			const busy =
+				error?.code === "SQLITE_BUSY" || error?.code === "SQLITE_LOCKED" || /locked|busy/i.test(String(error))
+			if (!busy || attempt >= WAL_RETRY_ATTEMPTS) throw error
+			Atomics.wait(walRetryWait, 0, 0, WAL_RETRY_DELAY_MS)
+		}
+	}
+}
+
 function driver() {
 	if (BunDatabase) return BunDatabase
 	try {
@@ -70,10 +88,12 @@ class Database {
 		// (5000ms, the repo's cursor.ts precedent) instead of failing fast
 		// with SQLITE_BUSY. WAL is a no-op for :memory: databases; readonly
 		// connections cannot change the journal mode, so skip it for them.
-		if (!options?.readonly) {
-			this.db.exec("PRAGMA journal_mode=WAL")
-		}
 		this.db.exec("PRAGMA busy_timeout=5000")
+		if (!options?.readonly) {
+			// Switching a freshly opened database to WAL can still return
+			// SQLITE_BUSY immediately while another connection is opening it.
+			enableWal(this.db)
+		}
 	}
 	prepare(sql) {
 		return new Statement(this.db.prepare(sql))
