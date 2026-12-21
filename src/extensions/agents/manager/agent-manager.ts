@@ -11,6 +11,7 @@ import { loadWorkspaceFile } from "../../../sandbox/cloud/workspace-file.js"
 import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
 import { type AcpSessionCallbacks, AcpSessionDetachedError } from "../../../sandbox/worker/acp-client.js"
 import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
+import { logTuiNotice } from "../../../tui-console.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
@@ -737,9 +738,7 @@ export class AgentManager {
 							const isSshLayer = err instanceof SandboxGitError && err.exitCode === 255
 							if (isSshLayer && attempt === 0) continue
 							// Not shown here: the completion step tells the user when the review falls back to merge-base (remote-run/post-completion.ts).
-							console.warn(
-								`kimchi: [agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`,
-							)
+							logTuiNotice(`[agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`)
 							break
 						}
 					}

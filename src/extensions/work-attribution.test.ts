@@ -1720,7 +1720,7 @@ describe("issue selection", () => {
 		)
 	})
 
-	it("informs before work details when reconciliation is stale", async () => {
+	it("warns before work details when reconciliation is stale", async () => {
 		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, mode: "rpc" }) }
 		const mock = createExtensionApi()
 		createWorkAttributionExtension()(mock.api)
@@ -1729,13 +1729,13 @@ describe("issue selection", () => {
 		await mock.getRegisteredCommand("work").handler("", ctx)
 
 		const notification = vi.mocked(ctx.ui.notify).mock.lastCall
-		expect(notification?.[1]).toBe("info")
+		expect(notification?.[1]).toBe("warning")
 		expect(notification?.[0]).toMatch(
 			/^Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes\.\nWork ID: /,
 		)
 	})
 
-	it("informs before opening the work browser when reconciliation is stale", async () => {
+	it("warns before opening the work browser when reconciliation is stale", async () => {
 		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, mode: "tui" }) }
 		const mock = createExtensionApi()
 		createWorkAttributionExtension()(mock.api)

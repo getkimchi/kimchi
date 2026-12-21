@@ -82,7 +82,7 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 	try {
 		workId = getWorkId(workContext)
 	} catch (error) {
-		warnWorkAttribution(ctx, error)
+		warnWorkAttribution(error)
 	}
 	const auth = await ctx.modelRegistry?.getApiKeyAndHeaders(visionModel)
 	if (!auth?.ok || !auth?.apiKey) return { status: "missing-auth", modelId: visionModel.id }
@@ -105,7 +105,7 @@ export async function stripSessionImages(ctx: ExtensionContext): Promise<StripSe
 				requestId = recordProviderRequest(workContext, visionModel, workId).requestId
 				headers["X-Request-Id"] = requestId
 			} catch (error) {
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 		}
 		const usage = createNativeUsageCapture(visionModel)

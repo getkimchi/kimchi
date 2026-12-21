@@ -4,6 +4,7 @@ type EditorFactory = ReturnType<ExtensionContext["ui"]["getEditorComponent"]>
 
 import { getCliModeArg, isPreDispatchValueFlag } from "../../cli-args.js"
 import { readHideSessionModeDialog, readSessionModeWizardSeenAt, writeSessionModeWizardSeenAt } from "../../config.js"
+import { logTuiNotice } from "../../tui-console.js"
 
 import { setTipWidgetLocation } from "../tips/index.js"
 import { setSessionModeOnboardingStatusLineSuppressed } from "../ui.js"
@@ -103,8 +104,8 @@ export default function sessionModeOnboardingExtension(options: SessionModeOnboa
 				try {
 					markSessionModeWizardSeen({ configPath: options.configPath, now: options.now })
 				} catch (err) {
-					console.warn(
-						`kimchi: could not save session mode onboarding state: ${err instanceof Error ? err.message : String(err)}`,
+					logTuiNotice(
+						`could not save session mode onboarding state: ${err instanceof Error ? err.message : String(err)}`,
 					)
 				}
 				cleanupActiveWizard = showSessionModeWizard(pi, ctx, options, () => {

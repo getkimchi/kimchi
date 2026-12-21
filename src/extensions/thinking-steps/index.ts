@@ -222,7 +222,7 @@ function reportPersistenceError(ctx: ExtensionContext, error: unknown): void {
 	)
 }
 
-function reportPatchError(_ctx: ExtensionContext, error: unknown): void {
+function reportPatchError(error: unknown): void {
 	logTuiNotice(`thinking steps patch error: ${error instanceof Error ? error.message : String(error)}`)
 }
 
@@ -334,7 +334,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 			markSessionDegraded(activeScopeKey, false)
 		} catch (error) {
 			markSessionDegraded(activeScopeKey, true)
-			reportPatchError(ctx, error)
+			reportPatchError(error)
 			return
 		}
 
@@ -444,7 +444,7 @@ export default function thinkingStepsExtension(pi: ExtensionAPI): void {
 			await releasePatch()
 		} catch (error) {
 			registerThinkingPatchRelease(activeScopeKey, releasePatch)
-			reportPatchError(ctx, error)
+			reportPatchError(error)
 		}
 	})
 }

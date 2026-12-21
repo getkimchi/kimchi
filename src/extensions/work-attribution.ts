@@ -552,7 +552,7 @@ function hasWorkOutput(ctx: ExtensionContext, workId: string): boolean {
 	return ledgerHasWorkOutput(getAgentDir(), workId)
 }
 /** Non-fatal diagnostic shared by every attribution caller. */
-export function warnWorkAttribution(_ctx: Pick<ExtensionContext, "hasUI" | "ui">, error: unknown): void {
+export function warnWorkAttribution(error: unknown): void {
 	logTuiNotice(`work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`)
 }
 /** A null identity denotes a child whose parent attribution was unavailable. */
@@ -616,7 +616,7 @@ export function createWorkAttributionExtension(
 			try {
 				bind(ctx)
 			} catch (error) {
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 			if (!isChild && !stopReconciliation) stopReconciliation = subscribeFileReconciliation()
 			pi.registerTool(createCommitTrackingBashTool(ctx))
@@ -762,7 +762,7 @@ export function createWorkAttributionExtension(
 				const captured = await captureWorkScope(cwd)
 				if (ctx.cwd === cwd && getWorkId(ctx) === workId) saveFirstScope(workId, credential, captured)
 			} catch (error) {
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 		})
 		pi.on("message_start", async (event, ctx) => {
@@ -902,7 +902,7 @@ export function createWorkAttributionExtension(
 							history ?? readContinuationHistory(getAgentDir()),
 						)
 					} catch (error) {
-						warnWorkAttribution(ctx, error)
+						warnWorkAttribution(error)
 					}
 					if (model && matchingOn) await rememberWorkIntent(ctx.cwd, found.workId, event.text)
 					return
@@ -1028,7 +1028,7 @@ export function createWorkAttributionExtension(
 					})
 			} catch (error) {
 				matchingOutcome = "failed"
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			} finally {
 				if (!started && generation === inputGeneration)
 					trackPRCostMetric({
@@ -1048,7 +1048,7 @@ export function createWorkAttributionExtension(
 				activeRequests.set(workLedgerPath(ctx), identity)
 			} catch (error) {
 				activeRequests.delete(workLedgerPath(ctx))
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 		})
 		pi.on("turn_start", (_event, ctx) => {
@@ -1247,7 +1247,7 @@ export function createWorkAttributionExtension(
 						[...(staleWarning ? [staleWarning] : []), ...notice, `Work ID: ${details.workId}`, ...details.lines].join(
 							"\n",
 						),
-						"info",
+						staleWarning ? "warning" : "info",
 					)
 				} catch (error) {
 					notifyUser(

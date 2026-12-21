@@ -7541,19 +7541,30 @@ describe("document-skill CLI route (kimchi doc-cli)", () => {
 		expect(classifyToolCall).not.toHaveBeenCalled()
 	})
 
-	it("logs when the bundled skills dir does not resolve without notifying (deny inactive)", async () => {
+	it("warns when the bundled skills dir does not resolve (deny inactive)", async () => {
 		bundledSkillsDirState.dir = ""
+		// hasUI: false → severity-matched headless fallback: a warning prints at
+		// console.warn level (notifyUser), not the historical drifted console.error.
 		const spy = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const harness = createPermissionsHarness(["bash"], { auto: true })
+			const ctx = createClassifierContext() // hasUI: false → console.warn
+			await harness.fire("session_start", {}, ctx)
+			expect(spy).toHaveBeenCalledWith(expect.stringContaining("bundled skills dir not found"))
+		} finally {
+			spy.mockRestore()
+			bundledSkillsDirState.dir = bundledDir
+		}
+	})
+
+	it("shows the bundled skills warning on screen when a UI is attached", async () => {
+		bundledSkillsDirState.dir = ""
 		try {
 			const harness = createPermissionsHarness(["bash"], { auto: true })
 			const ctx = { ...createClassifierContext(), hasUI: true }
 			await harness.fire("session_start", {}, ctx)
-			expect(spy).toHaveBeenCalledWith(
-				"kimchi: permissions: bundled skills dir not found — the doc-cli write deny is inactive this session",
-			)
-			expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("bundled skills dir not found"), "warning")
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("bundled skills dir not found"), "warning")
 		} finally {
-			spy.mockRestore()
 			bundledSkillsDirState.dir = bundledDir
 		}
 	})

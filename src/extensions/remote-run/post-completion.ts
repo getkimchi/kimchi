@@ -711,7 +711,7 @@ async function handlePrCompletion(
 		// failure only warns (server TTL is the backstop); the sandbox branch
 		// itself dies with the workspace.
 		trackRemoteExecution("done", promptPrefix, undefined, sessionId)
-		const deleted = await deleteKeptRemoteSession(ctx, opts.remoteSession, credentials)
+		const deleted = await deleteKeptRemoteSession(opts.remoteSession, credentials)
 		ctx.ui.notify(
 			deleted
 				? `Done — the remote session was deleted. Unpushed work on ${git.branch} is discarded when the workspace expires.`
@@ -854,7 +854,7 @@ async function pushAndPullLocally(
 		"Opening the Plannotator code-review UI in your browser (needs @plannotator/pi-extension installed). If nothing opens, the extension is not installed.",
 		"info",
 	)
-	await deleteKeptRemoteSession(ctx, run.opts.remoteSession, run.credentials)
+	await deleteKeptRemoteSession(run.opts.remoteSession, run.credentials)
 	return "pulled"
 }
 
@@ -880,7 +880,6 @@ function firePlannotatorCodeReview(pi: ExtensionAPI, cwd: string, baseBranch?: s
  * logged but never aborts the flow — the server TTL is the backstop.
  */
 async function deleteKeptRemoteSession(
-	_ctx: ExtensionContext,
 	remoteSession: RemoteSessionMeta,
 	credentials: BearerCredentials,
 ): Promise<boolean> {

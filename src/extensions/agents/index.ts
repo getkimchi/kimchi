@@ -34,6 +34,7 @@ import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
 import { sanitizeTerminalDisplayText } from "../../utils/terminal-text.js"
@@ -1765,8 +1766,8 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		widget.update()
 		const backgroundCount = handoff.records.filter((r) => r.isBackground).length
 		if (backgroundCount > 0 && ctx.hasUI) {
-			console.warn(
-				`kimchi: ${backgroundCount} background agent${backgroundCount === 1 ? "" : "s"} continue running from the previous session`,
+			logTuiNotice(
+				`${backgroundCount} background agent${backgroundCount === 1 ? "" : "s"} continue running from the previous session`,
 			)
 		}
 	})

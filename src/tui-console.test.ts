@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
@@ -257,5 +258,15 @@ describe("TUI console logging", () => {
 		const log = readFileSync(path, "utf8")
 		expect(log).not.toContain("xxxx")
 		expect(log).toContain("kimchi: new ACP entry")
+	})
+
+	it("no source file writes a kimchi: line with console.warn instead of logTuiNotice", () => {
+		const srcDir = fileURLToPath(new URL(".", import.meta.url))
+		const offenders = readdirSync(srcDir, { recursive: true })
+			.map(String)
+			.filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts") && path !== "tui-console.ts")
+			.filter((path) => /console\.warn\(\s*[`"']kimchi: /.test(readFileSync(join(srcDir, path), "utf8")))
+
+		expect(offenders).toEqual([])
 	})
 })

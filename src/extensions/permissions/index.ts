@@ -1414,9 +1414,9 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		if (bundledSkillCliRoot === null) {
 			// Fail-open visibility: without the root the write/edit deny over the
 			// doc-cli load path is inactive. Should only happen on a broken
-			// install (staged dir missing) — log it instead of degrading silently.
+			// install (staged dir missing) — say so instead of degrading silently.
 			const msg = "permissions: bundled skills dir not found — the doc-cli write deny is inactive this session"
-			logTuiNotice(msg)
+			notifyUser(ctx, msg, "warning")
 		}
 
 		for (const err of errors) {

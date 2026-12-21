@@ -592,7 +592,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 	}
 
 	/** Log the verifier verdict: model, duration, tokens; plus the guard-violation recovery note when the verifier touched the working tree. */
-	function notifyVerifierVerdict(_ctx: ExtensionContext, result: FermentV2EvaluationResult): void {
+	function notifyVerifierVerdict(result: FermentV2EvaluationResult): void {
 		const parts = [
 			result.model,
 			formatDuration(result.diagnostics.durationMs),
@@ -605,8 +605,8 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		}
 		if (result.integrity?.violated && result.verdict !== "unavailable") {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
-			console.warn(
-				`kimchi: verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
+			logTuiNotice(
+				`verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
 			)
 		}
 	}
@@ -2323,7 +2323,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			// Verifier tokens and wall-clock time were already settled when the run
 			// settled — before the validity gates above — so they survive even when a
 			// verdict is abandoned; the budget transition was handled there as well.
-			notifyVerifierVerdict(ctx, result)
+			notifyVerifierVerdict(result)
 			if (result.integrity?.unenforced && !integrityUnenforcedNotified.has(fermentV2.id)) {
 				integrityUnenforcedNotified.add(fermentV2.id)
 				ctx.ui.notify(

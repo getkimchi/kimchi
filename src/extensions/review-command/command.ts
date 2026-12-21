@@ -4,6 +4,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui"
 import { parse as parseShell } from "shell-quote"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { withCleanupError } from "../../shared/cleanup-error.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { isPrintModeEnabled } from "../print-mode.js"
 import {
 	type ResolvedReviewPanel,
@@ -947,8 +948,8 @@ async function runLocal(
 				try {
 					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
 				} catch (error) {
-					console.warn(
-						`kimchi: repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
+					logTuiNotice(
+						`repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
 					)
 				}
 			}
