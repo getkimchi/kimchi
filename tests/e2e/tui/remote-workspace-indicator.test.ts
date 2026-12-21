@@ -42,7 +42,7 @@ test("starting a session hands the terminal to the workspace and leaving keeps i
 				const created = (ssh?.read().log ?? []).find((c) => c.includes(" new-session "))
 				expect(created).toContain("bash -lc 'printf \"Starting kimchi…\\r\"; exec kimchi'")
 				expect(created).toContain("KIMCHI_WORKSPACE_NAME=QA Fix 1")
-				expect(created).toContain("-e 'KIMCHI_PERMISSIONS=plan' -- bash")
+				expect(created).toContain("-e 'KIMCHI_PERMISSIONS=plan' -e 'KIMCHI_START_MODEL=fake/basic' -- bash")
 				const remoteView = viewText(terminal)
 				expect(remoteView).toContain("Connecting to QA Fix 1…")
 				expect(remoteView.indexOf("Connecting to QA Fix 1…")).toBeLessThan(remoteView.indexOf(REMOTE_SCREEN))

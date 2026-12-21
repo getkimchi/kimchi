@@ -798,7 +798,7 @@ async function consentPush(
 		push = await pushViaLocalFallback({ connection, branch, localRepo: ctx.cwd })
 		if (!push.ok) {
 			ctx.ui.notify(
-				`Local fallback push also failed (${push.failure.kind}): ${push.failure.reason}. Nothing was pushed — the branch stays on the sandbox.`,
+				`Local fallback push also failed (${push.failure.kind}): ${push.failure.reason.replace(/\.$/, "")}. Nothing was pushed — the branch stays on the sandbox.`,
 				"error",
 			)
 			return "declined"

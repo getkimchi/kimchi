@@ -19,7 +19,7 @@ nondeterministically — the cgroup never misses. Wall clock is never gated,
 with the one deliberate exception of keystroke echo latency, gated as a
 coarse absolute detector (below).
 
-Gated scenarios, one per shipped regression class plus opt-in heavy-install scaling:
+Gated scenarios, one per shipped regression class plus the nightly heavy-install ledger:
 
 | scenario | fixture | gated metrics | catches |
 |---|---|---|---|
@@ -55,9 +55,9 @@ silently compared against exact instruction budgets.
 
 Counter sources: instructions/cycles via `perf_event_open` in cgroup
 mode (the raw syscall; glibc has no wrapper), bytes via `/proc/<pid>/io`
-of the root process (`rchar`/`wchar` — syscall-level, independent of
-page cache and I/O scheduling; descendant byte traffic is represented by
-the exact child *work* counters instead), peak memory via the cgroup's
+(`rchar`/`wchar` — syscall-level, independent of page cache and I/O
+scheduling) summed over the root and last-seen descendants (`disk_tree_*`;
+legacy records fall back to root-only fields), peak memory via the cgroup's
 `memory.peak`, peak helper concurrency via `pids.peak`; the macOS dev
 backend reads per-process `proc_pid_rusage` and is sampling-tier. A work
 metric that reads exactly zero fails the run (a dead counter is never a
@@ -78,12 +78,13 @@ Raising an existing limit additionally requires the explicit
 **Keystroke echo latency** is the one wall-clock metric: during the idle
 window the harness types a character, times the first PTY bytes back (its
 echo), and erases it. Wall clock can never be 100% deterministic, so it
-is gated as a coarse absolute blocker detector: p95 under 100 ms (p95,
+is gated as a coarse absolute blocker detector: p95 under 50 ms (p95,
 not max — a VM pause can stall one probe; it cannot lift 95% of them).
 Normal p95 is ~4 ms and the historical regressions stalled every
-keystroke at 0.9–1.9 s, so the threshold sits 25x above noise and 9x
+keystroke at 0.9–1.9 s, so the threshold sits 12x above noise and 18x
 below a real regression — pass/fail is decided by orders of magnitude,
-never scheduling jitter. Idle p50/max stay advisory.
+never scheduling jitter. The submit-echo max guard (Enter to message-entry)
+is a fixed 250 ms absolute limit. Idle p50/max stay advisory.
 
 The cold scenario targets the opposite shape: one isolated hold during the
 first reconciliation pass, which p95 would dilute. It probes continuously
@@ -113,7 +114,8 @@ while READY lands at ~1.4 s on V3 and ~1.7 s on N2.
 **The gate fails closed**: a metric missing from `budgets.json`, a scenario
 with no completed records, any failed rep (a crash cannot hide behind a
 green median of the surviving reps), a zero-reading counter, a
-work-counter tier different from the budgets' calibration tier, or a
+work-counter tier different from the budgets' calibration tier, a
+reconciliation mode different from the requested one, or a
 binary whose self-reported version differs from what CI built
 (`--expect-version`) all fail the run. Unknown budget keys fail (rename drift in the other
 direction); PR-controlled strings are sanitized before they reach the CI
@@ -121,14 +123,18 @@ step summary.
 
 The current limits live in [budgets.json](budgets.json); its `_meta`
 records the arch/commit/runner/counter tier they were calibrated on.
-The ordinary gate compares against the matching fixture generation.
+The gate compares against the matching fixture generation.
 Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
-The ordinary gate covers `session`, `resume`, and `idle`. The `ledger`
-comparison is opt-in until its new generation has budgets from exactly two
-complete, passing repetitions of the actual source PR. For a local same-tree
-comparison, provide its measurement identities explicitly:
+Pull request and local gate runs cover the `standard` scenario group
+(`cold`, `session`, `resume`, `idle`). Nightly perf-gate runs and calibration
+dispatches run `all`, adding the heavy `ledger` lane, so its budgets gate
+`master` nightly. `--scenarios` accepts `standard`, `all`, or any
+comma-separated scenario list. The ledger lane compares against the matching
+`ledger-heavy-v2` fixture generation and requires explicit measurement
+identities (CI supplies them). For a local same-tree comparison, provide
+them explicitly:
 
 ```sh
 KIMCHI_PERF_SOURCE_SHA="$(git rev-parse HEAD)" \
@@ -136,19 +142,37 @@ KIMCHI_PERF_HARNESS_SHA="$(git rev-parse HEAD)" \
 python3 tools/perf/gate.py --scenarios ledger
 ```
 
-Backtests keep their distinct measured-source and harness SHAs. Never
-repurpose legacy-run limits as a new-generation calibration. The 100 ms
-keystroke guard is always preserved.
+The reconciliation mode is part of what the ledger lane measures. The
+budgets are calibrated against the background worker, so a run that
+reconciled in the session instead measures a different implementation and
+its numbers are not comparable to those budgets. CI requests the worker
+mode (`KIMCHI_PERF_RECONCILE_MODE=worker`) and the gate fails the rep when
+the observed mode differs — including when the mode could not be observed
+at all. A backtest that deliberately measures the inline path requests
+`inline` and is checked against that instead.
+
+Calibration requires exactly two complete, passing repetitions of every
+selected scenario and rewrites the limits for every scenario it measured;
+unmeasured scenarios keep their previous limits. The ledger budgets also
+come from two passing reps with their source/harness identities; backtests
+keep their distinct measured-source and harness SHAs. Never repurpose
+legacy-run limits as a new-generation calibration. The fixed keystroke
+guards are always preserved.
 
 ## Usage
 
 ```sh
 pnpm run build:binary
-pnpm run perf:gate          # run all scenarios, compare medians to budgets
-pnpm run perf:budgets       # regenerate tools/perf/budgets.json from two green reps
+pnpm run perf:gate          # standard group, compare medians to budgets
+pnpm run perf:gate --scenarios all  # all five scenarios, including the heavy ledger lane
+pnpm run perf:budgets       # recalibrate measured scenarios from two green reps
+pnpm run perf:budgets --scenarios all  # recalibrate every scenario
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
 python3 tools/perf/gate.py --dry-run --runs <records.jsonl>  # validate saved measurements
 ```
+
+The manual perf backtest workflow accepts the same `standard`/`all` aliases or
+any comma-separated scenario list through its `scenarios` input.
 
 Run the selfcheck whenever you touch `fixtures.py`, `fakellm.py`,
 `sampler.py` or `scenarios.py`: it regenerates every fixture twice and
@@ -196,9 +220,9 @@ backend is for local runs only.
 
 Budgets only go down, and a weekly workflow proposes the change.
 
-The perf gate runs every night on master at 02:43 UTC. Each run uploads
-a `perf-gate-runs` artifact with `session.jsonl`, `resume.jsonl` and
-`idle.jsonl`. The ratchet reads these artifacts.
+The perf gate runs every night on master at 02:43 UTC with all five
+scenarios. Each run uploads a `perf-gate-runs` artifact with one JSONL per
+scenario, and the ratchet compares every gated scenario.
 
 `perf-ratchet.yml` runs Mondays at 06:17 UTC. It reads the scheduled
 master runs created in the exact 7 days before it starts. The window
@@ -243,7 +267,8 @@ The rule:
   - was measured on a commit that includes the latest `budgets.json`
     change;
   - has every rep of every scenario, all `ok`, with unique rep IDs;
-  - has a positive, finite value for every ratcheted metric in every rep.
+  - has a positive, finite value for every ratcheted metric in every rep;
+  - for the ledger scenario, matches the budgets' fixture generation.
 
   The run result itself is not checked. A night from a failed or
   cancelled run counts when its records meet these rules. A value over
@@ -260,7 +285,7 @@ The rule:
 
 Never ratcheted:
 
-- `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
+- `cold.keylat_max_ms`, `ledger.keylat_p95_ms`, `ledger.disk_w_mb`, `ledger.peak_mem_mb`, `session.think_instr`, `session.submit_echo_max_ms`, `idle.keylat_p95_ms`: fixed detectors, keyed to regression size and not to machine noise.
 - `idle.pids_peak`: an exact discrete count.
 
 To change a step, edit `RATCHET_STEP` in `gate.py` and the same values

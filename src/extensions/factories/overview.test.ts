@@ -1,10 +1,10 @@
 import { stripVTControlCharacters } from "node:util"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { expect, it } from "vitest"
-import { factoryRuns } from "../__mocks__/factory-runs.js"
+import { coordinationFactoryRuns, factoryRuns } from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { runTable } from "./list.js"
-import { overview, runStages } from "./overview.js"
+import { overview, primaryRequest, runStages } from "./overview.js"
 
 it("summarizes the work stages and keeps terminal outcomes separate", () => {
 	const [waiting, , ended] = factoryRuns()
@@ -127,4 +127,54 @@ it("attributes stop explanations to Author only for human-authored stops", () =>
 	const stageFailure = stripVTControlCharacters(overview(testTheme, rows[3], 120).join("\n"))
 	expect(stageFailure).toContain("Detail  The export still lacks a header.")
 	expect(stageFailure).not.toContain("Author")
+})
+
+it("shows multi-repo context, coordination ask, watchdog, retries, PR checks and latest board event", () => {
+	const [coordinator, child] = coordinationFactoryRuns()
+	const coordText = stripVTControlCharacters(overview(testTheme, coordinator, 90).join("\n"))
+	expect(coordText).toContain("Add repository web-app?")
+	expect(coordText).toContain("Role  org coordinator · 2 flows")
+	expect(coordText).toContain("Linear  https://linear.app/testorg/issue/ENG-42")
+	expect(coordText).toContain("Flows  api: needs answer · worker: running")
+	const childText = stripVTControlCharacters(overview(testTheme, child, 90).join("\n"))
+	expect(childText).toContain("Repo  api · parent platform 00000010")
+	expect(childText).toContain("PR  api #42 (open) · 4/4 passed")
+	expect(childText).toContain("Watchdog  watching · Waiting for repo request decision.")
+	expect(childText).toContain("Retries left  2")
+	expect(childText).toContain("Board  api: Needs shared UI schema in web-app.")
+})
+
+it("does not fall back to another flow when the attention-targeted request is unanswerable", () => {
+	const [coordinator] = coordinationFactoryRuns()
+	const targetedUnanswerable = {
+		...coordinator,
+		ticket_attention: { action: "answer", run_id: "child-unanswerable" },
+		requests: [
+			{
+				requesting_run_id: "child-unanswerable",
+				repository: "docs",
+				operation: "add",
+				reason: "Still with coordinator.",
+				allowed_responses: [],
+			},
+			{
+				id: "req-other",
+				requesting_run_id: "child-other",
+				repository: "web-app",
+				operation: "add",
+				reason: "Another flow asked.",
+				allowed_responses: ["approve" as const, "decline" as const],
+			},
+		],
+	}
+	expect(primaryRequest(targetedUnanswerable)?.requesting_run_id).toBe("child-unanswerable")
+	const text = stripVTControlCharacters(overview(testTheme, targetedUnanswerable, 90).join("\n"))
+	expect(text).toContain("Coordinator reviewing request to add repository docs")
+	expect(text).not.toContain("Add repository web-app?")
+
+	const missingTarget = {
+		...targetedUnanswerable,
+		ticket_attention: { action: "answer", run_id: "child-missing" },
+	}
+	expect(primaryRequest(missingTarget)).toBeUndefined()
 })

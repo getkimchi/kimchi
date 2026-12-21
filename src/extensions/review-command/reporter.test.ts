@@ -1,7 +1,8 @@
-import { stripTerminalSequences, Text, type TUI } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
+import { customReviewLensFixture } from "../__mocks__/review-lenses.js"
 import { testTheme } from "../__mocks__/theme.js"
 import { type ReviewPanelSelectionInput, resolveReviewPanel } from "../review-panel/lenses.js"
 import type {
@@ -56,7 +57,10 @@ function target(): ResolvedReviewTarget {
 }
 
 function selection(input: ReviewPanelSelectionInput = { concurrency: 1 }) {
-	return resolveReviewPanel(input)
+	return resolveReviewPanel({
+		...(input.lenses === undefined && input.customLenses ? { lenses: input.customLenses.map((lens) => lens.id) } : {}),
+		...input,
+	})
 }
 
 function coverage(lensCount: number): ReviewPanelProgress["coverage"] {
@@ -79,6 +83,7 @@ function progress(selected: ReturnType<typeof selection>, complete = false): Rev
 		phase: complete ? "complete" : "reviewing",
 		lenses: selected.lenses.map((lens, index) => ({
 			id: lens.id,
+			...(lens.name === undefined ? {} : { name: lens.name }),
 			writer: lens.writer,
 			status: complete ? "submitted" : index === 0 ? "submitted" : index === 1 ? "running" : "queued",
 			reasons: lens.reasons,
@@ -230,6 +235,28 @@ describe("orchestrated TUI review progress", () => {
 		expect(rows.find((row) => row.includes("standards"))?.startsWith(yellow)).toBe(true)
 		expect(rows.find((row) => row.includes("operational"))?.startsWith(dim)).toBe(true)
 		expect(rows.find((row) => row.includes("3 Verify"))?.startsWith(dim)).toBe(true)
+	})
+
+	it.each(["数据库数据库数据库", "e\u0301".repeat(10)])("aligns statuses by display cells for %s", (name) => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({
+			customLenses: [customReviewLensFixture("wide-display", name, "Check display width.")],
+		})
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(progress(selected))
+		report.orchestration(activity("reviewing"))
+		const plain = widgetRows(ctx, 120).map(stripTerminalSequences)
+		const expectedColumn = Math.max(20, visibleWidth(name) + 7)
+		expect(expectedColumn).not.toBe(Math.max(20, name.length + 7))
+		for (const row of [plain.find((line) => line.includes("2 Review")), plain.find((line) => line.includes(name))]) {
+			if (!row) throw new Error("Expected a review stage and custom-lens row")
+			const marker = row.indexOf("●")
+			expect(marker).toBeGreaterThanOrEqual(0)
+			expect(visibleWidth(row.slice(0, marker))).toBe(expectedColumn)
+		}
 	})
 
 	it("shows follow-ups, the short pinned head SHA, and the deterministic fallback without diagnostic reasons", () => {
@@ -391,6 +418,44 @@ describe("orchestrated TUI review progress", () => {
 		expect(rows.find((row) => row.includes("no issues"))?.startsWith(green)).toBe(true)
 	})
 
+	it.each([
+		{ count: 6, hidden: 2, running: 1 },
+		{ count: 8, hidden: 4, running: 3 },
+	])("collapses $count custom lenses within the widget budget while retaining failures", async ({
+		count,
+		hidden,
+		running,
+	}) => {
+		const ctx = commandContext()
+		const { api } = createExtensionApi()
+		const selected = selection({
+			customLenses: Array.from({ length: count }, (_, index) =>
+				customReviewLensFixture(`lens-${index + 1}`, `Lens ${index + 1}`, "Check boundaries."),
+			),
+		})
+		const current = progress(selected)
+		for (const lens of current.lenses.slice(1, -1)) lens.status = "running"
+		const last = current.lenses.at(-1)
+		if (last) last.status = "failed"
+		const report = reporter(ctx, true, api)
+		report.scope(target())
+		report.selection(selected)
+		report.progress(current)
+		report.orchestration(
+			activity("reviewing", [
+				{ id: "follow-up-1", status: "submitted", candidateCount: 1 },
+				{ id: "follow-up-2", status: "running", candidateCount: 0 },
+				{ id: "follow-up-3", status: "failed", candidateCount: 0 },
+			]),
+		)
+
+		const plain = expectWidgetBudget(ctx, 120).map(stripTerminalSequences)
+		expect(plain.some((row) => row.includes(`+${hidden} more lenses: ${running} running, 1 done`))).toBe(true)
+		expect(plain.some((row) => row.includes("Lens 2") && row.includes("issue so far"))).toBe(true)
+		expect(plain.some((row) => row.includes(`Lens ${count}`) && row.includes("failed"))).toBe(true)
+		expect(plain).toHaveLength(13)
+	})
+
 	for (const input of [
 		{ lenses: ["spec"], concurrency: 1 },
 		{ concurrency: 2 },
@@ -428,6 +493,92 @@ describe("orchestrated TUI review progress", () => {
 })
 
 describe("unchanged non-TUI review reporting", () => {
+	it("keeps duplicate lens IDs visible in reviewer lists and 52-column progress rows", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const name = "x".repeat(40)
+		const selected = selection({
+			customLenses: [
+				customReviewLensFixture("first", name, "First focus."),
+				customReviewLensFixture("second", name, "Second focus."),
+			],
+		})
+		const [first, second] = selected.lenses
+		if (!first || !second) throw new Error("Expected two custom lenses")
+		const report = reporter(ctx, true, api)
+
+		report.selection(selected)
+		report.progress(progress(selected))
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			`Reviewers:\n${first.id} (Selected with --lens.; global config)\n${second.id} (Selected with --lens.; global config)\nEffective concurrency: 2`,
+			"info",
+		)
+		const rows = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+		expect(rows).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining(`✓ ${first.id}: submitted`),
+				expect.stringContaining(`▶ ${second.id}: running`),
+			]),
+		)
+	})
+
+	it("uses custom display names in selection notices and progress rows", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({
+			customLenses: [
+				customReviewLensFixture("db-migrations", "Database Migrations", "Review migration safety.", "project"),
+			],
+		})
+		const report = reporter(ctx, true, api)
+
+		report.selection(selected)
+		report.progress(progress(selected))
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Reviewers:\nDatabase Migrations (Selected with --lens.; project config)\nEffective concurrency: 1",
+			"info",
+		)
+		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith(
+			"review-panel",
+			expect.arrayContaining([expect.stringContaining("✓ Database Migrations: submitted")]),
+			{ placement: "aboveEditor" },
+		)
+		const widgetText = vi
+			.mocked(ctx.ui.setWidget)
+			.mock.calls.flatMap(([, content]) => (Array.isArray(content) ? content : []))
+			.join("\n")
+		expect(widgetText).not.toContain("db-migrations")
+	})
+
+	it("uses custom display names for unfinished reviewers in result summaries", () => {
+		const ctx = commandContext()
+		ctx.mode = "rpc"
+		const { api } = createExtensionApi()
+		const selected = selection({
+			customLenses: [customReviewLensFixture("local-lens", "Local Lens", "Check local behavior.")],
+		})
+		const unfinished = result(selected)
+		unfinished.progress.coverage = {
+			...unfinished.progress.coverage,
+			status: "partial",
+			submitted_lenses: 0,
+			unfinished_lenses: ["local-lens"],
+		}
+		const report = reporter(ctx, true, api)
+
+		report.result(unfinished)
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining("unfinished reviewers: Local Lens."),
+			"info",
+		)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("local-lens"), "info")
+	})
+
 	it("keeps the exact notification and string-array widget sequence", () => {
 		const ctx = commandContext()
 		ctx.mode = "rpc"

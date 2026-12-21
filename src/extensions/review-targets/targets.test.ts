@@ -334,7 +334,7 @@ describe("review target resolution", { timeout: 30_000 }, () => {
 			currentBranch: { ref: "refs/heads/main", hasCommitsAheadOfBase: false },
 		})
 		expect(choices.syntax).toContain(
-			"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--context <file>]...",
+			"/review branch <ref> [--base <ref>] --include-working-tree [--fetch] [--lens <id>]... [--context <file>]...",
 		)
 
 		write(repo, "ignored.txt", "ignored\n")

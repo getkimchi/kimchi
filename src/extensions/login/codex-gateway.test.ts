@@ -47,21 +47,22 @@ afterEach(() => {
 })
 
 describe("isCodexGatewayAvailable", () => {
-	it("is true for an API key session when the feed listed chatgpt models", () => {
+	it("is true for an API key session", () => {
 		useApiKey()
+		writeModels([])
+		expect(isCodexGatewayAvailable()).toBe(true)
+	})
+
+	it("is true for an SSO session, with or without chatgpt rows in models.json", () => {
+		useSso()
+		writeModels([])
+		expect(isCodexGatewayAvailable()).toBe(true)
 		writeModels([{ id: "gpt-6-sol" }])
 		expect(isCodexGatewayAvailable()).toBe(true)
 	})
 
-	it("is false when the feed listed no chatgpt models", () => {
-		useApiKey()
-		writeModels([])
-		expect(isCodexGatewayAvailable()).toBe(false)
-	})
-
-	it("is false for an SSO session: the gateway accepts only a Kimchi API key next to a ChatGPT login", () => {
-		useSso()
-		writeModels([{ id: "gpt-6-sol" }])
+	it("is false without a Kimchi credential", () => {
+		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: "https://gw.example" })
 		expect(isCodexGatewayAvailable()).toBe(false)
 	})
 })
@@ -69,24 +70,27 @@ describe("isCodexGatewayAvailable", () => {
 describe("filterCodexSubscription", () => {
 	const providers = [{ id: "anthropic" }, { id: "kimchi-dev/openai-codex" }]
 
-	it("keeps OpenAI Codex when the gateway offers it", () => {
+	it("keeps OpenAI Codex for an API key session", () => {
 		useApiKey()
-		writeModels([{ id: "gpt-6-sol" }])
+		expect(filterCodexSubscription(providers).map((p) => p.id)).toEqual(["anthropic", "kimchi-dev/openai-codex"])
+	})
+
+	it("keeps OpenAI Codex for an SSO session whose feed has no chatgpt rows", () => {
+		useSso()
+		writeModels([])
 		expect(filterCodexSubscription(providers).map((p) => p.id)).toEqual(["anthropic", "kimchi-dev/openai-codex"])
 	})
 
 	it("never lists pi's own direct-to-chatgpt.com openai-codex provider", () => {
 		useApiKey()
-		writeModels([{ id: "gpt-6-sol" }])
 		expect(filterCodexSubscription([...providers, { id: "openai-codex" }]).map((p) => p.id)).toEqual([
 			"anthropic",
 			"kimchi-dev/openai-codex",
 		])
 	})
 
-	it("drops OpenAI Codex otherwise and keeps the rest", () => {
-		useSso()
-		writeModels([{ id: "gpt-6-sol" }])
+	it("drops OpenAI Codex without a Kimchi credential and keeps the rest", () => {
+		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: "https://gw.example" })
 		expect(filterCodexSubscription(providers).map((p) => p.id)).toEqual(["anthropic"])
 	})
 })

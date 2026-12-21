@@ -36,8 +36,7 @@ export interface SyncLocalChangesOptions {
 
 /**
  * After a server-side clone (createSession with `details.git`), sync the
- * local working-tree diff on top of the fresh clone. Shared by
- * `/teleport --fast` and `/remote-run`.
+ * local working-tree diff on top of the fresh clone. Used by remote agent runs.
  *
  * Computes the changed-files list (diff vs upstream + untracked, minus
  * deleted), estimates the upload size, and runs a diff rsync with

@@ -11,6 +11,7 @@ import { authFailureMessage } from "../../teleport/commands/errors.js"
 import { ClonePlanError, resolveClonePlan } from "../../teleport/provisioning/clone-plan.js"
 import { provisionGitCredential, provisionGitIdentity } from "../../teleport/provisioning/git-provision.js"
 import { provisionHarnessConfig } from "../../teleport/provisioning/harness-config.js"
+import { formatLocalPackagesWarning } from "../../teleport/provisioning/local-packages.js"
 import { repoBasename } from "../../teleport/provisioning/paths.js"
 import { isBranchOnOrigin } from "../origin-branch.js"
 import type { ClonePlanInput } from "./prepare.js"
@@ -184,15 +185,19 @@ export async function connectWorkspace(
 	return creds
 }
 
-/** Copies the local git identity, a saved git token and the harness config. Failures only warn. */
+/**
+ * Copies the local git identity, a saved git token and the harness config. Failures only warn.
+ * Resolves to the local package sources left out of the remote config.
+ */
 export async function provisionWorkspace(
 	input: ConnectInput,
 	creds: WorkspaceCredentials,
 	cb: ConnectCallbacks,
 	deps: Partial<ConnectDeps> = {},
-): Promise<void> {
+): Promise<string[]> {
 	const d = { ...DEFAULT_CONNECT_DEPS, ...deps }
 	const signal = input.signal
+	const omittedLocalPackages: string[] = []
 	cb.onStep("Provisioning workspace")
 
 	const client = new WorkerClient(creds)
@@ -217,9 +222,17 @@ export async function provisionWorkspace(
 					.catch(warnUnlessAborted("Could not configure git credentials on sandbox"))
 			: undefined,
 		d.provisionHarnessConfig({ remoteHost: creds.host, credentials: input.credentials, signal }).then((result) => {
-			if (!result.ok && !signal?.aborted)
+			if (signal?.aborted) return
+			if (!result.ok) {
 				cb.onNotice("warning", `Could not sync harness config to sandbox: ${result.error}`)
+				return
+			}
+			const omitted = result.omittedLocalPackages ?? []
+			if (omitted.length === 0) return
+			omittedLocalPackages.push(...omitted)
+			cb.onNotice("warning", formatLocalPackagesWarning(omitted))
 		}),
 	])
 	cb.onStepDone("Workspace provisioned")
+	return omittedLocalPackages
 }

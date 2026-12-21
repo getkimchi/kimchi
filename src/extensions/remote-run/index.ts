@@ -1,32 +1,15 @@
 /**
- * Remote-run extension — everything is gated on `isRemoteRunEnabled()`
- * (KIMCHI_REMOTE_RUN opt-out). The dispatch tool is additionally
- * suppressed in every `--print` run.
- * Two reasons: headless sessions have no human to answer the consent
- * dialog, making the tool dead — and adversarially inviting — prompt
- * surface; and remote dispatch is a quality-of-life feature for
- * supervised, user-led sessions — an unsupervised agent should never
- * spend remote compute on its own initiative. The
- * `/remote-run` command registers regardless; the
- * command is simply unreachable without a TUI. All remote-agent spawns go
- * through the shared `runCloudAgent()` helper, which handles the full
- * lifecycle: Ctrl+X kill handler, spawn, notification, and cleanup.
- *
- * Registers two surfaces:
- * - `/remote-run <prompt>` — run a raw prompt on a remote sandbox worker.
- * - `dispatch_to_cloud_agent` tool — model-callable dispatch of a
- *   self-contained task briefing to a background remote agent. Consent is
- *   enforced inside the tool: the user must confirm a dialog (showing the
- *   briefing) before anything is spawned, so model initiative — including
- *   indirect prompt injection — can never launch remote compute on its own.
+ * Model-callable remote dispatch, gated by `isRemoteRunEnabled()` and
+ * suppressed in `--print` runs where no human can answer the consent dialog.
+ * The TUI-E2E seam below exercises the remote completion flow.
  */
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { readE2eSeam } from "../e2e-seam.js"
 import { shouldSuppressInteractiveTools } from "../print-mode.js"
 import { registerDispatchToCloudAgentTool } from "./dispatch-tool.js"
 import { handleRemoteCompletion } from "./post-completion.js"
-import { isRemoteRunEnabled, runCloudAgent } from "./runner.js"
+import { isRemoteRunEnabled } from "./runner.js"
 
 /**
  * TUI-E2E seam (KIMCHI_E2E_FAKE_REMOTE_COMPLETION=1): fires a deterministic
@@ -77,22 +60,4 @@ export default function remoteRunExtension(pi: ExtensionAPI): void {
 	}
 
 	maybeFireFakeCompletion(pi)
-
-	pi.registerCommand("remote-run", {
-		description: "Run a prompt on a remote sandbox worker via ACP: /remote-run <prompt>",
-		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const prompt = args.trim()
-			if (!prompt) {
-				ctx.ui.notify("Usage: /remote-run <prompt>", "warning")
-				return
-			}
-
-			const description = `remote: ${prompt.slice(0, 60)}${prompt.length > 60 ? "..." : ""}`
-			try {
-				await runCloudAgent(pi, ctx, prompt, description, { background: true })
-			} catch {
-				// Error notification already handled inside runCloudAgent.
-			}
-		},
-	})
 }

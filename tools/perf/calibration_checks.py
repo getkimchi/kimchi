@@ -49,8 +49,8 @@ def test_root(generation):
     for scenario, metrics in gate.EXTRACTORS.items():
         budgets[scenario] = {metric: {"limit": meta[3][1] if meta[3][0] == gate.ABS else 1000}
                              for metric, meta in metrics.items()}
-    # Non-ledger limits deliberately differ from the repository's budgets:
-    # calibration must preserve the input file's values, not replace them.
+    # Distinct existing limits prove calibration replaces measured scenario
+    # limits with the values computed from the calibration records.
     budgets["session"]["instr"]["limit"] = 12345
     budgets["resume"]["load_instr"]["limit"] = 23456
     budgets["idle"]["instr"]["limit"] = 34567
@@ -177,9 +177,18 @@ def check_cases():
     changed = json.load(open(budget_path))
     if changed["_meta"]["ledger_generation"] != fixtures.LEDGER_GENERATION:
         raise AssertionError("measured generation was not preserved")
-    for section in ("session", "resume", "idle"):
-        if changed[section] != before[section]:
-            raise AssertionError(f"non-ledger section {section} was rewritten")
+    for scenario in gate.EXTRACTORS:
+        metrics, _ = gate.collect([base_record(scenario)])
+        for metric, values in metrics.items():
+            expected = gate.budget_limit(scenario, metric, values)
+            actual = changed[scenario][metric]["limit"]
+            if actual != expected:
+                raise AssertionError(
+                    f"{scenario}.{metric} was not recalibrated from the run ({actual} != {expected})")
+    if changed["session"]["instr"]["limit"] == before["session"]["instr"]["limit"]:
+        raise AssertionError("session calibration preserved the old limit")
+    if changed["session"].get("submit_echo_max_ms") != before["session"].get("submit_echo_max_ms"):
+        raise AssertionError("dormant submit_echo_max_ms changed during calibration")
     shutil.rmtree(root, ignore_errors=True)
 
     root, budget_path = test_root(fixtures.LEDGER_GENERATION)
@@ -208,14 +217,29 @@ def check_cases():
     records = [base_record("session"), base_record("session")]
     invoke(sys.executable, budget_path, records, scenarios="session")
     changed = json.load(open(budget_path))
-    if changed["ledger"] != before["ledger"]: raise AssertionError("session calibration rewrote ledger limits")
+    if changed["session"] == before["session"]:
+        raise AssertionError("session calibration did not rewrite session limits")
+    for section in ("cold", "resume", "idle", "ledger"):
+        if changed[section] != before[section]:
+            raise AssertionError(f"session calibration rewrote {section} limits")
     for key in ("ledger_generation", "source_sha", "harness_sha"):
         if changed["_meta"].get(key) != before["_meta"].get(key):
             raise AssertionError(f"session calibration rewrote {key}")
     if gate.generation_mismatch([], changed) is not None:
         raise AssertionError("session calibration produced an unusable ledger generation")
     shutil.rmtree(root, ignore_errors=True)
-    print("calibration checks OK: generation failures and preservation are verified")
+
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        raised = json.load(f)
+    raised["session"]["instr"]["limit"] = 100
+    with open(budget_path, "w") as f:
+        json.dump(raised, f)
+    records = [base_record("session"), base_record("session")]
+    expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="session"),
+                                   budget_path, "refusing to increase budgets")
+    shutil.rmtree(root, ignore_errors=True)
+    print("calibration checks OK: every measured scenario is recalibrated, unmeasured ones preserved")
 
 
 if __name__ == "__main__":

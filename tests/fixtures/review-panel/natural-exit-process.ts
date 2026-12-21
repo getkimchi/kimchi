@@ -8,10 +8,12 @@ import { createContext } from "../../../src/extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../../src/extensions/__mocks__/extension-api.js"
 import type { RunResult } from "../../../src/extensions/agents/manager/agent-runner.js"
 import { runReviewPanel } from "../../../src/extensions/review-panel/panel.js"
+import { REVIEW_RECONCILIATION_TOOL } from "../../../src/extensions/review-panel/reconciliation-tool.js"
 import { submitFinding, submitSummary } from "../../../src/extensions/review-submit/store.js"
 import { parseReviewTargetArgs } from "../../../src/extensions/review-targets/parser.js"
 import { resolveReviewTarget } from "../../../src/extensions/review-targets/resolve.js"
 import type { ExplicitReviewRequest } from "../../../src/extensions/review-targets/types.js"
+import { START_LENSES_TOOL, WAIT_FOR_RESULTS_TOOL } from "../../../src/shared/review-orchestration-tools.js"
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], {
@@ -82,7 +84,8 @@ async function main(): Promise<void> {
 		git(repo, "config", "user.name", "Natural Exit Fixture")
 		git(repo, "config", "user.email", "exit@localhost")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\n")
-		git(repo, "add", "value.ts")
+		writeFileSync(join(repo, "callers.ts"), "export const shippedCaller = true\n")
+		git(repo, "add", "value.ts", "callers.ts")
 		git(repo, "commit", "-m", "base")
 		writeFileSync(join(repo, "value.ts"), "export const value = 1\nexport const risky = true\n")
 		git(repo, "add", "value.ts")
@@ -151,48 +154,108 @@ async function main(): Promise<void> {
 					)
 					return completed("review complete")
 				}
-				return completed(
-					JSON.stringify({
-						schema_version: "review-reconciliation/v1",
-						findings: [
-							{
-								id: "natural-exit-finding",
-								path: "value.ts",
-								line: 2,
-								title: "Natural-exit fixture finding",
-								description: "Natural-exit fixture finding.",
-								explanation: "Static inspection supports this natural-exit fixture finding.",
-								suggestion: "Apply this valid candidate and exit without an explicit process.exit.",
-								priority: "P2",
-								type: "bug",
-								candidate_ids: ["spec-1"],
-								triage: {
-									origin: "introduced",
-									origin_evidence: "The pinned base lacks the changed path.",
-									trigger: "occasional",
-									trigger_note: "Every ordinary call reaches the changed path.",
-									deliberate: false,
-									deliberate_evidence: "",
-									safety_boundary: false,
-									safety_boundary_harm: "",
-								},
+				const reconciliation = {
+					schema_version: "review-reconciliation/v1",
+					findings: [
+						{
+							id: "natural-exit-finding",
+							path: "value.ts",
+							line: 2,
+							title: "Natural-exit fixture finding",
+							description: "Natural-exit fixture finding.",
+							explanation: "Static inspection supports this natural-exit fixture finding.",
+							suggestion: "Apply this valid candidate and exit without an explicit process.exit.",
+							priority: "P2",
+							type: "bug",
+							candidate_ids: ["spec-1"],
+							verification: {
+								admission: "demonstrated_current_defect",
+								contrary_evidence:
+									"callers.ts:1 is the supported caller surface; checked it and the pinned-base value.ts for a contrary guard and found none.",
+								test_search: "Not a missing-test claim.",
+								discrepancy: "",
 							},
-						],
-						decisions: [
-							{
-								candidate_id: "spec-1",
-								disposition: "retained",
-								finding: "natural-exit-finding",
-								reason: "Independent candidate.",
+							triage: {
+								origin: "introduced",
+								origin_evidence: "The pinned base lacks the changed path.",
+								trigger: "occasional",
+								trigger_note: "Verified: callers.ts:20 reaches the changed path on every ordinary call.",
+								deliberate: false,
+								deliberate_evidence: "",
+								safety_boundary: false,
+								safety_boundary_harm: "",
 							},
-						],
-						threads: [],
-					}),
+						},
+					],
+					decisions: [
+						{
+							candidate_id: "spec-1",
+							disposition: "retained",
+							finding: "natural-exit-finding",
+							reason: "Independent candidate.",
+						},
+					],
+					threads: [],
+					orchestration: {
+						summary: "Checked the natural-exit fixture finding and its supported caller.",
+						reviewed: "Examined the changed export and caller, then validated the natural-exit reconciliation.",
+						suite_outcome: { status: "not_run", note: "No test command was needed for this fixture." },
+						unresolved_questions: [],
+					},
+				}
+				const { api, getRegisteredTool } = createExtensionApi()
+				for (const extension of options.extensionFactories ?? []) {
+					const factory = typeof extension === "function" ? extension : extension.factory
+					factory(api)
+				}
+				const started = await getRegisteredTool(START_LENSES_TOOL).execute(
+					"natural-exit-start",
+					{
+						notes: [],
+						change_brief: "Review the natural-exit fixture finding.",
+						setup: { not_needed: "The natural-exit fixture does not require setup." },
+					},
+					undefined,
+					undefined,
+					{} as never,
 				)
+				const startText = started.content.find((part) => part.type === "text")?.text
+				const startResult = startText === undefined ? {} : (JSON.parse(startText) as { started?: boolean })
+				if (startResult.started !== true) throw new Error(`Natural-exit lenses did not start: ${startText ?? ""}`)
+				let resultsComplete = false
+				for (let attempt = 0; attempt < 3 && !resultsComplete; attempt += 1) {
+					const waited = await getRegisteredTool(WAIT_FOR_RESULTS_TOOL).execute(
+						`natural-exit-wait-${attempt}`,
+						{},
+						undefined,
+						undefined,
+						{} as never,
+					)
+					const text = waited.content.find((part) => part.type === "text")?.text
+					const progress = text === undefined ? {} : (JSON.parse(text) as { done?: boolean })
+					resultsComplete = progress.done === true
+				}
+				if (!resultsComplete) throw new Error("Natural-exit review results did not complete.")
+				await getRegisteredTool(REVIEW_RECONCILIATION_TOOL).execute(
+					"natural-exit-reconciliation",
+					reconciliation,
+					undefined,
+					undefined,
+					{} as never,
+				)
+				return completed("reconciliation complete")
 			},
 		})
 		console.log(
-			JSON.stringify({ outcome: "completion", findingCount: result.findings.length, usageAborted: usageAborted.value }),
+			JSON.stringify({
+				outcome: "completion",
+				findingCount: result.findings.length,
+				reconciliation: {
+					status: result.state.reconciliation.status,
+					reason: result.state.reconciliation.reason,
+				},
+				usageAborted: usageAborted.value,
+			}),
 		)
 	} finally {
 		rmSync(sandbox, { recursive: true, force: true })
