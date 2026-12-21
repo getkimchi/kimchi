@@ -181,6 +181,17 @@ describe("chimney delivery messages", () => {
 		expect(chimneyMessageForCommand("./ci.sh\n\ngit push")).toContain("Sleigh")
 	})
 
+	it("matches indented continuation lines", () => {
+		expect(chimneyMessageForCommand("  git commit -m 'indented'\n\tgit status")).toContain("chimney")
+	})
+
+	it("pins the quoted-separator limitation (spurious toast, harmless by design)", () => {
+		// A separator inside a quoted string still fires — quote-aware shell
+		// parsing is out of scope for a cosmetic toast. Pinned so any change
+		// here is deliberate.
+		expect(chimneyMessageForCommand('echo "a; git commit done"')).toBeDefined()
+	})
+
 	it("notifies only for successful bash deliveries during the season", async () => {
 		process.env.KIMCHI_XMAS = "on"
 		const { hooks } = createPi()

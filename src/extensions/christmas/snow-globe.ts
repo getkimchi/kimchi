@@ -22,9 +22,6 @@ export const SNOW_GLOBE_SETTLE_FRAMES = 26
 /** Total animation length; the widget auto-removes afterwards. */
 export const SNOW_GLOBE_TOTAL_FRAMES = SNOW_GLOBE_SHAKE_FRAMES + SNOW_GLOBE_SETTLE_FRAMES + 8
 
-const GLOBE_WIDTH = 21
-const INTERIOR_X0 = 2
-const INTERIOR_X1 = 18
 const GLOBE_ROWS = [
 	"    ╭─────────────╮    ",
 	"   ╱               ╲   ",
@@ -39,7 +36,10 @@ const GLOBE_ROWS = [
 	"    ╰───────┴─────╯    ",
 	"      ▄▄▄▄▂▂▂▄▄▄▄      ",
 ]
-/** Rows of the globe interior that can hold snow (the glass area). */
+/** Columns of the globe interior that can hold snow (the blank glass area
+ *  between the `│` borders — cols 3 through 19 inclusive). */
+const INTERIOR_X0 = 3
+const INTERIOR_X1 = 19
 const SNOW_ROW0 = 2
 const SNOW_ROW1 = 8
 const PARTICLE_COUNT = 16
@@ -170,6 +170,3 @@ export class SnowGlobeComponent implements Component {
 		this.stop()
 	}
 }
-
-/** Re-export so command modules can size the globe without importing internals. */
-export { GLOBE_WIDTH as SNOW_GLOBE_WIDTH }

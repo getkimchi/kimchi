@@ -874,11 +874,12 @@ function maybeCelebrateAllDone(ctx: ExtensionContext, sessionId: string, counts:
 	if (ctx.mode !== "tui") return
 	const allDone = counts.total > 0 && counts.completed === counts.total
 	if (!allDone) {
+		// Re-arm regardless of season: the next full completion celebrates again.
 		celebratedAllDoneSessions.delete(sessionId)
 		return
 	}
-	if (celebratedAllDoneSessions.has(sessionId)) return
 	if (!isChristmasActive()) return
+	if (celebratedAllDoneSessions.has(sessionId)) return
 	celebratedAllDoneSessions.add(sessionId)
 	ctx.ui.notify(`🎄 All ${counts.total} todos wrapped — the elves are proud!`, "info")
 }

@@ -1485,4 +1485,16 @@ describe("christmas todo celebration", () => {
 		expect(instance.render(80)).toEqual([])
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
+
+	it("does not celebrate in non-TUI modes (ACP wire stays silent)", () => {
+		// ACP always binds a uiContext, so hasUI is true there — only the mode
+		// gate keeps the seasonal celebration notify off the wire for clients
+		// that opted into nothing (docs/acp-compat.md).
+		const setWidget = vi.fn()
+		const tuiCtx = createUiContext(TEST_SESSION_ID, setWidget)
+		const ctx = { ...tuiCtx, mode: "rpc" } as typeof tuiCtx
+		applyWriteTodos({ todos: [{ content: "only", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
 })
