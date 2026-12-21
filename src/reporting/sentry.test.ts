@@ -7,6 +7,7 @@ import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
 import { createSentryDestination, scrubEvent, scrubLog, toEvent, toLog } from "./sentry.js"
+import { setSourceFilesForTests } from "./source-files.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
@@ -133,6 +134,7 @@ function attribute(log: Record<string, unknown>, name: string): unknown {
 
 afterEach(() => {
 	setFixedErrorMessagesForTests(undefined)
+	setSourceFilesForTests(undefined)
 	resetReportingForTests()
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
@@ -419,6 +421,54 @@ describe("Sentry destination", () => {
 })
 
 describe("Sentry report enrichment", () => {
+	it("adds in_app to own and dependency frames only", () => {
+		setSourceFilesForTests(["src/reporting/report.ts"])
+		const event = toEvent(
+			record({
+				error: {
+					type: "Error",
+					frames: [
+						{ filename: "external.ts", lineno: 5, colno: 6 },
+						{ filename: "node_modules/name/a.js", lineno: 3, colno: 4 },
+						{ filename: "src/reporting/report.ts", lineno: 1, colno: 2 },
+					],
+				},
+			}),
+		)
+		expect(event.exception?.values?.[0]?.stacktrace?.frames).toEqual([
+			{ filename: "src/reporting/report.ts", lineno: 1, colno: 2, in_app: true },
+			{ filename: "node_modules/name/a.js", lineno: 3, colno: 4, in_app: false },
+			{ filename: "external.ts", lineno: 5, colno: 6 },
+		])
+	})
+
+	it("derives scrubbed in_app from the cleaned filename only", () => {
+		expect(
+			scrubEvent({
+				exception: {
+					values: [
+						{
+							value: "Error",
+							stacktrace: {
+								frames: [{ filename: "/Users/privateSeed/x.ts", lineno: 1, colno: 2, in_app: true }],
+							},
+						},
+					],
+				},
+			} as Parameters<typeof scrubEvent>[0]),
+		).toEqual({
+			sdk: SENTRY_SDK,
+			exception: {
+				values: [
+					{
+						value: "Error",
+						stacktrace: { frames: [{ filename: "x.ts", lineno: 1, colno: 2 }] },
+					},
+				],
+			},
+		})
+	})
+
 	it("adds exactly the declared system contexts for full facts", () => {
 		expect(toEvent(record()).contexts).toEqual(expectedContexts())
 	})

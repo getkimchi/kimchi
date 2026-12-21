@@ -9,7 +9,7 @@ import {
 	type TransportMakeRequestResponse,
 } from "@sentry/core"
 import { ServerRuntimeClient } from "@sentry/core/server"
-import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } from "./error-facts.js"
+import { cleanErrorCode, cleanErrorType, cleanReportFrame, frameInApp } from "./error-facts.js"
 import { isFixedErrorMessage } from "./fixed-messages.js"
 import {
 	cleanClientName,
@@ -171,7 +171,10 @@ export function toEvent(record: ProblemRecord): Event {
 								...(error.frames !== undefined
 									? {
 											stacktrace: {
-												frames: [...error.frames].reverse().map((frame) => ({ ...frame })),
+												frames: [...error.frames].reverse().map((frame) => {
+													const inApp = frameInApp(frame.filename)
+													return { ...frame, ...(inApp !== undefined ? { in_app: inApp } : {}) }
+												}),
 											},
 										}
 									: {}),
@@ -390,8 +393,13 @@ export function scrubEvent(event: Event): Event | null {
 					const type = cleanExceptionTitle(exception.type)
 					const frames = exception.stacktrace?.frames
 						?.slice(0, 50)
-						.map(cleanReportFrame)
-						.filter((frame): frame is ReportFrame => frame !== undefined)
+						.map((frame) => {
+							const cleaned = cleanReportFrame(frame)
+							if (cleaned === undefined) return undefined
+							const inApp = frameInApp(cleaned.filename)
+							return { ...cleaned, ...(inApp !== undefined ? { in_app: inApp } : {}) }
+						})
+						.filter((frame) => frame !== undefined)
 					return {
 						...(type !== undefined ? { type } : {}),
 						value: cleanExceptionDetail(exception.value),

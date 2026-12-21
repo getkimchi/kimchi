@@ -1,12 +1,34 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { describeError, describeErrorText, isOwnFramePath, parseErrorFacts } from "./error-facts.js"
+import {
+	cleanReportFrame,
+	describeError,
+	describeErrorText,
+	frameInApp,
+	isOwnFramePath,
+	parseErrorFacts,
+} from "./error-facts.js"
 import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
+import { setSourceFilesForTests } from "./source-files.js"
 
 const OWN_FILE = "/$bunfs/root/src/reporting/run.js"
 const OTHER_OWN_FILE = "B:\\~BUN\\root\\src\\reporting\\outer.js"
+const SOURCE_FILE = "src/reporting/report.ts"
+const PNPM_DEPENDENCY_FILE =
+	"node_modules/.pnpm/@scope+name@1.6.0_patch_hash=abc/node_modules/@scope/name/dist/core/runner.js"
+const FRAME_FILENAME_CASES: [string, string][] = [
+	[SOURCE_FILE, SOURCE_FILE],
+	["src\\reporting\\report.ts?source", SOURCE_FILE],
+	[PNPM_DEPENDENCY_FILE, "node_modules/@scope/name/dist/core/runner.js"],
+	["node_modules/name/a.js", "node_modules/name/a.js"],
+	["node_modules/bad dir/a.js", "a.js"],
+	['node_modules/name/a"bad.js', "kimchi"],
+	["/$bunfs/root/kimchi", "kimchi"],
+	["/Users/privateSeed/src/reporting/report.ts", "report.ts"],
+]
 
 afterEach(() => {
 	setFixedErrorMessagesForTests(undefined)
+	setSourceFilesForTests(undefined)
 })
 
 function errorWithStack(stack: string, name = "Error"): Error {
@@ -14,6 +36,10 @@ function errorWithStack(stack: string, name = "Error"): Error {
 	error.name = name
 	error.stack = stack
 	return error
+}
+
+function cleanFrameFilename(filename: string): string | undefined {
+	return cleanReportFrame({ filename, lineno: 1, colno: 2 })?.filename
 }
 
 describe("own frame paths", () => {
@@ -32,6 +58,45 @@ describe("own frame paths", () => {
 		"C:\\Users\\alice\\run.ts",
 	])("rejects path outside the compiled binary %s", (path) => {
 		expect(isOwnFramePath(path)).toBe(false)
+	})
+
+	it("accepts exact source-file members and relative bundled dependency paths", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(isOwnFramePath(SOURCE_FILE)).toBe(true)
+		expect(isOwnFramePath("src\\reporting\\report.ts")).toBe(true)
+		expect(isOwnFramePath("node_modules/@scope/name/dist/a.js")).toBe(true)
+	})
+
+	it.each([
+		"src/not-on-the-list.ts",
+		`/Users/privateSeed/${SOURCE_FILE}`,
+		"node_modules/../secret.ts",
+		"/abs/node_modules/x/a.js",
+		"../src/reporting/report.ts",
+		"",
+	])("rejects non-member, absolute, parent-relative, and empty path %s", (path) => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(isOwnFramePath(path)).toBe(false)
+	})
+})
+
+describe("cleaned frame file names", () => {
+	it("keeps own source paths and safe package paths, and bounds all other names", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		for (const [path, expected] of FRAME_FILENAME_CASES) expect(cleanFrameFilename(path)).toBe(expected)
+	})
+
+	it("cleans every resulting file name repeatably", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		for (const [, expected] of FRAME_FILENAME_CASES) expect(cleanFrameFilename(expected)).toBe(expected)
+	})
+
+	it("classifies own, dependency, and unknown cleaned file names", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(frameInApp(SOURCE_FILE)).toBe(true)
+		expect(frameInApp("node_modules/@scope/name/dist/a.js")).toBe(false)
+		expect(frameInApp("kimchi")).toBeUndefined()
+		expect(frameInApp("runner.js")).toBeUndefined()
 	})
 })
 
@@ -162,6 +227,26 @@ describe("own trailing stack frames", () => {
 			{ function: "new Loader", filename: "outer.js", lineno: 3, colno: 4 },
 			{ function: "unsafe", filename: "kimchi", lineno: 5, colno: 6 },
 		])
+	})
+
+	it("keeps own source and dependency frames in order and drops an absolute disk frame", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		const error = errorWithStack(
+			[
+				"heading",
+				`    at own (${SOURCE_FILE}:10:20)`,
+				"    at dependency (node_modules/name/a.js:30:40)",
+				"    at foreign (/Users/privateSeed/disk.ts:50:60)",
+			].join("\n"),
+			"GatewayError",
+		)
+		expect(describeError(error)).toEqual({
+			type: "GatewayError",
+			frames: [
+				{ function: "own", filename: SOURCE_FILE, lineno: 10, colno: 20 },
+				{ function: "dependency", filename: "node_modules/name/a.js", lineno: 30, colno: 40 },
+			],
+		})
 	})
 
 	it("caps the result at 50 own frames", () => {

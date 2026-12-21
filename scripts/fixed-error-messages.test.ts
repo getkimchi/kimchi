@@ -1,9 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
-import { collectFixedErrorMessages, collectFixedErrorMessagesFromTree } from "./fixed-error-messages.js"
+import {
+	collectFixedErrorMessages,
+	collectFixedErrorMessagesFromTree,
+	collectSourceFilePaths,
+} from "./fixed-error-messages.js"
 
 const directories: string[] = []
 
@@ -74,5 +78,46 @@ describe("collectFixedErrorMessagesFromTree", () => {
 			expect(message.length).toBeLessThanOrEqual(200)
 			expect(message).not.toMatch(/[\r\n\u2028\u2029]/)
 		}
+	})
+})
+
+describe("collectSourceFilePaths", () => {
+	it("returns unique sorted forward-slash paths for shipped TypeScript and JavaScript files", async () => {
+		const root = temporaryDirectory()
+		const rootName = basename(root)
+		mkdirSync(join(root, "nested"))
+		writeFileSync(join(root, "z.ts"), "")
+		writeFileSync(join(root, "a.tsx"), "")
+		writeFileSync(join(root, "nested", "code.js"), "")
+		writeFileSync(join(root, "nested", "module.mjs"), "")
+		writeFileSync(join(root, "ignored.test.ts"), "")
+		writeFileSync(join(root, "ignored.test.tsx"), "")
+		writeFileSync(join(root, "ignored.check.ts"), "")
+		writeFileSync(join(root, "ignored.d.ts"), "")
+		writeFileSync(join(root, "ignored.cjs"), "")
+		for (const directory of ["__mocks__", "testdata", "node_modules"]) {
+			mkdirSync(join(root, directory))
+			writeFileSync(join(root, directory, "ignored.js"), "")
+		}
+		const paths = await collectSourceFilePaths(root)
+		expect(paths).toEqual([
+			`${rootName}/a.tsx`,
+			`${rootName}/nested/code.js`,
+			`${rootName}/nested/module.mjs`,
+			`${rootName}/z.ts`,
+		])
+		expect(paths).toEqual([...new Set(paths)].sort())
+		for (const path of paths) {
+			expect(path.startsWith(`${rootName}/`)).toBe(true)
+			expect(path).not.toContain("\\")
+		}
+	})
+
+	it("collects the real source files relative to the repository", async () => {
+		const sourceDir = fileURLToPath(new URL("../src", import.meta.url))
+		const paths = await collectSourceFilePaths(sourceDir)
+		expect(paths.length).toBeGreaterThan(500)
+		expect(paths.every((path) => path.startsWith("src/"))).toBe(true)
+		expect(paths).toContain("src/reporting/report.ts")
 	})
 })
