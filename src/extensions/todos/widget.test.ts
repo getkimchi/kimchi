@@ -1,12 +1,13 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { __resetTodoStore, applyWriteTodos } from "./store.js"
 import {
 	__resetTodoCrowding,
 	__test_buildTodoLines,
 	__test_summarizeTodos,
+	buildTodoChristmasTree,
 	buildTodoHeaderLine,
 	claimTodoCrowding,
 	clearTodoCrowding,
@@ -65,6 +66,7 @@ type TestUiContext = ExtensionContext & {
 	ui: ExtensionContext["ui"] & {
 		setWidget: ReturnType<typeof vi.fn>
 		setStatus: ReturnType<typeof vi.fn>
+		notify: ReturnType<typeof vi.fn>
 	}
 }
 
@@ -1250,11 +1252,113 @@ describe("remountTodosWidget", () => {
 function createUiContext(sessionId: string, setWidget: ReturnType<typeof vi.fn>): TestUiContext {
 	return {
 		hasUI: true,
+		mode: "tui",
 		sessionManager: { getSessionId: () => sessionId },
 		ui: {
 			theme,
 			setWidget,
 			setStatus: vi.fn(),
+			notify: vi.fn(),
 		},
 	} as TestUiContext
 }
+
+describe("christmas todo celebration", () => {
+	beforeEach(() => {
+		process.env.KIMCHI_XMAS = "on"
+		__resetTodoStore()
+		__resetTodoCrowding()
+		resetTodoWidgetState(createContext({ sessionManager: { getSessionId: () => TEST_SESSION_ID } }))
+	})
+
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+	})
+
+	it("builds a small tree with one ornament per completed todo", () => {
+		const lines = buildTodoChristmasTree(theme, 3)
+		expect(lines).toHaveLength(5)
+		expect(lines[0]).toContain("★")
+		expect(lines[4]).toContain("┃")
+		// 3 ornaments placed, remaining slots stay tree.
+		const ornaments = lines.join("").match(/●/g)?.length ?? 0
+		expect(ornaments).toBe(3)
+	})
+
+	it("scales to the large tree past five todos and notes the surplus past nine", () => {
+		const large = buildTodoChristmasTree(theme, 7)
+		expect((large.join("").match(/●/g) ?? []).length).toBe(7)
+
+		const overflowing = buildTodoChristmasTree(theme, 12)
+		expect(overflowing).toHaveLength(6)
+		expect((overflowing.join("").match(/●/g) ?? []).length).toBe(9)
+		expect(overflowing[5]).toContain("+3")
+	})
+
+	it("renders the tree as the strip body when every todo is completed", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos(
+			{
+				todos: [
+					{ content: "wrap", status: "completed" },
+					{ content: "deliver", status: "completed" },
+				],
+			},
+			TEST_SESSION_ID,
+		)
+		syncTodoWidget(ctx)
+
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+		const lines = instance.render(80)
+		expect(lines[0]).toContain("2/2 ✓")
+		expect(lines.join("")).toContain("★")
+		expect(lines.join("")).toContain("●")
+	})
+
+	it("keeps the strip visible on all-done instead of auto-hiding", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		const tui = { requestRender: vi.fn() }
+		applyWriteTodos({ todos: [{ content: "finish", status: "pending" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component(tui, theme)
+
+		applyWriteTodos({ todos: [{ id: 1, content: "finish", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+
+		// Christmas mode: the celebration tree stays up (non-empty render)…
+		expect(instance.render(80)).not.toEqual([])
+		// …and the one-time notify fired.
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("All 1 todos wrapped"), "info")
+	})
+
+	it("notifies exactly once for the all-done transition", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos({ todos: [{ content: "only", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		syncTodoWidget(ctx)
+		syncTodoWidget(ctx)
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
+	})
+
+	it("auto-hides on all-done outside the season", () => {
+		process.env.KIMCHI_XMAS = "off"
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		// Mount while a todo is still active, then complete it.
+		applyWriteTodos({ todos: [{ content: "finish", status: "pending" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+
+		applyWriteTodos({ todos: [{ id: 1, content: "finish", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+
+		expect(instance.render(80)).toEqual([])
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+})

@@ -15,6 +15,8 @@ export const SLASH_COMMANDS = {
 	factories: { hint: "Inspect factory runs and answer a waiting run in the terminal" },
 	ferment: { hint: "Implement an objective, open its PR, and watch fixes" },
 	todos: { hint: "Open todo overlay / manage short-lived todo items" },
+	workshop: { hint: "Elves pick today's lucky file and propose a small gift fix" },
+	shake: { hint: "Shake the kimchi snow globe 🏔️" },
 	work: { hint: "Show, start, or continue work and link its PRs" },
 	review: { hint: "Review a working tree or branch with a reviewer panel" },
 	branch: { hint: "Branch this session and print a resume command" },
