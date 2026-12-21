@@ -3,7 +3,8 @@
 // it answers the prepare, list, create, has-session and kill calls, and
 // kimchi's ACP session list, from a
 // JSON state file, and an interactive attach shows one line (plus the notice
-// kimchi asked the remote side to show) until Ctrl+\.
+// kimchi asked the remote side to show) until Ctrl+\. A raw shell shows its
+// own line until `exit` or Ctrl-D.
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
@@ -103,7 +104,16 @@ const done = (code, out) => {
 	process.exit(code)
 }
 
-if (command === "bash -s") {
+if (command === "") {
+	process.stdout.write("FAKE REMOTE SHELL\r\n")
+	if (process.stdin.isTTY) process.stdin.setRawMode(true)
+	process.stdin.resume()
+	let input = ""
+	process.stdin.on("data", (chunk) => {
+		input = (input + chunk.toString()).slice(-16)
+		if (chunk.includes(0x04) || input.endsWith("exit\r") || input.endsWith("exit\n")) done(0)
+	})
+} else if (command === "bash -s") {
 	let script = ""
 	process.stdin.on("data", (chunk) => {
 		script += chunk
