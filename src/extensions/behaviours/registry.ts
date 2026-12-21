@@ -20,13 +20,13 @@ import ghCliBody from "./bodies/gh-cli.md" with { type: "text" }
 import glabCliBody from "./bodies/glab-cli.md" with { type: "text" }
 import pythonEditBody from "./bodies/python-edit.md" with { type: "text" }
 import { type BehaviourSource, buildBehaviours } from "./build.js"
-import { bashInvokes, fetchesHost } from "./matchers.js"
+import { bashInvokes, fetchesHost, powershellInvokes } from "./matchers.js"
 import { any, lspServes, not, tool } from "./triggers.js"
 import type { Behaviour } from "./types.js"
 
-const ghInvocation = bashInvokes("gh")
+const ghInvocation = any(bashInvokes("gh"), powershellInvokes("gh"))
 const githubFromOtherTool = fetchesHost(/(api\.)?github\.com/)
-const glabInvocation = bashInvokes("glab")
+const glabInvocation = any(bashInvokes("glab"), powershellInvokes("glab"))
 const gitlabFromOtherTool = fetchesHost(/(.+\.)?gitlab\.com/)
 const pythonFileEdit = any(
 	tool("edit", (i) => i.path.endsWith(".py")),
