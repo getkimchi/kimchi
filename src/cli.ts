@@ -103,6 +103,7 @@ import branchCommandExtension from "./extensions/branch-command.js"
 import bugReportDestinationExtension from "./extensions/bug-report.js"
 import buildInfoExtension from "./extensions/build-info.js"
 import cacheSummaryExtension from "./extensions/cache-summary.js"
+import christmasExtension from "./extensions/christmas/index.js"
 import claudeCodeHooksAdapter from "./extensions/claude-code-hook-adapter/index.js"
 import claudeCodeSkillsExtension from "./extensions/claude-code-skills/index.js"
 import clipboardImageExtension from "./extensions/clipboard-image.js"
@@ -1152,6 +1153,7 @@ async function cliMain(): Promise<void> {
 				] satisfies ManagedExtensionFactory[]),
 				hideThinkingExtension,
 				thinkingStepsExtension,
+				christmasExtension,
 				assistantPrefixExtension,
 				clipboardImageExtension,
 				// Binary document intake: read-tool redirect + @file stubbing. Runs in

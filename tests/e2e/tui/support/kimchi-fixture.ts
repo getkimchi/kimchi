@@ -527,6 +527,12 @@ export function launchKimchi(
 		// children get VITEST from their vitest parent)
 		...((process.env.KIMCHI_TEST_HARNESS === "1" ? ["KIMCHI_TEST_HARNESS=1"] : []) as string[]),
 		...((fixture.ollama ? [`OLLAMA_HOST=${sh(fixture.ollama.baseUrl)}`] : []) as string[]),
+		// Default-off for every non-christmas test: December calendar dates (or
+		// an ambient exported KIMCHI_XMAS) would otherwise decorate the header
+		// with the santa hat + snowfall and shift/corrupt text assertions in
+		// every other e2e scenario. Tests that exercise Christmas mode opt in
+		// via `env: { KIMCHI_XMAS: "on" }`.
+		"KIMCHI_XMAS=off",
 		...envEntries,
 		"TERM=xterm-256color",
 		sh(fixture.binaryPath ?? BINARY_PATH),
