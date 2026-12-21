@@ -1,4 +1,6 @@
+import { isFixedErrorMessage } from "./fixed-messages.js"
 import { toBasename } from "./scrub.js"
+import { isOwnSourceFile } from "./source-files.js"
 
 export interface ReportFrame {
 	function?: string
@@ -10,6 +12,7 @@ export interface ReportFrame {
 export interface ErrorFacts {
 	type: string
 	code?: string
+	message?: string
 	frames?: ReportFrame[]
 }
 
@@ -17,6 +20,7 @@ const ERROR_TYPE = /^[A-Z][A-Za-z0-9]{0,63}$/
 const ERROR_CODE = /^(?:E[A-Z0-9]{2,20}|ERR_[A-Z0-9_]{2,60})$/
 const FRAME_FUNCTION = /^(?:async |new )?[A-Za-z_$][\w$.<>]{0,98}$/
 const FRAME_FILENAME = /^[\w.$-]{1,80}$/
+const BUNDLED_DEPENDENCY_PATH = /^(?:@[\w.-]{1,60}\/)?[\w.-]{1,60}(?:\/[\w.$-]{1,80}){1,12}$/
 
 interface ParsedFrame {
 	path: string
@@ -29,8 +33,35 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function normalizeFramePath(path: string): string {
+	return path.replaceAll("\\", "/").replace(/[?#].*$/, "")
+}
+
+function isBundledDependencyPath(path: string): boolean {
+	return (
+		!path.startsWith("/") &&
+		!/^[A-Za-z]:\//.test(path) &&
+		path.startsWith("node_modules/") &&
+		!path.split("/").includes("..")
+	)
+}
+
 export function isOwnFramePath(path: string): boolean {
-	return path.startsWith("/$bunfs/root/") || path.startsWith("B:\\~BUN\\root\\") || path.startsWith("B:/~BUN/root/")
+	const normalized = normalizeFramePath(path)
+	return (
+		normalized.startsWith("/$bunfs/root/") ||
+		normalized.startsWith("B:/~BUN/root/") ||
+		isOwnSourceFile(normalized) ||
+		isBundledDependencyPath(normalized)
+	)
+}
+
+/** Whether a cleaned frame file name is Kimchi's own code (true), a bundled dependency (false), or unknown (undefined). */
+export function frameInApp(filename: string): boolean | undefined {
+	const candidate: unknown = filename
+	if (isOwnSourceFile(candidate)) return true
+	if (filename.startsWith("node_modules/")) return false
+	return undefined
 }
 
 export function cleanErrorCode(code: unknown): string | undefined {
@@ -49,22 +80,39 @@ export function cleanReportFrame(value: unknown): ReportFrame | undefined {
 		return undefined
 	if (typeof value.colno !== "number" || !Number.isFinite(value.colno) || !Number.isInteger(value.colno))
 		return undefined
-	const basename = toBasename(value.filename.replace(/[?#].*$/, ""))
+	const path = normalizeFramePath(value.filename)
+	const candidate: unknown = path
+	let filename: string | undefined
+	if (isOwnSourceFile(candidate)) {
+		filename = path
+	} else if (isBundledDependencyPath(path)) {
+		const dependencyPath = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length)
+		if (BUNDLED_DEPENDENCY_PATH.test(dependencyPath)) filename = `node_modules/${dependencyPath}`
+	}
+	if (filename === undefined) {
+		const basename = toBasename(path)
+		filename = FRAME_FILENAME.test(basename) ? basename : "kimchi"
+	}
 	return {
 		...(typeof value.function === "string" && FRAME_FUNCTION.test(value.function) ? { function: value.function } : {}),
-		filename: FRAME_FILENAME.test(basename) ? basename : "kimchi",
+		filename,
 		lineno: value.lineno,
 		colno: value.colno,
 	}
 }
 
-/** Rebuild persisted facts without retaining legacy exception messages. */
+/** Rebuild persisted facts through the error-field allow lists. */
 export function parseErrorFacts(value: unknown): ErrorFacts | undefined {
 	if (!isObject(value)) return undefined
 	const type = cleanErrorType(value.type, true)
 	if (type === undefined) return undefined
 	const code = cleanErrorCode(value.code)
-	const error: ErrorFacts = { type, ...(code !== undefined ? { code } : {}) }
+	const message = isFixedErrorMessage(value.message) ? value.message : undefined
+	const error: ErrorFacts = {
+		type,
+		...(code !== undefined ? { code } : {}),
+		...(message !== undefined ? { message } : {}),
+	}
 	if (Array.isArray(value.frames)) {
 		error.frames = value.frames
 			.slice(0, 50)
@@ -134,16 +182,31 @@ export function describeErrorText(stack: string, isOwnFrame: (path: string) => b
 	}
 }
 
+function fixedErrorMessage(error: Error): string | undefined {
+	try {
+		return isFixedErrorMessage(error.message) ? error.message : undefined
+	} catch {
+		return undefined
+	}
+}
+
 export function describeError(error: unknown, isOwnFrame: (path: string) => boolean = isOwnFramePath): ErrorFacts {
 	try {
 		if (!(error instanceof Error)) return { type: "NonError" }
 		const code = cleanErrorCode((error as Error & { code?: unknown }).code)
-		if (typeof error.stack !== "string") return { type: "Error", ...(code !== undefined ? { code } : {}) }
+		const message = fixedErrorMessage(error)
+		if (typeof error.stack !== "string")
+			return {
+				type: "Error",
+				...(code !== undefined ? { code } : {}),
+				...(message !== undefined ? { message } : {}),
+			}
 		const parsed = stackFacts(error.stack, isOwnFrame)
 		const type = parsed.firstFrameOwn ? (cleanErrorType(error.name) ?? "Error") : "Error"
 		return {
 			type,
 			...(code !== undefined ? { code } : {}),
+			...(message !== undefined ? { message } : {}),
 			...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}),
 		}
 	} catch {

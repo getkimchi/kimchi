@@ -64,6 +64,9 @@ beforeEach(() => {
 		},
 		facts: () => ({ version: "1.2.3", channel: "release", os: "darwin", arch: "arm64", runMode: "acp" }),
 		pendingDir: "/tmp/kimchi-model-failure-reporting-test-pending",
+		runCountsDir: "/tmp/kimchi-model-failure-reporting-test-runs",
+		release: "1.2.3",
+		channel: "release",
 		loadDestination: async () => ({
 			send: (record) => sent.push(record),
 			flush: async () => true,

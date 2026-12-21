@@ -49,6 +49,7 @@ import type { ModelRole } from "../../orchestration/model-registry/types.js"
 import type { PermissionModeState, WorkerWorkspaceRoots } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
+import { createReportTrailExtension } from "../../report-trail.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
@@ -1274,6 +1275,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 				]
 			: []),
 		requestTimingExtension,
+		{ name: "report-trail", factory: createReportTrailExtension({ subagent: true }) },
 		{ name: "model-failure-reporting", factory: createModelFailureReportingExtension({ subagent: true }) },
 		...autoExtensionFactories,
 		{ name: "response-recovery", factory: createResponseRecoveryExtension({ headlessNotices: "suppress" }) },
