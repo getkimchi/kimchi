@@ -396,8 +396,8 @@ The ledger_work figures are a local same-machine comparison (sampling tier):
 forcing the index hint off raised the per-batch instruction median from
 240M to 661M. `read_mb` stayed flat (~23.5 MB per batch, page cache) and the
 passes still completed at that scale, so `instr` is the lane that fires.
-The calibrated CI median is 3.62G instructions and 174 MB read per batch
-on Neoverse-N2 (cgroup-instructions), with limits 4.52G and 218 MB.
+The calibrated CI median is 3.75G instructions and 174 MB read per batch
+on Neoverse-N2 (cgroup-instructions), with limits 4.68G and 218 MB.
 
 The cold detector used [backtest run
 46417307325](https://github.com/getkimchi/kimchi/actions/runs/46417307325)
