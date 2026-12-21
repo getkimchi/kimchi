@@ -100,6 +100,17 @@ function failureSignature(pr: PRSnapshot, events: string[]): string {
 	return JSON.stringify([[...new Set(checks)].sort(), [...new Set(reviews)].sort()])
 }
 
+/** Whether a stored failure came from failing checks rather than review feedback. */
+function checkDriven(failure: string | undefined): boolean {
+	if (!failure) return false
+	try {
+		const [checks] = JSON.parse(failure) as [unknown]
+		return Array.isArray(checks) && checks.length > 0
+	} catch {
+		return false
+	}
+}
+
 function giveUpMessage(pr: PRSnapshot, events: string[]): string {
 	const parts = [`Auto-fix stopped after ${MAX_ATTEMPTS} attempts.`]
 	const names = [
@@ -349,6 +360,17 @@ export class PRWatcher {
 			if (this.repair?.target !== target && !pausedBySystem) {
 				target.phase = "watching"
 				target.message = target.autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
+			}
+			// A head whose checks have all passed ends a check-driven failure episode: a later
+			// recurrence of the same check starts a fresh budget instead of inheriting old attempts.
+			if (
+				target.autoFix &&
+				pr.checks.length > 0 &&
+				!pr.checks.some((check) => check.state === "pending" || check.state === "failed") &&
+				checkDriven(target.failure)
+			) {
+				target.failure = undefined
+				target.attempts = 0
 			}
 			if (target.autoFix && !this.repair) await this.maybeRepair(target, pr, signal)
 		} catch (error) {
