@@ -12,7 +12,9 @@
 // always travel together, even if someone copies or replaces just the executable.
 
 import { readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { collectFixedErrorMessagesFromTree } from "./fixed-error-messages.js"
 import { parseSentryDsn } from "./sentry-dsn.js"
 
 let dsn
@@ -25,6 +27,15 @@ try {
 console.log(
 	dsn === undefined ? "[build] error reporting: no DSN, reports stay off" : "[build] error reporting: DSN set",
 )
+
+let fixedErrorMessages
+try {
+	fixedErrorMessages = await collectFixedErrorMessagesFromTree(fileURLToPath(new URL("../src", import.meta.url)))
+} catch (error) {
+	console.error(error)
+	process.exit(1)
+}
+console.log(`[build] error reporting: ${fixedErrorMessages.length} fixed error messages`)
 
 // Local builds must embed a Bun that satisfies the declared engine: older
 // runtimes have known fs.watch bugs (fd leaks, per-path watch registration
@@ -73,7 +84,10 @@ const result = await Bun.build({
 	entrypoints: positionals,
 	target: "bun",
 	external: values.external ?? [],
-	define: { __KIMCHI_SENTRY_DSN__: JSON.stringify(dsn ?? "") },
+	define: {
+		__KIMCHI_SENTRY_DSN__: JSON.stringify(dsn ?? ""),
+		__KIMCHI_FIXED_ERROR_MESSAGES__: JSON.stringify(fixedErrorMessages),
+	},
 	plugins: [embedPhotonWasm],
 	compile: {
 		...(values.target ? { target: values.target } : {}),

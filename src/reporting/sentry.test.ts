@@ -3,9 +3,10 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubLog, toEvent } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubLog, toEvent, toLog } from "./sentry.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
@@ -21,6 +22,40 @@ function facts(): ProcessFacts {
 		arch: "arm64",
 		runMode: "acp",
 		clientName: "test-client",
+		system: {
+			osRelease: "25.6.0",
+			cpuCount: 8,
+			memoryGb: 16,
+			runtime: "node",
+			runtimeVersion: "22.14.0",
+			uptimeSeconds: 3600,
+			rssMb: 512,
+			heapUsedMb: 128,
+			terminalColumns: 120,
+			terminalRows: 40,
+		},
+	}
+}
+
+function expectedContexts() {
+	return {
+		os: { name: "macOS", kernel_version: "25.6.0" },
+		device: { arch: "arm64", processor_count: 8, memory_size: 16 * 2 ** 30 },
+		runtime: { name: "node", version: "22.14.0" },
+		app: {
+			app_version: "1.2.3",
+			app_memory: 512 * 2 ** 20,
+			app_start_time: new Date(Date.parse(NOW) - 3600 * 1000).toISOString(),
+		},
+		harness: {
+			channel: "release",
+			run_mode: "acp",
+			client_name: "test-client",
+			uptime_seconds: 3600,
+			heap_used_mb: 128,
+			terminal_columns: 120,
+			terminal_rows: 40,
+		},
 	}
 }
 
@@ -97,6 +132,7 @@ function attribute(log: Record<string, unknown>, name: string): unknown {
 }
 
 afterEach(() => {
+	setFixedErrorMessagesForTests(undefined)
 	resetReportingForTests()
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
@@ -382,6 +418,110 @@ describe("Sentry destination", () => {
 	})
 })
 
+describe("Sentry report enrichment", () => {
+	it("adds exactly the declared system contexts for full facts", () => {
+		expect(toEvent(record()).contexts).toEqual(expectedContexts())
+	})
+
+	it("omits system-derived context keys when system facts are absent", () => {
+		const partialFacts = facts()
+		partialFacts.system = undefined
+		expect(toEvent(record({ facts: partialFacts })).contexts).toEqual({
+			os: { name: "macOS" },
+			device: { arch: "arm64" },
+			app: { app_version: "1.2.3" },
+			harness: { channel: "release", run_mode: "acp", client_name: "test-client" },
+		})
+	})
+
+	it("adds all ten system attributes to handled logs", () => {
+		expect(toLog(record({ class: "handled" })).attributes).toMatchObject(facts().system ?? {})
+	})
+
+	it("drops unknown contexts and keys and hostile context values", () => {
+		const event = {
+			contexts: {
+				user: { id: "private" },
+				culture: { locale: "private" },
+				os: { name: "darwin", kernel_version: "/Users/privateSeed", build: "private" },
+				device: { arch: "arm64", processor_count: "8", name: "private" },
+				runtime: { name: "node", version: "1.0 my password is swordfish" },
+				app: { app_version: "1.2.3", app_start_time: "yesterday", app_name: "private" },
+				harness: { channel: "release", client_name: "/Users/privateSeed/client" },
+			},
+		} as unknown as Parameters<typeof scrubEvent>[0]
+		expect(scrubEvent(event)).toEqual({
+			sdk: SENTRY_SDK,
+			contexts: {
+				os: { name: "darwin" },
+				device: { arch: "arm64" },
+				runtime: { name: "node" },
+				app: { app_version: "1.2.3" },
+				harness: { channel: "release" },
+			},
+		})
+	})
+
+	it("keeps only fixed messages after an exception class and optional code", () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		const cases: [string, string][] = [
+			[`Error: ${fixedMessage}`, `Error: ${fixedMessage}`],
+			[`Error ENOENT: ${fixedMessage}`, `Error ENOENT: ${fixedMessage}`],
+			["Error: /Users/privateSeed/file.ts", "Error"],
+			[`Error: ${fixedMessage} and more`, "Error"],
+			[`error: ${fixedMessage}`, ""],
+		]
+		for (const [value, expected] of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: { values: [{ type: "model_request: bad_request", value: expected }] },
+			})
+		}
+	})
+
+	it("keeps errorMessage tags and log attributes only for fixed messages", () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		for (const value of [fixedMessage, `${fixedMessage} and more`, "/Users/privateSeed/file.ts", 42]) {
+			const expected = value === fixedMessage ? fixedMessage : undefined
+			expect(scrubEvent({ tags: { errorMessage: value } } as Parameters<typeof scrubEvent>[0])).toEqual({
+				sdk: SENTRY_SDK,
+				tags: expected === undefined ? {} : { errorMessage: expected },
+			})
+			expect(
+				scrubLog({ level: "warn", message: "model_request: bad_request", attributes: { errorMessage: value } }),
+			).toEqual({
+				level: "warn",
+				message: "model_request: bad_request",
+				attributes: expected === undefined ? {} : { errorMessage: expected },
+			})
+		}
+	})
+
+	it("sends a fixed message in the exception and tag together with system contexts", async () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		const subject = fixture()
+		subject.destination.send(
+			record({ error: { type: "TypeError", code: "ERR_INVALID_ARG_TYPE", message: fixedMessage } }),
+		)
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			exception: { values: [{ value: `TypeError ERR_INVALID_ARG_TYPE: ${fixedMessage}` }] },
+			tags: { errorMessage: fixedMessage },
+			contexts: expectedContexts(),
+		})
+	})
+})
+
 describe("Sentry content boundaries", () => {
 	const seeds = [
 		{ seed: "sk-exampleSeed1234567890", message: "API key: sk-exampleSeed1234567890" },
@@ -565,9 +705,6 @@ describe("Sentry content boundaries", () => {
 				],
 			},
 			contexts: {
-				os: { name: "<path>" },
-				device: { name: "device" },
-				app: { app_name: "app" },
 				trace: { trace_id: TRACE_ID, span_id: "0123456789abcdef", parent_span_id: "fedcba0987654321" },
 			},
 			tags: {

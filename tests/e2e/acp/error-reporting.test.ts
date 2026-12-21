@@ -110,6 +110,13 @@ describe("ACP integration — error reporting", () => {
 		expect(events).toHaveLength(1)
 		expect(events[0].payload).toMatchObject({
 			message: "model_request: bad_request",
+			contexts: {
+				os: {},
+				device: {},
+				runtime: { name: "bun" },
+				app: {},
+				harness: { run_mode: "acp" },
+			},
 			tags: {
 				scope: "model_request",
 				errorCode: "bad_request",

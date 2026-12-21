@@ -10,7 +10,16 @@ import {
 } from "@sentry/core"
 import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } from "./error-facts.js"
-import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
+import { isFixedErrorMessage } from "./fixed-messages.js"
+import {
+	cleanClientName,
+	cleanSessionId,
+	cleanSystemFacts,
+	cleanTraceId,
+	type ProblemRecord,
+	recordMessage,
+	type SystemFacts,
+} from "./record.js"
 import type { ReportDestination } from "./report.js"
 import { scrubText } from "./scrub.js"
 import { isCatalogId, isReason, isSite, SITES } from "./sites.js"
@@ -34,6 +43,25 @@ const CATALOG_VALUE_KEYS = new Set(
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
 
+const SYSTEM_ATTRIBUTE_NAMES = [
+	"osRelease",
+	"cpuCount",
+	"memoryGb",
+	"runtime",
+	"runtimeVersion",
+	"uptimeSeconds",
+	"rssMb",
+	"heapUsedMb",
+	"terminalColumns",
+	"terminalRows",
+] as const
+type SystemAttributeName = (typeof SYSTEM_ATTRIBUTE_NAMES)[number]
+const SYSTEM_ATTRIBUTE_NAME_SET: ReadonlySet<string> = new Set(SYSTEM_ATTRIBUTE_NAMES)
+
+function isSystemAttributeName(name: string): name is SystemAttributeName {
+	return SYSTEM_ATTRIBUTE_NAME_SET.has(name)
+}
+
 const KNOWN_ATTRIBUTES = new Set([
 	"scope",
 	"errorCode",
@@ -45,11 +73,13 @@ const KNOWN_ATTRIBUTES = new Set([
 	"acpClient",
 	"errorType",
 	"nodeErrorCode",
+	"errorMessage",
 	"harnessVersion",
 	"eventType",
 	"repeatCount",
 	"release",
 	"occurredAt",
+	...SYSTEM_ATTRIBUTE_NAMES,
 	...Object.values(SITES).flatMap((site) => Object.keys(site.values)),
 ])
 
@@ -67,17 +97,66 @@ function recordAttributes(record: ProblemRecord): Record<string, string | number
 	for (const [key, value] of Object.entries(record.values)) attributes[key] = value
 	if (record.error?.type !== undefined) attributes.errorType = record.error.type
 	if (record.error?.code !== undefined) attributes.nodeErrorCode = record.error.code
+	if (record.error?.message !== undefined) attributes.errorMessage = record.error.message
 	return attributes
+}
+
+function sentryOsName(os: string): string {
+	if (os === "darwin") return "macOS"
+	if (os === "linux") return "Linux"
+	if (os === "win32") return "Windows"
+	return os
+}
+
+function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
+	if (record.facts === undefined) return undefined
+	const system = record.facts.system
+	const contexts: NonNullable<Event["contexts"]> = {}
+	contexts.os = {
+		name: sentryOsName(record.facts.os),
+		...(system?.osRelease !== undefined ? { kernel_version: system.osRelease } : {}),
+	}
+	contexts.device = {
+		arch: record.facts.arch,
+		...(system?.cpuCount !== undefined ? { processor_count: system.cpuCount } : {}),
+		...(system?.memoryGb !== undefined ? { memory_size: system.memoryGb * 2 ** 30 } : {}),
+	}
+	if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
+		contexts.runtime = {
+			...(system.runtime !== undefined ? { name: system.runtime } : {}),
+			...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
+		}
+	}
+	contexts.app = {
+		app_version: record.facts.version,
+		...(system?.rssMb !== undefined ? { app_memory: system.rssMb * 2 ** 20 } : {}),
+		...(system?.uptimeSeconds !== undefined
+			? { app_start_time: new Date(Date.parse(record.at) - system.uptimeSeconds * 1000).toISOString() }
+			: {}),
+	}
+	contexts.harness = {
+		channel: record.facts.channel,
+		run_mode: record.facts.runMode,
+		...(record.facts.clientName !== undefined ? { client_name: record.facts.clientName } : {}),
+		...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
+		...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
+		...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
+		...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
+	}
+	return contexts
 }
 
 export function toEvent(record: ProblemRecord): Event {
 	const tags = Object.fromEntries(Object.entries(recordAttributes(record)).map(([key, value]) => [key, String(value)]))
 	const error = record.error
+	const errorClass = error?.code !== undefined ? `${error.type} ${error.code}` : error?.type
+	const contexts = eventContexts(record)
 	return {
 		platform: "node",
 		level: "error",
 		timestamp: Date.parse(record.at) / 1000,
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
+		...(contexts !== undefined ? { contexts } : {}),
 		...(error === undefined
 			? { message: recordMessage(record) }
 			: {
@@ -85,7 +164,10 @@ export function toEvent(record: ProblemRecord): Event {
 						values: [
 							{
 								type: recordMessage(record),
-								value: error.code !== undefined ? `${error.type} ${error.code}` : error.type,
+								value:
+									error.message !== undefined && errorClass !== undefined
+										? `${errorClass}: ${error.message}`
+										: (errorClass ?? ""),
 								...(error.frames !== undefined
 									? {
 											stacktrace: {
@@ -108,6 +190,10 @@ export function toLog(record: ProblemRecord): {
 } {
 	const status = record.values.httpStatusCode
 	const attributes = recordAttributes(record)
+	for (const name of SYSTEM_ATTRIBUTE_NAMES) {
+		const value = record.facts?.system?.[name]
+		if (value !== undefined) attributes[name] = value
+	}
 	attributes.occurredAt = record.at
 	if (record.facts?.version !== undefined) attributes.harnessVersion = record.facts.version
 	if (record.repeatCount !== undefined) {
@@ -125,6 +211,8 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
+	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
+	if (isSystemAttributeName(name)) return cleanSystemFacts({ [name]: value })?.[name]
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean") return value
@@ -136,6 +224,8 @@ function cleanTag(name: string, value: unknown): string | undefined {
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
+	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
+	if (isSystemAttributeName(name)) return undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
@@ -156,25 +246,87 @@ function cleanAttributes(
 	return cleaned
 }
 
-function cleanContextValue(value: unknown, depth: number): unknown {
-	if (typeof value === "string") return scrubText(value)
-	if (typeof value === "boolean" || value === null) return value
-	if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-	if (Array.isArray(value)) {
-		if (depth >= 8) return []
-		return value.slice(0, 100).map((item) => cleanContextValue(item, depth + 1))
-	}
-	if (typeof value !== "object" || value === null || depth >= 8) return undefined
-	const cleaned: Record<string, unknown> = {}
-	for (const [key, item] of Object.entries(value).slice(0, 100)) {
-		const clean = cleanContextValue(item, depth + 1)
-		if (clean !== undefined) cleaned[key] = clean
-	}
-	return cleaned
+const VERSION = /^[\w.+-]{1,64}$/
+const CONTEXT_NAME = /^[a-z0-9_]{1,20}$/
+
+type ContextValues = Record<string, string | number>
+type ContextAllowList = Record<string, (value: unknown) => string | number | undefined>
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function cleanContext<T extends Record<string, unknown>>(context: T): T {
-	return cleanContextValue(context, 0) as T
+function cleanAllowedContext(context: unknown, allowList: ContextAllowList): ContextValues | undefined {
+	if (!isObject(context)) return undefined
+	const cleaned: ContextValues = {}
+	for (const [key, clean] of Object.entries(allowList)) {
+		const value = clean(context[key])
+		if (value !== undefined) cleaned[key] = value
+	}
+	return Object.keys(cleaned).length > 0 ? cleaned : undefined
+}
+
+function cleanVersion(value: unknown): string | undefined {
+	return typeof value === "string" && VERSION.test(value) ? value : undefined
+}
+
+function cleanContextName(value: unknown): string | undefined {
+	return typeof value === "string" && CONTEXT_NAME.test(value) ? value : undefined
+}
+
+function cleanOsName(value: unknown): string | undefined {
+	if (value === "macOS" || value === "Linux" || value === "Windows") return value
+	return cleanContextName(value)
+}
+
+function cleanBoundedNumber(maximum: number, minimum = 0): (value: unknown) => number | undefined {
+	return (value) =>
+		typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum ? value : undefined
+}
+
+function cleanSystemContextFact(key: keyof SystemFacts): (value: unknown) => string | number | undefined {
+	return (value) => cleanSystemFacts({ [key]: value })?.[key]
+}
+
+function cleanChannel(value: unknown): string | undefined {
+	return value === "release" || value === "canary" || value === "dev" || value === "unknown" ? value : undefined
+}
+
+function cleanRunMode(value: unknown): string | undefined {
+	return value === "tui" || value === "print" || value === "json" || value === "rpc" || value === "acp"
+		? value
+		: undefined
+}
+
+function cleanAppStartTime(value: unknown): string | undefined {
+	return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+		? value
+		: undefined
+}
+
+const OS_CONTEXT: ContextAllowList = { name: cleanOsName, kernel_version: cleanVersion }
+const DEVICE_CONTEXT: ContextAllowList = {
+	arch: cleanContextName,
+	processor_count: (value) => cleanSystemContextFact("cpuCount")(value),
+	memory_size: cleanBoundedNumber(65_536 * 2 ** 30),
+}
+const RUNTIME_CONTEXT: ContextAllowList = {
+	name: (value) => (value === "bun" || value === "node" ? value : undefined),
+	version: cleanVersion,
+}
+const APP_CONTEXT: ContextAllowList = {
+	app_version: cleanVersion,
+	app_memory: cleanBoundedNumber(1_048_576 * 2 ** 20),
+	app_start_time: cleanAppStartTime,
+}
+const HARNESS_CONTEXT: ContextAllowList = {
+	channel: cleanChannel,
+	run_mode: cleanRunMode,
+	client_name: cleanClientName,
+	uptime_seconds: cleanSystemContextFact("uptimeSeconds"),
+	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
+	terminal_columns: cleanSystemContextFact("terminalColumns"),
+	terminal_rows: cleanSystemContextFact("terminalRows"),
 }
 
 function cleanTraceContext(context: {
@@ -205,16 +357,19 @@ function cleanExceptionTitle(type: unknown): string | undefined {
 	return isSite(site) && isReason(site, reason) ? type : undefined
 }
 
-/** The detail under the title: an allowlisted error class name, then its allowlisted code when it has one. */
+/** The detail under the title: an error class, its code when present, and an optional fixed message. */
 function cleanExceptionDetail(value: unknown): string {
 	if (typeof value !== "string") return ""
-	const parts = value.split(" ")
+	const separator = value.indexOf(": ")
+	const detail = separator === -1 ? value : value.slice(0, separator)
+	const message = separator === -1 ? undefined : value.slice(separator + 2)
+	const parts = detail.split(" ")
 	if (parts.length > 2) return ""
 	const errorType = cleanErrorType(parts[0], true)
 	if (errorType === undefined) return ""
-	if (parts.length === 1) return errorType
-	const code = cleanErrorCode(parts[1])
-	return code === undefined ? "" : `${errorType} ${code}`
+	if (parts.length === 2 && cleanErrorCode(parts[1]) === undefined) return ""
+	const cleanedDetail = parts.length === 1 ? errorType : `${errorType} ${parts[1]}`
+	return message !== undefined && isFixedErrorMessage(message) ? `${cleanedDetail}: ${message}` : cleanedDetail
 }
 
 export function scrubEvent(event: Event): Event | null {
@@ -247,9 +402,16 @@ export function scrubEvent(event: Event): Event | null {
 		}
 		if (event.contexts !== undefined) {
 			const contexts: NonNullable<Event["contexts"]> = {}
-			if (event.contexts.os) contexts.os = cleanContext(event.contexts.os)
-			if (event.contexts.device) contexts.device = cleanContext(event.contexts.device)
-			if (event.contexts.app) contexts.app = cleanContext(event.contexts.app)
+			const os = cleanAllowedContext(event.contexts.os, OS_CONTEXT)
+			const device = cleanAllowedContext(event.contexts.device, DEVICE_CONTEXT)
+			const runtime = cleanAllowedContext(event.contexts.runtime, RUNTIME_CONTEXT)
+			const app = cleanAllowedContext(event.contexts.app, APP_CONTEXT)
+			const harness = cleanAllowedContext(event.contexts.harness, HARNESS_CONTEXT)
+			if (os !== undefined) contexts.os = os
+			if (device !== undefined) contexts.device = device
+			if (runtime !== undefined) contexts.runtime = runtime
+			if (app !== undefined) contexts.app = app
+			if (harness !== undefined) contexts.harness = harness
 			if (event.contexts.trace) {
 				const trace = cleanTraceContext(event.contexts.trace)
 				// The SDK type requires span_id, but an invalid span ID must be omitted.

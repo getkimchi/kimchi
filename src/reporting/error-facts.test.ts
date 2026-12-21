@@ -1,8 +1,13 @@
-import { describe, expect, it } from "vitest"
-import { describeError, describeErrorText, isOwnFramePath } from "./error-facts.js"
+import { afterEach, describe, expect, it } from "vitest"
+import { describeError, describeErrorText, isOwnFramePath, parseErrorFacts } from "./error-facts.js"
+import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 
 const OWN_FILE = "/$bunfs/root/src/reporting/run.js"
 const OTHER_OWN_FILE = "B:\\~BUN\\root\\src\\reporting\\outer.js"
+
+afterEach(() => {
+	setFixedErrorMessagesForTests(undefined)
+})
 
 function errorWithStack(stack: string, name = "Error"): Error {
 	const error = new Error("private message")
@@ -173,5 +178,44 @@ describe("own trailing stack frames", () => {
 	it("returns no frames for an oversized stack or oversized final line", () => {
 		expect(describeErrorText(`${"x".repeat(64_001)}\n    at late (${OWN_FILE}:1:2)`).frames).toBeUndefined()
 		expect(describeErrorText(`    at ${"x".repeat(1001)} (${OWN_FILE}:1:2)`).frames).toBeUndefined()
+	})
+})
+
+describe("fixed error messages", () => {
+	const fixedMessage = "Callback server returned no code"
+
+	it("describes a message only when it is a fixed text and the error is an Error", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const fixed = errorWithStack(`${fixedMessage}\n    at run (${OWN_FILE}:1:2)`)
+		Object.defineProperty(fixed, "message", { value: fixedMessage })
+		expect(describeError(fixed)).toMatchObject({ message: fixedMessage })
+
+		const dynamic = errorWithStack(`heading\n    at run (${OWN_FILE}:1:2)`)
+		expect(describeError(dynamic)).not.toHaveProperty("message")
+		expect(describeError(fixedMessage)).toEqual({ type: "NonError" })
+	})
+
+	it("keeps a fixed message when an Error has no stack", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const error = new Error(fixedMessage) as Error & { stack?: string }
+		error.stack = undefined
+		expect(describeError(error)).toEqual({ type: "Error", message: fixedMessage })
+	})
+
+	it("keeps only list members when parsing stored facts", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const base = {
+			type: "Error",
+			code: "ENOENT",
+			frames: [{ function: "run", filename: "runner.ts", lineno: 1, colno: 2 }],
+		}
+		expect(parseErrorFacts({ ...base, message: fixedMessage })).toEqual({ ...base, message: fixedMessage })
+		for (const message of [
+			"/Users/privateSeed/file.ts not found",
+			"my password is swordfish",
+			`${fixedMessage} and more`,
+		]) {
+			expect(parseErrorFacts({ ...base, message })).toEqual(base)
+		}
 	})
 })

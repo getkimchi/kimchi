@@ -5,6 +5,23 @@ import { isReason, isSite, type ReportClass, type SiteId, sanitizeValues } from 
 export type RunMode = "tui" | "print" | "json" | "rpc" | "acp"
 export type Channel = "release" | "canary" | "dev" | "unknown"
 
+export interface SystemFacts {
+	/** Kernel release as the operating system reports it, for example "25.6.0". */
+	osRelease?: string
+	cpuCount?: number
+	/** Installed memory, rounded to whole gigabytes. */
+	memoryGb?: number
+	runtime?: "bun" | "node"
+	runtimeVersion?: string
+	/** Seconds since the process started, when the report was made. */
+	uptimeSeconds?: number
+	/** Memory the process holds, in megabytes, when the report was made. */
+	rssMb?: number
+	heapUsedMb?: number
+	terminalColumns?: number
+	terminalRows?: number
+}
+
 export interface ProcessFacts {
 	version: string
 	channel: Channel
@@ -12,6 +29,7 @@ export interface ProcessFacts {
 	arch: string
 	runMode: RunMode
 	clientName?: string
+	system?: SystemFacts
 }
 
 export interface ProblemRecord {
@@ -56,6 +74,49 @@ function isObject(x: unknown): x is Record<string, unknown> {
 	return typeof x === "object" && x !== null && !Array.isArray(x)
 }
 
+function isVersion(value: unknown): value is string {
+	return typeof value === "string" && VERSION.test(value)
+}
+
+function isRuntime(value: unknown): value is "bun" | "node" {
+	return value === "bun" || value === "node"
+}
+
+function integerBetween(minimum: number, maximum: number): (value: unknown) => value is number {
+	return (value): value is number =>
+		typeof value === "number" && Number.isInteger(value) && value >= minimum && value <= maximum
+}
+
+function copySystemFact<K extends keyof SystemFacts>(
+	target: SystemFacts,
+	source: Record<string, unknown>,
+	key: K,
+	accepted: (value: unknown) => value is SystemFacts[K],
+): void {
+	try {
+		const value = source[key]
+		if (accepted(value)) target[key] = value
+	} catch {
+		// A missing or unreadable field does not affect the other fields.
+	}
+}
+
+export function cleanSystemFacts(value: unknown): SystemFacts | undefined {
+	if (!isObject(value)) return undefined
+	const system: SystemFacts = {}
+	copySystemFact(system, value, "osRelease", isVersion)
+	copySystemFact(system, value, "cpuCount", integerBetween(1, 4096))
+	copySystemFact(system, value, "memoryGb", integerBetween(0, 65_536))
+	copySystemFact(system, value, "runtime", isRuntime)
+	copySystemFact(system, value, "runtimeVersion", isVersion)
+	copySystemFact(system, value, "uptimeSeconds", integerBetween(0, 31_536_000))
+	copySystemFact(system, value, "rssMb", integerBetween(0, 1_048_576))
+	copySystemFact(system, value, "heapUsedMb", integerBetween(0, 1_048_576))
+	copySystemFact(system, value, "terminalColumns", integerBetween(1, 10_000))
+	copySystemFact(system, value, "terminalRows", integerBetween(1, 10_000))
+	return Object.keys(system).length > 0 ? system : undefined
+}
+
 function parseFacts(x: unknown): ProcessFacts | undefined {
 	if (!isObject(x) || typeof x.version !== "string" || !VERSION.test(x.version)) return undefined
 	if (typeof x.channel !== "string" || !CHANNELS.has(x.channel as Channel)) return undefined
@@ -64,6 +125,7 @@ function parseFacts(x: unknown): ProcessFacts | undefined {
 	if (typeof x.runMode !== "string" || !RUN_MODES.has(x.runMode as RunMode)) return undefined
 	const clientName = x.clientName === undefined ? undefined : cleanClientName(x.clientName)
 	if (x.clientName !== undefined && clientName === undefined) return undefined
+	const system = cleanSystemFacts(x.system)
 	return {
 		version: x.version,
 		channel: x.channel as Channel,
@@ -71,6 +133,7 @@ function parseFacts(x: unknown): ProcessFacts | undefined {
 		arch: x.arch,
 		runMode: x.runMode as RunMode,
 		...(clientName !== undefined ? { clientName } : {}),
+		...(system !== undefined ? { system } : {}),
 	}
 }
 

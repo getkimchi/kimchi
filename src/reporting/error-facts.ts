@@ -1,3 +1,4 @@
+import { isFixedErrorMessage } from "./fixed-messages.js"
 import { toBasename } from "./scrub.js"
 
 export interface ReportFrame {
@@ -10,6 +11,7 @@ export interface ReportFrame {
 export interface ErrorFacts {
 	type: string
 	code?: string
+	message?: string
 	frames?: ReportFrame[]
 }
 
@@ -58,13 +60,18 @@ export function cleanReportFrame(value: unknown): ReportFrame | undefined {
 	}
 }
 
-/** Rebuild persisted facts without retaining legacy exception messages. */
+/** Rebuild persisted facts through the error-field allow lists. */
 export function parseErrorFacts(value: unknown): ErrorFacts | undefined {
 	if (!isObject(value)) return undefined
 	const type = cleanErrorType(value.type, true)
 	if (type === undefined) return undefined
 	const code = cleanErrorCode(value.code)
-	const error: ErrorFacts = { type, ...(code !== undefined ? { code } : {}) }
+	const message = isFixedErrorMessage(value.message) ? value.message : undefined
+	const error: ErrorFacts = {
+		type,
+		...(code !== undefined ? { code } : {}),
+		...(message !== undefined ? { message } : {}),
+	}
 	if (Array.isArray(value.frames)) {
 		error.frames = value.frames
 			.slice(0, 50)
@@ -134,16 +141,31 @@ export function describeErrorText(stack: string, isOwnFrame: (path: string) => b
 	}
 }
 
+function fixedErrorMessage(error: Error): string | undefined {
+	try {
+		return isFixedErrorMessage(error.message) ? error.message : undefined
+	} catch {
+		return undefined
+	}
+}
+
 export function describeError(error: unknown, isOwnFrame: (path: string) => boolean = isOwnFramePath): ErrorFacts {
 	try {
 		if (!(error instanceof Error)) return { type: "NonError" }
 		const code = cleanErrorCode((error as Error & { code?: unknown }).code)
-		if (typeof error.stack !== "string") return { type: "Error", ...(code !== undefined ? { code } : {}) }
+		const message = fixedErrorMessage(error)
+		if (typeof error.stack !== "string")
+			return {
+				type: "Error",
+				...(code !== undefined ? { code } : {}),
+				...(message !== undefined ? { message } : {}),
+			}
 		const parsed = stackFacts(error.stack, isOwnFrame)
 		const type = parsed.firstFrameOwn ? (cleanErrorType(error.name) ?? "Error") : "Error"
 		return {
 			type,
 			...(code !== undefined ? { code } : {}),
+			...(message !== undefined ? { message } : {}),
 			...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}),
 		}
 	} catch {
