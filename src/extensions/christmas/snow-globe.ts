@@ -40,6 +40,8 @@ const GLOBE_ROWS = [
  *  between the `│` borders — cols 3 through 19 inclusive). */
 const INTERIOR_X0 = 3
 const INTERIOR_X1 = 19
+/** Inclusive interior span: cols INTERIOR_X0..INTERIOR_X1 both reachable. */
+const INTERIOR_WIDTH = INTERIOR_X1 - INTERIOR_X0 + 1
 const SNOW_ROW0 = 2
 const SNOW_ROW1 = 8
 const PARTICLE_COUNT = 16
@@ -64,7 +66,7 @@ interface GlobeParticle {
 function particleAt(index: number, frame: number): GlobeParticle {
 	const bright = globeRandom(index * 37 + 23) < 0.6
 	const glyph = globeRandom(index * 31 + 17) < 0.7 ? "❄" : "❅"
-	const interiorWidth = INTERIOR_X1 - INTERIOR_X0
+	const interiorWidth = INTERIOR_WIDTH
 	if (frame < SNOW_GLOBE_SHAKE_FRAMES) {
 		// Chaotic swirl: position derived from frame + index entropy only.
 		return {

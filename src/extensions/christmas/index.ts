@@ -158,8 +158,9 @@ export default function christmasExtension(pi: ExtensionAPI): void {
 				return
 			}
 
-			// `setWidget` re-sets an existing key in place without disposing the
-			// old component, so clear the key first to stop any live globe.
+			// Clear any live globe first: the framework disposes the previous
+			// component before re-setting a key, but an explicit clear keeps the
+			// replacement order obvious and safe if that ever changes.
 			ctx.ui.setWidget(SNOW_GLOBE_WIDGET_KEY, undefined, { placement: "belowEditor" })
 			ctx.ui.setWidget(
 				SNOW_GLOBE_WIDGET_KEY,
