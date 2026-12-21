@@ -1249,6 +1249,7 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
             res["batches"].append(d)
             if outcome != "completed" and not res.get("error"):
                 res["error"] = f"batch {index}: no completed reconcile pass within {batch_limit_s}s"
+        res["counter"] = counter_tier(prev)
         res["ok"] = res.get("error") is None
     finally:
         exits = res["passes"] or None
@@ -2010,6 +2011,8 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         failures.append("ledger_work: batch lacks the work counter")
                     if not r.get("passes"):
                         failures.append("ledger_work: pass outcomes were not observed")
+                    if not r.get("counter"):
+                        failures.append("ledger_work: record lacks a work-counter tier")
                 if sc == "ledger":
                     if "ledger_indexes" not in r:
                         failures.append("ledger: record lacks ledger_indexes")
