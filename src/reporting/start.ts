@@ -1,12 +1,38 @@
-import { arch, platform } from "node:os"
+import { arch, cpus, platform, release, totalmem } from "node:os"
 import { join } from "node:path"
 import { defaultAgentDir } from "../agent-dir.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
+import { getOrgPolicyStatus } from "../org-policy.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
-import { cleanClientName, type RunMode } from "./record.js"
+import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
 import { disableReporting, initReporting } from "./report.js"
+
+function readSystemFact<K extends keyof SystemFacts>(system: SystemFacts, key: K, read: () => SystemFacts[K]): void {
+	try {
+		system[key] = read()
+	} catch {
+		// A system API that is unavailable leaves only its own field out.
+	}
+}
+
+function gatherSystemFacts(): SystemFacts | undefined {
+	const system: SystemFacts = {}
+	readSystemFact(system, "osRelease", release)
+	readSystemFact(system, "cpuCount", () => cpus().length)
+	readSystemFact(system, "memoryGb", () => Math.round(totalmem() / 2 ** 30))
+	readSystemFact(system, "runtime", () => (typeof process.versions.bun === "string" ? "bun" : "node"))
+	readSystemFact(system, "runtimeVersion", () =>
+		typeof process.versions.bun === "string" ? process.versions.bun : process.versions.node,
+	)
+	readSystemFact(system, "uptimeSeconds", () => Math.round(process.uptime()))
+	readSystemFact(system, "rssMb", () => Math.round(process.memoryUsage().rss / 2 ** 20))
+	readSystemFact(system, "heapUsedMb", () => Math.round(process.memoryUsage().heapUsed / 2 ** 20))
+	readSystemFact(system, "terminalColumns", () => (process.stdout.isTTY ? process.stdout.columns : undefined))
+	readSystemFact(system, "terminalRows", () => (process.stdout.isTTY ? process.stdout.rows : undefined))
+	return cleanSystemFacts(system)
+}
 
 export function startReporting(options: {
 	runMode: RunMode
@@ -26,6 +52,7 @@ export function startReporting(options: {
 			gate: createReportingGate({ clientName: options.clientName }),
 			facts: () => {
 				const clientName = cleanClientName(options.clientName())
+				const system = gatherSystemFacts()
 				return {
 					version: options.version,
 					channel,
@@ -33,9 +60,13 @@ export function startReporting(options: {
 					arch: arch(),
 					runMode: options.runMode,
 					...(clientName !== undefined ? { clientName } : {}),
+					...(system !== undefined ? { system } : {}),
 				}
 			},
 			pendingDir: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "pending-reports"),
+			runCountsDir: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "report-runs"),
+			release: options.version,
+			channel,
 			loadDestination: async (canSend) => {
 				const { createSentryDestination } = await import("./sentry.js")
 				return createSentryDestination({
@@ -43,6 +74,14 @@ export function startReporting(options: {
 					release: options.version,
 					environment: channel,
 					canSend,
+					organizationId: () => {
+						try {
+							const policy = getOrgPolicyStatus()
+							return policy.kind === "fresh" || policy.kind === "cached" ? policy.orgId : undefined
+						} catch {
+							return undefined
+						}
+					},
 					...(sinkPath !== undefined ? { sinkPath } : {}),
 				})
 			},

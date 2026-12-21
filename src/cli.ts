@@ -174,6 +174,7 @@ import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./exten
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import remoteWorkspaceExtension from "./extensions/remote-workspace/index.js"
 import reportExtension from "./extensions/report/index.js"
+import { createReportTrailExtension } from "./extensions/report-trail.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -1257,6 +1258,7 @@ async function cliMain(): Promise<void> {
 				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
+				createReportTrailExtension({ subagent: false }),
 				createModelFailureReportingExtension({ subagent: false }),
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,

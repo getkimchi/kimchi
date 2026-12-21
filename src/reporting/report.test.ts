@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -13,8 +13,10 @@ import {
 	getLastTraceId,
 	getSessionReports,
 	initReporting,
+	markRunCrashed,
 	onFirstIssue,
 	type ReportDestination,
+	recordRunAtExitForTests,
 	reportingEpoch,
 	reportProblem,
 	resetReportingForTests,
@@ -22,6 +24,8 @@ import {
 	sendWaitingReports,
 	userReportGateState,
 } from "./report.js"
+import { noteRunEnded, type RunBucket } from "./run-counts.js"
+import { recordStep, resetSessionTrailForTests, sessionSnapshot, updateSessionFacts } from "./session-trail.js"
 import { buildUserReport, type UserReport } from "./user-report.js"
 
 const NOW = Date.parse("2026-01-08T00:00:00.000Z")
@@ -96,6 +100,7 @@ function destinationFixture() {
 	const sent: ProblemRecord[] = []
 	const feedback: UserReport[] = []
 	let feedbackResult = true
+	const sentCounts: RunBucket[][] = []
 	const flush = vi.fn(async (): Promise<boolean> => true)
 	const sendFeedback = vi.fn(async (report: UserReport): Promise<boolean> => {
 		feedback.push(report)
@@ -106,12 +111,16 @@ function destinationFixture() {
 			sent.push(record)
 		},
 		sendFeedback,
+		sendRunCounts(buckets) {
+			sentCounts.push([...buckets])
+		},
 		flush,
 	}
 	return {
 		destination,
 		sent,
 		feedback,
+		sentCounts,
 		sendFeedback,
 		flush,
 		setFeedbackResult(result: boolean) {
@@ -129,6 +138,7 @@ function temporaryDirectory(prefix: string): string {
 function fixture(initial: GateState = "allowed", existingPendingDir?: string, initialAccount = "AccountA") {
 	const directory = temporaryDirectory("reporting-report-")
 	const pendingDir = existingPendingDir ?? join(directory, "pending-reports")
+	const runCountsDir = join(directory, "report-runs")
 	const gate = fakeGate(initial, initialAccount)
 	const destination = destinationFixture()
 	let now = NOW
@@ -137,6 +147,9 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 		gate: gate.gate,
 		facts: () => facts(),
 		pendingDir,
+		runCountsDir,
+		release: "1.2.3",
+		channel: "release",
 		loadDestination,
 		now: () => now,
 	})
@@ -144,6 +157,7 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 		...gate,
 		...destination,
 		pendingDir,
+		runCountsDir,
 		loadDestination,
 		advance(milliseconds: number) {
 			now += milliseconds
@@ -153,6 +167,7 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 
 afterEach(() => {
 	resetReportingForTests()
+	resetSessionTrailForTests()
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -378,6 +393,9 @@ describe("report routing", () => {
 			gate: gate.gate,
 			facts: () => facts(),
 			pendingDir: join(temporaryDirectory("reporting-revision-"), "pending-reports"),
+			runCountsDir: join(temporaryDirectory("reporting-revision-runs-"), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination,
 		})
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
@@ -399,6 +417,9 @@ describe("report routing", () => {
 			gate: gate.gate,
 			facts: () => facts(),
 			pendingDir: join(temporaryDirectory("reporting-load-"), "pending-reports"),
+			runCountsDir: join(temporaryDirectory("reporting-load-runs-"), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination,
 		})
 		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
@@ -463,6 +484,195 @@ describe("report routing", () => {
 		reportProblem({ sessionId: session(2), site: "model_request", reason: "rate_limit", class: "handled" })
 		await flushReporting()
 		expect(subject.sent).toEqual([])
+	})
+})
+
+describe("run counting", () => {
+	const hourMs = 60 * 60 * 1000
+
+	it.each([
+		["no report", "exited", undefined, false],
+		["an issue report", "errored", "issue", false],
+		["a crash marker", "crashed", undefined, true],
+		["only a handled report", "exited", "handled", false],
+	] as const)("records %s as %s", async (_name, outcome, reportClass, crashed) => {
+		const subject = fixture()
+		if (reportClass !== undefined) {
+			reportProblem({ site: "model_request", reason: "bad_request", class: reportClass })
+			await flushReporting()
+		}
+		if (crashed) markRunCrashed()
+		recordRunAtExitForTests()
+
+		const files = readdirSync(subject.runCountsDir)
+		expect(files).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(subject.runCountsDir, files[0]), "utf8"))).toEqual({
+			v: 1,
+			account: "AccountA",
+			hour: NOW_ISO,
+			release: "1.2.3",
+			channel: "release",
+			outcome,
+		})
+	})
+
+	it.each(["denied", "unknown"] as const)("records nothing at exit with a %s gate", (state) => {
+		const subject = fixture(state)
+		recordRunAtExitForTests()
+		expect(existsSync(subject.runCountsDir)).toBe(false)
+	})
+
+	it("records nothing at exit after reporting is disabled", () => {
+		const subject = fixture()
+		disableReporting()
+		recordRunAtExitForTests()
+		expect(existsSync(subject.runCountsDir)).toBe(false)
+	})
+
+	it("registers only one exit listener across reinitialization", () => {
+		fixture()
+		const listeners = process.listenerCount("exit")
+		fixture()
+		expect(process.listenerCount("exit")).toBe(listeners)
+	})
+
+	it("sends a complete bucket with a waiting report and deletes it after a successful flush", async () => {
+		const directory = temporaryDirectory("reporting-run-counts-with-report-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "crashed" },
+			NOW - hourMs,
+		)
+
+		await sendWaitingReports()
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sentCounts).toEqual([
+			[
+				{
+					hour: "2026-01-07T23:00:00.000Z",
+					release: "1.2.3",
+					channel: "release",
+					exited: 0,
+					errored: 0,
+					crashed: 1,
+				},
+			],
+		])
+		expect(readdirSync(subject.runCountsDir)).toEqual([])
+	})
+
+	it("loads and sends nothing for a fresh complete bucket without waiting reports", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - hourMs,
+		)
+
+		await sendWaitingReports()
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		expect(subject.sentCounts).toEqual([])
+		expect(readdirSync(subject.runCountsDir)).toHaveLength(1)
+	})
+
+	it("sends a complete bucket older than a day without waiting reports", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+
+		await sendWaitingReports()
+		expect(subject.loadDestination).toHaveBeenCalledTimes(1)
+		expect(subject.sentCounts).toEqual([
+			[
+				{
+					hour: "2026-01-06T23:00:00.000Z",
+					release: "1.2.3",
+					channel: "release",
+					exited: 1,
+					errored: 0,
+					crashed: 0,
+				},
+			],
+		])
+		expect(readdirSync(subject.runCountsDir)).toEqual([])
+	})
+
+	it("restores count files after a failed delivery", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "errored" },
+			NOW - 25 * hourMs,
+		)
+		subject.flush.mockResolvedValueOnce(false)
+
+		await sendWaitingReports()
+		expect(readdirSync(subject.runCountsDir)).toHaveLength(1)
+		expect(readdirSync(subject.runCountsDir)[0]).toMatch(/\.json$/)
+		await sendWaitingReports()
+		expect(subject.sentCounts).toHaveLength(2)
+		expect(readdirSync(subject.runCountsDir)).toEqual([])
+	})
+})
+
+describe("session facts and trails", () => {
+	it("attaches facts and issue trails, records earlier reports, skips repeats, and clears on shutdown", async () => {
+		const subject = fixture()
+		updateSessionFacts(session(1), { model: "kimi-k3.1-pro", turnCount: 1 })
+		recordStep(session(1), "turn_started", {}, NOW)
+
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sent[0]).toMatchObject({
+			session: { model: "kimi-k3.1-pro", turnCount: 1 },
+			trail: [{ kind: "turn_started", values: {} }],
+		})
+
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+		await flushReporting()
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sent[1]).toMatchObject({ session: { model: "kimi-k3.1-pro", turnCount: 1 } })
+		expect(subject.sent[1].trail).toBeUndefined()
+
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "invalid_request_payload",
+			class: "issue",
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(subject.sent[2].trail).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "report", values: { scope: "model_request", errorCode: "bad_request" } }),
+			]),
+		)
+		expect(subject.sent[2].trail?.some((step) => step.values.errorCode === "invalid_request_payload")).toBe(false)
+
+		const beforeRepeat = sessionSnapshot(session(1))
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "invalid_request_payload",
+			class: "issue",
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(sessionSnapshot(session(1))).toEqual(beforeRepeat)
+
+		endReportingSession(session(1))
+		expect(sessionSnapshot(session(1))).toEqual({})
 	})
 })
 
@@ -640,6 +850,9 @@ describe("content safety and failure containment", () => {
 			gate: gate.gate,
 			facts: () => facts(),
 			pendingDir: join(temporaryDirectory("reporting-flush-"), "pending-reports"),
+			runCountsDir: join(temporaryDirectory("reporting-flush-runs-"), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async () => destination,
 		})
 		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })

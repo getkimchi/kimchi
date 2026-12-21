@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { OWN_TOOL_NAMES } from "../../../src/reporting/tool-names.js"
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
 
@@ -42,11 +43,16 @@ function seedApiKey(homeDir: string): void {
 	writeFileSync(modelsPath, JSON.stringify(models))
 }
 
-async function startReportingFixture(artifactName: string, policy?: "USER_CHOICE" | "FORCE_OFF") {
+async function startReportingFixture(
+	artifactName: string,
+	policy?: "USER_CHOICE" | "FORCE_OFF",
+	extensionPath?: string,
+) {
 	const sinkPath = join(temporaryDirectory(), "reports.ndjson")
 	fixture = await startAcpFixture({
 		artifactName,
 		responses,
+		extensionPath,
 		telemetry: true,
 		...(policy === undefined ? {} : { policy: { modes: undefined, usageReporting: policy } }),
 		clientInfo: { name: CLIENT_NAME, version: "1.0.0" },
@@ -96,6 +102,36 @@ afterEach(async () => {
 })
 
 describe("ACP integration — error reporting", () => {
+	it("keeps the own-tool list current with the built binary", async () => {
+		const directory = temporaryDirectory()
+		const inventoryPath = join(directory, "tools.json")
+		const extensionPath = join(directory, "tool-inventory.js")
+		writeFileSync(
+			extensionPath,
+			`import { writeFileSync } from "node:fs"
+export default (pi) => {
+	pi.on("session_start", () => {
+		const tools = pi.getAllTools().map((tool) => ({ name: tool.name, path: tool.sourceInfo?.path }))
+		writeFileSync(${JSON.stringify(inventoryPath)}, JSON.stringify(tools), "utf8")
+	})
+}
+`,
+		)
+		const { fixture: current } = await startReportingFixture("error-reporting-tool-names", "FORCE_OFF", extensionPath)
+		await newSession(current, current.workDir)
+		await stopThroughStdin(current)
+
+		const tools = JSON.parse(readFileSync(inventoryPath, "utf8")) as Array<{ name: unknown; path: unknown }>
+		let ownSourceCount = 0
+		for (const { name, path } of tools) {
+			if (typeof name !== "string" || typeof path !== "string") continue
+			if (!(path.startsWith("builtin:") || path.startsWith("<inline:")) || name.startsWith("mcp__")) continue
+			ownSourceCount++
+			expect(OWN_TOOL_NAMES.has(name), `unlisted own-source tool: ${name}`).toBe(true)
+		}
+		expect(ownSourceCount).toBeGreaterThan(0)
+	})
+
 	it("sends one scrubbed bad-request event with session, trace and client identity", async () => {
 		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-user-choice", "USER_CHOICE")
 		const sessionId = await runThreeFailures(current)
@@ -110,6 +146,14 @@ describe("ACP integration — error reporting", () => {
 		expect(events).toHaveLength(1)
 		expect(events[0].payload).toMatchObject({
 			message: "model_request: bad_request",
+			user: { id: "org-e2e" },
+			contexts: {
+				os: {},
+				device: {},
+				runtime: { name: "bun" },
+				app: {},
+				harness: { run_mode: "acp" },
+			},
 			tags: {
 				scope: "model_request",
 				errorCode: "bad_request",
@@ -119,8 +163,39 @@ describe("ACP integration — error reporting", () => {
 				acpClient: CLIENT_NAME,
 			},
 		})
+		if (!Array.isArray(events[0].payload.breadcrumbs)) throw new Error("missing report breadcrumbs")
+		const breadcrumbs = events[0].payload.breadcrumbs as Array<{
+			category?: unknown
+			data?: { status?: unknown }
+		}>
+		expect(breadcrumbs.some((step) => step.category === "turn_started")).toBe(true)
+		expect(breadcrumbs).toEqual(
+			expect.arrayContaining([expect.objectContaining({ category: "model_response", data: { status: 400 } })]),
+		)
+		const contexts = events[0].payload.contexts as { harness?: { turn_count?: unknown } } | undefined
+		expect(typeof contexts?.harness?.turn_count).toBe("number")
+		expect(contexts?.harness?.turn_count as number).toBeGreaterThanOrEqual(1)
 		const raw = readFileSync(sinkPath, "utf8")
 		for (const seed of [PROMPT_SEED, PROVIDER_SEED, API_KEY_SEED, current.homeDir]) expect(raw).not.toContain(seed)
+	})
+
+	it("records a normal exit locally without sending run counts", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-run-counts", "USER_CHOICE")
+		await newSession(current, current.workDir)
+		await stopThroughStdin(current)
+
+		const runCountsDir = join(current.homeDir, ".config", "kimchi", "harness", "report-runs")
+		const files = readdirSync(runCountsDir)
+		expect(files).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(runCountsDir, files[0]), "utf8"))).toEqual({
+			v: 1,
+			account: expect.stringMatching(/^[A-Za-z0-9]{0,128}$/),
+			hour: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/),
+			release: expect.any(String),
+			channel: expect.stringMatching(/^(release|canary|dev|unknown)$/),
+			outcome: "exited",
+		})
+		expect(!existsSync(sinkPath) || readFileSync(sinkPath, "utf8") === "").toBe(true)
 	})
 
 	it("sends nothing when organization policy forces reporting off", async () => {

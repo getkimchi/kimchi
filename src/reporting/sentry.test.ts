@@ -3,9 +3,12 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent, toLog } from "./sentry.js"
+import { resetSessionTrailForTests } from "./session-trail.js"
+import { setSourceFilesForTests } from "./source-files.js"
 import { buildUserReport, formatUserReport, prepareNote, type UserReport } from "./user-report.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
@@ -22,6 +25,40 @@ function facts(): ProcessFacts {
 		arch: "arm64",
 		runMode: "acp",
 		clientName: "test-client",
+		system: {
+			osRelease: "25.6.0",
+			cpuCount: 8,
+			memoryGb: 16,
+			runtime: "node",
+			runtimeVersion: "22.14.0",
+			uptimeSeconds: 3600,
+			rssMb: 512,
+			heapUsedMb: 128,
+			terminalColumns: 120,
+			terminalRows: 40,
+		},
+	}
+}
+
+function expectedContexts() {
+	return {
+		os: { name: "macOS", kernel_version: "25.6.0" },
+		device: { arch: "arm64", processor_count: 8, memory_size: 16 * 2 ** 30 },
+		runtime: { name: "node", version: "22.14.0" },
+		app: {
+			app_version: "1.2.3",
+			app_memory: 512 * 2 ** 20,
+			app_start_time: new Date(Date.parse(NOW) - 3600 * 1000).toISOString(),
+		},
+		harness: {
+			channel: "release",
+			run_mode: "acp",
+			client_name: "test-client",
+			uptime_seconds: 3600,
+			heap_used_mb: 128,
+			terminal_columns: 120,
+			terminal_rows: 40,
+		},
 	}
 }
 
@@ -58,19 +95,78 @@ function userReport(message = "The /model command doesn't switch"): UserReport {
 	})
 }
 
+function sessionFacts(): NonNullable<ProblemRecord["session"]> {
+	return {
+		model: "kimi-k3.1-pro",
+		thirdPartyProvider: false,
+		thinkingLevel: "high",
+		subagent: false,
+		turnCount: 3,
+		toolCount: 4,
+		toolFailures: 1,
+		compactions: 1,
+		contextPercent: 42,
+	}
+}
+
+function trail(): NonNullable<ProblemRecord["trail"]> {
+	return [
+		{ at: NOW, kind: "turn_started", values: {} },
+		{ at: new Date(Date.parse(NOW) + 1000).toISOString(), kind: "model_response", values: { status: 400 } },
+		{
+			at: new Date(Date.parse(NOW) + 2000).toISOString(),
+			kind: "tool",
+			values: { name: "bash", ok: false, durationMs: 12 },
+		},
+	]
+}
+
+function expectedSessionContext() {
+	return {
+		model: "kimi-k3.1-pro",
+		third_party_provider: false,
+		thinking_level: "high",
+		subagent: false,
+		turn_count: 3,
+		tool_count: 4,
+		tool_failures: 1,
+		compactions: 1,
+		context_percent: 42,
+	}
+}
+
+function expectedSessionAttributes() {
+	return {
+		sessionModel: "kimi-k3.1-pro",
+		sessionThirdPartyProvider: false,
+		sessionThinkingLevel: "high",
+		sessionSubagent: false,
+		sessionTurnCount: 3,
+		sessionToolCount: 4,
+		sessionToolFailures: 1,
+		sessionCompactions: 1,
+		sessionContextPercent: 42,
+	}
+}
+
 function temporaryDirectory(): string {
 	const directory = mkdtempSync(join(tmpdir(), "reporting-sentry-"))
 	directories.push(directory)
 	return directory
 }
 
-function fixture(canSend: () => boolean = () => true, withSink = true) {
+function fixture(
+	canSend: () => boolean = () => true,
+	withSink = true,
+	organizationId: () => string | undefined = () => undefined,
+) {
 	const sinkPath = withSink ? join(temporaryDirectory(), "reports.ndjson") : undefined
 	const destination = createSentryDestination({
 		dsn: "http://public@localhost/1",
 		release: "1.2.3",
 		environment: "test",
 		canSend,
+		organizationId,
 		...(sinkPath !== undefined ? { sinkPath } : {}),
 	})
 	return { destination, sinkPath }
@@ -121,7 +217,10 @@ function attribute(log: Record<string, unknown>, name: string): unknown {
 }
 
 afterEach(() => {
+	setFixedErrorMessagesForTests(undefined)
+	setSourceFilesForTests(undefined)
 	resetReportingForTests()
+	resetSessionTrailForTests()
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
@@ -268,6 +367,9 @@ describe("Sentry destination", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async (canSend) => {
 				const destination = createSentryDestination({
 					dsn: "http://public@localhost/1",
@@ -499,6 +601,346 @@ describe("confirmed user feedback", () => {
 	})
 })
 
+describe("Sentry run-count sessions", () => {
+	it("groups buckets by release and sends only validated aggregate fields", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.sendRunCounts?.([
+			{
+				hour: "2026-01-07T23:00:00.000Z",
+				release: "1.2.3",
+				channel: "release",
+				exited: 2,
+				errored: 1,
+				crashed: 0,
+			},
+			{
+				hour: "2026-01-07T22:00:00.000Z",
+				release: "1.2.3",
+				channel: "release",
+				exited: 0,
+				errored: 0,
+				crashed: 1,
+			},
+			{
+				hour: "2026-01-07T23:00:00.000Z",
+				release: "2.0.0",
+				channel: "release",
+				exited: 1,
+				errored: 0,
+				crashed: 0,
+			},
+		])
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "sessions")).toEqual([
+			{
+				attrs: { release: "1.2.3", environment: "release" },
+				aggregates: [
+					{
+						started: "2026-01-07T23:00:00.000Z",
+						exited: 2,
+						errored: 1,
+						did: "org-e2e",
+					},
+					{ started: "2026-01-07T22:00:00.000Z", crashed: 1, did: "org-e2e" },
+				],
+			},
+			{
+				attrs: { release: "2.0.0", environment: "release" },
+				aggregates: [{ started: "2026-01-07T23:00:00.000Z", exited: 1, did: "org-e2e" }],
+			},
+		])
+	})
+
+	it("skips malformed buckets and omits zero counts and an absent organization", async () => {
+		const subject = fixture()
+		const valid = {
+			hour: "2026-01-07T23:00:00.000Z",
+			release: "1.2.3",
+			channel: "release" as const,
+			exited: 1,
+			errored: 0,
+			crashed: 0,
+		}
+		subject.destination.sendRunCounts?.([
+			valid,
+			{ ...valid, release: "/private/path" },
+			{ ...valid, exited: -1 },
+			{ ...valid, crashed: 1.5 },
+			{ ...valid, hour: "2026-01-07T23:30:00.000Z" },
+		])
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "sessions")).toEqual([
+			{
+				attrs: { release: "1.2.3", environment: "release" },
+				aggregates: [{ started: "2026-01-07T23:00:00.000Z", exited: 1 }],
+			},
+		])
+	})
+})
+
+describe("Sentry report enrichment", () => {
+	it("adds in_app to own and dependency frames only", () => {
+		setSourceFilesForTests(["src/reporting/report.ts"])
+		const event = toEvent(
+			record({
+				error: {
+					type: "Error",
+					frames: [
+						{ filename: "external.ts", lineno: 5, colno: 6 },
+						{ filename: "node_modules/name/a.js", lineno: 3, colno: 4 },
+						{ filename: "src/reporting/report.ts", lineno: 1, colno: 2 },
+					],
+				},
+			}),
+		)
+		expect(event.exception?.values?.[0]?.stacktrace?.frames).toEqual([
+			{ filename: "src/reporting/report.ts", lineno: 1, colno: 2, in_app: true },
+			{ filename: "node_modules/name/a.js", lineno: 3, colno: 4, in_app: false },
+			{ filename: "external.ts", lineno: 5, colno: 6 },
+		])
+	})
+
+	it("derives scrubbed in_app from the cleaned filename only", () => {
+		expect(
+			scrubEvent({
+				exception: {
+					values: [
+						{
+							value: "Error",
+							stacktrace: {
+								frames: [{ filename: "/Users/privateSeed/x.ts", lineno: 1, colno: 2, in_app: true }],
+							},
+						},
+					],
+				},
+			} as Parameters<typeof scrubEvent>[0]),
+		).toEqual({
+			sdk: SENTRY_SDK,
+			exception: {
+				values: [
+					{
+						value: "Error",
+						stacktrace: { frames: [{ filename: "x.ts", lineno: 1, colno: 2 }] },
+					},
+				],
+			},
+		})
+	})
+
+	it("adds exactly the declared system contexts for full facts", () => {
+		expect(toEvent(record()).contexts).toEqual(expectedContexts())
+	})
+
+	it("omits system-derived context keys when system facts are absent", () => {
+		const partialFacts = facts()
+		partialFacts.system = undefined
+		expect(toEvent(record({ facts: partialFacts })).contexts).toEqual({
+			os: { name: "macOS" },
+			device: { arch: "arm64" },
+			app: { app_version: "1.2.3" },
+			harness: { channel: "release", run_mode: "acp", client_name: "test-client" },
+		})
+	})
+
+	it("adds all ten system attributes to handled logs", () => {
+		expect(toLog(record({ class: "handled" })).attributes).toMatchObject(facts().system ?? {})
+	})
+
+	it("adds ordered breadcrumbs and all nine session context keys", () => {
+		const event = toEvent(record({ session: sessionFacts(), trail: trail() }))
+		expect(event.breadcrumbs).toEqual([
+			{ timestamp: Date.parse(NOW) / 1000, category: "turn_started", type: "default", level: "info", data: {} },
+			{
+				timestamp: (Date.parse(NOW) + 1000) / 1000,
+				category: "model_response",
+				type: "default",
+				level: "info",
+				data: { status: 400 },
+			},
+			{
+				timestamp: (Date.parse(NOW) + 2000) / 1000,
+				category: "tool",
+				type: "default",
+				level: "info",
+				data: { name: "bash", ok: false, durationMs: 12 },
+			},
+		])
+		expect(event.contexts?.harness).toMatchObject(expectedSessionContext())
+	})
+
+	it("adds all nine session attributes and no trail to handled logs", () => {
+		const log = toLog(record({ class: "handled", session: sessionFacts(), trail: trail() }))
+		expect(log.attributes).toMatchObject(expectedSessionAttributes())
+		expect(log).not.toHaveProperty("trail")
+		expect(JSON.stringify(log)).not.toContain("turn_started")
+	})
+
+	it("drops invalid session attributes instead of scrubbing them as text", () => {
+		const attributes = {
+			sessionModel: ["/Users", "privateSessionAttributeSeed"].join("/"),
+			sessionThinkingLevel: "extreme",
+			sessionTurnCount: -1,
+		}
+		expect(scrubLog({ level: "warn", message: "model_request: bad_request", attributes })?.attributes).toEqual({})
+		expect(scrubEvent({ tags: attributes } as Parameters<typeof scrubEvent>[0])?.tags).toEqual({})
+	})
+
+	it("scrubs unknown breadcrumb kinds, messages, and data keys and caps the trail", () => {
+		const timestamp = Date.parse(NOW) / 1000
+		const cleaned = scrubEvent({
+			breadcrumbs: [
+				{ timestamp, category: "unknown", message: "private" },
+				{
+					timestamp,
+					category: "tool",
+					message: "private",
+					type: "navigation",
+					level: "error",
+					data: { name: "bash", ok: true, private: "discard" },
+				},
+			],
+		} as Parameters<typeof scrubEvent>[0])
+		expect(cleaned?.breadcrumbs).toEqual([
+			{ timestamp, category: "tool", type: "default", level: "info", data: { name: "bash", ok: true } },
+		])
+
+		const capped = scrubEvent({
+			breadcrumbs: Array.from({ length: 60 }, () => ({ timestamp, category: "turn_started" })),
+		} as Parameters<typeof scrubEvent>[0])
+		expect(capped?.breadcrumbs).toHaveLength(50)
+	})
+
+	it("adds only a valid organization id to events and logs", () => {
+		expect(toEvent(record(), { organizationId: "org_123" })).toMatchObject({
+			user: { id: "org_123" },
+			tags: { organizationId: "org_123" },
+		})
+		expect(toLog(record({ class: "handled" }), { organizationId: "org_123" }).attributes.organizationId).toBe("org_123")
+		expect(
+			scrubEvent({
+				user: {
+					id: "org_123",
+					email: ["private", "example.com"].join("@"),
+					username: "private",
+					ip_address: ["192.0.2", "1"].join("."),
+				},
+			} as Parameters<typeof scrubEvent>[0])?.user,
+		).toEqual({ id: "org_123" })
+		for (const id of [["/Users", "privateOrganizationSeed"].join("/"), "org with space"]) {
+			expect(scrubEvent({ user: { id } } as Parameters<typeof scrubEvent>[0])?.user).toBeUndefined()
+			expect(scrubEvent({ tags: { organizationId: id } } as Parameters<typeof scrubEvent>[0])?.tags).toEqual({})
+		}
+	})
+
+	it("captures event-provided breadcrumbs, session facts, and organization identity", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.send(record({ session: sessionFacts(), trail: trail() }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			user: { id: "org-e2e" },
+			contexts: { harness: expectedSessionContext() },
+		})
+		expect(events[0].breadcrumbs).toHaveLength(3)
+		expect(events[0].breadcrumbs).toEqual(toEvent(record({ trail: trail() })).breadcrumbs)
+	})
+
+	it("drops unknown contexts and keys and hostile context values", () => {
+		const event = {
+			contexts: {
+				user: { id: "private" },
+				culture: { locale: "private" },
+				os: { name: "darwin", kernel_version: "/Users/privateSeed", build: "private" },
+				device: { arch: "arm64", processor_count: "8", name: "private" },
+				runtime: { name: "node", version: "1.0 my password is swordfish" },
+				app: { app_version: "1.2.3", app_start_time: "yesterday", app_name: "private" },
+				harness: { channel: "release", client_name: "/Users/privateSeed/client" },
+			},
+		} as unknown as Parameters<typeof scrubEvent>[0]
+		expect(scrubEvent(event)).toEqual({
+			sdk: SENTRY_SDK,
+			contexts: {
+				os: { name: "darwin" },
+				device: { arch: "arm64" },
+				runtime: { name: "node" },
+				app: { app_version: "1.2.3" },
+				harness: { channel: "release" },
+			},
+		})
+	})
+
+	it("keeps only fixed messages after an exception class and optional code", () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		const cases: [string, string][] = [
+			[`Error: ${fixedMessage}`, `Error: ${fixedMessage}`],
+			[`Error ENOENT: ${fixedMessage}`, `Error ENOENT: ${fixedMessage}`],
+			["Error: /Users/privateSeed/file.ts", "Error"],
+			[`Error: ${fixedMessage} and more`, "Error"],
+			[`error: ${fixedMessage}`, ""],
+		]
+		for (const [value, expected] of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: { values: [{ type: "model_request: bad_request", value: expected }] },
+			})
+		}
+	})
+
+	it("keeps errorMessage tags and log attributes only for fixed messages", () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		for (const value of [fixedMessage, `${fixedMessage} and more`, "/Users/privateSeed/file.ts", 42]) {
+			const expected = value === fixedMessage ? fixedMessage : undefined
+			expect(scrubEvent({ tags: { errorMessage: value } } as Parameters<typeof scrubEvent>[0])).toEqual({
+				sdk: SENTRY_SDK,
+				tags: expected === undefined ? {} : { errorMessage: expected },
+			})
+			expect(
+				scrubLog({ level: "warn", message: "model_request: bad_request", attributes: { errorMessage: value } }),
+			).toEqual({
+				level: "warn",
+				message: "model_request: bad_request",
+				attributes: expected === undefined ? {} : { errorMessage: expected },
+			})
+		}
+	})
+
+	it("sends a fixed message in the exception and tag together with system contexts", async () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		const subject = fixture()
+		subject.destination.send(
+			record({ error: { type: "TypeError", code: "ERR_INVALID_ARG_TYPE", message: fixedMessage } }),
+		)
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			exception: { values: [{ value: `TypeError ERR_INVALID_ARG_TYPE: ${fixedMessage}` }] },
+			tags: { errorMessage: fixedMessage },
+			contexts: expectedContexts(),
+		})
+	})
+})
+
 describe("Sentry content boundaries", () => {
 	const seeds = [
 		{ seed: "sk-exampleSeed1234567890", message: "API key: sk-exampleSeed1234567890" },
@@ -538,6 +980,9 @@ describe("Sentry content boundaries", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async () => subject.destination,
 		})
 		for (const [index, { message }] of seeds.entries()) {
@@ -573,6 +1018,9 @@ describe("Sentry content boundaries", () => {
 			},
 			facts,
 			pendingDir: join(temporaryDirectory(), "pending-reports"),
+			runCountsDir: join(temporaryDirectory(), "report-runs"),
+			release: "1.2.3",
+			channel: "release",
 			loadDestination: async () => subject.destination,
 		})
 		const error = new Error("unused")
@@ -658,7 +1106,7 @@ describe("Sentry content boundaries", () => {
 				release: "1.2.3",
 				unknown: "private",
 			},
-			user: { id: "private" },
+			user: { id: "private user" },
 			request: { url: "https://privateSeed.example" },
 			server_name: "private",
 			extra: { private: true },
@@ -684,9 +1132,6 @@ describe("Sentry content boundaries", () => {
 				],
 			},
 			contexts: {
-				os: { name: "<path>" },
-				device: { name: "device" },
-				app: { app_name: "app" },
 				trace: { trace_id: TRACE_ID, span_id: "0123456789abcdef", parent_span_id: "fedcba0987654321" },
 			},
 			tags: {

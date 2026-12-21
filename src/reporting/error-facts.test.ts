@@ -1,14 +1,45 @@
-import { describe, expect, it } from "vitest"
-import { describeError, describeErrorText, isOwnFramePath } from "./error-facts.js"
+import { afterEach, describe, expect, it } from "vitest"
+import {
+	cleanReportFrame,
+	describeError,
+	describeErrorText,
+	frameInApp,
+	isOwnFramePath,
+	parseErrorFacts,
+} from "./error-facts.js"
+import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
+import { setSourceFilesForTests } from "./source-files.js"
 
 const OWN_FILE = "/$bunfs/root/src/reporting/run.js"
 const OTHER_OWN_FILE = "B:\\~BUN\\root\\src\\reporting\\outer.js"
+const SOURCE_FILE = "src/reporting/report.ts"
+const PNPM_DEPENDENCY_FILE =
+	"node_modules/.pnpm/@scope+name@1.6.0_patch_hash=abc/node_modules/@scope/name/dist/core/runner.js"
+const FRAME_FILENAME_CASES: [string, string][] = [
+	[SOURCE_FILE, SOURCE_FILE],
+	["src\\reporting\\report.ts?source", SOURCE_FILE],
+	[PNPM_DEPENDENCY_FILE, "node_modules/@scope/name/dist/core/runner.js"],
+	["node_modules/name/a.js", "node_modules/name/a.js"],
+	["node_modules/bad dir/a.js", "a.js"],
+	['node_modules/name/a"bad.js', "kimchi"],
+	["/$bunfs/root/kimchi", "kimchi"],
+	["/Users/privateSeed/src/reporting/report.ts", "report.ts"],
+]
+
+afterEach(() => {
+	setFixedErrorMessagesForTests(undefined)
+	setSourceFilesForTests(undefined)
+})
 
 function errorWithStack(stack: string, name = "Error"): Error {
 	const error = new Error("private message")
 	error.name = name
 	error.stack = stack
 	return error
+}
+
+function cleanFrameFilename(filename: string): string | undefined {
+	return cleanReportFrame({ filename, lineno: 1, colno: 2 })?.filename
 }
 
 describe("own frame paths", () => {
@@ -27,6 +58,45 @@ describe("own frame paths", () => {
 		"C:\\Users\\alice\\run.ts",
 	])("rejects path outside the compiled binary %s", (path) => {
 		expect(isOwnFramePath(path)).toBe(false)
+	})
+
+	it("accepts exact source-file members and relative bundled dependency paths", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(isOwnFramePath(SOURCE_FILE)).toBe(true)
+		expect(isOwnFramePath("src\\reporting\\report.ts")).toBe(true)
+		expect(isOwnFramePath("node_modules/@scope/name/dist/a.js")).toBe(true)
+	})
+
+	it.each([
+		"src/not-on-the-list.ts",
+		`/Users/privateSeed/${SOURCE_FILE}`,
+		"node_modules/../secret.ts",
+		"/abs/node_modules/x/a.js",
+		"../src/reporting/report.ts",
+		"",
+	])("rejects non-member, absolute, parent-relative, and empty path %s", (path) => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(isOwnFramePath(path)).toBe(false)
+	})
+})
+
+describe("cleaned frame file names", () => {
+	it("keeps own source paths and safe package paths, and bounds all other names", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		for (const [path, expected] of FRAME_FILENAME_CASES) expect(cleanFrameFilename(path)).toBe(expected)
+	})
+
+	it("cleans every resulting file name repeatably", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		for (const [, expected] of FRAME_FILENAME_CASES) expect(cleanFrameFilename(expected)).toBe(expected)
+	})
+
+	it("classifies own, dependency, and unknown cleaned file names", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		expect(frameInApp(SOURCE_FILE)).toBe(true)
+		expect(frameInApp("node_modules/@scope/name/dist/a.js")).toBe(false)
+		expect(frameInApp("kimchi")).toBeUndefined()
+		expect(frameInApp("runner.js")).toBeUndefined()
 	})
 })
 
@@ -159,6 +229,26 @@ describe("own trailing stack frames", () => {
 		])
 	})
 
+	it("keeps own source and dependency frames in order and drops an absolute disk frame", () => {
+		setSourceFilesForTests([SOURCE_FILE])
+		const error = errorWithStack(
+			[
+				"heading",
+				`    at own (${SOURCE_FILE}:10:20)`,
+				"    at dependency (node_modules/name/a.js:30:40)",
+				"    at foreign (/Users/privateSeed/disk.ts:50:60)",
+			].join("\n"),
+			"GatewayError",
+		)
+		expect(describeError(error)).toEqual({
+			type: "GatewayError",
+			frames: [
+				{ function: "own", filename: SOURCE_FILE, lineno: 10, colno: 20 },
+				{ function: "dependency", filename: "node_modules/name/a.js", lineno: 30, colno: 40 },
+			],
+		})
+	})
+
 	it("caps the result at 50 own frames", () => {
 		const stack = Array.from(
 			{ length: 55 },
@@ -173,5 +263,44 @@ describe("own trailing stack frames", () => {
 	it("returns no frames for an oversized stack or oversized final line", () => {
 		expect(describeErrorText(`${"x".repeat(64_001)}\n    at late (${OWN_FILE}:1:2)`).frames).toBeUndefined()
 		expect(describeErrorText(`    at ${"x".repeat(1001)} (${OWN_FILE}:1:2)`).frames).toBeUndefined()
+	})
+})
+
+describe("fixed error messages", () => {
+	const fixedMessage = "Callback server returned no code"
+
+	it("describes a message only when it is a fixed text and the error is an Error", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const fixed = errorWithStack(`${fixedMessage}\n    at run (${OWN_FILE}:1:2)`)
+		Object.defineProperty(fixed, "message", { value: fixedMessage })
+		expect(describeError(fixed)).toMatchObject({ message: fixedMessage })
+
+		const dynamic = errorWithStack(`heading\n    at run (${OWN_FILE}:1:2)`)
+		expect(describeError(dynamic)).not.toHaveProperty("message")
+		expect(describeError(fixedMessage)).toEqual({ type: "NonError" })
+	})
+
+	it("keeps a fixed message when an Error has no stack", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const error = new Error(fixedMessage) as Error & { stack?: string }
+		error.stack = undefined
+		expect(describeError(error)).toEqual({ type: "Error", message: fixedMessage })
+	})
+
+	it("keeps only list members when parsing stored facts", () => {
+		setFixedErrorMessagesForTests([fixedMessage])
+		const base = {
+			type: "Error",
+			code: "ENOENT",
+			frames: [{ function: "run", filename: "runner.ts", lineno: 1, colno: 2 }],
+		}
+		expect(parseErrorFacts({ ...base, message: fixedMessage })).toEqual({ ...base, message: fixedMessage })
+		for (const message of [
+			"/Users/privateSeed/file.ts not found",
+			"my password is swordfish",
+			`${fixedMessage} and more`,
+		]) {
+			expect(parseErrorFacts({ ...base, message })).toEqual(base)
+		}
 	})
 })
