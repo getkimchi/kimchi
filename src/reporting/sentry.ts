@@ -25,7 +25,7 @@ import {
 import type { ReportDestination } from "./report.js"
 import { scrubText } from "./scrub.js"
 import { cleanSessionFacts, cleanTrail, type SessionFacts } from "./session-trail.js"
-import { isCatalogId, isEventName, isOwnExtension, isReason, isSite, SITES } from "./sites.js"
+import { isCatalogId, isEventName, isOwnExtension, isReason, isSite, isUnhandledSite, SITES } from "./sites.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
@@ -215,7 +215,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 	const contexts = eventContexts(record)
 	return {
 		platform: "node",
-		level: "error",
+		level: isUnhandledSite(record.site) ? "fatal" : "error",
 		timestamp: Date.parse(record.at) / 1000,
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
 		...(contexts !== undefined ? { contexts } : {}),
@@ -238,6 +238,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 						values: [
 							{
 								type: recordMessage(record),
+								mechanism: { type: "generic", handled: !isUnhandledSite(record.site) },
 								value:
 									error.message !== undefined && errorClass !== undefined
 										? `${errorClass}: ${error.message}`
@@ -524,7 +525,8 @@ export function scrubEvent(event: Event): Event | null {
 		if (typeof event.event_id === "string") cleaned.event_id = event.event_id
 		if (typeof event.timestamp === "number" && Number.isFinite(event.timestamp)) cleaned.timestamp = event.timestamp
 		if (typeof event.platform === "string") cleaned.platform = event.platform
-		if (event.level !== undefined) cleaned.level = event.level
+		if (event.level === "fatal" || event.level === "error" || event.level === "warning" || event.level === "info")
+			cleaned.level = event.level
 		if (typeof event.release === "string") cleaned.release = event.release
 		if (typeof event.environment === "string") cleaned.environment = event.environment
 		cleaned.sdk = { ...SENTRY_SDK, settings: { ...SENTRY_SDK.settings } }
@@ -534,6 +536,11 @@ export function scrubEvent(event: Event): Event | null {
 			cleaned.exception = {
 				values: (event.exception.values ?? []).map((exception) => {
 					const type = cleanExceptionTitle(exception.type)
+					const mechanism = exception.mechanism
+					const cleanedMechanism =
+						isObject(mechanism) && mechanism.type === "generic" && typeof mechanism.handled === "boolean"
+							? { type: "generic" as const, handled: mechanism.handled }
+							: undefined
 					const frames = exception.stacktrace?.frames
 						?.slice(0, 50)
 						.map((frame) => {
@@ -545,6 +552,7 @@ export function scrubEvent(event: Event): Event | null {
 						.filter((frame) => frame !== undefined)
 					return {
 						...(type !== undefined ? { type } : {}),
+						...(cleanedMechanism !== undefined ? { mechanism: cleanedMechanism } : {}),
 						value: cleanExceptionDetail(exception.value),
 						...(frames !== undefined ? { stacktrace: { frames } } : {}),
 					}

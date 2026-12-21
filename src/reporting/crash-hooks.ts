@@ -1,5 +1,5 @@
 import { isBrokenPipeError } from "../broken-pipe.js"
-import { reportProblem } from "./report.js"
+import { markRunCrashed, reportProblem } from "./report.js"
 import type { ReportClass } from "./sites.js"
 
 const PROGRAMMING_ERROR_TYPES = new Set(["TypeError", "ReferenceError", "RangeError", "AssertionError"])
@@ -67,6 +67,7 @@ let rethrownRejection: { reason: unknown } | undefined
 
 function reportCrash(reason: CrashReason, error: unknown, sessionId?: string): void {
 	try {
+		markRunCrashed()
 		reportProblem(
 			{ site: "crash", reason, class: "issue", error, ...(sessionId ? { sessionId } : {}) },
 			{ persist: true },

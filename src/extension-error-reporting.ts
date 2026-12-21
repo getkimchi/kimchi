@@ -50,7 +50,10 @@ export function installExtensionErrorReporting(
 						reason: "handler_failed",
 						class: "issue",
 						...(typeof sessionId === "string" ? { sessionId } : {}),
-						errorText: { stack: extensionError.stack ?? "" },
+						errorText: {
+							stack: extensionError.stack ?? "",
+							...(typeof extensionError.error === "string" ? { message: extensionError.error } : {}),
+						},
 						values: {
 							extension: extensionName(extensionError.extensionPath),
 							...(event !== undefined ? { event } : {}),

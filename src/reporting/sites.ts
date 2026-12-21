@@ -16,7 +16,12 @@ function defineSite<
 	const Reasons extends readonly string[],
 	const Values extends Readonly<Record<string, ValueSpec>>,
 	const DistinctBy extends readonly (keyof Values)[],
->(site: { readonly reasons: Reasons; readonly values: Values; readonly distinctBy: DistinctBy }) {
+>(site: {
+	readonly reasons: Reasons
+	readonly values: Values
+	readonly distinctBy: DistinctBy
+	readonly unhandled?: true
+}) {
 	return site
 }
 
@@ -54,6 +59,7 @@ export const SITES = {
 		reasons: ["uncaught_exception", "unhandled_rejection", "session_start_failed"],
 		values: {},
 		distinctBy: [],
+		unhandled: true,
 	}),
 	startup: defineSite({
 		reasons: ["failed"],
@@ -74,6 +80,10 @@ export const SITES = {
 
 export type SiteId = keyof typeof SITES
 export type ReasonOf<S extends SiteId> = (typeof SITES)[S]["reasons"][number]
+
+export function isUnhandledSite(site: SiteId): boolean {
+	return "unhandled" in SITES[site]
+}
 
 type ValueType<V> = V extends { readonly kind: "number" }
 	? number

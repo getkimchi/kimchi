@@ -45,7 +45,7 @@ interface ProblemBase<S extends SiteId> {
 }
 
 export type Problem<S extends SiteId> = ProblemBase<S> &
-	({ error?: unknown; errorText?: never } | { error?: never; errorText: { stack: string } })
+	({ error?: unknown; errorText?: never } | { error?: never; errorText: { stack: string; message?: string } })
 
 export interface ReportProblemOptions {
 	/** Write synchronously for a process that will not get another flush. */
@@ -395,7 +395,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 
 		const error =
 			problem.errorText !== undefined
-				? describeErrorText(problem.errorText.stack)
+				? describeErrorText(problem.errorText.stack, undefined, problem.errorText.message)
 				: problem.error !== undefined
 					? describeError(problem.error)
 					: undefined

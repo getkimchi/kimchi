@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession, prompt } from "./support/scenarios.js"
 
-const ERROR_SEED = "privateE2eExtensionSeed-91c642"
+const ERROR_SEED = ["privateE2eExtensionSeed", "91c642"].join("-")
 const ERROR_EXTENSION_PATH = fileURLToPath(new URL("./support/test-error-extension.js", import.meta.url))
 
 let fixture: AcpFixture | undefined
@@ -77,6 +77,11 @@ describe("ACP integration — extension error reporting", () => {
 		const current = fixture
 		if (!current) throw new Error("missing fixture")
 		const sessionId = await newSession(current, current.workDir)
+		await current.conn.request("session/set_config_option", {
+			sessionId,
+			configId: "model",
+			value: "kimchi-dev/openai/basic",
+		})
 		await prompt(current, sessionId, "trigger the failing handler")
 		await stopThroughStdin(current)
 
@@ -85,6 +90,13 @@ describe("ACP integration — extension error reporting", () => {
 		expect(items[0]).toMatchObject({
 			type: "event",
 			payload: {
+				contexts: {
+					os: expect.any(Object),
+					device: expect.any(Object),
+					runtime: expect.any(Object),
+					app: expect.any(Object),
+					harness: expect.any(Object),
+				},
 				tags: {
 					scope: "extension_error",
 					errorCode: "handler_failed",
@@ -92,9 +104,32 @@ describe("ACP integration — extension error reporting", () => {
 					event: "before_agent_start",
 					sessionId,
 				},
-				exception: { values: [{ type: "extension_error: handler_failed", value: "Error" }] },
+				exception: {
+					values: [
+						{
+							type: "extension_error: handler_failed",
+							value: "Error",
+							mechanism: { type: "generic", handled: true },
+						},
+					],
+				},
 			},
 		})
+		const event = items[0].payload as unknown as {
+			breadcrumbs?: unknown[]
+			exception?: { values?: Array<{ stacktrace?: { frames?: Array<{ filename: string; in_app?: boolean }> } }> }
+		}
+		expect(event.breadcrumbs?.length).toBeGreaterThan(0)
+		const frames = event.exception?.values?.[0]?.stacktrace?.frames ?? []
+		expect(frames.length).toBeGreaterThan(0)
+		for (const frame of frames) {
+			expect(
+				frame.filename.startsWith("src/") ||
+					frame.filename.startsWith("node_modules/") ||
+					!frame.filename.includes("/"),
+			).toBe(true)
+		}
+		expect(frames.some((frame) => frame.in_app === true && frame.filename.startsWith("src/"))).toBe(true)
 		expect(readFileSync(sinkPath, "utf8")).not.toContain(ERROR_SEED)
 	})
 

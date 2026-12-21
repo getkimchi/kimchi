@@ -309,6 +309,19 @@ describe("Sentry destination", () => {
 		})
 	})
 
+	it("marks crash exceptions as unhandled and fatal, and other exceptions as handled", () => {
+		expect(
+			toEvent(record({ site: "crash", reason: "uncaught_exception", values: {}, error: { type: "Error" } })),
+		).toMatchObject({
+			level: "fatal",
+			exception: { values: [{ mechanism: { type: "generic", handled: false } }] },
+		})
+		expect(toEvent(record({ error: { type: "Error" } }))).toMatchObject({
+			level: "error",
+			exception: { values: [{ mechanism: { type: "generic", handled: true } }] },
+		})
+	})
+
 	it("writes nothing while canSend is false", async () => {
 		const subject = fixture(() => false)
 		subject.destination.send(record())
@@ -1033,6 +1046,35 @@ describe("Sentry content boundaries", () => {
 			sdk: SENTRY_SDK,
 			exception: { values: [{ type: "model_request: bad_request", value: "Error" }] },
 		})
+	})
+
+	it("keeps only a generic mechanism with a boolean handled field", () => {
+		const cases: Array<{ mechanism: unknown; kept?: { type: "generic"; handled: boolean } }> = [
+			{ mechanism: { type: "onunhandledrejection", handled: false } },
+			{
+				mechanism: { type: "generic", handled: true, data: { private: "discard" } },
+				kept: { type: "generic", handled: true },
+			},
+			{ mechanism: { type: "generic", handled: "no" } },
+		]
+		for (const { mechanism, kept } of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value: "Error", mechanism }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: {
+					values: [
+						{
+							type: "model_request: bad_request",
+							value: "Error",
+							...(kept !== undefined ? { mechanism: kept } : {}),
+						},
+					],
+				},
+			})
+		}
 	})
 
 	it("drops an exception title that is not a registered site and reason", () => {

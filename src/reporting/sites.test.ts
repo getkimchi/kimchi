@@ -49,6 +49,7 @@ describe("report site registry", () => {
 			reasons: ["uncaught_exception", "unhandled_rejection", "session_start_failed"],
 			values: {},
 			distinctBy: [],
+			unhandled: true,
 		})
 		expect(SITES.startup).toEqual({ reasons: ["failed"], values: {}, distinctBy: [] })
 		expect(SITES.extension_load.distinctBy).toEqual(["extension"])

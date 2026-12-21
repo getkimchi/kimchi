@@ -1,10 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { installCrashHooks, startupFailureClass } from "./crash-hooks.js"
-import { reportProblem } from "./report.js"
+import { initReporting, recordRunAtExitForTests, reportProblem, resetReportingForTests } from "./report.js"
 
-vi.mock("./report.js", () => ({ reportProblem: vi.fn() }))
+vi.mock("./report.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./report.js")>()
+	return { ...actual, reportProblem: vi.fn() }
+})
 
 const reportProblemMock = vi.mocked(reportProblem)
+const directories: string[] = []
 type Listener = (error: unknown) => void
 
 class FakeProcess {
@@ -34,6 +41,11 @@ class FakeProcess {
 
 beforeEach(() => {
 	vi.clearAllMocks()
+})
+
+afterEach(() => {
+	resetReportingForTests()
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
 describe("startup failure classification", () => {
@@ -185,6 +197,37 @@ describe("process crash reporting", () => {
 			{ site: "crash", reason: "uncaught_exception", class: "issue", error },
 			{ persist: true },
 		)
+	})
+
+	it("marks a reported crash as crashed through the process-exit seam", () => {
+		const directory = mkdtempSync(join(tmpdir(), "reporting-crash-hooks-"))
+		directories.push(directory)
+		const runCountsDir = join(directory, "report-runs")
+		initReporting({
+			gate: {
+				state: () => "allowed",
+				revision: () => 1,
+				account: () => "AccountA",
+				policyKnown: () => true,
+				onChange: () => () => {},
+				dispose: () => {},
+			},
+			facts: () => ({ version: "1.2.3", channel: "release", os: "darwin", arch: "arm64", runMode: "acp" }),
+			pendingDir: join(directory, "pending-reports"),
+			runCountsDir,
+			release: "1.2.3",
+			channel: "release",
+			loadDestination: async () => ({ send() {}, flush: async () => true }),
+		})
+		const crashProcess = new FakeProcess()
+		installCrashHooks({ process: crashProcess, reject: () => {} })
+
+		crashProcess.emit("uncaughtExceptionMonitor", new Error("failure"))
+		recordRunAtExitForTests()
+
+		const files = readdirSync(runCountsDir)
+		expect(files).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(runCountsDir, files[0]), "utf8"))).toMatchObject({ outcome: "crashed" })
 	})
 
 	it("leaves exceptions to an existing uncaughtException listener", () => {

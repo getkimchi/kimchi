@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { type AcpFixture, startAcpFixture } from "./support/acp-fixture.js"
 import { newSession } from "./support/scenarios.js"
 
-const CRASH_SEED = "privateE2eCrashSeed-23b815"
+const CRASH_SEED = ["privateE2eCrashSeed", "23b815"].join("-")
 const CRASH_EXTENSION_PATH = fileURLToPath(new URL("./support/test-crash-extension.js", import.meta.url))
 const PENDING_DIRECTORY = ".config/kimchi/harness/pending-reports"
 
@@ -112,6 +112,12 @@ describe("ACP integration — crash reporting", () => {
 		expect(readFileSync(join(pendingPath(homeDir), readdirSync(pendingPath(homeDir))[0]), "utf8")).not.toContain(
 			CRASH_SEED,
 		)
+		const runCountsDir = join(homeDir, ".config", "kimchi", "harness", "report-runs")
+		const runCountFiles = readdirSync(runCountsDir)
+		expect(runCountFiles).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(runCountsDir, runCountFiles[0]), "utf8"))).toMatchObject({
+			outcome: "crashed",
+		})
 
 		const next = await startAcpFixture({
 			artifactName: `crash-reporting-${mode}-next-start`,
@@ -132,8 +138,25 @@ describe("ACP integration — crash reporting", () => {
 		await newSession(next, workDir)
 		await expect.poll(() => sinkEvents(sinkPath), { timeout: 10_000 }).toHaveLength(1)
 		expect(sinkEvents(sinkPath)[0]).toMatchObject({
+			level: "fatal",
+			user: { id: "org-e2e" },
+			contexts: {
+				os: expect.any(Object),
+				device: expect.any(Object),
+				runtime: expect.any(Object),
+				app: expect.any(Object),
+				harness: expect.any(Object),
+			},
 			tags: { scope: "crash", errorCode: reason },
-			exception: { values: [{ type: `crash: ${reason}`, value: "Error" }] },
+			exception: {
+				values: [
+					{
+						type: `crash: ${reason}`,
+						value: "Error",
+						mechanism: { type: "generic", handled: false },
+					},
+				],
+			},
 		})
 		expect(readFileSync(sinkPath, "utf8")).not.toContain(CRASH_SEED)
 		expect(pendingReports(homeDir)).toHaveLength(0)

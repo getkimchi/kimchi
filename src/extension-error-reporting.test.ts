@@ -1,14 +1,23 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { AgentSession, ExtensionError } from "@earendil-works/pi-coding-agent"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { installExtensionErrorReporting } from "./extension-error-reporting.js"
-import { reportProblem } from "./reporting/report.js"
+import { setFixedErrorMessagesForTests } from "./reporting/fixed-messages.js"
+import type { ProblemRecord } from "./reporting/record.js"
+import { initReporting, reportProblem, resetReportingForTests } from "./reporting/report.js"
 
-vi.mock("./reporting/report.js", () => ({ reportProblem: vi.fn() }))
+vi.mock("./reporting/report.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./reporting/report.js")>()
+	return { ...actual, reportProblem: vi.fn() }
+})
 
 type ExtensionBindings = Parameters<AgentSession["bindExtensions"]>[0]
 
 const SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 const reportProblemMock = vi.mocked(reportProblem)
+const directories: string[] = []
 
 class FakeSession {
 	sessionManager = { getSessionId: () => SESSION_ID }
@@ -21,6 +30,13 @@ class FakeSession {
 
 beforeEach(() => {
 	vi.clearAllMocks()
+	reportProblemMock.mockReset()
+})
+
+afterEach(() => {
+	resetReportingForTests()
+	setFixedErrorMessagesForTests(undefined)
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
 async function boundListener(onError: (error: ExtensionError) => void = () => {}) {
@@ -41,8 +57,43 @@ function extensionError(overrides: Partial<ExtensionError> = {}): ExtensionError
 	}
 }
 
+async function capturedRecord(extensionFailure: ExtensionError): Promise<ProblemRecord> {
+	const actual = await vi.importActual<typeof import("./reporting/report.js")>("./reporting/report.js")
+	reportProblemMock.mockImplementation(actual.reportProblem)
+	const directory = mkdtempSync(join(tmpdir(), "extension-error-reporting-"))
+	directories.push(directory)
+	const records: ProblemRecord[] = []
+	initReporting({
+		gate: {
+			state: () => "allowed",
+			revision: () => 1,
+			account: () => "AccountA",
+			policyKnown: () => true,
+			onChange: () => () => {},
+			dispose: () => {},
+		},
+		facts: () => ({ version: "1.2.3", channel: "release", os: "darwin", arch: "arm64", runMode: "acp" }),
+		pendingDir: join(directory, "pending-reports"),
+		runCountsDir: join(directory, "report-runs"),
+		release: "1.2.3",
+		channel: "release",
+		loadDestination: async () => ({
+			send(record) {
+				records.push(record)
+			},
+			flush: async () => true,
+		}),
+	})
+	const { listener } = await boundListener()
+	listener(extensionFailure)
+	await vi.waitFor(() => expect(records).toHaveLength(1))
+	const record = records[0]
+	if (!record) throw new Error("missing reported record")
+	return record
+}
+
 describe("installExtensionErrorReporting", () => {
-	it("reports stack-only string facts before calling the original listener with the same error", async () => {
+	it("reports string stack and message facts before calling the original listener with the same error", async () => {
 		const original = vi.fn()
 		const { listener } = await boundListener(original)
 		const error = extensionError()
@@ -54,11 +105,29 @@ describe("installExtensionErrorReporting", () => {
 			reason: "handler_failed",
 			class: "issue",
 			sessionId: SESSION_ID,
-			errorText: { stack: error.stack },
+			errorText: { stack: error.stack, message: error.error },
 			values: { extension: "example", event: "message_end" },
 		})
 		expect(original).toHaveBeenCalledExactlyOnceWith(error)
 		expect(reportProblemMock.mock.invocationCallOrder[0]).toBeLessThan(original.mock.invocationCallOrder[0])
+	})
+
+	it("includes a fixed extension error message in the record", async () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+
+		const record = await capturedRecord(extensionError({ error: fixedMessage }))
+
+		expect(record.error).toMatchObject({ message: fixedMessage })
+	})
+
+	it("omits a run-time extension error message and its seed from the record", async () => {
+		const seed = ["private", "RuntimeExtensionSeed"].join("")
+
+		const record = await capturedRecord(extensionError({ error: `handler failed: ${seed}` }))
+
+		expect(record.error).not.toHaveProperty("message")
+		expect(JSON.stringify(record)).not.toContain(seed)
 	})
 
 	it.each([
