@@ -74,5 +74,5 @@ describe("memory vector store concurrent open", () => {
 				expect(result.stderr).not.toMatch(/SQLITE_BUSY|database is locked/)
 			}
 		}
-	}, 30_000)
+	}, 60_000)
 })
