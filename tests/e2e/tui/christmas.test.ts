@@ -29,10 +29,13 @@ test("christmas mode decorates the header with a santa hat and snow", async ({ t
 			expect(text).toMatch(/[❄❅]/)
 			trace.step("snowflakes render in the header")
 
-			// The normal header content is untouched beneath the decoration.
-			expect(text).toContain("Kimchi's")
-			expect(text).toContain("special:")
-			trace.step("header tips intact")
+			// The header logo itself renders intact beneath the decoration. The
+			// pepper's base row is the invariant: the right column's content varies
+			// by environment (master's "Remote workspaces" promo replaces the
+			// "Kimchi's special:" tips on non-Windows machines - covered by that
+			// feature's own tests), so assert on the always-present word art.
+			expect(text).toContain("▀████▀")
+			trace.step("header logo intact beneath the decoration")
 		},
 	)
 })
@@ -52,8 +55,10 @@ test("christmas mode off keeps the plain header", async ({ terminal }) => {
 			await waitForText(terminal, PROMPT_READY, { full: true, timeout: STARTUP_TIMEOUT_MS })
 
 			const text = fullText(terminal)
-			expect(text).toContain("Kimchi's")
-			expect(text).toContain("special:")
+			// The plain header: pepper word art present, no hat. (The right column
+			// may show the "Remote workspaces" promo or the "Kimchi's special"
+			// tips depending on the environment - not this test's concern.)
+			expect(text).toContain("▀████▀")
 			expect(text).not.toContain("▄▄█████▀▀")
 			trace.step("plain header without the hat")
 		},
